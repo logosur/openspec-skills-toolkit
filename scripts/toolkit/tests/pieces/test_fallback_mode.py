@@ -9457,7 +9457,7 @@ class RunLatchTests(RunBase):
         # 61 minutes after the refusal: exactly one run, the oldest, is released as the probe
         self.tick(NOW + 61 * 60)
         self.assertEqual(len(self.systemd_calls()), calls + 1)
-        self.assertEqual(self.row(first)['attempts'], 2)
+        self.assertEqual(self.row(first)['attempts'], 1)
         self.assertEqual(self.row(first)['status'], 'pending')
         self.assertEqual(self.row(second)['attempts'], 0)
         self.assertEqual(self.latch()['until'], NOW + 61 * 60 + 60 * 60)   # refused again: the latch starts again
@@ -9467,21 +9467,128 @@ class RunLatchTests(RunBase):
         out = self.run_cli('run', 'cancel', run_id)
         self.assertEqual(out.returncode, 0, out.stderr)
 
-    def test_run_latch_too_many_attempts_end_the_run_failed(self):
+    def test_run_latch_a_refused_probe_keeps_its_attempts_and_restarts_the_latch(self):
         self.execute_inline()
-        self.patch_config({'runs': {'max_attempts': 2}})
         (run_id,) = self.queue(1)
         self.refuse()
         self.tick()
-        self.assertEqual((self.row(run_id)['status'], self.row(run_id)['attempts']), ('pending', 1))
-        self.tick(NOW + 61 * 60)
         row = self.row(run_id)
-        self.assertEqual((row['status'], row['attempts'], row['reason']), ('failed', 2, 'credit_refused'))
+        self.assertEqual((row['status'], row['attempts'], row['reason']), ('pending', 1, 'credit_refused'), row)
+        self.assertEqual((self.latch()['reason'], self.latch()['until']), ('credit_refused', NOW + 60 * 60))
+        calls = len(self.systemd_calls())
+        self.tick(NOW + 61 * 60)
+        self.assertEqual(len(self.systemd_calls()), calls + 1)
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['attempts'], row['reason']), ('pending', 1, 'credit_refused'), row)
+        self.assertEqual((self.latch()['reason'], self.latch()['until']), ('credit_refused', NOW + 61 * 60 + 60 * 60))
+
+    def test_run_latch_an_outage_longer_than_the_cap_leaves_the_run_pending(self):
+        self.execute_inline()
+        self.account(usage=usage_answer(seven=90))
+        self.patch_config({'runs': {'max_attempts': 2}})
+        first, second = self.queue(2)
+        self.refuse()
+        self.tick()
+        row = self.row(first)
+        self.assertEqual((row['status'], row['attempts'], row['reason']), ('pending', 1, 'credit_refused'), row)
+        calls = len(self.systemd_calls())
+        for probe in range(1, 6):
+            at = NOW + probe * 61 * 60
+            self.tick(at)
+            self.assertEqual(len(self.systemd_calls()), calls + probe)
+            row = self.row(first)
+            self.assertEqual((row['status'], row['attempts'], row['reason']), ('pending', 1, 'credit_refused'), row)
+            self.assertEqual((self.latch()['reason'], self.latch()['until']), ('credit_refused', at + 60 * 60))
+        self.assertEqual((self.row(second)['status'], self.row(second)['attempts']), ('pending', 0))
+        self.assertEqual([row['id'] for row in self.rows() if row['status'] == 'failed'], [])
+
+    def test_run_latch_too_many_attempts_end_the_run_failed(self):
+        self.execute_inline()
+        self.patch_config({'runs': {'max_attempts': 2}})
+        run_id, other = self.queue(2)
+        self.refuse()
+        self.tick()
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['attempts']), ('pending', 1), row)
+        self.assertEqual(self.latch()['reason'], 'credit_refused')
+        # another run answers and clears the latch, ending the first outage
+        self.answer()
+        with mock.patch.dict(os.environ, self.env(), clear=True):
+            RUN.execute(other, C.load(), NOW + 60)
+        self.assertEqual(self.row(other)['status'], 'done')
+        self.assertIsNone(self.latch())
+        # a second outage hits `run_id`: separate outages add up to `max_attempts`
+        self.refuse()
+        self.tick(NOW + 2 * 60)
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['attempts'], row['reason']), ('failed', 2, 'credit_refused'), row)
         self.assertEqual(self.result(run_id)['outcome'], 'failed')
         self.tick(NOW + 3 * 60 * 60)
         self.assertEqual(self.row(run_id)['status'], 'failed')   # and it stays so
         out = self.run_cli('run', 'wait', run_id, '--timeout', '1')
         self.assertEqual((out.returncode, out.stdout.strip()), (1, f'{run_id} failed: credit_refused'))
+
+    def test_run_latch_a_credit_refusal_under_a_failed_runs_latch_counts(self):
+        self.enable()
+        self.patch_config({'provider': {'health_url': '', 'service': ''}, 'runs': {'max_parallel': 1}})
+        self.account(usage=usage_answer(seven=90))
+        self.tick()
+        first, second, third, fourth = self.queue(4)
+        self.launcher(self.FAILURE)
+        for offset in (1, 2, 3):
+            self.tick(NOW + offset * 60)
+        self.assertEqual(self.latch()['reason'], 'failed_runs')
+        self.assertEqual((self.row(fourth)['status'], self.row(fourth)['attempts']), ('pending', 0))
+        self.refuse()
+        self.tick(NOW + 64 * 60)
+        row = self.row(fourth)
+        self.assertEqual((row['status'], row['attempts'], row['reason']), ('pending', 1, 'credit_refused'), row)
+        self.assertEqual(self.latch()['reason'], 'credit_refused')
+
+    def test_run_latch_a_credit_refusal_without_fresh_state_counts(self):
+        self.enable()
+        self.refuse()
+        stale_latch = {'reason': 'credit_refused', 'since': NOW - 2 * H, 'until': NOW + H}
+
+        def write_corrupt():
+            with open(S.state_file(), 'w') as fh:
+                fh.write('{broken')
+
+        cases = (
+            ('missing', lambda: os.path.exists(S.state_file()) and os.unlink(S.state_file())),
+            ('stale', lambda: S.write(fallback_state(provider_latch=stale_latch),
+                                      NOW - C.DEFAULTS['state_max_age_s'] - 60)),
+            ('corrupt', write_corrupt),
+        )
+        for index, (label, prepare_state) in enumerate(cases):
+            with self.subTest(state=label):
+                run_id = self.add(cwd=self.make_worktree(self.repo, f'tree-state-{index}', f'feature/state-{index}'))
+                os.makedirs(self.state_dir, exist_ok=True)
+                prepare_state()
+                with mock.patch.dict(os.environ, self.env(), clear=True):
+                    RUN.execute(run_id, C.load(), NOW)
+                row = self.row(run_id)
+                self.assertEqual((row['status'], row['attempts'], row['reason']), ('pending', 1, 'credit_refused'), row)
+
+    def test_run_latch_credit_latch_open_reads_only_fresh_credit_refused_latch(self):
+        cfg = cfg_of()
+        self.assertFalse(RUN.credit_latch_open(NOW, cfg))
+        os.makedirs(self.state_dir, exist_ok=True)
+        with open(S.state_file(), 'w') as fh:
+            fh.write('{broken')
+        self.assertFalse(RUN.credit_latch_open(NOW, cfg))
+        credit = {'reason': 'credit_refused', 'since': NOW - 60, 'until': NOW + 3600}
+        S.write(fallback_state(provider_latch=credit), NOW - cfg['state_max_age_s'] - 60)
+        self.assertFalse(RUN.credit_latch_open(NOW, cfg))
+        S.write(fallback_state(provider_latch=None), NOW)
+        self.assertFalse(RUN.credit_latch_open(NOW, cfg))
+        S.write(fallback_state(provider_latch={'reason': 'failed_runs', 'since': NOW - 60, 'until': NOW + 3600}), NOW)
+        self.assertFalse(RUN.credit_latch_open(NOW, cfg))
+        S.write(fallback_state(provider_latch=credit), NOW)
+        self.assertTrue(RUN.credit_latch_open(NOW, cfg))
+        expired = {'reason': 'credit_refused', 'since': NOW - 2 * H, 'until': NOW - 60, 'probe': '20260101-000000-aaaaaa'}
+        S.write(fallback_state(provider_latch=expired), NOW)
+        self.assertTrue(RUN.credit_latch_open(NOW, cfg))
 
     def test_run_latch_the_quota_is_back_clears_the_latch_and_the_next_run_starts(self):
         self.execute_inline()
