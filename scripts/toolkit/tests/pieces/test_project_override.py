@@ -694,6 +694,8 @@ class Command(Base):
         self.assertEqual(self.cli('path', 'stores').stdout.strip(), os.path.join(self.repo, po.DIR, 'stores.json'))
         table = json.loads(self.cli('keys', '--json').stdout)
         self.assertEqual(table['supervision']['free_messages']['class'], 'grant')
+        self.assertEqual(table['fallback-mode']['stay_on_plan']['class'], 'grant')
+        self.assertEqual(table['fallback-mode']['stay_on_plan']['shape'], 'true/false')
         self.assertEqual(self.cli().returncode, 2)
 
     def test_machine_lists_the_entries_that_select_one_project(self):

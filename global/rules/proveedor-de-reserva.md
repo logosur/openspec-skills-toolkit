@@ -7,7 +7,9 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
   muestra. Una sesión recibe un aviso al entrar y contexto en los prompts que escribe el desarrollador.
 
 ## Qué hace una sesión
-- **Excepción:** los proyectos de `plan_projects` (configuración del módulo) siguen en el plan como si no hubiera episodio.
+- **Excepción:** los proyectos de `plan_projects` (configuración del módulo) o con `stay_on_plan: true` aprobado en su
+  override de proyecto (`.claude/toolkit-override/fallback-mode.json`, clase *concede*) siguen en el plan como si no
+  hubiera episodio.
 - **Los avisos automáticos se retienen:** despertares, mensajes, notificaciones y nudges no abren turnos del plan.
   Las señales del vigilante sí lo abren, una vez cada una, tanto si vienen en el texto como si vienen en el fichero de
   salida que nombra el aviso de fin de tarea (solo un fichero de esa misma sesión).

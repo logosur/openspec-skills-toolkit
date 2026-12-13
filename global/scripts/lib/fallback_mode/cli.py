@@ -18,7 +18,7 @@ from . import config as C
 from . import sandbox as B
 from . import decide as D
 from . import notify as N
-from . import paths, provider, reader, redact as R, runs
+from . import paths, plan, provider, reader, redact as R, runs
 from . import state as S
 
 OK, FAILED, USAGE, REFUSED = 0, 1, 2, 3
@@ -189,7 +189,23 @@ def status_data(cfg: dict, now: float) -> dict:
         'run_fail_streak': st.get('run_fail_streak'), 'forced': st.get('forced') if S.forced_in_force(st, now) else None,
         'in_fallback': S.in_fallback(st, now), 'launcher_error': B.error(),
         'credential_rejected': S.credential_rejected(),
+        'plan_projects': plan.entries(cfg.get('plan_projects')),
     }
+
+
+SOURCE_LABELS = {
+    plan.SOURCE_MACHINE: 'machine list',
+    plan.SOURCE_OVERRIDE: 'project override',
+}
+
+
+def plan_project_label(row: dict) -> str:
+    sources = ', '.join(SOURCE_LABELS.get(src, src) for src in row['sources'])
+    return f'{row["project"]} ({sources})'
+
+
+def plan_projects_text(rows: list[dict]) -> str:
+    return 'plan projects: ' + ', '.join(plan_project_label(row) for row in rows)
 
 
 def credential_text(rejected: dict) -> str:
@@ -266,6 +282,8 @@ def status_line(s: dict) -> str:
     if s['forced']:
         scope = f', session {s["forced"]["session"]}' if s['forced'].get('session') else ''
         parts.append(f'forced until {stamp(s["forced"]["until"])}{scope}')
+    if s.get('plan_projects'):
+        parts.append(plan_projects_text(s['plan_projects']))
     return 'fallback-mode: ' + '; '.join(parts)
 
 
@@ -277,6 +295,8 @@ def cmd_status(args, cfg, now):
         line += ''.join('; ' + credential_text(row) for row in S.rejections(s['credential_rejected']))
     if s['launcher_error']:
         line += f'; sandbox launcher refused: {s["launcher_error"]}'
+    if s.get('plan_projects') and 'plan projects:' not in line:
+        line += '; ' + plan_projects_text(s['plan_projects'])
     print(json.dumps(s, indent=2, sort_keys=True) if args.json else line)
     return OK
 
@@ -429,8 +449,19 @@ def cmd_doctor(args, cfg, now):
                fails=needed)
     report(os.path.isfile(os.path.join(paths.claude_dir(), 'scripts', LAUNCHER)), f'launcher scripts/{LAUNCHER} installed')
     context_report(C.for_provider(cfg, C.names(cfg)[0]) if C.explicit(cfg) else cfg, report)   # counts each failing line
+    plan_report(cfg)
     print('fallback-mode doctor: ' + ('all good' if not problems else f'{len(problems)} problem(s)'))
     return OK if not problems else FAILED
+
+
+def plan_report(cfg: dict) -> None:
+    """Report which projects stay on the plan during an episode and where each comes from."""
+    rows = plan.entries(cfg.get('plan_projects'))
+    if not rows:
+        print('ok    plan projects: none')
+        return
+    for row in rows:
+        print(f'ok    plan project: {plan_project_label(row)}')
 
 
 def context_report(cfg: dict, report) -> list[str]:

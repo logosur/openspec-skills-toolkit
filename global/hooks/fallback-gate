@@ -180,8 +180,9 @@ def project_excluded(cwd, cfg):
 
 
 def plan_project(cwd, cfg):
-    """Whether the session's project stays on the plan during an episode (`plan_projects`, a name or a path): this gate
-    leaves its sessions alone. Any doubt answers False, the ordinary episode behaviour."""
+    """Whether the session's project stays on the plan during an episode (via `plan_projects` or an approved
+    `stay_on_plan` project override): this gate leaves its sessions alone. Any doubt answers False, the ordinary
+    episode behaviour."""
     try:
         from fallback_mode import plan
         return plan.plan_project(cwd, cfg.get('plan_projects'))
@@ -400,18 +401,19 @@ def _recipient_projects(to, tool, own_sid, plan_mod):
 
 
 def message_to_plan_project(tool, tool_input, session, cfg):
-    """True only when the recipient of `SendMessage` / `*send_message` resolves cleanly to session(s) whose project is
-    listed in `plan_projects`. Any doubt, ambiguity or error returns False."""
+    """True only when the recipient of `SendMessage` / `*send_message` resolves cleanly to session(s) whose project
+    stays on the plan (via `plan_projects` or an approved `stay_on_plan` project override). Any doubt, ambiguity or
+    error returns False."""
     try:
         from fallback_mode import plan
         listed = plan.clean(cfg.get('plan_projects'))
-        if not listed:
+        if not plan.any_plan_project(listed):
             return False
         to = message_recipient(tool, tool_input)
         if not to:
             return False
         projects = _recipient_projects(to, tool, session, plan)
-        return bool(projects) and all(plan.matches(project, listed) for project in projects)
+        return bool(projects) and all(plan.plan_project(project, listed) for project in projects)
     except Exception:
         return False
 
@@ -906,7 +908,8 @@ def desktop_decision(payload, cfg, current):
                            'and the decision panel waits for after the episode.' + waiting_sentence(current, cfg), 'delegation')
                 elif is_message:
                     refuse('A message would wake another session for a turn on the plan, and that turn is held anyway: '
-                           'during an episode no message goes to a session outside plan_projects.'
+                           'during an episode no message goes to a session outside plan_projects or an approved '
+                           'stay_on_plan override.'
                            + waiting_sentence(current, cfg), 'delegation')
                 else:
                     refuse(f'Fallback mode does not start subagents or app sessions on the plan; use {RUN_ADD} instead.'

@@ -8,8 +8,9 @@
     divide el repositorio): valen en cuanto están escritas;
   - *decide la supervisora* (una decisión operativa del proyecto con su motivo): vale en cuanto está escrita; la toma
     la supervisora del proyecto (sin supervisora, la propia sesión) y nunca se le pide al dueño;
-  - *concede* (pide más: una exención de un control, permisos de una rutina, escribir a otras sesiones sin diálogo):
-    solo vale mientras el dueño de la máquina haya aprobado ese fichero exacto;
+  - *concede* (pide más: una exención de un control, permisos de una rutina, escribir a otras sesiones sin diálogo,
+    seguir en el plan durante un episodio de reserva): solo vale mientras el dueño de la máquina haya aprobado ese
+    fichero exacto;
   - *concede entrada a entrada* (lo decidió el dueño: qué workflow de GitHub Actions sigue siendo
     automático): la supervisora declara cada entrada con su motivo, pero cada una solo vale cuando el dueño la aprueba.
     Una entrada nueva o cambiada espera su aprobación sin quitar las ya aprobadas ni las demás concesiones del fichero;
