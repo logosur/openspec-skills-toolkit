@@ -297,9 +297,8 @@ def skill_supervisors(after_s=None, now=None):
         owner = store.read(key)
         if not owner or not owner.get('session_id'):
             continue
-        project_paused = bool(providers.pause_of(owner.get('checkout')))
-        paused = project_paused or bool(providers.fallback_of(project=owner.get('checkout')))
-        changed = lint.skill_newer(owner, include_scripts=project_paused)
+        paused = bool(providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout')))
+        changed = lint.skill_newer(owner, include_scripts=lint.broad_reload(owner.get('checkout')))
         if changed is None or now - changed <= after_s or util.age_seconds(owner.get('started')) <= after_s:
             continue
         out.append((key, owner, changed, paused))
@@ -338,7 +337,7 @@ def plan_skill(data, now, owners, excluded, lines, targets, after_s=None):
         if key in excluded:
             wanted.add(key)    # named by another reason this run: its skill entry (if any) is kept as it is
             continue
-        broad = bool(providers.pause_of(owner.get('checkout')))
+        broad = lint.broad_reload(owner.get('checkout'))
         if broad not in digests:
             digests[broad] = lint.reload_digest(include_scripts=broad)
         digest = digests[broad]

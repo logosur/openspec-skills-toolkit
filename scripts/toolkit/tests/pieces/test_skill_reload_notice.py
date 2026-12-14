@@ -290,6 +290,21 @@ class ScriptOnlyReviveSplitTest(Base):
         r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--skill-seen')
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_paused_project_in_a_fallback_episode_is_judged_by_text_only(self):
+        self.pause()
+        script = os.path.join(self.home, '.claude', 'scripts', 'fallback-mode')
+        os.makedirs(os.path.dirname(script), exist_ok=True)
+        with open(script, 'w') as fh:
+            fh.write('# test double: only its presence matters\n')
+        state = os.path.join(self.home, '.claude', 'state', 'fallback-mode')
+        os.makedirs(state, exist_ok=True)
+        with open(os.path.join(state, 'state.json'), 'w') as fh:
+            json.dump({'mode': 'fallback', 'episode': 4, 'written_at': time.time()}, fh)
+        self.write_aged(self.watch_py, '# watch v2\n', minutes=20)
+        self.assertEqual(self.skill_targets(self.plan()), [])
+        r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--skill-seen')
+        self.assertEqual(r.returncode, 0, r.stderr)
+
     def test_active_project_is_not_notified_by_revive_on_script_only_or_other_skill_change(self):
         self.write_aged(self.watch_py, '# watch v2\n', minutes=20)
         self.write_aged(self.other_skill, '# other v2\n', minutes=20)

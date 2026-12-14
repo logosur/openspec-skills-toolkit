@@ -299,11 +299,11 @@ def cmd_beat(args):
     # before the flock: the transcript scan reads a file of up to hundreds of MB, and it does not need the lock.
     # What gets recorded as seen (the skill's mtime and the content digests) is read once, here and before the proof,
     # never again inside the lock: a file changed after the proof must still read as unseen.
-    paused_project = bool(providers.pause_of(project.get('checkout'))) if args.skill_seen else False
+    broad = lint.broad_reload(project.get('checkout')) if args.skill_seen else False
     seen_mtime = lint.skill_mtime() if args.skill_seen else None
     seen_hash = lint.reload_digest(include_scripts=True) if seen_mtime is not None else None
     seen_text_hash = lint.reload_digest(include_scripts=False) if seen_mtime is not None else None
-    proof = ((lint.skill_load_proof(args.session, include_scripts=True) if paused_project
+    proof = ((lint.skill_load_proof(args.session, include_scripts=True) if broad
               else lint.skill_load_proof(args.session)) if seen_mtime is not None else None)
     # also before the flock: the usage answer may come from the network (cached for a couple of minutes)
     has_usage = providers.account_has_usage() if args.state == 'paused' and not third_party else None
@@ -362,7 +362,7 @@ def cmd_beat(args):
                 store.write(project['key'], owner)
                 if refused_pause:
                     print(pause_refusal(project['key'], owner), file=sys.stderr)
-                print(skill_seen_refusal(project['key'], args.session, when, include_scripts=paused_project), file=sys.stderr)
+                print(skill_seen_refusal(project['key'], args.session, when, include_scripts=broad), file=sys.stderr)
                 return SKILL_NOT_LOADED
             mtime = seen_mtime
             if mtime is not None:

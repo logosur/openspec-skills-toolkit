@@ -4,7 +4,7 @@ import os
 import re
 from datetime import datetime
 
-from . import census, lock as lock_mod, reloaddigest, settings, transcripts, util
+from . import census, lock as lock_mod, providers, reloaddigest, settings, transcripts, util
 
 
 def skill_file():
@@ -45,6 +45,13 @@ def script_reload_globs():
     """Globs of supervisor-lock and its libraries: changes here rearm a running watcher instead of reloading the skill."""
     value = os.environ.get('SUPERVISOR_SCRIPT_GLOBS')
     return [p for p in value.split(os.pathsep) if p] if value else list(settings.SCRIPT_RELOAD_GLOBS)
+
+
+def broad_reload(checkout):
+    """Whether the broad check (scripts included) applies: a project the developer paused, whose watcher holds and
+    cannot hear `WATCHER_REARM`. Not during a fallback episode that holds it too: nothing wakes it for a script change
+    then."""
+    return bool(providers.pause_of(checkout) and not providers.fallback_of(project=checkout))
 
 
 def reload_floor(include_scripts=False):
