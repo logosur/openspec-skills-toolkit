@@ -313,15 +313,19 @@ def plan_recycled(data, now, recycled, lines, targets):
 # paused project's watcher holds and nothing else reaches it. `revive` therefore names, with its own reason `skill`, every
 # lock whose proof of having read the skill is older than the change by more than SKILL_RELOAD_AFTER_S (and whose lock is
 # older than that too), paused projects included, once per skill version and lock: the text is a reload and nothing else,
-# it is never a resumption (the pause brake of project-pause lets exactly this planned text through).
+# it is never a resumption (the pause brake of project-pause lets exactly this planned text through). A project a
+# fallback episode holds without a pause of the developer gets the episode's own text: the pause is his decision, the
+# episode is not, and inside it the check is text-only, so the notice names neither the scripts nor a resume order.
 SKILL_RELOAD_AFTER_S = settings.SKILL_RELOAD_AFTER_MIN * 60
 
 
 def skill_supervisors(after_s=None, now=None):
-    """[(key, owner, changed_at, paused)] of every lock whose owner has not reloaded the skill within `after_s` s of
-    its last change. Active projects use the text-only check (supervisa-sesiones skill files, global rules, config);
-    paused projects keep the old broad check (including supervisor-lock scripts, owner's standing order).
-    A lock younger than `after_s` is left to its own first reading. Paused projects are included, with paused=True."""
+    """[(key, owner, changed_at, paused, fallback)] of every lock whose owner has not reloaded the skill within
+    `after_s` s of its last change. Active projects use the text-only check (supervisa-sesiones skill files, global
+    rules, config); paused projects keep the old broad check (including supervisor-lock scripts, owner's standing
+    order) outside a fallback episode, which holds that check too. A lock younger than `after_s` is left to its own
+    first reading. A paused project is included with paused=True; a project a fallback episode holds instead carries
+    the episode state in `fallback` (a paused project never does: its text stays the pause's own)."""
     after_s = SKILL_RELOAD_AFTER_S if after_s is None else after_s
     now = time.time() if now is None else now
     store = lock_mod.Store()
@@ -331,15 +335,22 @@ def skill_supervisors(after_s=None, now=None):
         owner = store.read(key)
         if not owner or not owner.get('session_id'):
             continue
-        paused = bool(providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout')))
+        checkout = owner.get('checkout')
+        paused, fallback = bool(providers.pause_of(checkout)), providers.fallback_of(project=checkout)
+        if paused:
+            fallback = None
         changed = lint.skill_newer(owner, include_scripts=lint.broad_reload(owner.get('checkout')))
         if changed is None or now - changed <= after_s or util.age_seconds(owner.get('started')) <= after_s:
             continue
-        out.append((key, owner, changed, paused))
+        out.append((key, owner, changed, paused, fallback))
     return out
 
 
-def skill_text(owner, changed_at, paused):
+def skill_text(owner, changed_at, paused, fallback=None):
+    """The reload notice of the reason `skill`. `paused`: the developer paused the project, so the broad check named
+    the scripts too. `fallback`: a fallback episode holds it instead (never both), and inside an episode the check is
+    text-only, so the notice names the episode, not a pause nor the scripts. Neither: an active project. The paused
+    and the fallback text ask to reload and nothing else; the active one resumes the cycle."""
     since = time.strftime('%H:%M', time.localtime(changed_at))
     sid = owner.get('session_id')
     project = subprojects.lock_project_name(owner)
@@ -356,6 +367,12 @@ def skill_text(owner, changed_at, paused):
                 'No reanudes el proyecto, no lances ni escribas a otras sesiones, no toques rutinas ni retomes trabajo: la '
                 'reanudación es decisión suya, con `project-pause resume --order`. Cuando termines de recargar, '
                 f'termina el turno; tu vigilante ({rearm(owner)}) duerme durante la pausa.')
+    if fallback:
+        return (head + f'El proyecto sigue en modo fallback (episodio {fallback.get("episode", 0)}), no en pausa, y este '
+                f'aviso NO termina el episodio. Solo recarga: {reload} '
+                'No reanudes ni retomes trabajo, no lances ni escribas a otras sesiones, no toques rutinas: la revisión '
+                'vuelve sola con FALLBACK_END cuando acabe el episodio. Cuando termines de recargar, termina el turno; '
+                f'tu vigilante ({rearm(owner)}) aguanta armado el resto del episodio.')
     return (head + f'Ahora: {reload} Después sigue tu ciclo desde donde lo dejaste, sin repetir lo hecho; si tu vigilante '
             f'no está armado, vuelve a armarlo ({rearm(owner)}).')
 
@@ -367,10 +384,11 @@ def plan_skill(data, now, owners, excluded, lines, targets, after_s=None):
     delivered (or queued) the entry is kept and not planned again until the version changes."""
     wanted = set()
     digests = {}
-    for key, owner, changed, paused in owners:
+    for key, owner, changed, paused, fallback in owners:
         if key in excluded:
             wanted.add(key)    # named by another reason this run: its skill entry (if any) is kept as it is
             continue
+        held = paused or bool(fallback)   # a pause or an episode holds the lock: the notice only asks to reload
         broad = lint.broad_reload(owner.get('checkout'))
         if broad not in digests:
             digests[broad] = lint.reload_digest(include_scripts=broad)
@@ -386,7 +404,7 @@ def plan_skill(data, now, owners, excluded, lines, targets, after_s=None):
         entry = data.get(key) or {}
         if entry.get('kind') != 'skill' or entry.get('session') != sid or entry.get('incident') != digest:
             entry = {'session': sid, 'kind': 'skill', 'incident': digest, 'attempts': 0}
-        tag = 'paused' if paused else 'active'
+        tag = 'paused' if held else 'active'
         if entry.get('delivery') in ('delivered', 'queued'):
             lines.append(f'DONE-SKILL {sid} {key} {tag}: told once for this version, not told again')
         elif entry['attempts'] >= REVIVE_MAX_ATTEMPTS:
@@ -397,10 +415,10 @@ def plan_skill(data, now, owners, excluded, lines, targets, after_s=None):
             entry['attempts'] += 1
             entry['planned_at'] = now
             entry.pop('delivery', None)
-            message = skill_text(owner, changed, paused)
+            message = skill_text(owner, changed, paused, fallback)
             entry['message_len'] = len(message.strip())   # the pause brake compares the text inside the message (lib/session_message.py)
             targets.append({'session_id': sid, 'project': subprojects.lock_project_name(owner, key), 'key': key,
-                            'reason': 'skill', 'paused': paused, 'changed_at': time.strftime('%H:%M', time.localtime(changed)),
+                            'reason': 'skill', 'paused': held, 'changed_at': time.strftime('%H:%M', time.localtime(changed)),
                             'attempt': entry['attempts'], 'message': message})
             util.hook_log('revive.log', f'PLAN-SKILL {key} {sid} {tag} attempt={entry["attempts"]}')
         data[key] = entry

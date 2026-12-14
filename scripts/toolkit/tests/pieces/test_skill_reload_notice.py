@@ -305,6 +305,29 @@ class ScriptOnlyReviveSplitTest(Base):
         r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--skill-seen')
         self.assertEqual(r.returncode, 0, r.stderr)
 
+    def test_a_fallback_episode_that_holds_a_project_not_paused_names_the_episode_not_the_scripts(self):
+        script = os.path.join(self.home, '.claude', 'scripts', 'fallback-mode')
+        os.makedirs(os.path.dirname(script), exist_ok=True)
+        with open(script, 'w') as fh:
+            fh.write('# test double: only its presence matters\n')
+        state = os.path.join(self.home, '.claude', 'state', 'fallback-mode')
+        os.makedirs(state, exist_ok=True)
+        with open(os.path.join(state, 'state.json'), 'w') as fh:
+            json.dump({'mode': 'fallback', 'episode': 4, 'written_at': time.time()}, fh)
+        with open(os.path.join(self.config, 'fallback-mode.json'), 'w') as fh:   # another project stays on the plan
+            json.dump({'plan_projects': ['otro-proyecto']}, fh)
+        self.write_aged(self.rule, '# rule v2\n', minutes=20)   # a text change: the only kind an episode lets name it
+        (target,) = self.skill_targets(self.plan())
+        self.assertTrue(target['paused'])
+        text = target['message']
+        self.assertIn('modo fallback (episodio 4)', text)
+        self.assertIn('Solo recarga', text)
+        self.assertIn('supervisor-lock beat --session local_sup --skill-seen', text)
+        self.assertIn('FALLBACK_END', text)
+        self.assertNotIn('pausa por orden del desarrollador', text)   # that is the paused project's text
+        self.assertNotIn('project-pause resume', text)
+        self.assertNotIn('supervisor-lock', text.split('\n\n', 1)[0])   # inside an episode the check is text-only
+
     def test_active_project_is_not_notified_by_revive_on_script_only_or_other_skill_change(self):
         self.write_aged(self.watch_py, '# watch v2\n', minutes=20)
         self.write_aged(self.other_skill, '# other v2\n', minutes=20)
