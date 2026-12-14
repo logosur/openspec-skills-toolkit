@@ -396,11 +396,27 @@ IDLE_BLOCK_EVERY_S = 30 * 60
 _WAIT_ONLY = ('supervisor-lock wait', 'heavy-job', 'cloud-tests wait', 'cloud-tests request', 'sleep ')
 
 
-def idle_block(owner, local, payload):
+def idle_stamp_path(owner):
+    return os.path.join(util.home(), 'backlog', (owner.get('key') or 'lock') + '.idle-blocked')
+
+
+def _idle_state(work):
+    """{change id: open task count} for the unparked open work: never reads task wording."""
+    return {str(w['id']): int(w['open']) for w in work}
+
+
+def _idle_state_equal(saved, current):
+    return (isinstance(saved, dict) and len(saved) == len(current)
+            and all(isinstance(saved.get(k), int) and not isinstance(saved.get(k), bool) and saved[k] == v
+                    for k, v in current.items()))
+
+
+def idle_block(owner, local, payload, now=None):
     """Stop-hook reason for a supervisor in a cycle when nobody is working (no busy session of the project, no
     subagent or command of its own other than waits) while changes with open tasks are left; '' otherwise. A
     supervisor that reports a wait (the machine queue, a test, a child session) instead of launching what does not
-    depend on it is idle. At most once per IDLE_BLOCK_EVERY_S per lock."""
+    depend on it is idle. At most once per IDLE_BLOCK_EVERY_S per lock while the open changes and their open task
+    counts stay identical; any change in them blocks again at once."""
     try:
         if on_guard(owner) or (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))):
             return ''
@@ -413,11 +429,19 @@ def idle_block(owner, local, payload):
             text = ' '.join(str(task.get(f) or '') for f in ('command', 'description'))
             if str(task.get('type') or '').lower() != 'shell' or not any(w in text for w in _WAIT_ONLY):
                 return ''  # a subagent, or a command that is not a wait: somebody is working
-        stamp = os.path.join(util.home(), 'backlog', (owner.get('key') or 'lock') + '.idle-blocked')
-        if time.time() - util.file_mtime(stamp) < IDLE_BLOCK_EVERY_S:
-            return ''
-        work, _ = backlog_state(owner.get('key'), owner.get('checkout'), project=owner_scope(owner))
+        now = time.time() if now is None else now
+        stamp = idle_stamp_path(owner)
+        work, _ = backlog_state(owner.get('key'), owner.get('checkout'), now=now, project=owner_scope(owner))
         if not work:
+            try:
+                os.remove(stamp)
+            except OSError:
+                pass
+            return ''
+        state = _idle_state(work)
+        prev = util.read_json(stamp, None)
+        last = util.num(prev.get('at')) if isinstance(prev, dict) else None
+        if last is not None and 0 <= now - last < IDLE_BLOCK_EVERY_S and _idle_state_equal(prev.get('state'), state):
             return ''
         project = projects.project_of_lock(owner)
         mine = {local, owner.get('session_id')}
@@ -428,8 +452,7 @@ def idle_block(owner, local, payload):
                 continue
             if row.get('live') and row.get('status') == 'busy':
                 return ''
-        os.makedirs(os.path.dirname(stamp), exist_ok=True)
-        open(stamp, 'w').close()
+        util.write_json_atomic(stamp, {'at': now, 'state': state})
         listed = '; '.join(f'{w["id"]} ({w["open"]}; «{w["first"][:80]}»)' for w in work[:6])
         more = f' y {len(work) - 6} más' if len(work) > 6 else ''
         return (f'Antes de terminar el turno: en {owner.get("project")} no trabaja nadie ahora mismo (ninguna sesión del '
