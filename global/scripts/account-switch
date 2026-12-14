@@ -176,19 +176,25 @@ _SWITCH = _toolkit_config("supervision", {"account_switch_marker": "[cambio de c
 _REMOTE_DEFAULTS = {"recent_h": 72, "max_per_switch": 6, "per_pass": 2, "pass_min": 2, "need_pct": 3, "loop_min": 15,
                     "skip_on_small_plan": True}
 _SIDEBAR_DEFAULTS = {"apply_grace_min": 30, "claim_min": 15}
+_RESUME_ADMISSION_DEFAULTS = {"enabled": True, "low_cap_plans": ["pro"], "first_wave_max": 2, "wave_every_min": 10,
+                              "stop_at_five_hour_pct": 60, "cold_start_min": 15}
 _MACHINE = _toolkit_config("account-switch", {"task_cwd": "~", "task_name": "Reanudar las sesiones tras un cambio de cuenta",
-                                              "remote": dict(_REMOTE_DEFAULTS), "sidebar": dict(_SIDEBAR_DEFAULTS)})
+                                              "remote": dict(_REMOTE_DEFAULTS), "sidebar": dict(_SIDEBAR_DEFAULTS),
+                                              "resume_admission": dict(_RESUME_ADMISSION_DEFAULTS)})
 
 
 def _sub_config(name, defaults):
-    """One object of the account-switch piece (`remote`, `sidebar`): each of its keys whose value has the default's type
-    (true/false for a switch, a number >= 0 for the rest) over the default. A wrong value never raises."""
+    """One object of the account-switch piece (`remote`, `sidebar`, `resume_admission`): each of its keys whose value
+    has the default's type (true/false for a switch, list of non-empty strings, or a number >= 0 for the rest) over the
+    default. A wrong value never raises."""
     got = _MACHINE.get(name) if isinstance(_MACHINE.get(name), dict) else {}
     out = {}
     for key, default in defaults.items():
         value = got.get(key)
         if isinstance(default, bool):
             ok = isinstance(value, bool)
+        elif isinstance(default, list):
+            ok = isinstance(value, list) and all(isinstance(x, str) and x.strip() for x in value)
         else:
             ok = isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
         out[key] = value if ok else default
@@ -197,6 +203,7 @@ def _sub_config(name, defaults):
 
 REMOTE = _sub_config("remote", _REMOTE_DEFAULTS)     # admission of the "remote" wakes, see remote-next
 SIDEBAR = _sub_config("sidebar", _SIDEBAR_DEFAULTS)  # who applies the sidebar plan and when he is told
+RESUME_ADMISSION = _sub_config("resume_admission", _RESUME_ADMISSION_DEFAULTS)  # plan/quota admission for resume waves
 APP_SESSIONS = os.environ.get("ACCOUNT_SWITCH_APP_SESSIONS") or os.path.join(HOME, ".config", "Claude",
                                                                              "claude-code-sessions")
 # The app's own log: one line per session it closes, "<local time> [info] [CCD] Session local_<id> torn down with N live
@@ -1247,6 +1254,143 @@ def plan_warning():
     return ""
 
 
+REVIVE_SWITCH_WINDOW_S = 30 * 60
+
+
+def is_low_cap_plan(org_type):
+    """True when `org_type` matches one of `resume_admission.low_cap_plans` (case-insensitive), or is unknown."""
+    kind = (org_type or "").strip().lower()
+    if not kind:
+        return True
+    for plan in RESUME_ADMISSION["low_cap_plans"]:
+        p = plan.strip().lower()
+        if not p:
+            continue
+        if p == "pro":
+            if "pro" in kind and "max" not in kind:
+                return True
+        elif p in kind:
+            return True
+    return False
+
+
+def destination_quota():
+    """Read the destination account's plan and 5-hour usage from the same sources as usage-watch/fallback-mode
+    (`cli_profile` and `usage`). Returns (low_cap, org_type, five_hour_pct). Without a usage reading, treats the
+    account as low-cap so a cold resume never floods an unknown quota."""
+    org, _email = cli_profile()
+    org_type = (org or {}).get("organization_type") or ""
+    data = usage()
+    five_hour_pct = None
+    if isinstance(data, dict):
+        window = data.get("five_hour") or {}
+        val = window.get("utilization")
+        if isinstance(val, (int, float)) and not isinstance(val, bool):
+            five_hour_pct = float(val)
+    if five_hour_pct is None or not org_type:
+        return True, org_type, five_hour_pct
+    return is_low_cap_plan(org_type), org_type, five_hour_pct
+
+
+def _is_supervisor_row(row, roles=None):
+    if row.get("kind") == "watcher":
+        return True
+    if roles is None:
+        roles = lock_roles()
+    return row.get("sessionId") in roles
+
+
+def admit_resume(event):
+    """Plan and 5-hour quota admission for non-remote resume notices (2026-12-13).
+    On non-low-cap plans (e.g. Max) with a usage reading, or when disabled, all sessions are admitted as before.
+    On low-cap plans (or without a usage reading), admits up to `first_wave_max` per wave (supervisors first), spaced
+    by `wave_every_min`, and opens no new wave once 5-hour usage reaches `stop_at_five_hour_pct`. Deferred rows keep
+    `resume_deferred: True` and `resume_why: "cupo"` so they stay visible in `mine`/`brief` and `audit` does not count
+    them as a difference. Returns True when `event` changed."""
+    if not event or not isinstance(event.get("sessions"), list):
+        return False
+    rows = [s for s in event["sessions"] if s.get("kind") != "remote"]
+    before = json.dumps({"rows": rows, "admission": event.get("admission")}, sort_keys=True)
+    if not RESUME_ADMISSION["enabled"]:
+        for s in rows:
+            s.pop("resume_deferred", None)
+            s.pop("resume_why", None)
+        event["admission"] = {"enabled": False, "low_cap": False, "admitted": [s["sessionId"] for s in rows],
+                              "admitted_cli": [s.get("cliSessionId") for s in rows if s.get("cliSessionId")],
+                              "checked_at": now()}
+        return json.dumps({"rows": rows, "admission": event.get("admission")}, sort_keys=True) != before
+    low_cap, org_type, five_hour_pct = destination_quota()
+    if not low_cap:
+        for s in rows:
+            s.pop("resume_deferred", None)
+            s.pop("resume_why", None)
+        event["admission"] = {"enabled": True, "low_cap": False, "plan": org_type or None,
+                              "five_hour_pct": five_hour_pct, "checked_at": now(),
+                              "admitted": [s["sessionId"] for s in rows],
+                              "admitted_cli": [s.get("cliSessionId") for s in rows if s.get("cliSessionId")]}
+        return json.dumps({"rows": rows, "admission": event.get("admission")}, sort_keys=True) != before
+    adm = dict(event.get("admission") or {})
+    admitted = list(adm.get("admitted") or [])
+    admitted_set = set(admitted)
+    wave = int(adm.get("wave") or 0)
+    wave_at = float(adm.get("wave_at") or 0)
+    stop_pct = float(RESUME_ADMISSION["stop_at_five_hour_pct"])
+    wave_max = int(RESUME_ADMISSION["first_wave_max"])
+    wave_every = float(RESUME_ADMISSION["wave_every_min"]) * 60
+    t = now()
+    pct_blocked = five_hour_pct is not None and five_hour_pct >= stop_pct
+    can_open_wave = (not pct_blocked) and (wave == 0 or (t - wave_at) >= wave_every)
+    room = wave_max if can_open_wave else (max(0, wave_max - len(admitted)) if (not pct_blocked and wave == 1) else 0)
+    if room > 0:
+        roles = lock_roles()
+        candidates = [s for s in rows if s["sessionId"] not in admitted_set and not settled(s, event["at"])]
+        candidates.sort(key=lambda s: (0 if _is_supervisor_row(s, roles) else 1, s.get("kind") != "watcher",
+                                       s.get("title") or ""))
+        picked = candidates[:room]
+        for s in picked:
+            admitted.append(s["sessionId"])
+            admitted_set.add(s["sessionId"])
+        if can_open_wave and (picked or wave == 0):
+            wave += 1
+            wave_at = t
+    admitted_cli = [s.get("cliSessionId") for s in rows if s["sessionId"] in admitted_set and s.get("cliSessionId")]
+    for s in rows:
+        if s["sessionId"] in admitted_set:
+            s.pop("resume_deferred", None)
+            s.pop("resume_why", None)
+        else:
+            s["resume_deferred"] = True
+            s["resume_why"] = "cupo"
+    event["admission"] = {"enabled": True, "low_cap": True, "plan": org_type or None,
+                          "five_hour_pct": five_hour_pct, "checked_at": t, "wave": wave, "wave_at": wave_at,
+                          "pct_blocked": pct_blocked, "admitted": admitted, "admitted_cli": admitted_cli}
+    return json.dumps({"rows": rows, "admission": event.get("admission")}, sort_keys=True) != before
+
+
+def revive_admission_cap(now_ts=None):
+    """For `supervisor-lock revive`: when an account switch happened in the last 30 min, return (cap, note) where
+    `cap` is None (no extra cap) or an int >= 0 (max supervisors to wake in this pass). Never raises."""
+    if not RESUME_ADMISSION["enabled"]:
+        return None, None
+    event = load(EVENT, None)
+    if not isinstance(event, dict) or not event.get("at"):
+        return None, None
+    t = now() if now_ts is None else now_ts
+    age = t - float(event["at"])
+    if age < 0 or age > REVIVE_SWITCH_WINDOW_S:
+        return None, None
+    low_cap, org_type, five_hour_pct = destination_quota()
+    if not low_cap:
+        return None, None
+    stop_pct = float(RESUME_ADMISSION["stop_at_five_hour_pct"])
+    if five_hour_pct is not None and five_hour_pct >= stop_pct:
+        return 0, (f"HOLD account switch {int(age // 60)} min ago on {org_type or 'unknown'} plan at "
+                   f"{int(round(five_hour_pct))}% 5h usage (>= {int(stop_pct)}%): no supervisors woken")
+    cap = int(RESUME_ADMISSION["first_wave_max"])
+    return cap, (f"CAP account switch {int(age // 60)} min ago on {org_type or 'unknown'} plan: "
+                 f"at most {cap} supervisor(s) woken per pass")
+
+
 def has_routines():
     """The routines engine (~/.claude/scripts/routines) is optional; without it there is no routines token to move."""
     return os.access(ROUTINES, os.X_OK)
@@ -1444,6 +1588,10 @@ def cmd_on_switch(args):
             late = load(EVENT, {})
             if late.get("id") == event["id"]:
                 late["small_plan"] = bool(warning)   # remote_blocked(): no cold wakes on a plan that gives little
+                low_cap, org_type, _pct = destination_quota()
+                late["low_cap_plan"] = low_cap
+                if org_type:
+                    late["plan"] = org_type
                 if missing is not None:
                     late["connectors_missing"] = missing
                 save(EVENT, late)
@@ -1968,6 +2116,7 @@ def claim(sid, mode=None, force=False, rescue=False):
             event["done"] = True
             save(EVENT, event)
             return None
+        admit_resume(event)
         event.update(claimed_by=sid, claimed_at=now())
         save(EVENT, event)
     return event
@@ -2087,6 +2236,12 @@ def steps(event, scheduled=False):
                  "sesión no está en Bypass permissions (comprobado el 2026-11-04). Si te pasa, reinténtalo una vez "
                  "pasado un minuto; si sigue igual, dile al desarrollador en una línea que ponga esta sesión en Bypass "
                  "permissions y vuelve a enviarlas. No las des por perdidas.")
+    deferred = [s for s in event.get("sessions") or [] if s.get("kind") != "remote" and s.get("resume_deferred")]
+    if deferred:
+        lines.append("Admisión por cupo: " + str(len(deferred)) + " sesiones quedan en estado «aplazada: cupo» "
+                     "(no enviarlas todavía; salen en olas siguientes):")
+        for s in deferred:
+            lines.append(f"  - {s.get('title') or '?'} ({s['sessionId']}) · aplazada: {s.get('resume_why') or 'cupo'}")
     step = connectors_step(event.get("connectors_missing") or [], scheduled)
     if step:
         lines.append("3. " + step)
@@ -2201,12 +2356,35 @@ def cmd_mine(args):
         return 1
     own = cli_of(caller_id(args).removeprefix("scheduled-task:"))
     event = refreshed_event(own) or event   # sessions the app log reported after the list was made
+    if "admission" in event:
+        with locked():
+            live = load(EVENT, None)
+            if live and live.get("id") == event.get("id"):
+                if admit_resume(live):
+                    save(EVENT, live)
+                event = live
+    else:
+        admit_resume(event)
     head = f"Sí: el aviso es tuyo hasta las {hhmm(event['claimed_at'] + CLAIM_WINDOW)}."
     left = [s for s in event["sessions"] if s.get("kind") != "remote" and not settled(s, event["at"])]
+    admitted_left = [s for s in left if not s.get("resume_deferred")]
+    deferred_left = [s for s in left if s.get("resume_deferred")]
     queued = len(remote_queue(event))
     later = (f" Después, y antes de `done` (con el cambio terminado, el control de mensajes los rechaza), {queued} que "
              f"solo perdieron el Remote Control: {REMOTE_LOOP}" if queued else "")
-    if not left:
+    deferred_block = []
+    if deferred_left:
+        deferred_block.append("Aplazadas por cupo (no enviar ahora, salen en la siguiente ola):")
+        for s in deferred_left:
+            deferred_block.append(f"- {s.get('title') or '?'} ({s['sessionId']}) · aplazada: "
+                                  f"{s.get('resume_why') or 'cupo'}")
+    if not admitted_left:
+        if deferred_block:
+            print(head + " Ninguna sesión admitida en esta ola.")
+            print("\n".join(deferred_block))
+            if later:
+                print(later.strip())
+            return 0
         if later:
             print(head + " No falta ninguna de las paradas." + later + " Al acabar, ejecuta "
                   "`~/.claude/scripts/account-switch done`.")
@@ -2214,7 +2392,9 @@ def cmd_mine(args):
             print(head + " No falta ninguna: ejecuta `~/.claude/scripts/account-switch done`.")
         return 0
     print(head + " Faltan:")
-    print("\n".join(send_blocks(left)))
+    print("\n".join(send_blocks(admitted_left)))
+    if deferred_block:
+        print("\n".join(deferred_block))
     if later:
         print(later.strip())
     return 0
@@ -2701,8 +2881,11 @@ def audit_resumed(event):
     if not event.get("done") and not event_expired(event):
         return _check("resumed", title, "unknown", ["el cambio aún no ha terminado de reanudarlas"])
     since = event.get("claimed_at") or event["at"]
-    details, unknown = [], []
+    details, unknown, deferred = [], [], []
     for s in event.get("sessions") or []:
+        if s.get("resume_deferred"):
+            deferred.append(f"aplazada ({s.get('resume_why') or 'cupo'}): {s.get('title')} ({s['kind']})")
+            continue
         rec = load(os.path.join(APP_SESSIONS, *event["to"], s["sessionId"] + ".json"), None)
         if not isinstance(rec, dict):
             unknown.append(f"{s['sessionId']} · {s.get('title')}: sin registro")
@@ -2713,10 +2896,11 @@ def audit_resumed(event):
             details.append(f"no reanudada: {s.get('title')} ({s['kind']}), sin actividad desde el cambio, hace "
                            f"{int((now() - event['at']) // 60)} min")
     if details:
-        return _check("resumed", title, "difference", details + unknown)
+        return _check("resumed", title, "difference", details + unknown + deferred)
     if unknown:
-        return _check("resumed", title, "unknown", unknown)
-    return _check("resumed", title, "ok", [f"{len(event.get('sessions') or [])} sesiones con actividad después del aviso"])
+        return _check("resumed", title, "unknown", unknown + deferred)
+    summary = f"{len(event.get('sessions') or []) - len(deferred)} sesiones con actividad después del aviso"
+    return _check("resumed", title, "ok", [summary] + deferred)
 
 
 def audit_remote(event, lines):

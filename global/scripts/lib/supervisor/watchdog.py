@@ -152,10 +152,11 @@ def cmd_watchdog(args, pushed=frozenset()):
         if not owner:
             continue
         owner.setdefault('key', key)
-        reports.ensure_for(owner)   # its own pause and standby checks; silent, never raises, never changes this output
+        use_cloud = os.environ.get('SUPERVISOR_WATCHDOG_CLOUD', '1') != '0'
+        reports.ensure_for(owner, cloud_enabled=use_cloud)   # its own pause and standby checks; silent, never raises, never changes this output
         if (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))):
             continue  # a project the developer paused is quiet on purpose: no alert, no incident
-        if os.environ.get('SUPERVISOR_WATCHDOG_CLOUD', '1') != '0' and owner.get('checkout'):
+        if use_cloud and owner.get('checkout'):
             cloud.refresh_cloud_snapshot(owner)  # the Stop hook's cloud block reads it
         beat_age = util.age_seconds(owner.get('heartbeat'))
         alive = owner.get('session_id') in live

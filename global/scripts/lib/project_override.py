@@ -61,6 +61,7 @@ KEYS = {
     },
     'fallback-mode': {
         'excluded': (bool, RESTRICT, 'no run of this project goes to the fallback provider'),
+        'stay_on_plan': (bool, GRANT, 'this project ignores a fallback episode and keeps working on the plan'),
     },
     'mail-send-gate': {
         'exempt': (bool, GRANT, "this project's own shell send flow is authorised (connector tools never are)"),
@@ -104,7 +105,7 @@ KEYS = {
 MACHINE_KEYS = {
     'agent-model-gate': {'exempt_paths': 'exempt'},
     'cloud-tests': {'excluded_names': 'excluded', 'excluded_paths': 'excluded'},
-    'fallback-mode': {'excluded_projects': 'excluded'},
+    'fallback-mode': {'excluded_projects': 'excluded', 'plan_projects': 'stay_on_plan'},
     'mail-send-gate': {'exempt_paths': 'exempt'},
     'routines': {'profiles': 'profiles'},
     'stores': {'apps': 'apps'},
@@ -688,6 +689,25 @@ def get(piece: str, key: str, cwd=None, default=None, approved_only: bool = Fals
 def flag(piece: str, key: str, cwd=None, approved_only: bool = False) -> bool:
     """True only when the project says exactly `true` for a boolean key (and it is approved, where that is needed)."""
     return get(piece, key, cwd, False, approved_only) is True
+
+
+def approved_flags(piece: str, key: str) -> list[str]:
+    """Sorted main checkouts of projects whose approved override for `piece` currently has boolean `key` set to True.
+    Only projects recorded in the approvals state are checked (a grant key can never be in force without an approval);
+    each is re-verified against its file on disk, so an edited, deleted or false file is excluded. Never raises."""
+    try:
+        spec = (KEYS.get(piece) or {}).get(key)
+        if spec is None or spec[0] is not bool:
+            return []
+        found = []
+        for main, pieces in _approvals().items():
+            if not isinstance(main, str) or not isinstance(pieces, dict) or not isinstance(pieces.get(piece), dict):
+                continue
+            if os.path.isdir(main) and flag(piece, key, main, approved_only=True):
+                found.append(os.path.realpath(main))
+        return sorted(set(found))
+    except Exception:
+        return []
 
 
 def status(cwd=None) -> list[dict]:

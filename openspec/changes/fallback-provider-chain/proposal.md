@@ -27,7 +27,9 @@ when one refuses for quota, and never fall into one that charges per token.
 - **A provider without a credential is skipped** and says so (`no credential (skipped)`); it never blocks the others.
 - **Passing a run on.** When a provider refuses for credit, it is latched and the same run goes on to the next usable
   provider at once, without waiting and without counting a failed attempt. When none is left, the run waits as it
-  always did (`pending credit_refused`).
+  always did (`pending credit_refused`). A provider that rejects the credential passes the run on too, without a
+  retry latch, and stays marked until a run of it signs in; the run ends `blocked credential` only when no provider is
+  usable.
 - **Never outside the list.** No implicit fallback to an endpoint that is not in `providers` or `provider`; nothing
   enables a paid balance or extra usage.
 - **Traceability.** A run records the provider that served it and the ones that refused it first. `run list`, `run

@@ -755,6 +755,22 @@ def account_switch_rescue():
         return None
 
 
+def account_switch_admission_cap(now):
+    """account-switch's revive_admission_cap(now): (cap, note) when an account switch happened in the last 30 min on a
+    low-cap plan (or without a usage reading), else (None, None). Advisory: never raises."""
+    try:
+        fn = getattr(providers.account_switch_module(), 'revive_admission_cap', None)
+        res = fn(now) if callable(fn) else (None, None)
+        if isinstance(res, tuple) and len(res) == 2:
+            return res
+    except Exception:
+        try:
+            util.hook_log('revive-errors.log', traceback.format_exc().rstrip())
+        except OSError:
+            pass
+    return None, None
+
+
 def cmd_revive(args):
     now = time.time()
     if getattr(args, 'text', None):
@@ -977,6 +993,13 @@ def cmd_revive(args):
                        dead_keys | stalled_keys | paused_keys | set(recycled) | set(pending) | {t['key'] for t in targets}, lines, targets)
             plan_report(data, now, live, set(api_handled), lines, targets)
             targets = memory_gate.trim(targets, data, before, lines, memory_held[1])   # at most revive_max_per_pass, the rest kept
+            switch_cap, switch_note = account_switch_admission_cap(now)
+            if switch_note:
+                lines.append(switch_note)
+            if switch_cap is not None and len(targets) > switch_cap:
+                for target in targets[switch_cap:]:
+                    memory_gate._restore(target, data, before, lines, 'account-switch quota admission')
+                targets = targets[:switch_cap]
             for t in targets:   # one plan, one text: the message gate lets through only this text, and only once
                 entry = data.get(t['key'])
                 if isinstance(entry, dict):

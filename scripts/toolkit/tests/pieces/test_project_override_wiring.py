@@ -145,7 +145,9 @@ class AppBuildPolicyWiring(Base):
 class FallbackWiring(Base):
     def setUp(self):
         super().setUp()
-        from fallback_mode import runs
+        os.environ.pop('CLAUDE_FALLBACK_RUN', None)
+        from fallback_mode import plan, runs
+        self.plan = plan
         self.runs = runs
         self.cfg = {'excluded_projects': []}
 
@@ -154,6 +156,7 @@ class FallbackWiring(Base):
 
     def test_nothing_declared_changes_nothing(self):
         self.assertFalse(self.excluded())
+        self.assertFalse(self.plan.plan_project(self.repo, []))
 
     def test_a_declared_exclusion_is_honoured_without_approval(self):
         self.write('fallback-mode', {'excluded': True})
@@ -168,6 +171,24 @@ class FallbackWiring(Base):
     def test_the_machine_list_keeps_working(self):
         self.cfg['excluded_projects'] = ['demo']
         self.assertTrue(self.excluded())
+
+    def test_stay_on_plan_declared_and_approved_is_honoured_and_survives_machine_list_edits(self):
+        path = self.write('fallback-mode', {'stay_on_plan': True})
+        self.assertFalse(self.plan.plan_project(self.repo, []), 'not approved yet')
+        self.approve('fallback-mode')
+        self.assertTrue(self.plan.plan_project(self.repo, []))
+        self.machine('fallback-mode', {'plan_projects': ['other']})
+        self.assertTrue(self.plan.plan_project(self.repo))
+        self.edit(path)
+        self.assertFalse(self.plan.plan_project(self.repo, []), 'any edit withdraws the grant')
+
+    def test_stay_on_plan_wrong_shape_and_machine_list_alone(self):
+        for value in (False, 'true', 1, None):
+            with self.subTest(value=value):
+                self.write('fallback-mode', {'stay_on_plan': value})
+                self.approve('fallback-mode')
+                self.assertFalse(self.plan.plan_project(self.repo, []))
+        self.assertTrue(self.plan.plan_project(self.repo, ['demo']))
 
 
 # ------------------------------------------------------------------------------------------------ 3. worktree-location

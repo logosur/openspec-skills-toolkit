@@ -985,13 +985,14 @@ def record_end(refused: bool, reason, now: float, cfg: dict | None = None, provi
     return notice
 
 
-def execute(run_id: str, cfg: dict, now: float) -> dict:
+def execute(run_id: str, cfg: dict, now: float, clock=None) -> dict:
     """Run the model in a private clone of its branch, export and check what it left, import its verified commits
     into a quarantine ref, and atomically record the end (design D9, D15, D17). The only writes to the developer's
     repository are the run's verified objects and that one new ref."""
     data = runs.load(run_id)
     if data.get('status') not in ('pending', 'running'):
         return data
+    clock = clock or paths.now
     base = runs.run_dir(run_id)
     data.update(status='running', started_at=data.get('started_at') or now, runner_pid=os.getpid(), reason=None)
     runs.write_json(runs.metadata_path(run_id), data)
@@ -1005,7 +1006,12 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
     redact = R.redact   # the provider may echo the credential in an error: no run file keeps it
     base_cfg = cfg   # the whole chain; `cfg` below is the config as seen for the provider of the attempt
     refused_by = list(data.get('refused_by') or [])   # the providers that refused this run for lack of credit
-    tried = []   # the ones that refused it in this execution: the same run goes on to the next
+    rejected_by = list(data.get('rejected_by') or [])   # the providers that rejected its credential
+    # The ones this execution does not go (back) to: those that refused or rejected it, the same run goes on to the
+    # next; and, from the start, those whose rejection of this run still stands.
+    tried = chain.still_rejected(rejected_by)
+    rejected = tried[:]
+    unserved = False   # the run ends because of rejected credentials: no provider served it
     cut = False   # an attempt of this execution was cut by a refusal for credit
     no_provider = None   # (outcome, reason, text) when no provider can serve the run at all
     name = None
@@ -1013,7 +1019,7 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
         chosen = chain.pick(base_cfg, S.read(now, base_cfg['state_max_age_s']), now, run_id, exclude=tried)
         if chosen is None:
             # Nothing can serve it: it ends blocked for the credential, or goes back to the queue (design D4).
-            no_provider = no_provider_ending(base_cfg, S.read(now, base_cfg['state_max_age_s']), now)
+            no_provider = no_provider_ending(base_cfg, S.read(now, base_cfg['state_max_age_s']), now, rejected)
             model_exit, reason = 127, no_provider[1]
             model_output = redact(no_provider[2], cfg)
             stdout_text, structured = '', None
@@ -1095,6 +1101,25 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
             if 'result' in checked:
                 check_exit, check_output = checked['result']
                 check_output = redact(check_output, cfg)
+        now = max(now, clock())
+        if reason is None and not credit_refused(structured, cfg) and not found['new_commits'] \
+                and not found['authorship'] and not found['error'] \
+                and not (result_line(stdout_text) or '').startswith('blocked') \
+                and credential_failure(model_exit, structured, model_output):
+            # The provider rejected the credential and nothing was produced: the same run goes on to the next one of
+            # the chain, without counting an attempt and without a retry latch.
+            if not C.explicit(base_cfg):
+                break
+            tried.append(name)
+            rejected.append(name)
+            if name not in rejected_by:
+                rejected_by.append(name)
+            if chain.pick(base_cfg, S.read(now, base_cfg['state_max_age_s']), now, run_id, exclude=tried) is None:
+                unserved = True
+                break
+            record_end(False, 'credential', now, cfg)   # drops an expired latch; a rejection is nothing to announce
+            record_credential(run_id, 'credential', model_exit, now, data.get('episode') or 0, name)
+            continue
         if not (credit_refused(structured, cfg) and reason not in DISK_STOPS and not prepare_error):
             break
         # Refused for lack of credit: this provider is latched at once and the same run goes on to the next one of
@@ -1114,6 +1139,10 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
     refused = credit_refused(structured, cfg) and reason not in DISK_STOPS
     if no_provider:
         outcome = no_provider[0]
+    elif unserved:
+        # Blocked when no provider is usable; queued again while one is only out of credit or not answering.
+        outcome, reason, text = no_provider_ending(base_cfg, S.read(now, base_cfg['state_max_age_s']), now, rejected)
+        model_output += ('' if model_output.endswith('\n') else '\n') + text
     elif prepare_error:
         outcome = 'failed'
     elif reason in DISK_STOPS:
@@ -1150,6 +1179,7 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
                 reason = 'check_failed' if check_exit else 'model_failed' if model_exit else 'missing_result'
     # Nothing is published here: the supervisor reviews the quarantine ref, then publishes it (design D17.1).
     model_error = first_line(model_output) if outcome in ('failed', 'blocked') and model_exit else ''
+    served = None if unserved or outcome == 'pending' else name
     blocked_why = None
     if line and line.startswith('blocked'):
         blocked_why = ' '.join(line[len('blocked'):].split())[:200] or None
@@ -1169,11 +1199,11 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
               'clone_removed': found['clone_removed'], 'blocked_why': blocked_why, 'model_error': model_error or None,
               'check_exit': check_exit, 'output': check_output[-2000:], 'model_output': model_output[-2000:],
               'started_at': data['started_at'], 'ended_at': now, 'authorship': found['authorship'],
-              'provider': name if outcome != 'pending' else None, 'refused_by': refused_by,
+              'provider': served, 'refused_by': refused_by, 'rejected_by': rejected_by,
               **runs.import_fields(found)}
     data.update(status=outcome, outcome=outcome, reason=reason, attempts=attempts, model_error=model_error or None,
                 ended_at=now if outcome != 'pending' else None, runner_pid=None,
-                provider=name if outcome != 'pending' else None, refused_by=refused_by)
+                provider=served, refused_by=refused_by, rejected_by=rejected_by)
     runs.write_json(runs.metadata_path(run_id), data)
     result_path = os.path.join(base, 'result.json')
     if outcome == 'pending':
@@ -1186,7 +1216,9 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
         runs.write_json(result_path, result)
     if no_provider:
         return result   # no provider served it: nothing to learn about any provider's health or credential
-    notice = record_end(refused, reason, now, cfg)
+    notice = record_end(refused, 'credential' if unserved else reason, now, cfg)
+    if unserved:
+        notice = None
     episode = data.get('episode') or 0
     if notice in ('credit-out', 'unavailable', 'credit-back'):
         N.announce(notice, now, episode)
@@ -1194,15 +1226,17 @@ def execute(run_id: str, cfg: dict, now: float) -> dict:
         S.log_flip(now, 'provider-up', episode, 'the provider answers again')
     elif notice == 'provider-latched':
         S.log_flip(now, 'provider-latched', episode, f'{name}: the chain goes on without it')
-    record_credential(run_id, reason, model_exit, now, episode, name if C.explicit(base_cfg) else None)
+    record_credential(run_id, 'credential' if unserved else reason, model_exit, now, episode,
+                      name if C.explicit(base_cfg) else None)
     return result
 
 
-def no_provider_ending(cfg: dict, stored: dict, now: float) -> tuple[str, str, str]:
+def no_provider_ending(cfg: dict, stored: dict, now: float, rejected=()) -> tuple[str, str, str]:
     """(outcome, reason, text) of a run no provider of the chain can serve: `blocked` for the credential when only
     configuration and credentials stand in the way (the owner has to act), else back to the queue to wait for a
-    provider that is out of credit or not answering. The text names each provider and why, never a credential."""
-    entries = chain.states(cfg, stored, now)
+    provider that is out of credit or not answering. `rejected` names those that rejected this run's credential.
+    The text names each provider and why, never a credential."""
+    entries = chain.mark_rejected(chain.states(cfg, stored, now), rejected)
     lines = [f'  {entry["name"]}: {chain.describe(entry, _stamp)}' + (f' ({entry["why"]})' if entry['why'] else '')
              for entry in entries]
     text = 'runner: no reserve provider can serve this run:\n' + '\n'.join(lines) + '\n'

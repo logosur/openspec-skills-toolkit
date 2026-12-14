@@ -35,7 +35,7 @@ EXPORTS = ('cli_dir', 'collect_sessions', 'pid_alive', 'read_json_files', 'read_
            'title_names_project', 'session_files', 'last_human_input')
 SCRUB_PREFIXES = ('SUPERVISOR_', 'ASK_GATE', 'ASK_QUEUE', 'CLOUD_TESTS_', 'ACCOUNT_SWITCH', 'PROJECT_PAUSE',
                   'CROSS_PROJECT_GATE_', 'CLAUDE_TOOLKIT_', 'CLAUDE_CODE_', 'CLAUDE_CONFIG_DIR', 'CLAUDE_FALLBACK',
-                  'FALLBACK_', 'XDG_')
+                  'CLAUDE_PROJECT_OVERRIDE_', 'FALLBACK_', 'XDG_')
 
 
 def load_entry(name):
@@ -448,6 +448,9 @@ class TitlesBase(Base):
     def api(self, *rows):
         with open(self.api_file, 'w') as fh:
             json.dump({'sessions': list(rows)}, fh)
+        cache = os.path.join(self.home, '.claude', 'supervisor', 'cloud', 'active.json')
+        if os.path.exists(cache):
+            os.remove(cache)
 
     def api_state(self):
         with open(self.api_file) as fh:
@@ -456,8 +459,11 @@ class TitlesBase(Base):
     def take_lock(self, *extra):
         r = self.run_cli('acquire', '--dir', self.repo_dir, '--session', 'local_sup', *extra)
         self.assertEqual(r.returncode, 0, r.stderr)
+        # `beat` generates a due status report whenever the wall clock falls inside a slot window (02:00/10:00/18:00
+        # + 15 min); keep the cloud provider off during setup so that helper never reads a missing api.json or caches
+        # a stale cloud listing in cloud/active.json before the test configures its fake API.
         r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--mailbox', 'local_box',
-                         '--closer', 'local_closer')
+                         '--closer', 'local_closer', env={'SUPERVISOR_CLOUD_TESTS': ''})
         self.assertEqual(r.returncode, 0, r.stderr)
 
     def lock_title(self):
@@ -624,6 +630,23 @@ class TitlesCommandTest(TitlesBase):
         again = self.titles('--fix')
         self.assertEqual([ln for ln in again.stdout.splitlines() if ln.startswith('REMOTE')], [])
         self.assertEqual(len(self.api_state()['renamed']), 2)
+
+    def test_remote_control_sync_works_inside_a_report_generation_window(self):
+        self.env['TZ'] = 'UTC'
+        slot = datetime.now(timezone.utc).strftime('%H:%M')
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            json.dump({'reports': {'slots': [slot]}}, fh)
+        self.take_lock()
+        reports_root = os.path.join(self.home, '.claude', 'supervisor', 'reports')
+        generated = [f for _, _, fs in os.walk(reports_root) for f in fs if f.endswith('.md')]
+        self.assertTrue(generated, 'expected beat inside the report window to generate the due slot')
+        self.record('local_work', 'demo · tarea', bridges=['session_NEW'])
+        self.api(self.bridge('cse_NEW', 'host-example-brave-otter'))
+        r = self.titles('--fix')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        remote = [ln for ln in r.stdout.splitlines() if ln.startswith('REMOTE')]
+        self.assertEqual(remote, ['REMOTE cse_NEW «host-example-brave-otter» -> «demo · tarea»'])
+        self.assertEqual(self.api_state()['renamed'], [['cse_NEW', 'demo · tarea']])
 
     def test_a_remote_copy_with_a_local_title_that_looks_like_lock_output_is_left_alone(self):
         self.record('local_bad', 'HELD demo session=local_x', bridges=['session_X'])
@@ -1651,6 +1674,22 @@ class WatchdogTitlesTest(TitlesBase):
         self.assertEqual((r.returncode, r.stdout, r.stderr), (0, base.stdout, ''))
         self.assertEqual(self.api_state()['renamed'], [['cse_NEW', 'demo · tarea']])
 
+    def test_watchdog_cloud_off_never_poisons_the_cache_inside_a_report_window(self):
+        self.env['TZ'] = 'UTC'
+        reports_root = os.path.join(self.home, '.claude', 'supervisor', 'reports')
+        shutil.rmtree(reports_root, ignore_errors=True)
+        slot = datetime.now(timezone.utc).strftime('%H:%M')
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            json.dump({'reports': {'slots': [slot]}}, fh)
+        base = self.run_cli('watchdog', env={'SUPERVISOR_WATCHDOG_CLOUD': '0', 'CLOUD_TESTS_API_FAKE': ''})
+        self.assertEqual(base.returncode, 0, base.stderr)
+        generated = [f for _, _, fs in os.walk(reports_root) for f in fs if f.endswith('.md')]
+        self.assertTrue(generated, 'expected watchdog inside the report window to generate the due slot')
+        self.assertFalse(os.path.exists(os.path.join(self.home, '.claude', 'supervisor', 'cloud', 'active.json')))
+        r = self.run_cli('watchdog')
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, base.stdout, ''))
+        self.assertEqual(self.api_state()['renamed'], [['cse_NEW', 'demo · tarea']])
+
     def test_titles_sync_off_leaves_everything_as_it_was(self):
         with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
             json.dump({'titles_sync': False}, fh)
@@ -1941,6 +1980,73 @@ watchdog.cmd_watchdog_with_nudge(args)
 print(len(calls))
 ''', env={'SUPERVISOR_WATCHDOG_CLOUD': '0'})
         self.assertEqual(out.strip().splitlines()[-1], '1')
+
+    def write_stay_on_plan(self, repo=None, approve=False):
+        target = repo or self.repo_dir
+        folder = os.path.join(target, '.claude', 'toolkit-override')
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, 'fallback-mode.json')
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write('{"stay_on_plan": true}\n')
+        if approve:
+            cli = str(REPO_ROOT / 'global/scripts/project-override')
+            r = subprocess.run([sys.executable, cli, 'approve', '--project', target, '--note', 'owner order',
+                                'fallback-mode'], capture_output=True, text=True, env=self.env, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr + r.stdout)
+        return path
+
+    def test_fallback_stay_on_plan_override_approved_keeps_supervisor_orchestrating_and_unapproved_does_not(self):
+        self.write_fallback()
+        self.list_plan_projects([])
+        other = self.repo('another')
+
+        # Declared but not approved: episode still applies (watcher signals FALLBACK, revive holds).
+        override_path = self.write_stay_on_plan(approve=False)
+        out = self.python(LOADER + f'''
+lock = load('supervisor_lock')
+providers = lock._module('providers')
+print(providers.fallback_of(project={self.repo_dir!r}) is not None, providers.plan_projects_listed())
+''')
+        self.assertEqual(out.split(), ['True', 'False'])
+        self.assertEqual(self.wait().stdout.strip(), self.START)
+        r = self.run_cli('revive', '--json')
+        self.assertTrue(any('HOLD fallback' in note for note in json.loads(r.stdout)['notes']), r.stdout)
+
+        # Clear the watcher marker written while unapproved, then approve the exact file.
+        marker_dir = os.path.join(self.home, '.claude', 'supervisor', 'fallback')
+        shutil.rmtree(marker_dir, ignore_errors=True)
+        self.write_stay_on_plan(approve=True)
+
+        # Approved stay_on_plan (with empty machine plan_projects): supervisor keeps orchestrating on Claude.
+        out = self.python(LOADER + f'''
+lock = load('supervisor_lock')
+providers = lock._module('providers')
+print(providers.fallback_of() is not None, providers.fallback_of(project={self.repo_dir!r}) is not None,
+      providers.fallback_of(project={other!r}) is not None, providers.plan_projects_listed())
+''')
+        self.assertEqual(out.split(), ['True', 'False', 'True', 'True'])
+        self.assertEqual(self.wait().stdout.split(), ['TIMEOUT', '1s'])
+        self.assertFalse(os.path.exists(marker_dir) and os.listdir(marker_dir))
+        r = self.run_cli('revive', '--json')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(any('HOLD fallback' in note for note in json.loads(r.stdout)['notes']), r.stdout)
+        out = self.python(LOADER + '''
+import argparse
+lock = load('supervisor_lock')
+watchdog, providers, titles = (lock._module(n) for n in ('watchdog', 'providers', 'titles'))
+calls = []
+providers.run_nudge = lambda: (calls.append(1), (0, [], set()))[1]
+titles.watchdog_sync = lambda: None
+args = argparse.Namespace(notify=False, nudge=True, dead_after=600, stale_after=2700, realert_after=0)
+watchdog.cmd_watchdog_with_nudge(args)
+print(len(calls))
+''', env={'SUPERVISOR_WATCHDOG_CLOUD': '0'})
+        self.assertEqual(out.strip().splitlines()[-1], '1')
+
+        # Editing the approved file withdraws stay_on_plan: watcher emits FALLBACK again.
+        with open(override_path, 'a', encoding='utf-8') as fh:
+            fh.write('\n')
+        self.assertEqual(self.wait().stdout.strip(), self.START)
 
     def test_fallback_watch_events_pass_the_guard_filter(self):
         out = self.python(LOADER + '''

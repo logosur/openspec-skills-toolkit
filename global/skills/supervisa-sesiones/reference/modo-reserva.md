@@ -102,10 +102,11 @@ desarrollador no se mueven.
      el dueño ya recibió un aviso: la supervisora no le escribe otro.
    - `check_failed`: el modelo terminó bien y su comprobación falló.
    - **Con una cadena de proveedores** (`providers`): `fallback-mode status` lista cada proveedor en orden con un solo
-     estado: `ok`, `out of credit since <hora>, retry <hora>`, `no credential (skipped)`, `not answering` o `not
-     configured`, y el resumen sigue diciendo `provider ok` mientras al menos uno se pueda usar. `run list`, `run
-     result` y `run wait` dicen qué proveedor sirvió el run y cuáles lo rechazaron antes (`refused for credit by …`):
-     un run que pasó al segundo proveedor no es un fallo y no se reencola. Solo cuando `status` dice que todos están
+     estado: `ok`, `out of credit since <hora>, retry <hora>`, `no credential (skipped)`, `credential rejected`, `not
+     answering` o `not configured`, y el resumen sigue diciendo `provider ok` mientras al menos uno se pueda usar. `run list`, `run
+     result` y `run wait` dicen qué proveedor sirvió el run y cuáles lo rechazaron antes (`refused for credit by …`,
+     `credential rejected by …`): un run que pasó al segundo proveedor no es un fallo y no se reencola; una credencial
+     rechazada sigue siendo un límite duro (corregirla), aunque el run lo sirviera otro. Solo cuando `status` dice que todos están
      fuera (`every reserve provider is out`) el trabajo espera, y es el mismo caso de `pending credit_refused` de abajo.
      Un `blocked credential` con la cadena nombra los proveedores y por qué cada uno no se pudo usar: `fallback-mode
      doctor` revisa cada uno y falla solo si ninguno es utilizable.
@@ -135,9 +136,13 @@ las sesiones del plan y se reencola solo si hay otro episodio.
 
 ## Qué sigue haciendo la supervisora y qué no
 
-- **Un proyecto de `plan_projects`** (lista de la máquina en la configuración del módulo, nombres o rutas) ignora el
-  episodio: ni `FALLBACK` ni retención de avisos, despertares o nudges, y todo lo de abajo no se le aplica. Existe para
-  que el propio toolkit se pueda arreglar y mejorar mientras la máquina espera al plan.
+- **Un proyecto que sigue en el plan** —ya sea porque su override de proyecto
+  (`.claude/toolkit-override/fallback-mode.json`, clave `stay_on_plan: true`, clase *concede*, solo en vigor mientras el
+  dueño haya aprobado ese fichero exacto y sin que editar la lista de la máquina pueda deshacerlo) lo declara o porque
+  figura en `plan_projects` (lista de la máquina en la configuración del módulo, nombres o rutas)— ignora el episodio:
+  ni `FALLBACK` ni retención de avisos, despertares o nudges, y todo lo de abajo no se le aplica. `fallback-mode status`
+  y `doctor` dicen de dónde sale cada uno. Existe para que el propio toolkit (o cualquier proyecto aprobado así) se
+  pueda arreglar y mejorar mientras la máquina espera al plan.
 
 - **Decide con los documentos** (reglas del proyecto, `Decisiones.md`, memorias) y anota cada decisión con su fuente.
   Lo que no zanjan, con la opción más reversible, anotada para el panel.
