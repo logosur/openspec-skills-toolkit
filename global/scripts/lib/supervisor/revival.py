@@ -285,7 +285,8 @@ SKILL_RELOAD_AFTER_S = settings.SKILL_RELOAD_AFTER_MIN * 60
 
 def skill_supervisors(after_s=None, now=None):
     """[(key, owner, changed_at, paused)] of every lock whose owner has not reloaded the skill within `after_s` s of
-    its last change (lint.skill_newer: the skill, its references, the global rules, the supervisor code, the config).
+    its last change. Active projects use the text-only check (supervisa-sesiones skill files, global rules, config);
+    paused projects keep the old broad check (including supervisor-lock scripts, owner's standing order).
     A lock younger than `after_s` is left to its own first reading. Paused projects are included, with paused=True."""
     after_s = SKILL_RELOAD_AFTER_S if after_s is None else after_s
     now = time.time() if now is None else now
@@ -296,10 +297,11 @@ def skill_supervisors(after_s=None, now=None):
         owner = store.read(key)
         if not owner or not owner.get('session_id'):
             continue
-        changed = lint.skill_newer(owner)
+        paused = bool(providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout')))
+        changed = lint.skill_newer(owner, include_scripts=lint.broad_reload(owner.get('checkout')))
         if changed is None or now - changed <= after_s or util.age_seconds(owner.get('started')) <= after_s:
             continue
-        out.append((key, owner, changed, bool(providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout')))))
+        out.append((key, owner, changed, paused))
     return out
 
 
@@ -307,7 +309,9 @@ def skill_text(owner, changed_at, paused):
     since = time.strftime('%H:%M', time.localtime(changed_at))
     sid = owner.get('session_id')
     project = subprojects.lock_project_name(owner)
-    head = (f'{REVIVE_MARKER} La skill supervisa-sesiones, una regla global o el código de supervisor-lock cambiaron '
+    what = ('La skill supervisa-sesiones, una regla global o el código de supervisor-lock' if paused
+            else 'La skill supervisa-sesiones o una regla global')
+    head = (f'{REVIVE_MARKER} {what} cambiaron '
             f'hacia las {since} y tu cerrojo de {project} no los ha recargado desde entonces.{scope_note(owner)} '
             'Vigilar a las sesiones de tu proyecto es responsabilidad tuya, y con la skill vieja las vigilas mal. Te '
             'avisa la tarea programada de reanimación, no el desarrollador.\n\n')
@@ -328,12 +332,15 @@ def plan_skill(data, now, owners, excluded, lines, targets, after_s=None):
     run (that wake reads the skill on its own first turn). One notice per skill version and lock: once it was
     delivered (or queued) the entry is kept and not planned again until the version changes."""
     wanted = set()
-    digest = None
+    digests = {}
     for key, owner, changed, paused in owners:
         if key in excluded:
             wanted.add(key)    # named by another reason this run: its skill entry (if any) is kept as it is
             continue
-        digest = digest or lint.reload_digest()
+        broad = lint.broad_reload(owner.get('checkout'))
+        if broad not in digests:
+            digests[broad] = lint.reload_digest(include_scripts=broad)
+        digest = digests[broad]
         wanted.add(key)
         sid = owner['session_id']
         entry = data.get(key) or {}

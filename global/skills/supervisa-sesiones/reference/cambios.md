@@ -16,6 +16,10 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-14: `SKILL_CHANGED` solo por texto; cambios de scripts solo rearmar (`WATCHER_REARM`)
+
+1. Lee en `vigilancia.md` la fila `WATCHER_REARM` y la línea sobre esperar la renovación de cuota sin temporizadores propios: si solo cambian `supervisor-lock` o sus librerías no recargues la skill ni ejecutes `--skill-seen`, solo rearma el vigilante en una llamada (en proyectos en pausa el aviso de recarga sigue igual que antes).
+
 ## 2026-12-14: el bloqueo «no trabaja nadie» no se repite con el mismo estado
 
 1. Con los mismos changes abiertos y el mismo número de tareas abiertas por change, el bloqueo de fin de turno «no trabaja nadie» salta como mucho una vez cada 30 min; cualquier cambio de ese estado, o pasados los 30 min, vuelve a bloquear. Sin paso manual.

@@ -21,7 +21,8 @@ rests on the text of the message alone:
                      switch (a questions session is the exception).
   project_resume     the resume marker, to a session that `project-pause resume` listed, as that script decides.
   skill_reload       the reload marker, from a session started in one of `config_session_dirs`, to a supervisor (the
-                     owner of a lock) that has not read the latest change of a skill, a rule or supervisor-lock.
+                     owner of a lock) that has not read the latest change of the supervisa-sesiones skill or a global
+                     rule (for a paused project, also supervisor-lock, as before).
   supervisor_revive  the revive marker, from one of `config_session_dirs`, to a supervisor, or to any session cut by
                      an API error, that `supervisor-lock revive --plan` named in the last `supervisor_revive_valid_s`
                      seconds. The same option covers the report marker (`reports.marker`, «[informe de supervisión]»):
@@ -87,8 +88,10 @@ CONFIG = _load_config("supervision", {
     "app_sessions_dir": "~/.config/Claude/claude-code-sessions",
     "message_exceptions": [],
     "config_session_dirs": [],
+    "skill_file": "~/.claude/skills/supervisa-sesiones/SKILL.md",
     "reload_globs": ["~/.claude/skills/*/SKILL.md", "~/.claude/skills/*/reference/*.md", "~/.claude/rules/*.md",
                      "~/.claude/scripts/supervisor-lock", "~/.claude/scripts/lib/supervisor/*.py"],
+    "text_reload_globs": ["~/.claude/rules/*.md"],
 })
 
 try:
@@ -291,11 +294,31 @@ def _supervisor_lock(to: str):
     return None, None
 
 
+def _project_paused(checkout) -> bool:
+    """True when `checkout` belongs to a project paused by `project-pause`. Never raises."""
+    if not isinstance(checkout, str) or not checkout:
+        return False
+    try:
+        import importlib.machinery, importlib.util
+        path = os.path.expanduser(os.environ.get("PROJECT_PAUSE_BIN", "~/.claude/scripts/project-pause"))
+        if not os.path.isfile(path):
+            return False
+        loader = importlib.machinery.SourceFileLoader("project_pause_for_gate_check", path)
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        return bool(module.paused_marker(checkout))
+    except Exception:
+        return False
+
+
 def skill_reload(to: str, inp: dict, cwd: str, sid: str = ""):
     """Verdict on a «[recarga de skill]» message: None (no marker), ("allow", project) or ("ignore", reason).
 
     The sender is judged by the folder it is in now or the one it started in (the app's `originCwd`), because the
-    current folder of a configuration session follows it when it works elsewhere."""
+    current folder of a configuration session follows it when it works elsewhere. An active supervisor is judged by
+    text it actually loads (supervisa-sesiones skill files, global rules and supervision config, `skill_text_hash`); a
+    paused project's supervisor keeps the broad check (`reload_globs`, including supervisor-lock, `skill_seen_hash`)."""
     text = str(inp.get("message") or inp.get("content") or "")
     if RELOAD_MARKER not in text:
         return None
@@ -307,32 +330,40 @@ def skill_reload(to: str, inp: dict, cwd: str, sid: str = ""):
             if lock and isinstance(lock.get(k), (int, float)) and not isinstance(lock.get(k), bool)]
     if not project:
         return "ignore", f"«{to}» no es una supervisora (no tiene cerrojo de supervisión; nómbrala por su id local_…)"
+    paused = _project_paused(lock.get("checkout"))
+    env_globs = os.environ.get("CROSS_PROJECT_GATE_UPDATED_GLOBS")
+    skill = os.path.expanduser(os.environ.get("SUPERVISOR_SKILL_FILE") or CONFIG.get("skill_file")
+                               or "~/.claude/skills/supervisa-sesiones/SKILL.md")
+    skill_refs = os.path.join(glob.escape(os.path.dirname(skill)), "reference", "*.md")
+    if env_globs:
+        paths = [p for p in env_globs.split(os.pathsep) if p]
+        mtime_paths = paths
+    elif paused:
+        paths = list(CONFIG["reload_globs"])
+        mtime_paths = paths + [glob.escape(skill), skill_refs]
+    else:
+        paths = list(CONFIG["text_reload_globs"])
+        mtime_paths = paths + [glob.escape(skill), skill_refs]
     newest = 0.0
-    # the same list `supervisor-lock beat --skill-seen` reads: one config key, so both agree on what an update is
-    for pattern in _env_list("CROSS_PROJECT_GATE_UPDATED_GLOBS", CONFIG["reload_globs"]):
+    for pattern in mtime_paths:
         for path in glob.glob(os.path.expanduser(pattern)):
             try:
                 newest = max(newest, os.stat(path).st_mtime)
             except OSError:
                 pass
-    # `supervisor-lock beat --skill-seen` records the mtime of the skill version the supervisor read (`skill_seen`) and,
-    # since then, when it read it (`skill_seen_at`); without either it never read it. An update is anything newer than
-    # the later of the two: a rule or the supervisor-lock code changed before the read is not new to it.
-    stored = lock.get("skill_seen_hash") if lock else None
+    # `supervisor-lock beat --skill-seen` records `skill_seen` (skill mtime), `skill_seen_at` (when read),
+    # `skill_seen_hash` (broad digest, kept for paused projects) and `skill_text_hash` (text-only digest, for active
+    # supervisors). A lock written before `skill_text_hash` existed falls through to the text-only mtime check.
+    stored = lock.get("skill_seen_hash") if (paused or env_globs) else lock.get("skill_text_hash")
+    why_done = ("ya recargó la skill después del último cambio de una skill, una regla global o supervisor-lock"
+                if (paused or env_globs) else
+                "ya recargó la skill después del último cambio de la skill supervisa-sesiones o de una regla global")
     if seen and isinstance(stored, str) and stored and _reloaddigest is not None:
-        # a lock that recorded the content digest is judged by content, like `supervisor-lock beat --skill-seen`: the
-        # reload is wanted exactly when a covered file changed, whatever its mtime says
-        paths = _env_list("CROSS_PROJECT_GATE_UPDATED_GLOBS", CONFIG["reload_globs"])
-        skill = os.path.expanduser(os.environ.get("SUPERVISOR_SKILL_FILE") or CONFIG.get("skill_file")
-                                    or "~/.claude/skills/supervisa-sesiones/SKILL.md")
-        current = _reloaddigest.digest(paths + [os.path.join(glob.escape(os.path.dirname(skill)), "reference", "*.md")],
-                                       [skill, _reloaddigest.config_file()])
+        current = _reloaddigest.digest(paths + [skill_refs], [skill, _reloaddigest.config_file()])
         if current == stored:
-            return "ignore", ("ya recargó la skill después del último cambio de una skill, una regla global o "
-                              "supervisor-lock")
+            return "ignore", why_done
     elif seen and newest <= max(seen) + 1e-6:
-        return "ignore", ("ya recargó la skill después del último cambio de una skill, una regla global o "
-                          "supervisor-lock")
+        return "ignore", why_done
     return "allow", project
 
 
@@ -347,18 +378,8 @@ def _report_held(entry: dict):
     """Why a planned report must not be sent now, else None: its project was paused, or the provider-fallback mode began,
     after the plan was made. A check that cannot be made lets the plan stand (the plan itself excluded both)."""
     checkout = entry.get("checkout")
-    if isinstance(checkout, str) and checkout:
-        try:
-            import importlib.machinery, importlib.util
-            path = os.path.expanduser(os.environ.get("PROJECT_PAUSE_BIN", "~/.claude/scripts/project-pause"))
-            loader = importlib.machinery.SourceFileLoader("project_pause_for_report_gate", path)
-            spec = importlib.util.spec_from_loader(loader.name, loader)
-            module = importlib.util.module_from_spec(spec)
-            loader.exec_module(module)
-            if module.paused_marker(checkout):
-                return "el proyecto está en pausa: su informe espera a que lo reanude el desarrollador"
-        except Exception:
-            pass
+    if _project_paused(checkout):
+        return "el proyecto está en pausa: su informe espera a que lo reanude el desarrollador"
     try:
         root = os.environ.get("FALLBACK_MODE_HOME") or os.path.expanduser("~/.claude/state/fallback-mode")
         with open(os.path.join(root, "state.json")) as fh:

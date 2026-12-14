@@ -214,6 +214,114 @@ class PausedProjectTest(Base):
         self.assertTrue(os.path.exists(os.path.join(self.pause_home, 'demo.json')))   # and the pause stays
 
 
+class ScriptOnlyReviveSplitTest(Base):
+    """Paused projects keep the broad check (notified on script-only changes); active projects reload only on text."""
+
+    def setUp(self):
+        super().setUp()
+        self.rules_dir = self.mkdir(os.path.join('home', '.claude', 'rules'))
+        self.other_skill_dir = self.mkdir(os.path.join('home', '.claude', 'skills', 'otra-skill'))
+        self.pkg_dir = self.mkdir(os.path.join('home', '.claude', 'scripts', 'lib', 'supervisor'))
+        self.rule = os.path.join(self.rules_dir, 'regla.md')
+        self.other_skill = os.path.join(self.other_skill_dir, 'SKILL.md')
+        self.watch_py = os.path.join(self.pkg_dir, 'watch.py')
+        old = time.time() - 3 * HOUR
+        for path, text in ((self.rule, '# rule v1\n'), (self.other_skill, '# other v1\n'),
+                           (self.watch_py, '# watch v1\n')):
+            with open(path, 'w') as fh:
+                fh.write(text)
+            os.utime(path, (old, old))
+        self.old_lock(hours=4)
+        r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--skill-seen')
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def write_aged(self, path, text, minutes=20):
+        with open(path, 'w') as fh:
+            fh.write(text)
+        stamp = time.time() - minutes * 60
+        os.utime(path, (stamp, stamp))
+
+    def test_paused_project_is_still_notified_on_script_only_change(self):
+        self.pause()
+        self.write_aged(self.watch_py, '# watch v2\n', minutes=20)
+        (target,) = self.skill_targets(self.plan())
+        self.assertTrue(target['paused'])
+        self.assertIn('supervisor-lock', target['message'])
+        self.assertIn('NO la levanta', target['message'])
+        self.assertIn('Solo recarga', target['message'])
+        self.assertIn('supervisor-lock beat --session local_sup --skill-seen', target['message'])
+        # delivered once for this broad version, then notified again on a second script-only change
+        self.assertEqual(self.run_cli('revive', '--sent', 'local_sup', '--delivery', 'delivered').returncode, 0)
+        self.assertEqual(self.skill_targets(self.plan()), [])
+        self.write_aged(self.watch_py, '# watch v3\n', minutes=20)
+        (second,) = self.skill_targets(self.plan())
+        self.assertTrue(second['paused'])
+        self.assertEqual(second['attempt'], 1)
+        # beat --skill-seen clears it and leaves the pause intact
+        r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--skill-seen')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.skill_targets(self.plan()), [])
+        self.assertTrue(os.path.exists(os.path.join(self.pause_home, 'demo.json')))
+
+    def test_paused_project_beat_skill_seen_still_requires_load_after_script_change(self):
+        from datetime import datetime, timezone
+        self.pause()
+        slug = ''.join(c if c.isalnum() or c == '-' else '-' for c in self.repo_dir)
+        folder = os.path.join(self.env['SUPERVISOR_PROJECTS_DIR'], slug)
+        os.makedirs(folder, exist_ok=True)
+        transcript = os.path.join(folder, 'cli-sup.jsonl')
+        stamp = lambda ago: datetime.fromtimestamp(time.time() - ago, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+        load_recs = lambda ago, tid: [
+            {'type': 'assistant', 'timestamp': stamp(ago), 'message': {'role': 'assistant', 'content': [
+                {'type': 'tool_use', 'name': 'Skill', 'id': tid, 'input': {'skill': 'supervisa-sesiones'}}]}},
+            {'type': 'user', 'timestamp': stamp(ago - 1), 'message': {'role': 'user', 'content': [
+                {'type': 'tool_result', 'tool_use_id': tid, 'content': 'Launching skill: supervisa-sesiones'}]}},
+        ]
+        with open(transcript, 'w') as fh:
+            for rec in load_recs(2 * HOUR, 's1'):
+                fh.write(json.dumps(rec) + '\n')
+        self.write_aged(self.watch_py, '# watch v2\n', minutes=20)
+        r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--skill-seen')
+        self.assertEqual(r.returncode, 8, r.stderr)
+        self.assertIn('SKILL SEEN REFUSED', r.stderr)
+        with open(transcript, 'a') as fh:
+            for rec in load_recs(10, 's2'):
+                fh.write(json.dumps(rec) + '\n')
+        r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--skill-seen')
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_paused_project_in_a_fallback_episode_is_judged_by_text_only(self):
+        self.pause()
+        script = os.path.join(self.home, '.claude', 'scripts', 'fallback-mode')
+        os.makedirs(os.path.dirname(script), exist_ok=True)
+        with open(script, 'w') as fh:
+            fh.write('# test double: only its presence matters\n')
+        state = os.path.join(self.home, '.claude', 'state', 'fallback-mode')
+        os.makedirs(state, exist_ok=True)
+        with open(os.path.join(state, 'state.json'), 'w') as fh:
+            json.dump({'mode': 'fallback', 'episode': 4, 'written_at': time.time()}, fh)
+        self.write_aged(self.watch_py, '# watch v2\n', minutes=20)
+        self.assertEqual(self.skill_targets(self.plan()), [])
+        r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--skill-seen')
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_active_project_is_not_notified_by_revive_on_script_only_or_other_skill_change(self):
+        self.write_aged(self.watch_py, '# watch v2\n', minutes=20)
+        self.write_aged(self.other_skill, '# other v2\n', minutes=20)
+        self.assertEqual(self.skill_targets(self.plan()), [])
+
+    def test_active_and_paused_projects_are_both_notified_on_rule_change(self):
+        self.write_aged(self.rule, '# rule v2\n', minutes=20)
+        (active_target,) = self.skill_targets(self.plan())
+        self.assertFalse(active_target['paused'])
+        self.assertNotIn('supervisor-lock', active_target['message'].split('\n\n', 1)[0])
+        self.pause()
+        self.write_aged(self.rule, '# rule v3\n', minutes=20)
+        (paused_target,) = self.skill_targets(self.plan())
+        self.assertTrue(paused_target['paused'])
+        self.assertIn('NO la levanta', paused_target['message'])
+
+
 class PauseBrakeTest(unittest.TestCase):
     """The UserPromptSubmit hook of project-pause: the planned reload notice passes, any other automatic prompt does not."""
 

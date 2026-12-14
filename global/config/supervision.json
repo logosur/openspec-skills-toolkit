@@ -85,6 +85,13 @@
     "~/.claude/scripts/supervisor-lock",
     "~/.claude/scripts/lib/supervisor/*.py"
   ],
+  "text_reload_globs": [
+    "~/.claude/rules/*.md"
+  ],
+  "script_reload_globs": [
+    "~/.claude/scripts/supervisor-lock",
+    "~/.claude/scripts/lib/supervisor/*.py"
+  ],
   "deploy_rule": "despliegue-y-limites-duros.md",
   "deploy_preauthorised": false,
   "excluded_projects": [],
