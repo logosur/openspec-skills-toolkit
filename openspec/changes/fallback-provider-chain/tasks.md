@@ -88,10 +88,12 @@ scripts.toolkit.tests.pieces.test_fallback_mode`); the whole suite runs in the c
 
 - [x] 8.1 [prod-verify] `fallback-mode doctor` and `fallback-mode status` on the real config with two real reserve
   plans: each provider shows its state, and a missing credential file shows `no credential (skipped)`.
-- [ ] 8.2 [prod-verify] `claude-fallback --provider <name>` against each real provider with the real CLI: a one-line
+- [x] 8.2 [prod-verify] `claude-fallback --provider <name>` against each real provider with the real CLI: a one-line
   answer from each, with the base URL, models and credential of that provider only.
   - 2026-12-13: `zai` answered one line with `glm-5.4` and `byteplus` with `deepseek-v4.1-flash`. `opencode-go`
     answered its allowance refusal (429); its one-line answer is still to be seen after the weekly reset.
+  - 2026-12-14 02:48: after the reset, `claude-fallback --provider opencode-go` answered one line (`ok`, exit 0,
+    model `glm-5.3`; the CLI warns that it does not know that model and assumes a 1m context window).
 - [ ] 8.3 [prod-verify] The `credit_refusal_pattern` of each real provider matches what that provider really sends
   when its allowance is spent (status code and body); until then a provider whose refusal is not recognised is not
   latched and the run ends as a failed attempt.
