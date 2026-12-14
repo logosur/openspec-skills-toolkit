@@ -156,6 +156,6 @@ Parallel groups:
   - Done 2026-12-13: cloud full suite on main `8a512b8` (includes this change): all steps green, 5860 tests, 0
     failures; behaviour contracts ok (run `20261213-083403-8406`). Locally on `118d7a9`: `validate-toolkit` 0 errors,
     0 warnings; `privacy-check` 0 findings.
-- [ ] 9.2 After install on a machine (its supervisor, not this change): calibrate with design D9 and record the chosen
+- [x] 9.2 After install on a machine (its supervisor, not this change): calibrate with design D9 and record the chosen
   limits and the `samples` figures that justify them in that machine's own notes, never in this repository.
   - R5.2. Files: none in the repository. Check: the figures exist in the machine's notes.
