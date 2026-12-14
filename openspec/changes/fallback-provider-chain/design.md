@@ -69,9 +69,31 @@ configured, has its credential and is not waiting out a refusal. The gate hook r
 `FALLBACK_MODE_PROVIDER` (only the gate, like the token file path) so that its redaction reads that provider's credential
 and no other.
 
+### D9 — A rejected credential passes the run on too
+
+An attempt is a rejection when it is what would end the run `blocked credential`: the CLI exited with an error, its
+structured result says 401 or 403 or its first line is the login message, and the attempt left no commit (nor a time or
+disk stop, an import or authorship error, or a `blocked` result line). In a `providers` chain the same run then goes on
+to the next usable provider: the attempt is not counted, no retry line is added (nothing was done), the rejecting
+provider gets no latch (an expired one is dropped) and the run records it in `rejected_by`.
+
+The mark is kept per provider in `credential.json` (the first record on the old fields, the others in `more`) until a
+run of that provider signs in. A marked provider is still tried first by every other run, since only a run can show the
+credential works again; a run does not go back to a provider of its own `rejected_by` while the mark stands, so a run
+that waits for another provider's credit is not started again on every tick. `status` shows each rejection (provider,
+run, time) and the provider as `credential rejected`; `doctor` fails once per rejecting provider; the owner gets one
+notice per episode.
+
+With no provider left, D4 decides: only configuration and credentials (missing or rejected) in the way ends the run
+`blocked credential`, naming each provider and why; a provider out of credit or not answering puts it back in the queue
+(`provider_unavailable`), attempts untouched. A final refusal for credit still takes D5's `pending credit_refused`.
+
 ## Limits
 
-- A provider whose credential the provider **rejects** (401, 403) still ends the run `blocked credential` with that
-  provider named; the run is not passed on to the next provider. Only a refusal for credit passes on.
+- A rejection that arrives after the attempt left commits is not passed on: the run ends as a failed attempt with
+  those commits in quarantine.
+- A run that waits after a rejection does not see a fixed credential by itself: another run of that provider has to
+  sign in first, or the run is served by another provider.
+- A chain of one `default` behaves as before: a rejection ends the run `blocked credential`.
 - A refusal for credit that arrives after the CLI has already changed files in the clone starts the next provider on a
   fresh private clone, as a retry always did.

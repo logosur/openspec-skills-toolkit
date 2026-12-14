@@ -119,8 +119,9 @@ def fallback_state(now=None):
 
 
 def plan_project(path):
-    """Whether `path` (a checkout, a worktree or any directory of a repository) belongs to a project the machine lists in
-    `plan_projects` of the fallback-mode config: it ignores an episode. Any doubt answers False."""
+    """Whether `path` (a checkout, a worktree or any directory of a repository) belongs to a project that stays on the
+    plan during an episode (via `plan_projects` or an approved `stay_on_plan` project override). Any doubt answers
+    False."""
     if not path:
         return False
     try:
@@ -133,14 +134,30 @@ def plan_project(path):
         return False
 
 
+def gate_would_hold(sessions, episode, line):
+    """Whether `fallback-gate` would hold the watcher signal `line` as a prompt of one of `sessions` (CLI session ids)
+    during `episode`: it admits each signal once per session and episode, and only in the episode it names. A watcher
+    that printed such a line would end and leave its supervisor without one. Any doubt answers False."""
+    if not sessions:
+        return False
+    try:
+        lib = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from fallback_mode import signals
+        return signals.would_be_held(sessions, episode, line)
+    except Exception:
+        return False
+
+
 def plan_projects_listed():
-    """Whether the machine lists any project that stays on the plan during an episode."""
+    """Whether any project stays on the plan during an episode (machine list or approved project override)."""
     try:
         lib = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
         if lib not in sys.path:
             sys.path.insert(0, lib)
         from fallback_mode import plan
-        return bool(plan.configured())
+        return plan.any_plan_project()
     except Exception:
         return False
 

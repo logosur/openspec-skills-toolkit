@@ -687,7 +687,7 @@ def project_section(owner, slot, now):
     return report_sections.run(owner, slot, now)
 
 
-def collect(owner, due, now):
+def collect(owner, due, now, cloud_enabled=True):
     """The snapshot of a slot: every value the report prints, already formatted, from the real state. Each source has
     its own try: an absent one is recorded as absent and never raised."""
     if os.environ.get(RAISE_ENV):
@@ -723,7 +723,7 @@ def collect(owner, due, now):
     snap['work'] = {'sessions': source(lambda: _sessions(owner, project, now), []) if project else [],
                     'in_flight': flight}
     snap['queue'] = {'heavy': source(lambda: _heavy_items(project), None) if project else None,
-                     'cloud': source(lambda: _cloud_items(project), None) if project else None}
+                     'cloud': source(lambda: _cloud_items(project), None) if project and cloud_enabled else None}
     snap['asks'] = source(lambda: _asks(owner, project), None) if project else None
     snap['integration'] = {'last_commit': source(lambda: _last_commit(owner), None),
                            'last_step': report_render.clip(report_render.plain(registry['steps'][-1]), 200)
@@ -939,7 +939,7 @@ def supersede_older(owner, key, newest_sid):
     state_update(key, change)
 
 
-def ensure_one(owner, now, force_dir=None):
+def ensure_one(owner, now, force_dir=None, cloud_enabled=True):
     """Write the newest due slot of one lock if it is missing and still inside its generation window. Returns the
     lines to print (`GENERATED <key> <slot>`), none when nothing was written."""
     if not generating(owner):
@@ -959,7 +959,7 @@ def ensure_one(owner, now, force_dir=None):
         if os.path.exists(slot_path(key, due['id'], 'md')):
             return []
         supersede_older(owner, key, due['id'])
-        snapshot = collect(owner, due, now)
+        snapshot = collect(owner, due, now, cloud_enabled=cloud_enabled)
         text = report_render.render(snapshot)
         os.makedirs(reports_dir(key), exist_ok=True)
         # the snapshot first, the text last: a slot exists when its .md does
@@ -1013,9 +1013,9 @@ def ensure_all(now=None):
     return lines
 
 
-def ensure_for(owner, now=None):
+def ensure_for(owner, now=None, cloud_enabled=True):
     """The generator `beat` and the watcher call: one lock, never raises."""
-    return ensure_quietly(ensure_one, owner, clock() if now is None else now) or []
+    return ensure_quietly(ensure_one, owner, clock() if now is None else now, cloud_enabled=cloud_enabled) or []
 
 
 # ---------------------------------------------------------------- the status of every slot

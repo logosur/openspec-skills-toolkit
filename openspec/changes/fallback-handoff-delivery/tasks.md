@@ -28,8 +28,14 @@ cloud. `T` stands for `scripts/toolkit/tests/pieces/test_fallback_mode.py`.
   with `KeyError: 'ANTHROPIC_AUTH_TOKEN'`.
 - [x] 2.2 `redact.CLI_CREDENTIAL_VARS`, `redact.cli_token_env`; the launcher sets that variable, never the line's
   name, and hides every credential name from the hook commands. Check: 2.1 and the `test_launcher_` credential tests.
-- [ ] 2.3 Keep the credential out of a run's own commands (design D3): a CLI-level mechanism proven with the real CLI
+- [x] 2.3 Keep the credential out of a run's own commands (design D3): a CLI-level mechanism proven with the real CLI
   (`LauncherContextRealCliTests`), e.g. a command that prints its environment through a script in the clone.
+  Measured on 2026-12-13 with CLI 2.1.346 and a stub provider, outside a reserve run: the CLI starts the commands of a
+  run without its credential under either name (`test_launcher_real_cli_a_runs_own_commands_do_not_inherit_the_credential`,
+  both subtests pass) and the control that sets the value under another name is caught
+  (`test_launcher_real_cli_the_credential_detector_fails_with_a_name_the_cli_does_not_withhold`). The launcher is not
+  changed (design D3, F7). The class cannot run from inside a reserve run (design, Limits). Measure again when the
+  CLI changes major or minor version.
 
 ## 3. Honest status (R3) and the notice (R4)
 
@@ -54,4 +60,4 @@ cloud. `T` stands for `scripts/toolkit/tests/pieces/test_fallback_mode.py`.
   - Done 2026-12-13: episode 4 — the supervisor outside `plan_projects` got its hand-off turn from the watcher's
     `FALLBACK 4` notice; `held-4.jsonl` (23 entries: scheduled tasks and task notices) holds no watcher notice.
 - [x] 5.2 **[prod-verify]** A run with the machine's credential file: it signs in and ends with its `RESULT:` line;
-  `status` says `provider ok`.
+  `status` says `provider ok`. 2026-12-13: runs `20261213-003136-4ada11` and `20261213-004306-8224ec`.

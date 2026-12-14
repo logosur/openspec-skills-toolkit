@@ -11,7 +11,6 @@ from __future__ import annotations
 import fcntl
 import fnmatch
 import glob
-import hashlib
 import json
 import os
 import re
@@ -39,8 +38,10 @@ try:
     from fallback_mode import config as C  # noqa: E402
     from fallback_mode import decide as D  # noqa: E402
     from fallback_mode import paths  # noqa: E402
+    from fallback_mode import reader  # noqa: E402
     from fallback_mode import redact as R  # noqa: E402
     from fallback_mode import sandbox as B  # noqa: E402
+    from fallback_mode import signals as SIG  # noqa: E402
     from fallback_mode import state as S  # noqa: E402
     from toolkit_config import load_checked  # noqa: E402
 except Exception:
@@ -58,10 +59,11 @@ NOT_HUMAN_PREFIXES = (
     'Another Claude session sent a message', '<side-sessions-event', '<ci-monitor-event', '<cross-session-message',
     '[SYSTEM NOTIFICATION',
 )
-# A watcher's signal in a prompt: `FALLBACK <episode>`, `FALLBACK_END <episode>` or `FALLBACK_RUN <run id>`.
-WATCH_MARKER = re.compile(r'\bFALLBACK(?:_END)?\s+(\d+)\b|\bFALLBACK_RUN\s+([0-9]{8}-[0-9]{6}-[0-9a-f]{6})\b')
-# The outcome the watcher prints after the run id of a signal: an ended run, or one back in the queue for credit.
-RUN_OUTCOME = re.compile(r'\s+(done|failed|blocked|stopped|cancelled|pending\s+credit_refused)(?![a-z_])')
+# The shape of a watcher's signal lives with the watcher's own check (`fallback_mode/signals.py`).
+WATCH_MARKER = SIG.WATCH_MARKER
+RUN_OUTCOME = SIG.RUN_OUTCOME
+# How the app opens the prompt of a scheduled task.
+SCHEDULED_TASK = re.compile(r'<scheduled-task name="([^"\n]{1,200})"')
 REVIEW_MARK = re.compile(r'\[relay-review ([0-9]{8}-[0-9]{6}-[0-9a-f]{6})\]')
 TYPED_CONTEXT = (
     'Fallback mode is active because the plan is nearly spent. Keep this turn short and put remaining work in '
@@ -178,8 +180,9 @@ def project_excluded(cwd, cfg):
 
 
 def plan_project(cwd, cfg):
-    """Whether the session's project stays on the plan during an episode (`plan_projects`, a name or a path): this gate
-    leaves its sessions alone. Any doubt answers False, the ordinary episode behaviour."""
+    """Whether the session's project stays on the plan during an episode (via `plan_projects` or an approved
+    `stay_on_plan` project override): this gate leaves its sessions alone. Any doubt answers False, the ordinary
+    episode behaviour."""
     try:
         from fallback_mode import plan
         return plan.plan_project(cwd, cfg.get('plan_projects'))
@@ -398,18 +401,19 @@ def _recipient_projects(to, tool, own_sid, plan_mod):
 
 
 def message_to_plan_project(tool, tool_input, session, cfg):
-    """True only when the recipient of `SendMessage` / `*send_message` resolves cleanly to session(s) whose project is
-    listed in `plan_projects`. Any doubt, ambiguity or error returns False."""
+    """True only when the recipient of `SendMessage` / `*send_message` resolves cleanly to session(s) whose project
+    stays on the plan (via `plan_projects` or an approved `stay_on_plan` project override). Any doubt, ambiguity or
+    error returns False."""
     try:
         from fallback_mode import plan
         listed = plan.clean(cfg.get('plan_projects'))
-        if not listed:
+        if not plan.any_plan_project(listed):
             return False
         to = message_recipient(tool, tool_input)
         if not to:
             return False
         projects = _recipient_projects(to, tool, session, plan)
-        return bool(projects) and all(plan.matches(project, listed) for project in projects)
+        return bool(projects) and all(plan.plan_project(project, listed) for project in projects)
     except Exception:
         return False
 
@@ -516,6 +520,35 @@ def account_marker():
     return cfg['account_switch_marker']
 
 
+def switch_message(tool, tool_input):
+    """Whether the call sends the text that resumes a session after an account switch. Its receiver's turn passes
+    this gate (`prompt_decision`), so its sender's call passes too."""
+    if tool != 'SendMessage' and not tool.endswith('send_message'):
+        return False
+    text, account = tool_input.get('message'), account_marker()
+    return bool(account) and isinstance(text, str) and text.lstrip().startswith(account)
+
+
+def switch_task(prompt):
+    """Whether the prompt is an app task at work on an account switch: the one that resumes the sessions, or the one
+    that wakes supervisors while a switch waits for its rescue. Both tasks belong to `account-switch`, which says
+    their ids and whether a rescue is due. Any doubt answers False: the prompt is then held as any other."""
+    match = SCHEDULED_TASK.match(prompt)
+    if not match:
+        return False
+    path = reader.account_switch_path()
+    if not os.path.isfile(path):
+        return False
+    try:
+        switch = reader.load_account_switch(path)
+        if match.group(1) == switch.TASK_ID:
+            return True
+        return match.group(1) == switch.REVIVE_TASK_ID and switch.rescue_due() is not None
+    except Exception:
+        log_exception()
+        return False
+
+
 def is_human(payload, account):
     prompt = payload.get('prompt')
     if not isinstance(prompt, str):
@@ -530,8 +563,7 @@ def is_human(payload, account):
 
 
 def session_name(session):
-    safe = re.fullmatch(r'[A-Za-z0-9_.-]{1,100}', session or '')
-    return safe.group(0) if safe else hashlib.sha256((session or 'unknown').encode()).hexdigest()[:32]
+    return SIG.session_name(session)
 
 
 @contextmanager
@@ -539,7 +571,7 @@ def session_record(session, episode):
     """One locked per-session record; a new episode starts with no notice, calls or watcher markers."""
     directory = os.path.join(paths.state_dir(), 'sessions')
     os.makedirs(directory, mode=0o700, exist_ok=True)
-    path = os.path.join(directory, session_name(session) + '.json')
+    path = SIG.record_path(session)
     with open(path + '.lock', 'a+') as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         try:
@@ -582,21 +614,7 @@ def journal(payload, episode, now):
 def watcher_signal(text, anchored=False):
     """(marker, episode) of the watcher's signal in `text`, or None. `anchored` requires the signal at the start of
     the text (a line of an output file); a prompt may carry it anywhere."""
-    watcher = WATCH_MARKER.match(text) if anchored else WATCH_MARKER.search(text)
-    if not watcher:
-        return None
-    if watcher.group(1) is not None:
-        marker = 'FALLBACK_END' if text[watcher.start():].startswith('FALLBACK_END') else 'FALLBACK'
-        try:
-            return marker, int(watcher.group(1))
-        except ValueError:
-            return marker, None
-    # The outcome of a reserve run reaches the supervisor's turn: once per signal, in the run's episode. The watcher
-    # delivers a run again when its outcome changes (back to the queue for credit, then ended). A run id with an
-    # outcome the watcher does not print is not a signal: it is held like any other prompt.
-    tail = RUN_OUTCOME.match(text, watcher.end())
-    marker = 'FALLBACK_RUN ' + watcher.group(2) + (' ' + ' '.join(tail.groups()) if tail else '')
-    return marker, (run_episode(watcher.group(2)) if tail else None)
+    return SIG.parse(text, anchored, run_episode)
 
 
 # The app wakes a session whose background command ended with a notice that names the command's output file and
@@ -678,6 +696,11 @@ def prompt_decision(payload, cfg, current, now):
     account = account_marker()
     if account and stripped.startswith(account):
         return
+    if switch_task(stripped):
+        # Its turn resumes every session the switch stopped: no notice in the middle and no hand-off budget.
+        with session_record(session, episode) as record:
+            record.update(noticed=True, calls=0, switch=True)
+        return
     # The signal in the prompt's text first, then the one in the output file a task notice names: both open the
     # turn once per signal and start its budget again.
     signals = [signal for signal in (watcher_signal(prompt),) if signal]
@@ -689,7 +712,7 @@ def prompt_decision(payload, cfg, current, now):
             markers = record.setdefault('markers', [])
             if marker not in markers:
                 markers.append(marker)
-                record['calls'] = 0   # a signal of the watcher starts a turn: the budget begins again
+                record.update(calls=0, switch=False)   # a signal starts a turn: the budget begins again
                 return
     if any(stripped.startswith(prefix) for prefix in cfg['held_prompt_prefixes']) or not is_human(payload, account):
         journal(payload, episode, now)
@@ -697,7 +720,7 @@ def prompt_decision(payload, cfg, current, now):
               '`fallback-mode run add` and let the session end its turn.', 'held-prompt', session)
         return
     with session_record(session, episode) as record:
-        record.update(noticed=True, calls=0)
+        record.update(noticed=True, calls=0, switch=False)
     emit({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
                                  'additionalContext': TYPED_CONTEXT + ' ' + extra_sentence(current)}})
 
@@ -862,6 +885,8 @@ def desktop_decision(payload, cfg, current):
     def refuse(text, kind):
         deny(text, kind, session, tool)
 
+    if switch_message(tool, tool_input):
+        return
     # Delegation is refused from the first call of a turn, before any budget is counted. Exceptions: a review subagent
     # marked for a finished reserve run of this episode (counted below, when admitted), and a message whose recipient
     # belongs to a project listed in `plan_projects` (that recipient is not held).
@@ -883,7 +908,8 @@ def desktop_decision(payload, cfg, current):
                            'and the decision panel waits for after the episode.' + waiting_sentence(current, cfg), 'delegation')
                 elif is_message:
                     refuse('A message would wake another session for a turn on the plan, and that turn is held anyway: '
-                           'during an episode no message goes to a session outside plan_projects.'
+                           'during an episode no message goes to a session outside plan_projects or an approved '
+                           'stay_on_plan override.'
                            + waiting_sentence(current, cfg), 'delegation')
                 else:
                     refuse(f'Fallback mode does not start subagents or app sessions on the plan; use {RUN_ADD} instead.'
@@ -895,6 +921,8 @@ def desktop_decision(payload, cfg, current):
         if not record.get('noticed'):
             record.update(noticed=True, calls=0)
             deny(notice_text(current))
+            return
+        if record.get('switch'):
             return
         if record.get('calls', 0) >= cfg['handoff_max_calls']:
             if allowed_after_cap(tool, tool_input):
@@ -1498,6 +1526,52 @@ def usable_fallback(current, now, session=None):
     return S.in_fallback(current, now, session)
 
 
+def cold_start_stopped_task_decision(payload, now):
+    """During `resume_admission.cold_start_min` (default 15) after an account switch to a low-cap plan, hold
+    `<task-notification>` with `<status>stopped</status>` for any session not yet admitted by `account-switch`,
+    journaling it like fallback mode so it does not open a cold-cache turn."""
+    if os.environ.get('CLAUDE_FALLBACK_RUN') == '1':
+        return False
+    prompt = payload.get('prompt')
+    if not isinstance(prompt, str) or '<task-notification' not in prompt or '<status>stopped</status>' not in prompt:
+        return False
+    ra = load_checked('account-switch', {'resume_admission': {}}).get('resume_admission')
+    ra = ra if isinstance(ra, dict) else {}
+    enabled = ra['enabled'] if isinstance(ra.get('enabled'), bool) else True
+    cold = ra.get('cold_start_min')
+    cold_min = float(cold) if isinstance(cold, (int, float)) and not isinstance(cold, bool) and cold >= 0 else 15.0
+    if not enabled or cold_min <= 0:
+        return False
+    state_dir = os.environ.get('ACCOUNT_SWITCH_STATE') or os.path.join(paths.claude_dir(), 'state', 'account-switch')
+    try:
+        with open(os.path.join(state_dir, 'event.json')) as fh:
+            event = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    if not isinstance(event, dict) or not isinstance(event.get('at'), (int, float)):
+        return False
+    age = now - float(event['at'])
+    if age < 0 or age > cold_min * 60:
+        return False
+    adm = event.get('admission') if isinstance(event.get('admission'), dict) else None
+    if adm is not None:
+        low_cap = bool(adm.get('low_cap', True))
+    elif 'low_cap_plan' in event:
+        low_cap = bool(event['low_cap_plan'])
+    else:
+        low_cap = True
+    if not low_cap:
+        return False
+    session = payload.get('session_id') or 'unknown'
+    admitted = set((adm or {}).get('admitted') or []) | set((adm or {}).get('admitted_cli') or [])
+    if session in admitted:
+        return False
+    journal(payload, f"switch-{event.get('id') or 'recent'}", now)
+    block('Account switch cold-start window (low-cap plan): stopped-task notification is held until '
+          'account-switch admits this session.', 'held-cold-start', session)
+    return True
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
@@ -1514,6 +1588,8 @@ def main():
         current = S.read(now, cfg['state_max_age_s'])
         session = payload.get('session_id') or 'unknown'
         if not usable_fallback(current, now, session):
+            if event == 'UserPromptSubmit':
+                cold_start_stopped_task_decision(payload, now)
             return
         if plan_project(session_cwd(payload), cfg):
             return

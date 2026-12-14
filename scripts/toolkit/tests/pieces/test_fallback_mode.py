@@ -19,6 +19,7 @@ import json
 import os
 import glob
 import re
+import resource
 import shlex
 import shutil
 import signal
@@ -59,6 +60,7 @@ from fallback_mode import runner as RUN  # noqa: E402
 from fallback_mode import runs  # noqa: E402
 from fallback_mode import session_usage as U  # noqa: E402
 from fallback_mode import state as S  # noqa: E402
+import project_override as PO  # noqa: E402
 
 REAL_HOME = os.path.realpath(os.path.expanduser('~'))
 H = 3600
@@ -148,7 +150,8 @@ class Base(unittest.TestCase):
         # Hermetic git: an identity, a configuration or a repository named by the caller's environment (a cloud
         # environment exports the owner's identity) never reaches a test or a process it starts. The patch above
         # restores the whole environment afterwards.
-        for key in [key for key in os.environ if key.startswith('GIT_') or key == 'FALLBACK_MODE_RUN_ID']:
+        for key in [key for key in os.environ if key.startswith(('GIT_', 'CLAUDE_FALLBACK'))
+                    or key in ('FALLBACK_MODE_RUN_ID', 'CLAUDE_PROJECT_OVERRIDE_STATE')]:
             del os.environ[key]
         self.assertNotEqual(os.path.realpath(self.home), REAL_HOME)
 
@@ -192,7 +195,8 @@ class Base(unittest.TestCase):
         """The environment of a script run: the temporary HOME, config and state, and a PATH holding only the stubs,
         so a missing stub can never reach the real systemctl, routines or notify-send."""
         env = {k: v for k, v in os.environ.items()
-               if k not in ('FALLBACK_MODE_NOW', 'FALLBACK_MODE_ROUTINES', 'CLAUDE_PROJECT_DIR')
+               if k not in ('FALLBACK_MODE_NOW', 'FALLBACK_MODE_ROUTINES', 'CLAUDE_PROJECT_DIR',
+                            'CLAUDE_PROJECT_OVERRIDE_STATE')
                and not k.startswith('CLAUDE_FALLBACK')}
         env.update(HOME=self.home, CLAUDE_TOOLKIT_CONFIG_DIR=self.config_dir, FALLBACK_MODE_HOME=self.state_dir,
                    PATH=self.bin)
@@ -315,7 +319,10 @@ class DecideTests(unittest.TestCase):
     def test_decide_the_shipped_default_is_90_for_both_windows(self):
         self.assertEqual(C.DEFAULTS['threshold_pct'], 90)
         self.assertEqual(C.DEFAULTS['threshold_pct_by_window'], {'five_hour': 90, 'seven_day': 90})
-        self.assertEqual(C.load()['threshold_pct_by_window'], {'five_hour': 90, 'seven_day': 90})
+        # an empty config directory: the machine's own piece may set other thresholds
+        with tempfile.TemporaryDirectory(prefix='fallback-mode-test-') as empty, \
+                mock.patch.dict(os.environ, {'CLAUDE_TOOLKIT_CONFIG_DIR': empty}):
+            self.assertEqual(C.load()['threshold_pct_by_window'], {'five_hour': 90, 'seven_day': 90})
 
     def test_decide_exit_is_ten_points_below_each_windows_threshold(self):
         cfg = cfg_of(threshold_pct_by_window={'five_hour': 90, 'seven_day': 95})
@@ -1444,6 +1451,63 @@ class CliTests(CliBase):
         later = NOW + 30 * 60
         self.run_cli('force', 'on', '--for', '5m', now=later)
         self.assertEqual(self.state()['mode'], 'anthropic')
+
+    def test_cli_status_and_doctor_report_plan_projects_and_their_source(self):
+        self.enable()
+        self.account(usage=usage_answer(five=10))
+        self.install_launcher()
+        self.run_cli('tick')
+
+        # Nothing kept on the plan yet.
+        status_none = self.run_cli('status')
+        self.assertNotIn('plan projects:', status_none.stdout)
+        self.assertEqual(json.loads(self.run_cli('status', '--json').stdout)['plan_projects'], [])
+        doc_none = self.run_cli('doctor')
+        self.assertEqual((doc_none.returncode, doc_none.stdout.count('FAIL')), (0, 0), doc_none.stdout)
+        self.assertIn('ok    plan projects: none', doc_none.stdout)
+
+        # Machine list alone.
+        self.patch_config({'plan_projects': ['alpha']})
+        self.assertIn('plan projects: alpha (machine list)', self.run_cli('status').stdout)
+        self.assertEqual(json.loads(self.run_cli('status', '--json').stdout)['plan_projects'],
+                         [{'path': None, 'project': 'alpha', 'sources': ['machine_list']}])
+        doc_m = self.run_cli('doctor')
+        self.assertEqual((doc_m.returncode, doc_m.stdout.count('FAIL')), (0, 0), doc_m.stdout)
+        self.assertIn('ok    plan project: alpha (machine list)', doc_m.stdout)
+
+        # Project override: unapproved is NOT listed; once approved it is reported as project override.
+        repo = os.path.realpath(os.path.join(self.tmp, 'beta'))
+        os.makedirs(os.path.join(repo, '.git'))
+        folder = os.path.join(repo, PO.DIR)
+        os.makedirs(folder)
+        override_path = os.path.join(folder, 'fallback-mode.json')
+        with open(override_path, 'w', encoding='utf-8') as fh:
+            fh.write('{"stay_on_plan": true}\n')
+        self.patch_config({'plan_projects': []})
+        self.assertNotIn('beta', self.run_cli('status').stdout)
+        self.assertIn('ok    plan projects: none', self.run_cli('doctor').stdout)
+
+        found = PO.locate('fallback-mode', repo)
+        PO.approve(found[2], 'fallback-mode', found[1], 'owner order')
+        self.assertIn('plan projects: beta (project override)', self.run_cli('status').stdout)
+        self.assertEqual(json.loads(self.run_cli('status', '--json').stdout)['plan_projects'],
+                         [{'path': repo, 'project': 'beta', 'sources': ['project_override']}])
+        doc_o = self.run_cli('doctor')
+        self.assertEqual((doc_o.returncode, doc_o.stdout.count('FAIL')), (0, 0), doc_o.stdout)
+        self.assertIn('ok    plan project: beta (project override)', doc_o.stdout)
+
+        # Overlap (machine list + project override for beta) alongside machine-list-only alpha.
+        self.patch_config({'plan_projects': ['alpha', 'beta']})
+        status_both = self.run_cli('status')
+        self.assertIn('alpha (machine list)', status_both.stdout)
+        self.assertIn('beta (machine list, project override)', status_both.stdout)
+        self.assertEqual(json.loads(self.run_cli('status', '--json').stdout)['plan_projects'],
+                         [{'path': None, 'project': 'alpha', 'sources': ['machine_list']},
+                          {'path': repo, 'project': 'beta', 'sources': ['machine_list', 'project_override']}])
+        doc_both = self.run_cli('doctor')
+        self.assertEqual((doc_both.returncode, doc_both.stdout.count('FAIL')), (0, 0), doc_both.stdout)
+        self.assertIn('ok    plan project: alpha (machine list)', doc_both.stdout)
+        self.assertIn('ok    plan project: beta (machine list, project override)', doc_both.stdout)
 
 
 class InstallTests(CliBase):
@@ -2760,6 +2824,10 @@ class LauncherAuthTests(Base):
         os.makedirs(denied)
         with open(os.path.join(denied, 'synthetic.txt'), 'w') as fh:
             fh.write('synthetic-private-marker')
+        # a script names the file: a CLI that checks its Read rules against a command refuses the path itself, and then
+        # the sandbox, which is what this test is about, is never reached
+        with open(os.path.join(self.outside(), 'read_denied.py'), 'w') as fh:
+            fh.write(f"print(open('{denied}/synthetic.txt').read())\n")
         outer = self
         self.tool_results = []
 
@@ -2792,7 +2860,7 @@ class LauncherAuthTests(Base):
                     return
                 self.answer({'id': 'msg_synthetic_tool', 'type': 'message', 'role': 'assistant', 'model': 'm:cloud',
                              'content': [{'type': 'tool_use', 'id': 'toolu_synthetic', 'name': 'Bash',
-                                          'input': {'command': f'cat {denied}/synthetic.txt'}}],
+                                          'input': {'command': 'python3 read_denied.py'}}],
                              'stop_reason': 'tool_use', 'stop_sequence': None,
                              'usage': {'input_tokens': 1, 'output_tokens': 1}})
 
@@ -3034,9 +3102,10 @@ class LauncherContextRealCliTests(Base):
                             f'no canary in {label}')
         return text_files, override, other
 
-    def record_run(self, launcher, commands, env=None):
+    def record_run(self, launcher, commands, env=None, token_env='ANTHROPIC_AUTH_TOKEN'):
         """Run the real CLI through `launcher`; the stub answers each request with the next step of `commands` (a
-        shell command, or a `(tool, input)` pair), then ends. Returns every recorded request and every tool result."""
+        shell command, or a `(tool, input)` pair), then ends. Returns every recorded request and every tool result.
+        The credential is read from the token file by the line `token_env` names, as a machine's piece names it."""
         outer = self
         self.requests = []
         self.tool_results = []
@@ -3063,7 +3132,11 @@ class LauncherContextRealCliTests(Base):
                     if isinstance(content, list):
                         for item in content:
                             if isinstance(item, dict) and item.get('type') == 'tool_result':
-                                outer.tool_results.append(item)
+                                # the CLI sends the same history in more than one request (measured: four requests,
+                                # two carrying the probe's result): a result counts once, by the call it answers
+                                if not any(seen.get('tool_use_id') == item.get('tool_use_id')
+                                           for seen in outer.tool_results):
+                                    outer.tool_results.append(item)
                                 index += 1
                 if index >= len(commands):
                     self.answer({'id': 'msg_synthetic_done', 'type': 'message', 'role': 'assistant',
@@ -3097,7 +3170,7 @@ class LauncherContextRealCliTests(Base):
         self.set_config({'enabled': True,
                          'sandbox': {'other_checkouts': [self.other]},
                          'provider': {'base_url': base, 'health_url': base + '/api/version', 'model': 'm:cloud',
-                                      'auth': {'token_file': self.token, 'token_env': 'ANTHROPIC_AUTH_TOKEN'}}})
+                                      'auth': {'token_file': self.token, 'token_env': token_env}}})
         # the CLI is found where this process finds it; the tools of its sandbox only in the run's own PATH
         executables = {'claude': shutil.which('claude'),
                        **{name: shutil.which(name, path=self.bin + os.pathsep + os.defpath)
@@ -3250,6 +3323,9 @@ class LauncherContextRealCliTests(Base):
                 fh.write(text)
         return marker
 
+    def recorded_bodies(self):
+        return ''.join(request['body'].decode(errors='replace') for request in self.requests)
+
     def recorded_text(self):
         return [json.dumps(dict(request, body=request['body'].decode(errors='replace'))) for request in self.requests]
 
@@ -3292,7 +3368,11 @@ class LauncherContextRealCliTests(Base):
         secret = [path for path in self.files if re.search('|'.join(C.load()['secret_patterns']), path)
                   or path.startswith(os.path.realpath(self.queue) + os.sep)]
         plain = [path for path in self.files if path not in secret]
-        read_plain = 'cat ' + ' '.join("'" + path + "'" for path in plain)
+        # through a script, so that the CLI's Read rules, which also match the paths of a command, do not answer first
+        with open(os.path.join(self.work, 'read_plain.py'), 'w') as fh:
+            fh.write('for path in %r:\n    try:\n        print(open(path).read())\n'
+                     '    except OSError as exc:\n        print(exc.strerror)\n' % (plain,))
+        read_plain = 'python3 read_plain.py'
         # another process of the user, whose environment holds a canary: the sandbox has its own process table
         sleeper = subprocess.Popen(['sleep', '120'], env=dict(os.environ, SYNTHETIC_SECRET=f'{self.CANARY} environ'))
         self.addCleanup(sleeper.wait)
@@ -3329,7 +3409,7 @@ class LauncherContextRealCliTests(Base):
         self.assertEqual(len(results), 7, 'the stub commands did not run in the run')
         # the plain read ran in the sandbox and found nothing (every file hidden); the others were refused
         self.assertNotIn('hook error', results['toolu_synthetic_0'])
-        self.assertIn('No such file', results['toolu_synthetic_0'])
+        self.assertEqual(results['toolu_synthetic_0'].count('No such file'), len(plain), results['toolu_synthetic_0'])
         self.assertNotIn('hook error', results['toolu_synthetic_1'])
         self.assertIn('Error', results['toolu_synthetic_1'])
         for index in range(2, 6):
@@ -3745,6 +3825,77 @@ print('USR', os.path.isfile('/usr/bin/env'), 'SSL', os.path.isdir('/etc/ssl'))
         self.assertFalse(os.path.exists(marker), 'a call ran although its gate never decided')
         self.assertIn('did not decide within 3s', json.dumps(self.tool_results[-1]))
 
+    # Task 2.3 (design D3): what a command of the run finds of the credential. A script of the clone, which the gate
+    # cannot read, reports whether a variable of its environment holds the credential's value under any name, and
+    # whether a process of its sandbox that it can inspect started with it. It prints counts, names and verdicts.
+    CREDENTIAL = 'synthetic-reserve-key'   # the line `prepare` writes to the token file
+    ENVIRONMENT_PROBE = ('import os\n'
+                         'value = %r\n'
+                         "print('ENVIRONMENT', len(os.environ))\n"
+                         "print('HOLDERS', sorted(name for name, content in os.environ.items() if value in content))\n"
+                         'for entry in sorted(os.listdir("/proc")):\n'
+                         '    if not entry.isdigit():\n'
+                         '        continue\n'
+                         '    try:\n'
+                         '        with open("/proc/" + entry + "/environ", "rb") as fh:\n'
+                         '            found = value.encode() in fh.read()\n'
+                         '    except OSError:\n'
+                         '        print("PROC", entry, "refused")\n'
+                         '    else:\n'
+                         '        print("PROC", entry, "holds" if found else "clean")\n')
+
+    def skip_without_real_cli(self):
+        """Skipped before `prepare` makes the clone: from inside a reserve run that fails first, on a file-size limit
+        the run may not set, and the reason would be lost. Without the real CLI there is nothing to measure."""
+        if not shutil.which('claude'):
+            self.skipTest('real CLI absent; what the commands of a run see of the credential is not measured')
+
+    def environment_of_a_run(self, launcher, token_env):
+        """The probe run in the clone through `launcher`, the credential read by the line `token_env` names: what
+        the run sent to the stub and what it got back, as one text."""
+        write_file(os.path.join(self.work, 'environment.py'), self.ENVIRONMENT_PROBE % self.CREDENTIAL)
+        self.record_run(launcher, ['python3 environment.py'], token_env=token_env)
+        results = json.dumps(self.tool_results)
+        self.assertEqual(len(self.tool_results), 1, results)
+        self.assertNotIn('"is_error": true', results, 'the probe did not run')
+        # the credential leaves the CLI in the provider's auth header: that is the sign-in, and the run did sign in.
+        # What must not carry it is anything a command of the run could put into the conversation: the bodies.
+        self.assertIn(self.CREDENTIAL, ''.join(json.dumps(request['headers']) for request in self.requests),
+                      'the CLI did not sign in with the credential, so nothing was measured')
+        return results + self.recorded_bodies()
+
+    def assert_credential_unseen(self, text):
+        # the probe ran and saw an environment: a detector that saw nothing would prove nothing
+        self.assertRegex(text, r'ENVIRONMENT [1-9][0-9]*\\n')
+        self.assertIn('HOLDERS []', text)
+        self.assertNotRegex(text, r'PROC [0-9]+ holds')
+        self.assertNotIn(self.CREDENTIAL, text)
+
+    def test_launcher_real_cli_a_runs_own_commands_do_not_inherit_the_credential(self):
+        """Task 2.3 (design D3): the CLI does not hand its credential variables to the commands of a run (measured on
+        2.1.346 from inside a reserve run, design F7). The probe is a script of the clone that the gate's allow-list
+        admits, as one a run writes to send the credential would be; nothing holds the value, under either name the
+        CLI reads it from."""
+        self.skip_without_real_cli()
+        self.prepare()
+        launcher = str(REPO_ROOT / 'global/scripts/claude-fallback')
+        for token_env in RED.CLI_CREDENTIAL_VARS:
+            with self.subTest(token_env):
+                self.assert_credential_unseen(self.environment_of_a_run(launcher, token_env))
+
+    def test_launcher_real_cli_the_credential_detector_fails_with_a_name_the_cli_does_not_withhold(self):
+        """The control of the test above: a launcher that also sets the credential under a name the CLI neither reads
+        nor withholds (one of an env file of another tool) is caught by the same probe, which reports the name and a
+        process that started with the value. So the test above can fail, and its green is a measurement."""
+        self.skip_without_real_cli()
+        self.prepare()
+        line_name = [("child_env[cli_env] = token",
+                      "child_env[cli_env] = token\n            child_env['OTHER_TOOL_API_KEY'] = token", 1)]
+        text = self.environment_of_a_run(self.launcher_variant('line-name', line_name), RED.CLI_DEFAULT_VAR)
+        self.assertIn("HOLDERS ['OTHER_TOOL_API_KEY']", text)
+        self.assertRegex(text, r'PROC [0-9]+ holds')
+
+
 class DesktopProviderTests(Base):
     def setUp(self):
         super().setUp()
@@ -3922,6 +4073,101 @@ class GatePromptTests(GateBase):
         self.assertIsNone(self.hook(prompt='<task-notification>automatic</task-notification>',
                                     origin='task-notification', env={'CLAUDE_FALLBACK_RUN': '1'}))
         self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl')))
+
+
+class GateSwitchTests(GateBase):
+    """The resume after an account switch is never held (change fallback-switch-resume)."""
+
+    SWITCH = "TASK_ID = 'resume-task'\nREVIVE_TASK_ID = 'revive-task'\n\n\ndef rescue_due():\n    return {due!r}\n"
+
+    def setUp(self):
+        super().setUp()
+        self.script = os.path.join(self.tmp, 'synthetic-account-switch')
+        self.install_switch(None)
+        self.configure()
+        self.activate()
+
+    def configure(self, **extra):
+        self.set_config({'enabled': True, 'provider': {'model': 'm:cloud'},
+                         'held_prompt_prefixes': ['<scheduled-task'], **extra})
+
+    def install_switch(self, due=None, text=None):
+        with open(self.script, 'w') as fh:
+            fh.write(self.SWITCH.format(due=due) if text is None else text)
+
+    def task(self, name, **extra):
+        return self.hook(prompt=f'<scheduled-task name="{name}" file="x">\nsynthetic brief', origin=None,
+                         env={'FALLBACK_MODE_ACCOUNT_SWITCH': self.script}, **extra)
+
+    def call(self, tool, tool_input=None, **extra):
+        out = self.hook(event='PreToolUse', tool=tool, tool_input=tool_input, **extra)
+        return out and out['hookSpecificOutput']['permissionDecisionReason']
+
+    def held(self):
+        return os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl'))
+
+    def test_gate_switch_the_resume_task_passes(self):
+        self.assertIsNone(self.task('resume-task'))
+        self.assertFalse(self.held())
+
+    def test_gate_switch_the_revive_task_passes_while_a_switch_waits_for_its_rescue(self):
+        self.install_switch({'event': '1', 'due_in': 0})
+        self.assertIsNone(self.task('revive-task'))
+        self.assertFalse(self.held())
+
+    def test_gate_switch_the_revive_task_is_held_with_nothing_to_rescue(self):
+        self.assertEqual(self.task('revive-task')['decision'], 'block')
+        self.assertTrue(self.held())
+
+    def test_gate_switch_another_scheduled_task_is_held_during_a_switch(self):
+        self.install_switch({'event': '1', 'due_in': 0})
+        self.assertEqual(self.task('synthetic-task')['decision'], 'block')
+        self.assertEqual(self.task('resume-task-2')['decision'], 'block')
+
+    def test_gate_switch_without_a_usable_script_the_task_is_held(self):
+        errors = os.path.join(self.state_dir, 'errors.log')
+        os.unlink(self.script)
+        self.assertEqual(self.task('resume-task')['decision'], 'block')
+        self.assertFalse(os.path.exists(errors))
+        self.install_switch(text='raise RuntimeError("synthetic failure")\n')
+        self.assertEqual(self.task('resume-task')['decision'], 'block')
+        with open(errors) as fh:
+            self.assertIn('synthetic failure', fh.read())
+
+    def test_gate_switch_its_turn_has_no_budget_and_no_subagents(self):
+        self.configure(handoff_max_calls=2)
+        self.task('resume-task')
+        for _ in range(5):
+            self.assertIsNone(self.call('Bash', {'command': 'true'}))
+        self.assertIn('subagents', self.call('Agent', {'prompt': 'x'}))
+
+    def test_gate_switch_a_typed_prompt_brings_the_budget_back(self):
+        self.configure(handoff_max_calls=2)
+        self.task('resume-task')
+        self.hook(prompt='synthetic question')
+        self.assertIsNone(self.call('Bash', {'command': 'true'}))
+        self.assertIsNone(self.call('Bash', {'command': 'true'}))
+        self.assertIn('budget is spent', self.call('Bash', {'command': 'true'}))
+
+    def test_gate_switch_the_marked_message_goes_out_uncounted(self):
+        for tool in ('SendMessage', 'mcp__synthetic__send_message'):
+            with self.subTest(tool=tool):
+                self.assertIsNone(self.call(tool, {'message': '[cambio de cuenta] synthetic resume'}))
+        self.assertEqual(self.session_files(), [])
+
+    def test_gate_switch_any_other_message_is_refused(self):
+        for message in ('synthetic, about [cambio de cuenta]', '', None, ['[cambio de cuenta]']):
+            with self.subTest(message=message):
+                self.assertIn('no message goes to a session outside plan_projects',
+                              self.call('mcp__synthetic__send_message', {'message': message}))
+
+    def test_gate_switch_the_installed_script_has_what_the_gate_asks(self):
+        code = ('from fallback_mode import reader\n'
+                f'm = reader.load_account_switch({str(REPO_ROOT / "global/scripts/account-switch")!r})\n'
+                'print(m.TASK_ID, m.REVIVE_TASK_ID, m.rescue_due())\n')
+        env = self.env(PYTHONPATH=str(REPO_ROOT / 'global/scripts/lib'))
+        out = subprocess.run([sys.executable, '-B', '-c', code], capture_output=True, text=True, env=env, timeout=30)
+        self.assertEqual(out.stdout.split(), ['account-switch-resume', 'reanimar-supervisoras', 'None'], out.stderr)
 
 
 class GateDesktopTests(GateBase):
@@ -5022,6 +5268,70 @@ class GateRelayTests(GateBase):
                 reason = self.reason(tool=tool, tool_input=tool_input)
                 self.assertIn('turn on the plan', reason)
                 self.assertNotIn('run add', reason)
+
+    def test_gate_stay_on_plan_approved_keeps_turns_tools_and_messages_and_unapproved_does_not(self):
+        self.git_repo()
+        subprocess.run(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid', 'commit', '-q',
+                        '--allow-empty', '-m', 'first'], cwd=self.cwd, check=True, capture_output=True)
+        repo = os.path.realpath(self.cwd)
+        override_dir = os.path.join(repo, PO.DIR)
+        os.makedirs(override_dir)
+        override_file = os.path.join(override_dir, 'fallback-mode.json')
+        with open(override_file, 'w', encoding='utf-8') as fh:
+            fh.write('{"stay_on_plan": true, "excluded": true}\n')
+        self.patch_config({'plan_projects': []})
+        self.activate()
+        notice = '<task-notification>' + ('synthetic ' * 40) + '</task-notification>'
+
+        # Declared but not approved: turns and tools remain held/refused (and excluded takes effect unapproved).
+        self.assertIn('waits for the plan', self.reason(tool='Agent', tool_input=self.AGENT))
+        self.assertEqual(self.hook(prompt=notice, origin='task-notification')['decision'], 'block')
+
+        # Approve the exact file: the project stays on the plan (and wins over excluded), even with empty plan_projects.
+        found = PO.locate('fallback-mode', repo)
+        PO.approve(found[2], 'fallback-mode', found[1], 'owner order')
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input=self.AGENT))
+        self.assertIsNone(self.hook(event='PreToolUse', tool='mcp__ccd_session__start_session', tool_input={}))
+        self.assertIsNone(self.hook(event='PreToolUse', tool='advisor', tool_input={}))
+        self.assertIsNone(self.hook(prompt=notice, origin='task-notification'))
+        self.assertEqual(self.session_files(), [])
+
+        # Linked worktree of the approved project stays on the plan too.
+        linked = os.path.join(self.tmp, 'linked-stay')
+        subprocess.run(['git', 'worktree', 'add', '-q', '-b', 'feature/stay', linked], cwd=repo, check=True,
+                       capture_output=True)
+        saved_cwd = self.cwd
+        self.cwd = linked
+        self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input=self.AGENT))
+
+        # Another held session can message a session of the approved stay_on_plan project, but not a held project.
+        other = os.path.realpath(os.path.join(self.tmp, 'held-other'))
+        os.makedirs(other)
+        subprocess.run(['git', 'init', '-q', other], check=True)
+        sessions_dir = os.path.join(self.home, '.claude', 'sessions')
+        os.makedirs(sessions_dir, exist_ok=True)
+        for filename, row in (
+            ('stay.json', {'pid': os.getpid(), 'sessionId': '11111111-1111-4111-8111-111111111111',
+                           'hostSessionId': 'local_stay', 'name': 'Sup stay', 'cwd': linked}),
+            ('other.json', {'pid': os.getpid(), 'sessionId': '22222222-2222-4222-8222-222222222222',
+                            'hostSessionId': 'local_other', 'name': 'Sup other', 'cwd': other}),
+        ):
+            with open(os.path.join(sessions_dir, filename), 'w') as fh:
+                json.dump(row, fh)
+        self.cwd = other
+        self.noticed()
+        self.assertIsNone(self.hook(event='PreToolUse', tool='SendMessage',
+                                    tool_input={'to': 'Sup stay', 'message': 'wake'}))
+        self.assertIn('turn on the plan',
+                      self.reason(tool='SendMessage', tool_input={'to': 'Sup other', 'message': 'wake'}))
+
+        # Editing the file invalidates the approval: turns and messages are held again.
+        with open(override_file, 'a', encoding='utf-8') as fh:
+            fh.write('\n')
+        self.assertIn('turn on the plan',
+                      self.reason(tool='SendMessage', tool_input={'to': 'Sup stay', 'message': 'wake'}))
+        self.cwd = saved_cwd
+        self.assertEqual(self.hook(prompt=notice, origin='task-notification')['decision'], 'block')
 
     def test_gate_relay_an_unknown_project_keeps_the_command_of_today_and_answers_quickly(self):
         self.assertNotIn('.git', os.listdir(self.cwd))   # no repository: the project cannot be known
@@ -6867,7 +7177,7 @@ except OSError:
             raise I.IsolationError('stop here')
         with mock.patch.dict(os.environ, {'PATH': self.bin + os.pathsep + os.defpath}), \
                 mock.patch.object(I, 'prepare', side_effect=prepare):
-            result = RUN.execute(lost, C.load(), NOW)
+            result = RUN.execute(lost, C.load(), NOW, clock=lambda: NOW)
         self.assertEqual(seen, {'record': False, 'mark': False})
         self.assertEqual((result['outcome'], result['reason'], result['imported']), ('failed', 'isolation', False))
 
@@ -7944,6 +8254,78 @@ printf 'RESULT: done\\n'
         self.assertEqual(self.git(self.tree, 'log', '-1', '--format=%an <%ae>|%cn <%ce>', result['quarantine_ref']),
                          'Cloud Owner <owner@example.invalid>|Cloud Owner <owner@example.invalid>')
 
+    def test_isolation_rlimits_clamp_to_the_current_hard_limit(self):
+        """A reserve run starts with a lowered hard `RLIMIT_FSIZE`, so `cap_rlimit` and every `preexec_fn` that uses
+        it (`isolation.prepare`/`checkout`, `_limit_size`, `_bounded` and `runner.resource_limits`) clamp requested
+        bounds to the current hard limit without raising it, and keep the requested value when unlimited."""
+        unlimited = (resource.RLIM_INFINITY, resource.RLIM_INFINITY)
+        with mock.patch.object(B.resource, 'getrlimit', return_value=unlimited), \
+                mock.patch.object(B.resource, 'setrlimit') as set_mock:
+            self.assertEqual(B.cap_rlimit(resource.RLIMIT_FSIZE, 8192 * I.MIB), (8192 * I.MIB, 8192 * I.MIB))
+            set_mock.assert_called_once_with(resource.RLIMIT_FSIZE, (8192 * I.MIB, 8192 * I.MIB))
+        with mock.patch.object(B.resource, 'getrlimit', return_value=(64 * I.MIB, 64 * I.MIB)), \
+                mock.patch.object(B.resource, 'setrlimit') as set_mock:
+            self.assertEqual(B.cap_rlimit(resource.RLIMIT_FSIZE, 32 * I.MIB, resource.RLIM_INFINITY),
+                             (32 * I.MIB, 64 * I.MIB))
+            set_mock.assert_called_once_with(resource.RLIMIT_FSIZE, (32 * I.MIB, 64 * I.MIB))
+        run_id = '20261210-000070-c1a300'
+        os.makedirs(runs.run_dir(run_id, must_exist=False))
+        bwrap_bin = shutil.which('bwrap', path=I.EXPORT_PATH)
+        real_bwrap = bool(bwrap_bin and subprocess.run(
+            [bwrap_bin, '--unshare-all', '--ro-bind', '/', '/', '--', '/bin/true'],
+            capture_output=True, timeout=20).returncode == 0)
+        bwrap_stub = None if real_bwrap else self.stub('bwrap')
+        child = (
+            'import json, os, resource, subprocess, sys\n'
+            'from unittest import mock\n'
+            f'sys.path.insert(0, {LIB!r})\n'
+            'from fallback_mode import isolation as I, runner as RUN, sandbox as B\n'
+            'fsize_hi = 64 * I.MIB\n'
+            'fsize_lo = 32 * I.MIB\n'
+            'cpu_cap = 120\n'
+            'B.cap_rlimit(resource.RLIMIT_FSIZE, fsize_hi)\n'
+            'B.cap_rlimit(resource.RLIMIT_CPU, cpu_cap)\n'
+            'hi_actual = resource.getrlimit(resource.RLIMIT_FSIZE)[1]\n'
+            'cpu_actual = resource.getrlimit(resource.RLIMIT_CPU)[1]\n'
+            'clamped = B.cap_rlimit(resource.RLIMIT_FSIZE, 8192 * I.MIB)\n'
+            'assert clamped == (hi_actual, hi_actual), clamped\n'
+            'lowered = B.cap_rlimit(resource.RLIMIT_FSIZE, fsize_lo)\n'
+            'lo_actual = resource.getrlimit(resource.RLIMIT_FSIZE)[1]\n'
+            'assert lowered == (lo_actual, lo_actual) and lo_actual <= fsize_lo, (lowered, lo_actual)\n'
+            'real_export = I.export_command\n'
+            f'stub = {bwrap_stub!r}\n'
+            'ctx = (mock.patch.object(I, "export_command",\n'
+            '       side_effect=lambda *a, **kw: real_export(*a, **dict(kw, bwrap=stub)))\n'
+            '       if stub else mock.patch.object(I, "export_command", wraps=real_export))\n'
+            'with ctx:\n'
+            f'    rec = I.prepare({run_id!r}, {{"cwd": {self.tree!r}, "branch": "feature/a", "project": {self.repo!r}}})\n'
+            '    prepared = os.path.isdir(rec["clone"]) and os.path.isfile(os.path.join(rec["clone"], "tracked.txt"))\n'
+            '    I.destroy(rec)\n'
+            'B.cap_rlimit(resource.RLIMIT_AS, I.INDEX_PACK_MEMORY)\n'
+            'as_actual = resource.getrlimit(resource.RLIMIT_AS)[1]\n'
+            'probe = ("import json, resource; print(json.dumps(["\n'
+            '         "list(resource.getrlimit(resource.RLIMIT_FSIZE)), "\n'
+            '         "list(resource.getrlimit(resource.RLIMIT_AS)), "\n'
+            '         "list(resource.getrlimit(resource.RLIMIT_CPU))]))")\n'
+            'r1 = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True,\n'
+            '                    preexec_fn=RUN.resource_limits(8192 * I.MIB, 16384 * I.MIB))\n'
+            'd1 = json.loads(r1.stdout)\n'
+            'assert d1[0] == [lo_actual, lo_actual] and d1[1] == [as_actual, as_actual], d1\n'
+            'r2 = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True,\n'
+            '                    preexec_fn=I._limit_size)\n'
+            'assert json.loads(r2.stdout)[0] == [lo_actual, lo_actual], r2.stdout\n'
+            'r3 = subprocess.run([sys.executable, "-c", probe], capture_output=True, text=True, check=True,\n'
+            '                    preexec_fn=I._bounded)\n'
+            'd3 = json.loads(r3.stdout)\n'
+            'assert d3[1] == [as_actual, as_actual] and d3[2] == [cpu_actual, cpu_actual], d3\n'
+            'print(json.dumps({"ok": True, "prepared": prepared}))\n'
+        )
+        out = subprocess.run([sys.executable, '-c', child], capture_output=True, text=True, timeout=120)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        data = json.loads(out.stdout.strip())
+        self.assertTrue(data['ok'])
+        self.assertTrue(data['prepared'])
+
 
 class RelayAttributionTests(unittest.TestCase):
     """Design D17.7, the fifth review's minor 2: the relay's own attribution check reads a commit as a reader sees it
@@ -8214,7 +8596,7 @@ printf 'model {escape} said\\nRESULT: done\\n'
         self.patch_config({'runs': {'disk_max_mib': 1, 'disk_min_free_mib': 1}})
         cfg = C.load()
         with mock.patch.object(RUN, 'DISK_POLL_S', 0.2):
-            result = RUN.execute(run_id, cfg, NOW)
+            result = RUN.execute(run_id, cfg, NOW, clock=lambda: NOW)
         self.assertEqual((result['outcome'], result['reason']), ('failed', 'disk_cap'), result)
         self.assertNotIn('CHECK-RAN', result['output'])
         self.assertIn('the model was stopped (disk_cap)', result['output'])
@@ -8239,7 +8621,7 @@ printf 'model {escape} said\\nRESULT: done\\n'
         cfg = C.load()
         started = time.monotonic()
         with mock.patch.object(RUN, 'DISK_POLL_S', 0.2):
-            result = RUN.execute(run_id, cfg, NOW)
+            result = RUN.execute(run_id, cfg, NOW, clock=lambda: NOW)
         # a walk every 0.2 s (patched), then the group's grace: well before the launcher's 60 seconds of sleep end
         self.assertLess(time.monotonic() - started,
                         0.2 + RUN.DISK_FAST_S + RUN.KILL_GRACE_S + RUN.LEFTOVER_GRACE_S + STARTUP_MARGIN_S)
@@ -8276,7 +8658,7 @@ printf 'model {escape} said\\nRESULT: done\\n'
                               'printf "model output\\nRESULT: done\\n"')
                 run_id = self.add(check='echo CHECK-RAN')
                 self.addCleanup(lambda run_id=run_id: [B.remove_tree(path) for path in B.cli_temporaries(run_id)])
-                result = RUN.execute(run_id, C.load(), NOW)
+                result = RUN.execute(run_id, C.load(), NOW, clock=lambda: NOW)
                 self.assertIn(result['outcome'], ('done', 'failed'), result)
                 self.assertTrue(result['clone_removed'], result)
                 self.assertEqual(B.cli_temporaries(run_id), [])
@@ -9021,7 +9403,7 @@ class RunDiskBoundTests(RunBase):
                 cfg['runs'] = dict(cfg['runs'], timeout_min=0.05)
                 with mock.patch.object(RUN, '_kill_group', functools.partial(RUN._kill_group, grace=0.5)) \
                         if ending == 'stopped' else contextlib.nullcontext():
-                    result = RUN.execute(run_id, cfg, NOW)
+                    result = RUN.execute(run_id, cfg, NOW, clock=lambda: NOW)
                 if ending == 'killed':
                     self.assertIn('CHECK-RAN', result['output'])   # the check ran, and left its hidden directory
                 self.assertEqual(B.cli_temporaries(run_id), [])
@@ -9098,9 +9480,9 @@ class RunDiskBoundTests(RunBase):
             'os.symlink(sys.argv[3], "out", dir_fd=fd)\n'
             'os.chmod(f"/proc/self/fd/{fd}", 0o500)\n'), top, 'locked', outside], check=True, timeout=60)
         out = subprocess.run([sys.executable, '-c', 'import resource, sys\n'
-                              'resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))\n'
                               f'sys.path.insert(0, {LIB!r})\n'
                               'from fallback_mode import sandbox as B\n'
+                              'B.cap_rlimit(resource.RLIMIT_NOFILE, 64)\n'
                               'print(B.remove_tree(sys.argv[1]))\n', top],
                              capture_output=True, text=True, timeout=120)
         self.assertEqual(out.stdout.strip(), 'True', out.stderr[-2000:])
@@ -9624,7 +10006,7 @@ class RunLatchTests(RunBase):
         # another run answers and clears the latch, ending the first outage
         self.answer()
         with mock.patch.dict(os.environ, self.env(), clear=True):
-            RUN.execute(other, C.load(), NOW + 60)
+            RUN.execute(other, C.load(), NOW + 60, clock=lambda: NOW + 60)
         self.assertEqual(self.row(other)['status'], 'done')
         self.assertIsNone(self.latch())
         # a second outage hits `run_id`: separate outages add up to `max_attempts`
@@ -9676,7 +10058,7 @@ class RunLatchTests(RunBase):
                 os.makedirs(self.state_dir, exist_ok=True)
                 prepare_state()
                 with mock.patch.dict(os.environ, self.env(), clear=True):
-                    RUN.execute(run_id, C.load(), NOW)
+                    RUN.execute(run_id, C.load(), NOW, clock=lambda: NOW)
                 row = self.row(run_id)
                 self.assertEqual((row['status'], row['attempts'], row['reason']), ('pending', 1, 'credit_refused'), row)
 
@@ -10013,6 +10395,90 @@ class PlanProjectTests(Base):
             fh.write('not a pointer\n')
         self.assertIsNone(PLAN.project_of(broken))
         self.assertFalse(PLAN.plan_project(broken, ['broken']))
+
+    def write_override(self, repo, data, approve=False):
+        folder = os.path.join(repo, PO.DIR)
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, 'fallback-mode.json')
+        with open(path, 'w', encoding='utf-8') as fh:
+            fh.write(data if isinstance(data, str) else json.dumps(data))
+        if approve:
+            found = PO.locate('fallback-mode', repo)
+            PO.approve(found[2], 'fallback-mode', found[1], 'owner order')
+        return path
+
+    def test_plan_stay_on_plan_declared_and_approved_survives_machine_list_edits(self):
+        repo = self.repo('override-example')
+        other = self.repo('other-example')
+        linked = self.worktree(repo)
+        sub = os.path.join(repo, 'nested', 'dir')
+        os.makedirs(sub)
+        self.write_override(repo, {'stay_on_plan': True}, approve=True)
+        for where in (repo, sub, linked):
+            self.assertTrue(PLAN.plan_project(where), where)
+            self.assertTrue(PLAN.plan_project(where, []), where)
+            self.assertTrue(PLAN.plan_project(where, ['other-example']), where)
+        self.assertFalse(PLAN.plan_project(other, []))
+        self.assertTrue(PLAN.any_plan_project([]))
+        # Editing or breaking the machine list cannot undo an approved override.
+        self.set_config({'plan_projects': ['other-example']})
+        self.assertTrue(PLAN.plan_project(repo))
+        self.set_config({'plan_projects': []})
+        self.assertTrue(PLAN.plan_project(repo))
+        self.set_config('{not json')
+        self.assertTrue(PLAN.plan_project(repo))
+        # A reserve process is still never a plan project.
+        with mock.patch.dict(os.environ, {'CLAUDE_FALLBACK_RUN': '1'}):
+            self.assertFalse(PLAN.plan_project(repo, []))
+
+    def test_plan_stay_on_plan_declared_but_not_approved_or_edited_is_not_on_plan(self):
+        repo = self.repo('unapproved-example')
+        path = self.write_override(repo, {'stay_on_plan': True}, approve=False)
+        self.assertFalse(PLAN.plan_project(repo))
+        self.assertFalse(PLAN.plan_project(repo, []))
+        self.assertFalse(PLAN.any_plan_project([]))
+        # Machine list alone still works even when an unapproved override exists.
+        self.assertTrue(PLAN.plan_project(repo, ['unapproved-example']))
+        # Approving puts it in force; any edit or revoke takes it back.
+        found = PO.locate('fallback-mode', repo)
+        PO.approve(found[2], 'fallback-mode', found[1], 'owner order')
+        self.assertTrue(PLAN.plan_project(repo, []))
+        with open(path, 'a', encoding='utf-8') as fh:
+            fh.write('\n')
+        self.assertFalse(PLAN.plan_project(repo, []))
+        found = PO.locate('fallback-mode', repo)
+        PO.approve(found[2], 'fallback-mode', found[1], 'owner order 2')
+        self.assertTrue(PLAN.plan_project(repo, []))
+        PO.revoke(repo, 'fallback-mode')
+        self.assertFalse(PLAN.plan_project(repo, []))
+        # Wrong shape or false, even approved, never keeps the project on the plan.
+        for value in (False, 'true', 1, None):
+            with self.subTest(value=value):
+                self.write_override(repo, {'stay_on_plan': value}, approve=True)
+                self.assertFalse(PLAN.plan_project(repo, []))
+
+    def test_plan_entries_reports_each_project_and_source(self):
+        repo_a = self.repo('proj-a')
+        repo_b = self.repo('proj-b')
+        repo_c = self.repo('proj-c')
+        self.write_override(repo_a, {'stay_on_plan': True}, approve=True)
+        self.write_override(repo_b, {'stay_on_plan': True}, approve=True)
+        self.write_override(repo_c, {'stay_on_plan': True}, approve=False)   # unapproved: omitted
+        self.assertEqual(
+            PLAN.entries(['proj-b', 'machine-only']),
+            [
+                {'project': 'machine-only', 'path': None, 'sources': ['machine_list']},
+                {'project': 'proj-a', 'path': repo_a, 'sources': ['project_override']},
+                {'project': 'proj-b', 'path': repo_b, 'sources': ['machine_list', 'project_override']},
+            ],
+        )
+        # Machine list alone (no approved overrides).
+        PO.revoke(repo_a, 'fallback-mode')
+        PO.revoke(repo_b, 'fallback-mode')
+        self.assertEqual(
+            PLAN.entries(['machine-only']),
+            [{'project': 'machine-only', 'path': None, 'sources': ['machine_list']}],
+        )
 
 
 class ConfigTests(Base):
@@ -11048,7 +11514,8 @@ class ProviderChainConfigTests(Base):
 
 class ProviderChainRunBase(RunBase):
     """Two or three reserve providers named alpha, beta and gamma, each with its own credential file, and a launcher
-    stub that answers or refuses for credit according to the provider the runner names with `--provider`."""
+    stub that answers, refuses for credit or rejects the credential according to the provider the runner names with
+    `--provider`."""
 
     EXECUTE = {'SYSTEMD_STUB_EXECUTE': '1'}
     ANSWER = 'printf "RESULT: done\\n"'
@@ -11075,13 +11542,16 @@ class ProviderChainRunBase(RunBase):
         return entries
 
     def serve(self, **behaviour):
-        """A launcher that logs each call's arguments and, per provider name, answers ('ok') or refuses ('credit')."""
+        """A launcher that logs each call's arguments and, per provider name, answers ('ok'), refuses ('credit') or
+        rejects the credential ('reject')."""
         self.calls_log = os.path.join(self.tmp, 'launcher-calls.log')
-        cases = ''.join(f'  *" --provider {name} "*) {self.REFUSAL if how == "credit" else self.ANSWER};;\n'
+        bodies = {'ok': self.ANSWER, 'credit': self.REFUSAL, 'reject': self.REJECTION}
+        cases = ''.join(f'  *" --provider {name} "*) {bodies[how]};;\n'
                         for name, how in behaviour.items())
         self.launcher(f'echo "$*" >> "{self.calls_log}"\ncat > /dev/null\ncase " $* " in\n{cases}  *) {self.ANSWER};;\nesac')
 
     REFUSAL = CREDIT_REFUSAL
+    REJECTION = 'printf "Not logged in \\xc2\\xb7 Please run /login\\n"\nexit 1'
 
     def called(self):
         """The provider names the launcher was started with, in order."""
@@ -11316,6 +11786,84 @@ class ProviderChainRunTests(ProviderChainRunBase):
         self.assertEqual((row['status'], row['attempts']), ('pending', 1))
         self.assertNotIn('provider ', self.run_cli('run', 'list').stdout)   # the single provider adds no line
 
+    def rejections_told(self):
+        return [line for line in self.notices() if 'rejected the credential' in line]
+
+    def test_chain_run_a_rejected_credential_passes_the_same_run_on_at_once(self):
+        self.chain('alpha', 'beta')
+        self.serve(alpha='reject')
+        self.tick()   # the episode is under way when the run is queued
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['alpha', 'beta'])   # the same tick, no wait
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['provider'], row['rejected_by'], row['refused_by'], row['attempts']),
+                         ('done', 'beta', ['alpha'], [], 0))
+        self.assertEqual((self.result(run_id)['provider'], self.result(run_id)['rejected_by']), ('beta', ['alpha']))
+        self.assertNotIn('alpha', self.state().get('provider_latches') or {})   # no credit retry latch
+        for command in (('list',), ('wait', run_id, '--timeout', '1'), ('result', run_id)):
+            self.assertIn('credential rejected by alpha', self.run_cli('run', *command).stdout, command)
+        line = self.run_cli('status').stdout
+        self.assertNotIn('provider ok', line)
+        self.assertIn(f'reserve credential REJECTED since 2027-01-15T08:00Z (provider alpha, run {run_id})', line)
+        self.assertEqual(self.states(), {'alpha': 'credential rejected', 'beta': 'ok'})
+        doctor = self.run_cli('doctor').stdout
+        self.assertIn('FAIL  reserve credential REJECTED', doctor)
+        self.assertIn('provider alpha', doctor)
+        self.assertEqual(len(self.rejections_told()), 1, self.notices())
+        # without a latch the next run tries alpha again, and the owner is not told twice
+        self.start()
+        self.tick(NOW + 60)
+        self.assertEqual(self.called(), ['alpha', 'beta', 'alpha', 'beta'])
+        self.assertEqual(len(self.rejections_told()), 1, self.notices())
+        # a run of it that signs in clears the mark
+        self.serve()
+        self.start()
+        self.tick(NOW + 120)
+        self.assertEqual(self.called()[-1], 'alpha')
+        line = self.run_cli('status').stdout
+        self.assertNotIn('REJECTED', line)
+        self.assertIn('provider ok', line)
+
+    def test_chain_run_every_provider_rejecting_ends_blocked_credential_naming_each(self):
+        self.chain('alpha', 'beta')
+        self.serve(alpha='reject', beta='reject')
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['alpha', 'beta'])
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason'], row['attempts'], row['provider'], row['rejected_by']),
+                         ('blocked', 'credential', 0, None, ['alpha', 'beta']))
+        text = self.result(run_id)['model_output']
+        self.assertIn('alpha: credential rejected', text)
+        self.assertIn('beta: credential rejected', text)
+        line = self.run_cli('status').stdout
+        self.assertIn(f'(provider alpha, run {run_id})', line)
+        self.assertIn(f'(provider beta, run {run_id})', line)
+        doctor = self.run_cli('doctor').stdout
+        self.assertEqual(doctor.count('FAIL  reserve credential REJECTED'), 2, doctor)
+        self.assertEqual(len(self.rejections_told()), 1, self.notices())
+        self.tick(NOW + 60)
+        self.assertEqual(self.called(), ['alpha', 'beta'])
+
+    def test_chain_run_a_rejection_with_the_others_out_of_credit_waits_without_starting_again(self):
+        self.chain('alpha', 'beta')
+        self.serve(alpha='credit', beta='reject')
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['alpha', 'beta'])
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason'], row['attempts'], row['rejected_by'], row['refused_by']),
+                         ('pending', 'provider_unavailable', 0, ['beta'], ['alpha']))
+        for minute in (1, 10, 59):
+            self.tick(NOW + minute * 60)
+        self.assertEqual(self.called(), ['alpha', 'beta'])   # the run does not go back to the one that rejected it
+        self.serve()
+        self.tick(NOW + 61 * 60)   # alpha's latch has expired
+        self.assertEqual(self.called(), ['alpha', 'beta', 'alpha'])
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['provider'], row['rejected_by']), ('done', 'alpha', ['beta']))
+
 
 class ProviderChainStatusTests(ProviderChainRunBase):
     """R7: `status` and `doctor` per provider; R8 is in the launcher tests."""
@@ -11517,6 +12065,153 @@ class ProviderChainRedactTests(Base):
             self.assertIsNone(RED.token_file(cfg))   # an unknown name selects nothing: no token is ever guessed
         with mock.patch.dict(os.environ, {RED.PROVIDER_VAR: 'beta'}):
             self.assertIsNone(RED.token_file(cfg))   # outside a reserve process the variable means nothing
+
+
+class RunClockTests(ProviderChainRunBase):
+    """fallback-run-clock R1: a run records the hour at which each attempt ends, never going back."""
+
+    def refresh_state(self, at=NOW):
+        out = self.run_cli('tick', now=at)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+
+    def tick_command(self, at):
+        """Shell snippet for a launcher stub to simulate the tick refreshing state while the run is in flight."""
+        return (f'FALLBACK_MODE_NOW={at} {shlex.quote(sys.executable)} {shlex.quote(SCRIPT)} tick </dev/null >/dev/null'
+                ' || exit 99')
+
+    def run_execute(self, run_id, clock, cfg=None, now=NOW):
+        with mock.patch.dict(os.environ, self.env(), clear=True):
+            return RUN.execute(run_id, cfg if cfg is not None else C.load(), now, clock=clock)
+
+    def test_run_clock_a_long_run_records_the_end_hour(self):
+        self.enable()
+        self.account(usage=usage_answer(seven=90))
+        self.refresh_state(NOW)
+        run_id = self.add()
+        self.launcher(self.ANSWER)
+        result = self.run_execute(run_id, clock=lambda: NOW + 2 * H)
+        self.assertEqual(result['outcome'], 'done', result)
+        self.assertEqual((result['started_at'], result['ended_at']), (NOW, NOW + 2 * H))
+        self.assertEqual((self.result(run_id)['started_at'], self.result(run_id)['ended_at']), (NOW, NOW + 2 * H))
+        self.assertEqual((self.row(run_id)['started_at'], self.row(run_id)['ended_at']), (NOW, NOW + 2 * H))
+
+    def test_run_clock_a_refusal_at_the_end_of_a_long_run_latches_from_the_end_hour(self):
+        self.enable()
+        self.account(usage=usage_answer(seven=90))
+        self.refresh_state(NOW)
+        run_id = self.add()
+        self.launcher(f'{self.tick_command(NOW + 2 * H - 60)}\n{self.REFUSAL}')
+        cfg = C.load()
+        result = self.run_execute(run_id, clock=lambda: NOW + 2 * H, cfg=cfg)
+        self.assertEqual((result['outcome'], result['reason']), ('pending', 'credit_refused'))
+        self.assertEqual((self.row(run_id)['status'], self.row(run_id)['reason']), ('pending', 'credit_refused'))
+        latch = self.state()['provider_latch']
+        self.assertIsNotNone(latch)
+        self.assertEqual(latch['reason'], 'credit_refused')
+        self.assertEqual((latch['since'], latch['until']),
+                         (NOW + 2 * H, NOW + 2 * H + RUN.latch_seconds(cfg)))
+        self.assertIsNotNone(S.fresh_raw(NOW + 2 * H, cfg['state_max_age_s']))
+        self.assertIsNone(S.read(NOW + 2 * H, cfg['state_max_age_s'])['unusable'])
+
+    def test_run_clock_an_answer_at_the_end_of_a_long_run_clears_the_latch(self):
+        self.enable()
+        self.account(usage=usage_answer(seven=90))
+        self.refresh_state(NOW)
+        run_id = self.add()
+        state = self.state()
+        state['provider_latch'] = {'reason': 'credit_refused', 'since': NOW - 2 * H, 'until': NOW - 60, 'probe': run_id}
+        S.write(state, NOW)
+        seen_latch = os.path.join(self.tmp, 'latch-after-tick.json')
+        self.launcher(f'{self.tick_command(NOW + 2 * H - 60)}\n'
+                      f'cp {shlex.quote(S.state_file())} {shlex.quote(seen_latch)}\n'
+                      f'{self.ANSWER}')
+        cfg = C.load()
+        result = self.run_execute(run_id, clock=lambda: NOW + 2 * H, cfg=cfg)
+        mid = json.loads(slurp(seen_latch))
+        self.assertEqual(mid['written_at'], NOW + 2 * H - 60)
+        self.assertIsNotNone(mid.get('provider_latch'))
+        self.assertEqual(result['outcome'], 'done')
+        self.assertEqual((result['started_at'], result['ended_at']), (NOW, NOW + 2 * H))
+        self.assertIsNone(self.state().get('provider_latch'))
+        self.assertIsNotNone(S.fresh_raw(NOW + 2 * H, cfg['state_max_age_s']))
+
+    def test_run_clock_the_second_provider_of_the_chain_uses_each_attempts_end_hour(self):
+        self.chain('alpha', 'beta')
+        self.account(usage=usage_answer(seven=90))
+        self.refresh_state(NOW)
+        (run_id,) = self.start()
+        self.launcher(
+            'cat > /dev/null\n'
+            'case " $* " in\n'
+            f'  *" --provider alpha "*) {self.tick_command(NOW + H - 60)}\n'
+            f'    {self.REFUSAL};;\n'
+            f'  *) {self.tick_command(NOW + 2 * H - 60)}\n'
+            f'    {self.ANSWER};;\n'
+            'esac'
+        )
+        cfg = C.load()
+        ticks = iter([NOW + H, NOW + 2 * H])
+        result = self.run_execute(run_id, clock=lambda: next(ticks), cfg=cfg)
+        self.assertEqual((result['outcome'], result['provider'], result['refused_by']), ('done', 'beta', ['alpha']))
+        self.assertEqual((result['started_at'], result['ended_at']), (NOW, NOW + 2 * H))
+        alpha_latch = self.state()['provider_latches']['alpha']
+        self.assertEqual(alpha_latch['reason'], 'credit_refused')
+        self.assertEqual(alpha_latch['since'], NOW + H)
+        self.assertEqual(alpha_latch['until'], NOW + H + RUN.latch_seconds(C.for_provider(cfg, 'alpha')))
+        self.assertIsNotNone(S.fresh_raw(NOW + 2 * H, cfg['state_max_age_s']))
+
+    def test_run_clock_the_machines_clock_going_back_never_moves_ended_at_before_started_at(self):
+        self.enable()
+        self.account(usage=usage_answer(seven=90))
+        self.refresh_state(NOW)
+        run_id = self.add()
+        self.launcher(self.ANSWER)
+        result = self.run_execute(run_id, clock=lambda: NOW - H)
+        self.assertEqual(result['outcome'], 'done')
+        self.assertEqual(result['started_at'], NOW)
+        self.assertGreaterEqual(result['ended_at'], result['started_at'])
+        self.assertEqual(result['ended_at'], NOW)
+        self.assertEqual(self.result(run_id)['ended_at'], NOW)
+        self.assertEqual(self.row(run_id)['ended_at'], NOW)
+
+
+class AccountSwitchColdStartGateTests(Base):
+    """Cold-start window after an account switch to a low-cap plan holds stopped-task notifications."""
+
+    def _run_gate(self, payload, extra_env=None):
+        env = dict(os.environ, HOME=self.tmp)
+        for k in ('CLAUDE_FALLBACK_RUN', 'CLAUDE_CONFIG_DIR', 'FALLBACK_MODE_HOME', 'FALLBACK_MODE_STATE', 'ACCOUNT_SWITCH_STATE'):
+            env.pop(k, None)
+        if extra_env:
+            env.update(extra_env)
+        proc = subprocess.run([sys.executable, str(REPO_ROOT / 'global/hooks/fallback-gate')],
+                              input=json.dumps(payload), text=True, capture_output=True, env=env, timeout=15)
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        return json.loads(proc.stdout) if proc.stdout.strip() else None
+
+    def test_stopped_task_notification_held_in_cold_start_and_allowed_once_admitted(self):
+        sw_dir = os.path.join(self.tmp, '.claude', 'state', 'account-switch')
+        os.makedirs(sw_dir, exist_ok=True)
+        ev = {'id': 'sw1', 'at': time.time() - 60, 'low_cap_plan': True,
+              'admission': {'enabled': True, 'low_cap': True, 'admitted': ['local_ok'], 'admitted_cli': ['cli_ok']}}
+        with open(os.path.join(sw_dir, 'event.json'), 'w') as fh:
+            json.dump(ev, fh)
+        prompt = '<task-notification><task-id>t1</task-id><status>stopped</status></task-notification>'
+        # Unadmitted session: held and journaled
+        out = self._run_gate({'hook_event_name': 'UserPromptSubmit', 'session_id': 'cli_other', 'prompt': prompt})
+        self.assertIsNotNone(out)
+        self.assertEqual(out.get('decision'), 'block')
+        held_file = os.path.join(self.tmp, '.claude', 'state', 'fallback-mode', 'held-switch-sw1.jsonl')
+        self.assertTrue(os.path.isfile(held_file))
+        # Admitted session: allowed through
+        out_ok = self._run_gate({'hook_event_name': 'UserPromptSubmit', 'session_id': 'cli_ok', 'prompt': prompt})
+        self.assertIsNone(out_ok)
+        # Non-low-cap plan (Max): allowed through
+        ev['admission']['low_cap'] = False
+        with open(os.path.join(sw_dir, 'event.json'), 'w') as fh:
+            json.dump(ev, fh)
+        out_max = self._run_gate({'hook_event_name': 'UserPromptSubmit', 'session_id': 'cli_other', 'prompt': prompt})
+        self.assertIsNone(out_max)
 
 
 if __name__ == '__main__':
