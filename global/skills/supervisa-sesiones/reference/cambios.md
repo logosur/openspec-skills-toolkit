@@ -16,6 +16,10 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-14: el bloqueo «no trabaja nadie» no se repite con el mismo estado
+
+1. Con los mismos changes abiertos y el mismo número de tareas abiertas por change, el bloqueo de fin de turno «no trabaja nadie» salta como mucho una vez cada 30 min; cualquier cambio de ese estado, o pasados los 30 min, vuelve a bloquear. Sin paso manual.
+
 ## 2026-12-13: las sesiones de informes antiguas se archivan siempre
 
 1. Relee en `informes.md` «Cuando la sesión de informes se llena» y la fila `REPORTARCHIVE` de `vigilancia.md`.
