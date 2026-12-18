@@ -21,6 +21,8 @@ Es una sesión auxiliar del proyecto, para que verificar no distraiga a la super
 - **Mientras viva**, lo terminado es suyo. Sigues siendo tú quien integra, decide y archiva lo que solo autoriza una
   orden escrita en tu sesión. Sin ella, todo F4b vuelve a ti.
 - No se cierra ni se archiva: `$L open` y `$L closable` no la cuentan.
+- Las sesiones de informes antiguas (`reports_previous`) no pasan por F4b: se archivan al rotar, sin verificar ni
+  preguntar (`informes.md`, «Cuando la sesión de informes se llena»). Solo la actual es de la casa.
 
 Su encargo, que se le da entero al abrirla:
 

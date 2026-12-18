@@ -391,9 +391,12 @@ Parallel groups:
 
 ## 15. Acceptance on the real workload (after install)
 
-- [ ] 15.1 After install and at least 48 h of normal use, run
+- [x] 15.1 After install and at least 48 h of normal use, run
   `heavy-job report --mode detached --hours 48 --baseline-wait-min 27.2`.
   - Record the non-ML median and the ratio in the project's status notes.
   - A ratio above 50 % is reported as a miss, with the report's top slot shares. The target is not relaxed.
   - Files: none in the repository.
   - Check: the report line.
+  - Evidence (2026-12-14 08:17, 48 h window, 17 detached jobs): non-ML median wait 0.0 min (n=15) against the
+    27.2 min baseline, ratio 0, target of 0.5 or less met. CPU group p90 26.63 min, 2 jobs cancelled while queued.
+    Small sample taken over a weekend.

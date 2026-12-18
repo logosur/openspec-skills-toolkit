@@ -223,6 +223,182 @@ except SystemExit as exc:
         self.assertTrue(self.wait().startswith('SKILL_CHANGED'), 'a change made during the proof was recorded as seen')
 
 
+class ScriptOnlyReloadSplitTest(sl.TitlesBase):
+    """Live active supervisors only get SKILL_CHANGED on text they load; script-only changes only rearm a running watcher."""
+
+    def setUp(self):
+        super().setUp()
+        self.claude = os.path.join(self.home, '.claude')
+        self.skill_dir = self.mkdir(os.path.join('home', '.claude', 'skills', 'supervisa-sesiones'))
+        self.ref_dir = self.mkdir(os.path.join('home', '.claude', 'skills', 'supervisa-sesiones', 'reference'))
+        self.other_skill_dir = self.mkdir(os.path.join('home', '.claude', 'skills', 'otra-skill'))
+        self.rules_dir = self.mkdir(os.path.join('home', '.claude', 'rules'))
+        self.scripts_dir = self.mkdir(os.path.join('home', '.claude', 'scripts'))
+        self.pkg_dir = self.mkdir(os.path.join('home', '.claude', 'scripts', 'lib', 'supervisor'))
+        self.cli_dir = self.mkdir('cli-sessions')
+        self.projects_dir = self.mkdir('projects')
+
+        self.skill = os.path.join(self.skill_dir, 'SKILL.md')
+        self.ref = os.path.join(self.ref_dir, 'vigilancia.md')
+        self.other_skill = os.path.join(self.other_skill_dir, 'SKILL.md')
+        self.rule = os.path.join(self.rules_dir, 'regla.md')
+        self.entry_script = os.path.join(self.scripts_dir, 'supervisor-lock')
+        self.watch_py = os.path.join(self.pkg_dir, 'watch.py')
+
+        self.old = time.time() - 3600
+        for path, text in ((self.skill, '# skill v1\n'), (self.ref, '# ref v1\n'),
+                           (self.other_skill, '# other v1\n'), (self.rule, '# rule v1\n'),
+                           (self.entry_script, '#!/usr/bin/env python3\n# v1\n'), (self.watch_py, '# watch v1\n')):
+            with open(path, 'w') as fh:
+                fh.write(text)
+            os.utime(path, (self.old, self.old))
+
+        self.env.update(SUPERVISOR_SESSIONS_DIR=self.cli_dir, SUPERVISOR_PROJECTS_DIR=self.projects_dir)
+        with open(os.path.join(self.cli_dir, 'sup.json'), 'w') as fh:
+            json.dump({'pid': os.getpid(), 'cwd': self.repo_dir, 'sessionId': 'cli-sup',
+                       'hostSessionId': 'local_sup', 'name': 'sup', 'status': 'busy'}, fh)
+        self.record('local_sup', 'Supervisora de demo', titleSource='tool', cliSessionId='cli-sup')
+        self.write_transcript(load_ago=1800)
+        self.take_lock()
+        r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--skill-seen')
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def write_transcript(self, load_ago):
+        from datetime import datetime, timezone
+        slug = ''.join(c if c.isalnum() or c == '-' else '-' for c in self.repo_dir)
+        folder = os.path.join(self.projects_dir, slug)
+        os.makedirs(folder, exist_ok=True)
+        stamp = lambda ago: datetime.fromtimestamp(time.time() - ago, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+        recs = [
+            {'type': 'assistant', 'timestamp': stamp(load_ago), 'message': {'role': 'assistant', 'content': [
+                {'type': 'tool_use', 'name': 'Skill', 'id': 's1', 'input': {'skill': 'supervisa-sesiones'}}]}},
+            {'type': 'user', 'timestamp': stamp(load_ago - 1), 'message': {'role': 'user', 'content': [
+                {'type': 'tool_result', 'tool_use_id': 's1', 'content': 'Launching skill: supervisa-sesiones'}]}},
+        ]
+        with open(os.path.join(folder, 'cli-sup.jsonl'), 'w') as fh:
+            for rec in recs:
+                fh.write(json.dumps(rec) + '\n')
+
+    def wait_once(self, *extra):
+        r = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--timeout', '1',
+                         '--interval', '0.1', '--all-idle-after', '0', *extra)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def stop_hook(self):
+        task = {'id': 'w1', 'type': 'shell', 'status': 'running', 'description': 'vigilante',
+                'command': '~/.claude/scripts/supervisor-lock wait --owner local_sup --timeout 600'}
+        payload = {'hook_event_name': 'Stop', 'session_id': 'cli-sup', 'cwd': self.repo_dir,
+                   'stop_hook_active': False, 'background_tasks': [task]}
+        r = self.run_cli('hook', stdin=json.dumps(payload), env={'SUPERVISOR_SELFTEST_NO_REPORT': '1',
+                                                                 'SUPERVISOR_SELFTEST_NO_TITLES': '1'})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def start_watcher(self, *extra, timeout='10'):
+        ready = os.path.join(self.tmp, f'ready-{time.monotonic_ns()}')
+        proc = subprocess.Popen(
+            [sys.executable, sl.ENTRY, 'wait', '--dir', self.repo_dir, '--owner', 'local_sup',
+             '--timeout', timeout, '--interval', '0.1', '--all-idle-after', '0', *extra],
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env=dict(self.env, SUPERVISOR_WAIT_READY=ready), cwd=self.tmp,
+        )
+        self.addCleanup(lambda: proc.poll() is None and (proc.kill(), proc.wait()))
+        deadline = time.monotonic() + 15
+        while not os.path.exists(ready) and proc.poll() is None and time.monotonic() < deadline:
+            time.sleep(0.02)
+        self.assertIsNone(proc.poll(), 'watcher exited before baseline was ready')
+        return proc
+
+    def test_script_only_change_does_not_trigger_skill_changed_or_stop_reload_block(self):
+        with open(self.watch_py, 'w') as fh:
+            fh.write('# watch v2\n')
+        with open(self.entry_script, 'w') as fh:
+            fh.write('#!/usr/bin/env python3\n# v2\n')
+        self.assertTrue(self.wait_once().startswith('TIMEOUT'))
+        self.assertEqual(self.stop_hook(), '')
+
+    def test_script_change_while_watcher_runs_emits_watcher_rearm_only(self):
+        proc = self.start_watcher()
+        with open(self.watch_py, 'w') as fh:
+            fh.write('# watch v2\n')
+        out, err = proc.communicate(timeout=15)
+        self.assertEqual(proc.returncode, 0, err)
+        line = out.strip()
+        self.assertTrue(line.startswith('WATCHER_REARM '), line)
+        self.assertNotIn('SKILL_CHANGED', line)
+        self.assertIn('do not re-invoke supervisa-sesiones', line)
+        self.assertIn('supervisor-lock wait --owner local_sup', line)
+        # rearming immediately after starts on the new scripts and stays quiet (no loop)
+        self.assertTrue(self.wait_once().startswith('TIMEOUT'))
+
+    def test_guard_watcher_also_emits_watcher_rearm_with_guard_flag(self):
+        proc = self.start_watcher('--guard')
+        with open(self.entry_script, 'w') as fh:
+            fh.write('#!/usr/bin/env python3\n# v2\n')
+        out, err = proc.communicate(timeout=15)
+        self.assertEqual(proc.returncode, 0, err)
+        line = out.strip()
+        self.assertTrue(line.startswith('WATCHER_REARM '), line)
+        self.assertIn('--guard', line)
+
+    def test_touching_a_script_without_content_change_does_not_rearm(self):
+        proc = self.start_watcher(timeout='1')
+        later = time.time() + 100
+        os.utime(self.watch_py, (later, later))
+        out, err = proc.communicate(timeout=15)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertTrue(out.strip().startswith('TIMEOUT '), out)
+
+    def test_text_changes_still_trigger_skill_changed_and_stop_block_and_outrank_rearm(self):
+        for label, path in (('skill', self.skill), ('reference', self.ref), ('rule', self.rule)):
+            with self.subTest(changed=label):
+                with open(path, 'a') as fh:
+                    fh.write('# edited\n')
+                self.assertTrue(self.wait_once().startswith('SKILL_CHANGED '), label)
+                stop = json.loads(self.stop_hook())
+                self.assertEqual(stop.get('decision'), 'block', label)
+                self.assertIn('La skill supervisa-sesiones', stop.get('reason', ''))
+                # reload clears it again
+                self.write_transcript(load_ago=1)
+                time.sleep(0.05)
+                os.utime(path, (time.time() - 5, time.time() - 5))
+                r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--skill-seen')
+                self.assertEqual(r.returncode, 0, r.stderr)
+                self.assertTrue(self.wait_once().startswith('TIMEOUT'), label)
+        # when both a script and a rule change during a wait, SKILL_CHANGED wins over WATCHER_REARM
+        proc = self.start_watcher()
+        with open(self.watch_py, 'a') as fh:
+            fh.write('# both\n')
+        with open(self.rule, 'a') as fh:
+            fh.write('# both\n')
+        out, err = proc.communicate(timeout=15)
+        self.assertEqual(proc.returncode, 0, err)
+        self.assertTrue(out.strip().startswith('SKILL_CHANGED '), out)
+
+    def test_another_skill_changing_does_not_trigger_skill_changed_or_stop_block(self):
+        with open(self.other_skill, 'w') as fh:
+            fh.write('# another skill v2\n')
+        self.assertTrue(self.wait_once().startswith('TIMEOUT'))
+        self.assertEqual(self.stop_hook(), '')
+
+    def test_beat_skill_seen_proof_ignores_script_changes_for_active_supervisor_but_enforces_text(self):
+        # transcript has a Skill load 30 min ago; a script newer than that does not reject beat --skill-seen
+        with open(self.watch_py, 'w') as fh:
+            fh.write('# newer script\n')
+        now = time.time()
+        os.utime(self.watch_py, (now - 30, now - 30))
+        r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--skill-seen')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        # a rule newer than the Skill load IS rejected until the skill is invoked again
+        with open(self.rule, 'w') as fh:
+            fh.write('# newer rule\n')
+        os.utime(self.rule, (now - 10, now - 10))
+        r = self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--skill-seen')
+        self.assertEqual(r.returncode, 8, r.stderr)
+        self.assertIn('SKILL SEEN REFUSED', r.stderr)
+
+
 class NoWakeTest(unittest.TestCase):
     """The NOWAKE rule: see also the self-test case that runs `wait` end to end."""
 

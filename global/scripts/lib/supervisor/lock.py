@@ -277,10 +277,11 @@ def pause_refusal(key, owner):
             f'--state paused --third-party "<qué espera y de quién>".')
 
 
-def skill_seen_refusal(key, session, floor):
+def skill_seen_refusal(key, session, floor, include_scripts=False):
     stamp = datetime.fromtimestamp(floor).strftime('%d-%m %H:%M') if floor else '?'
+    what = 'de la skill, de una regla global o de supervisor-lock' if include_scripts else 'de la skill o de una regla global'
     return (f'SKILL SEEN REFUSED {key}: tu transcripción no muestra que hayas cargado la skill {lint.skill_name()} '
-            f'después del último cambio de la skill, de una regla global o de supervisor-lock ({stamp}). Ejecutar '
+            f'después del último cambio {what} ({stamp}). Ejecutar '
             f'beat --skill-seen no la carga: invócala con la herramienta Skill, aplica lo nuevo y repite '
             f'supervisor-lock beat --session {session} --skill-seen.')
 
@@ -296,11 +297,14 @@ def cmd_beat(args):
               file=sys.stderr)
         return 2
     # before the flock: the transcript scan reads a file of up to hundreds of MB, and it does not need the lock.
-    # What gets recorded as seen (the skill's mtime and the content digest) is read once, here and before the proof,
+    # What gets recorded as seen (the skill's mtime and the content digests) is read once, here and before the proof,
     # never again inside the lock: a file changed after the proof must still read as unseen.
+    broad = lint.broad_reload(project.get('checkout')) if args.skill_seen else False
     seen_mtime = lint.skill_mtime() if args.skill_seen else None
-    seen_hash = lint.reload_digest() if seen_mtime is not None else None
-    proof = lint.skill_load_proof(args.session) if seen_mtime is not None else None
+    seen_hash = lint.reload_digest(include_scripts=True) if seen_mtime is not None else None
+    seen_text_hash = lint.reload_digest(include_scripts=False) if seen_mtime is not None else None
+    proof = ((lint.skill_load_proof(args.session, include_scripts=True) if broad
+              else lint.skill_load_proof(args.session)) if seen_mtime is not None else None)
     # also before the flock: the usage answer may come from the network (cached for a couple of minutes)
     has_usage = providers.account_has_usage() if args.state == 'paused' and not third_party else None
     refused_pause = False
@@ -358,12 +362,13 @@ def cmd_beat(args):
                 store.write(project['key'], owner)
                 if refused_pause:
                     print(pause_refusal(project['key'], owner), file=sys.stderr)
-                print(skill_seen_refusal(project['key'], args.session, when), file=sys.stderr)
+                print(skill_seen_refusal(project['key'], args.session, when, include_scripts=broad), file=sys.stderr)
                 return SKILL_NOT_LOADED
             mtime = seen_mtime
             if mtime is not None:
                 owner['skill_seen'] = mtime
                 owner['skill_seen_hash'] = seen_hash
+                owner['skill_text_hash'] = seen_text_hash
                 # when it was read: the message gate counts as a new update only what changed after this moment
                 owner['skill_seen_at'] = time.time()
                 # where the proof came from: the load's time, or none when no transcript could be read (fail open)
@@ -434,8 +439,8 @@ def generate_reports(owner):
     try:
         from . import reports  # lazily: reports imports this module
         reports.ensure_for(owner)
-        for hint in (reports.section_hint(owner), reports.full_hint(owner)):
-            if hint:   # the project's own section failed or was refused, or the reports session is full: told on every beat
+        for hint in (reports.section_hint(owner), reports.full_hint(owner), reports.archive_hint(owner)):
+            if hint:   # the project's own section failed or was refused, the reports session is full, or earlier ones wait to be archived: told on every beat
                 print(hint, file=sys.stderr)
     except Exception:
         pass

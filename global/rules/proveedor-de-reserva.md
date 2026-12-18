@@ -7,10 +7,16 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
   muestra. Una sesión recibe un aviso al entrar y contexto en los prompts que escribe el desarrollador.
 
 ## Qué hace una sesión
-- **Excepción:** los proyectos de `plan_projects` (configuración del módulo) siguen en el plan como si no hubiera episodio.
+- **Excepción:** los proyectos de `plan_projects` (configuración del módulo) o con `stay_on_plan: true` aprobado en su
+  override de proyecto (`.claude/toolkit-override/fallback-mode.json`, clase *concede*) siguen en el plan como si no
+  hubiera episodio.
 - **Los avisos automáticos se retienen:** despertares, mensajes, notificaciones y nudges no abren turnos del plan.
   Las señales del vigilante sí lo abren, una vez cada una, tanto si vienen en el texto como si vienen en el fichero de
   salida que nombra el aviso de fin de tarea (solo un fichero de esa misma sesión).
+- **Un cambio de cuenta nunca se retiene:** pasan la tarea de la app que reanuda las sesiones, la que la rescata
+  mientras haya un cambio sin reclamar, y los mensajes «[cambio de cuenta]», al enviarlos y al recibirlos. El turno de
+  esas dos tareas no gasta presupuesto; todo lo demás que el modo niega (subagentes, sesiones, otros mensajes), también
+  se les niega a ellas.
 - **El turno de entrega es corto:** tras el aviso hay un presupuesto de llamadas para dejar cada trabajo abierto en un
   run con su brief, su worktree y su comprobación, rearmar el vigilante de la supervisora y terminar el turno.
 - **El presupuesto es por turno:** cada señal del vigilante que abre un turno lo pone a cero (`handoff_max_calls` en la
@@ -23,7 +29,9 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
   por proveedor). Cada run empieza por el primero de la lista que se puede usar. Si ese proveedor rechaza por falta de
   crédito, queda en espera (su propio plazo de reintento) y **el mismo run pasa de inmediato al siguiente**, sin contar
   como intento fallido; cuando se acaba el plazo del primero, los runs nuevos vuelven a él. Un proveedor cuyo fichero de
-  credencial falta o está vacío **se salta** (`status` dice «no credential (skipped)») y no bloquea a los demás.
+  credencial falta o está vacío **se salta** (`status` dice «no credential (skipped)») y no bloquea a los demás. Si
+  un proveedor **rechaza la credencial** (401, 403, «Not logged in»), el mismo run pasa al siguiente igual, sin plazo de
+  reintento; solo acaba `blocked credential` cuando no queda ninguno utilizable.
   **Nunca fuera de la lista:** si todos están sin crédito o inservibles, el run queda esperando (`pending
   credit_refused`), no se contacta ningún otro punto de acceso y nadie activa saldo de pago ni uso extra. Sin
   `providers`, el `provider` de siempre es una cadena de uno, llamada `default`, y todo funciona como antes.
@@ -45,9 +53,9 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
   nombre. La CLI la recibe con ese nombre si es `ANTHROPIC_AUTH_TOKEN` o `ANTHROPIC_API_KEY`, y si no, como
   `ANTHROPIC_AUTH_TOKEN`; ningún hook la hereda. Un run sin credencial acaba `blocked credential`; si el modelo sale
   con error sin commits, `model_failed`.
-- **Una credencial rechazada se ve:** tras un run `blocked credential`, `fallback-mode status` deja de decir
-  `provider ok` y nombra el run y desde cuándo, `doctor` falla y el dueño recibe un aviso por episodio, hasta que un
-  run entra.
+- **Una credencial rechazada se ve:** `fallback-mode status` deja de decir `provider ok` y nombra el proveedor (en una
+  cadena), el run y desde cuándo, `doctor` falla y el dueño recibe un aviso por episodio, hasta que un run de ese
+  proveedor entra.
 - **Cada run trabaja en una copia privada de su rama publicada** (un clon en un directorio temporal suyo), dentro de
   un sandbox del lanzador que envuelve toda la CLI, y nunca ve el repositorio del desarrollador. **No escribe git:**
   edita los ficheros y deja su mensaje en `.fallback-commit-message`. Al terminar, el runner hace un solo commit del

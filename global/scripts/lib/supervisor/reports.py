@@ -244,6 +244,22 @@ def reports_record(owner):
         return None
 
 
+def unarchived_previous(owner):
+    """The ids of `reports_previous` whose app record is still there and not archived, in order and without repeats:
+    the earlier reports sessions that are left to archive. Never raises."""
+    try:
+        ids = []
+        for sid in (owner or {}).get('reports_previous') or []:
+            if isinstance(sid, str) and sid and sid not in ids:
+                ids.append(sid)
+        if not ids:
+            return []
+        records = titles.app_records(ids)
+        return [sid for sid in ids if sid in records]
+    except Exception:
+        return []
+
+
 def lacks_reports(owner, now=None):
     """True for a supervision that should have a reports session and has none: option on, lock running (any phase,
     the guard included), project not paused, no provider-fallback episode, started more than `no_reports_grace_min`
@@ -353,6 +369,21 @@ def full_hint(owner):
     """`REPORTFULL <key> <id> <ctx>` for a full reports session (stderr of `beat`); '' when it is not."""
     found = full_session(owner)
     return f'REPORTFULL {owner["key"]} {found[0]} ctx={found[1]}' if found else ''
+
+
+def archive_hint(owner):
+    """`REPORTARCHIVE <key> <ids>: ...` on one line when earlier reports sessions are still not archived (stderr of
+    `beat`, so the supervisor that has just registered a new one archives the old ones in that same turn); '' when none
+    is left. Only reads; never raises."""
+    try:
+        ids = unarchived_previous(owner) if generating(owner) else []
+        if not ids:
+            return ''
+        return (f'REPORTARCHIVE {owner["key"]} {",".join(ids)}: sesiones de informes antiguas sin archivar; archívalas ya '
+                f'con archive_session, sin preguntar (si la app dice «still has live work», antes set_remote_control en '
+                f'false)')
+    except Exception:
+        return ''
 
 
 def section_hint(owner):
@@ -656,7 +687,7 @@ def project_section(owner, slot, now):
     return report_sections.run(owner, slot, now)
 
 
-def collect(owner, due, now):
+def collect(owner, due, now, cloud_enabled=True):
     """The snapshot of a slot: every value the report prints, already formatted, from the real state. Each source has
     its own try: an absent one is recorded as absent and never raised."""
     if os.environ.get(RAISE_ENV):
@@ -692,7 +723,7 @@ def collect(owner, due, now):
     snap['work'] = {'sessions': source(lambda: _sessions(owner, project, now), []) if project else [],
                     'in_flight': flight}
     snap['queue'] = {'heavy': source(lambda: _heavy_items(project), None) if project else None,
-                     'cloud': source(lambda: _cloud_items(project), None) if project else None}
+                     'cloud': source(lambda: _cloud_items(project), None) if project and cloud_enabled else None}
     snap['asks'] = source(lambda: _asks(owner, project), None) if project else None
     shown = source(lambda: len(unshown.peek(project)), 0) if project else 0
     if shown:
@@ -911,7 +942,7 @@ def supersede_older(owner, key, newest_sid):
     state_update(key, change)
 
 
-def ensure_one(owner, now, force_dir=None):
+def ensure_one(owner, now, force_dir=None, cloud_enabled=True):
     """Write the newest due slot of one lock if it is missing and still inside its generation window. Returns the
     lines to print (`GENERATED <key> <slot>`), none when nothing was written."""
     if not generating(owner):
@@ -931,7 +962,7 @@ def ensure_one(owner, now, force_dir=None):
         if os.path.exists(slot_path(key, due['id'], 'md')):
             return []
         supersede_older(owner, key, due['id'])
-        snapshot = collect(owner, due, now)
+        snapshot = collect(owner, due, now, cloud_enabled=cloud_enabled)
         text = report_render.render(snapshot)
         os.makedirs(reports_dir(key), exist_ok=True)
         # the snapshot first, the text last: a slot exists when its .md does
@@ -985,9 +1016,9 @@ def ensure_all(now=None):
     return lines
 
 
-def ensure_for(owner, now=None):
+def ensure_for(owner, now=None, cloud_enabled=True):
     """The generator `beat` and the watcher call: one lock, never raises."""
-    return ensure_quietly(ensure_one, owner, clock() if now is None else now) or []
+    return ensure_quietly(ensure_one, owner, clock() if now is None else now, cloud_enabled=cloud_enabled) or []
 
 
 # ---------------------------------------------------------------- the status of every slot

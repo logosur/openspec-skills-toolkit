@@ -1,4 +1,5 @@
 """The watcher: waits for an event of the supervised sessions."""
+from datetime import datetime
 import glob
 import json
 import os
@@ -206,9 +207,11 @@ def _after(value, since):
             and isinstance(since, (int, float)) and not isinstance(since, bool) and value >= since)
 
 
-def pending_run_signal(project, episode, active, seen, path):
+def pending_run_signal(project, episode, active, seen, path, held=None):
     """The signal of the first run of the episode this watcher has not delivered yet (the marker remembers them, so
-    a run that ended between two watchers is delivered by the next one). Writes the marker and returns the line."""
+    a run that ended between two watchers is delivered by the next one). Writes the marker and returns the line.
+    `held(line)` says the gate would hold that line for the supervisor's session: it is marked delivered and never
+    printed, because a printed line the gate holds ends the watcher without waking anyone."""
     delivered = seen.get('delivered')
     delivered = dict(delivered) if isinstance(delivered, dict) else {}
     since = active.get('since')
@@ -221,26 +224,53 @@ def pending_run_signal(project, episode, active, seen, path):
         line = run_signal(run_id, meta, result)
         if line and delivered.get(run_id) != line:
             waiting.append(((meta.get('ended_at') or meta.get('started_at') or 0), run_id, line))
-    if not waiting:
-        return None
-    _at, run_id, line = min(waiting)
-    delivered[run_id] = line
-    util.write_json_atomic(path, dict(seen, active=True, episode=episode, delivered=delivered))
-    return line
+    for _at, run_id, line in sorted(waiting):
+        delivered[run_id] = line
+        if held is not None and held(line):
+            continue
+        util.write_json_atomic(path, dict(seen, active=True, episode=episode, delivered=delivered))
+        return line
+    if waiting:
+        util.write_json_atomic(path, dict(seen, active=True, episode=episode, delivered=delivered))
+    return None
+
+
+def owner_cli_ids(owner):
+    """The CLI session ids the prompt gate sees for the supervisor `owner` (its app `local_...` id): the gate keys its
+    records by them. Empty when none is known."""
+    ids = []
+    try:
+        env_cli = os.environ.get('CLAUDE_CODE_SESSION_ID')
+        if env_cli and owner in (os.environ.get('CLAUDE_CODE_HOST_SESSION_ID'), env_cli):
+            ids.append(env_cli)
+        for alias in census.session_aliases(owner):
+            if alias not in ids and not str(alias).startswith('local_'):
+                ids.append(alias)
+    except Exception:
+        pass
+    return ids
 
 
 def hold_while_fallback(project, interval, owner=None):
     """Signal each machine-wide fallback episode once, hold without a timeout, then report its end.
 
     While it holds, each poll looks for a reserve run of the project that ended or went back to the queue for credit
-    and, once per run, exits with its `FALLBACK_RUN` line; and it computes the notice that the skill changed, the one
-    other line an episode lets through. The per-project marker survives the wait process: after a signal returns, the
-    next wait holds instead of emitting the same lines again. With the optional script absent no marker is read or
-    written and behavior is unchanged.
+    and, once per run, exits with its `FALLBACK_RUN` line. Signals that `fallback-gate` would hold (such as
+    `SKILL_CHANGED`, or a `FALLBACK` or `FALLBACK_RUN` line that session already received in this episode) are
+    never printed during an episode, so the watcher survives it; `SKILL_CHANGED` comes after `FALLBACK_END`. The per-project
+    marker survives the wait process: after a signal returns, the next wait holds instead of emitting the same lines
+    again. With the optional script absent no marker is read or written and behavior is unchanged.
     """
     if not providers.fallback_installed():
         return False
     path = fallback_watch_path(project['key'])
+
+    def held(episode):
+        """Would the gate hold this line for the owner's session? It admits each signal once per session and episode
+        (a project that left `plan_projects` mid-episode is told of the episode only if it was not told before)."""
+        ids = owner_cli_ids(owner) if owner else []
+        return lambda line: providers.gate_would_hold(ids, episode, line)
+
     while True:
         seen = util.read_json(path, {})
         seen = seen if isinstance(seen, dict) else {}
@@ -249,21 +279,15 @@ def hold_while_fallback(project, interval, owner=None):
             episode = active.get('episode', 0)
             if not seen.get('active') or seen.get('episode') != episode:
                 util.write_json_atomic(path, {'active': True, 'episode': episode, 'delivered': {}})
-                emit(fallback_line(active))
+                line = fallback_line(active)
+                if held(episode)(line):
+                    continue   # the session was told of this episode already: stay armed, announce the runs and the end
+                emit(line)
                 return True
-            line = pending_run_signal(project, episode, active, seen, path)
+            line = pending_run_signal(project, episode, active, seen, path, held(episode))
             if line:
                 emit(line)
                 return True
-            if owner:
-                try:
-                    changed = lint.skill_changed_line(project, owner)
-                except Exception:
-                    util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-                    changed = None
-                if changed:
-                    emit(changed)
-                    return True
             time.sleep(max(0.05, float(interval or 30)))
             continue
         if seen.get('active'):
@@ -296,8 +320,9 @@ REPORTDUE_REANNOUNCE_S = 10 ** 9   # a slot is announced once: the Stop hook ask
 # ones of `titles`, `beat` and the skill check. `skill-lint` compares this list with the first column of the signal table
 # of `reference/vigilancia.md` both ways, so a signal cannot be emitted without a documented remedy nor documented
 # without code that emits it.
-SIGNALS = GUARD_EVENTS + ('TURN', 'STATUS', 'ALLIDLE', 'USAGE', 'RESUMED', 'TIMEOUT', 'SKILL_CHANGED', 'RENAME', 'PENDING',
-                          'DETACH', 'REPORTLINT', 'REPORTCMD', 'REPORTFULL', 'REPORTUNSEEN', 'SIN', 'PICKUP-FAILED')
+SIGNALS = GUARD_EVENTS + ('TURN', 'STATUS', 'ALLIDLE', 'USAGE', 'RESUMED', 'TIMEOUT', 'SKILL_CHANGED', 'WATCHER_REARM',
+                          'RENAME', 'PENDING', 'DETACH', 'REPORTLINT', 'REPORTCMD', 'REPORTFULL', 'REPORTARCHIVE',
+                          'REPORTUNSEEN', 'SIN', 'PICKUP-FAILED')
 
 
 # A turn a transient API error cut (a network drop) ends with no process exit and no message the app lets through, but
@@ -431,6 +456,7 @@ def wait_events(args):
         excluded.add(args.owner)
     refs = [x.strip() for x in (args.refs or '').split(',') if x.strip()]
     started = time.time()
+    started_scripts = lint.script_digest() if args.owner else None
 
     def hide_reports_session():
         """The lock's reports session (and the previous ones) is a helper: never a subject of TURN, STATUS, ALLIDLE,
@@ -546,7 +572,7 @@ def wait_events(args):
                 for name in refs}
 
     def skill_line():
-        """A state of the owner's own lock to act on: the skill changed, or a pause for the limit outlived it."""
+        """A state of the owner's own lock to act on: the skill text changed, or a pause for the limit outlived it."""
         if not args.owner:
             return None
         line = lint.skill_changed_line(project, args.owner)
@@ -557,6 +583,23 @@ def wait_events(args):
         except Exception:
             util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
             return None
+
+    def watcher_rearm_line():
+        """WATCHER_REARM line when supervisor-lock scripts changed on disk while this watcher was running and
+        `args.owner` still holds the lock, else None. The supervisor does not reload the skill; it only rearms."""
+        if not args.owner or started_scripts is None:
+            return None
+        if lint.script_digest() == started_scripts:
+            return None
+        lock = lock_mod.Store().read(project['key'])
+        if lock is None or lock.get('session_id') != args.owner:
+            return None
+        when = lint.script_mtime() or time.time()
+        stamp = datetime.fromtimestamp(when).astimezone().isoformat(timespec='seconds')
+        guard_flag = ' --guard' if args.guard else ''
+        return (f'WATCHER_REARM {stamp} (only supervisor-lock scripts changed, not the skill or rules: do not re-invoke '
+                f'supervisa-sesiones or run beat --skill-seen; just rearm the watcher with one call: '
+                f'supervisor-lock wait --owner {args.owner}{subprojects.watcher_flag(lock)}{guard_flag})')
 
     line = skill_line()  # a state to act on: reported at once, not only when it changes
     if line:
@@ -779,7 +822,7 @@ def wait_events(args):
         if args.owner and time.monotonic() - last_beat >= args.beat_every:
             lock_mod.beat_owner(project, args.owner)
             last_beat = time.monotonic()
-        line = skill_line()
+        line = skill_line() or watcher_rearm_line()
         if line:
             emit(line)
             return 0

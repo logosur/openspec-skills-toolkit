@@ -185,6 +185,17 @@ class SkillExampleTest(CoverageBase):
         self.assertIn('--resumable', rule)
         self.assertIn('Esperas acotadas', rule)
 
+    def test_vigilance_documents_watcher_rearm_and_no_quota_timers(self):
+        vigilance = (SKILL_DIR / 'reference/vigilancia.md').read_text(encoding='utf-8')
+        (row,) = [line for line in vigilance.splitlines() if line.startswith('| `WATCHER_REARM`')]
+        self.assertIn('no vuelvas a invocar la skill', row)
+        self.assertIn('--skill-seen', row)
+        self.assertIn('una llamada', row)
+        self.assertIn('cuota del plan', vigilance)
+        self.assertIn('basta con el vigilante', vigilance)
+        changes = (SKILL_DIR / 'reference/cambios.md').read_text(encoding='utf-8')
+        self.assertIn('WATCHER_REARM', changes)
+
 
 if __name__ == '__main__':
     unittest.main()

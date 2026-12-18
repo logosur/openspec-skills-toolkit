@@ -193,7 +193,7 @@ def checkout(record: dict, max_file_bytes: int) -> None:
     argv, env = export_command(record, ['read-tree', '--reset', '-u', 'HEAD'], writable=True)
 
     def limits():
-        resource.setrlimit(resource.RLIMIT_FSIZE, (max_file_bytes, max_file_bytes))
+        B.cap_rlimit(resource.RLIMIT_FSIZE, max_file_bytes)
     done = subprocess.run(argv, env=env, capture_output=True, timeout=CLONE_TIMEOUT_S, preexec_fn=limits)
     if done.returncode:
         raise IsolationError('the branch cannot be checked out in its sandbox: '
@@ -288,7 +288,7 @@ def _exit_reason(code: int) -> str:
 
 
 def _limit_size():
-    resource.setrlimit(resource.RLIMIT_FSIZE, (EXPORT_MAX_BYTES, EXPORT_MAX_BYTES))
+    B.cap_rlimit(resource.RLIMIT_FSIZE, EXPORT_MAX_BYTES)
 
 
 def _printable(text: str, limit: int = 80) -> str:
@@ -507,8 +507,8 @@ def _quarantine(common: str, run_id: str) -> tuple[str, dict]:
 
 
 def _bounded():
-    resource.setrlimit(resource.RLIMIT_AS, (INDEX_PACK_MEMORY, INDEX_PACK_MEMORY))
-    resource.setrlimit(resource.RLIMIT_CPU, (INDEX_PACK_CPU_S, INDEX_PACK_CPU_S))
+    B.cap_rlimit(resource.RLIMIT_AS, INDEX_PACK_MEMORY)
+    B.cap_rlimit(resource.RLIMIT_CPU, INDEX_PACK_CPU_S)
 
 
 def index_pack_argv() -> list[str]:

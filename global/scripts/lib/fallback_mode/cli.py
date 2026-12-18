@@ -18,7 +18,7 @@ from . import config as C
 from . import sandbox as B
 from . import decide as D
 from . import notify as N
-from . import paths, provider, reader, redact as R, runs
+from . import paths, plan, provider, reader, redact as R, runs
 from . import state as S
 
 OK, FAILED, USAGE, REFUSED = 0, 1, 2, 3
@@ -149,10 +149,14 @@ def cmd_tick(args, cfg, now):
 
 def provider_rows(cfg: dict, st: dict, now: float) -> list[dict]:
     """Every provider of the chain in order with its one state: `ok`, `out of credit since <time>, retry <time>`,
-    `no credential (skipped)`, `not answering` or `not configured` (design D7)."""
+    `no credential (skipped)`, `not answering` or `not configured` (design D7), and `credential rejected` while a
+    rejection of a chain's provider stands."""
+    entries = chain.states(cfg, st, now)
+    if C.explicit(cfg):
+        entries = chain.mark_rejected(entries, chain.rejected_providers())
     return [{'name': entry['name'], 'status': entry['status'], 'state': chain.describe(entry, stamp),
              'since': (entry['latch'] or {}).get('since'), 'retry': (entry['latch'] or {}).get('until'),
-             'why': entry['why']} for entry in chain.states(cfg, st, now)]
+             'why': entry['why']} for entry in entries]
 
 
 def provider_waiting(cfg: dict, st: dict, now: float) -> bool:
@@ -185,18 +189,35 @@ def status_data(cfg: dict, now: float) -> dict:
         'run_fail_streak': st.get('run_fail_streak'), 'forced': st.get('forced') if S.forced_in_force(st, now) else None,
         'in_fallback': S.in_fallback(st, now), 'launcher_error': B.error(),
         'credential_rejected': S.credential_rejected(),
+        'plan_projects': plan.entries(cfg.get('plan_projects')),
     }
 
 
+SOURCE_LABELS = {
+    plan.SOURCE_MACHINE: 'machine list',
+    plan.SOURCE_OVERRIDE: 'project override',
+}
+
+
+def plan_project_label(row: dict) -> str:
+    sources = ', '.join(SOURCE_LABELS.get(src, src) for src in row['sources'])
+    return f'{row["project"]} ({sources})'
+
+
+def plan_projects_text(rows: list[dict]) -> str:
+    return 'plan projects: ' + ', '.join(plan_project_label(row) for row in rows)
+
+
 def credential_text(rejected: dict) -> str:
-    """'reserve credential REJECTED …': which run, since when, and that every run ends the same way."""
+    """'reserve credential REJECTED …' for one rejection: since when, which provider of a chain and which run, and
+    what happens to the runs meanwhile."""
     run = re.sub(r'[^0-9a-f-]', '', str(rejected.get('run')))[:40]
     named = re.sub(r'[^a-z0-9-]', '', str(rejected.get('provider') or ''))[:32]
-    which = f', provider {named}' if named else ''
-    return (f'reserve credential REJECTED since {stamp(rejected.get("since"))} (run {run} ended blocked credential'
-            f'{which}): every reserve run that reaches it ends the same way until a run signs in'
-            if named else
-            f'reserve credential REJECTED since {stamp(rejected.get("since"))} (run {run} ended blocked credential): '
+    if named:
+        return (f'reserve credential REJECTED since {stamp(rejected.get("since"))} (provider {named}, run {run}): '
+                'runs pass on to the next provider of the chain, or end blocked credential when none is left, until '
+                'a run of it signs in')
+    return (f'reserve credential REJECTED since {stamp(rejected.get("since"))} (run {run} ended blocked credential): '
             'every reserve run ends the same way until a run signs in')
 
 
@@ -242,8 +263,7 @@ def status_line(s: dict) -> str:
         # An answering provider that refuses the credential is not ok: it is reported as what it is.
         parts.append('provider ' + (('answers' if rejected else 'ok') if s['provider_ok'] else
                                     ('no provider usable' if s['provider_chain'] else 'NOT answering')))
-    if rejected:
-        parts.append(credential_text(rejected))
+    parts += [credential_text(row) for row in S.rejections(rejected)]
     if s['provider_chain']:
         parts.append('providers in order: ' + ' | '.join(f'{row["name"]} {row["state"]}' for row in s['providers']))
         if s['provider_ignored']:
@@ -262,6 +282,8 @@ def status_line(s: dict) -> str:
     if s['forced']:
         scope = f', session {s["forced"]["session"]}' if s['forced'].get('session') else ''
         parts.append(f'forced until {stamp(s["forced"]["until"])}{scope}')
+    if s.get('plan_projects'):
+        parts.append(plan_projects_text(s['plan_projects']))
     return 'fallback-mode: ' + '; '.join(parts)
 
 
@@ -269,9 +291,12 @@ def cmd_status(args, cfg, now):
     s = status_data(cfg, now)
     line = status_line(s)
     if s['credential_rejected'] and 'credential REJECTED' not in line:
-        line += '; ' + credential_text(s['credential_rejected'])   # also when the state itself is not usable
+        # also when the state itself is not usable
+        line += ''.join('; ' + credential_text(row) for row in S.rejections(s['credential_rejected']))
     if s['launcher_error']:
         line += f'; sandbox launcher refused: {s["launcher_error"]}'
+    if s.get('plan_projects') and 'plan projects:' not in line:
+        line += '; ' + plan_projects_text(s['plan_projects'])
     print(json.dumps(s, indent=2, sort_keys=True) if args.json else line)
     return OK
 
@@ -361,8 +386,7 @@ def cmd_doctor(args, cfg, now):
             provider_credential_checks(pcfg, chain_report(entry['name'], report))
     else:
         provider_credential_checks(cfg, report)
-    rejected = S.credential_rejected()
-    if rejected:
+    for rejected in S.rejections(S.credential_rejected()):
         report(False, credential_text(rejected) + '; check the credential file and `fallback-mode run logs '
                       f'{re.sub(r"[^0-9a-f-]", "", str(rejected.get("run")))[:40]}`')
     report(os.path.isfile(reader.account_switch_path()), 'accounts module (account-switch script) present')
@@ -396,7 +420,7 @@ def cmd_doctor(args, cfg, now):
     needed = st.get('mode') == 'fallback' or runs_queued()
     if C.explicit(cfg):
         # Each provider is checked on its own; the doctor fails only when none of them can be used (design D7).
-        usable = []
+        usable, rejecting = [], chain.rejected_providers()
         for entry in chain.states(cfg, S.read(now, cfg["state_max_age_s"]), now):
             line = chain_report(entry['name'], report)
             health = (entry['provider'].get('health_url') or '').strip()
@@ -411,8 +435,8 @@ def cmd_doctor(args, cfg, now):
                      fails=False)
             else:
                 line(True, 'health URL not configured: known by its runs')
-            if entry['status'] not in ('no_credential', 'not_configured') and (answering is None or answering
-                                                                               or not needed):
+            if entry['status'] not in ('no_credential', 'not_configured') and entry['name'] not in rejecting \
+                    and (answering is None or answering or not needed):
                 usable.append(entry['name'])
         report(bool(usable), f'at least one reserve provider is usable ({", ".join(usable) or "none"})')
     elif not cfg['provider']['health_url'].strip():
@@ -425,8 +449,19 @@ def cmd_doctor(args, cfg, now):
                fails=needed)
     report(os.path.isfile(os.path.join(paths.claude_dir(), 'scripts', LAUNCHER)), f'launcher scripts/{LAUNCHER} installed')
     context_report(C.for_provider(cfg, C.names(cfg)[0]) if C.explicit(cfg) else cfg, report)   # counts each failing line
+    plan_report(cfg)
     print('fallback-mode doctor: ' + ('all good' if not problems else f'{len(problems)} problem(s)'))
     return OK if not problems else FAILED
+
+
+def plan_report(cfg: dict) -> None:
+    """Report which projects stay on the plan during an episode and where each comes from."""
+    rows = plan.entries(cfg.get('plan_projects'))
+    if not rows:
+        print('ok    plan projects: none')
+        return
+    for row in rows:
+        print(f'ok    plan project: {plan_project_label(row)}')
 
 
 def context_report(cfg: dict, report) -> list[str]:

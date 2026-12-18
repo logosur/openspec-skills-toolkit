@@ -80,21 +80,36 @@ scripts.toolkit.tests.pieces.test_fallback_mode`); the whole suite runs in the c
 
 - [x] 7.1 `python3 scripts/privacy-check.py` and `python3 -m unittest scripts/test_validate_toolkit.py` and
   `python3 scripts/validate-toolkit.py`, and `python3 -m unittest scripts.toolkit.tests.pieces.test_supervisor_reserve_text`.
-- [ ] 7.2 The whole `discover` suite and `examples/override-full/try.sh`: run in the cloud by the supervisor, not here.
+- [x] 7.2 The whole `discover` suite and `examples/override-full/try.sh`: run in the cloud by the supervisor, not here.
+  - Done 2026-12-13: cloud full suite on main `8a512b8`: all steps green, 5860 tests, 0 failures, 0 errors (27
+    skipped); validator, privacy, behaviour contracts and `try.sh` ok (run `20261213-083403-8406`).
 
 ## 8. On the real machine, after install
 
-- [ ] 8.1 [prod-verify] `fallback-mode doctor` and `fallback-mode status` on the real config with two real reserve
+- [x] 8.1 [prod-verify] `fallback-mode doctor` and `fallback-mode status` on the real config with two real reserve
   plans: each provider shows its state, and a missing credential file shows `no credential (skipped)`.
-- [ ] 8.2 [prod-verify] `claude-fallback --provider <name>` against each real provider with the real CLI: a one-line
+- [x] 8.2 [prod-verify] `claude-fallback --provider <name>` against each real provider with the real CLI: a one-line
   answer from each, with the base URL, models and credential of that provider only.
+  - 2026-12-13: `zai` answered one line with `glm-5.4` and `byteplus` with `deepseek-v4.1-flash`. `opencode-go`
+    answered its allowance refusal (429); its one-line answer is still to be seen after the weekly reset.
+  - 2026-12-14 02:48: after the reset, `claude-fallback --provider opencode-go` answered one line (`ok`, exit 0,
+    model `glm-5.3`; the CLI warns that it does not know that model and assumes a 1m context window).
 - [ ] 8.3 [prod-verify] The `credit_refusal_pattern` of each real provider matches what that provider really sends
   when its allowance is spent (status code and body); until then a provider whose refusal is not recognised is not
   latched and the run ends as a failed attempt.
-- [ ] 8.4 [prod-verify] One real episode in which the first provider runs out: the same run is served by the second,
+  - 2026-12-13: `opencode-go` checked against its real refusal (429, "usage limit reached", weekly allowance): the
+    configured pattern matches. `zai` and `byteplus` still have allowance, so their real refusal has not been seen.
+- [x] 8.4 [prod-verify] One real episode in which the first provider runs out: the same run is served by the second,
   and the first is tried again after its retry time.
+  - Done 2026-12-13 (real episodes): run `20261212-164437-4928c5` was refused for credit by the first provider
+    and the same run ended `done` on the second (`refused_by: ["opencode-go"]`, `provider: zai`). Later runs that day
+    contacted the first provider again after its retry time and were refused again (weekly allowance still spent).
 
-## 9. Not done, by decision
+## 9. Passing a run on after a rejected credential (R12)
 
-- [ ] 9.1 Passing a run on when a provider **rejects its credential** (401, 403) is not implemented: such a run still
-  ends `blocked credential` and names the provider (design, Limits). Only a refusal for credit passes on.
+- [x] 9.1 A provider that rejects the run's credential passes the same run on (design D9): `runner.py` (the loop,
+  `rejected_by`, the ending), `state.py` (one rejection per provider), `chain.py` (`credential_rejected`, no way back
+  for that run), `runs.py`, `cli.py` (records, `status`, `doctor`), `notify.py` (the notice text). Tests in `T`,
+  `ProviderChainRunTests`: `test_chain_run_a_rejected_credential_passes_the_same_run_on_at_once`,
+  `test_chain_run_every_provider_rejecting_ends_blocked_credential_naming_each`,
+  `test_chain_run_a_rejection_with_the_others_out_of_credit_waits_without_starting_again`.

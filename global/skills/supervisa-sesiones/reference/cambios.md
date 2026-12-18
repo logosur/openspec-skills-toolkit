@@ -29,6 +29,26 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
    sesiones), el desarrollador ejecuta `./install.sh install` del toolkit una vez; sin eso rigen la señal, `closable` y el
    bloqueo de fin de turno, pero no la denegación de la app.
 
+## 2026-12-14: `SKILL_CHANGED` solo por texto; cambios de scripts solo rearmar (`WATCHER_REARM`)
+
+1. Lee en `vigilancia.md` la fila `WATCHER_REARM` y la línea sobre esperar la renovación de cuota sin temporizadores propios: si solo cambian `supervisor-lock` o sus librerías no recargues la skill ni ejecutes `--skill-seen`, solo rearma el vigilante en una llamada (en proyectos en pausa el aviso de recarga sigue igual que antes).
+
+## 2026-12-14: el bloqueo «no trabaja nadie» no se repite con el mismo estado
+
+1. Con los mismos changes abiertos y el mismo número de tareas abiertas por change, el bloqueo de fin de turno «no trabaja nadie» salta como mucho una vez cada 30 min; cualquier cambio de ese estado, o pasados los 30 min, vuelve a bloquear. Sin paso manual.
+
+## 2026-12-13 (2): un proyecto puede declarar `stay_on_plan` en su override
+
+1. Un proyecto que deba seguir en el plan durante un episodio de reserva puede declararlo en su propio repositorio (`.claude/toolkit-override/fallback-mode.json`, `{"stay_on_plan": true}`, clase *concede*, solo con aprobación del dueño mediante `project-override approve`); ver `modo-reserva.md` y `override-de-proyecto.md`. Esta entrada no lleva ningún paso manual.
+
+## 2026-12-13: las sesiones de informes antiguas se archivan siempre
+
+1. Relee en `informes.md` «Cuando la sesión de informes se llena» y la fila `REPORTARCHIVE` de `vigilancia.md`.
+2. Archiva ahora con `archive_session` las sesiones de `reports_previous` de tu supervisión que sigan sin archivar (si la
+   app dice «still has live work», antes `set_remote_control` en `false` y repite una vez).
+3. Cierra con `ask-queue close <id> --note "archivada al abrirse la sesión de informes nueva"` las preguntas pendientes con clave
+   `reports-previous:` (las lista `~/.claude/scripts/ask-queue list`). Esa pregunta ya no se hace.
+
 ## 2026-12-11 (4): tras un cambio de cuenta, la barra lateral la aplicas tú
 
 1. El aviso «[cambio de cuenta]» que rearma tu vigilante trae una frase más: ejecuta `account-switch sidebar-plan

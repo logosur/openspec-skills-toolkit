@@ -30,8 +30,10 @@ notes:
     plan-usage-history.json, and get_usage calls captured by fallback-usage-capture; without a trusted reading the
     mode stays anthropic and `status` says so. Nothing here switches the desktop app.
   - >-
-    `plan_projects` (config piece, empty as shipped) lists projects, by directory name or real path of the main
-    checkout, that ignore an episode and keep using the plan; `excluded_projects` is the opposite and keeps its meaning.
+    A project ignores an episode and keeps using the plan when its approved project override
+    (`.claude/toolkit-override/fallback-mode.json`) declares `stay_on_plan: true` (grant) or when the machine's
+    `plan_projects` (config piece, empty as shipped) lists its directory name or main checkout path;
+    `excluded_projects` is the opposite and keeps its meaning.
   - Content sent in fallback mode leaves the machine for the provider's servers.
 # Named by these pieces and installed by other modules: optional, every caller works without them.
 project_provided:

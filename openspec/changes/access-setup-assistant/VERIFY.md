@@ -8,7 +8,7 @@
 | `mailbox` header index from the main branch next to the changes here | both sets of `mailbox` tests pass together; one probe fixed (`GAPS.md` G-27) |
 | Repository validator and its tests, `openspec validate --strict`, privacy scan, example run | pass |
 | Whole suite | run in the apply phase (task 4.4) and repeated by CI; not repeated here |
-| Real fastlane and key | **not run** (task 4.6, `[prod-verify]`) |
+| Real fastlane and key (task 4.6, 2026-12-12) | pass: fastlane 2.224.0, `stores fastlane <alias> track_version_codes track:internal` exited 0 and returned one version code; no key material in the output |
 
 ## Preparation and review (before apply)
 
@@ -26,4 +26,10 @@
 
 ## Verdict
 
-**READY TO APPLY**: the unknowns above do not block the implementation, which is tested against fakes and fails closed on an option fastlane does not know. A real read is task 4.6 (`[prod-verify]`).
+**READY TO APPLY**: the unknowns above do not block the implementation, which is tested against fakes and fails closed on an option fastlane does not know. The real read of task 4.6 passed on 2026-12-12 and is recorded again below (2026-12-13).
+
+## Task 4.6: real read with fastlane (2026-12-13)
+
+fastlane 2.224.0, real service-account key, one configured app: `stores fastlane <alias> track_version_codes
+track:internal` exited 0, found one version code and printed no key material. Two other configured apps answered
+"The caller does not have permission": the service account has not been granted access to them.
