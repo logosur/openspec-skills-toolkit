@@ -21,3 +21,11 @@ probes:
     corrupt_config: true
     exit: [0]
     stdout: empty-or-json
+  - name: archiving a session of an unknown folder passes silently
+    stdin: {hook_event_name: PreToolUse, tool_name: mcp__ccd_session_mgmt__archive_session, session_id: probe, cwd: /nonexistent-probe-folder, tool_input: {session_id: local_probe}}
+    exit: [0]
+    stdout: empty
+  - name: clearing itself passes silently
+    stdin: {hook_event_name: PreToolUse, tool_name: mcp__ccd_session_mgmt__clear_session, session_id: probe, cwd: /nonexistent-probe-folder, tool_input: {session_id: self}}
+    exit: [0]
+    stdout: empty

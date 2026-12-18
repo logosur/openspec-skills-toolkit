@@ -16,6 +16,19 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-18: nada se cierra mientras quede algo sin enseñar al desarrollador
+
+1. Relee en `f4b-cierre-de-sesiones.md` «Entregas por enseñar» y la fila `HOLD-UNSHOWN` de `vigilancia.md`. Motivo (orden
+   del desarrollador del 2026-12-18, por segunda vez en medio día): se archivaron sesiones con entregas que él había
+   pedido ver y que nadie le enseñó.
+2. Ejecuta `$L unshown`. Si lista algo, enséñalo (`SendUserFile` y su Chrome, como pide `resultados-a-la-vista`) o exímelo
+   con `--waive --why` si no es para él. Hasta entonces `closable` sale vacío, el vigilante manda `HOLD-UNSHOWN` y la app
+   deniega `archive_session` y `clear_session` de otras sesiones del proyecto.
+3. Rearma tu vigilante: la señal nueva sale de `wait --owner`.
+4. Para que la app aplique el hook nuevo (el emparejamiento del hook de fin de turno ahora incluye archivar y vaciar
+   sesiones), el desarrollador ejecuta `./install.sh install` del toolkit una vez; sin eso rigen la señal, `closable` y el
+   bloqueo de fin de turno, pero no la denegación de la app.
+
 ## 2026-12-14: `SKILL_CHANGED` solo por texto; cambios de scripts solo rearmar (`WATCHER_REARM`)
 
 1. Lee en `vigilancia.md` la fila `WATCHER_REARM` y la línea sobre esperar la renovación de cuota sin temporizadores propios: si solo cambian `supervisor-lock` o sus librerías no recargues la skill ni ejecutes `--skill-seen`, solo rearma el vigilante en una llamada (en proyectos en pausa el aviso de recarga sigue igual que antes).

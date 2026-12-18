@@ -610,6 +610,8 @@ def cmd_status(args):
         owner = dict(owner)
         owner.setdefault('subproject', project['subproject'])
     deferred = rc_deferred(owner)
+    from . import unshown   # lazily: the module needs projects and transcripts, which import this one
+    waiting = unshown.peek(project)
     if args.json:
         free = {'key': project['key'], 'status': 'FREE'}
         if 'subproject' in project:
@@ -617,11 +619,16 @@ def cmd_status(args):
         shown = free if owner is None else with_age(owner)
         if deferred:
             shown = dict(shown, rc_deferred=deferred)
+        if waiting:
+            shown = dict(shown, unshown=len(waiting))
         print(json.dumps(shown, indent=2, sort_keys=True))
     else:
         print(f'FREE {project["key"]}' if owner is None else status_line(owner, asking=args.session))
         for row in deferred:
             print(f'RC-DEFERRED {row["session_id"]} {row["role"]} {row["deferred"]}: {row["text"]}')
+        line = unshown.status_line(project)
+        if line:
+            print(line)
     return 0
 
 

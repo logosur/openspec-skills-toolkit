@@ -11,7 +11,7 @@
       ]
     },
     {
-      "matcher": "AskUserQuestion|mcp__ccd_turn__wrap_up|ExitPlanMode|mcp__ccd_session__start_session",
+      "matcher": "AskUserQuestion|mcp__ccd_turn__wrap_up|ExitPlanMode|mcp__ccd_session__start_session|mcp__ccd_session_mgmt__archive_session|mcp__ccd_session_mgmt__clear_session",
       "hooks": [
         {
           "type": "command",

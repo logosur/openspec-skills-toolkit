@@ -27,7 +27,7 @@ except ImportError:   # Python without zoneinfo: only the machine's zone
     ZoneInfo = None
 
 from . import (
-    census, lock as lock_mod, projects, providers, report_render, session_roles, settings, subprojects, titles, util,
+    census, lock as lock_mod, projects, providers, report_render, session_roles, settings, subprojects, titles, unshown, util,
 )
 
 RAISE_ENV = 'SUPERVISOR_REPORTS_RAISE'   # tests only: makes the collector raise, to prove no caller breaks
@@ -725,6 +725,9 @@ def collect(owner, due, now, cloud_enabled=True):
     snap['queue'] = {'heavy': source(lambda: _heavy_items(project), None) if project else None,
                      'cloud': source(lambda: _cloud_items(project), None) if project and cloud_enabled else None}
     snap['asks'] = source(lambda: _asks(owner, project), None) if project else None
+    shown = source(lambda: len(unshown.peek(project)), 0) if project else 0
+    if shown:
+        snap['unshown'] = shown   # only when there is something: a snapshot without the key renders as it always did
     snap['integration'] = {'last_commit': source(lambda: _last_commit(owner), None),
                            'last_step': report_render.clip(report_render.plain(registry['steps'][-1]), 200)
                            if registry['steps'] else None}

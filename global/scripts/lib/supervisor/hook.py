@@ -11,7 +11,7 @@ from . import (
     actions, ask_gate, backlog, census, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
     lock as lock_mod, providers, rc, recycle, recycle_hook, reports_stop, session_roles, subprojects, supervised, titles,
-    util, waits,
+    unshown, util, waits,
 )
 
 
@@ -109,6 +109,8 @@ def _hook_decide(raw):
     if not isinstance(payload, dict):
         raise ValueError('hook payload is not a json object')
     event = payload.get('hook_event_name')
+    if event == 'PreToolUse' and payload.get('tool_name') in unshown.GATED_TOOLS:
+        return unshown.gate_decide(payload)   # closing sessions behind deliverables nobody showed the developer
     if event == 'PreToolUse' and not ask_gate.asks_developer(payload):
         return ''  # fires on every tool call of every session: only a question needs the lock and gate lookups
     locks = lock_mod.read_locks()
@@ -266,6 +268,7 @@ def _hook_decide(raw):
                 ('recycle', lambda: recycle.stop_block(owner, local)),
                 ('actions', lambda: actions.stop_block(owner, local)),
                 ('rc', lambda: rc.stop_block(owner, local)),
+                ('unshown', lambda: unshown.stop_block(owner, local)),
                 ('closable', lambda: '' if closing.closer_attending(owner) else closable.closable_block(owner, local)),
                 ('cloud', lambda: cloud.cloud_block(owner, local)),
                 ('backlog-guard', lambda: backlog.guard_block(owner, local)),

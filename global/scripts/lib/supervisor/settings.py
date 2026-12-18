@@ -105,6 +105,9 @@ DEFAULTS = {
         'baton_max_bytes': 8192,
         'baton_registry_max_age_min': 30,
     },
+    'unshown': {'enabled': True, 'window_h': 72,
+                'skip_dirs': ['out', 'assets', 'sources', 'input', 'inputs', 'tmp', 'cache', '.cache', 'node_modules', 'work',
+                              'scratch', 'lab', 'evidence-live']},
     'reports': {
         'enabled': True,
         'slots': ['02:00', '10:00', '18:00'],
@@ -458,6 +461,22 @@ def _valid_reports(raw):
     return out
 
 
+def _valid_unshown(raw):
+    """The `unshown` object (deliverables the developer has not been shown): a wrong `enabled` is off, a wrong window or
+    folder list keeps the default. Checked key by key because the installer merges a piece one level deep."""
+    default = DEFAULTS['unshown']
+    raw = raw if isinstance(raw, dict) else {}
+    enabled = raw.get('enabled', default['enabled'])
+    window = raw.get('window_h')
+    ok = _is_number(window) and 0 < window <= 24 * 90
+    skip = raw.get('skip_dirs')
+    skip_ok = isinstance(skip, list) and all(isinstance(d, str) and d.strip() and '/' not in d for d in skip)
+    return {'enabled': enabled if isinstance(enabled, bool) else False,
+            'window_h': float(window) if ok else default['window_h'],
+            'skip_dirs': [d.strip() for d in skip] if skip_ok else list(default['skip_dirs'])}
+
+
+UNSHOWN = _valid_unshown(CONFIG.get('unshown'))
 REPORTS = _valid_reports(CONFIG.get('reports'))
 REPORTS_ON = REPORTS['enabled']
 REPORTS_MARKER = REPORTS['marker']
