@@ -114,7 +114,8 @@
   },
   "unshown": {
     "enabled": true,
-    "window_h": 72
+    "window_h": 72,
+    "skip_dirs": ["out", "assets", "sources", "input", "inputs", "tmp", "cache", ".cache", "node_modules", "work", "scratch", "lab", "evidence-live"]
   },
   "reports": {
     "enabled": true,

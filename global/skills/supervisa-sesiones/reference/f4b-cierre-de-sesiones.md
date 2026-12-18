@@ -75,8 +75,9 @@ worktrees que ninguna sesión de la máquina (los subagentes no cuentan) ha envi
 candidato. Se arregla enseñándolo como pide la regla global de resultados a la vista: `SendUserFile` con la página y los
 ficheros y, en su Chrome, `google-chrome --profile-directory=Default <página>`, una vez y con una explicación llana. Lo que
 no es para él (una salida intermedia, un render de prueba) se exime con `$L unshown --waive <ruta> --why "<motivo
-concreto>"`, que queda listado como `EXENTA`; no se exime lo que él pidió ver. La opción `unshown` de la pieza
-`supervision` (`enabled`, `window_h`) lo apaga o cambia la ventana.
+concreto>"`, que queda listado como `EXENTA`; no se exime lo que él pidió ver. Solo cuentan las carpetas `final/` y `review/` y las páginas de revisión o informe donde estén: las carpetas de trabajo y
+de entrada (`out`, `assets`, `sources`, `work`…) no se recorren. La opción `unshown` de la pieza `supervision` (`enabled`,
+`window_h`, `skip_dirs`) lo apaga, cambia la ventana o la lista de carpetas que se saltan.
 
 **Aparcar:** `$L hold --session <yo> --target <id> --reason "<hecho comprobado>" --hours <hasta 12>`; `--clear` la
 suelta. Valen: falta una autorización, la app no deja archivarla porque está fijada, un relevo aún no recogió su trabajo

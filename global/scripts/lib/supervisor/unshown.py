@@ -5,8 +5,10 @@ disk: it is delivered when a session sends it with `SendUserFile` or opens it in
 sessions of a project must wait for that, or the work that made the file is gone before anybody looked at it.
 
 What counts as a deliverable (modified within `unshown.window_h` hours, in the project tree and all its worktrees):
-video and audio files, review pages (`review*.html`, `revision*.html`, `informe*.html`), posters (`*-poster.png|jpg`) and
-the images inside a `final/` or `review/` folder. They are grouped by delivery folder: one entry per folder.
+review pages and reports (`review*.html`, `revision*.html`, `informe*.html`) wherever they are, and, inside a `final/` or
+`review/` folder, video and audio files, posters (`*-poster.png|jpg`) and images. Working and input folders
+(`unshown.skip_dirs`: out, assets, sources, input, work, scratch, ...) are not walked at all. They are grouped by
+delivery folder: one entry per folder.
 
 What counts as shown: after the file was last written, a `SendUserFile` call of a session (not of a subagent, whose
 files are never seen to reach him) listed it and its result said it was delivered, a `google-chrome` command named
@@ -83,16 +85,20 @@ class Budget:
 
 
 def kind_of(name, ext, in_delivery_folder):
-    """media | page | poster | image, or None when the file is not a deliverable."""
+    """media | page | poster | image, or None when the file is not a deliverable. A review page or report counts
+    wherever it is; a video, audio, poster or image only inside a `final/` or `review/` folder (what a render leaves in
+    its working folders is not delivered)."""
     if NOT_A_DELIVERY.search(name):
+        return None
+    if ext in ('.html', '.htm'):
+        return 'page' if PAGE_NAME.match(name) else None
+    if not in_delivery_folder:
         return None
     if ext in MEDIA_EXT:
         return 'media'
-    if ext in ('.html', '.htm') and PAGE_NAME.match(name):
-        return 'page'
     if POSTER_NAME.search(name):
         return 'poster'
-    if ext in IMAGE_EXT and in_delivery_folder:
+    if ext in IMAGE_EXT:
         return 'image'
     return None
 
@@ -110,7 +116,7 @@ def group_dir(path, kind, root):
     return folder
 
 
-def walk(root, floor, budget):
+def walk(root, floor, budget, skip=()):
     """[{path, kind, mtime, root}] of the deliverables under `root` written at or after `floor` (epoch s)."""
     found = []
     stack = [(root, False)]
@@ -125,7 +131,7 @@ def walk(root, floor, budget):
             name = entry.name
             try:
                 if entry.is_dir(follow_symlinks=False):
-                    if name in SKIP_DIRS or (name == 'worktrees' and os.path.basename(folder) == '.claude'):
+                    if name in SKIP_DIRS or name in skip or (name == 'worktrees' and os.path.basename(folder) == '.claude'):
                         continue
                     stack.append((entry.path, in_delivery or name in IMAGE_DIRS))
                     continue
@@ -195,7 +201,7 @@ def drop_stale_checkouts(found, root):
 def deliverables(project, floor, budget):
     found = []
     for root, is_worktree in roots_of(project):
-        here = walk(root, floor, budget)
+        here = walk(root, floor, budget, frozenset(settings.UNSHOWN['skip_dirs']))
         found += drop_stale_checkouts(here, root) if is_worktree else here
     unique = {}
     for item in found:

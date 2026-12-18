@@ -117,6 +117,35 @@ class DetectorTest(UnshownBase):
         _, data = self.unshown_json()
         self.assertEqual([e['dir'] for e in data['entries']], [self.final])
 
+    def test_working_and_input_folders_are_not_deliveries_but_final_and_a_loose_review_page_are(self):
+        self.write(os.path.join(self.repo_dir, 'videos', 'demo-a', 'out', 'render.mp4'))
+        self.write(os.path.join(self.repo_dir, 'videos', 'demo-a', 'out', 'review.html'))
+        self.write(os.path.join(self.repo_dir, 'videos', 'sources', '2026-12-17-ref', 'reference.mp4'))
+        self.write(os.path.join(self.repo_dir, 'videos', 'demo-a', 'assets', 'shots', 'take-1.mp4'))
+        self.write(os.path.join(self.repo_dir, 'work', 'final', 'x.mp4'))          # a final/ inside a working folder
+        self.write(os.path.join(self.repo_dir, 'loose', 'clip.mp4'))               # a video outside final/ and review/
+        self.write(os.path.join(self.final, 'delivered.mp4'))
+        self.write(os.path.join(self.repo_dir, 'audits', 'REVISION.html'))
+        self.write(os.path.join(self.repo_dir, 'audits', 'INFORME.html'))
+        _, data = self.unshown_json()
+        found = {e['dir']: sorted(os.path.basename(f['path']) for f in e['files']) for e in data['entries']}
+        self.assertEqual(found, {self.final: ['delivered.mp4'],
+                                 os.path.join(self.repo_dir, 'audits'): ['INFORME.html', 'REVISION.html']})
+
+    def test_the_skipped_folders_are_configurable_and_a_wrong_list_keeps_the_default(self):
+        self.write(os.path.join(self.repo_dir, 'videos', 'demo-a', 'out', 'review.html'))
+        self.write(os.path.join(self.repo_dir, 'drafts', 'review.html'))
+        cfg = os.path.join(self.config, 'supervision.json')
+        with open(cfg, 'w') as fh:
+            json.dump({'unshown': {'skip_dirs': ['drafts']}}, fh)
+        found = sorted(os.path.relpath(e['dir'], self.repo_dir) for e in self.unshown_json()[1]['entries'])
+        self.assertEqual(found, ['videos/demo-a/out'])   # `out` is no longer skipped, `drafts` is
+        for wrong in ('out', ['a/b'], [3], ['']):
+            with open(cfg, 'w') as fh:
+                json.dump({'unshown': {'skip_dirs': wrong}}, fh)
+            found = sorted(os.path.relpath(e['dir'], self.repo_dir) for e in self.unshown_json()[1]['entries'])
+            self.assertEqual(found, ['drafts'], wrong)    # the default list again: `out` skipped, `drafts` not
+
     def test_a_file_older_than_the_window_is_not_listed(self):
         self.write(os.path.join(self.final, 'old.mp4'), age_s=80 * 3600)
         code, data = self.unshown_json()
