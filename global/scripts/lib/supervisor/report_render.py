@@ -339,6 +339,14 @@ def _section_asks(snap, cap):
         else:
             out.append(f'{unpresented} decisiones anotadas que aún no se te han presentado: se te presentarán en '
                        f'la tanda final.')
+    shown = snap.get('unshown')
+    if isinstance(shown, int) and shown > 0:
+        if out:
+            out.append('')
+        out.append(('1 entrega hecha (vídeo, audio, página de revisión o informe) que todavía no se te ha enseñado'
+                    if shown == 1 else
+                    f'{shown} entregas hechas (vídeos, audios, páginas de revisión o informes) que todavía no se te han '
+                    f'enseñado') + ': hasta que se te enseñen, no se cierra ninguna sesión del proyecto.')
     return out or [NOTHING_WAITS]
 
 

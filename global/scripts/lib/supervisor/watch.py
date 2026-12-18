@@ -9,7 +9,7 @@ import traceback
 from . import (
     actions, askdue, backlog, census, closable, cloud, human_turns, interrupted,
     lint, lock as lock_mod, machine_queue, projects, providers, questions_wake,
-    rc, recycle, reports, revival, subprojects, transcripts, settings, util, verdicts, wakes,
+    rc, recycle, reports, revival, subprojects, transcripts, settings, unshown, util, verdicts, wakes,
 )
 
 
@@ -286,8 +286,10 @@ def hold_while_fallback(project, interval, owner=None):
 GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE',
                 'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'QUEUESTALL', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
                 'ANSWERED', 'FALLBACK', 'FALLBACK_RUN', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'RECYCLE', 'RECYCLE-EXPIRED',
-                'RECYCLE-ROLE', 'REPORTDUE', 'DEADWAIT')
+                'RECYCLE-ROLE', 'REPORTDUE', 'DEADWAIT', 'HOLD-UNSHOWN')
 REPORTS_ADOPT_EVERY_S = 600   # the watcher tries to adopt a reports session at most this often
+UNSHOWN_POLL_S = 60           # deliverables nobody has shown the developer: scanned at most this often per watcher
+UNSHOWN_REANNOUNCE_S = 10 ** 9   # each delivery (folder and last write) is announced once: the Stop hook keeps asking
 REPORTDUE_REANNOUNCE_S = 10 ** 9   # a slot is announced once: the Stop hook asks for it at most twice
 
 # Every first word the supervision code can print as a signal: the guard events, the ones that never wake a guard, and the
@@ -593,7 +595,7 @@ def wait_events(args):
     heads_before = heads()
     last_beat = time.monotonic()
     polled = {'cloud': -1e9, 'heavy': -1e9, 'backlog': -1e9, 'askdue': -1e9, 'actions': -1e9, 'rc': -1e9, 'recycle': -1e9,
-              'reports': -1e9, 'waits': -1e9}
+              'reports': -1e9, 'waits': -1e9, 'unshown': -1e9}
 
     def machine_events(rows=None):
         """Cloud sessions of the project and its jobs in the machine queue, polled every few minutes and
@@ -624,6 +626,18 @@ def wait_events(args):
             try:
                 if not providers.pause_of(project.get('checkout')):
                     out += askdue.askdue_events(project)
+            except Exception:
+                util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+        if time.monotonic() - polled['unshown'] >= UNSHOWN_POLL_S:
+            # a result the developer must see or judge that nobody has shown him: the supervisor's own work, and what
+            # keeps `closable` empty (also on guard); each delivery is announced once
+            polled['unshown'] = time.monotonic()
+            try:
+                if not providers.pause_of(project.get('checkout')):
+                    out += cloud.announce_once(
+                        project['key'], 'unshown',
+                        [(f'{e["dir"]}@{int(e["newest"])}', unshown.hold_line(e)) for e in unshown.blocking(project)],
+                        UNSHOWN_REANNOUNCE_S)
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
         if time.monotonic() - polled['actions'] >= actions.ACTIONS_POLL_S:

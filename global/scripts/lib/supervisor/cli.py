@@ -4,8 +4,8 @@ import sys
 
 from . import (
     actions, backlog, baton, census, closable, closing, cloud, fairness, hook as hook_mod, integration,
-    lint, lock as lock_mod, projects, rc, recycle, reports, revival, settings, subprojects, titles, usage_role, watch,
-    waits, watchdog, workmode,
+    lint, lock as lock_mod, projects, rc, recycle, reports, revival, settings, subprojects, titles, unshown, usage_role,
+    watch, waits, watchdog, workmode,
 )
 
 
@@ -64,6 +64,13 @@ def build_parser():
     p.add_argument('--session', help='the session that asks, as `status` takes it; the list is the same, because '
                    'the supervisor, its questions session and its closing session are always left out')
     add('closable', closable.cmd_closable, json_out=True, scoped=True)
+    p = add('unshown', unshown.cmd_unshown, json_out=True, scoped=True)
+    p.add_argument('--project', dest='dir', metavar='DIR', help='alias of --dir')
+    p.add_argument('--waive', metavar='PATH', help='record that this file or folder is not for the developer (needs --why)')
+    p.add_argument('--why', help=f'with --waive: the concrete reason, at least {unshown.MIN_WHY} characters')
+    p.add_argument('--session', help='with --waive: the session that records it')
+    p.add_argument('--budget', type=float, default=0, metavar='SECONDS', help='stop reading transcripts after this long '
+                   '(0: read everything; the cache keeps the progress)')
     p = add('waits', waits.cmd_waits, json_out=True, scoped=True)
     p.add_argument('--session', help='only the waits of this session (its local id)')
     p.add_argument('--text', metavar='ID', help='print the message to send to this session about its dead waits')

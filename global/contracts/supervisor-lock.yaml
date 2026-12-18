@@ -23,6 +23,16 @@ probes:
     exit: [0]
     stdout: json
     contains: '"targets"'
+  - name: in a folder with no deliverables, unshown lists nothing and exits 0
+    repo: demo-repo
+    args: [unshown]
+    exit: [0]
+    contains: nada por ver
+  - name: unshown --waive refuses a reason that is too short
+    repo: demo-repo
+    args: [unshown, --waive, ., --why, short]
+    exit: [2]
+    stderr_contains: at least
   - name: with the option off, recycle says so and exits 0
     args: [recycle]
     exit: [0]

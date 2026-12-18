@@ -60,11 +60,23 @@ No borres nada: ni sesiones, ni ramas, ni worktrees, ni stashes. Sin nada que ce
 | `HOLD …` | Aparcada con motivo y caducidad | Nada hasta que caduque |
 | `WORKING …` | Algo suyo corre | Lo vigila §W |
 | `CUT …` | La cortó un límite o un fallo de la API | Se reanuda dentro de su encargo; nunca se cierra |
+| `HOLD-UNSHOWN <carpeta> …` | Hay entregas (vídeos, audios, páginas de revisión, informes, pósteres) hechas en las últimas 72 h que nadie le ha enseñado al desarrollador | Ninguna sesión del proyecto es candidata mientras dure: `$L closable` sale vacío y `archive_session` y `clear_session` se deniegan. Enséñaselas tú (abajo) |
 
 También es candidata, sin esperar a que salga ahí, la que declaró `READY_TO_CLOSE`, la que terminó su turno dando su
 encargo por hecho o la que abriste y lleva 30 min ociosa sin trabajo asignado. Quién la abrió no cambia la verificación.
 No lo es una que lleva el desarrollador (mensaje suyo en los últimos `presence_min` minutos), una ocupada, una que
 espera un permiso ni una que tiene trabajo suyo que puede hacer ya.
+
+**Entregas por enseñar** (cerrar y archivar sesiones sin que él haya visto lo que se le debía enseñar pasó dos veces en medio
+día, el 2026-12-18): lo que el desarrollador tiene que ver o juzgar no está entregado por existir en
+disco. `$L unshown` lista, por carpeta, lo escrito en las últimas `unshown.window_h` horas (72) en el proyecto y sus
+worktrees que ninguna sesión de la máquina ha enviado con `SendUserFile` ni abierto en su Chrome después de escribirse
+(una página de revisión enseñada cubre lo que enlaza). Mientras salga algo, nadie cierra nada y ningún hijo es
+candidato. Se arregla enseñándolo como pide la regla global de resultados a la vista: `SendUserFile` con la página y los
+ficheros y, en su Chrome, `google-chrome --profile-directory=Default <página>`, una vez y con una explicación llana. Lo que
+no es para él (una salida intermedia, un render de prueba) se exime con `$L unshown --waive <ruta> --why "<motivo
+concreto>"`, que queda listado como `EXENTA`; no se exime lo que él pidió ver. La opción `unshown` de la pieza
+`supervision` (`enabled`, `window_h`) lo apaga o cambia la ventana.
 
 **Aparcar:** `$L hold --session <yo> --target <id> --reason "<hecho comprobado>" --hours <hasta 12>`; `--clear` la
 suelta. Valen: falta una autorización, la app no deja archivarla porque está fijada, un relevo aún no recogió su trabajo
@@ -84,6 +96,7 @@ para la tanda y sigues. Sin permiso para archivar, la decisión va a `ask-queue 
 | Sin stash olvidado | `git -C <checkout principal> stash list` |
 | Recuperable | `git status --porcelain=v1 --ignored`: nada valioso que se perdería con su worktree; rama conservada |
 | Sin arrastre | Las sesiones que abrió, porque la app puede archivarlas con ella |
+| Entregado | `$L unshown` no lista nada del proyecto: lo que él debía ver ya se le enseñó (o está exento con motivo) |
 
 Si falla algo suyo vuelve a `WORKING` con eso como micro-tarea. Si falta una autorización para publicar, no está
 publicada: se aparca y va a la tanda.

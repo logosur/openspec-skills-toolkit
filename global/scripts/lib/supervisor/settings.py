@@ -103,6 +103,7 @@ DEFAULTS = {
         'baton_max_bytes': 8192,
         'baton_registry_max_age_min': 30,
     },
+    'unshown': {'enabled': True, 'window_h': 72},
     'reports': {
         'enabled': True,
         'slots': ['02:00', '10:00', '18:00'],
@@ -452,6 +453,18 @@ def _valid_reports(raw):
     return out
 
 
+def _valid_unshown(raw):
+    """The `unshown` object (deliverables the developer has not been shown): a wrong `enabled` is off, a wrong window
+    keeps the default. Checked key by key because the installer merges a piece one level deep."""
+    default = DEFAULTS['unshown']
+    raw = raw if isinstance(raw, dict) else {}
+    enabled = raw.get('enabled', default['enabled'])
+    window = raw.get('window_h')
+    ok = _is_number(window) and 0 < window <= 24 * 90
+    return {'enabled': enabled if isinstance(enabled, bool) else False, 'window_h': float(window) if ok else default['window_h']}
+
+
+UNSHOWN = _valid_unshown(CONFIG.get('unshown'))
 REPORTS = _valid_reports(CONFIG.get('reports'))
 REPORTS_ON = REPORTS['enabled']
 REPORTS_MARKER = REPORTS['marker']

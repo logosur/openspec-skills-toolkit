@@ -5,7 +5,7 @@ import os
 import time
 from datetime import datetime
 
-from . import census, closing, interrupted, lock as lock_mod, projects, settings, transcripts, util, verdicts
+from . import census, closing, interrupted, lock as lock_mod, projects, settings, transcripts, unshown, util, verdicts
 
 
 # ---------------------------------------------------------------- finished sessions (F4b, mechanical)
@@ -68,6 +68,7 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
     process at all. `held` are candidates the owner parked with `hold` (reason and expiry); `working` the quiet ones
     that still run something of their own (for the report). `cut` are sessions whose last record is an API error: not
     finished, never candidates (entries {id, title, idle_s, reason: limit|api, since, text}); a held one is in `held`.
+    While the project has deliverables nobody has shown the developer (`unshown`), there are no candidates at all.
     A session whose last message is the /cierra-sesion verdict «Sí, puedes cerrar» is a candidate at once, whatever
     its idle time, and a hold does not park it (entry `verdict`: when it said so).
 
@@ -136,6 +137,8 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
             continue
         candidates.append(entry)
     key = lambda e: -(e['idle_s'] or 0)
+    if candidates and unshown.blocking(project):
+        candidates = []   # a result the developer has not been shown is not closed behind him: `HOLD-UNSHOWN` says it
     return sorted(candidates, key=key), sorted(held, key=key), working, sorted(cut, key=lambda e: e['since'])
 
 
@@ -144,10 +147,13 @@ def cmd_closable(args):
     with lock_mod.Store() as store:
         owner = store.read(project['key'])
     candidates, held, working, cut = closable_report(project, owner)
+    pending = unshown.blocking(project)
     if args.json:
-        print(json.dumps({'key': project['key'], 'closable': candidates, 'held': held, 'working': working, 'cut': cut},
-                         indent=2))
+        print(json.dumps({'key': project['key'], 'closable': candidates, 'held': held, 'working': working, 'cut': cut,
+                          'unshown': pending}, indent=2))
         return 0
+    for e in pending:
+        print(unshown.hold_line(e))
     for e in cut:
         print(f'CUT {e["id"]} {e["reason"]} desde {time.strftime("%H:%M", time.localtime(e["since"]))}: '
               f'reanudar, no cerrar | {e["title"]}')
