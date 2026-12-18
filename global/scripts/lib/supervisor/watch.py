@@ -636,7 +636,8 @@ def wait_events(args):
                 if not providers.pause_of(project.get('checkout')):
                     out += cloud.announce_once(
                         project['key'], 'unshown',
-                        [(f'{e["dir"]}@{int(e["newest"])}', unshown.hold_line(e)) for e in unshown.blocking(project)],
+                        [(f'{e["dir"]}@{int(e["newest"])}', unshown.hold_line(e)) for e in unshown.blocking(project)
+                         if time.time() - e['newest'] >= unshown.settle_s()],
                         UNSHOWN_REANNOUNCE_S)
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())

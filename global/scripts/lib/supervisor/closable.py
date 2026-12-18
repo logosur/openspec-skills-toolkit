@@ -137,7 +137,8 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
             continue
         candidates.append(entry)
     key = lambda e: -(e['idle_s'] or 0)
-    if candidates and unshown.blocking(project):
+    hooked = budget_s is not None   # a Stop hook has a few seconds: it trusts what the watcher found, or lets it pass
+    if candidates and unshown.blocking(project, budget_s=1.5 if hooked else 8, ttl_s=unshown.gate_ttl() if hooked else None):
         candidates = []   # a result the developer has not been shown is not closed behind him: `HOLD-UNSHOWN` says it
     return sorted(candidates, key=key), sorted(held, key=key), working, sorted(cut, key=lambda e: e['since'])
 

@@ -8,9 +8,10 @@ What counts as a deliverable (modified within `unshown.window_h` hours, in the p
 video and audio files, review pages (`review*.html`, `revision*.html`, `informe*.html`), posters (`*-poster.png|jpg`) and
 the images inside a `final/` or `review/` folder. They are grouped by delivery folder: one entry per folder.
 
-What counts as shown: after the file was last written, a `SendUserFile` call listed it, a `google-chrome` command named
+What counts as shown: after the file was last written, a `SendUserFile` call of a session (not of a subagent, whose
+files are never seen to reach him) listed it and its result said it was delivered, a `google-chrome` command named
 it, or such a call or command was about a page that links to it (`src`, `href`, `poster`, `url()`, a relative path from
-the page's folder). The evidence is read from the transcripts of every session on the machine, archived ones included,
+the page's folder). The evidence is read from the main transcripts of every session on the machine, archived ones included,
 by their raw bytes (a transcript is up to hundreds of MB), with a cache that only reads what a transcript grew since.
 A deliverable that is not for him is waived with `--waive PATH --why "<reason>"`, kept in the project's registry folder.
 
@@ -280,7 +281,7 @@ def event_from_line(line, line_start, fallback_ts):
                      if isinstance(v, str) and v]
             files = [f if os.path.isabs(f) else os.path.join(cwd, f) for f in files]
             if files:
-                out.append({'ts': ts, 'k': 's', 'v': files, 'ls': line_start})
+                out.append({'ts': ts, 'k': 's', 'v': files, 'ls': line_start, 'id': str(item.get('id') or '')})
         elif name == 'Bash' or name.endswith('run_in_terminal'):
             command = tool_input.get('command')
             if isinstance(command, str) and CHROME.search(command):
@@ -288,12 +289,45 @@ def event_from_line(line, line_start, fallback_ts):
     return out
 
 
+RESULT_WINDOW = 4 << 20       # how far after its call a tool's result is looked for
+FAILED = re.compile(r'denied|error|failed|cancel|not delivered|rejected|refused', re.I)
+
+
+def delivery_state(mm, call_id, after):
+    """True when the SendUserFile call `call_id` got a result that is not a failure, False when it failed, None when
+    the result is not there (yet)."""
+    if not call_id:
+        return None
+    end = min(len(mm), after + RESULT_WINDOW)
+    for form in (f'"tool_use_id": "{call_id}"'.encode(), f'"tool_use_id":"{call_id}"'.encode()):
+        pos = mm.find(form, after, end)
+        while pos >= 0:
+            ls = mm.rfind(b'\n', 0, pos) + 1
+            le = mm.find(b'\n', pos)
+            le = len(mm) if le < 0 else le
+            if le - ls <= MAX_LINE:
+                try:
+                    rec = json.loads(mm[ls:le])
+                except ValueError:
+                    rec = None
+                for item in transcripts.content_items(rec) if isinstance(rec, dict) else []:
+                    if item.get('type') == 'tool_result' and item.get('tool_use_id') == call_id:
+                        text = item.get('content')
+                        text = ' '.join(str(c.get('text') or '') for c in text if isinstance(c, dict)) \
+                            if isinstance(text, list) else str(text or '')
+                        return not (item.get('is_error') or FAILED.search(text[:400]))
+            pos = mm.find(form, le, end)
+    return None
+
+
 def scan_transcript(path, start, fallback_ts):
-    """Showing events of the lines of `path` that begin at or after `start`, found by raw byte search."""
-    events = []
+    """(showing events, where to resume) of the lines of `path` that begin at or after `start`, found by raw byte
+    search. A SendUserFile counts only when its result says it reached the developer; one whose result is not there
+    yet is left out and `resume` points at its line, so the next scan looks again."""
+    events, resume = [], None
     with open(path, 'rb') as fh:
         if os.fstat(fh.fileno()).st_size == 0:
-            return events
+            return events, resume
         mm = mmap.mmap(fh.fileno(), 0, access=mmap.ACCESS_READ)
         try:
             done = set()
@@ -310,10 +344,17 @@ def scan_transcript(path, start, fallback_ts):
                     if ls in done or le - ls > MAX_LINE or ls < start:
                         continue
                     done.add(ls)
-                    events += event_from_line(mm[ls:le], ls, fallback_ts)
+                    for ev in event_from_line(mm[ls:le], ls, fallback_ts):
+                        if ev['k'] == 's':
+                            state = delivery_state(mm, ev.pop('id', ''), le)
+                            if state is None:
+                                resume = ls if resume is None else min(resume, ls)
+                            if not state:
+                                continue
+                        events.append(ev)
         finally:
             mm.close()
-    return events
+    return events, resume
 
 
 def transcript_events(path, cache):
@@ -323,7 +364,7 @@ def transcript_events(path, cache):
     with open(path, 'rb') as fh:
         head = hashlib.sha1(fh.read(512)).hexdigest()
     if entry and entry.get('head') == head and entry.get('size') == st.st_size \
-            and entry.get('mtime_ns') == st.st_mtime_ns:
+            and entry.get('mtime_ns') == st.st_mtime_ns and entry.get('resume') is None:
         return entry['events']
     start, kept = 0, []
     if entry and entry.get('head') == head and 0 < entry.get('size', 0) <= st.st_size:
@@ -333,10 +374,13 @@ def transcript_events(path, cache):
                 start = mm.rfind(b'\n', 0, entry['size']) + 1
             finally:
                 mm.close()
+        if entry.get('resume') is not None:
+            start = min(start, entry['resume'])
         kept = [e for e in entry['events'] if e.get('ls', 0) < start]
-    events = kept + scan_transcript(path, start, st.st_mtime)
-    cache[path] = {'size': st.st_size, 'mtime_ns': st.st_mtime_ns, 'head': head, 'events': events}
-    return events
+    found, resume = scan_transcript(path, start, st.st_mtime)
+    cache[path] = {'size': st.st_size, 'mtime_ns': st.st_mtime_ns, 'head': head, 'events': kept + found,
+                   'resume': resume}
+    return kept + found
 
 
 def read_events(paths, cache, budget):
@@ -470,7 +514,8 @@ def compute(project, now=None, budget_s=None, write_cache=True):
         if left:
             floor = min(i['mtime'] for i in left) - FLOOR_SLACK_S
             every = sorted((p for p in glob.glob(os.path.join(glob.escape(transcripts.projects_dir()), '**', '*.jsonl'),
-                                                recursive=True) if util.file_mtime(p) >= floor),
+                                                recursive=True)
+                            if '/subagents/' not in p and util.file_mtime(p) >= floor),
                            key=lambda p: -util.file_mtime(p))
             slugs = project_slugs(project)
             ours = [p for p in every if in_project_dirs(p, slugs)]
@@ -542,6 +587,14 @@ def short(entry, limit=3):
     names = [os.path.basename(f['path']) for f in entry['files']]
     more = f' y {len(names) - limit} más' if len(names) > limit else ''
     return f'{entry["dir"]} ({", ".join(names[:limit])}{more})'
+
+
+def settle_s():
+    """A folder written to this recently is a result still being made: the signal waits (the gates do not)."""
+    try:
+        return max(0.0, float(os.environ.get('SUPERVISOR_UNSHOWN_SETTLE_S', 600)))
+    except ValueError:
+        return 600.0
 
 
 def hold_line(entry, now=None):

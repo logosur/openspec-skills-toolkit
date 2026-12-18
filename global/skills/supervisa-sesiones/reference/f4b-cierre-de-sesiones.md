@@ -70,7 +70,7 @@ espera un permiso ni una que tiene trabajo suyo que puede hacer ya.
 **Entregas por enseñar** (cerrar y archivar sesiones sin que él haya visto lo que se le debía enseñar pasó dos veces en medio
 día, el 2026-12-18): lo que el desarrollador tiene que ver o juzgar no está entregado por existir en
 disco. `$L unshown` lista, por carpeta, lo escrito en las últimas `unshown.window_h` horas (72) en el proyecto y sus
-worktrees que ninguna sesión de la máquina ha enviado con `SendUserFile` ni abierto en su Chrome después de escribirse
+worktrees que ninguna sesión de la máquina (los subagentes no cuentan) ha enviado con `SendUserFile`, con resultado de entregado, ni abierto en su Chrome después de escribirse
 (una página de revisión enseñada cubre lo que enlaza). Mientras salga algo, nadie cierra nada y ningún hijo es
 candidato. Se arregla enseñándolo como pide la regla global de resultados a la vista: `SendUserFile` con la página y los
 ficheros y, en su Chrome, `google-chrome --profile-directory=Default <página>`, una vez y con una explicación llana. Lo que

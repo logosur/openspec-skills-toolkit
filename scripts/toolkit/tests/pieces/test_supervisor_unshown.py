@@ -27,7 +27,7 @@ class UnshownBase(sl.TitlesBase):
         super().setUp()
         self.projects = self.mkdir('claude-projects')
         self.env.update(SUPERVISOR_PROJECTS_DIR=self.projects, SUPERVISOR_SESSIONS_DIR=self.mkdir('cli-sessions'),
-                        SUPERVISOR_SELFTEST_NO_REPORT='1', SUPERVISOR_UNSHOWN_TTL='0')
+                        SUPERVISOR_SELFTEST_NO_REPORT='1', SUPERVISOR_UNSHOWN_TTL='0', SUPERVISOR_UNSHOWN_SETTLE_S='0')
         self.final = os.path.join(self.repo_dir, 'videos', 'demo-a', 'final')
         os.makedirs(self.final)
 
@@ -39,21 +39,30 @@ class UnshownBase(sl.TitlesBase):
         os.utime(path, (stamp, stamp))
         return path
 
-    def transcript(self, name, tool_calls, cwd=None, folder=None):
-        """A transcript with one assistant record per (tool name, input, age in seconds) of `tool_calls`."""
+    def transcript(self, name, tool_calls, cwd=None, folder=None, result='ok'):
+        """A transcript with one assistant record per (tool name, input, age in seconds) of `tool_calls`, each followed
+        by the result record of its call: `ok`, `error` (is_error) or None (no result yet)."""
         folder = os.path.join(self.projects, folder or slug(cwd or self.repo_dir))
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, name + '.jsonl')
         with open(path, 'a') as fh:
             for tool, tool_input, age_s in tool_calls:
+                self.calls = getattr(self, 'calls', 0) + 1
+                call_id = f'toolu_{self.calls}'
                 stamp = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - age_s))
                 fh.write(json.dumps({'type': 'assistant', 'timestamp': stamp, 'cwd': cwd or self.repo_dir,
                                      'message': {'role': 'assistant', 'content': [
-                                         {'type': 'tool_use', 'id': 'toolu_x', 'name': tool, 'input': tool_input}]}}) + '\n')
+                                         {'type': 'tool_use', 'id': call_id, 'name': tool, 'input': tool_input}]}}) + '\n')
+                if result is None:
+                    continue
+                body = ({'content': 'Error: the app denied the file', 'is_error': True} if result == 'error'
+                        else {'content': f'{len(tool_input.get("files") or [1])} files delivered to user.'})
+                fh.write(json.dumps({'type': 'user', 'timestamp': stamp, 'message': {'role': 'user', 'content': [
+                    dict(body, type='tool_result', tool_use_id=call_id)]}}) + '\n')
         return path
 
-    def send(self, files, age_s=5, name='shower'):
-        return self.transcript(name, [('SendUserFile', {'files': files, 'caption': 'c'}, age_s)])
+    def send(self, files, age_s=5, name='shower', result='ok'):
+        return self.transcript(name, [('SendUserFile', {'files': files, 'caption': 'c'}, age_s)], result=result)
 
     def unshown(self, *args):
         r = self.run_cli('unshown', '--dir', self.repo_dir, *args)
@@ -186,13 +195,28 @@ class ShownTest(UnshownBase):
         self.assertTrue(os.path.exists(other))
         self.assertEqual(self.unshown_json()[0], 0)
 
-    def test_a_subagent_transcript_counts(self):
+    def test_a_subagent_transcript_does_not_count(self):
         folder = os.path.join(self.projects, slug(self.repo_dir), 'cli-1', 'subagents')
         os.makedirs(folder)
         stamp = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - 5))
         with open(os.path.join(folder, 'agent-1.jsonl'), 'w') as fh:
             fh.write(json.dumps({'type': 'assistant', 'timestamp': stamp, 'message': {'content': [
-                {'type': 'tool_use', 'name': 'SendUserFile', 'input': {'files': [self.video, self.page]}}]}}) + '\n')
+                {'type': 'tool_use', 'id': 'toolu_sub', 'name': 'SendUserFile',
+                 'input': {'files': [self.video, self.page]}}]}}) + '\n')
+            fh.write(json.dumps({'type': 'user', 'timestamp': stamp, 'message': {'content': [
+                {'type': 'tool_result', 'tool_use_id': 'toolu_sub', 'content': '2 files delivered to user.'}]}}) + '\n')
+        self.assertEqual(self.unshown_json()[0], 1)
+
+    def test_a_send_whose_result_is_an_error_does_not_count(self):
+        self.send([self.video, self.page], result='error')
+        self.assertEqual(self.unshown_json()[0], 1)
+
+    def test_a_send_with_no_result_yet_counts_once_the_result_arrives(self):
+        path = self.send([self.video, self.page], result=None)
+        self.assertEqual(self.unshown_json()[0], 1)
+        with open(path, 'a') as fh:   # the result is appended to the same transcript later
+            fh.write(json.dumps({'type': 'user', 'message': {'content': [
+                {'type': 'tool_result', 'tool_use_id': 'toolu_%d' % self.calls, 'content': '2 files delivered to user.'}]}}) + '\n')
         self.assertEqual(self.unshown_json()[0], 0)
 
     def test_the_transcript_cache_picks_up_what_a_transcript_grew(self):
@@ -311,6 +335,13 @@ class ClosableGateTest(UnshownBase):
         self.assertNotIn('HOLD-UNSHOWN', second.stdout)   # once per delivery
         self.write(os.path.join(self.final, 'b.mp4'), age_s=1)   # another write: a delivery to announce again
         self.assertIn('HOLD-UNSHOWN', wait().stdout)
+
+    def test_a_folder_still_being_written_is_held_but_not_announced_until_it_settles(self):
+        env = {'SUPERVISOR_UNSHOWN_SETTLE_S': '1800'}   # the files are 10 min old: still settling
+        r = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--guard', '--timeout', '4',
+                         '--interval', '1', '--all-idle-after', '0', '--exclude', 'local_box', env=env)
+        self.assertNotIn('HOLD-UNSHOWN', r.stdout)
+        self.assertNotIn('CLOSABLE local_old', self.closable_text())   # the closing is held at once all the same
 
     def test_status_says_it_in_one_line_after_the_watcher_looked(self):
         self.run_cli('unshown', '--dir', self.repo_dir)   # the detector run leaves nothing for status: only the gates do
