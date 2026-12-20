@@ -121,6 +121,82 @@ class SampleTest(SamplesCase):
         self.assertEqual(self.hj('sample', '--', 'true').returncode, 2)
 
 
+class OomdKillsTest(SamplesCase):
+    """The oomd kills of the user journal since the previous sample (design D10), from a fake `journalctl`."""
+
+    SESSION = 'claude-session-0123456789ab-1700000000.scope'
+    JOB = 'heavy-job-run-abc.scope'
+    APPSCOPE = 'app-com.anthropic.Claude-4242.scope'
+    OTHER = 'app-org.chromium.Chromium-340710.scope'
+
+    def fake_journal(self, kills, fail=False):
+        """A journalctl that prints one `systemd-oomd killed` line per (seconds ago, unit), and records its argv."""
+        now = time.time()
+        lines = ''.join(f'{now - ago:.6f} host systemd[3400]: {unit}: systemd-oomd killed some process(es) in this unit.\n'
+                        for ago, unit in kills)
+        data = self.write('journal-lines', lines)
+        script = self.write('journalctl', f'#!/bin/sh\necho "$*" >> {self.tmp}/journal-calls\n'
+                                          + ('exit 3\n' if fail else f'cat {data}\nexit 0\n'))
+        os.chmod(script, 0o755)
+        self.env['HEAVY_JOB_JOURNALCTL'] = script
+
+    def test_a_session_and_a_job_killed(self):
+        self.write('state/session-scopes.json', json.dumps([{'unit': self.SESSION, 'session': 'x'}]))
+        self.env['HEAVY_JOB_DIR'] = os.path.join(self.tmp, 'state')
+        self.fake_journal([(40, self.SESSION), (30, self.JOB), (20, self.APPSCOPE), (10, self.OTHER)])
+        out = self.hj('sample')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        row = self.lines()[0]
+        self.assertEqual({k['unit']: k['kind'] for k in row['oomd_kills']},
+                         {self.SESSION: 'session', self.JOB: 'job', self.APPSCOPE: 'app', self.OTHER: 'browser-or-other'})
+        summary = json.loads(self.hj('samples', '--json').stdout)
+        today = time.strftime('%Y-%m-%d')
+        self.assertEqual(summary['oomd_kills_by_day'][today],
+                         {'session': 1, 'job': 1, 'app': 1, 'browser-or-other': 1})
+        text = self.hj('samples').stdout
+        self.assertIn('Cierres por falta de memoria', text)
+        self.assertIn('sesión 1', text)
+
+    def test_a_session_scope_is_known_by_its_name_without_the_record_file(self):
+        self.fake_journal([(30, self.SESSION)])
+        self.hj('sample')
+        self.assertEqual([k['kind'] for k in self.lines()[0]['oomd_kills']], ['session'])
+
+    def test_a_kill_is_stored_once_and_the_journal_is_read_from_the_previous_sample(self):
+        self.fake_journal([(30, self.JOB)])
+        self.hj('sample')
+        self.hj('sample')
+        first, second = self.lines()
+        self.assertEqual(len(first['oomd_kills']), 1)
+        self.assertEqual(second['oomd_kills'], [])
+        summary = json.loads(self.hj('samples', '--json').stdout)
+        self.assertEqual(sum(sum(kinds.values()) for kinds in summary['oomd_kills_by_day'].values()), 1)
+        with open(os.path.join(self.tmp, 'journal-calls')) as handle:
+            calls = handle.read().splitlines()
+        self.assertTrue(all(call.startswith('--user ') and '-g systemd-oomd killed' in call for call in calls), calls)
+
+    def test_a_journal_that_cannot_be_read_leaves_the_field_absent_not_empty(self):
+        self.fake_journal([(30, self.JOB)], fail=True)
+        out = self.hj('sample')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn('oomd_kills', self.lines()[0])
+        summary = json.loads(self.hj('samples', '--json').stdout)
+        self.assertIsNone(summary['oomd_kills_by_day'])
+        self.assertNotIn('Cierres por falta de memoria', self.hj('samples').stdout)
+
+    def test_no_journalctl_at_all_is_the_same(self):
+        out = self.hj('sample')                   # the suite's default points HEAVY_JOB_JOURNALCTL at a path that is not there
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertNotIn('oomd_kills', self.lines()[0])
+
+    def test_a_readable_journal_with_no_kills_says_none(self):
+        self.fake_journal([])
+        self.hj('sample')
+        self.assertEqual(self.lines()[0]['oomd_kills'], [])
+        self.assertEqual(json.loads(self.hj('samples', '--json').stdout)['oomd_kills_by_day'], {})
+        self.assertIn('ninguno en estas muestras', self.hj('samples').stdout)
+
+
 class IoSamplesTest(SamplesCase):
     """R5.2: a sample carries the I/O pressure and the free disk of $HOME, and the summary says how the disk and the I/O
     behaved."""

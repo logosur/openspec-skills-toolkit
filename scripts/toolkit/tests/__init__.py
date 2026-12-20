@@ -29,3 +29,6 @@ os.environ.setdefault('HEAVY_JOB_JOURNAL_FILE', os.path.join(os.sep, 'nonexisten
 # file means "no reading" (the rule does not hold anything back) unless a test points these at its own synthetic files.
 os.environ.setdefault('HEAVY_JOB_IO_PRESSURE', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'io.pressure'))
 os.environ.setdefault('HEAVY_JOB_DISK_FAKE', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'disk.json'))
+# Nor does `heavy-job sample` read the machine's user journal for oomd kills: the journalctl it runs does not exist
+# unless a test brings a fake one (`HEAVY_JOB_JOURNALCTL`), which leaves the sample's `oomd_kills` out.
+os.environ.setdefault('HEAVY_JOB_JOURNALCTL', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'journalctl'))

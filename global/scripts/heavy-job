@@ -316,6 +316,7 @@ from (with it, no orphan scan).
 import argparse
 import errno
 import fcntl
+import fnmatch
 import glob
 import hashlib
 import json
@@ -2553,8 +2554,90 @@ def held_jobs():
     return total
 
 
-def take_sample():
-    """One sample: every source that cannot be read is None, never an error."""
+OOMD_KILL_LINE = re.compile(r'^(?P<at>\d+(?:\.\d+)?)\s.*?(?P<unit>[^\s:]+): systemd-oomd killed\b')
+OOMD_KILL_WINDOW_S = 600   # the first sample ever (no previous one) looks this far back
+OOMD_JOURNAL_TIMEOUT_S = 10
+KILL_KINDS = ('app', 'session', 'job', 'browser-or-other')
+
+
+def journalctl_bin():
+    return os.environ.get('HEAVY_JOB_JOURNALCTL') or shutil.which('journalctl')
+
+
+def oomd_kill_lines(since):
+    """[(epoch, unit)] of the `systemd-oomd killed` lines the USER journal has after `since`, oldest first, whatever the
+    count in the sentence says. None when the journal cannot be read (no binary, an error, a timeout): unreadable is not
+    «no kills», and the sample then leaves the field out instead of writing an empty one."""
+    binary = journalctl_bin()
+    if not binary:
+        return None
+    stamp = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(int(since)))
+    try:
+        out = subprocess.run([binary, '--user', '--no-pager', '-o', 'short-unix', '--since', stamp, '-g',
+                              'systemd-oomd killed'], capture_output=True, text=True, timeout=OOMD_JOURNAL_TIMEOUT_S,
+                             stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if out.returncode not in (0, 1):   # 1: `-g` found nothing in some versions of journalctl
+        return None
+    found = []
+    for line in out.stdout.splitlines():
+        match = OOMD_KILL_LINE.match(line)
+        if match and float(match.group('at')) > since:
+            found.append((float(match.group('at')), match.group('unit')))
+    return sorted(found)
+
+
+def session_scope_units():
+    """The units recorded by `session-scope` (`$HEAVY_JOB_DIR/session-scopes.json`), as a set; empty when the file does
+    not exist (the scopes are off) or cannot be read."""
+    try:
+        with open(os.path.join(state_dir(), 'session-scopes.json')) as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return set()
+    items = data.get('scopes', data) if isinstance(data, dict) else data
+    items = list(items.values()) if isinstance(items, dict) else items if isinstance(items, list) else []
+    return {item['unit'] for item in items if isinstance(item, dict) and isinstance(item.get('unit'), str)}
+
+
+def kill_kind(unit, known_app_units, session_units):
+    """What an oomd kill of `unit` was: the app (a cgroup the app was seen in, or one its globs match), a session scope
+    (recorded by `session-scope`, or named like one), a job of this tool, or something else (a browser, the mail client)."""
+    if unit in known_app_units or any(fnmatch.fnmatch(unit, pattern.rsplit('/', 1)[-1])
+                                      for pattern in CONFIG.get('app_scope_globs') or []):
+        return 'app'
+    if unit in session_units or (unit.startswith('claude-session-') and unit.endswith('.scope')):
+        return 'session'
+    if unit_job_id(unit):
+        return 'job'
+    return 'browser-or-other'
+
+
+def last_sample(path):
+    """The last sample row of the file (or of its rotated `.1`), or None."""
+    for name in (path, path + '.1'):
+        try:
+            with open(name, 'rb') as handle:
+                handle.seek(0, os.SEEK_END)
+                handle.seek(max(0, handle.tell() - 65536))
+                lines = handle.read().splitlines()
+        except OSError:
+            continue
+        for line in reversed(lines):
+            try:
+                row = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(row, dict):
+                return row
+    return None
+
+
+def take_sample(previous=None):
+    """One sample: every source that cannot be read is None, never an error. `previous` is the last sample row: the
+    oomd kills the user journal has since it go in `oomd_kills` ([{at, unit, kind}]); with the journal unreadable the
+    key is absent, with nothing killed it is an empty list."""
     def safe(function, *args):
         try:
             return function(*args)
@@ -2567,7 +2650,7 @@ def take_sample():
     swap_total, swap_free = mem.get('SwapTotal'), mem.get('SwapFree')
     io = safe(io_reading) or {}
     disk = (safe(disk_reading, [os.path.expanduser('~')]) or [{}])[0]
-    return {'ts': round(time.time(), 1), 'psi_source': source,
+    sample = {'ts': round(time.time(), 1), 'psi_source': source,
             'io_some_avg60': io.get('some_avg60'), 'io_full_avg60': io.get('full_avg60'),
             'disk_home_free_gib': disk.get('free_gib'), 'disk_home_free_pct': disk.get('free_pct'),
             'psi_some': psi['some']['avg10'] if psi else None,
@@ -2580,6 +2663,16 @@ def take_sample():
             'app_leftover_kib': sum(g['current_kib'] for g in app['leftover']) if app else None,
             'session_procs': procs, 'session_rss_kib': procs_rss,
             'jobs': safe(held_jobs), 'job_scopes': safe(job_scopes)}
+    since = previous['ts'] if isinstance(previous, dict) and isinstance(previous.get('ts'), (int, float)) \
+        else sample['ts'] - OOMD_KILL_WINDOW_S
+    kills = safe(oomd_kill_lines, since)
+    if kills is not None:
+        seen = {unit for unit, _, _ in (previous or {}).get('app_cgroups') or [] if isinstance(unit, str)} \
+            if isinstance((previous or {}).get('app_cgroups'), list) and \
+            all(isinstance(g, list) and len(g) == 3 for g in previous['app_cgroups']) else set()
+        sessions = safe(session_scope_units) or set()
+        sample['oomd_kills'] = [{'at': at, 'unit': unit, 'kind': kill_kind(unit, seen, sessions)} for at, unit in kills]
+    return sample
 
 
 def cmd_sample(args):
@@ -2592,10 +2685,11 @@ def cmd_sample(args):
                 lines = sum(1 for _ in handle)
         except OSError:
             lines = 0
+        previous = last_sample(path)
         if lines >= samples_max_lines():
             os.replace(path, path + '.1')
         with open(path, 'a') as handle:
-            handle.write(json.dumps(take_sample(), sort_keys=True) + '\n')
+            handle.write(json.dumps(take_sample(previous), sort_keys=True) + '\n')
     except OSError as err:
         print(f'heavy-job sample: no se pudo escribir la muestra ({err})', file=sys.stderr)
     try:
@@ -2650,7 +2744,22 @@ def summarise_samples(rows, psi_limit):
     disk_pct = [row['disk_home_free_pct'] for row in rows if isinstance(row.get('disk_home_free_pct'), (int, float))]
     last_cgroups = next((row['app_cgroups'] for row in reversed(rows) if isinstance(row.get('app_cgroups'), list)), None)
     leftover = [row['app_leftover_kib'] for row in rows if isinstance(row.get('app_leftover_kib'), (int, float))]
+    kills = {}
+    counted = set()
+    for row in rows:
+        for kill in row.get('oomd_kills') or []:
+            if not isinstance(kill, dict) or not isinstance(kill.get('at'), (int, float)):
+                continue
+            key = (kill['at'], kill.get('unit'))
+            if key in counted:
+                continue
+            counted.add(key)
+            day = kills.setdefault(time.strftime('%Y-%m-%d', time.localtime(kill['at'])), {})
+            day[kill.get('kind')] = day.get(kill.get('kind'), 0) + 1
+    # a sample whose journal could not be read has no `oomd_kills`: «no data» is not «no kills»
+    kill_data = any(isinstance(row.get('oomd_kills'), list) for row in rows)
     return {'app_cgroups_last': last_cgroups, 'app_leftover_max_kib': max(leftover) if leftover else None,
+            'oomd_kills_by_day': dict(sorted(kills.items())) if kill_data else None,
             'io_full_p50': io_pct['p50'], 'io_full_p90': io_pct['p90'], 'io_full_max': max(io_full) if io_full else None,
             'io_limit_pct': io_limit,
             'io_above_limit_share': round(sum(1 for v in io_full if v > io_limit) / len(io_full), 3)
@@ -2685,6 +2794,14 @@ def cmd_samples(args):
             f'{unit} ({role}, {gib(kib)})' for unit, role, kib in summary['app_cgroups_last']) + '.')
     if summary['app_leftover_max_kib']:
         print(f'Restos de una instancia anterior (no cuentan en la app): hasta {gib(summary["app_leftover_max_kib"])}.')
+    if summary['oomd_kills_by_day'] is not None:
+        if summary['oomd_kills_by_day']:
+            words = {'app': 'la app', 'session': 'sesión', 'job': 'trabajo', 'browser-or-other': 'navegador u otro'}
+            print('Cierres por falta de memoria (systemd-oomd), por día: ' + '; '.join(
+                f'{day}: ' + ', '.join(f'{words.get(kind, kind)} {count}' for kind, count in sorted(kinds.items(), key=str))
+                for day, kinds in summary['oomd_kills_by_day'].items()) + '.')
+        else:
+            print('Cierres por falta de memoria (systemd-oomd): ninguno en estas muestras.')
     if summary['io_full_p50'] is not None:
         share = summary['io_above_limit_share']
         print(f'Presión de E/S (PSI full avg60): mediana {summary["io_full_p50"]:g} %, p90 {summary["io_full_p90"]:g} %, '

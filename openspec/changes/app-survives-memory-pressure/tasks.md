@@ -136,7 +136,7 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
   and `session-scope --reap`. Contract probes in `global/contracts/app-relaunch.yaml`.
   Check: `test_app_relaunch.py` passes (oomd recognised, count wording, no line no guess, journal failing, dry run
   writes nothing, no second notification).
-- [ ] 9.2 `heavy-job sample` stores `oomd_kills` with their kind; `samples` sums them per day and kind.
+- [x] 9.2 `heavy-job sample` stores `oomd_kills` with their kind; `samples` sums them per day and kind.
   Check: `test_heavy_job_samples.py` passes with «a session and a job killed».
 - [ ] 9.3 `revival.revive_text` and the dead-supervisor notice of `watchdog.py` name an oomd death younger than one hour.
   Check: the revive and watchdog tests of `test_supervisor_lock.py` pass with the new sentence.
