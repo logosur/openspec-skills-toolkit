@@ -3712,6 +3712,11 @@ time.sleep(3)   # the CLI notices a changed settings file after a moment
                 time.sleep(0.05)
         watcher = threading.Thread(target=poll, daemon=True)
         watcher.start()
+        # record_run() skips the test on a host without the real CLI, so the lines below never run there: without
+        # these cleanups the watcher would poll for the rest of the process and call `time.sleep` under any later
+        # test that patches it (ImportGuardTest of test_heavy_job_io, when both share a shard)
+        self.addCleanup(watcher.join)
+        self.addCleanup(stop.set)
         with open(os.path.join(self.work, 'work.py'), 'w') as fh:
             fh.write('import subprocess, time\n'
                      "subprocess.run(['git', 'commit', '-q', '--allow-empty', '-m', 'Synthetic piece'])\n"
