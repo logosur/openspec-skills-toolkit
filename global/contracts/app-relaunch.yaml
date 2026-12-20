@@ -16,6 +16,18 @@ probes:
     args: [status]
     exit: [0]
     contains: "app-relaunch: off"
+  - name: status says no death is recorded on a fresh home
+    args: [status]
+    exit: [0]
+    contains: "last death: none recorded"
+  - name: status counts the oomd kills of the app
+    args: [status]
+    exit: [0]
+    contains: "oomd kills of the app: 0 in 24 h, 0 in 7 days"
+  - name: status --json carries the death record keys
+    args: [status, --json]
+    exit: [0]
+    contains: "oomd_kills_7d"
   - name: a hold without a reason is refused
     args: [--hold, "10"]
     exit: [2]

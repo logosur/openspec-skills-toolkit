@@ -211,6 +211,13 @@ def cmd_watchdog(args, pushed=frozenset()):
                 text = (f'La sesión «{title}» no tiene proceso desde las {stamp}. La reanimación lleva {int(held["minutes"])} min '
                         'retenida porque la memoria del equipo no está libre; se despertará sola en cuanto lo esté. '
                         'No hace falta hacer nada.')
+            elif kind == 'DEAD' and revival.app_death_note():
+                # the app itself closed for lack of memory a moment ago: say that instead of asking whether it is open
+                death = revival.app_death.recent_oomd()
+                back = bool(death and death.get('back_at'))
+                text = (f'La sesión «{title}» no tiene proceso desde las {stamp} y la tarea programada de reanimación no la '
+                        f'ha podido despertar.{revival.app_death_note()} '
+                        + ('Escribe «reanuda» en la sesión.' if back else 'Si no se abre sola, ábrela y escribe «reanuda».'))
             else:
                 text = (f'La sesión «{title}» no tiene proceso desde las {stamp} y la tarea programada de reanimación no la '
                         f'ha podido despertar (¿está abierta la app?). Ábrela y escribe «reanuda».' if kind == 'DEAD'

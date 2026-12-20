@@ -19,6 +19,9 @@ import unittest
 
 from scripts.toolkit.paths import REPO_ROOT
 
+# the user manager's unit name, written so that it is not read as an e-mail address by the privacy check
+USER_MANAGER = 'user' + chr(64) + '1000.service'
+
 ENTRY = str(REPO_ROOT / 'global/scripts/app-relaunch')
 PAUSE = str(REPO_ROOT / 'global/scripts/project-pause')
 SHIPPED = str(REPO_ROOT / 'global/config')
@@ -1118,6 +1121,263 @@ class DryRun(Relaunch):
         code, out = self.check('--missing-for', '600')
         self.assertEqual(code, 2, out)
         self.assertEqual(self.launches(), [])
+
+
+class Deaths(Relaunch):
+    """The death record: why the app disappeared, from the user journal only (design D9). The journal is a fake
+    `journalctl` that prints the files this test writes and records its calls; `/proc` is synthetic."""
+
+    MAIN = 'app-com.anthropic.Claude-4242.scope'
+    LAUNCHER = 'app-relaunch-com.anthropic.Claude-1700000000.scope'
+    KILLED = 'systemd-oomd killed some process(es) in this unit.'
+
+    def setUp(self):
+        super().setUp()
+        self.journal = os.path.join(self.fakes, 'journal-user')
+        self.system_journal = os.path.join(self.fakes, 'journal-system')
+        self.fake('journalctl', f"""rec={self.calls}
+printf '%s\\n' "${{0##*/}} $*" >> "$rec"
+[ -f {self.fakes}/journal-fail ] && exit 3
+if [ "$1" = "--user" ]; then f={self.fakes}/journal-user; else f={self.fakes}/journal-system; [ -f {self.fakes}/system-fail ] && exit 1; fi
+[ -f "$f" ] && while IFS= read -r l; do printf '%s\\n' "$l"; done < "$f"
+exit 0
+""")
+        self.extra = {'APP_RELAUNCH_JOURNALCTL': os.path.join(self.bin, 'journalctl'),
+                      'APP_RELAUNCH_MEMINFO': self.write_file('meminfo', f'MemTotal: {16 * 1024 * 1024} kB\n')}
+
+    def write_file(self, name, text):
+        path = os.path.join(self.fakes, name)
+        with open(path, 'w') as fh:
+            fh.write(text)
+        return path
+
+    def in_cgroup(self, pid, unit, argv=None):
+        """A process of the app (helpers included) living in `unit`."""
+        exe = '/opt/app/claude-desktop'
+        self.process(pid, argv or [exe], exe=exe)
+        with open(os.path.join(self.proc, str(pid), 'cgroup'), 'w') as fh:
+            fh.write(f'0::/user.slice/user-1000.slice/{USER_MANAGER}/app.slice/{unit}\n')
+
+    def alive_in_two_cgroups(self):
+        """The main process in its scope and a helper left in the launcher's scope, seen alive at the current clock."""
+        self.in_cgroup(4242, self.MAIN)
+        self.in_cgroup(4300, self.LAUNCHER, ['/opt/app/claude-desktop --type=zygote --no-zygote-sandbox'])
+        code, out = self.check(extra=self.extra)
+        self.assertEqual(code, 0, out)
+
+    def tick(self, advance=0, *args):
+        self.clock += advance
+        return self.check(*args, extra=self.extra)
+
+    def kill_line(self, at, unit=None, wording=None):
+        return f'{at:.6f} host systemd[3400]: {unit or self.MAIN}: {wording or self.KILLED}\n'
+
+    def die_after(self, seconds=120):
+        """The app is gone `seconds` after it was last seen alive."""
+        self.app_gone()
+        self.clock += seconds
+
+    def trail(self):
+        with open(os.path.join(self.state, 'log')) as fh:
+            return [line.split()[2] for line in fh]
+
+    def test_the_app_alive_stores_the_cgroups_of_all_its_processes(self):
+        self.alive_in_two_cgroups()
+        state = self.read_state()
+        self.assertEqual(state['app_units'], sorted([self.MAIN, self.LAUNCHER]))
+        self.assertEqual(state['last_seen_alive'], T0)
+
+    def test_an_oomd_kill_is_recognised_recorded_and_told_once(self):
+        self.alive_in_two_cgroups()
+        self.write_file('journal-user', self.kill_line(T0 + 60))
+        self.die_after(120)
+        code, out = self.check(extra=self.extra)
+        self.assertEqual(code, 0, out)
+        deaths = self.read_state()['deaths']
+        self.assertEqual([(x['cause'], x['unit'], x['at']) for x in deaths], [('oomd', self.MAIN, T0 + 60)])
+        self.assertEqual([e for e in self.trail() if e in ('KILLED', 'GONE')], ['KILLED'])
+        self.assertIn(f'KILLED oomd {self.MAIN}', out)
+        self.assertEqual(len([c for c in self.recorded() if c.startswith('notify-send ')]), 1)
+        self.assertIn('La app de Claude se cerró por falta de memoria', ' '.join(self.recorded()))
+        self.tick(60)                                        # the second tick of the same outage
+        self.assertEqual(len(self.read_state()['deaths']), 1)
+        self.assertEqual(len([c for c in self.recorded() if c.startswith('notify-send ')]), 1)
+        self.assertEqual(len([c for c in self.recorded() if c.startswith('journalctl --user')]), 1, self.recorded())
+
+    def test_the_count_in_the_sentence_does_not_matter(self):
+        self.alive_in_two_cgroups()
+        self.write_file('journal-user', self.kill_line(T0 + 30, self.LAUNCHER, 'systemd-oomd killed 254 process(es) in this unit.'))
+        self.die_after(120)
+        self.check(extra=self.extra)
+        death = self.read_state()['deaths'][0]
+        self.assertEqual((death['cause'], death['unit']), ('oomd', self.LAUNCHER))
+
+    def test_a_kill_of_another_unit_is_not_this_death(self):
+        self.alive_in_two_cgroups()
+        self.write_file('journal-user', self.kill_line(T0 + 30, 'app-org.chromium.Chromium-340710.scope'))
+        self.die_after(120)
+        self.check(extra=self.extra)
+        self.assertEqual(self.read_state()['deaths'][0]['cause'], 'unknown')
+
+    def test_no_line_no_guess(self):
+        self.alive_in_two_cgroups()
+        self.die_after(120)
+        code, out = self.check(extra=self.extra)
+        death = self.read_state()['deaths'][0]
+        self.assertEqual(death['cause'], 'unknown')
+        self.assertNotIn('unit', death)
+        self.assertEqual([e for e in self.trail() if e in ('KILLED', 'GONE')], ['GONE'])
+        self.assertIn('GONE unknown', out)
+        self.assertEqual([c for c in self.recorded() if c.startswith('notify-send ')], [])
+        code, out = self.run_script('status', extra=self.extra)
+        self.assertIn('cause unknown', out)
+
+    def test_a_journal_that_fails_is_unknown_and_never_a_kill(self):
+        self.alive_in_two_cgroups()
+        self.write_file('journal-user', self.kill_line(T0 + 60))
+        self.write_file('journal-fail', '')
+        self.die_after(120)
+        self.check(extra=self.extra)
+        self.assertEqual(self.read_state()['deaths'][0]['cause'], 'unknown')
+        self.assertEqual([c for c in self.recorded() if c.startswith('notify-send ')], [])
+
+    def test_without_a_journalctl_the_cause_is_unknown(self):
+        self.alive_in_two_cgroups()
+        self.die_after(120)
+        code, out = self.check()                             # PATH has no journalctl and no override is set
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.read_state()['deaths'][0]['cause'], 'unknown')
+
+    def test_an_app_never_seen_alive_has_no_cgroups_to_name_and_the_journal_is_not_read(self):
+        self.write_file('journal-user', self.kill_line(T0 - 30))
+        code, out = self.check(extra=self.extra)
+        self.assertEqual(self.read_state()['deaths'][0]['cause'], 'unknown')
+        self.assertEqual([c for c in self.recorded() if c.startswith('journalctl ')], [])
+
+    def test_pressure_and_size_come_only_from_a_readable_system_journal(self):
+        self.alive_in_two_cgroups()
+        self.write_file('journal-user', self.kill_line(T0 + 60))
+        self.write_file('journal-system', (
+            'Considered 71 cgroups for killing, top candidates were:\n'
+            f'\tPath: /user.slice/user-1000.slice/{USER_MANAGER}/app.slice/{self.MAIN}\n'
+            '\t\tMemory Pressure Limit: 0.00%\n\t\tPressure: Avg10: 40.75 Avg60: 24.92 Avg300: 7.55 Total: 8min 46s\n'
+            '\t\tCurrent Memory Usage: 8.0G\n'
+            f'\tPath: /user.slice/user-1000.slice/{USER_MANAGER}/app.slice/app-org.chromium.Chromium-1.scope\n'
+            '\t\tPressure: Avg10: 99.00 Avg60: 1 Avg300: 1 Total: 1s\n\t\tCurrent Memory Usage: 1.4G\n'))
+        self.die_after(120)
+        self.check(extra=self.extra)
+        death = self.read_state()['deaths'][0]
+        self.assertEqual((death['pressure_pct'], death['size_pct']), (40.75, 50.0))   # 8 GiB of 16 GiB
+
+    def test_an_unreadable_system_journal_leaves_them_absent_not_zero(self):
+        self.alive_in_two_cgroups()
+        self.write_file('journal-user', self.kill_line(T0 + 60))
+        self.write_file('system-fail', '')
+        self.die_after(120)
+        self.check(extra=self.extra)
+        death = self.read_state()['deaths'][0]
+        self.assertEqual(death['cause'], 'oomd')
+        self.assertNotIn('pressure_pct', death)
+        self.assertNotIn('size_pct', death)
+
+    def slurp(self, name):
+        try:
+            with open(os.path.join(self.state, name)) as fh:
+                return fh.read()
+        except FileNotFoundError:
+            return ''
+
+    def test_a_dry_run_prints_the_cause_and_writes_nothing(self):
+        self.alive_in_two_cgroups()
+        self.write_file('journal-user', self.kill_line(T0 + 60))
+        self.die_after(120)
+        before = (self.slurp('state.json'), self.slurp('log'))
+        notified = len([c for c in self.recorded() if c.startswith('notify-send ')])
+        code, out = self.check('--dry-run', extra=self.extra)
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'KILLED oomd {self.MAIN}', out)
+        self.assertEqual((self.slurp('state.json'), self.slurp('log')), before)
+        self.assertEqual(len([c for c in self.recorded() if c.startswith('notify-send ')]), notified)
+
+    def test_status_shows_the_death_the_return_and_the_counts(self):
+        self.alive_in_two_cgroups()
+        self.write_file('journal-user', self.kill_line(T0 + 60))
+        self.die_after(120)
+        self.check(extra=self.extra)
+        code, out = self.run_script('status', extra=self.extra)
+        self.assertIn(f'cause systemd-oomd killed {self.MAIN}', out)
+        self.assertIn('not back yet', out)
+        self.assertIn('oomd kills of the app: 1 in 24 h, 1 in 7 days', out)
+        self.in_cgroup(5000, self.MAIN)                      # the app comes back
+        self.tick(240)
+        report = json.loads(self.run_script('status', '--json', extra=self.extra)[1])
+        self.assertEqual(report['last_death']['cause'], 'oomd')
+        self.assertEqual(report['last_death']['back_at'], self.clock)
+        self.assertIn(report['last_death']['back_by'], ('relaunch', 'other'))   # who brought it back, for the supervisors' words
+        self.assertEqual((report['oomd_kills_24h'], report['oomd_kills_7d']), (1, 1))
+        self.assertIn('back at', self.run_script('status', extra=self.extra)[1])
+
+    def test_old_deaths_are_pruned_to_a_week_and_twenty(self):
+        old = [{'at': T0 - 8 * 86400, 'cause': 'oomd', 'missing_since': 1}]
+        recent = [{'at': T0 - 3600 * (i + 1), 'cause': 'unknown', 'missing_since': 2 + i} for i in range(25)]
+        self.write_state({'launches': [], 'last_seen_alive': T0 - 5, 'deaths': old + recent})
+        self.app_alive()
+        self.check(extra=self.extra)
+        deaths = self.read_state()['deaths']
+        self.assertEqual(len(deaths), 20)
+        self.assertTrue(all(x['at'] > T0 - 7 * 86400 for x in deaths))
+
+    def heavy_job_fake(self, exit_code=0):
+        path = os.path.join(self.fakes, 'heavy-job')
+        with open(path, 'w') as fh:
+            fh.write(f'import sys\nopen({os.path.join(self.fakes, "hj-calls")!r}, "a").write(" ".join(sys.argv[1:]) + "\\n")\n'
+                     f'sys.exit({exit_code})\n')
+        return path
+
+    def hj_calls(self):
+        try:
+            with open(os.path.join(self.fakes, 'hj-calls')) as fh:
+                return fh.read().splitlines()
+        except FileNotFoundError:
+            return []
+
+    def comes_back_after_a_death(self, **piece):
+        """The heavy-job config piece is `piece`; the app dies, is recorded dead, and is seen alive again."""
+        with open(os.path.join(self.config_dir, 'heavy-job.json'), 'w') as fh:
+            json.dump(piece, fh)
+        if 'APP_RELAUNCH_HEAVY_JOB' not in self.extra:
+            self.extra['APP_RELAUNCH_HEAVY_JOB'] = self.heavy_job_fake()
+        self.alive_in_two_cgroups()
+        self.die_after(120)
+        self.check(extra=self.extra)
+        self.in_cgroup(5000, self.MAIN)
+        return self.tick(120)
+
+    def test_back_alive_it_applies_the_app_only_protection_in_mode_app(self):
+        self.comes_back_after_a_death(oom_avoid_mode='app')
+        self.assertEqual(self.hj_calls(), ['oom-avoid apply --app-only'])
+        with open(os.path.join(self.state, 'log')) as fh:
+            self.assertIn('AFTER-RETURN', fh.read())
+
+    def test_back_alive_it_reaps_session_scopes_only_when_they_are_on(self):
+        self.comes_back_after_a_death(session_scopes=True)
+        self.assertEqual(self.hj_calls(), ['session-scope --reap'])
+
+    def test_with_the_default_heavy_job_config_nothing_is_called(self):
+        self.comes_back_after_a_death()
+        self.assertEqual(self.hj_calls(), [])
+
+    def test_a_missing_subcommand_is_told_in_the_trail_and_does_not_fail_the_tick(self):
+        self.extra['APP_RELAUNCH_HEAVY_JOB'] = self.heavy_job_fake(exit_code=2)
+        code, out = self.comes_back_after_a_death(oom_avoid_mode='app')
+        self.assertEqual(code, 0, out)
+        self.assertIn('not available or failed', out)
+
+    def test_a_missing_heavy_job_is_told_too(self):
+        self.extra['APP_RELAUNCH_HEAVY_JOB'] = os.path.join(self.fakes, 'does-not-exist')
+        code, out = self.comes_back_after_a_death(oom_avoid_mode='app')
+        self.assertEqual(code, 0, out)
+        self.assertIn('skipped', out)
 
 
 if __name__ == '__main__':

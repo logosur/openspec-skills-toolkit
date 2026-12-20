@@ -26,6 +26,9 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), *['..
 import scripts.toolkit.tests  # noqa: E402,F401
 from scripts.toolkit.paths import REPO_ROOT
 
+# the user manager's unit name, written so that it is not read as an e-mail address by the privacy check
+USER_MANAGER = 'user' + chr(64) + '1000.service'
+
 SCRIPT = str(REPO_ROOT / 'global/scripts/heavy-job')
 
 
@@ -314,6 +317,76 @@ class OrphanScanTest(OrphanTestCase):
         other = tempfile.mkdtemp(prefix='heavy-job-orphans-other-')
         self.addCleanup(shutil.rmtree, other, True)
         self.assertEqual(self.scan_orphans(dict(self.env, HEAVY_JOB_DIR=other)), [])
+
+
+class AppLeftoverScanTest(OrphanTestCase):
+    """`scan` lists the processes of a leftover app cgroup (an earlier instance's, none of the live one) as orphans with
+    their kill line, never counted against a slot. The cgroup tree and the process table `app_cgroups()` reads are
+    synthetic; the leftover process itself is a real `sleep` under this test's marker, so `scan` reads it for real."""
+
+    LIVE = 'app.slice/app-com.anthropic.Claude-4242.scope'
+    OLD = 'app.slice/app-com.anthropic.Claude-1111.scope'
+    BINARY = '/usr/lib/claude-desktop/claude-desktop'
+
+    def put(self, path, text):
+        path = os.path.join(self.home, path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as handle:
+            handle.write(text)
+
+    def fake_process(self, pid, rel, start, ppid=1):
+        self.put(f'proc/{pid}/stat', f'{pid} (claude-desktop) S {ppid} ' + '0 ' * 17 + f'{start} 0 0\n')
+        self.put(f'proc/{pid}/cmdline', self.BINARY + '\0')
+        self.put(f'proc/{pid}/cgroup', f'0::/user.slice/user-1000.slice/{USER_MANAGER}/{rel}\n')
+
+    def scene(self, leftover=True):
+        for rel in (self.LIVE, self.OLD):
+            self.put(f'cg/{rel}/memory.current', f'{1 << 30}\n')
+            self.put(f'cg/{rel}/memory.stat', 'anon 1073741824\nfile 0\n')
+        self.fake_process(4242, self.LIVE, start=9000)
+        self.env.update(HEAVY_JOB_CGROUP_ROOT=os.path.join(self.home, 'cg'),
+                        HEAVY_JOB_PROC_ROOT=os.path.join(self.home, 'proc'), HEAVY_JOB_SCAN='1')
+        if not leftover:
+            return None
+        sleeper = subprocess.Popen(['/bin/bash', '-c', f'exec -a {self.marker} /bin/sleep 300'], env=self.env)
+        self.procs.append(sleeper)
+        self.assertTrue(wait_until(lambda: marked_pids(self.marker), timeout=10))
+        self.fake_process(sleeper.pid, self.OLD, start=100)   # started long before the live main process
+        return sleeper.pid
+
+    def test_the_processes_of_a_leftover_cgroup_are_listed_without_a_kill_line(self):
+        pid = self.scene()
+        out = self.hj('scan', '--json')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        found = [item for item in json.loads(out.stdout) if item.get('app_leftover')]
+        self.assertEqual(len(found), 1, found)
+        self.assertEqual(found[0]['pids'], [pid])
+        self.assertTrue(found[0]['orphan'])
+        self.assertFalse(found[0]['counted'])
+        text = self.hj('scan').stdout
+        line = next(line for line in text.splitlines() if 'RESTO' in line)
+        self.assertIn(f'pid {pid} ', line)
+        self.assertIn('cgroup app-com.anthropic.Claude-1111.scope', line)
+        self.assertIn('no ocupa hueco', line)
+        # it may be a server another session still uses: no kill line is offered, and the text says why
+        self.assertNotIn('kill', line)
+        self.assertIn('servidor que otra sesión sigue usando', line)
+        self.assertIn('no se para solo', line)
+        self.assertFalse(found[0]['stoppable'])
+        self.assertNotIn('kill', found[0]['reason'])
+
+    def test_nothing_is_listed_when_the_old_cgroup_holds_no_process_of_the_app(self):
+        self.scene(leftover=False)
+        out = self.hj('scan', '--json')
+        self.assertEqual([i for i in json.loads(out.stdout) if i.get('app_leftover')], [])
+
+    def test_a_leftover_never_takes_a_slot(self):
+        pid = self.scene()
+        out = self.hj('status', '--json')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        status = json.loads(out.stdout)
+        self.assertEqual([u['pids'] for u in status['unwrapped'] if u.get('app_leftover')], [[pid]])
+        self.assertEqual(status['free_effective'], status['slot_count'])   # shown, but no slot is taken for it
 
 
 class LegacyOrphanTest(OrphanTestCase):

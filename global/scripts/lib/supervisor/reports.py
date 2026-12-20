@@ -27,7 +27,7 @@ except ImportError:   # Python without zoneinfo: only the machine's zone
     ZoneInfo = None
 
 from . import (
-    census, lock as lock_mod, projects, providers, report_render, session_roles, settings, subprojects, titles, unshown, util,
+    app_death, census, lock as lock_mod, projects, providers, report_render, session_roles, settings, subprojects, titles, unshown, util,
 )
 
 RAISE_ENV = 'SUPERVISOR_REPORTS_RAISE'   # tests only: makes the collector raise, to prove no caller breaks
@@ -567,6 +567,15 @@ def composed_registry(parsed, limit):
 
 # ---------------------------------------------------------------- collecting the snapshot
 
+def _app_deaths(due, now, tz):
+    """The deaths of the app (the record `app-relaunch` keeps) since the previous slot, as the plain values the report
+    prints: [{'at', 'back', 'cause', 'by'}] with the times as HH:MM in the report's zone. [] when there are none or
+    nothing records them."""
+    before = previous_slots(due['epoch'], 1, tz)
+    start = before[0][0] if before else due['epoch'] - 86400
+    return [app_death.facts(death, tz) for death in app_death.between(start, now)]
+
+
 def _heavy_items(project):
     """[{'kind', 'label', 'place', 'minutes'}] of the project's jobs, or None when heavy-job cannot be read."""
     from . import machine_queue
@@ -724,6 +733,9 @@ def collect(owner, due, now, cloud_enabled=True):
                     'in_flight': flight}
     snap['queue'] = {'heavy': source(lambda: _heavy_items(project), None) if project else None,
                      'cloud': source(lambda: _cloud_items(project), None) if project and cloud_enabled else None}
+    deaths = source(lambda: _app_deaths(due, now, tz), [])
+    if deaths:
+        snap['queue']['app_deaths'] = deaths   # only when there is something: without app-relaunch the snapshot is as before
     snap['asks'] = source(lambda: _asks(owner, project), None) if project else None
     shown = source(lambda: len(unshown.peek(project)), 0) if project else 0
     if shown:

@@ -12,7 +12,7 @@ import time
 import traceback
 
 from . import (
-    census, lint, lock as lock_mod, memory_gate, projects, providers, reports, settings, subprojects, transcripts,
+    app_death, census, lint, lock as lock_mod, memory_gate, projects, providers, reports, settings, subprojects, transcripts,
     unattended, util,
 )
 
@@ -103,10 +103,20 @@ def rearm(owner):
     return f'`supervisor-lock wait{subprojects.watcher_flag(owner)}`'
 
 
+def app_death_note(now=None):
+    """One plain sentence when the app closed for lack of memory less than an hour ago (the record `app-relaunch` keeps),
+    with a leading space; '' otherwise, so the text stays exactly what it was without the record."""
+    try:
+        death = app_death.recent_oomd(now)
+        return ' ' + app_death.sentence(app_death.facts(death)) if death else ''
+    except Exception:
+        return ''
+
+
 def revive_text(owner):
     since = util.clock(owner.get('heartbeat'))
     return (f'{REVIVE_MARKER} Tu proceso murió hacia las {since} (un reinicio de la app u otro corte) y nadie te '
-            f'despertó.{scope_note(owner)} Te despierta la tarea programada de reanimación, no el desarrollador.\n\n'
+            f'despertó.{scope_note(owner)}{app_death_note()} Te despierta la tarea programada de reanimación, no el desarrollador.\n\n'
             'Antes de seguir: haz el censo de F1 (pudiste morir a mitad de un merge, un deploy o un test), mira '
             'get_usage antes de dar por vigente un límite de uso que anotaste (la cuenta pudo cambiar), vuelve a '
             f'armar tu vigilante ({rearm(owner)}) y sigue tu ciclo desde donde lo dejaste, sin repetir lo hecho.'

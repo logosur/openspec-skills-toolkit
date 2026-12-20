@@ -303,10 +303,22 @@ def _section_work(snap, cap):
     return out
 
 
+def _death_line(death):
+    """One plain line about a death of the app (values already formatted by the collector)."""
+    if death.get('cause') == 'oomd':
+        head = f'La app se cerró por falta de memoria a las {death.get("at")}'
+    else:
+        head = f'La app se cerró a las {death.get("at")} (no se sabe por qué)'
+    if not death.get('back'):
+        return head + ' y todavía no ha vuelto.'
+    verb = 'se relanzó' if death.get('by') == 'relaunch' else 'volvió a abrirse'
+    return head + f' y {verb} a las {death["back"]}.'
+
+
 def _section_queue(snap, cap):
     queue = snap.get('queue') or {}
     heavy, cloud = queue.get('heavy'), queue.get('cloud')
-    items = []
+    items = [_death_line(d) for d in queue.get('app_deaths') or [] if isinstance(d, dict) and d.get('at')]
     for job in (heavy or []):
         if job.get('kind') == 'queued':
             items.append(f'En la cola de la máquina (puesto {job.get("place")}, lleva {_span(job.get("minutes"))} '
