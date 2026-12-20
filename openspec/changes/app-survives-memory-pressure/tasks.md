@@ -44,9 +44,11 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 - [x] 1.1 `app_cgroups(root, proc_root)` in `global/scripts/heavy-job` (roles `main`, `helpers`, `leftover`), config
   `app_process_names`; `app_scope_usage()` sums `main` and `helpers`; `status --json` and `samples` show `leftover`.
   Check: new `scripts/toolkit/tests/pieces/test_heavy_job_app_cgroups.py` passes (relaunch launcher scope, dock scope
-  with another desktop id, leftover, nothing found).
-- [x] 1.2 `heavy-job scan` lists the processes of a `leftover` cgroup as orphans with their kill line; `oom-avoid
-  status` names an app process in a cgroup no glob matches.
+  with another desktop id, leftover, an older glob-matched scope holding processes that started before the live main,
+  a glob-matched cgroup with nothing readable inside staying `main`, nothing found).
+- [x] 1.2 `heavy-job scan` lists the processes of a `leftover` cgroup with their pids and cgroup and without a kill line
+  (they may be a server another session uses; the line says so); `oom-avoid status` names an app process in a cgroup no
+  glob matches.
   Check: `test_heavy_job_orphans.py` and `test_heavy_job_oom_avoid.py` pass with the new cases.
 
 ## 2. Sessions in their own scopes (D2, D3, D4)
@@ -83,11 +85,12 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 ## 5. Account switch (D7)
 
 - [ ] 5.1 `admit_resume()` adds the budget on every plan (supervisors first, reason «memoria»); `mine --wait S` renews
-  the claim while rows wait for memory; `steps()` text; `audit` ignores rows deferred by memory; `remote-next` asks the
+  the claim while rows wait for memory, by writing `claim_renewed_at` (never `claimed_at`: `claim_problem()`,
+  `live_claim()` and `claim()` read `max(claimed_at, claim_renewed_at or 0)`, `audit_resumed()` keeps `claimed_at`); `steps()` text; `audit` ignores rows deferred by memory; `remote-next` asks the
   budget when it is on.
   Check: `scripts/toolkit/tests/pieces/test_account_switch.py` passes with the new cases (large plan in waves, next
   wave from `mine`, budget off unchanged).
-- [ ] 5.2 `account_switch_resume` in `global/hooks/cross-project-message-gate` reads the renewed claim (from task 0.5),
+- [ ] 5.2 `account_switch_resume` in `global/hooks/cross-project-message-gate` reads `max(claimed_at, claim_renewed_at or 0)` (task 0.5),
   bounded by `account_switch_ttl_s`.
   Check: `test_cross_project_message_gate.py` passes with «a deferred row is never lost».
 - [ ] 5.3 `account-switch` writes `admission.memory: true` in the switch event when the budget is on; the cold-start
@@ -132,8 +135,12 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 
 - [x] 9.1 `app-relaunch`: `app_units` while alive; on `MISSING`, the journal read (`$APP_RELAUNCH_JOURNALCTL`), `deaths`,
   trail line, one notification per oomd death (`notify_oomd_title`, `notify_oomd_text` in
-  `global/config/app-relaunch.json`), `status [--json]`; after the app returns, `oom-avoid apply --app-only` in mode `app`
-  and `session-scope --reap`. Contract probes in `global/contracts/app-relaunch.yaml`.
+  `global/config/app-relaunch.json`), `status [--json]`; the record on the first sighting of an outage, `back_at` and
+  `back_by` when the app returns; after the app returns, `oom-avoid apply --app-only` only in mode `app` and
+  `session-scope --reap` only with `session_scopes` true, each tolerating a missing subcommand (trail line
+  `AFTER-RETURN … not available or failed`). Contract probes in `global/contracts/app-relaunch.yaml`.
+  Left for the blocks that build them: 3.1 gives `oom-avoid apply --app-only` its behaviour and 2.3 does the same for
+  `session-scope --reap`; when they land, their tests also check that `app-relaunch` really calls them in their mode.
   Check: `test_app_relaunch.py` passes (oomd recognised, count wording, no line no guess, journal failing, dry run
   writes nothing, no second notification).
 - [x] 9.2 `heavy-job sample` stores `oomd_kills` with their kind; `samples` sums them per day and kind.

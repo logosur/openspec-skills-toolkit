@@ -73,13 +73,24 @@ and no machine, project, pid or account is named: the toolkit names none.
 - `heavy-job` gains `app_cgroups(root)`: every leaf cgroup under the user's service cgroup that holds a process of this
   uid whose `exe` (without ` (deleted)`) or `argv[0]` base name is in `app_process_names` (default `["claude-desktop"]`,
   the same rule as `app-relaunch` D2; `/proc` and the cgroup root are parameters for tests), united with the glob
-  matches. Each entry carries `role`: `main` (holds the process without `--type=`), `helpers`, or `leftover` (holds
-  app-related processes but no process of the live instance: its oldest process started before the live main
-  process, or the live main is absent).
+  matches. The live main is the newest named process without `--type=`. Each entry carries `role`:
+  - `main`: it holds the live main;
+  - `helpers`: it holds a live process: a descendant of the live main, a named process started after it, or any process
+    that started at or after it;
+  - `leftover`: it holds processes and none of them is live. A cgroup found **by process** (it holds a named process) is
+    a leftover whenever it has no live process, also when the app is not running. A cgroup that **only a glob matches**
+    is a leftover whatever its processes are called (`browse serve`, `chrome_crashpad_handler`: nothing is added to
+    `app_process_names` for them) when it is readable, has no live process and the live main sits in another cgroup;
+  - a cgroup that only a glob matches and that holds no readable process stays `main` (counted, protected): nothing
+    proves it is not the app's, and it is the reading before this change. The same when no live main exists to compare
+    with (the app is not running and nothing is named in it).
 - `app_scope_usage()` (samples, `admission_app_scope_max_pct`) sums `main` and `helpers`; `leftover` is reported apart
   (`status`, `samples`) with its size and the processes it holds, and `heavy-job scan` lists the processes of a
-  leftover cgroup as orphans with their kill line. Nothing is killed automatically here: a leftover may be the
-  developer's.
+  leftover cgroup as «resto de una instancia anterior» with their pids and their cgroup, **without a kill line**: a
+  process there can be a server another session still uses (a browsing server, say), and nothing can yet tell that no
+  one does. The line says so and that it is not stopped on its own. The one case that could be offered a kill, a session
+  process whose app main died, has no detector until the session scopes exist (D2, task 2.3), so the item carries
+  `stoppable: false` for now.
 - `oom-avoid status` lists any app process found in a cgroup the globs miss, so a wrong glob is visible.
 - Cost: one `/proc` scan per call; `status` and `sample` already scan `/proc`.
 
@@ -194,7 +205,8 @@ Options compared (what each costs and what dies in the app's place):
   memoria» in `mine`, `brief` and `audit`, which does not count it as a difference). `mine --wait S` (at most the
   `remote-next` bound) asks again until a row is granted or S passes. The claimant's steps say: run `mine` until no
   row is listed as pending or deferred, then the Remote Control loop, then `done`. While rows are deferred by memory,
-  `mine` renews the claim of the claimant that runs it, and `cross-project-message-gate` accepts the resume text of a
+  `mine` renews the claim of the claimant that runs it (it writes `claim_renewed_at`, never `claimed_at`: see the
+  decision for tasks 5.1 and 5.2 below), and `cross-project-message-gate` accepts the resume text of a
   granted row inside the renewed window, always within `account_switch_ttl_s`. A claimant that leaves hands over as
   today (`release`, the revive task's rescue). `remote-next` asks the budget instead of its own memory check when the
   budget is on; its per-pass caps stay as an upper bound.
@@ -261,15 +273,31 @@ Options compared (what each costs and what dies in the app's place):
 - On `MISSING` it reads the user journal once (`journalctl --user --since <last_seen_alive − 60 s> -g "systemd-oomd
   killed"`, `$APP_RELAUNCH_JOURNALCTL` for tests, 10 s timeout) for a line naming one of `app_units`. Found: cause
   `oomd`, with the time of the line. Not found or journal unreadable: cause `unknown` — never «closed by hand», never
-  guessed. When the system journal is readable, the pressure and the size of the oomd line (F3) are added, the size as
-  a percentage of the RAM; otherwise they are absent, not zero.
-- It appends `{at, cause, unit, pressure_pct, size_pct}` to `deaths` (last 20, pruned to 7 days), writes one trail line
-  `KILLED oomd <unit>` (or `GONE unknown`), and for cause `oomd` sends one desktop notification per death
-  (`notify_oomd_title`, `notify_oomd_text` with `{at}` and `{count_24h}`). A dry run reads and prints, writes nothing.
+  guessed. Pressure and size come from the **system** journal only: the «Considered N cgroups for killing» block of
+  systemd-oomd (`journalctl -u systemd-oomd`) lists each candidate with `Pressure: Avg10: X` and `Current Memory Usage:
+  Y`; the entry for the unit that was killed gives `pressure_pct` (that Avg10) and `size_pct` (Y as a percentage of
+  `MemTotal`). When the system journal cannot be read, or has no such block for that unit, both keys are **absent** from
+  the record (not zero, not null); the death is still recorded and notified. The binary is `journalctl` on `PATH`
+  or `$APP_RELAUNCH_JOURNALCTL` for both the user and the system call (a test's fake tells them apart by `--user`).
+- The death is recorded **on the first sighting of an outage** only (the first tick that sets `missing_since`, or the
+  first `--missing-for` check), and only if no death was already recorded for that `missing_since`. Later ticks of the
+  same outage and states written before this change neither record nor notify again.
+- It appends `{at, cause, unit, pressure_pct, size_pct, missing_since}` to `deaths` (last 20, pruned to 7 days), writes
+  one trail line `KILLED oomd <unit>` (or `GONE unknown`), and for cause `oomd` sends one desktop notification per death
+  (`notify_oomd_title`, `notify_oomd_text` with `{at}` and `{count_24h}`). A dry run reads and prints, writes nothing:
+  its cause lines come **after** the outcome line of `check` (the outcome stays the first line, which the existing
+  callers and tests read), not before it.
+- When the app is seen alive again after the outage, the matching death gets `back_at` (when) and `back_by`:
+  `relaunch` when the last launch of `app-relaunch` is not older than `missing_since`, else `other` (the developer or
+  the system opened it). The consumers use `back_by` for the wording («se relanzó» or «volvió a abrirse»).
 - `status [--json]`: the last death with its cause and when the app came back, and the count of oomd kills in 24 h
   and 7 days.
-- When the app is alive again after a `MISSING`, `check` runs `heavy-job oom-avoid apply --app-only` if `oom_avoid_mode`
-  is `app` (D5), and `heavy-job session-scope --reap` (D3).
+- When the app is alive again after a `MISSING`, `check` calls two subcommands of `heavy-job`, **each behind its own
+  option and tolerant of the subcommand not existing yet** (they belong to blocks 2 and 3, not yet built): `oom-avoid
+  apply --app-only` only if the `heavy-job` config has `oom_avoid_mode` `app` (D5), and `session-scope --reap` only if
+  it has `session_scopes` true (D3). With the defaults neither runs. If one is called and `heavy-job` has no such
+  subcommand (exit 2) or fails or is missing, the trail gets `AFTER-RETURN … not available or failed` and the check
+  carries on; a success is `AFTER-RETURN … done`. Tasks 2.3 and 3.1 give the subcommands their behaviour.
 - Consumers, all in plain words and without codes:
   - `revival.revive_text`: one sentence when the last death is `oomd` and younger than one hour («La app se cerró por
     falta de memoria a las HH:MM y se relanzó a las HH:MM; las sesiones vuelven poco a poco.»);
@@ -282,7 +310,10 @@ Options compared (what each costs and what dies in the app's place):
 
 - `heavy-job sample` reads the user journal since the previous sample for `systemd-oomd killed` lines and stores
   `oomd_kills: [{at, unit, kind}]` (`kind`: `app`, `session`, `job`, `browser-or-other`), from D1 and the session and
-  job records. `samples` adds kills per day and per kind. This is how mode `app` is judged (D5): which units oomd picks
+  job records: `app` is a unit the previous sample listed among the app's cgroups or an `app_scope_globs` match,
+  `session` a unit in `session-scopes.json` or named `claude-session-*.scope`, `job` a unit of `heavy-job`. The first
+  sample ever looks back 10 min. A journal that cannot be read leaves `oomd_kills` **absent** from the sample (no data
+  is not «no kills»), and the summary then has no per-day counts (`null`). `samples` adds kills per day and per kind. This is how mode `app` is judged (D5): which units oomd picks
   once the app is avoided.
 
 ## D11 — Container starts wait for memory (`stack_admission`, off)
@@ -308,6 +339,9 @@ Options compared (what each costs and what dies in the app's place):
 
 ## D13 — How it is verified without loading the machine
 
+- **No test reads the real journal.** The test package sets `HEAVY_JOB_JOURNALCTL` to a path that does not exist (so a
+  sample has no `oomd_kills`), and the `app-relaunch` tests name their fake with `APP_RELAUNCH_JOURNALCTL`; a test that
+  wants kills brings its own fake `journalctl`.
 - Unit tests only, synthetic: a fake `/proc` and cgroup tree (`HEAVY_JOB_CGROUP_ROOT`, `APP_RELAUNCH_PROC_ROOT`), fake
   pressure files, fake `busctl`, `systemctl`, `journalctl` and `heavy-job memory` answers first on `PATH` or named by
   environment variables, a throwaway `HOME`. A test that reaches a real binary fails (the fakes are checked).

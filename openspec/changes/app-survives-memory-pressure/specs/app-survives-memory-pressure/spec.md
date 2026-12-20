@@ -3,9 +3,9 @@
 ### Requirement: The app's cgroups are found by its processes
 
 `heavy-job` SHALL treat as the app every leaf cgroup of the user's service holding a process named in
-`app_process_names`, plus the `app_scope_globs` matches, each classed `main`, `helpers` or `leftover` (app processes,
-none of the live instance). The app's size in `status`, `sample` and admission SHALL sum `main` and `helpers`. A
-`leftover` SHALL be reported apart and never protected.
+`app_process_names`, plus the `app_scope_globs` matches, each classed `main`, `helpers` or `leftover` (none of the live
+instance, whatever its processes are called). The app's size in `status`, `sample` and admission SHALL sum `main` and
+`helpers`. A `leftover` SHALL be reported apart, never protected, and listed by `heavy-job scan` without a kill line.
 
 **Detector**: `app_cgroups()` over `/proc` and the cgroup tree.
 **Signal**: `oom-avoid status` and `samples` list the cgroups by role.
@@ -24,7 +24,31 @@ none of the live instance). The app's size in `status`, `sample` and admission S
   live main process
 - **WHEN** `heavy-job status --json` runs
 - **THEN** that cgroup has role `leftover`, its size is not in the app's size, and `heavy-job scan` lists its process
-  as an orphan with its kill line
+  with its pid and cgroup and no kill line
+
+#### Scenario: the roles of a glob-matched cgroup
+- **GIVEN** a live app and cgroups an `app_scope_globs` pattern matches
+- **WHEN** `app_cgroups()` runs
+- **THEN** one that is readable, has no live process (none of the live main's tree, none started after it) while the
+  live main is in another cgroup is a `leftover` whatever its processes are called, and one with nothing readable inside
+  stays `main`
+
+#### Scenario: older scope holding a process that started before the live main
+- **GIVEN** a live app and a cgroup an `app_scope_globs` pattern matches that holds only `browse serve` and
+  `chrome_crashpad_handler`, both started before the live main (neither is in `app_process_names`)
+- **WHEN** `app_cgroups()` runs
+- **THEN** that cgroup is a `leftover`, and it is not in the app's size
+
+#### Scenario: nothing readable inside stays main
+- **GIVEN** a live app and a glob-matched cgroup in which no process of this user can be read
+- **WHEN** `app_cgroups()` runs
+- **THEN** that cgroup is `main` and its size is in the app's
+
+#### Scenario: a leftover process may be a shared server
+- **GIVEN** a leftover cgroup holding a process
+- **WHEN** `heavy-job scan` runs
+- **THEN** the process is listed as a remainder of an earlier instance with its pid and cgroup, the line says it may be
+  a server another session uses and that it is not stopped on its own, and no `kill` command is offered
 
 #### Scenario: nothing of the app is found
 - **GIVEN** no process of the app binary
@@ -279,9 +303,10 @@ or S passes. `remote-next` SHALL ask the budget instead of its own memory check.
 
 ### Requirement: No session deferred by memory is lost
 
-While resume rows wait for memory, `account-switch mine` SHALL renew the claim of the claimant that runs it, and
-`cross-project-message-gate` SHALL accept the resume text of a granted row inside the renewed window, never past
-`account_switch_ttl_s`. A claimant that leaves SHALL hand over as today (`release`, the rescue of the revive task).
+While resume rows wait for memory, `account-switch mine` SHALL renew the claim of the claimant that runs it by writing
+`claim_renewed_at`, never by rewriting `claimed_at`. The window checks and the liveness of a claim SHALL start from
+`max(claimed_at, claim_renewed_at or 0)`, and the audit SHALL keep reading `claimed_at`. The message gate SHALL accept
+the resume text of a granted row inside the renewed window, never past `account_switch_ttl_s`.
 
 **Detector**: the claim fields of the switch event.
 **Signal**: `mine` shows the claim's new end.
@@ -292,6 +317,18 @@ While resume rows wait for memory, `account-switch mine` SHALL renew the claim o
 - **GIVEN** rows still deferred by memory and the original claim window over, inside `account_switch_ttl_s`
 - **WHEN** a granted row's resume text is sent by the claimant whose claim `mine` renewed
 - **THEN** the message gate allows it
+
+#### Scenario: a renewal does not hide the first waves from the audit
+- **GIVEN** a claim renewed twice while rows waited for memory
+- **WHEN** `claimed_at` and `claim_renewed_at` are read, and `audit` runs
+- **THEN** `claimed_at` is the original instant, `claim_renewed_at` the last renewal, and the audit counts activity
+  since `claimed_at`
+
+#### Scenario: which checks read which field
+- **GIVEN** a claim renewed while rows waited
+- **WHEN** `claim_problem()`, `account_switch_resume()`, `live_claim()` and the `CLAIM_TTL` test in `claim()` run
+- **THEN** they start from `max(claimed_at, claim_renewed_at or 0)`, while `audit_resumed()` and the Remote Control
+  deadline read `claimed_at`
 
 #### Scenario: never past the switch's lifetime
 - **GIVEN** a switch older than `account_switch_ttl_s`
@@ -449,10 +486,11 @@ the classification of those commands SHALL be unchanged.
 
 On the first tick that sees the app missing, `app-relaunch` SHALL search the user journal once for a `systemd-oomd
 killed` line naming a cgroup that held the app while alive. Found: a death with cause `oomd`, one trail line and one
-desktop notification. Not found or unreadable: cause `unknown`, never a guess. Pressure and size SHALL come only from a
-readable system journal, the size as a percentage of the RAM.
+notification, once per outage. Not found or unreadable: cause `unknown`, never a guess. Pressure and size SHALL come
+only from a readable system journal and be absent otherwise. The record SHALL gain `back_at` and `back_by` when the
+app returns.
 
-**Detector**: `app-relaunch check` on `MISSING`, with the cgroups it stored while the app was alive.
+**Detector**: `app-relaunch check` on `MISSING`.
 **Signal**: trail `KILLED oomd`, one notification per death.
 **Gate**: none.
 **Test**: `test_app_relaunch.py` (fake `journalctl`, synthetic `/proc`).
@@ -474,10 +512,29 @@ readable system journal, the size as a percentage of the RAM.
 - **WHEN** `check` runs
 - **THEN** the cause is `unknown`, nothing is notified for the cause, and `status` says it is unknown
 
+#### Scenario: the follow-up calls and the record's keys
+- **GIVEN** a death
+- **WHEN** the app is seen alive again
+- **THEN** the record has `back_at` and `back_by`, and `oom-avoid apply --app-only` and `session-scope --reap` are
+  called only in their mode, each tolerating a `heavy-job` without the subcommand (one trail line, no failure)
+
 #### Scenario: a dry run writes nothing
 - **GIVEN** the journal of the first scenario
 - **WHEN** `check --dry-run` runs
-- **THEN** it prints the cause and writes no state, trail or notification
+- **THEN** it prints the cause, after the outcome line, and writes no state, trail or notification
+
+#### Scenario: pressure and size need the system journal
+- **GIVEN** a death with cause `oomd` and a system journal that lists the killed unit with `Pressure: Avg10: 40.75` and
+  `Current Memory Usage: 8.0G` on a 16 GiB machine, then the same death with a system journal that cannot be read
+- **WHEN** `check` runs in each case
+- **THEN** the first record has `pressure_pct` 40.75 and `size_pct` 50.0, and the second has neither key
+
+#### Scenario: the follow-up calls wait for their option
+- **GIVEN** a recorded death and the app seen alive again
+- **WHEN** `check` runs with the `heavy-job` defaults, then with `oom_avoid_mode` `app`, then with `session_scopes` true
+  and a `heavy-job` that has no such subcommand
+- **THEN** the first run calls nothing, the second calls `oom-avoid apply --app-only`, the third calls `session-scope
+  --reap`, and the missing subcommand leaves one `AFTER-RETURN … not available or failed` line and no error
 
 ### Requirement: The kill is shown where people look
 
@@ -505,7 +562,8 @@ it in one plain sentence without codes, unit names or paths.
 
 `heavy-job sample` SHALL store the units the user journal says systemd-oomd killed since the previous sample, each with
 its kind (`app`, `session`, `job`, or other), and `samples` SHALL summarise kills per day and per kind. A journal that
-cannot be read SHALL leave the field absent, not empty.
+cannot be read SHALL leave the field absent, not empty, and the summary SHALL then have no per-day counts (null, not
+zero).
 
 **Detector**: `sample`.
 **Signal**: `samples`.
@@ -546,6 +604,11 @@ pressure SHALL be judged from the samples after the owner turns the options on.
 **Signal**: a test that reaches a real binary fails.
 **Gate**: the test package's defaults.
 **Test**: each new test file asserts its fakes are the ones called.
+
+#### Scenario: no test reads the real journal
+- **GIVEN** the test package's defaults
+- **WHEN** a `heavy-job sample` runs in a test that brings no fake `journalctl`
+- **THEN** the sample has no `oomd_kills` and the real `journalctl` was not executed
 
 #### Scenario: a test cannot reach the real user manager
 - **GIVEN** any test of this change except the real-syscall one
