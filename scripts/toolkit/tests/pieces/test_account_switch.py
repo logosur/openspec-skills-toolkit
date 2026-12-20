@@ -2647,6 +2647,258 @@ class AccountSwitchTest(unittest.TestCase):
         changes = (REPO_ROOT / 'global/skills/supervisa-sesiones/reference/cambios.md').read_text(encoding='utf-8')
         self.assertIn('sidebar-plan\n   --claim', changes)
 
+    # --- the cold-wake budget on every plan (D7) -------------------------------------------------------------------
+
+    def budget_on(self, new_grants=2):
+        """Turn the budget on in the fake HOME and install a heavy-job stand-in whose `wake-admit` grants `new_grants`
+        targets per call that it has not granted before (a target granted earlier stays granted, as in the ledger).
+        The number lives in a file so a test changes it between calls."""
+        folder = os.path.join(self.home, '.claude', 'toolkit', 'config')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'heavy-job.json'), 'w') as fh:
+            json.dump({'wake_budget': {'enabled': True}}, fh)
+        self.hj_log = os.path.join(self.tasks, 'budget.log')
+        self.hj_new = os.path.join(self.tasks, 'budget-new')
+        self.hj_seen = os.path.join(self.tasks, 'budget-seen')
+        self.set_new_grants(new_grants)
+        path = os.path.join(self.tasks, 'fake-budget-heavy-job')
+        with open(path, 'w') as fh:
+            fh.write(f"""#!{sys.executable}
+import json, os, sys
+args = sys.argv[1:]
+open({self.hj_log!r}, 'a').write(' '.join(args) + '\\n')
+if args[0] != 'wake-admit':
+    sys.exit(0)
+targets = args[args.index('--target') + 1:args.index('--json')]
+room = int(open({self.hj_new!r}).read())
+seen = set(open({self.hj_seen!r}).read().split()) if os.path.exists({self.hj_seen!r}) else set()
+results = []
+for t in targets:
+    if t in seen:
+        ok = True
+    elif room > 0:
+        room -= 1
+        seen.add(t)
+        ok = True
+    else:
+        ok = False
+    results.append({{'target': t, 'verdict': 'GRANT' if ok else 'WAIT', 'reason': 'ok' if ok else 'budget'}})
+open({self.hj_seen!r}, 'w').write(' '.join(sorted(seen)))
+done = all(r['verdict'] == 'GRANT' for r in results)
+print(json.dumps({{'enabled': True, 'source': 'account-switch', 'results': results, 'all_granted': done}}))
+sys.exit(0 if done else 75)
+""")
+        os.chmod(path, 0o755)
+        self.budget_job = path
+        return path
+
+    def set_new_grants(self, n):
+        with open(self.hj_new, 'w') as fh:
+            fh.write(str(n))
+
+    def budget_log(self):
+        with open(self.hj_log) as fh:
+            return fh.read().splitlines()
+
+    def budget_module(self):
+        """The script as a module with the stand-in heavy-job and the budget on (in-process it would read the real
+        HOME's config, so the switch is patched, not the file)."""
+        mod = self.module()
+        mod.HEAVY_JOB = self.budget_job
+        patcher = mock.patch.object(mod, 'wake_budget_on', lambda: True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        return mod
+
+    def five_stopped(self):
+        for i in range(1, 6):
+            self.transcript(f'hard{i}', [user('x'), answer(LIMIT, error=True)])
+        return [(f'hard{i}', 'hard') for i in range(1, 6)]
+
+    def mine_budget(self, *args):
+        return self.run_rc('mine', *args, sid='me')
+
+    def run_with_budget(self, *args, sid='me'):
+        out = subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True, timeout=60,
+                             env=self.env(CLAUDE_CODE_SESSION_ID=sid, ACCOUNT_SWITCH_HEAVY_JOB=self.budget_job))
+        return out.returncode, out.stdout
+
+    def test_a_large_plan_is_resumed_in_waves_and_nothing_is_dropped(self):
+        self.budget_on(2)
+        self.claimed_event(sessions=self.five_stopped(), admission={})
+        rc, out = self.run_with_budget('mine')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('   - local_hard1 · hard1', out)
+        self.assertIn('   - local_hard2 · hard2', out)
+        self.assertNotIn('   - local_hard3 · hard3', out)
+        self.assertIn('Aplazadas por memoria', out)
+        for i in (3, 4, 5):
+            self.assertIn(f'- hard{i} (local_hard{i}) · aplazada: memoria', out)
+        event = self.saved_event()
+        rows = {r['sessionId']: r for r in event['sessions']}
+        self.assertTrue(event['admission']['memory'])
+        self.assertEqual({k for k, r in rows.items() if r.get('resume_why') == 'memoria'},
+                         {'local_hard3', 'local_hard4', 'local_hard5'})
+        self.assertEqual(len(rows), 5)   # none dropped from the list
+        self.assertEqual(set(event['admission']['memory_deferred']),
+                         {'local_hard3', 'hard3', 'local_hard4', 'hard4', 'local_hard5', 'hard5'})   # what fallback-gate holds
+        # the first two got their text: the next wave of `mine` takes the next ones, never the ones already sent
+        self.transcript('hard1', [self.delivery()])
+        self.transcript('hard2', [self.delivery()])
+        rc, out = self.run_with_budget('mine')
+        self.assertIn('   - local_hard3 · hard3', out)
+        self.assertIn('   - local_hard4 · hard4', out)
+        self.assertNotIn('   - local_hard1 · hard1', out)
+        self.assertIn('- hard5 (local_hard5) · aplazada: memoria', out)
+
+    def test_the_budget_is_asked_with_the_supervisors_first(self):
+        self.budget_on(1)
+        self.claimed_event(sessions=[('hard1', 'hard'), ('hard2', 'hard'), ('sup', 'watcher')])
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.transcript('hard2', [user('x'), answer(LIMIT, error=True)])
+        rc, out = self.run_with_budget('mine')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('wake-admit --source account-switch --target local_sup local_hard1 local_hard2 --json',
+                      self.budget_log()[0])
+        self.assertIn('   - local_sup · sup', out)
+        self.assertNotIn('   - local_hard1 · hard1', out)
+        self.assertIn('- hard1 (local_hard1) · aplazada: memoria', out)
+
+    def test_mine_wait_asks_again_until_a_row_is_granted(self):
+        self.budget_on(0)
+        self.claimed_event(sessions=self.five_stopped()[:2])
+        mod = self.budget_module()
+        buf = io.StringIO()
+        sleeps = []
+
+        def pause(seconds):
+            sleeps.append(seconds)
+            self.set_new_grants(1)   # the machine has room now
+
+        with mock.patch.object(mod, 'pause', pause), redirect_stdout(buf), \
+                mock.patch.object(sys, 'argv', ['account-switch', 'mine', '--session', 'me', '--wait', '60']):
+            self.assertEqual(mod.main(), 0)
+        self.assertEqual(len(sleeps), 1)
+        self.assertIn('   - local_hard1 · hard1', buf.getvalue())
+        self.assertNotIn('   - local_hard2 · hard2', buf.getvalue())
+        self.assertIn('- hard2 (local_hard2) · aplazada: memoria', buf.getvalue())
+
+    def test_mine_without_wait_does_not_wait_and_the_wait_is_bounded(self):
+        self.budget_on(0)
+        self.claimed_event(sessions=self.five_stopped()[:2])
+        mod = self.budget_module()
+        for argv, bound in ((['mine', '--session', 'me'], 0), (['mine', '--session', 'me', '--wait', '9999'], 100)):
+            clock = [time.time()]
+            buf = io.StringIO()
+            with mock.patch.object(mod, 'now', lambda: clock[0]), \
+                    mock.patch.object(mod, 'pause', lambda s: clock.__setitem__(0, clock[0] + s)), redirect_stdout(buf), \
+                    mock.patch.object(sys, 'argv', ['account-switch', *argv]):
+                start = clock[0]
+                self.assertEqual(mod.main(), 0)
+            self.assertAlmostEqual(clock[0] - start, bound, delta=16)
+            self.assertIn('Ninguna sesión admitida en esta ola.', buf.getvalue())
+            self.assertIn('aplazada: memoria', buf.getvalue())
+
+    def test_mine_renews_the_claim_while_rows_wait_for_memory_and_never_rewrites_claimed_at(self):
+        self.budget_on(0)
+        claimed = time.time() - 25 * 60
+        self.claimed_event(sessions=self.five_stopped()[:2], claimed_at=claimed)
+        rc, out = self.run_with_budget('mine')
+        self.assertEqual(rc, 0, out)
+        event = self.saved_event()
+        self.assertEqual(event['claimed_at'], claimed)
+        self.assertAlmostEqual(event['claim_renewed_at'], time.time(), delta=10)
+        deadline = time.strftime('%H:%M', time.localtime(event['claim_renewed_at'] + 30 * 60))
+        self.assertIn(f'Sí: el aviso es tuyo hasta las {deadline}.', out)
+        # the original window is over, the renewed one is not: the claimant is still the claimant
+        event['claimed_at'] = time.time() - 40 * 60
+        with open(os.path.join(self.state, 'event.json'), 'w') as fh:
+            json.dump(event, fh)
+        self.assertEqual(self.run_with_budget('mine')[0], 0)
+        self.assertEqual(self.run_with_budget('done')[0], 0)
+        # without the renewal the same window is over
+        self.claimed_event(sessions=self.five_stopped()[:2], claimed_at=time.time() - 40 * 60)
+        self.assertEqual(self.run_with_budget('mine')[0], 1)
+
+    def test_a_renewal_never_outlives_the_switch(self):
+        self.budget_on(0)
+        self.claimed_event(sessions=self.five_stopped()[:2], at=time.time() - 7 * 3600)
+        rc, out = self.run_with_budget('mine')
+        self.assertEqual(rc, 1, out)
+        self.assertIn('el cambio de cuenta ya terminó', out)
+        self.assertNotIn('claim_renewed_at', self.saved_event())
+
+    def test_the_renewed_claim_still_blocks_another_claimant_and_release_clears_it(self):
+        self.budget_on(0)
+        mod = self.module()
+        event = {'id': 't', 'at': time.time() - 3000, 'claimed_by': 'me', 'claimed_at': time.time() - 20 * 60,
+                 'claim_renewed_at': time.time() - 60}
+        self.assertTrue(mod.live_claim(event))
+        event.pop('claim_renewed_at')
+        self.assertFalse(mod.live_claim(event))   # CLAIM_TTL is 15 min: the old claim alone would not hold
+        self.claimed_event(sessions=self.five_stopped()[:1], claimed_at=time.time() - 20 * 60,
+                           claim_renewed_at=time.time() - 60)
+        self.assertEqual(self.run_with_budget('release')[0], 0)
+        self.assertNotIn('claim_renewed_at', self.saved_event())
+
+    def test_the_audit_does_not_count_a_row_deferred_by_memory(self):
+        mod = self.module()
+        event = {'id': 't', 'at': time.time() - 3000, 'to': ['c', 'd'], 'done': True, 'claimed_at': time.time() - 2000,
+                 'sessions': [{'sessionId': 'local_a', 'cliSessionId': 'a', 'title': 'a', 'kind': 'hard',
+                               'resume_deferred': True, 'resume_why': 'memoria'}]}
+        check = mod.audit_resumed(event)
+        self.assertEqual(check['status'], 'ok')
+        self.assertIn('aplazada (memoria)', ' '.join(check['details']))
+
+    def test_the_steps_say_how_to_work_through_the_memory_waves_only_when_the_budget_is_in_use(self):
+        mod = self.module()
+        base = {'id': 't', 'at': time.time() - 60, 'claimed_at': time.time(), 'sessions': [], 'to': ['c', 'd']}
+        self.assertNotIn('Admisión por memoria', mod.steps(base))
+        text = mod.steps(dict(base, admission={'memory': True}))
+        self.assertIn('Admisión por memoria', text)
+        self.assertIn('mine --wait 100', text)
+        self.assertIn('Ninguna se pierde', text)
+
+    def test_the_budget_off_asks_nothing_and_changes_nothing(self):
+        self.budget_on(0)
+        os.remove(os.path.join(self.home, '.claude', 'toolkit', 'config', 'heavy-job.json'))   # off: the default
+        self.claimed_event(sessions=self.five_stopped())
+        rc, out = self.run_with_budget('mine')
+        self.assertEqual(rc, 0, out)
+        for i in range(1, 6):
+            self.assertIn(f'   - local_hard{i} · hard{i}', out)
+        self.assertNotIn('memoria', out)
+        self.assertFalse(os.path.exists(self.hj_log))
+        self.assertNotIn('memory', self.saved_event().get('admission', {}))
+
+    def test_a_heavy_job_that_does_not_know_the_command_or_answers_no_json_grants_everything(self):
+        self.budget_on(0)
+        mod = self.module()
+        for body in ('import sys\nsys.exit(2)\n', 'print("no json here")\n', 'import sys\nsys.exit(75)\n'):
+            path = os.path.join(self.tasks, 'odd-heavy-job')
+            with open(path, 'w') as fh:
+                fh.write(f'#!{sys.executable}\n{body}')
+            os.chmod(path, 0o755)
+            with mock.patch.object(mod, 'HEAVY_JOB', path), mock.patch.object(mod, 'wake_budget_on', lambda: True):
+                self.assertIsNone(mod.wake_budget(['local_a']), body)
+        with mock.patch.object(mod, 'HEAVY_JOB', os.path.join(self.tasks, 'missing')), \
+                mock.patch.object(mod, 'wake_budget_on', lambda: True):
+            self.assertIsNone(mod.wake_budget(['local_a']))
+
+    def test_remote_next_asks_the_budget_instead_of_its_own_memory_check_when_it_is_on(self):
+        self.budget_on(1)
+        self.many_remote([1, 2, 3])
+        mod = self.budget_module()
+        clock = [time.time()]
+        code, out = self.next_remote(mod, clock)
+        self.assertEqual((code, out['status']), (0, 'send'))
+        self.assertEqual([r['sessionId'] for r in out['rows']], ['local_r0'])
+        self.assertEqual(self.wakes()['local_r1'], ('deferred', 'memory'))
+        self.assertEqual(self.wakes()['local_r2'], ('queued', None))
+        self.assertEqual(self.budget_log(), ['wake-admit --source account-switch --target local_r0 local_r1 --json'])
+        self.assertNotIn('memory --need', ' '.join(self.budget_log()))
+
+
 class SubprojectAccountSwitchTest(unittest.TestCase):
     """Where a repository declares subprojects, every lock is one supervisor: its owner, closer and questions session are
     kept apart, and each one gets the text of its own scope (supervisor-subprojects, task 6.2). The fixtures are borrowed

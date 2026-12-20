@@ -12218,6 +12218,52 @@ class AccountSwitchColdStartGateTests(Base):
         out_max = self._run_gate({'hook_event_name': 'UserPromptSubmit', 'session_id': 'cli_other', 'prompt': prompt})
         self.assertIsNone(out_max)
 
+    PROMPT = '<task-notification><task-id>t1</task-id><status>stopped</status></task-notification>'
+
+    def _switch_event(self, **admission):
+        sw_dir = os.path.join(self.tmp, '.claude', 'state', 'account-switch')
+        os.makedirs(sw_dir, exist_ok=True)
+        with open(os.path.join(sw_dir, 'event.json'), 'w') as fh:
+            json.dump({'id': 'sw2', 'at': time.time() - 60, 'admission': admission}, fh)
+
+    def _prompt(self, session):
+        return self._run_gate({'hook_event_name': 'UserPromptSubmit', 'session_id': session, 'prompt': self.PROMPT})
+
+    def test_a_large_plan_holds_the_stopped_task_notice_of_a_session_the_cold_wake_budget_has_not_granted(self):
+        self._switch_event(enabled=True, low_cap=False, memory=True, admitted=['local_a', 'local_b'],
+                           admitted_cli=['cli_a', 'cli_b'], memory_deferred=['local_b', 'cli_b'])
+        out = self._prompt('cli_b')
+        self.assertIsNotNone(out)
+        self.assertEqual(out.get('decision'), 'block')
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, '.claude', 'state', 'fallback-mode',
+                                                    'held-switch-sw2.jsonl')))
+        self.assertIsNone(self._prompt('cli_a'))        # granted: its notice goes through
+        self.assertIsNone(self._prompt('cli_other'))    # not part of the resume at all: nothing changes
+
+    def test_a_large_plan_without_the_budget_holds_nothing(self):
+        self._switch_event(enabled=True, low_cap=False, admitted=['local_a', 'local_b'], admitted_cli=['cli_a', 'cli_b'])
+        self.assertIsNone(self._prompt('cli_b'))
+        # a list left behind without the flag holds nothing either
+        self._switch_event(enabled=True, low_cap=False, memory_deferred=['cli_b'])
+        self.assertIsNone(self._prompt('cli_b'))
+
+    def test_a_small_plan_keeps_its_hold_and_adds_the_rows_the_budget_has_not_granted(self):
+        self._switch_event(enabled=True, low_cap=True, memory=True, admitted=['local_a', 'local_b'],
+                           admitted_cli=['cli_a', 'cli_b'], memory_deferred=['local_b', 'cli_b'])
+        self.assertIsNotNone(self._prompt('cli_b'))     # admitted by quota, waiting for memory
+        self.assertIsNotNone(self._prompt('cli_other'))  # not admitted by quota
+        self.assertIsNone(self._prompt('cli_a'))
+
+    def test_the_hold_ends_with_the_cold_start_window_whatever_the_budget_says(self):
+        self._switch_event(enabled=True, low_cap=False, memory=True, memory_deferred=['cli_b'])
+        path = os.path.join(self.tmp, '.claude', 'state', 'account-switch', 'event.json')
+        with open(path) as fh:
+            event = json.load(fh)
+        event['at'] = time.time() - 16 * 60
+        with open(path, 'w') as fh:
+            json.dump(event, fh)
+        self.assertIsNone(self._prompt('cli_b'))
+
 
 if __name__ == '__main__':
     unittest.main()

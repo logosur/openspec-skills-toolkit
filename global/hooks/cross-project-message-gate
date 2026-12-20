@@ -502,7 +502,12 @@ def account_switch_resume(to: str, inp: dict, sid: str):
                          "arranque con la cuenta con uso)")
     if event.get("claimed_by") not in (sid, "scheduled-task:" + sid):
         return "stale", "lo reclamó otra sesión"
+    # The window starts at the claim or at its last renewal (`account-switch mine` renews while rows wait for memory),
+    # whichever is later; the TTL test above still bounds it by the switch's own lifetime. Same rule as claim_problem().
     claimed_at = event.get("claimed_at") or 0
+    renewed = event.get("claim_renewed_at")
+    if isinstance(renewed, (int, float)) and not isinstance(renewed, bool) and renewed <= now:
+        claimed_at = max(claimed_at, renewed)
     if not 0 <= now - claimed_at < SWITCH_CLAIM_WINDOW:
         return "stale", "tu reclamación caducó a las " + time.strftime("%H:%M", time.localtime(claimed_at + SWITCH_CLAIM_WINDOW))
     listed = next((s for s in event.get("sessions") or [] if to in (s.get("sessionId"), s.get("cliSessionId"))), None)

@@ -1529,7 +1529,9 @@ def usable_fallback(current, now, session=None):
 def cold_start_stopped_task_decision(payload, now):
     """During `resume_admission.cold_start_min` (default 15) after an account switch to a low-cap plan, hold
     `<task-notification>` with `<status>stopped</status>` for any session not yet admitted by `account-switch`,
-    journaling it like fallback mode so it does not open a cold-cache turn."""
+    journaling it like fallback mode so it does not open a cold-cache turn. On any plan, while the switch's
+    `admission.memory` is set, the same hold applies to a session `account-switch` has deferred for memory
+    (`admission.memory_deferred`): the cold-wake budget has not granted its wake yet."""
     if os.environ.get('CLAUDE_FALLBACK_RUN') == '1':
         return False
     prompt = payload.get('prompt')
@@ -1560,11 +1562,13 @@ def cold_start_stopped_task_decision(payload, now):
         low_cap = bool(event['low_cap_plan'])
     else:
         low_cap = True
-    if not low_cap:
-        return False
     session = payload.get('session_id') or 'unknown'
+    # The cold-wake budget (`admission.memory`) holds the rows it has not granted yet on every plan, large ones too.
+    waiting = set((adm or {}).get('memory_deferred') or []) if (adm or {}).get('memory') is True else set()
+    if not low_cap and session not in waiting:
+        return False
     admitted = set((adm or {}).get('admitted') or []) | set((adm or {}).get('admitted_cli') or [])
-    if session in admitted:
+    if session in admitted and session not in waiting:
         return False
     journal(payload, f"switch-{event.get('id') or 'recent'}", now)
     block('Account switch cold-start window (low-cap plan): stopped-task notification is held until '

@@ -84,20 +84,20 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 
 ## 5. Account switch (D7)
 
-- [ ] 5.1 `admit_resume()` adds the budget on every plan (supervisors first, reason «memoria»); `mine --wait S` renews
+- [x] 5.1 `admit_resume()` adds the budget on every plan (supervisors first, reason «memoria»); `mine --wait S` renews
   the claim while rows wait for memory, by writing `claim_renewed_at` (never `claimed_at`: `claim_problem()`,
   `live_claim()` and `claim()` read `max(claimed_at, claim_renewed_at or 0)`, `audit_resumed()` keeps `claimed_at`); `steps()` text; `audit` ignores rows deferred by memory; `remote-next` asks the
   budget when it is on.
   Check: `scripts/toolkit/tests/pieces/test_account_switch.py` passes with the new cases (large plan in waves, next
   wave from `mine`, budget off unchanged).
-- [ ] 5.2 `account_switch_resume` in `global/hooks/cross-project-message-gate` reads `max(claimed_at, claim_renewed_at or 0)` (task 0.5),
+- [x] 5.2 `account_switch_resume` in `global/hooks/cross-project-message-gate` reads `max(claimed_at, claim_renewed_at or 0)` (task 0.5),
   bounded by `account_switch_ttl_s`.
   Check: `test_cross_project_message_gate.py` passes with «a deferred row is never lost».
-- [ ] 5.3 `account-switch` writes `admission.memory: true` in the switch event when the budget is on; the cold-start
+- [x] 5.3 `account-switch` writes `admission.memory: true` in the switch event when the budget is on; the cold-start
   hold of `global/hooks/fallback-gate` (`cold_start_stopped_task_decision`) applies on every plan while it is set.
   Check: `test_fallback_mode.py` passes with a large-plan switch whose unadmitted session's stopped-task notification
   is held, and the budget-off case unchanged.
-- [ ] 5.4 `global/rules/cambio-de-cuenta.md`: one bullet on the memory admission of the resume (waves, «aplazada:
+- [x] 5.4 `global/rules/cambio-de-cuenta.md`: one bullet on the memory admission of the resume (waves, «aplazada:
   memoria», nothing dropped). Check: `python3 scripts/validate-toolkit.py` passes.
 
 ## 6. End of a fallback episode (D7)

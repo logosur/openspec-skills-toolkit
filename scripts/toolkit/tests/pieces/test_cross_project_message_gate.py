@@ -169,6 +169,44 @@ class CrossProjectGateTest(unittest.TestCase):
         self.assertStale(out)
         self.assertIn('caducó a las', out['permissionDecisionReason'])
 
+    # --- a claim renewed while rows wait for memory (D7): a deferred row is never lost ---------------------------
+
+    def test_a_renewed_claim_keeps_its_window_open_for_a_row_that_waited_for_memory(self):
+        self.event(claimed_at=time.time() - 40 * 60, claim_renewed_at=time.time() - 5 * 60)
+        self.assertAllowed(self.send())
+
+    def test_a_renewal_that_is_itself_older_than_the_window_does_not_reopen_it(self):
+        self.event(claimed_at=time.time() - 70 * 60, claim_renewed_at=time.time() - 31 * 60)
+        out = self.send()
+        self.assertStale(out)
+        self.assertIn('caducó a las', out['permissionDecisionReason'])
+
+    def test_a_renewal_never_outlives_the_switch_itself(self):
+        self.event(at=time.time() - 7 * 3600, claimed_at=time.time() - 40 * 60, claim_renewed_at=time.time() - 60)
+        self.assertStale(self.send())
+
+    def test_a_renewal_does_not_make_another_session_the_claimant(self):
+        self.event(claimed_by=OTHER, claimed_at=time.time() - 40 * 60, claim_renewed_at=time.time() - 60)
+        self.assertStale(self.send())
+
+    def test_a_renewal_dated_in_the_future_or_of_the_wrong_type_renews_nothing(self):
+        for bad in (time.time() + 3600, 'now', True, None):
+            self.event(claimed_at=time.time() - 40 * 60, claim_renewed_at=bad)
+            self.assertStale(self.send())
+            with open(os.path.join(self.state, 'decisions.log'), 'w'):
+                pass
+
+    def test_the_row_that_waited_is_still_listed_and_gets_its_text_in_the_later_wave(self):
+        # a row deferred by memory stays in the list with its flags; the gate looks only at the claim and the list
+        self.event()
+        with open(os.path.join(self.switch, 'event.json')) as fh:
+            data = json.load(fh)
+        data['sessions'][0].update(resume_deferred=True, resume_why='memoria')
+        data['admission'] = {'memory': True}
+        with open(os.path.join(self.switch, 'event.json'), 'w') as fh:
+            json.dump(data, fh)
+        self.assertAllowed(self.send())
+
     def test_finished_event_is_denied(self):
         self.event(done=True)
         self.assertStale(self.send())
