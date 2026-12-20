@@ -1285,8 +1285,9 @@ def scan_unwrapped():
 
 def scan_app_leftovers():
     """The processes of each `leftover` app cgroup (design D1: app processes of an earlier instance, none of the live
-    one), one orphan item per cgroup with its kill line. They never take a slot (`counted` false) and nothing stops them
-    on its own: a leftover may be the developer's. [] when the cgroup tree cannot be found."""
+    one), one orphan item per cgroup with its pids and cgroup, and no kill line (`stoppable` false: it may be a shared
+    server another session still uses). They never take a slot (`counted` false) and nothing stops them on its own.
+    [] when the cgroup tree cannot be found."""
     found = []
     for group in app_cgroups():
         if group['role'] != 'leftover' or not group['procs']:
@@ -1304,7 +1305,10 @@ def scan_app_leftovers():
         found.append({'pid': pids[0], 'pids': pids, 'ppid': _parent_pid(pids[0]), 'orphan': True, 'app_leftover': True,
                       'kind': 'app-leftover', 'pool': CPU_POOL, 'weight': 1, 'cgroup': group['unit'],
                       'reason': f'proceso de una instancia anterior de la app, en el cgroup {group["unit"]}; no se para '
-                                'solo: puede ser de alguien, comprueba antes que nada lo usa',
+                                'solo: puede ser un servidor compartido',
+                      # nothing can tell yet that no session uses it (a session process whose main died would be the one
+                      # case that can): so no kill line is offered
+                      'stoppable': False,
                       'argv': _argv_of(pids[0]) or ['?'], 'cwd': cwd, 'rss_kib': rss, 'cpu_pct': round(cpu, 1),
                       'counted': False})
     return found
@@ -3527,9 +3531,12 @@ def holder_text(entry):
 def unwrapped_text(item):
     if item.get('app_leftover'):
         pids = item['pids']
-        return (f'pid {" ".join(map(str, pids))} [app] RESTO de la instancia anterior de la app ({len(pids)} proceso(s), '
-                f'{gib(item.get("rss_kib"))}, cgroup {item["cgroup"]}): ya no cuenta como app y no ocupa hueco. '
-                f'Si nadie lo usa, se puede parar con `kill {" ".join(map(str, pids))}`. {item["argv"][-1][-110:]}')
+        head = (f'pid {" ".join(map(str, pids))} [app] RESTO de la instancia anterior de la app ({len(pids)} proceso(s), '
+                f'{gib(item.get("rss_kib"))}, cgroup {item["cgroup"]}): ya no cuenta como app y no ocupa hueco. ')
+        if item.get('stoppable'):
+            return head + f'Si nadie lo usa, se puede parar con `kill {" ".join(map(str, pids))}`. {item["argv"][-1][-110:]}'
+        return head + ('Puede ser un servidor que otra sesión sigue usando, así que no se ofrece pararlo y no se para solo. '
+                       f'{item["argv"][-1][-110:]}')
     if item.get('orphan'):
         pids = item.get('pids') or [item['pid']]
         small = '' if item.get('counted', True) else ' Pequeño y quieto: se lista, pero no ocupa hueco.'

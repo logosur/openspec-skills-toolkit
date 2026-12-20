@@ -354,7 +354,7 @@ class AppLeftoverScanTest(OrphanTestCase):
         self.fake_process(sleeper.pid, self.OLD, start=100)   # started long before the live main process
         return sleeper.pid
 
-    def test_the_processes_of_a_leftover_cgroup_are_listed_with_their_kill_line(self):
+    def test_the_processes_of_a_leftover_cgroup_are_listed_without_a_kill_line(self):
         pid = self.scene()
         out = self.hj('scan', '--json')
         self.assertEqual(out.returncode, 0, out.stderr)
@@ -365,8 +365,15 @@ class AppLeftoverScanTest(OrphanTestCase):
         self.assertFalse(found[0]['counted'])
         text = self.hj('scan').stdout
         line = next(line for line in text.splitlines() if 'RESTO' in line)
-        self.assertIn(f'kill {pid}', line)
+        self.assertIn(f'pid {pid} ', line)
+        self.assertIn('cgroup app-com.anthropic.Claude-1111.scope', line)
         self.assertIn('no ocupa hueco', line)
+        # it may be a server another session still uses: no kill line is offered, and the text says why
+        self.assertNotIn('kill', line)
+        self.assertIn('servidor que otra sesión sigue usando', line)
+        self.assertIn('no se para solo', line)
+        self.assertFalse(found[0]['stoppable'])
+        self.assertNotIn('kill', found[0]['reason'])
 
     def test_nothing_is_listed_when_the_old_cgroup_holds_no_process_of_the_app(self):
         self.scene(leftover=False)
