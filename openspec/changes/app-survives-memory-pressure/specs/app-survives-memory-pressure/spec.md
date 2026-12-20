@@ -404,12 +404,12 @@ list directly.
 
 ### Requirement: Revival and Remote Control wakes draw from the same budget
 
-With the budget on, `supervisor-lock revive` and `supervisor-lock rc` SHALL submit each planned target, after their
-existing memory gate and cap, to `wake-admit --source revive|rc`. A target not granted SHALL be deferred as
-`memory_gate.trim` defers: its entry restored, no attempt spent, one `DEFER` line; a deferral SHALL never reach GIVEUP
-or the developer.
+With the budget on, `supervisor-lock revive` and `supervisor-lock rc` SHALL submit each planned target that is cold (no
+live process) to `wake-admit --source revive|rc`, after their memory gate and cap. A live target SHALL neither ask nor
+spend a grant. A target not granted SHALL be deferred like `memory_gate.trim` does: entry restored, no attempt spent,
+one `DEFER` line, never GIVEUP.
 
-**Detector**: the planning pass of `revival.py` and `rc.py`.
+**Detector**: the planning pass of `revival.py` and `rc.py`, and `cold_wake.py`.
 **Signal**: `DEFER … wake budget` lines and `heavy-job wakes`.
 **Gate**: the budget.
 **Test**: `test_supervisor_memory_gate.py` and `test_remote_control_always.py`.
@@ -420,6 +420,13 @@ or the developer.
 - **THEN** two are named, three are `DEFER` with their attempts unchanged, and the next pass after the window names the
   next two
 
+#### Scenario: a live target does not spend a turn
+- **GIVEN** the budget granting two, five cold sessions cut by an API error and one session that still has a process and
+  is also named
+- **WHEN** a revive pass plans
+- **THEN** the live one is named without being asked to the budget, the two grants go to cold sessions, and the other
+  three cold ones are `DEFER` with their attempts unchanged
+
 ### Requirement: A cold wake without a grant is refused at the sender
 
 With the budget on, `cross-project-message-gate` SHALL deny a message to a local app session with no live process
@@ -427,7 +434,7 @@ unless the ledger holds a grant for it younger than `grant_valid_min`, naming th
 recipient and a turn the developer drives SHALL not be gated by this rule, which SHALL run after the gate's existing
 verdicts and never allow what they deny.
 
-**Detector**: the gate's recipient resolution (`registry()`, alive by pid).
+**Detector**: the gate's recipient resolution (`registry()`) and `cold_wake.alive()`.
 **Signal**: the denial text.
 **Gate**: this rule.
 **Test**: `test_cross_project_message_gate.py`, fake ledger and registry.

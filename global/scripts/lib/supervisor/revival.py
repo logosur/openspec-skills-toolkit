@@ -12,7 +12,7 @@ import time
 import traceback
 
 from . import (
-    app_death, census, lint, lock as lock_mod, memory_gate, projects, providers, reports, settings, subprojects, transcripts,
+    app_death, census, cold_wake, lint, lock as lock_mod, memory_gate, projects, providers, reports, settings, subprojects, transcripts,
     unattended, util, wake_budget,
 )
 
@@ -1011,7 +1011,9 @@ def cmd_revive(args):
                 targets = targets[:switch_cap]
             # last, the cold-wake budget of the machine (heavy-job wake-admit), after the memory gate and the caps: a target
             # it does not grant is put back exactly like a trimmed one, so a deferral never spends an attempt
-            granted = wake_budget.admit('revive', [t['session_id'] for t in targets])
+            # only a cold start spends the budget: a notice to a session that has a process asks for nothing
+            cold = set(cold_wake.cold_only([t['session_id'] for t in targets]))
+            granted = wake_budget.admit('revive', [t['session_id'] for t in targets if t['session_id'] in cold])
             if granted is not None:
                 for target in [t for t in targets if granted.get(t['session_id'])]:
                     memory_gate._restore(target, data, before, lines,

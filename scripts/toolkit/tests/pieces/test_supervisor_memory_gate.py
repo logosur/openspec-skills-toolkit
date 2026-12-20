@@ -437,7 +437,7 @@ class WakeBudgetTest(MemoryGateTest):
         self.window(0)
         for n in range(5):
             self.session(f'local_w{n}', f'cli-w{n}', self.repo(f'proj-{n}'), f'proj-{n} \u00b7 tarea',
-                         [self.error(300 + 60 * n)])
+                         [self.error(300 + 60 * n)], live=False)   # a cut session whose process is gone: a cold start
 
     def window(self, grants):
         with open(self.left, 'w') as fh:
@@ -474,6 +474,31 @@ class WakeBudgetTest(MemoryGateTest):
                 return fh.read()
         except OSError:
             return ''
+
+    def test_a_live_target_neither_asks_for_a_turn_nor_spends_one(self):
+        # a session that still has a process is cut by the API too: the notice starts nothing, so the budget is not asked
+        self.session('local_live', 'cli-live', self.repo('proj-live'), 'proj-live \u00b7 tarea', [self.error(200)])
+        self.window(2)
+        out = self.budget_plan()
+        named = [t['session_id'] for t in out['targets']]
+        self.assertIn('local_live', named, out)
+        self.assertEqual(len(named), 3, 'the live one and the two cold ones the window grants')
+        asked = self.wake_calls_text()
+        self.assertNotIn('local_live', asked)
+        with open(self.left) as fh:
+            self.assertEqual(fh.read(), '0', 'the two grants went to cold sessions only')
+        self.assertEqual(self.revive_state()['apierr:local_live']['attempts'], 1)
+
+    def test_a_cold_target_without_a_grant_is_put_back_without_spending_an_attempt(self):
+        self.window(0)
+        self.session('local_live', 'cli-live', self.repo('proj-live'), 'proj-live \u00b7 tarea', [self.error(200)])
+        out = self.budget_plan()
+        self.assertEqual([t['session_id'] for t in out['targets']], ['local_live'], out)
+        deferred = [n for n in out['notes'] if n.startswith('DEFER ') and 'wake budget' in n]
+        self.assertEqual(len(deferred), 5, out['notes'])
+        self.assertTrue(all('no attempt spent' in n for n in deferred), deferred)
+        state = self.revive_state()
+        self.assertEqual({k: e.get('attempts', 0) for k, e in state.items() if k != 'apierr:local_live'}, {})
 
     def test_budget_off_or_absent_changes_nothing(self):
         self.assertEqual(len(self.plan()['targets']), 5, 'the default of the suites is off')

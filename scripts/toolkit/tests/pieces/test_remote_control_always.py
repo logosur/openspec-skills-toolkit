@@ -484,6 +484,34 @@ class LostAndAdmissionTest(SignalAndGateTest):
         self.assertEqual([sid for sid in ('local_closer', 'local_child') if again[sid]['deferred'] is None],
                          ['local_closer', 'local_child'], again)
 
+    def test_a_session_with_a_process_asks_the_budget_for_nothing_and_spends_nothing(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=5)
+        self.fake_wake_budget(1)
+        self.off('local_box', 20)     # off, but its process is alive: switching it on starts nothing
+        self.off('local_child', 20)
+        self.kill('local_child')
+        self.settled()
+        self.wait()
+        with open(self.wake_log) as handle:
+            asked = handle.read()
+        self.assertIn('--target local_child', asked)
+        self.assertNotIn('local_box', asked)
+        with open(self.wake_left) as handle:
+            self.assertEqual(handle.read(), '0', 'the single grant went to the cold session')
+        self.assertIsNone(self.rc_rows()['local_child']['deferred'])
+
+    def test_a_cold_session_without_a_grant_is_deferred_and_a_live_one_is_not_touched(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=5)
+        self.fake_wake_budget(0)
+        self.off('local_box', 20)
+        self.off('local_child', 20)
+        self.kill('local_child')
+        self.settled()
+        self.wait()
+        rows = self.rc_rows()
+        self.assertEqual(rows['local_child']['deferred'], 'memory')
+        self.assertIsNone(rows['local_box']['deferred'])
+
     def test_the_cap_is_kept_across_calls_in_the_same_pass(self):
         self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=1)
         self.fake_heavy_job(0)

@@ -246,8 +246,15 @@ Options compared (what each costs and what dies in the app's place):
   until `NONE` instead of messaging the `held` list directly. A held session that already has a live process (it was
   woken by the developer) is skipped as settled.
 - **Revival and Remote Control (`revival.py`, `rc.py`).** After the existing memory gate and cap, each planned target
-  is submitted to `wake-admit --source revive|rc`; a target not granted is deferred exactly as `memory_gate.trim` does
-  (entry restored, no attempt spent, a `DEFER` line), so a deferral never reaches GIVEUP or the developer.
+  **that is cold** is submitted to `wake-admit --source revive|rc`; a target not granted is deferred exactly as
+  `memory_gate.trim` does (entry restored, no attempt spent, a `DEFER` line), so a deferral never reaches GIVEUP or the
+  developer. The budget is for cold wakes (D6): a notice to a session that has a process (a skill-reload or report
+  notice to a live supervisor, an API-error retry of a session that kept its process) starts nothing, so it neither
+  asks for a grant nor spends one, and cannot delay a session that is cold.
+- **One definition of cold (`lib/supervisor/cold_wake.py`).** A session is warm when a CLI registry record names it by
+  `sessionId` or `hostSessionId` and `census.process_alive` is true for that record (the pid exists and, when the record
+  carries `procStart`, started at that time); everything else is cold. `revival.py`, `rc.py` and the gate of D8 use the
+  same `alive()` test, so the three can never disagree about which sessions the budget covers.
 
 ## D8 — The gate at the sender (`cross-project-message-gate`)
 
@@ -256,7 +263,7 @@ Options compared (what each costs and what dies in the app's place):
   way to get a grant: `account-switch mine` for a resume, `supervisor-lock wake-next` for a held session, `heavy-job
   wake-admit --source manual --target <id>` otherwise.
 - Cold means: `resolve()` finds the recipient as a local app session (a CLI registry row or an app session record)
-  and no row of it has a live pid. A recipient that `resolve()` returns as «not a local peer» (a subagent continued
+  and no row of it has a live process (`cold_wake.alive()`, the definition shared with D7). A recipient that `resolve()` returns as «not a local peer» (a subagent continued
   with `SendMessage`, a teammate, a remote or cloud session) is never cold: the rule must not break subagent
   follow-ups.
 - Not gated: a recipient with a live process (no cold start), a recipient that is not a local session, a turn the

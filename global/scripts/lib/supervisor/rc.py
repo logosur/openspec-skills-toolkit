@@ -45,7 +45,7 @@ import subprocess
 import sys
 import time
 
-from . import census, lock as lock_mod, providers, settings, subprojects, titles, util, wake_budget
+from . import census, cold_wake, lock as lock_mod, providers, settings, subprojects, titles, util, wake_budget
 
 
 STOP_BLOCKS_MAX = 2                   # Stop blocks naming one session within `rc_block_window_min` minutes
@@ -525,7 +525,9 @@ def admit(rows, now=None, key=None, hook=False):
     if granted:
         # last, the cold-wake budget of the machine (heavy-job wake-admit): a wake it does not grant is deferred as
         # `memory` and gives its place in the pass back, so the next pass asks again and nothing is refused
-        answer = wake_budget.admit('rc', [r['session_id'] for r in granted],
+        # only a cold start spends the budget: a session that got a process since the census asks for nothing
+        cold = set(cold_wake.cold_only([r['session_id'] for r in granted]))
+        answer = wake_budget.admit('rc', [r['session_id'] for r in granted if r['session_id'] in cold],
                                    timeout=HOOK_MEMORY_TIMEOUT_S if hook else None)
         refused = {sid for sid, reason in (answer or {}).items() if reason}
         if refused:

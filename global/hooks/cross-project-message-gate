@@ -1079,6 +1079,16 @@ def wake_ledger() -> str:
     return os.path.join(path, "wakes.json")
 
 
+def cold_wake_alive(rows) -> bool:
+    """Whether any of these registry rows has a live process: the one definition of «warm» of supervisor/cold_wake.py,
+    which revive and the Remote Control admission use too. Without that library, the row's own pid check."""
+    try:
+        from supervisor import cold_wake
+        return cold_wake.alive(rows)
+    except ImportError:
+        return any(r["_alive"] for r in rows)
+
+
 def cold_recipient(to: str, tool: str, own_sid: str):
     """(ids, label) of a recipient that is a local app session with no live process, else None. `ids` are every id the
     session answers to, local id first: the ledger may hold its grant under any of them. A recipient with a live row in
@@ -1090,7 +1100,7 @@ def cold_recipient(to: str, tool: str, own_sid: str):
     by_id = [r for r in rows if to in (r.get("sessionId"), r.get("hostSessionId"))]
     name = REF.sub("", to)
     found = by_id or [r for r in rows if r.get("name") == name]
-    if any(r["_alive"] for r in found):
+    if cold_wake_alive(found):
         return None
     ids = [to]
     for row in found:
