@@ -23,11 +23,12 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
   (D1 rule, by hand with `/proc`) and their parents; at the next real app death, before `app-relaunch` reaps anything,
   list the session CLIs and MCP servers whose app main is gone. Write it to `evidence/feasibility.md`. Settles nothing
   blocking (D3 reaps either way); it records whether orphans are common.
-- [ ] 0.3 **The call and its properties on a throwaway tree.** Start `sh -c 'sleep 300 & sleep 300'` from the test,
+- [x] 0.3 **The call and its properties on a throwaway tree.** Start `sh -c 'sleep 300 & sleep 300'` from the test,
   adopt both pids into `claude-session-probe-<epoch>.scope` in `app.slice` with `busctl --user call … StartTransientUnit`
   (`PIDs`, `Slice`, `MemoryHigh`, `CollectMode=inactive-or-failed`), read back `memory.high` and `/proc/<pid>/cgroup`,
   stop the unit by its name and check it is gone. Record the exact argv in `design.md` D2. Check: the real-syscall test
-  of task 2.1 reproduces it.
+  of task 2.1 reproduces it (run by hand on 2026-12-20, argv in D2, evidence in `evidence/feasibility.md`; the
+  reproduction by the test itself is checked in task 2.1).
 - [ ] 0.4 **UNKNOWN — a cloud machine for oomd under pressure.** Find out whether a cloud runner of this repository has
   a user manager, PSI and `systemd-oomd` (`cloud-tests` recipe, a probe suite that only prints `oomctl dump` and
   `/proc/pressure/memory`). If yes, add a `stress`-like suite that checks oomd picks a session scope before an avoided

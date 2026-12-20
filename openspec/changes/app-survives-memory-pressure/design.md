@@ -97,6 +97,20 @@ and no machine, project, pid or account is named: the toolkit names none.
   `app.slice`, adopting those pids, with `MemoryHigh` only when D4 sets one. Call: `busctl --user call
   org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager StartTransientUnit …` (the binary
   is `$HEAVY_JOB_BUSCTL`; tests use a fake). Processes started later inherit the scope.
+- **The exact argv (FACT, run in task 0.3, `evidence/feasibility.md`):**
+
+  ```
+  $HEAVY_JOB_BUSCTL --user call org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager \
+    StartTransientUnit 'ssa(sv)a(sa(sv))' <unit>.scope fail <N> \
+    PIDs au <n> <pid>… Description s <text> Slice s app.slice [MemoryHigh t <bytes>] CollectMode s inactive-or-failed 0
+  ```
+
+  `<N>` is the number of properties (4, or 5 with `MemoryHigh`); the final `0` is the empty `aux` array. Mode `fail`, so
+  a second call with the same name is an error, not a replacement. The reply is a job path; **the processes arrive in the
+  new cgroup a moment after the reply** (read at once they still showed the old one, about a second later the new one),
+  so a check polls for about two seconds. A pid that does not exist makes the whole call fail with exit 1 and creates
+  nothing. Only the pids listed move (not their parents). Stopping the unit by its exact name kills what is inside and
+  removes the unit.
 - It records `{unit, session, cli_pid, app_main_pid, created}` in `$HEAVY_JOB_DIR/session-scopes.json` (under its lock)
   and one log line; a failure is one log line and the session stays where it was (fail open).
 - `heavy-job session-scope --list [--json]` shows each recorded scope: alive, its session, its size, its pressure.
