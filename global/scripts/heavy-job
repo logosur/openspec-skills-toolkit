@@ -268,6 +268,9 @@ Usage:
   heavy-job memory [--need PCT] [--wait [--max-wait S] [--interval S]] [--json] [--brief]
       Is there room for a memory-hungry local step that is not one job (opening several local sessions, a local
       load)? See "Memory admission" below. Exit 0 GO, 75 WAIT, 3 UNKNOWN.
+  heavy-job wake-admit --source NAME --target ID... [--json]
+      May these sessions with no live process be woken now? See "Cold-wake budget" below. Exit 0 all granted, 75 otherwise.
+  heavy-job wakes [--json]         the budget's window, the grants still warming up and the last refusals
 
 Memory admission (`memory`): the verdict uses two percentages and nothing else. GO when MemAvailable, as a share of
 MemTotal, is at least PCT (what the step will use, a share of the total RAM) plus `memory_reserve_pct` (config, 15),
@@ -293,6 +296,19 @@ parent does not reap them). `--need` outside 0-100, or need + reserve above 100 
   4. `--max-wait` expired (75) with the audit saying the wait is justified: the session does not wait without end; it
      decides with its documented sources and, if they do not settle it, its decision panel.
   5. UNKNOWN (3): no verdict; the step is not taken as if it were GO.
+
+Cold-wake budget (`wake-admit`, `wakes`; config `wake_budget`, off by default): a cold wake is a message or notice that makes
+a session with no live process start one, and starting one costs memory a little later than it is admitted (its MCP
+servers spend seconds of CPU and grow for minutes). Every waker asks ONE ledger before it wakes anybody:
+`heavy-job wake-admit --source NAME --target ID...` answers `GRANT` or `WAIT <budget|memory|cooldown>` per target in the order
+given (put supervisors first) and exits 0 only when all were granted (75 otherwise). Rules, in order, under a lock on
+$HEAVY_JOB_DIR/wakes.json: a target granted less than `grant_valid_min` (10) ago is granted again and spends nothing; at most
+`per_window` (2) grants in the last `window_min` (2) minutes, and at most `cooldown_per_window` (1) for `cooldown_min` (30)
+after `app-relaunch` recorded that the out-of-memory killer closed the app; and `memory --need` for `need_pct` (3) times
+(grants younger than `warmup_s` (120) + 1) must answer GO, UNKNOWN never does. `wakes [--json]` shows the window, the grants
+still warming up and the last refusals with their reasons. `wake_budget.enabled` false (the default): every target is
+granted with the reason `off`, nothing is read or written. Tests: $HEAVY_JOB_WAKE_NOW (an epoch) replaces the clock and
+$APP_RELAUNCH_HOME names the state directory of `app-relaunch` where the cooldown reads its deaths.
 
 Exit codes: 0 ok (`memory`: GO), 2 usage error, 70 an import of the script failed twice (half-done install; for a detached job `wait` also gives 70 to a runner that died), 3 `memory` could not read the memory (UNKNOWN), 77 an app build (the command produces an APK, AAB, IPA or native app) in a project
 that is not excluded from the cloud: apps are built in the cloud (`cloud-tests build`), never on this machine, 76 the same
@@ -364,6 +380,7 @@ try:
     )
     import heavy_job_history as history
     import heavy_job_policy as policy
+    import heavy_job_wakes as wake_budget
 except ImportError as _import_error:
     if __name__ != '__main__':
         raise                       # a test or the gate that loads this file as a module sees the error unchanged
@@ -4157,6 +4174,106 @@ def cmd_memory(args):
 
 
 # --------------------------------------------------------------------------------------------------------
+# Cold-wake budget (change app-survives-memory-pressure, design D6): lib/heavy_job_wakes.py has the rules
+# --------------------------------------------------------------------------------------------------------
+
+_WAKE_WARNED = set()
+WAKE_WAIT_EXIT = 75
+
+
+def wake_settings():
+    """The `wake_budget` object of the config piece, each key checked (a wrong value keeps its default with one stderr
+    line per process). `enabled` false is the default: every wake is granted and nothing is written."""
+    raw = _load_raw_config('heavy-job')
+    values, warnings = wake_budget.settings(raw.get('wake_budget') if isinstance(raw, dict) else None)
+    for line in warnings:
+        if line not in _WAKE_WARNED:
+            _WAKE_WARNED.add(line)
+            print(f'heavy-job: {line}', file=sys.stderr)
+    return values
+
+
+def wake_now():
+    """The clock of the budget; $HEAVY_JOB_WAKE_NOW (an epoch) replaces it in tests."""
+    try:
+        return float(os.environ['HEAVY_JOB_WAKE_NOW'])
+    except (KeyError, ValueError):
+        return time.time()
+
+
+def wake_memory_go(need_pct):
+    """True only when `heavy-job memory --need need_pct` would answer GO; UNKNOWN and WAIT are both false."""
+    result = memory_verdict(read_meminfo(), read_pressure(), need_pct, memory_settings())
+    return result['verdict'] == 'GO'
+
+
+def wake_cooldown(cfg, now):
+    """(active, until): whether `app-relaunch` recorded an oomd kill of the app less than `cooldown_min` ago."""
+    last = wake_budget.last_oomd_death()
+    if last is None or cfg['cooldown_min'] <= 0:
+        return False, None
+    until = last + cfg['cooldown_min'] * 60
+    return 0 <= now - last < cfg['cooldown_min'] * 60, until
+
+
+WAKE_REASON_TEXT = {'budget': 'ya se han despertado las permitidas en esta ventana',
+                    'memory': 'no hay memoria para otro despertar (aún se están arrancando los anteriores)',
+                    'cooldown': 'la app se cerró por falta de memoria hace poco: se despierta más despacio',
+                    'reused': 'ya concedida hace poco', 'ok': 'concedida', 'off': 'el presupuesto está apagado'}
+
+
+def cmd_wake_admit(args):
+    """Ask the cold-wake budget for each target in order: `GRANT` or `WAIT <budget|memory|cooldown>`, exit 0 only when
+    every target was granted (75 otherwise). Off (the default): all granted with reason `off`, nothing read or written."""
+    cfg = wake_settings()
+    now = wake_now()
+    if not cfg['enabled']:
+        results = wake_budget.admit('', args.source, args.target, cfg, wake_memory_go, now=now)
+    else:
+        active, _until = wake_cooldown(cfg, now)
+        path = wake_budget.ledger_path(state_dir())
+        results = wake_budget.admit(path, args.source, args.target, cfg, wake_memory_go, cooldown=active, now=now)
+    waiting = [r for r in results if r['verdict'] != 'GRANT']
+    if args.json:
+        print(json.dumps({'enabled': cfg['enabled'], 'source': args.source, 'results': results,
+                          'all_granted': not waiting}, indent=2))
+    else:
+        for r in results:
+            print(f'{r["target"]} GRANT ({r["reason"]})' if r['verdict'] == 'GRANT'
+                  else f'{r["target"]} WAIT {r["reason"]}: {WAKE_REASON_TEXT[r["reason"]]}')
+    return WAKE_WAIT_EXIT if waiting else 0
+
+
+def cmd_wakes(args):
+    """Show the budget: the window, the grants still warming up and the last refusals with their reasons."""
+    cfg = wake_settings()
+    now = wake_now()
+    active, until = wake_cooldown(cfg, now) if cfg['enabled'] else (False, None)
+    path = wake_budget.ledger_path(state_dir()) if cfg['enabled'] else ''
+    report = wake_budget.status(path, cfg, until if active else None, now) if cfg['enabled'] else {
+        'enabled': False, 'per_window': cfg['per_window'], 'window_min': cfg['window_min'], 'used_in_window': 0,
+        'in_flight': [], 'cooldown_until': None, 'cooldown_per_window': cfg['cooldown_per_window'], 'grants': [],
+        'refusals': []}
+    if args.json:
+        print(json.dumps(report, indent=2))
+        return 0
+    if not report['enabled']:
+        print('Presupuesto de despertares: apagado (wake_budget.enabled en la pieza heavy-job): se concede todo.')
+        return 0
+    print(f'Presupuesto de despertares: {report["used_in_window"]} de {report["per_window"]} en los últimos '
+          f'{cfg["window_min"]:g} min; {len(report["in_flight"])} arrancando todavía (calentamiento {cfg["warmup_s"]:g} s).')
+    if report['cooldown_until']:
+        left = max(1, int((report['cooldown_until'] - now) / 60 + 0.999))
+        print(f'Enfriamiento tras un cierre por falta de memoria: {left} min más, a {cfg["cooldown_per_window"]} por ventana.')
+    for g in report['in_flight']:
+        print(f'  en vuelo: {g["target"]} (pedido por {g.get("source", "?")}, hace {int(now - g["at"])} s)')
+    for r in report['refusals'][-5:]:
+        print(f'  esperó: {r.get("target", "?")} ({r.get("reason", "?")}, pedido por {r.get("source", "?")}, '
+              f'hace {int(now - r["at"])} s)')
+    return 0
+
+
+# --------------------------------------------------------------------------------------------------------
 # Acquire / run / hold
 # --------------------------------------------------------------------------------------------------------
 
@@ -6320,6 +6437,14 @@ def build_parser():
     p.add_argument('--json', action='store_true')
     p.add_argument('--brief', action='store_true',
                    help='imprimir el encargo fijo del agente que audita la espera (con --need) y salir')
+    p = sub.add_parser('wake-admit', help='pedir al presupuesto de despertares en frío permiso para despertar sesiones '
+                       'sin proceso: GRANT o WAIT <budget|memory|cooldown> por cada una (0 todas, 75 alguna espera)')
+    p.add_argument('--source', required=True, help='quién pide: account-switch, fallback-end, revive, rc, manual…')
+    p.add_argument('--target', required=True, nargs='+', action='extend', metavar='ID',
+                   help='id de la sesión a despertar; en orden de prioridad (las supervisoras primero)')
+    p.add_argument('--json', action='store_true')
+    p = sub.add_parser('wakes', help='el presupuesto de despertares: la ventana, los que están arrancando y las últimas esperas')
+    p.add_argument('--json', action='store_true')
     p = sub.add_parser('oom-avoid', help='preferencia de systemd-oomd de la app (avoid mientras corre un trabajo); '
                        'desactivada por defecto',
                        description='Preferencia de systemd-oomd de la app (`oom_avoid`, desactivada por defecto).\n\n'
@@ -6380,7 +6505,7 @@ def main(argv=None):
     if args.command == 'run' and args.resumable and not args.detach:
         parser.error('run: --resumable solo vale con --detach (un trabajo atado a una sesión no puede re-encolarse)')
     if args.command in ('status', 'scan', 'memory', 'wait', 'logs', 'stop', 'jobs', 'report', '_detached', 'sample',
-                        'samples', 'oom-avoid', GUARD_COMMAND) and args.cmd:
+                        'samples', 'oom-avoid', 'wake-admit', 'wakes', GUARD_COMMAND) and args.cmd:
         parser.error(f'{args.command}: no admite comando')
     if args.command == 'priority' and args.cmd:
         parser.error('priority: no admite comando')
@@ -6388,6 +6513,7 @@ def main(argv=None):
                 'priority': cmd_priority, 'memory': cmd_memory, 'wait': cmd_wait, 'logs': cmd_logs, 'stop': cmd_stop, 'jobs': cmd_jobs,
                 'report': cmd_report,
                 'sample': cmd_sample, 'samples': cmd_samples, 'oom-avoid': cmd_oom_avoid,
+                'wake-admit': cmd_wake_admit, 'wakes': cmd_wakes,
                 '_detached': cmd_detached_runner, GUARD_COMMAND: cmd_guard}
     try:
         return handlers[args.command](args)

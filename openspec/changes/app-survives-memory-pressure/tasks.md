@@ -77,7 +77,7 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 
 ## 4. The cold-wake budget (D6)
 
-- [ ] 4.1 `heavy-job wake-admit` and `heavy-job wakes` (ledger `wakes.json` under `flock`, window, warm-up, `need ×
+- [x] 4.1 `heavy-job wake-admit` and `heavy-job wakes` (ledger `wakes.json` under `flock`, window, warm-up, `need ×
   in flight`, grant reuse, cool-down read from `app-relaunch` state), config `wake_budget`.
   Check: new `test_heavy_job_wake_budget.py` passes (burst capped, warm-up counted, retry not spent twice, cool-down,
   off writes nothing, UNKNOWN never grants, concurrent calls under the lock grant at most the window).
