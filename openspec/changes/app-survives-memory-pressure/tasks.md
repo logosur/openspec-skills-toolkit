@@ -124,7 +124,7 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 
 ## 8. The gate at the sender (D8)
 
-- [ ] 8.1 Cold-wake rule in `global/hooks/cross-project-message-gate` (after the existing verdicts; cold only for a
+- [x] 8.1 Cold-wake rule in `global/hooks/cross-project-message-gate` (after the existing verdicts; cold only for a
   recipient `resolve()` finds as a local app session with no live pid; warm recipient, subagent, teammate, remote peer,
   developer's turn, budget off and no heavy-job not gated); contract probes in
   `global/contracts/cross-project-message-gate.yaml`.

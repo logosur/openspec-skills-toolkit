@@ -51,10 +51,19 @@ number or the word `no-limit`; any other value is off:
                          because it gives the project more than the machine allows. The machine list remains for a
                          repository the owner cannot write to.
 
-Paths for tests: CROSS_PROJECT_GATE_{STATE,REGISTRY,APP_SESSIONS,CONFIG_DIRS,LOCKS,REVIVE,UPDATED_GLOBS},
+Cold wakes (change app-survives-memory-pressure, D8). With `wake_budget.enabled` in the `heavy-job` config piece (off by
+default) and heavy-job installed, a message the checks above let through is denied when its recipient is a local app
+session with no live process unless the budget's ledger holds a grant for it younger than `grant_valid_min`: the deny
+names `heavy-job wake-admit --source manual --target <id>`, `account-switch mine` and `supervisor-lock wake-next`.
+Never gated: a recipient with a live process, a recipient that is not a local session (a subagent or teammate continued
+with SendMessage, a remote or cloud session), a turn the developer drives in person, and every message while the budget
+is off or heavy-job is absent. The rule only adds a reason to wait; it never allows what the checks above deny.
+
+Paths for tests: CROSS_PROJECT_GATE_{STATE,REGISTRY,APP_SESSIONS,CONFIG_DIRS,LOCKS,REVIVE,UPDATED_GLOBS,HEAVY_JOB},
+HEAVY_JOB_DIR (the ledger), ASK_GATE_PRESENCE_MIN,
 ACCOUNT_SWITCH_STATE, ACCOUNT_SWITCH_PROJECTS, PROJECT_PAUSE_BIN.
 """
-import calendar, glob, hashlib, json, math, os, re, subprocess, sys, time, unicodedata
+import calendar, glob, hashlib, io, json, math, os, re, subprocess, sys, time, unicodedata
 
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'scripts', 'lib'))
 try:
@@ -1043,6 +1052,108 @@ def log(sid: str, action: str, to: str, why: str) -> None:
         pass
 
 
+HEAVY_JOB = os.environ.get("CROSS_PROJECT_GATE_HEAVY_JOB") or os.path.expanduser("~/.claude/scripts/heavy-job")
+
+
+def wake_budget_settings():
+    """The checked `wake_budget` settings of the `heavy-job` piece, or None when the budget is not in use here: off
+    (the default), the library of the ledger missing, or heavy-job not installed."""
+    try:
+        import heavy_job_wakes
+        from toolkit_config import load as load_piece
+    except ImportError:
+        return None
+    if not os.access(HEAVY_JOB, os.X_OK):
+        return None
+    raw = load_piece("heavy-job", {})
+    values, _ = heavy_job_wakes.settings(raw.get("wake_budget") if isinstance(raw, dict) else None)
+    return values if values["enabled"] else None
+
+
+def wake_ledger() -> str:
+    """The ledger file of `heavy-job` (its state directory; not created here)."""
+    path = os.environ.get("HEAVY_JOB_DIR")
+    if not path:
+        run_user = f"/run/user/{os.getuid()}"
+        path = os.path.join(run_user, "heavy-job") if os.path.isdir(run_user) else f"/tmp/heavy-job-{os.getuid()}"
+    return os.path.join(path, "wakes.json")
+
+
+def cold_recipient(to: str, tool: str, own_sid: str):
+    """(ids, label) of a recipient that is a local app session with no live process, else None. `ids` are every id the
+    session answers to, local id first: the ledger may hold its grant under any of them. A recipient with a live row in
+    the registry, one that is not a local session (a subagent, a teammate, a remote peer: `resolve` calls it not a local
+    peer) and one nothing is known about are never cold."""
+    if re.match(r"^uds:.*/(\d+)\.sock$", to):
+        return None
+    rows = registry()
+    by_id = [r for r in rows if to in (r.get("sessionId"), r.get("hostSessionId"))]
+    name = REF.sub("", to)
+    found = by_id or [r for r in rows if r.get("name") == name]
+    if any(r["_alive"] for r in found):
+        return None
+    ids = [to]
+    for row in found:
+        ids += [row.get("hostSessionId"), row.get("sessionId")]
+    records, must_be_session = app_lookup(name, tool, own_sid)
+    for rec in records:
+        ids += [rec.get("sessionId"), rec.get("cliSessionId")]
+    if not found and not (records and must_be_session):
+        return None
+    ids = [i for i in dict.fromkeys(ids) if isinstance(i, str) and i]
+    local = [i for i in ids if LOCAL_ID.match(i)]
+    ordered = local + [i for i in ids if i not in local]
+    return ordered, name
+
+
+def developer_drives(payload: dict, sid: str) -> bool:
+    """Whether the developer is driving this session in person under the ask gate's own rule."""
+    try:
+        from supervisor import ask_gate
+        return bool(ask_gate.present_verdict(payload, sid, time.time(), ask_gate.ask_gate_presence_minutes()))
+    except Exception:
+        return False
+
+
+def cold_wake_deny(payload: dict, to: str, sid: str) -> None:
+    """Deny (write the answer) a message to a cold local session that has no grant in the budget's ledger."""
+    cfg = wake_budget_settings()
+    if cfg is None:
+        return
+    cold = cold_recipient(to, payload.get("tool_name") or "", payload.get("session_id") or "")
+    if cold is None:
+        return
+    ids, label = cold
+    import heavy_job_wakes
+    data = heavy_job_wakes.read(wake_ledger())
+    if any(heavy_job_wakes.valid_grant(data, i, time.time(), cfg) is not None for i in ids):
+        log(sid, "allow-cold-wake-granted", to, "concesión vigente del presupuesto de despertares")
+        return
+    if developer_drives(payload, sid):
+        log(sid, "allow-cold-wake-developer", to, "turno que lleva el desarrollador")
+        return
+    target = ids[0]
+    minutes = cfg["grant_valid_min"]
+    log(sid, "deny-cold-wake", to, f"sin proceso vivo y sin concesión: {label}")
+    json.dump({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": (
+                f"cross-project-message-gate: «{label}» no tiene proceso vivo: este mensaje la arrancaría en frío, y el "
+                "presupuesto de despertares de la máquina (`wake_budget`) no le ha concedido el turno "
+                f"(una concesión vale {minutes:g} minutos). Pide el turno antes de enviar: "
+                f"`~/.claude/scripts/heavy-job wake-admit --source manual --target {target}`; si contesta GRANT, repite "
+                "este mismo envío; si contesta WAIT, vuelve a pedirlo más tarde, sin insistir en bucle. Si es la "
+                "reanudación tras un cambio de cuenta: `~/.claude/scripts/account-switch mine` lleva ese orden; si es una "
+                "sesión que retuvo un episodio del modo de reserva: `~/.claude/scripts/supervisor-lock wake-next`. "
+                "No preguntes al desarrollador por ello."
+            ),
+        },
+        "systemMessage": f"cross-project-message-gate: despertar en frío sin concesión rechazado ({label[:60]})",
+    }, sys.stdout)
+
+
 def dialog_presence_text() -> str:
     """What the deny text adds about an answered dialog; empty while `dialog_presence_min` is off."""
     if DIALOG_PRESENCE_MIN <= 0:
@@ -1053,7 +1164,7 @@ def dialog_presence_text() -> str:
 
 
 # What the run knows before it can fail: the recipient and, once identified, why it is outside the project.
-_RUN = {"sid": "unknown", "to": "", "outside": None}
+_RUN = {"sid": "unknown", "to": "", "outside": None, "payload": None}
 
 
 def main() -> int:
@@ -1088,6 +1199,27 @@ def main() -> int:
 
 
 def _main() -> int:
+    """The existing verdicts (`_decide`), then the cold-wake rule on what they allowed: an allow is an empty answer, so
+    whatever `_decide` writes (a deny, an ask) is passed on untouched and the cold-wake rule only looks at the rest."""
+    real = sys.stdout
+    sys.stdout = captured = io.StringIO()
+    try:
+        code = _decide()
+    finally:
+        sys.stdout = real
+    answer = captured.getvalue()
+    if answer:
+        sys.stdout.write(answer)
+        return code
+    if _RUN["to"] and isinstance(_RUN["payload"], dict):
+        try:
+            cold_wake_deny(_RUN["payload"], _RUN["to"], _RUN["sid"])
+        except Exception as exc:  # the extra rule never breaks a send: it fails open, and says so in the log
+            log(_RUN["sid"], "cold-wake-error", _RUN["to"], type(exc).__name__)
+    return code
+
+
+def _decide() -> int:
     try:
         payload = json.load(sys.stdin)
     except Exception:
@@ -1101,7 +1233,7 @@ def _main() -> int:
     if not to:
         return 0
     sid = payload.get("session_id") or "unknown"
-    _RUN.update(sid=sid, to=to, outside=None)
+    _RUN.update(sid=sid, to=to, outside=None, payload=payload)
     transcript = payload.get("transcript_path") or ""
     mine = project_root(payload.get("cwd") or os.getcwd())
 
