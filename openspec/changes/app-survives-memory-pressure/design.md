@@ -198,6 +198,26 @@ Options compared (what each costs and what dies in the app's place):
   granted row inside the renewed window, always within `account_switch_ttl_s`. A claimant that leaves hands over as
   today (`release`, the revive task's rescue). `remote-next` asks the budget instead of its own memory check when the
   budget is on; its per-pass caps stay as an upper bound.
+- **The claim window of a resume (FACT, read in task 0.5).** What the window is made of today:
+  - the field is `claimed_at` of the switch event (`event.json`, `SWITCH_EVENT` in the gate), written once, together with
+    `claimed_by`, by `claim()` in `account-switch`;
+  - two checks read it with the same rule, `claim_problem()` in `account-switch` (`mine`, `done`, `release` and the other
+    subcommands, through `holds_claim()`) and `account_switch_resume()` in `cross-project-message-gate` (the «[cambio de
+    cuenta]» text): `0 <= now − claimed_at < CLAIM_WINDOW` (`account_switch_claim_window_s`, 1800 s in both). Both also
+    require the event not to be `done` and younger than `account_switch_ttl_s` counted from `max(at, not_before)`
+    (`event_expired()` in `account-switch`, the inline test in the gate), which is why renewing never goes past the
+    switch's lifetime;
+  - **`claimed_at` has other readers that must not move:** `live_claim()` and `claim()` (a claim younger than `CLAIM_TTL`,
+    15 min, cannot be taken by another session), `audit_resumed()` (activity of every listed session «after the claim»,
+    `since = claimed_at`), and the deadline of the Remote Control loop in `_remote_look()` (`min(remote_loop_at +
+    loop, claimed_at + CLAIM_WINDOW)`).
+  - **Decision for tasks 5.1 and 5.2:** the renewal does not rewrite `claimed_at`. `mine --wait` writes a new field,
+    `claim_renewed_at`, under the lock `claim()` uses, and the two window checks (`claim_problem()`,
+    `account_switch_resume()`) use `max(claimed_at, claim_renewed_at or 0)` as the start of the window. `live_claim()` and
+    the `CLAIM_TTL` test in `claim()` use the same maximum, because a renewal is the proof that the claimant is alive;
+    without it the rescue task could take over a claimant that is still sending waves. `audit_resumed()` and the Remote
+    Control deadline keep reading `claimed_at`: rewriting it would make the audit look only at activity after the last
+    renewal and report the first waves as not resumed.
 - **The receiver-side hold of a switch.** `fallback-gate` already holds, during `resume_admission.cold_start_min` after
   a switch to a small plan, the «stopped» task notifications of sessions that `account-switch` has not admitted yet
   (`cold_start_stopped_task_decision`, reading `admission.low_cap` and `admission.admitted` of the switch event). With
