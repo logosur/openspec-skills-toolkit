@@ -4,6 +4,7 @@ Every run uses a throwaway HOME, its own toolkit config and state paths inside a
 could point at real state removed. None of the optional pieces (account-switch, cloud-tests, project-pause,
 session-nudge, handoff-guard, routines) is present, so these tests also prove that the tool degrades without them.
 """
+import contextlib
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -1171,6 +1172,97 @@ class MachineRoleStandbyTest(TitlesBase):
             self.assertEqual(r.returncode, 0, (raw, r.stderr))
             self.run_cli('release', '--session', 'local_a', '--dir', self.repo_dir)
 
+
+
+class AppDeathWordsTest(TitlesBase):
+    """A supervisor with no process hears why the app closed when `app-relaunch` recorded an out-of-memory kill less than
+    an hour ago (design D9): in the revival text and in the watchdog's notice, in plain words and without codes."""
+
+    def setUp(self):
+        super().setUp()
+        self.notified = os.path.join(self.tmp, 'notified.log')
+        path = os.path.join(self.tmp, 'notify.sh')
+        with open(path, 'w') as fh:
+            fh.write(f'#!/bin/sh\necho "$@" >> {self.notified}\nexit 0\n')
+        os.chmod(path, 0o755)
+        self.relaunch = self.mkdir('app-relaunch')
+        self.env.update(SUPERVISOR_NOTIFY=path, SUPERVISOR_WATCHDOG_CLOUD='0', APP_RELAUNCH_HOME=self.relaunch)
+        self.take_lock()
+        folder = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        for name in os.listdir(folder):
+            lock = os.path.join(folder, name)
+            with open(lock) as fh:
+                owner = json.load(fh)
+            owner['heartbeat'] = '2020-01-01T00:00:00+00:00'
+            with open(lock, 'w') as fh:
+                json.dump(owner, fh)
+
+    def record(self, died_ago=1200, back_ago=900, cause='oomd', unit='app-com.anthropic.Claude-1.scope', by='relaunch'):
+        now = time.time()
+        death = {'at': now - died_ago, 'cause': cause, 'missing_since': now - died_ago + 30}
+        if cause == 'oomd':
+            death['unit'] = unit
+        if back_ago is not None:
+            death.update(back_at=now - back_ago, back_by=by)
+        with open(os.path.join(self.relaunch, 'state.json'), 'w') as fh:
+            json.dump({'deaths': [death]}, fh)
+        return death
+
+    @staticmethod
+    def hhmm(epoch):
+        return time.strftime('%H:%M', time.localtime(epoch))
+
+    def message(self):
+        # a second plan inside the retry window names nobody: forget the first attempt, as a fresh run would see it
+        for name in ('revive.json', 'revive.json.lock'):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(os.path.join(self.home, '.claude', 'supervisor', name))
+        plan = json.loads(self.run_cli('revive', '--json').stdout)
+        self.assertEqual(len(plan['targets']), 1, plan)
+        return plan['targets'][0]['message']
+
+    def test_the_revival_text_says_the_app_closed_for_lack_of_memory_and_came_back(self):
+        death = self.record()
+        text = self.message()
+        self.assertIn(f'La app se cerró por falta de memoria a las {self.hhmm(death["at"])} y se relanzó a las '
+                      f'{self.hhmm(death["back_at"])}; las sesiones vuelven poco a poco.', text)
+        for code in ('oomd', 'app-com.anthropic', '.scope', 'unknown'):
+            self.assertNotIn(code, text)
+
+    def test_the_revival_text_is_what_it_was_without_a_record_a_cause_or_a_recent_death(self):
+        legacy = self.message()
+        self.assertNotIn('falta de memoria', legacy)
+        self.record(cause='unknown')
+        self.assertEqual(self.message(), legacy)
+        self.record(died_ago=2 * 3600, back_ago=2 * 3600 - 300)
+        self.assertEqual(self.message(), legacy)
+        with open(os.path.join(self.relaunch, 'state.json'), 'w') as fh:
+            fh.write('{broken')
+        self.assertEqual(self.message(), legacy)
+
+    def test_a_death_whose_app_is_not_back_yet_says_so(self):
+        death = self.record(back_ago=None)
+        text = self.message()
+        self.assertIn(f'La app se cerró por falta de memoria a las {self.hhmm(death["at"])}; se vuelve a abrir sola', text)
+
+    def test_the_watchdog_notice_names_the_cause_instead_of_asking_to_open_the_app(self):
+        death = self.record()
+        r = self.run_cli('watchdog', '--notify')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(self.notified) as fh:
+            notice = fh.read()
+        self.assertIn(f'La app se cerró por falta de memoria a las {self.hhmm(death["at"])}', notice)
+        self.assertIn('Escribe «reanuda» en la sesión.', notice)
+        self.assertNotIn('¿está abierta la app?', notice)
+        self.assertNotIn('oomd', notice)
+
+    def test_the_watchdog_notice_is_the_old_one_without_the_record(self):
+        r = self.run_cli('watchdog', '--notify')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(self.notified) as fh:
+            notice = fh.read()
+        self.assertIn('¿está abierta la app?', notice)
+        self.assertNotIn('falta de memoria', notice)
 
 
 EAI_AGAIN = "API Error: Can't reach the API server \u2014 check your internet or DNS (EAI_AGAIN)"
