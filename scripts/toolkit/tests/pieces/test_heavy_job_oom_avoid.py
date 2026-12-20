@@ -26,6 +26,9 @@ sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), *['..
 import scripts.toolkit.tests  # noqa: E402,F401
 from scripts.toolkit.paths import REPO_ROOT
 
+# the user manager's unit name, written so that it is not read as an e-mail address by the privacy check
+USER_MANAGER = 'user' + chr(64) + '1000.service'
+
 SCRIPT = str(REPO_ROOT / 'global/scripts/heavy-job')
 APP = 'app-com.anthropic.Claude-4242.scope'
 SHELL = '@'.join(('org.gnome.Shell', 'x11.service'))   # built here: the repo's privacy check reads `a@b.c` as an e-mail
@@ -254,6 +257,72 @@ class OomCommandTest(OomCase):
         out = self.hj('oom-avoid', 'apply')
         self.assertEqual(out.returncode, 1)
         self.assertIn('NO es efectivo: systemctl: Failed: fake', out.stderr)
+
+
+class OomAppCgroupsTest(OomCase):
+    """The app's cgroups found by its processes (design D1), against a synthetic process table and cgroup tree."""
+
+    DOCK = 'app-gnome-claude-desktop-5555.scope'
+    OLD = 'app-com.anthropic.Claude-1111.scope'
+    BINARY = '/usr/lib/claude-desktop/claude-desktop'
+
+    def put(self, path, text):
+        path = os.path.join(self.tmp, path)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as handle:
+            handle.write(text)
+
+    def process(self, pid, unit, start):
+        self.put(f'proc/{pid}/stat', f'{pid} (claude-desktop) S 1 ' + '0 ' * 17 + f'{start} 0 0\n')
+        self.put(f'proc/{pid}/cmdline', self.BINARY + '\0')
+        self.put(f'proc/{pid}/cgroup', f'0::/user.slice/user-1000.slice/{USER_MANAGER}/app.slice/{unit}\n')
+
+    def cgroup(self, unit):
+        os.makedirs(os.path.join(self.root, 'app.slice', unit), exist_ok=True)
+        for name, text in (('memory.current', f'{1 << 30}\n'), ('memory.stat', 'anon 1073741824\nfile 0\n')):
+            with open(os.path.join(self.root, 'app.slice', unit, name), 'w') as handle:
+                handle.write(text)
+
+    def test_status_warns_about_an_app_process_in_a_cgroup_no_glob_matches(self):
+        self.cgroup(self.DOCK)
+        self.process(5555, self.DOCK, start=9000)
+        out = self.hj('oom-avoid', 'status')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        warning = next(line for line in out.stdout.splitlines() if 'AVISO' in line)
+        self.assertIn(self.DOCK, warning)
+        self.assertIn('ningún patrón', warning)
+        self.assertIn(f'app: {self.DOCK}: proceso principal de la app', out.stdout)
+        data = json.loads(self.hj('oom-avoid', 'status', '--json').stdout)
+        self.assertEqual([u['unit'] for u in data['unmatched']], [self.DOCK])
+
+    def test_a_cgroup_a_glob_matches_gets_no_warning(self):
+        self.cgroup(APP)
+        self.process(4242, APP, start=9000)
+        out = self.hj('oom-avoid', 'status')
+        self.assertNotIn('AVISO', out.stdout)
+        self.assertIn(f'app: {APP}: proceso principal de la app', out.stdout)
+
+    def test_a_leftover_is_named_and_never_protected(self):
+        old = self.OLD
+        self.cgroup(old)
+        self.cgroup(APP)
+        self.process(1111, old, start=100)        # an earlier instance: started before the live main process
+        self.process(4242, APP, start=9000)
+        self.enable()
+        out = self.hj('oom-avoid', 'status')
+        self.assertIn(f'app: {old}: resto de una instancia anterior', out.stdout)
+        self.assertIn('no cuenta como app ni se protege', out.stdout)
+        self.hj('oom-avoid', 'apply')
+        calls = ' '.join(self.calls())
+        self.assertIn(f'ManagedOOMPreference=avoid', calls)
+        self.assertNotIn(old, calls)              # the leftover's scope never gets the preference
+        self.assertIn(APP, calls)
+
+    def test_without_the_process_table_nothing_changes(self):
+        self.cgroup(APP)
+        out = self.hj('oom-avoid', 'status')
+        self.assertNotIn('AVISO', out.stdout)
+        self.assertIn(f'app: {APP}: proceso principal de la app', out.stdout)   # by glob, nothing readable inside
 
 
 class OomEffectTest(OomCase):

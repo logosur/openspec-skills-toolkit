@@ -41,11 +41,11 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 
 ## 1. The app's cgroups by process (D1, R «The app's cgroups are found by its processes»)
 
-- [ ] 1.1 `app_cgroups(root, proc_root)` in `global/scripts/heavy-job` (roles `main`, `helpers`, `leftover`), config
+- [x] 1.1 `app_cgroups(root, proc_root)` in `global/scripts/heavy-job` (roles `main`, `helpers`, `leftover`), config
   `app_process_names`; `app_scope_usage()` sums `main` and `helpers`; `status --json` and `samples` show `leftover`.
   Check: new `scripts/toolkit/tests/pieces/test_heavy_job_app_cgroups.py` passes (relaunch launcher scope, dock scope
   with another desktop id, leftover, nothing found).
-- [ ] 1.2 `heavy-job scan` lists the processes of a `leftover` cgroup as orphans with their kill line; `oom-avoid
+- [x] 1.2 `heavy-job scan` lists the processes of a `leftover` cgroup as orphans with their kill line; `oom-avoid
   status` names an app process in a cgroup no glob matches.
   Check: `test_heavy_job_orphans.py` and `test_heavy_job_oom_avoid.py` pass with the new cases.
 

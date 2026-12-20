@@ -380,6 +380,7 @@ except ImportError:
         return dict(defaults or {})
 APP_SCOPE_GLOBS = ['app.slice/app-com.anthropic.Claude-*.scope', 'app.slice/app-gnome-com.anthropic.Claude-*.scope']
 OOM_AVOID_GLOBS = APP_SCOPE_GLOBS + ['session.slice/org.gnome.Shell@*.service']
+APP_PROCESS_NAMES = ['claude-desktop']
 CONFIG = _load_config('heavy-job', {'default_slots': 4, 'reap_grace_s': 10, 'orphan_min_rss_mib': 256,
                                     'orphan_min_cpu_pct': 10, 'memory_reserve_pct': 15,
                                     'memory_psi_some_max_pct': 10, 'memory_top_holders': 10,
@@ -387,7 +388,7 @@ CONFIG = _load_config('heavy-job', {'default_slots': 4, 'reap_grace_s': 10, 'orp
                                     'admission_psi_some_max_pct': 25,
                                     'admission_app_scope_max_pct': 0, 'app_scope_globs': APP_SCOPE_GLOBS,
                                     'samples_max_lines': 5000, 'oom_avoid': False,
-                                    'oom_avoid_globs': OOM_AVOID_GLOBS,
+                                    'oom_avoid_globs': OOM_AVOID_GLOBS, 'app_process_names': APP_PROCESS_NAMES,
                                     'admission_io_full_max_pct': 0, 'admission_disk_min_free_gib': 0,
                                     'admission_disk_min_free_pct': 0, 'admission_io_escape_after_min': 20,
                                     'admission_disk_max_wait_min': 30})
@@ -1278,7 +1279,34 @@ def scan_unwrapped():
         group['pids'].append(pid)
         group['rss_kib'] += rss or 0
         group['cpu_pct'] = round(group['cpu_pct'] + (cpu or 0), 1)
-    return found + scan_orphans()
+    return found + scan_orphans() + scan_app_leftovers()
+
+
+def scan_app_leftovers():
+    """The processes of each `leftover` app cgroup (design D1: app processes of an earlier instance, none of the live
+    one), one orphan item per cgroup with its kill line. They never take a slot (`counted` false) and nothing stops them
+    on its own: a leftover may be the developer's. [] when the cgroup tree cannot be found."""
+    found = []
+    for group in app_cgroups():
+        if group['role'] != 'leftover' or not group['procs']:
+            continue
+        pids = sorted(group['procs'], key=lambda p: proc_starttime(p) or 0)
+        rss = cpu = 0
+        for pid in pids:
+            used, busy = proc_usage(pid)
+            rss += used or 0
+            cpu += busy or 0
+        try:
+            cwd = os.readlink(f'/proc/{pids[0]}/cwd')
+        except OSError:
+            cwd = None
+        found.append({'pid': pids[0], 'pids': pids, 'ppid': _parent_pid(pids[0]), 'orphan': True, 'app_leftover': True,
+                      'kind': 'app-leftover', 'pool': CPU_POOL, 'weight': 1, 'cgroup': group['unit'],
+                      'reason': f'proceso de una instancia anterior de la app, en el cgroup {group["unit"]}; no se para '
+                                'solo: puede ser de alguien, comprueba antes que nada lo usa',
+                      'argv': _argv_of(pids[0]) or ['?'], 'cwd': cwd, 'rss_kib': rss, 'cpu_pct': round(cpu, 1),
+                      'counted': False})
+    return found
 
 
 # --------------------------------------------------------------------------------------------------------
@@ -1946,25 +1974,169 @@ def config_globs(key, default):
     return [v for v in value if isinstance(v, str) and v.strip()] if isinstance(value, list) else list(default)
 
 
-def app_scope_usage(root=None):
-    """The app's scopes under the user's service cgroup (config `app_scope_globs`), summed: {'units', 'current_kib',
-    'anon_kib', 'swap_kib'}, or None when none is found."""
+def app_process_names():
+    """Names (base name of `exe` or of `argv[0]`) of the app's own binary, config `app_process_names`."""
+    value = CONFIG.get('app_process_names', APP_PROCESS_NAMES)
+    names = [v for v in value if isinstance(v, str) and v.strip()] if isinstance(value, list) else []
+    return names or list(APP_PROCESS_NAMES)
+
+
+def _cgroup_rel(line, root):
+    """The cgroup a `/proc/<pid>/cgroup` line (`0::/path`) names, relative to the user's service cgroup `root`
+    (`app.slice/<unit>`), or None. Works with a fake tree, whose paths carry no `user@<uid>.service` segment."""
+    path = line.partition('::')[2].strip() if '::' in line else ''
+    if not path.startswith('/'):
+        return None
+    parts = path.strip('/').split('/')
+    for i, part in enumerate(parts):
+        if part.startswith('user@') and part.endswith('.service'):
+            parts = parts[i + 1:]
+            break
+    return '/'.join(parts) or None
+
+
+def _app_proc_table(proc):
+    """{pid: {'cgroup', 'ppid', 'start', 'argv0', 'exe', 'typed'}} of the processes of this uid under the /proc at
+    `proc` that can be read: one pass, the only /proc scan `app_cgroups` makes."""
+    table = {}
+    uid = os.getuid()
+    try:
+        names = os.listdir(proc)
+    except OSError:
+        return table
+    for name in names:
+        if not name.isdigit():
+            continue
+        base = os.path.join(proc, name)
+        try:
+            if os.stat(base).st_uid != uid:
+                continue
+        except OSError:
+            continue
+        stat = _read_bytes(os.path.join(base, 'stat'))
+        cgroup = _read_bytes(os.path.join(base, 'cgroup'))
+        if not stat or cgroup is None:
+            continue
+        try:
+            rest = stat[stat.rindex(b')') + 2:].split()
+            ppid, start = int(rest[1]), int(rest[19])
+        except (ValueError, IndexError):
+            continue
+        if rest[0] in (b'Z', b'X'):
+            continue
+        argv = [part.decode('utf-8', 'replace') for part in
+                (_read_bytes(os.path.join(base, 'cmdline')) or b'').split(b'\0') if part]
+        if len(argv) == 1 and re.search(r'\s', argv[0]):   # a title the process rewrote (Chromium helpers)
+            try:
+                argv = shlex.split(argv[0])
+            except ValueError:
+                argv = argv[0].split()
+        try:
+            exe = os.readlink(os.path.join(base, 'exe'))
+        except OSError:
+            exe = ''
+        table[int(name)] = {
+            'cgroup': next((c for c in cgroup.decode('utf-8', 'replace').splitlines() if c.startswith('0::')), ''),
+            'ppid': ppid, 'start': start,
+            'argv0': os.path.basename(argv[0]) if argv else '',
+            'exe': os.path.basename(exe.replace(' (deleted)', '')),
+            'typed': any(part.startswith('--type=') for part in argv)}
+    return table
+
+
+def app_cgroups(root=None, proc=None):
+    """Every leaf cgroup of the user's service that is the app's, by its processes and by `app_scope_globs`, each with
+    a role (design D1):
+
+    - `main`: it holds the live app's main process (a process named in `app_process_names` without `--type=`; with
+      several, the newest one is the live instance);
+    - `helpers`: it holds processes of the live instance that are not the main one (descendants of the live main, or
+      named processes started after it), such as the launcher scope of a relaunch;
+    - `leftover`: it holds processes, and none of them belongs to the live instance (an earlier instance's scope; every
+      app cgroup when the app is not running). Never counted in the app's size and never protected.
+
+    A cgroup that only a glob matches and that holds no readable process keeps the old reading (`main`: counted):
+    nothing proves it is not the app's. `root` and `proc` name the cgroup tree and the /proc (tests: a fake pair).
+    Returns a sorted list of {'unit', 'rel', 'dir', 'role', 'by' ('process', 'glob' or both), 'glob' (matched by a
+    glob), 'procs', 'current_kib', 'anon_kib', 'swap_kib'}, [] when the cgroup tree cannot be found."""
     root = root or user_service_cgroup()
     if not root:
+        return []
+    table = _app_proc_table(proc or proc_root())
+    names = set(app_process_names())
+    named = {pid for pid, p in table.items() if p['exe'] in names or p['argv0'] in names}
+    mains = [pid for pid in named if not table[pid]['typed']]
+    live_main = max(mains, key=lambda pid: table[pid]['start']) if mains else None
+    live = set()
+    if live_main is not None:
+        live_start = table[live_main]['start']
+        children = {}
+        for pid, p in table.items():
+            children.setdefault(p['ppid'], []).append(pid)
+        stack = [live_main]
+        while stack:
+            pid = stack.pop()
+            if pid not in live:
+                live.add(pid)
+                stack.extend(children.get(pid, ()))
+        live |= {pid for pid in named if table[pid]['start'] >= live_start}
+    members = {}
+    for pid, p in table.items():
+        rel = _cgroup_rel(p['cgroup'], root)
+        if rel:
+            members.setdefault(rel, []).append(pid)
+    counted_globs, any_globs = set(), set()
+    for key, default, into in (('app_scope_globs', APP_SCOPE_GLOBS, counted_globs), ('oom_avoid_globs', OOM_AVOID_GLOBS, None)):
+        for pattern in config_globs(key, default):
+            for path in glob.glob(os.path.join(root, pattern)):
+                if os.path.isdir(path):
+                    any_globs.add(os.path.relpath(path, root))
+                    if into is not None:
+                        into.add(os.path.relpath(path, root))
+    candidates = {}
+    for rel, pids in members.items():
+        if any(pid in named for pid in pids):
+            candidates[rel] = {'by': {'process'}}
+    for rel in counted_globs:
+        candidates.setdefault(rel, {'by': set()})['by'].add('glob')
+    found = []
+    for rel, info in candidates.items():
+        path = os.path.join(root, rel)
+        if _cgroup_int(path, 'memory.current') is None:
+            continue
+        pids = members.get(rel, [])
+        if live_main in pids:
+            role = 'main'
+        elif any(pid in live for pid in pids):
+            role = 'helpers'
+        elif pids:
+            role = 'leftover'
+        else:
+            role = 'main'   # nothing readable inside: the old reading (a glob match is the app)
+        found.append({'unit': os.path.basename(rel), 'rel': rel, 'dir': path, 'role': role,
+                      'by': sorted(info['by']), 'glob': rel in any_globs, 'procs': sorted(pids),
+                      'app_procs': sorted(pid for pid in pids if pid in named),
+                      'current_kib': (_cgroup_int(path, 'memory.current') or 0) // 1024,
+                      'anon_kib': (_cgroup_stat(path, 'anon') or 0) // 1024,
+                      'swap_kib': (_cgroup_int(path, 'memory.swap.current') or 0) // 1024})
+    return sorted(found, key=lambda item: item['rel'])
+
+
+def app_scope_usage(root=None, groups=None):
+    """The app's cgroups under the user's service cgroup (`app_cgroups`: its processes and `app_scope_globs`), the
+    `main` and `helpers` ones summed: {'units', 'current_kib', 'anon_kib', 'swap_kib', 'cgroups', 'leftover'}, or None
+    when none is found. `leftover` (cgroups that hold only processes of an earlier instance) is reported apart and not
+    summed; `cgroups` lists every role."""
+    groups = app_cgroups(root) if groups is None else groups
+    counted = [g for g in groups if g['role'] in ('main', 'helpers')]
+    if not counted:
         return None
-    units, current, anon, swap = [], 0, 0, 0
-    for pattern in config_globs('app_scope_globs', APP_SCOPE_GLOBS):
-        for path in sorted(glob.glob(os.path.join(root, pattern))):
-            value = _cgroup_int(path, 'memory.current')
-            if value is None:
-                continue
-            units.append(os.path.basename(path))
-            current += value
-            anon += _cgroup_stat(path, 'anon') or 0
-            swap += _cgroup_int(path, 'memory.swap.current') or 0
-    if not units:
-        return None
-    return {'units': units, 'current_kib': current // 1024, 'anon_kib': anon // 1024, 'swap_kib': swap // 1024}
+    return {'units': [g['unit'] for g in counted], 'current_kib': sum(g['current_kib'] for g in counted),
+            'anon_kib': sum(g['anon_kib'] for g in counted), 'swap_kib': sum(g['swap_kib'] for g in counted),
+            'cgroups': [{'unit': g['unit'], 'role': g['role'], 'current_kib': g['current_kib'], 'procs': len(g['procs'])}
+                        for g in groups],
+            'leftover': [{'unit': g['unit'], 'current_kib': g['current_kib'], 'pids': g['procs']}
+                         for g in groups if g['role'] == 'leftover']}
 
 
 def user_pressure():
@@ -2001,6 +2173,7 @@ def pressure_reading(mem_total_kib=None):
     return {'psi_some_avg10': psi['some']['avg10'] if psi else None,
             'psi_full_avg10': (psi.get('full') or {}).get('avg10') if psi else None, 'source': source,
             'app_scope_kib': app_kib, 'app_scope_units': app['units'] if app else [],
+            'app_scope_cgroups': app['cgroups'] if app else [], 'app_scope_leftover': app['leftover'] if app else [],
             'app_scope_pct': round(100.0 * app_kib / total, 1) if app_kib is not None and total else None,
             'psi_max_pct': psi_max, 'app_scope_max_pct': app_max}
 
@@ -2016,8 +2189,11 @@ def pressure_text(reading):
     app_text = (f'{app:g} % de la RAM ({gib(reading["app_scope_kib"])})' if app is not None
                 else 'no encontrada')
     app_rule = f'límite {reading["app_scope_max_pct"]:g} %' if reading['app_scope_max_pct'] > 0 else 'regla desactivada'
-    return (f'Presión de memoria {where} (PSI some avg10): {psi_text}, {psi_rule}; la app: {app_text}, {app_rule}. '
-            'Solo frena a compilar apps y tests.')
+    left = reading.get('app_scope_leftover') or []
+    left_text = (f' Restos de una instancia anterior de la app, que no cuentan: {len(left)} cgroup(s), '
+                 f'{gib(sum(item["current_kib"] for item in left))}.') if left else ''
+    return (f'Presión de memoria {where} (PSI some avg10): {psi_text}, {psi_rule}; la app: {app_text}, {app_rule}.'
+            f'{left_text} Solo frena a compilar apps y tests.')
 
 
 def pressure_block(reading):
@@ -2400,6 +2576,8 @@ def take_sample():
             'swap_used_kib': swap_total - swap_free if swap_total is not None and swap_free is not None else None,
             'app_scope_kib': app['current_kib'] if app else None, 'app_scope_anon_kib': app['anon_kib'] if app else None,
             'app_scope_swap_kib': app['swap_kib'] if app else None,
+            'app_cgroups': [[g['unit'], g['role'], g['current_kib']] for g in app['cgroups']] if app else None,
+            'app_leftover_kib': sum(g['current_kib'] for g in app['leftover']) if app else None,
             'session_procs': procs, 'session_rss_kib': procs_rss,
             'jobs': safe(held_jobs), 'job_scopes': safe(job_scopes)}
 
@@ -2470,7 +2648,10 @@ def summarise_samples(rows, psi_limit):
     io_pct = history.percentiles(io_full)
     disk_gib = [row['disk_home_free_gib'] for row in rows if isinstance(row.get('disk_home_free_gib'), (int, float))]
     disk_pct = [row['disk_home_free_pct'] for row in rows if isinstance(row.get('disk_home_free_pct'), (int, float))]
-    return {'io_full_p50': io_pct['p50'], 'io_full_p90': io_pct['p90'], 'io_full_max': max(io_full) if io_full else None,
+    last_cgroups = next((row['app_cgroups'] for row in reversed(rows) if isinstance(row.get('app_cgroups'), list)), None)
+    leftover = [row['app_leftover_kib'] for row in rows if isinstance(row.get('app_leftover_kib'), (int, float))]
+    return {'app_cgroups_last': last_cgroups, 'app_leftover_max_kib': max(leftover) if leftover else None,
+            'io_full_p50': io_pct['p50'], 'io_full_p90': io_pct['p90'], 'io_full_max': max(io_full) if io_full else None,
             'io_limit_pct': io_limit,
             'io_above_limit_share': round(sum(1 for v in io_full if v > io_limit) / len(io_full), 3)
             if io_full and io_limit > 0 else None,
@@ -2499,6 +2680,11 @@ def cmd_samples(args):
         print(f'Presión (PSI some avg10): máxima {summary["psi_some_max"]:g} %, media {summary["psi_some_avg"]:g} %.')
     if summary['app_scope_max_kib'] is not None:
         print(f'La app: máximo {gib(summary["app_scope_max_kib"])}, media {gib(summary["app_scope_avg_kib"])}.')
+    if summary['app_cgroups_last']:
+        print('Cgroups de la app en la última muestra: ' + '; '.join(
+            f'{unit} ({role}, {gib(kib)})' for unit, role, kib in summary['app_cgroups_last']) + '.')
+    if summary['app_leftover_max_kib']:
+        print(f'Restos de una instancia anterior (no cuentan en la app): hasta {gib(summary["app_leftover_max_kib"])}.')
     if summary['io_full_p50'] is not None:
         share = summary['io_above_limit_share']
         print(f'Presión de E/S (PSI full avg60): mediana {summary["io_full_p50"]:g} %, p90 {summary["io_full_p90"]:g} %, '
@@ -2543,9 +2729,10 @@ def oom_avoid_units(root=None):
     if not root:
         return []
     found = {}
+    leftover = {g['rel'] for g in app_cgroups(root) if g['role'] == 'leftover'}   # never protected (design D1)
     for pattern in config_globs('oom_avoid_globs', OOM_AVOID_GLOBS):
         for path in sorted(glob.glob(os.path.join(root, pattern))):
-            if os.path.isdir(path):
+            if os.path.isdir(path) and os.path.relpath(path, root) not in leftover:
                 found.setdefault(os.path.basename(path), path)
     return sorted(found.items())
 
@@ -2775,6 +2962,8 @@ def oom_unit_state(unit, path, root):
 # What "efectivo: sí" rests on: the attribute and the owner were read; oomd's behaviour under pressure was not.
 OOM_STATUS_CHECKED = 'el atributo del cgroup y su dueño'
 OOM_STATUS_NOT_CHECKED = 'que systemd-oomd lo respete bajo presión de memoria'
+OOM_ROLE_TEXT = {'main': 'proceso principal de la app', 'helpers': 'procesos auxiliares de la app',
+                 'leftover': 'resto de una instancia anterior: no cuenta como app ni se protege'}
 OOM_STATUS_SCOPE_NOTE = f'Comprobado: {OOM_STATUS_CHECKED}. No comprobado: {OOM_STATUS_NOT_CHECKED}.'
 
 
@@ -2783,7 +2972,12 @@ def cmd_oom_avoid(args):
         return 1 if oom_set('avoid' if args.action == 'apply' else 'none', dry_run=args.dry_run) else 0
     root = user_service_cgroup()
     rows = [oom_unit_state(unit, path, root) for unit, path in oom_avoid_units(root)] if root else []
+    groups = app_cgroups(root) if root else []
+    unmatched = [{'unit': g['unit'], 'rel': g['rel'], 'role': g['role'], 'processes': len(g['app_procs']),
+                  'current_kib': g['current_kib']} for g in groups if g['app_procs'] and not g['glob']]
     data = {'enabled': oom_avoid_on(), 'cgroup_root': root, 'units': rows,
+            'app_cgroups': [{'unit': g['unit'], 'role': g['role'], 'by': g['by'], 'processes': len(g['procs']),
+                             'current_kib': g['current_kib']} for g in groups], 'unmatched': unmatched,
             'applied': os.path.exists(os.path.join(state_dir(), OOM_AVOID_MARKER)), 'job_scopes': job_scopes(),
             'jobs_running': running_jobs()}
     # the same two sentences the text prints under «efectivo: sí»; `shown` says whether the text prints them now
@@ -2803,6 +2997,12 @@ def cmd_oom_avoid(args):
               f'{", ".join(row["xattrs"]) or "ninguno"}; efectivo: {"sí" if row["effective"] else "no"}, {row["why"]}')
     if not rows:
         print('  ninguna unidad coincide con oom_avoid_globs')
+    for group in groups:
+        print(f'  app: {group["unit"]}: {OOM_ROLE_TEXT[group["role"]]} ({gib(group["current_kib"])}, '
+              f'{len(group["procs"])} proceso(s))')
+    for item in unmatched:
+        print(f'  AVISO: {item["rel"]} tiene {item["processes"]} proceso(s) de la app ({gib(item["current_kib"])}) y '
+              'ningún patrón de app_scope_globs ni de oom_avoid_globs lo cubre: es memoria de la app que no se protege.')
     if any(row['effective'] for row in rows):
         print(OOM_STATUS_SCOPE_NOTE)
     waiting = len(data['job_scopes']) - len(data['jobs_running'])
@@ -3203,6 +3403,11 @@ def holder_text(entry):
 
 
 def unwrapped_text(item):
+    if item.get('app_leftover'):
+        pids = item['pids']
+        return (f'pid {" ".join(map(str, pids))} [app] RESTO de la instancia anterior de la app ({len(pids)} proceso(s), '
+                f'{gib(item.get("rss_kib"))}, cgroup {item["cgroup"]}): ya no cuenta como app y no ocupa hueco. '
+                f'Si nadie lo usa, se puede parar con `kill {" ".join(map(str, pids))}`. {item["argv"][-1][-110:]}')
     if item.get('orphan'):
         pids = item.get('pids') or [item['pid']]
         small = '' if item.get('counted', True) else ' Pequeño y quieto: se lista, pero no ocupa hueco.'
