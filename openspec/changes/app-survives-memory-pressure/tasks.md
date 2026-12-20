@@ -100,6 +100,11 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 - [x] 5.4 `global/rules/cambio-de-cuenta.md`: one bullet on the memory admission of the resume (waves, «aplazada:
   memoria», nothing dropped). Check: `python3 scripts/validate-toolkit.py` passes.
 
+- [ ] 5.5 Keep the cold-start hold of `fallback-gate` while the row is in `admission.memory_deferred`, until the budget
+  grants it or `account_switch_ttl_s` ends, instead of ending it at `cold_start_min` (known limit of D7).
+  Check: `test_fallback_mode.py` with a held notice past `cold_start_min` that stays held while the row is deferred and
+  is let through once it leaves `memory_deferred`.
+
 ## 6. End of a fallback episode (D7)
 
 - [x] 6.1 New `global/scripts/lib/supervisor/wake_budget.py` (client of `heavy-job wake-admit`, absent heavy-job =

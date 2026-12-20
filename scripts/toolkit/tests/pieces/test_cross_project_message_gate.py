@@ -7,6 +7,7 @@ temp config piece; DefaultsTest covers what a fresh install does.
 import importlib.machinery
 import importlib.util
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -1403,6 +1404,32 @@ class ColdWakeTest(unittest.TestCase):
         self.cold_session()
         os.remove(self.path('toolkit-config', 'heavy-job.json'))
         self.assertIsNone(self.send())
+
+    def test_an_error_inside_the_rule_lets_the_message_through_and_is_logged(self):
+        self.cold_session()
+        payload = {'tool_name': TOOL, 'session_id': SENDER, 'cwd': self.proj, 'permission_mode': 'bypassPermissions',
+                   'tool_input': {'session_id': COLD_LOCAL, 'message': 'sigue'}}
+        values = dict(gate_env(self.tmp, CROSS_PROJECT_GATE_STATE=self.path('state'),
+                               CROSS_PROJECT_GATE_REGISTRY=self.path('registry'),
+                               CROSS_PROJECT_GATE_APP_SESSIONS=self.path('app'), ACCOUNT_SWITCH_STATE=self.path('switch'),
+                               CROSS_PROJECT_GATE_HEAVY_JOB=self.heavy, HEAVY_JOB_DIR=self.path('ledger')))
+        with mock.patch.dict(os.environ, values):
+            loader = importlib.machinery.SourceFileLoader('gate_for_cold_wake_error', HOOK)
+            module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+            loader.exec_module(module)
+            with mock.patch.object(module, 'cold_recipient', side_effect=RuntimeError('boom')), \
+                    mock.patch('sys.stdin', io.StringIO(json.dumps(payload))), \
+                    mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                self.assertEqual(module._main(), 0)
+        self.assertEqual(out.getvalue(), '', 'an allow writes nothing')
+        self.assertIn('cold-wake-error', self.log())
+        self.assertIn('RuntimeError', self.log())
+
+    def test_an_unreadable_ledger_is_no_grant(self):
+        self.cold_session()
+        with open(self.path('ledger', 'wakes.json'), 'w') as fh:
+            fh.write('{not json')
+        self.assertEqual(self.send()['permissionDecision'], 'deny')
 
     def test_it_never_allows_what_the_other_checks_deny(self):
         other = os.path.join(self.tmp, 'project-b')

@@ -273,6 +273,12 @@ with reason `off`, no ledger SHALL be written, and every caller and gate of this
 - **WHEN** `account-switch mine` and `supervisor-lock wake-next` run
 - **THEN** they list exactly what they would list with the budget off
 
+#### Scenario: a heavy-job that cannot answer fails open and says so
+- **GIVEN** a `heavy-job` that exits with 3, or prints something that is not JSON, or does not know `wake-admit`
+- **WHEN** `supervisor-lock wake-next` or a revive pass asks the budget
+- **THEN** every target is granted as with the budget off, and one line per call is appended to `wake-budget.log`
+  naming the cause and how many targets went through unasked; a budget that answers `enabled: false` writes no line
+
 ### Requirement: The resume after an account switch is admitted by memory on every plan
 
 With the budget on, `account-switch` SHALL submit the resume rows its plan and quota rule admits, supervisors first, to
@@ -356,6 +362,13 @@ SHALL hold a «stopped» task notification of a session not yet admitted on ever
 - **WHEN** the same notification arrives
 - **THEN** it is not held
 
+#### Scenario: the hold ends with the cold-start window
+- **GIVEN** the budget on, a session still listed in `admission.memory_deferred`, and a switch older than
+  `resume_admission.cold_start_min`
+- **WHEN** a «stopped» task notification reaches that session
+- **THEN** it is not held (known limit, task 5.5), and the resume text for that session is still refused by the
+  sender's gate without a grant
+
 ### Requirement: The end of a fallback episode is staggered
 
 With the budget on, the supervisor watcher SHALL ask `wake-admit --source fallback-end --target <supervisor session>`
@@ -396,6 +409,11 @@ list directly.
 - **WHEN** the supervisor runs `wake-next --project <dir>` three times across two windows
 - **THEN** the first answer is `SEND` for one cold session, the second `WAIT budget`, the third (next window) `SEND` for
   the other cold session, and a fourth call answers `NONE`
+
+#### Scenario: the project is named with --project
+- **GIVEN** a project with one cold held session
+- **WHEN** the supervisor runs `wake-next --project <dir>` and, in another test, `wake-next --dir <dir>`
+- **THEN** both name the same project and answer the same
 
 #### Scenario: off hands out every held session
 - **GIVEN** the budget off and two cold held sessions
@@ -465,6 +483,16 @@ verdicts and never allow what they deny.
   rule
 - **WHEN** he has it send a message
 - **THEN** this rule does not deny it
+
+#### Scenario: a failure of the rule lets the message through
+- **GIVEN** the budget on, a cold recipient and an error raised inside the rule
+- **WHEN** a message is sent
+- **THEN** the gate allows it and `decisions.log` gets a `cold-wake-error` line
+
+#### Scenario: it never allows what another check denies
+- **GIVEN** the budget on, a grant for the recipient, and a recipient of another project
+- **WHEN** a message is sent
+- **THEN** the gate's cross-project verdict stands and no cold-wake line is written
 
 ### Requirement: Container starts wait for memory when the option is on
 

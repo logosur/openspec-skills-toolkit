@@ -151,6 +151,50 @@ class WakeNextTest(WakeNextBase):
         os.chmod(old, 0o755)
         self.env['SUPERVISOR_WAKE_BUDGET'] = old
         self.assertTrue(self.wake_next().startswith('SEND local_a | '))
+        self.assertIn('unusable (exit 2)', self.budget_log())
+
+    def budget_log(self):
+        try:
+            with open(os.path.join(self.home, '.claude', 'supervisor', 'wake-budget.log')) as fh:
+                return fh.read()
+        except OSError:
+            return ''
+
+    def test_an_answer_the_client_cannot_use_fails_open_and_is_written_down(self):
+        self.cold('local_a')
+        self.cold('local_b')
+        self.held('local_a', 'local_b')
+        for number, (body, session) in enumerate((('exit 3', 'local_a'), ('echo "not json"; exit 0', 'local_b'))):
+            broken = os.path.join(self.tmp, f'broken-heavy-job-{number}')
+            with open(broken, 'w') as fh:
+                fh.write(f'#!/bin/sh\n{body}\n')
+            os.chmod(broken, 0o755)
+            self.env['SUPERVISOR_WAKE_BUDGET'] = broken
+            self.assertTrue(self.wake_next().startswith(f'SEND {session} | '), 'the wake is granted, not held back')
+        log = self.budget_log()
+        self.assertIn('unusable (exit 3): 1 target(s) of wake-next granted unasked', log)
+        self.assertIn('unusable (an answer that is not JSON)', log)
+
+    def test_a_budget_that_is_off_writes_no_unusable_line(self):
+        self.cold('local_a')
+        self.held('local_a')
+        off = os.path.join(self.tmp, 'off-heavy-job')
+        with open(off, 'w') as fh:
+            fh.write('#!/bin/sh\necho \'{"enabled": false, "results": []}\'\nexit 0\n')
+        os.chmod(off, 0o755)
+        self.env['SUPERVISOR_WAKE_BUDGET'] = off
+        self.assertTrue(self.wake_next().startswith('SEND local_a | '))
+        self.assertEqual(self.budget_log(), '')
+
+    def test_the_project_is_named_with_project_or_with_dir(self):
+        self.cold('local_a')
+        self.cold('local_b')
+        self.held('local_a', 'local_b')
+        by_project = self.wake_next()
+        r = self.run_cli('wake-next', '--dir', self.repo_dir)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertTrue(by_project.startswith('SEND local_a | '), by_project)
+        self.assertTrue(r.stdout.startswith('SEND local_b | '), r.stdout)   # the same project: the next held session
 
     def test_json_output_names_the_session_the_text_and_the_wait_reason(self):
         self.cold('local_a')

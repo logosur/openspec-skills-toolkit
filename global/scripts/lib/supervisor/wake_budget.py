@@ -13,12 +13,16 @@ each target in order, GRANT or WAIT with a reason (`budget`, `memory`, `cooldown
 $SUPERVISOR_WAKE_BUDGET names the heavy-job command (`off`: no budget, the default of the test suites), else
 $SUPERVISOR_HEAVY_JOB, else `~/.claude/scripts/heavy-job`. The answer is read from `--json`, never from the exit code
 alone. A call that times out is a wait (reason `unknown`): the caller asks again, and a deferral never counts as a failure.
+An answer that cannot be used (an exit other than 0 and 75, an error running it, output that is not JSON) is treated as
+«not in use»: everything is granted and a line goes to `wake-budget.log` in the supervisor's home.
 This file is not `wakes.py`, which is the watcher's own journal.
 """
 import json
 import os
 import shlex
 import subprocess
+
+from . import util
 
 TIMEOUT_S = 20
 REASON_TEXT = {
@@ -58,13 +62,16 @@ def admit(source, targets, timeout=None):
                              capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
         return {t: 'unknown' for t in targets}
-    except (OSError, subprocess.SubprocessError):
+    except (OSError, subprocess.SubprocessError) as exc:
+        _unusable(source, targets, f'{type(exc).__name__} running it')
         return None
-    if out.returncode not in (0, 75):
-        return None   # a heavy-job without the command (argparse exits 2)
+    if out.returncode not in (0, 75):   # a heavy-job without the command (argparse exits 2), or one that crashed
+        _unusable(source, targets, f'exit {out.returncode}')
+        return None
     try:
         data = json.loads(out.stdout)
     except ValueError:
+        _unusable(source, targets, 'an answer that is not JSON')
         return None
     if not isinstance(data, dict) or data.get('enabled') is not True or not isinstance(data.get('results'), list):
         return None
@@ -73,6 +80,16 @@ def admit(source, targets, timeout=None):
         if isinstance(row, dict) and isinstance(row.get('target'), str):
             answer[row['target']] = None if row.get('verdict') == 'GRANT' else str(row.get('reason') or 'budget')
     return {t: answer.get(t, 'unknown') for t in targets}
+
+
+def _unusable(source, targets, why):
+    """The budget could not answer: the caller treats it as not in use and every target is granted. That is failing open
+    on purpose (a broken heavy-job must not stop a wake), so it is written down where `supervisor-lock` keeps its logs:
+    `wake-budget.log` says when, for which source and how many targets went through unasked."""
+    try:
+        util.hook_log('wake-budget.log', f'unusable ({why}): {len(targets)} target(s) of {source} granted unasked')
+    except OSError:
+        pass
 
 
 def admit_one(source, target):
