@@ -54,6 +54,8 @@
     "cooldown_min": 30,
     "cooldown_per_window": 1
   },
+  "stack_admission": false,
+  "stack_need_pct": 10,
   "oom_avoid": false,
   "oom_avoid_globs": [
     "app.slice/app-com.anthropic.Claude-*.scope",

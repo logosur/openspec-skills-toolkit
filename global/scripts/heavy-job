@@ -4179,6 +4179,7 @@ def cmd_memory(args):
 
 _WAKE_WARNED = set()
 WAKE_WAIT_EXIT = 75
+STACK_NEED_DEFAULT = 10
 
 
 def wake_settings():
@@ -4731,10 +4732,29 @@ def waiter_info(args, kind, mode, spec=None):
     return info
 
 
+def stack_need_pct():
+    """The share of the RAM (%) a container start waits for: `stack_need_pct` of the config piece (10) when
+    `stack_admission` is true, else None (the kind `stack` is then an ordinary light job). A wrong value keeps 10."""
+    raw = _load_raw_config('heavy-job')
+    raw = raw if isinstance(raw, dict) else {}
+    if raw.get('stack_admission') is not True:
+        return None
+    value = raw.get('stack_need_pct', STACK_NEED_DEFAULT)
+    if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 100:
+        return float(value)
+    if 'stack_need_pct' in raw and 'stack_need_pct' not in _WAKE_WARNED:
+        _WAKE_WARNED.add('stack_need_pct')
+        print(f'heavy-job: config heavy-job.stack_need_pct={value!r} is not valid; using {STACK_NEED_DEFAULT}',
+              file=sys.stderr)
+    return float(STACK_NEED_DEFAULT)
+
+
 def need_memory_arg(args):
     """`--need-memory PCT` of run/hold (None without it), checked like `memory --need`: a percent of the total RAM that
     with the reserve stays within 100."""
     need = getattr(args, 'need_memory', None)
+    if need is None and getattr(args, 'kind', None) == classifier.STACK:
+        need = stack_need_pct()      # a container start waits for its share of the RAM like any declared need
     if need is None:
         return None
     reserve = memory_settings()['memory_reserve_pct']

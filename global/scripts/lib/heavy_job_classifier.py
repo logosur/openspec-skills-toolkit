@@ -25,7 +25,8 @@ MAX_DEPTH = 8
 # Two pools (see "Pools" in the heavy-job docstring). The cpu pool keeps the historical files.
 CPU_POOL = 'cpu'
 LIGHT_POOL = 'light'
-LIGHT_KINDS = {'install', 'typecheck', 'lint', 'light'}
+STACK = 'stack'     # a container start (`ddev start`, `docker compose up`, `docker run` without --rm): see `find_stack_start`
+LIGHT_KINDS = {'install', 'typecheck', 'lint', 'light', STACK}
 # Single-process (or very fast) tools only. phpstan and psalm spawn parallel workers on every core by default and
 # were not measured, so they stay in the cpu pool.
 TYPECHECK_TOOLS = {'tsc', 'vue-tsc', 'tsgo', 'mypy', 'pyright'}
@@ -464,6 +465,8 @@ def _wrapper_step(prog, args):
             return ('hit', ('e2e', 'ddev e2e (suite e2e del proyecto)'))
         if pos and pos[0] == 'exec':
             return ('argv', _skip_opts(args[args.index('exec') + 1:], {'-s', '--service', '-d', '--dir'}))
+        if _FIND_STACK and pos and pos[0] in ('start', 'restart'):
+            return ('hit', (STACK, f'ddev {pos[0]} (arranca los contenedores del proyecto)'))
         return ('light',)
     if prog in ('docker', 'docker-compose', 'podman'):
         return _docker_step(prog, args)
@@ -472,13 +475,20 @@ def _wrapper_step(prog, args):
 
 def _docker_step(prog, args):
     rest = _skip_opts(args, DOCKER_GLOBAL_OPTS)
+    compose = False
     if prog != 'docker-compose' and rest[:1] == ['compose']:
         rest = _skip_opts(rest[1:], DOCKER_GLOBAL_OPTS)
+        compose = True
     sub, tail = (rest[0], rest[1:]) if rest else (None, [])
     if sub == 'run':
         if any('playwright' in a.lower() for a in tail):
             return ('hit', ('e2e', 'docker run con Playwright (suite e2e)'))
+        if _FIND_STACK and '--rm' not in tail:    # a one-shot container (`--rm`) is short-lived: not a stack
+            return ('hit', (STACK, f'{prog} run sin --rm (arranca un contenedor que sigue vivo)'))
         return ('light',)
+    if sub == 'up' and _FIND_STACK and (compose or prog == 'docker-compose') and not (set(tail) & {'--dry-run'}):
+        return ('hit', (STACK, f'{prog} compose up (arranca los contenedores del proyecto)'
+                        if prog != 'docker-compose' else 'docker-compose up (arranca los contenedores del proyecto)'))
     if sub == 'exec':
         operands = _skip_opts(tail, {'-e', '--env', '-u', '--user', '-w', '--workdir', '--index', '--env-file',
                                      '--detach-keys'})
@@ -498,6 +508,7 @@ _LOOP = 0         # depth of the shell loops (`for`/`while`/`until`) around the 
 _LOOPS = []       # one flag per open loop: True when it counts (see `_loop_counts`)
 _COLLECT = None   # list: light test runs (runner, {path: test files}) found by `light_test_files`
 _FIND_APP = False  # True while `find_app_build` runs: only an app-build verdict stops the walk
+_FIND_STACK = False  # True while `find_stack_start` runs: only a stack verdict stops the walk, and container starts are seen
 _RESOLVE = 0      # depth of the package.json / Makefile resolutions in progress
 _RECIPES = {}     # directory -> its cloud recipe's local commands (argv lists), cached for one process
 
@@ -1331,7 +1342,8 @@ def classify_command(command, _depth=0, _outside=False, cwd=None):
                         _VARS[name] = expanded
                 continue
             result = classify_argv(argv, _depth, _outside)
-            if result and (not _FIND_APP or result[0] == APP_BUILD):
+            if result and ((not _FIND_APP and not _FIND_STACK) or (_FIND_APP and result[0] == APP_BUILD)
+                           or (_FIND_STACK and result[0] == STACK)):
                 return result
         return None
     finally:
@@ -1352,6 +1364,22 @@ def find_app_build(command, cwd=None):
         return classify_command(command, 0, False, cwd)
     finally:
         _FIND_APP, _VARS, _RESOLVE = saved
+
+
+def find_stack_start(command, cwd=None):
+    """(`stack`, reason) when a simple command of this line starts containers outside `heavy-job run|hold`: `ddev start`
+    or `restart`, `docker compose up` (not `--dry-run`) or `docker-compose up`, and `docker run` or `podman run` without
+    `--rm` (a one-shot container is short-lived). Everything else, including every other heavy kind, is ignored here:
+    this is a separate question from `classify_command`, whose answer for these commands never changes. A simple command
+    that really runs `heavy-job run|hold -- CMD` is covered and not judged, like in `classify_outside_semaphore`; a
+    script that does not gate itself is judged by its commands. With `stack_admission` on the gate denies the bare call."""
+    global _FIND_STACK, _VARS
+    saved = (_FIND_STACK, _VARS)
+    _FIND_STACK, _VARS = True, {}
+    try:
+        return classify_command(command, 0, True, cwd)
+    finally:
+        _FIND_STACK, _VARS = saved
 
 
 def classify_outside_semaphore(command, cwd=None):

@@ -153,7 +153,7 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 
 ## 10. Container starts (D11)
 
-- [ ] 10.1 Class `stack` in `global/scripts/lib/heavy_job_classifier.py`; `heavy-job-gate` denies a bare stack start
+- [x] 10.1 Class `stack` in `global/scripts/lib/heavy_job_classifier.py`; `heavy-job-gate` denies a bare stack start
   with the wrapped form when `stack_admission` is on; kind `stack` in the light pool waits for `stack_need_pct`.
   Check: `test_heavy_job_gate.py` passes (stack denied with the form, one-shot and dry run not stacks, off unchanged),
   and `test_heavy_job_memory.py` still passes.
