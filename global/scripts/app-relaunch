@@ -6,6 +6,17 @@
   app-relaunch --hold MIN --reason TEXT                                a flow closes the app on purpose: no relaunch
   app-relaunch --release                                               end the hold now
 
+Every death is recorded (`deaths` in the state: when, cause, the cgroup, pressure and size when readable): while the
+app is alive `check` keeps the cgroups that hold its processes (`app_units`, refreshed with `last_seen_alive`); on the
+first tick that sees it missing it reads the USER journal once for a `systemd-oomd killed` line naming one of them
+(`journalctl --user`, 10 s; `$APP_RELAUNCH_JOURNALCTL` replaces the binary). Found: cause `oomd`, trail line `KILLED
+oomd <unit>` and ONE desktop notification per death. Not found or journal unreadable: cause `unknown`, trail line `GONE
+unknown`, never a guess. Pressure and size come only from the SYSTEM journal's systemd-oomd lines when that journal is
+readable (the size as a percentage of MemTotal); otherwise they are absent, not zero. Back alive after a death, `check`
+calls `heavy-job oom-avoid apply --app-only` when the heavy-job piece's `oom_avoid_mode` is `app`, and `heavy-job
+session-scope --reap` when its `session_scopes` is on; each is tolerant to the subcommand not existing (one trail line
+says so). `status` shows the last death, its cause, when the app came back and the oomd kills of 24 h and 7 days.
+
 Every supervisor, worker session and the app task that revives supervisors live inside the desktop app: when the app
 dies (the user-level OOM killer kills its scope, a crash) all of them stop, and nothing inside the app can bring it
 back. `check` relaunches it when ALL of these hold:
@@ -39,13 +50,15 @@ shows it, and it goes away with the first tick that can write again. A process t
 (UNKNOWN, or every process listed and none readable) is told once, the same way, to the developer.
 
 Outcome words (first word of the line): OFF, ALIVE, HELD, NO-SESSION, NO-SUPERVISION, WAIT, STARTING, BRAKE, DEFER, UNKNOWN,
-NO-STATE, NO-ENTRY, NO-ENV, NO-LAUNCHER, RELAUNCHED, FAILED; with --dry-run the launch becomes `would relaunch with: <command>`
+NO-STATE, NO-ENTRY, NO-ENV, NO-LAUNCHER, RELAUNCHED, FAILED (trail only: MISSING, KILLED, GONE, RETURNED, AFTER-RETURN); with --dry-run the launch becomes `would relaunch with: <command>`
 and nothing is launched, notified or written. --missing-for (dry run only) pretends the app has been missing S seconds.
 
 Config piece `app-relaunch` (off in the toolkit): enabled, after_min, max_per_hour, max_memory_pressure_pct,
 pressure_defer_max_min, hold_max_min, desktop_id, process_name,
-notify_title, notify_text, notify_state_title, notify_state_text, notify_unknown_title, notify_unknown_text. State and log: $APP_RELAUNCH_HOME (default ~/.claude/state/app-relaunch).
+notify_title, notify_text, notify_state_title, notify_state_text, notify_unknown_title, notify_unknown_text,
+notify_oomd_title, notify_oomd_text ({at}, {count_24h}). State and log: $APP_RELAUNCH_HOME (default ~/.claude/state/app-relaunch).
 Environment (tests): APP_RELAUNCH_HOME, APP_RELAUNCH_PROC_ROOT, APP_RELAUNCH_NOW (epoch), APP_RELAUNCH_HOST,
+APP_RELAUNCH_JOURNALCTL (journalctl binary), APP_RELAUNCH_MEMINFO (MemTotal source), APP_RELAUNCH_HEAVY_JOB,
 SUPERVISOR_LOCK_HOME, PROJECT_PAUSE_BIN, CLAUDE_TOOLKIT_CONFIG_DIR, XDG_RUNTIME_DIR (the state-trouble mark).
 
 Exit codes: 0 ok (whatever was decided) · 1 the launcher failed or the state cannot be written · 2 usage error or
@@ -90,6 +103,9 @@ DEFAULTS = {
     'notify_state_title': 'La reapertura automática de la app no puede funcionar',
     'notify_state_text': ('No se puede escribir su estado ({why}) desde las {since}, así que no relanza la app aunque se '
                           'cierre. Libera espacio o permisos en la carpeta de estado.'),
+    'notify_oomd_title': 'La app de Claude se cerró por falta de memoria',
+    'notify_oomd_text': ('La app se cerró a las {at} porque el equipo se quedó sin memoria ({count_24h} en las últimas 24 '
+                         'horas). Se vuelve a abrir sola y las sesiones vuelven poco a poco.'),
     'notify_text': ('Se ha relanzado {count} veces en la última hora y ha vuelto a cerrarse. No se relanza más hasta '
                     'las {until}. Ábrela a mano cuando puedas y revisa la memoria del equipo.'),
 }
@@ -99,6 +115,11 @@ PRESSURE_DEFER_CEILING_MIN = 120   # whatever `pressure_defer_max_min` says, a r
 ALIVE_REFRESH_S = 300            # `last_seen_alive` is written at most this often while the app just stays alive
 TROUBLE_MARK = 'app-relaunch-state.json'
 KEEP_S = 24 * 3600
+DEATHS_KEEP_S = 7 * 24 * 3600     # the death record keeps a week and at most DEATHS_MAX entries
+DEATHS_MAX = 20
+JOURNAL_TIMEOUT_S = 10
+JOURNAL_LOOKBACK_S = 60           # the journal is read from this long before the last time the app was seen alive
+AFTER_RETURN_TIMEOUT_S = 30
 LAUNCH_TIMEOUT_S = 60
 LOG_MAX_BYTES = 256 * 1024
 DESKTOP_ID = re.compile(r'^[A-Za-z0-9._-]+$')
@@ -305,6 +326,130 @@ def memory_pressure(root: str) -> float | None:
     return None
 
 
+def cgroup_unit(line: str) -> str:
+    """The last component of the cgroup path on a cgroup v2 line of /proc/<pid>/cgroup (`0::/a/b/<unit>`), or ''."""
+    line = line.strip()
+    if not line.startswith('0::'):
+        return ''
+    return line[3:].rstrip('/').rsplit('/', 1)[-1]
+
+
+def app_units(root: str, name: str, uid: int | None = None) -> list[str]:
+    """The cgroup units that hold the app's processes, helpers included (a relaunch leaves them in the launcher's scope,
+    not in the one of the main process), read from `<root>/<pid>/cgroup`. Sorted, without repeats; [] when none can be read.
+    Same test as `app_pids` (this user's, not a zombie, executable or argv[0] named `name`) without the `--type=` exclusion."""
+    uid = os.getuid() if uid is None else uid
+    units = set()
+    try:
+        entries = os.listdir(root)
+    except OSError:
+        return []
+    for entry in entries:
+        if not entry.isdigit():
+            continue
+        base = os.path.join(root, entry)
+        try:
+            with open(os.path.join(base, 'status'), encoding='utf-8', errors='replace') as fh:
+                fields = dict(line.split(':', 1) for line in fh.read().splitlines() if ':' in line)
+            if int(fields.get('Uid', '').split()[0]) != uid or fields.get('State', '').strip().startswith('Z'):
+                continue
+            with open(os.path.join(base, 'cmdline'), 'rb') as fh:
+                argv = [a.decode('utf-8', 'replace') for a in fh.read().split(b'\0') if a]
+        except (OSError, IndexError, ValueError):
+            continue
+        if not argv:
+            continue
+        try:
+            exe = os.readlink(os.path.join(base, 'exe'))
+        except OSError:
+            exe = ''
+        if exe.endswith(' (deleted)'):
+            exe = exe[:-len(' (deleted)')]
+        if os.path.basename(exe) != name and os.path.basename(argv[0].split(' ')[0]) != name:
+            continue
+        try:
+            with open(os.path.join(base, 'cgroup'), encoding='utf-8', errors='replace') as fh:
+                unit = next((cgroup_unit(line) for line in fh if line.startswith('0::')), '')
+        except OSError:
+            continue
+        if unit.endswith(('.scope', '.service')):
+            units.add(unit)
+    return sorted(units)
+
+
+def journalctl_bin() -> str:
+    return os.environ.get('APP_RELAUNCH_JOURNALCTL') or shutil.which('journalctl') or ''
+
+
+def journal_stamp(epoch: float) -> str:
+    return time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(epoch))
+
+
+OOMD_LINE = re.compile(r'^(?P<at>\d+(?:\.\d+)?)\s.*?(?P<unit>[^\s:]+): systemd-oomd killed\b')
+
+
+def oomd_kills(units: list[str], since: float) -> list[dict] | None:
+    """The `systemd-oomd killed` lines of the USER journal from `since` that name one of `units`: [{at, unit}], oldest
+    first, whatever the count in the sentence says («some process(es)», «254 process(es)»). None when the journal cannot be
+    read (no binary, an error, a timeout): unreadable is not «no kill»."""
+    binary = journalctl_bin()
+    if not binary:
+        return None
+    r = _run([binary, '--user', '--no-pager', '-o', 'short-unix', '--since', journal_stamp(since), '-g',
+              'systemd-oomd killed'], timeout=JOURNAL_TIMEOUT_S)
+    if r is None or r.returncode not in (0, 1):      # 1: `-g` found nothing in some versions
+        return None
+    found = []
+    for line in r.stdout.splitlines():
+        match = OOMD_LINE.match(line)
+        if match and match.group('unit') in units:
+            found.append({'at': float(match.group('at')), 'unit': match.group('unit')})
+    return sorted(found, key=lambda k: k['at'])
+
+
+SIZE_UNITS = {'B': 1, 'K': 1024, 'M': 1024 ** 2, 'G': 1024 ** 3, 'T': 1024 ** 4}
+
+
+def mem_total_bytes() -> float | None:
+    try:
+        with open(os.environ.get('APP_RELAUNCH_MEMINFO') or '/proc/meminfo', encoding='utf-8') as fh:
+            for line in fh:
+                if line.startswith('MemTotal:'):
+                    return float(line.split()[1]) * 1024
+    except (OSError, ValueError, IndexError):
+        pass
+    return None
+
+
+def oomd_detail(unit: str, at: float) -> dict:
+    """The pressure (`Avg10`, percent) and the size (percent of MemTotal) systemd-oomd printed for `unit` in its
+    «Considered N cgroups for killing» listing around `at`, from the SYSTEM journal, which only some users may read.
+    {} when it cannot be read or does not list the unit: the keys are then absent, never zero."""
+    binary = journalctl_bin()
+    if not binary:
+        return {}
+    r = _run([binary, '--no-pager', '-o', 'cat', '-u', 'systemd-oomd', '--since', journal_stamp(at - 120), '--until',
+              journal_stamp(at + 120)], timeout=JOURNAL_TIMEOUT_S)
+    if r is None or r.returncode != 0:
+        return {}
+    inside = False
+    out: dict = {}
+    for line in r.stdout.splitlines():
+        text = line.strip()
+        if text.startswith('Path:'):
+            inside = text.rstrip('/').rsplit('/', 1)[-1] == unit
+        elif inside and text.startswith('Pressure:') and 'pressure_pct' not in out:
+            match = re.search(r'Avg10:\s*([0-9.]+)', text)
+            if match:
+                out['pressure_pct'] = round(float(match.group(1)), 2)
+        elif inside and text.startswith('Current Memory Usage:') and 'size_pct' not in out:
+            match = re.search(r'Usage:\s*([0-9.]+)\s*([BKMGT])', text)
+            total = mem_total_bytes()
+            if match and total:
+                out['size_pct'] = round(float(match.group(1)) * SIZE_UNITS[match.group(2)] * 100 / total, 1)
+    return out
+
+
 def _run(argv, timeout=15, env=None):
     try:
         return subprocess.run(argv, capture_output=True, text=True, timeout=timeout, env=env, stdin=subprocess.DEVNULL)
@@ -437,13 +582,115 @@ def notify(cfg: dict, count: int, until: float) -> bool:
     return bool(r and r.returncode == 0)
 
 
+# ---------------------------------------------------------------- the death record
+
+LATE: list = []     # lines a dry run prints after its outcome line
+
+
+def prune_deaths(d: dict, t: float) -> None:
+    deaths = [x for x in d.get('deaths') or [] if isinstance(x, dict) and isinstance(x.get('at'), (int, float))
+              and 0 <= t - x['at'] < DEATHS_KEEP_S]
+    if deaths or 'deaths' in d:
+        d['deaths'] = deaths[-DEATHS_MAX:]
+
+
+def oomd_count(d: dict, t: float, window_s: float) -> int:
+    return sum(1 for x in d.get('deaths') or [] if x.get('cause') == 'oomd' and isinstance(x.get('at'), (int, float))
+               and 0 <= t - x['at'] < window_s)
+
+
+def notify_oomd(cfg: dict, at: float, count_24h: int) -> bool:
+    sender = shutil.which('notify-send')
+    if not sender:
+        return False
+    try:
+        text = cfg['notify_oomd_text'].format(at=time.strftime('%H:%M', time.localtime(at)), count_24h=count_24h)
+    except (KeyError, IndexError, ValueError):
+        text = cfg['notify_oomd_text']
+    r = _run([sender, '-a', 'app-relaunch', '-u', 'normal', cfg['notify_oomd_title'], text])
+    return bool(r and r.returncode == 0)
+
+
+def record_death(st: State, cfg: dict, t: float, write: bool) -> None:
+    """The app was seen missing for the first time in this outage: find out why, once. The cause comes from the user
+    journal (a `systemd-oomd killed` line naming a cgroup the app lived in) and nowhere else: no line, or a journal that
+    cannot be read, is `unknown`, never a guess. One trail line (`KILLED oomd <unit>` / `GONE unknown`) and, for oomd,
+    ONE desktop notification per death. A dry run reads and prints, and writes, notifies and remembers nothing."""
+    d = st.data
+    missing = d['missing_since']
+    units = [u for u in d.get('app_units') or [] if isinstance(u, str)]
+    seen = d.get('last_seen_alive')
+    kills = None
+    if units and isinstance(seen, (int, float)):
+        kills = oomd_kills(units, max(seen - JOURNAL_LOOKBACK_S, t - DEATHS_KEEP_S))
+    kill = kills[-1] if kills else None
+    death = {'at': kill['at'] if kill else missing, 'cause': 'oomd' if kill else 'unknown', 'missing_since': missing}
+    if kill:
+        death['unit'] = kill['unit']
+        death.update(oomd_detail(kill['unit'], kill['at']))
+    if not write:
+        # printed after the outcome line of the rehearsal (cmd_check), so that line stays the first thing it says
+        if kill:
+            LATE.append(f'KILLED oomd {kill["unit"]} at {stamp(kill["at"])} (dry run: nothing written or notified)')
+        else:
+            LATE.append('GONE unknown (no systemd-oomd line for the app\'s cgroups; dry run: nothing written)')
+        return
+    d.setdefault('deaths', []).append(death)
+    d['death_for'] = missing
+    prune_deaths(d, t)
+    st.save()                         # remembered BEFORE the notification: a second tick never notifies again
+    if kill:
+        detail = ''.join(f' {k}={death[k]}' for k in ('pressure_pct', 'size_pct') if k in death)
+        sent = notify_oomd(cfg, kill['at'], oomd_count(d, t, KEEP_S))
+        log('KILLED', f'oomd {kill["unit"]} at {stamp(kill["at"])}{detail}; notified={"yes" if sent else "no"}', t)
+    else:
+        log('GONE', f'unknown (no systemd-oomd line for the app\'s cgroups since {stamp(seen)}; the cause is not guessed)', t)
+
+
+def heavy_job_bin() -> str:
+    return os.environ.get('APP_RELAUNCH_HEAVY_JOB') or os.path.join(os.path.dirname(ENTRY), 'heavy-job')
+
+
+def after_return(d: dict, t: float, write: bool) -> None:
+    """The app is alive again after an outage: the pieces that protect it get their turn, each tolerant to not existing
+    (an older heavy-job has neither subcommand) and each told in one trail line, never silently skipped on an error.
+    `oom-avoid apply --app-only` only with `oom_avoid_mode` `app`, `session-scope --reap` only with `session_scopes` on."""
+    if not write:
+        return
+    hj = T.load('heavy-job', {})
+    steps = []
+    if hj.get('oom_avoid_mode') == 'app':
+        steps.append(('oom-avoid apply --app-only', ['oom-avoid', 'apply', '--app-only']))
+    if hj.get('session_scopes') is True:
+        steps.append(('session-scope --reap', ['session-scope', '--reap']))
+    for label, argv in steps:
+        binary = heavy_job_bin()
+        if not os.path.isfile(binary):
+            log('AFTER-RETURN', f'{label}: skipped, {binary} not found', t)
+            continue
+        r = _run([sys.executable, binary, *argv], timeout=AFTER_RETURN_TIMEOUT_S)
+        if r is None:
+            log('AFTER-RETURN', f'{label}: could not run', t)
+        elif r.returncode != 0:
+            why = (r.stderr.strip().splitlines() or ['no message'])[-1][:160]
+            log('AFTER-RETURN', f'{label}: exit {r.returncode}, not available or failed ({why})', t)
+        else:
+            log('AFTER-RETURN', f'{label}: done', t)
+
+
 # ---------------------------------------------------------------- check
 
-def returned(st: State, pids: list[int], t: float, write: bool) -> None:
+def returned(st: State, pids: list[int], t: float, write: bool, units=None) -> None:
+    """The app is seen alive. `units` (a callable) gives the cgroups that hold its processes; they are stored when
+    `last_seen_alive` is refreshed, so the death record can name them after the app is gone."""
     d = st.data
     was_missing = bool(d.get('missing_since'))
     if d.get('missing_since'):
         by = 'relaunch' if d.get('last_launch') and d['last_launch'] >= d['missing_since'] else 'other'
+        for death in reversed(d.get('deaths') or []):
+            if death.get('missing_since') == d['missing_since']:
+                death['back_at'], death['back_by'] = t, by
+                break
         d['last_return'] = {'at': t, 'by': by, 'missing_since': d['missing_since'],
                             'last_seen_alive': d.get('last_seen_alive'), 'after_s': int(t - d['missing_since'])}
         log('RETURNED', f'pid={pids[0]} by={by} missing for {span(t - d["missing_since"])} '
@@ -454,6 +701,12 @@ def returned(st: State, pids: list[int], t: float, write: bool) -> None:
     seen = d.get('last_seen_alive')
     if not isinstance(seen, (int, float)) or t - seen >= ALIVE_REFRESH_S or was_missing:
         d['last_seen_alive'] = t          # not on every tick: a quiet tick must not rewrite the state file
+        if units is not None:
+            found = units()
+            if found:
+                d['app_units'] = found
+    if was_missing:
+        after_return(d, t, write)
 
 
 def sanitize(d: dict, t: float, cfg: dict) -> None:
@@ -464,6 +717,7 @@ def sanitize(d: dict, t: float, cfg: dict) -> None:
         return isinstance(x, (int, float)) and not isinstance(x, bool) and 0 < x <= t
 
     d['launches'] = [x for x in d['launches'] if stamp_ok(x) and t - x < KEEP_S]
+    prune_deaths(d, t)
     for key in ('missing_since', 'session_since', 'last_launch', 'last_seen_alive', 'brake_notified_at', 'defer_since',
                 'proc_unknown_since'):
         if d.get(key) is not None and not stamp_ok(d[key]):
@@ -552,6 +806,8 @@ def clear_trouble() -> None:
 def cmd_check(args) -> int:
     try:
         code = run_check(args)
+        for line in LATE:
+            print(line)
     except StateError as exc:
         print(f'NO-STATE {exc}; nothing is launched until the state can be written', file=sys.stderr)
         if not args.dry_run:
@@ -587,17 +843,22 @@ def run_check(args) -> int:
         if pids:
             was_missing = bool(d.get('missing_since'))
             first_sight = d.get('last_seen_alive') is None
-            returned(st, pids, t, write)
+            returned(st, pids, t, write, lambda: app_units(root, cfg['process_name']))
             st.save()
             if not was_missing and (first_sight or not write):    # a quiet tick says nothing and writes nothing
                 print(f'ALIVE pid={pids[0]} nothing to do')
             return 0
+        first_sighting = False
         if args.missing_for is not None:
             d['missing_since'] = t - args.missing_for
             d['session_since'] = d['missing_since']
+            first_sighting = True                 # a rehearsal: it pretends this is the first tick of an outage
         elif not d.get('missing_since'):
             d['missing_since'] = t
             log('MISSING', f'app not running (last seen alive {stamp(d.get("last_seen_alive"))})', t, write)
+            first_sighting = True
+        if first_sighting and d.get('death_for') != d['missing_since']:
+            record_death(st, cfg, t, write)       # once per outage, on its first tick: the journal is read here only
         hold = d.get('hold') or {}
         if hold and hold.get('until', 0) > t:
             d['defer_since'] = None            # a postponement counts only the minutes spent actually waiting for memory
@@ -688,7 +949,7 @@ def run_check(args) -> int:
         if pids is None:
             return unknown_table(st, root, t, write)
         if pids:
-            returned(st, pids, t, write)
+            returned(st, pids, t, write, lambda: app_units(root, cfg['process_name']))
             st.save()
             print(f'ALIVE pid={pids[0]} appeared before the launch; nothing launched')
             return 0
@@ -761,6 +1022,7 @@ def cmd_status(args) -> int:
     pids = pids or []
     launches = [x for x in d.get('launches', []) if isinstance(x, (int, float))]
     hold = d.get('hold') if (d.get('hold') or {}).get('until', 0) > t else None
+    deaths = [x for x in d.get('deaths') or [] if isinstance(x, dict) and isinstance(x.get('at'), (int, float))]
     report = {
         'enabled': cfg['enabled'], 'app_pid': pids[0] if pids else None, 'app_state': (
             'unknown' if unknown else 'running' if pids else 'not running'),
@@ -771,6 +1033,8 @@ def cmd_status(args) -> int:
         'launches_total': int(d.get('total_launches') or 0), 'max_per_hour': cfg['max_per_hour'],
         'after_min': cfg['after_min'], 'hold': hold, 'brake_notified_at': d.get('brake_notified_at'),
         'state_trouble': read_trouble(),
+        'last_death': deaths[-1] if deaths else None,
+        'oomd_kills_24h': oomd_count(d, t, KEEP_S), 'oomd_kills_7d': oomd_count(d, t, DEATHS_KEEP_S),
     }
     if args.json:
         print(json.dumps(report, indent=2, sort_keys=True))
@@ -788,6 +1052,16 @@ def cmd_status(args) -> int:
               f'({"relaunched" if ret.get("by") == "relaunch" else "opened by someone else"}, after {span(ret.get("after_s", 0))})')
     else:
         print('last outage: none recorded')
+    if deaths:
+        last = deaths[-1]
+        cause = (f'systemd-oomd killed {last["unit"]}' if last.get('cause') == 'oomd' and last.get('unit')
+                 else 'oomd' if last.get('cause') == 'oomd' else 'unknown (no systemd-oomd line found)')
+        extra = ''.join(f', {k.replace("_pct", "")} {last[k]}%' for k in ('pressure_pct', 'size_pct') if k in last)
+        back = f'back at {stamp(last["back_at"])}' if last.get('back_at') else 'not back yet'
+        print(f'last death: {stamp(last["at"])}, cause {cause}{extra}; {back}')
+    else:
+        print('last death: none recorded')
+    print(f'oomd kills of the app: {report["oomd_kills_24h"]} in 24 h, {report["oomd_kills_7d"]} in 7 days')
     print(f'relaunches: {report["launches_last_hour"]} in the last hour, {report["launches_last_24h"]} in 24 h, '
           f'{report["launches_total"]} in total; last {stamp(d.get("last_launch"))}')
     print(f'hold: until {stamp(hold["until"])}: {hold.get("reason", "")}' if hold else 'hold: none')

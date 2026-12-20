@@ -130,7 +130,7 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 
 ## 9. The kill is recorded and shown (D9, D10)
 
-- [ ] 9.1 `app-relaunch`: `app_units` while alive; on `MISSING`, the journal read (`$APP_RELAUNCH_JOURNALCTL`), `deaths`,
+- [x] 9.1 `app-relaunch`: `app_units` while alive; on `MISSING`, the journal read (`$APP_RELAUNCH_JOURNALCTL`), `deaths`,
   trail line, one notification per oomd death (`notify_oomd_title`, `notify_oomd_text` in
   `global/config/app-relaunch.json`), `status [--json]`; after the app returns, `oom-avoid apply --app-only` in mode `app`
   and `session-scope --reap`. Contract probes in `global/contracts/app-relaunch.yaml`.

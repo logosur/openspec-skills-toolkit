@@ -12,5 +12,7 @@
   "notify_unknown_text": "No se puede leer la tabla de procesos desde las {since}: no se sabe si la app está abierta y no se relanza nada hasta que se pueda leer.",
   "notify_state_title": "La reapertura automática de la app no puede funcionar",
   "notify_state_text": "No se puede escribir su estado ({why}) desde las {since}, así que no relanza la app aunque se cierre. Libera espacio o permisos en la carpeta de estado.",
+  "notify_oomd_title": "La app de Claude se cerró por falta de memoria",
+  "notify_oomd_text": "La app se cerró a las {at} porque el equipo se quedó sin memoria ({count_24h} en las últimas 24 horas). Se vuelve a abrir sola y las sesiones vuelven poco a poco.",
   "notify_text": "Se ha relanzado {count} veces en la última hora y ha vuelto a cerrarse. No se relanza más hasta las {until}. Ábrela a mano cuando puedas y revisa la memoria del equipo."
 }
