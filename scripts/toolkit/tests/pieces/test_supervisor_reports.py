@@ -469,6 +469,76 @@ print(json.dumps(reports.slot_status(owner, now)['lines']))
         self.assertIn('MISSED demo 2026-12-05T10:00', out)
 
 
+class ReportAppDeathTest(ReportsBase):
+    """«The report says it in words» (design D9): the deaths of the app since the previous slot, from the record
+    `app-relaunch` keeps, as one plain line each in the machine queue section."""
+
+    def death(self, hour, minute, back=None, cause='oomd', day='2026-12-05'):
+        def stamp(h, m):
+            import datetime
+            return datetime.datetime(int(day[:4]), int(day[5:7]), int(day[8:]), h, m,
+                                     tzinfo=datetime.timezone.utc).timestamp()
+        death = {'at': stamp(hour, minute), 'cause': cause, 'unit': 'app-com.anthropic.Claude-4242.scope',
+                 'missing_since': stamp(hour, minute) + 20}
+        if back:
+            death.update(back_at=stamp(*back), back_by='relaunch')
+        return death
+
+    def record(self, *deaths):
+        home = self.mkdir('app-relaunch')
+        with open(os.path.join(home, 'state.json'), 'w') as fh:
+            json.dump({'deaths': list(deaths)}, fh)
+        return {'APP_RELAUNCH_HOME': home}
+
+    def collect(self, env=None):
+        self.write_lock()
+        return self.call("""
+now = datetime.datetime.fromisoformat('2026-12-05T10:05:00+00:00').timestamp()
+owner = json.load(open(os.path.join(os.path.expanduser('~'), '.claude', 'supervisor', 'locks', 'demo.json')))
+print(json.dumps(reports.collect(owner, reports.due_slot(now), now), sort_keys=True))
+""", env)
+
+    def render(self, snap):
+        return self.call(f"""
+snap = json.loads({json.dumps(snap)!r})
+print(json.dumps(render.render(snap)))
+""")
+
+    def test_the_report_says_it_in_words(self):
+        env = self.record(self.death(5, 13, back=(5, 17)))
+        snap = self.collect(env)
+        self.assertEqual(snap['queue']['app_deaths'], [{'at': '05:13', 'back': '05:17', 'cause': 'oomd', 'by': 'relaunch'}])
+        text = self.render(snap)
+        self.assertIn('- La app se cerró por falta de memoria a las 05:13 y se relanzó a las 05:17.', text)
+        # plain-words lint: no unit name, no path, no code in the whole report
+        self.assertEqual(self.call(f"print(json.dumps(render.find_codes({text!r})))"), [])
+        for word in ('oomd', '.scope', 'app-com', 'unknown', 'missing_since'):
+            self.assertNotIn(word, text)
+        self.assertEqual(self.call(f"print(json.dumps(render.shape_problems({text!r})))"), [])
+
+    def test_only_the_deaths_since_the_previous_slot_count(self):
+        env = self.record(self.death(1, 40, back=(1, 44)),        # before the 02:00 slot: it went in that report
+                          self.death(9, 50))                      # after it: the app is not back yet
+        deaths = self.collect(env)['queue']['app_deaths']
+        self.assertEqual([d['at'] for d in deaths], ['09:50'])
+        self.assertIsNone(deaths[0]['back'])
+        text = self.render(self.collect(env))
+        self.assertIn('- La app se cerró por falta de memoria a las 09:50 y todavía no ha vuelto.', text)
+
+    def test_a_death_without_a_known_cause_does_not_guess_one(self):
+        snap = self.collect(self.record(self.death(5, 13, back=(5, 17), cause='unknown')))
+        self.assertIn('- La app se cerró a las 05:13 (no se sabe por qué) y se relanzó a las 05:17.', self.render(snap))
+
+    def test_no_record_no_key_and_the_report_is_what_it_was(self):
+        without = self.collect({'APP_RELAUNCH_HOME': os.path.join(self.tmp, 'nothing-here')})
+        self.assertNotIn('app_deaths', without['queue'])
+        self.assertNotIn('La app se cerró', self.render(without))
+        broken = self.mkdir('broken')
+        with open(os.path.join(broken, 'state.json'), 'w') as fh:
+            fh.write('{no json')
+        self.assertNotIn('app_deaths', self.collect({'APP_RELAUNCH_HOME': broken})['queue'])
+
+
 class ReportRenderTest(ReportsBase):
     def render(self, snap, env=None):
         return self.call(f"""
