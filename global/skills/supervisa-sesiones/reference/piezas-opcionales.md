@@ -10,6 +10,7 @@ el informe y se sigue sin ella, sin imitarla a mano.
 | Pieza | Qué aporta | Sin ella |
 |-------|------------|----------|
 | Módulo `heavy-jobs` | Cola común para suites, builds y emuladores; señales `QUEUED` y `SLOTHELD` | Las suites se lanzan con lo que documente el proyecto, una a una |
+| Presupuesto de despertares en frío (`wake_budget` de la pieza `heavy-job`, apagado por defecto) | Cada despertar de una sesión sin proceso pide antes una concesión (`heavy-job wake-admit`); `account-switch mine` reparte la reanudación en oleadas, `supervisor-lock wake-next` entrega de una en una las sesiones que retuvo un episodio de reserva y `cross-project-message-gate` rechaza el mensaje que arrancaría en frío sin concesión | Se despierta como antes, sin tope |
 | Módulo `sessions` | Exige que las sesiones nazcan sin diálogos de permiso, si el desarrollador lo eligió | El modo de cada sesión es el que tenga |
 | Módulo `openspec` | Changes, `tasks.md` y la orden `/cierra-sesion` | El trabajo sale de las reglas y de lo que cada sesión tiene entre manos |
 | Módulo `devtools` | Herramientas de desarrollo de la máquina | Las del proyecto |

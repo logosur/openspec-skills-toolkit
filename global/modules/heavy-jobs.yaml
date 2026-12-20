@@ -13,6 +13,10 @@ notes:
   - Set default_slots in the heavy-job config piece to what the machine can take.
   - Priority by the developer's order needs the supervision module; without it heavy-job refuses priority.
   - >-
+    Two admission options are off by default and change nothing until the config piece turns them on:
+    `wake_budget.enabled` (a cold wake of a session needs a grant from `heavy-job wake-admit`; `heavy-job wakes` shows the
+    ledger) and `stack_admission` (a container start such as `ddev start` or `docker compose up` must go through `heavy-job run --kind stack`, which waits for `stack_need_pct` % of the RAM in the light pool).
+  - >-
     cloud-tests acts only in a project that commits a .claude/cloud-tests.json recipe (its suites, their commands,
     optional preflight checks); everywhere else `check` says LOCAL and nothing changes. It launches cloud sessions
     with the Claude Code CLI (`claude --cloud`, which needs `script` for a pseudo-terminal) and reads results back

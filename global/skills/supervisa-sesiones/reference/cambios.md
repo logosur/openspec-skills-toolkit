@@ -16,6 +16,17 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-20: los despertares en frío piden turno al presupuesto de la máquina (apagado por defecto)
+
+1. Relee en `modo-reserva.md` y `vigilancia.md` lo de `wake-next` y `piezas-opcionales.md` (fila «Presupuesto de
+   despertares en frío»). Motivo: despertar a decenas de sesiones a la vez (cambio de cuenta, fin de un episodio de
+   reserva, reanimación, Remote Control) disparó la presión de memoria y `systemd-oomd` mató la app dos veces.
+2. Con `wake_budget.enabled` en la pieza `heavy-job`, tus mensajes a una sesión sin proceso necesitan una concesión
+   reciente: si el hook rechaza el envío con «no tiene proceso vivo», pide el turno con
+   `heavy-job wake-admit --source manual --target <id>` y repite el envío; no preguntes al desarrollador por ello.
+   La reanudación tras un cambio de cuenta se reparte con `account-switch mine` (sigue pidiendo la reclamación; se
+   renueva mientras haya filas aplazadas «memoria»). Con la opción apagada, nada cambia.
+
 ## 2026-12-20: al acabar un episodio de reserva, las sesiones retenidas se despiertan de una en una
 
 1. Relee en `modo-reserva.md` «Salir», paso 3, y la fila `FALLBACK_END` de `vigilancia.md`. Motivo: despertar de golpe a
