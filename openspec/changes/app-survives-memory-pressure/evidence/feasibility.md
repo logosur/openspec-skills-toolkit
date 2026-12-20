@@ -50,3 +50,41 @@ The last `0` is the empty `aux` array of the signature. Reply: `o "/org/freedesk
    session (D3); it must never be run on a unit the piece did not create.
 5. **`fail` as the mode** makes a second call with the same name an error instead of a replacement, so a repeated hook
    cannot move a session twice into two scopes.
+
+## 0.5 — see `design.md` D7, «The claim window of a resume»
+
+## 0.2 — what lives in a `leftover` cgroup today (read-only; PART 1 of 2 DONE)
+
+D1 rule applied by hand with `/proc` (a process named `claude-desktop` by `exe` or `argv[0]`; role `main` for the cgroup
+that holds the process without `--type=`; every other cgroup that holds a descendant of that process is `helpers`).
+
+| Cgroup | App processes by name | Role by the D1 rule |
+|---|---|---|
+| `app.slice/app-<desktop id>-<live pid>.scope` | main process, utility processes | `main` |
+| `app.slice/app-relaunch-<desktop id>-<epoch>.scope` | zygotes, GPU, network, renderer; all children of the live main and started after it | `helpers` |
+| `app.slice/app-<desktop id>-<old pid>.scope` | none | not found by name; found by the glob |
+| `app.slice/app-gnome-claude\x2ddesktop-<old pid>.scope` | none | not found by name, not by the glob |
+
+What the two old cgroups hold:
+
+- the old main scope: one process, the browsing tool's server (`browse serve`), whose parent is the user manager, so its
+  app is gone and it was reparented. It is alive and counts as memory of nobody;
+- the old dock scope: one `chrome_crashpad_handler` of the previous instance, also reparented to the user manager.
+
+Neither holds a process named `claude-desktop`. The crash handler of the **live** instance is in the launcher scope and
+is also not named `claude-desktop` and not a descendant (its parent is the user manager), so a rule that counts only
+named processes would never see it as part of the app.
+
+**Reading.**
+
+- With the default `app_process_names` (`["claude-desktop"]`) the by-process rule finds no `leftover` today. The old main
+  scope is found only by the existing glob, and it is `leftover` only if a cgroup that matches a glob and holds no
+  process of the live instance counts as one. The old dock scope is found by neither.
+- So the spec's scenario («an older scope holding one process that started before the live main process») is only
+  reachable if the leftover rule also covers glob matches and the crash handler's name is in `app_process_names`.
+  See the discrepancy list in the report of this change: D1 and the default of D12 need one sentence each.
+- Orphans after an app instance are therefore common but small: two cgroups, two processes, neither a session CLI.
+
+**Not done: PART 2.** «At the next real app death, before `app-relaunch` reaps anything, list the session CLIs and MCP
+servers whose app main is gone» needs a real death of the app and cannot be produced on purpose (no pressure is
+generated). It stays open until the next one; H2 stays a HYPOTHESIS.

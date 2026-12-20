@@ -23,6 +23,8 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
   (D1 rule, by hand with `/proc`) and their parents; at the next real app death, before `app-relaunch` reaps anything,
   list the session CLIs and MCP servers whose app main is gone. Write it to `evidence/feasibility.md`. Settles nothing
   blocking (D3 reaps either way); it records whether orphans are common.
+  Part 1 (today, read-only) done on 2026-12-20, in `evidence/feasibility.md`; part 2 waits for the next real death, so
+  the box stays open.
 - [x] 0.3 **The call and its properties on a throwaway tree.** Start `sh -c 'sleep 300 & sleep 300'` from the test,
   adopt both pids into `claude-session-probe-<epoch>.scope` in `app.slice` with `busctl --user call … StartTransientUnit`
   (`PIDs`, `Slice`, `MemoryHigh`, `CollectMode=inactive-or-failed`), read back `memory.high` and `/proc/<pid>/cgroup`,
