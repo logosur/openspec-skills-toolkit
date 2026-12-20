@@ -41,16 +41,18 @@ def command():
     return argv if argv and os.access(argv[0], os.X_OK) else None
 
 
-def admit(source, targets):
-    """Ask the budget for `targets`, in order. None: not in use, all granted. Else {target: None (granted) | reason}."""
-    targets = [t for t in targets if t]
+def admit(source, targets, timeout=None):
+    """Ask the budget for `targets`, in order. None: not in use, all granted. Else {target: None (granted) | reason}.
+    `timeout` (seconds) replaces $SUPERVISOR_WAKE_BUDGET_TIMEOUT and the default for one call (the end-of-turn hook)."""
+    targets = list(dict.fromkeys(t for t in targets if t))
     argv = command()
     if argv is None or not targets:
         return None
-    try:
-        timeout = float(os.environ.get('SUPERVISOR_WAKE_BUDGET_TIMEOUT') or TIMEOUT_S)
-    except ValueError:
-        timeout = TIMEOUT_S
+    if timeout is None:
+        try:
+            timeout = float(os.environ.get('SUPERVISOR_WAKE_BUDGET_TIMEOUT') or TIMEOUT_S)
+        except ValueError:
+            timeout = TIMEOUT_S
     try:
         out = subprocess.run(argv + ['wake-admit', '--source', source, '--target', *targets, '--json'],
                              capture_output=True, text=True, timeout=timeout, stdin=subprocess.DEVNULL)

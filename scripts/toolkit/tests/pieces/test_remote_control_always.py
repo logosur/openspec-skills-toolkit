@@ -431,6 +431,59 @@ class LostAndAdmissionTest(SignalAndGateTest):
         self.assertIn('local_box', block)
         self.assertNotIn('local_child', block)
 
+    def fake_wake_budget(self, grants):
+        """A heavy-job whose `memory` says GO and whose `wake-admit` grants `grants` targets in all, logging its calls."""
+        self.wake_left = os.path.join(self.tmp, 'wake-left')
+        self.wake_log = os.path.join(self.tmp, 'wake-log')
+        with open(self.wake_left, 'w') as handle:
+            handle.write(str(grants))
+        path = os.path.join(self.tmp, 'fake-wake-heavy-job')
+        with open(path, 'w') as handle:
+            handle.write('#!/usr/bin/env python3\nimport json, sys\n'
+                         'args = sys.argv[1:]\n'
+                         'if args[:1] == ["memory"]:\n    sys.exit(0)\n'
+                         'if args[:1] != ["wake-admit"]:\n    print("{}")\n    sys.exit(0)\n'
+                         f'open({self.wake_log!r}, "a").write(" ".join(args) + "\\n")\n'
+                         'targets = [t for t in args[args.index("--target") + 1:] if not t.startswith("--")]\n'
+                         f'left = int(open({self.wake_left!r}).read())\n'
+                         'rows = []\n'
+                         'for t in targets:\n'
+                         '    ok = left > 0\n'
+                         '    left -= ok\n'
+                         '    rows.append({"target": t, "verdict": "GRANT" if ok else "WAIT", "reason": "ok" if ok else "budget"})\n'
+                         f'open({self.wake_left!r}, "w").write(str(left))\n'
+                         'print(json.dumps({"enabled": True, "results": rows}))\n')
+        os.chmod(path, 0o755)
+        self.env['SUPERVISOR_WAKE_BUDGET'] = path
+
+    def test_the_wake_budget_grants_the_wakes_of_a_pass_in_turns(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=5)
+        self.fake_wake_budget(1)
+        for sid in ('local_box', 'local_closer', 'local_child'):
+            self.off(sid, 20)
+        self.kill('local_box', 'local_closer', 'local_child')
+        self.settled()
+        self.wait()
+        rows = self.rc_rows()
+        granted = [sid for sid in ('local_box', 'local_closer', 'local_child') if rows[sid]['deferred'] is None]
+        self.assertEqual(granted, ['local_box'], rows)   # the questions session first, the budget grants one
+        self.assertEqual({rows[sid]['deferred'] for sid in ('local_closer', 'local_child')}, {'memory'})
+        with open(self.state_path()) as handle:
+            self.assertEqual(sorted(json.load(handle)['wakes']), ['local_box'], 'a refused wake keeps no place in the pass')
+        with open(self.wake_log) as handle:
+            self.assertIn('--source rc --target local_box local_closer local_child', handle.read())
+        with open(self.wake_left, 'w') as handle:   # the next window of the budget
+            handle.write('2')
+        with open(self.state_path()) as handle:
+            data = json.load(handle)
+        data['wakes'] = {sid: stamp - 6 * 60 for sid, stamp in data['wakes'].items()}   # the pass of the cap is over
+        with open(self.state_path(), 'w') as handle:
+            json.dump(data, handle)
+        self.wait()
+        again = self.rc_rows()
+        self.assertEqual([sid for sid in ('local_closer', 'local_child') if again[sid]['deferred'] is None],
+                         ['local_closer', 'local_child'], again)
+
     def test_the_cap_is_kept_across_calls_in_the_same_pass(self):
         self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=1)
         self.fake_heavy_job(0)

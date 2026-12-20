@@ -117,7 +117,7 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 
 ## 7. Revival and Remote Control (D7)
 
-- [ ] 7.1 `revival.py` and `rc.py` submit their planned targets to the budget after the memory gate and cap; a target
+- [x] 7.1 `revival.py` and `rc.py` submit their planned targets to the budget after the memory gate and cap; a target
   not granted is deferred as `memory_gate.trim` does.
   Check: `test_supervisor_memory_gate.py` passes with «after a relaunch the supervisors come back in turns», and
   `test_remote_control_always.py` still passes.

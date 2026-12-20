@@ -13,7 +13,7 @@ import traceback
 
 from . import (
     app_death, census, lint, lock as lock_mod, memory_gate, projects, providers, reports, settings, subprojects, transcripts,
-    unattended, util,
+    unattended, util, wake_budget,
 )
 
 
@@ -1009,6 +1009,14 @@ def cmd_revive(args):
                 for target in targets[switch_cap:]:
                     memory_gate._restore(target, data, before, lines, 'account-switch quota admission')
                 targets = targets[:switch_cap]
+            # last, the cold-wake budget of the machine (heavy-job wake-admit), after the memory gate and the caps: a target
+            # it does not grant is put back exactly like a trimmed one, so a deferral never spends an attempt
+            granted = wake_budget.admit('revive', [t['session_id'] for t in targets])
+            if granted is not None:
+                for target in [t for t in targets if granted.get(t['session_id'])]:
+                    memory_gate._restore(target, data, before, lines,
+                                         f'wake budget: {wake_budget.reason_text(granted[target["session_id"]])}')
+                targets = [t for t in targets if not granted.get(t['session_id'])]
             for t in targets:   # one plan, one text: the message gate lets through only this text, and only once
                 entry = data.get(t['key'])
                 if isinstance(entry, dict):

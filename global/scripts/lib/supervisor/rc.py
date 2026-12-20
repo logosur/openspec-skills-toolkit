@@ -45,7 +45,7 @@ import subprocess
 import sys
 import time
 
-from . import census, lock as lock_mod, providers, settings, subprojects, titles, util
+from . import census, lock as lock_mod, providers, settings, subprojects, titles, util, wake_budget
 
 
 STOP_BLOCKS_MAX = 2                   # Stop blocks naming one session within `rc_block_window_min` minutes
@@ -510,6 +510,7 @@ def admit(rows, now=None, key=None, hook=False):
     verdict = memory_verdict(settings.RC_WAKE_NEED_PCT * covered, hook=hook) if covered else None
     with state_locked() as data:
         stamp = time.time() if now is None else now   # read under the lock
+        first_noted = data['noted'].get(key) if key is not None and isinstance(data.get('noted'), dict) else None
         decided = decide(data, wake, stamp, verdict, covered, cap, window, key)
         for sid, kind in decided.items():
             entry = data['sessions'].get(sid)
@@ -521,6 +522,30 @@ def admit(rows, now=None, key=None, hook=False):
                 entry.pop('deferred', None)
                 entry.pop('deferred_at', None)
     granted = [r for r in wake if decided.get(r['session_id']) is None]
+    if granted:
+        # last, the cold-wake budget of the machine (heavy-job wake-admit): a wake it does not grant is deferred as
+        # `memory` and gives its place in the pass back, so the next pass asks again and nothing is refused
+        answer = wake_budget.admit('rc', [r['session_id'] for r in granted],
+                                   timeout=HOOK_MEMORY_TIMEOUT_S if hook else None)
+        refused = {sid for sid, reason in (answer or {}).items() if reason}
+        if refused:
+            with state_locked() as data:
+                stamp = time.time() if now is None else now
+                for row in granted:
+                    sid = row['session_id']
+                    if sid not in refused:
+                        continue
+                    data['wakes'].pop(sid, None)
+                    decided[sid] = 'memory'
+                    entry = data['sessions'].get(sid)
+                    if isinstance(entry, dict):
+                        entry.update(deferred='memory', deferred_at=stamp)
+                    if key is not None:
+                        data['pending'].setdefault(key, {})[row['role']] = stamp
+                        # the supervision keeps the note it had: refusing a wake must not restart its first window
+                        data['noted'].setdefault(key, first_noted if util.num(first_noted) is not None else stamp)
+            util.hook_log('rc.log', 'deferred by the wake budget ' + ','.join(sorted(refused)))
+            granted = [r for r in granted if r['session_id'] not in refused]
     if wake and not granted:
         util.hook_log('rc.log', 'deferred ' + ','.join(f'{r["session_id"]}={decided[r["session_id"]]}' for r in wake))
     return sorted(ready + granted, key=wake_order)
