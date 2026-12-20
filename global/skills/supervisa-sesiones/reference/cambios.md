@@ -16,6 +16,17 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-20: al acabar un episodio de reserva, las sesiones retenidas se despiertan de una en una
+
+1. Relee en `modo-reserva.md` «Salir», paso 3, y la fila `FALLBACK_END` de `vigilancia.md`. Motivo: despertar de golpe a
+   todas las sesiones que retuvo la puerta de prompts arranca decenas de procesos a la vez y la presión de memoria mató la
+   app dos veces.
+2. Desde ahora, en vez de enviar a todas las de `held`, ejecuta `$L wake-next --project <dir> --wait 90` y repite hasta
+   `NONE`: `SEND` te da la sesión y el texto, `WAIT` te dice que el presupuesto de arranques en frío de la máquina no deja
+   otra todavía. Con el presupuesto apagado, el comando las da una tras otra.
+3. Tu vigilante también pregunta al presupuesto antes de devolverte `FALLBACK_END`: si hay `WAIT` sigue armado y la señal
+   llega algo más tarde. No hace falta rearmarlo.
+
 ## 2026-12-18: nada se cierra mientras quede algo sin enseñar al desarrollador
 
 1. Relee en `f4b-cierre-de-sesiones.md` «Entregas por enseñar» y la fila `HOLD-UNSHOWN` de `vigilancia.md`. Motivo (orden

@@ -102,16 +102,16 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 
 ## 6. End of a fallback episode (D7)
 
-- [ ] 6.1 New `global/scripts/lib/supervisor/wake_budget.py` (client of `heavy-job wake-admit`, absent heavy-job =
+- [x] 6.1 New `global/scripts/lib/supervisor/wake_budget.py` (client of `heavy-job wake-admit`, absent heavy-job =
   granted; not the existing `wakes.py`, which is the watcher's journal)
   and `supervisor-lock wake-next --project DIR [--wait S] [--json]` in `cli.py` (held sessions of the ended episode from
   `held-<episode>.jsonl`, live ones settled).
   Check: new `test_supervisor_wake_next.py` passes (one by one across windows, live one skipped, `NONE`, budget off
   hands out all).
-- [ ] 6.2 The watcher in `watch.py` asks the budget before `FALLBACK_END` and stays armed on `WAIT` (also for a project
+- [x] 6.2 The watcher in `watch.py` asks the budget before `FALLBACK_END` and stays armed on `WAIT` (also for a project
   that leaves by override).
   Check: the `FALLBACK_END` tests of `test_supervisor_lock.py` pass, with the new staggered case.
-- [ ] 6.3 Skill references: `global/skills/supervisa-sesiones/reference/modo-reserva.md` («Salir», step 3: loop
+- [x] 6.3 Skill references: `global/skills/supervisa-sesiones/reference/modo-reserva.md` («Salir», step 3: loop
   `wake-next` until `NONE`), the `FALLBACK_END` row of `vigilancia.md`, the entry in `cambios.md`.
   Check: `python3 scripts/validate-toolkit.py` passes.
 

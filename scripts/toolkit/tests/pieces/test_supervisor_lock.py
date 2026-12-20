@@ -29,7 +29,7 @@ SUBCOMMANDS = ('project', 'registry-dir', 'acquire', 'reclaim', 'beat', 'release
                'slot-decision', 'hold', 'cloud',
                'cloud-archive', 'cloud-send', 'status', 'backlog', 'integrate', 'skill-lint', 'wait-closer', 'mode', 'list',
                'usage-role', 'sessions', 'wait', 'watchdog', 'titles', 'workflows', 'rc', 'recycle', 'baton', 'revive', 'report',
-               'hook', 'self-test')
+               'wake-next', 'hook', 'self-test')
 EXPORTS = ('cli_dir', 'collect_sessions', 'pid_alive', 'read_json_files', 'read_locks', 'resolve', 'resolve_supervision',
            'git', 'span',
            'ASK_GATE_MAILBOX_TITLES', 'NOT_HUMAN_PREFIXES', 'app_glob', 'fold_text', 'session_role',
@@ -1890,13 +1890,13 @@ class FallbackWatchTest(Base):
         self.script = os.path.join(self.home, '.claude', 'scripts', 'fallback-mode')
         self.state_dir = os.path.join(self.home, '.claude', 'state', 'fallback-mode')
 
-    def watch_args(self, owner=None):
-        args = ['wait', '--dir', self.repo_dir, '--interval', '0.05', '--timeout', '1', '--all-idle-after', '1000']
+    def watch_args(self, owner=None, directory=None):
+        args = ['wait', '--dir', directory or self.repo_dir, '--interval', '0.05', '--timeout', '1', '--all-idle-after', '1000']
         return args + (['--owner', owner] if owner else [])
 
-    def arm(self, owner=None, env=None):
+    def arm(self, owner=None, env=None, directory=None):
         """A watcher that should hold: it is read to its end by `finish` or `still_holding`."""
-        proc = subprocess.Popen([sys.executable, ENTRY, *self.watch_args(owner)], cwd=self.tmp,
+        proc = subprocess.Popen([sys.executable, ENTRY, *self.watch_args(owner, directory)], cwd=self.tmp,
                                 env=dict(self.env, **(env or {})), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True)
         self.addCleanup(lambda: proc.poll() is None and (proc.terminate(), proc.wait(timeout=5)))
@@ -2001,6 +2001,74 @@ print(lock._module('providers').fallback_of())
         self.still_holding(second)   # fresh state for the same episode: no new start
         self.write_fallback(mode='anthropic')
         self.assertEqual(self.finish(second), 'FALLBACK_END 4 runs=none held=none')
+
+    def fake_budget(self, allowed):
+        """A heavy-job whose `wake-admit` grants `allowed` targets in all (the count lives in a file), and the env that names it."""
+        counter = os.path.join(self.tmp, 'wake-grants-left')
+        with open(counter, 'w') as fh:
+            fh.write(str(allowed))
+        fake = os.path.join(self.tmp, 'fake-wake-heavy-job')
+        with open(fake, 'w') as fh:
+            fh.write('#!/usr/bin/env python3\n'
+                     'import fcntl, json, sys\n'
+                     f'path = {counter!r}\n'
+                     'args = sys.argv[1:]\n'
+                     'lock = open(path + ".lock", "w")\n'
+                     'fcntl.flock(lock, fcntl.LOCK_EX)   # several watchers ask at once: one answer at a time\n'
+                     'open(path + ".log", "a").write(" ".join(args) + "\\n")\n'
+                     'targets = [t for t in args[args.index("--target") + 1:] if not t.startswith("--")]\n'
+                     'left = int(open(path).read())\n'
+                     'rows = []\n'
+                     'for t in targets:\n'
+                     '    ok = left > 0\n'
+                     '    left -= ok\n'
+                     '    rows.append({"target": t, "verdict": "GRANT" if ok else "WAIT", "reason": "ok" if ok else "budget"})\n'
+                     'open(path, "w").write(str(left))\n'
+                     'print(json.dumps({"enabled": True, "results": rows, "all_granted": all(r["verdict"] == "GRANT" for r in rows)}))\n')
+        os.chmod(fake, 0o755)
+        return counter, {'SUPERVISOR_WAKE_BUDGET': fake}
+
+    def test_the_end_of_the_episode_wakes_the_watchers_in_turns_when_the_budget_is_on(self):
+        self.write_fallback()
+        projects = [self.repo_dir, self.repo('proj-two'), self.repo('proj-three')]
+        for directory in projects:   # each project's watcher has told its supervisor of the episode
+            started = self.run_cli(*self.watch_args(None, directory), timeout=20)
+            self.assertEqual(started.stdout.strip(), self.START, started.stderr)
+        counter, env = self.fake_budget(0)
+        watchers = [self.arm(f'local_sup_{n}', env, directory) for n, directory in enumerate(projects)]
+        for watcher in watchers:
+            self.still_holding(watcher, 0.3)
+        self.write_fallback(mode='anthropic')
+        for watcher in watchers:
+            self.still_holding(watcher, 0.4)   # the budget says WAIT: no signal, every watcher stays armed
+        with open(counter, 'w') as fh:
+            fh.write('1')   # one grant in this window
+        deadline = time.time() + 15
+        done = []
+        while time.time() < deadline and not done:
+            done = [w for w in watchers if w.poll() is not None]
+            time.sleep(0.05)
+        self.assertEqual(len(done), 1, 'exactly one watcher got the grant')
+        self.assertEqual(self.finish(done[0]), 'FALLBACK_END 4 runs=none held=none')
+        time.sleep(0.5)
+        self.assertEqual(len([w for w in watchers if w.poll() is None]), 2, 'the others stay armed')
+        with open(counter, 'w') as fh:
+            fh.write('2')   # the next window
+        for watcher in watchers:
+            if watcher is not done[0]:
+                self.assertEqual(self.finish(watcher), 'FALLBACK_END 4 runs=none held=none')
+
+    def test_a_project_that_leaves_the_episode_by_override_also_waits_for_the_budget(self):
+        self.write_fallback()
+        self.assertEqual(self.wait().stdout.strip(), self.START)
+        counter, env = self.fake_budget(0)
+        watcher = self.arm('local_sup', env)
+        self.still_holding(watcher, 0.4)
+        self.list_plan_projects(['proj'])   # the project stays on the plan: for it the episode is over at once
+        self.still_holding(watcher, 0.5)    # but the budget says WAIT: no signal yet, the watcher stays armed
+        with open(counter, 'w') as fh:
+            fh.write('1')
+        self.assertEqual(self.finish(watcher), 'FALLBACK_END 4 runs=none held=none')
 
     def test_fallback_run_signal_carries_the_honest_reason_tokens(self):
         out = self.python(LOADER + '''
