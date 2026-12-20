@@ -1,0 +1,312 @@
+# Design — app-survives-memory-pressure
+
+Marks: **FACT** (read or run on the reference machine, read-only), **INFERENCE** (follows from facts, not observed),
+**HYPOTHESIS** (to be proven; a task says how). Figures of the reference machine are given as shares, never as sizes,
+and no machine, project, pid or account is named: the toolkit names none.
+
+## Facts
+
+- **F1 — where the sessions live (FACT).** Each session is a CLI process started by the app's main process through a
+  small per-session wrapper. The wrapper, the CLI, its MCP servers and everything the CLI starts without detaching
+  live in the app's main scope, `app.slice/app-<desktop id>-<pid>.scope` under the user's service cgroup. On the
+  reference machine, at a quiet moment, that scope held about half of the RAM and some eighty processes for ten
+  sessions.
+- **F2 — containers are outside (FACT).** With the native Docker engine a container's processes run in
+  `system.slice/docker-<id>.scope`. The user-level oomd monitor watches `user@<uid>.service` and only picks among its
+  descendants (memory-guard, facts), so a container can never be its victim, while its memory raises the pressure that
+  monitor measures.
+- **F3 — what oomd saw at both kills (FACT, system journal).** Each kill logs «Considered N cgroups for killing, top
+  candidates were: …» and «Killed <path> due to memory pressure for <user service> being X% > 50.00% for > 20s with
+  reclaim activity». Both times N was above seventy and the first candidate, the one killed, was the app's main scope,
+  with the highest pressure and by far the largest usage. The other top candidates were browsers (one of them started
+  by a session's browsing tool, in its own scope), the mail client, an editor, the desktop shell
+  (`session.slice/org.gnome.Shell@*.service`), a terminal scope, a toolkit service, the launcher scope left by a
+  previous relaunch and an old app scope. No `heavy-job` scope or unit was among the top ten.
+- **F4 — the preference was not in effect (INFERENCE from F3).** systemd-oomd selects a cgroup marked `avoid` only
+  when no other viable candidate exists (`systemd.resource-control`, memory-guard facts). The app was picked first
+  among more than seventy, so `avoid` was not effective on it at those moments. Whether it was not applied (memory-guard
+  applies it only while a job holds a slot) or not honoured is unknown; `heavy-job` history shows jobs admitted and
+  ended in the half hour before the first kill, and whether one held a slot at that second is not established.
+- **F5 — the globs miss part of the app (FACT).** After a relaunch by `app-relaunch` the app moves its main process
+  into `app-<desktop id>-<pid>.scope`, and its helper processes (zygote, GPU, renderers) stay in the launcher's scope,
+  `app-relaunch-<desktop id>-<epoch>.scope`: about a tenth of the app's memory on the reference machine, and a separate
+  oomd candidate at the second kill. A launch from the dock produced `app-gnome-<another desktop id>-<pid>.scope`. An
+  old `app-<desktop id>-<old pid>.scope` survived a restart holding processes of the previous instance (at the first
+  kill, a candidate as large as a browser; today a single browsing-tool MCP process). None of these matches the
+  default `app_scope_globs` / `oom_avoid_globs` except the old main scope.
+- **F6 — the kill is in the user journal (FACT).** The user manager logs `<unit>: systemd-oomd killed <N|some>
+  process(es) in this unit.` followed by `<unit>: Consumed … memory peak …`. The wording of the count changed between
+  the two kills; `systemd-oomd killed` and the unit name are stable. The candidate list (F3) is in the system journal,
+  readable only to members of a log-reading group.
+- **F7 — a wake costs memory later than it is admitted (INFERENCE).** Waking a session with no live process starts the
+  wrapper, the CLI and its MCP servers; on the reference machine the MCP servers spent several seconds of CPU each at
+  start after an account switch, and the sessions grew for minutes. A memory reading taken right after a wake does not
+  yet see it, and right after an oomd kill memory looks free. A bare `--need` check per wake therefore lets a burst
+  through.
+- **F8 — each waker paces itself, none paces the total (FACT, code).** `account-switch` paces the Remote Control
+  notices (`remote`: per pass, per minutes, `heavy-job memory --need`) and, on small plans only, the resume waves
+  (`resume_admission`, by plan and 5-hour usage; on any other plan every row is admitted at once). `supervisor-lock
+  revive` has a memory gate and a per-pass cap (no cap by default). `supervisor-lock rc` asks `need × wakes` per pass.
+  The end of a fallback episode has no admission: each supervisor's watcher emits `FALLBACK_END` on the same poll
+  after the shared state flips (also when a project leaves an episode through its override), and the supervision skill
+  tells each supervisor to wake the sessions the gate held (`modo-reserva.md`, «Salir», step 3). On the first kill
+  day an account switch and an episode end came within the same hour.
+- **F9 — a hold at the receiver saves tokens, not memory (FACT, code).** `fallback-gate` acts on `UserPromptSubmit`:
+  by then the woken session's CLI and MCP servers already run. Memory admission has to sit at the sender, before the
+  message is sent. Deliveries the app makes by itself (a task notification, a session the developer opens, the app's
+  own restore at start) cannot be gated before their process starts: a limit, not a requirement.
+- **F10 — the message gate sees cold targets (FACT, code).** `cross-project-message-gate` runs on `PreToolUse` of
+  `send_message`/`SendMessage` and already resolves the recipient through the CLI session registry, marking a row
+  alive when its pid exists (`registry()`).
+- **F11 — the app moves processes between scopes (FACT, app-relaunch D5).** About a second after start the app moves
+  its own main process into a scope of its own; the user manager therefore accepts a transient scope that adopts live
+  pids of the user. **HYPOTHESIS H1:** a scope can adopt a running session's wrapper, CLI and MCP servers
+  (`StartTransientUnit` with `PIDs` on the user manager, the call the desktop uses for launched apps), the app keeps
+  driving the moved session (its pipes do not depend on the cgroup), and the app does not move them back. Settled by
+  task 0.1.
+- **F12 — an orphan survives its app (FACT, F5).** A browsing-tool MCP process of an earlier app instance is still
+  alive in that instance's old scope. **HYPOTHESIS H2:** when the app's main process dies, a session CLI moved out of
+  the app scope does not always exit by itself. Settled by task 0.2 (synthetic) and observed at the next real death.
+
+## D1 — The app's cgroups, by process (`app_cgroups()`)
+
+- `heavy-job` gains `app_cgroups(root)`: every leaf cgroup under the user's service cgroup that holds a process of this
+  uid whose `exe` (without ` (deleted)`) or `argv[0]` base name is in `app_process_names` (default `["claude-desktop"]`,
+  the same rule as `app-relaunch` D2; `/proc` and the cgroup root are parameters for tests), united with the glob
+  matches. Each entry carries `role`: `main` (holds the process without `--type=`), `helpers`, or `leftover` (holds
+  app-related processes but no process of the live instance: its oldest process started before the live main
+  process, or the live main is absent).
+- `app_scope_usage()` (samples, `admission_app_scope_max_pct`) sums `main` and `helpers`; `leftover` is reported apart
+  (`status`, `samples`) with its size and the processes it holds, and `heavy-job scan` lists the processes of a
+  leftover cgroup as orphans with their kill line. Nothing is killed automatically here: a leftover may be the
+  developer's.
+- `oom-avoid status` lists any app process found in a cgroup the globs miss, so a wrong glob is visible.
+- Cost: one `/proc` scan per call; `status` and `sample` already scan `/proc`.
+
+## D2 — Each session in a scope of its own (`session_scopes`, off)
+
+- New hook `global/hooks/session-scope` (module `heavy-jobs`), `SessionStart` with matcher `startup|resume|clear|compact`.
+  It prints nothing on stdout (it adds no tokens), never blocks, and exits 0 whatever happens; it calls
+  `heavy-job session-scope --pid <hook's parent> --session <id>` with a 5 s timeout.
+- `session-scope` walks up from the given pid to the session CLI (`session_process_names`, default `["claude"]`); if its
+  parent is a per-session wrapper (a direct child of the app's main process that is not the app binary), the wrapper
+  is included. It collects the CLI's live descendants.
+- Already in a `claude-session-*.scope`: nothing to do (idempotent: `resume`, `clear` and `compact` fire again). The CLI
+  not under an app cgroup (a terminal session, the cloud, another tool): nothing to do.
+- Otherwise it asks the user manager for a transient scope `claude-session-<first 12 of the id>-<epoch>.scope` in
+  `app.slice`, adopting those pids, with `MemoryHigh` only when D4 sets one. Call: `busctl --user call
+  org.freedesktop.systemd1 /org/freedesktop/systemd1 org.freedesktop.systemd1.Manager StartTransientUnit …` (the binary
+  is `$HEAVY_JOB_BUSCTL`; tests use a fake). Processes started later inherit the scope.
+- It records `{unit, session, cli_pid, app_main_pid, created}` in `$HEAVY_JOB_DIR/session-scopes.json` (under its lock)
+  and one log line; a failure is one log line and the session stays where it was (fail open).
+- `heavy-job session-scope --list [--json]` shows each recorded scope: alive, its session, its size, its pressure.
+- Why a hook and not the app: the toolkit cannot change how the app spawns sessions; the hook runs inside each session
+  at start, knows its own ancestry and costs one short process.
+- Rejected, **B1 — per-command scopes** (a `PreToolUse` rewrite that wraps heavy Bash commands in `systemd-run --scope`):
+  it covers only commands the classifier recognises, not the MCP servers (a large part of a session's memory) nor the
+  CLI itself, and it rewrites what the session asked to run. Per-session scopes cover all of it with one move.
+
+## D3 — No session scope outlives its app instance
+
+- On the first tick that sees the app missing (`app-relaunch`, `MISSING`) and on every `heavy-job sample`, each
+  recorded session scope whose `app_main_pid` is no longer the live app's main process (dead, or another instance) is
+  stopped with `systemctl --user stop <exact unit>`; only units this piece recorded, never by pattern
+  (`matar-procesos-solo-propios`). A scope whose CLI is gone is forgotten.
+- INFERENCE: this also frees the memory an oomd kill of the app would leave behind in orphans (F12), which would
+  otherwise count against the relaunch's memory check (`app-relaunch` D13) and the wakes after it.
+
+## D4 — An optional memory ceiling per session (`session_memory_high`, null)
+
+- A percentage of the RAM (string `"25%"`, as `cgroup.memory_high` of memory-guard) set as `MemoryHigh` on each new
+  session scope. `MemoryHigh` throttles and reclaims, it never kills. null: no ceiling.
+- Effect: a session that grows fast (the second kill: one descendant of the app nearly doubled in seconds) swaps and
+  slows before the whole user cgroup crosses oomd's limit. Cost: that session becomes slow; its pressure rises, so if
+  oomd still acts, that session is the likeliest pick (INFERENCE: oomd picks by reclaim activity).
+- Value: the owner's decision (open decision 2), from the `samples` series.
+
+## D5 — Who dies instead: the permanent preference (`oom_avoid_mode`)
+
+Options compared (what each costs and what dies in the app's place):
+
+| Option | What it changes | What dies instead | Verdict |
+|---|---|---|---|
+| A. `avoid` always on the app scope, sessions inside | the app is picked last | the browsers, the mail client, the editor, terminals, toolkit services; the shell too unless also avoided. The pressure stays (the sessions and the containers cause it, F2), so oomd works down the list and still ends at the app | rejected alone: collateral without relief, and memory-guard D6 already said so |
+| B1. per-command scopes | heavy Bash commands leave the app scope | the wrapped command | partial (D2) |
+| B2. per-session scopes (D2) | one candidate per session | the session with most reclaim: its CLI, its MCP servers and what it started; its conversation stays on disk and the existing paths resume it | **recommended** (after task 0.1) |
+| C. `MemoryHigh` per session (D4, needs B2) | a runaway session is throttled first | nothing by itself; that session slows | recommended with a value from the samples |
+| D. root-level oomd settings (limit, duration, monitoring the system slice or the Docker service) | when and where oomd acts | depends | outside the toolkit: open decision 3 |
+
+- New key `oom_avoid_mode`: `jobs` (default, today's behaviour: `avoid` only while a job holds a slot) or `app`.
+- With `app`, every `heavy-job sample` pass and `app-relaunch` (right after it sees the app alive again, D9) apply
+  `avoid` to the `main` and `helpers` cgroups of D1 and to the shell (`oom_avoid_globs` minus the app patterns), never
+  to a session scope, a job scope or a `leftover` cgroup — **but only while no process named in
+  `session_process_names` lives in a `main` or `helpers` cgroup.** While one does (session scopes off, or a session the
+  hook could not move), the mode behaves as `jobs` and `oom-avoid status` says `modo app sin efecto: N sesiones dentro
+  del scope de la app`.
+- This supersedes memory-guard D6 only in mode `app`. D6's objection («with no job running, avoid moves the pick to
+  the shell or a project service, because the memory is in the app») does not hold once the memory has left the app:
+  the session scopes are viable candidates with real memory, and the shell is avoided too. In mode `jobs` D6 stands as
+  written.
+- `--json` of `oom-avoid status` gains `mode`, `effective_mode` and `blocked_by` (the sessions still inside).
+- Unproven and not provable here: that oomd, under real pressure, picks a session scope rather than a browser or
+  another app. The samples (D10) record which units it kills once the owner turns the mode on.
+
+## D6 — One budget for every cold wake (`heavy-job wake-admit`)
+
+- A **cold wake** is a message or notice that makes a session with no live process start one (F7). All of them on this
+  machine come from a few wakers (F8); the budget is one ledger they all ask.
+- `heavy-job wake-admit --source <name> --target <session id>… [--json]`: for each target, `GRANT` or `WAIT <reason>`
+  (`budget`, `memory`, `cooldown`), exit 0 when every target was granted, 75 otherwise.
+- Ledger `$HEAVY_JOB_DIR/wakes.json` under `flock`: grants `{target, source, at}`, pruned past one day.
+- Rules, in order, under the lock:
+  1. a target granted less than `grant_valid_min` ago is `GRANT` again and spends nothing (a retry never counts twice);
+  2. the window: at most `per_window` grants in the last `window_min` minutes; during `cooldown_min` after an oomd kill
+     recorded by `app-relaunch` (D9) at most `cooldown_per_window`;
+  3. memory: grants younger than `warmup_s` count as in flight; the new grant passes only if `heavy-job memory --need
+     <need_pct × (in flight + 1)>` answers GO (the `rc` pattern, F7). UNKNOWN is never GO.
+- Targets are granted in the order given (callers put supervisors first) until a rule stops them; the rest are `WAIT`.
+- `heavy-job wakes [--json]`: the window, the grants in flight, the last refusals and their reasons.
+- `wake_budget.enabled` false (the default): every target `GRANT` with reason `off`, nothing written; the callers then
+  behave exactly as today. A caller that finds no `heavy-job` treats every target as granted, as today.
+- Why `heavy-job`: it already owns the memory reading, the samples and the admission of jobs; `account-switch`,
+  `supervisor-lock` and the gate already call it optionally. The supervisor side reaches it through a new
+  `lib/supervisor/wake_budget.py`; the existing `lib/supervisor/wakes.py` is the watcher's wake journal, unrelated.
+
+## D7 — The callers
+
+- **Account switch (`account-switch`).** `admit_resume` keeps the plan and quota rule of `account-switch-plan-admission`
+  and adds, on every plan, the budget: the rows admitted by plan are submitted (supervisors first) to `wake-admit
+  --source account-switch`; a row not granted keeps `resume_deferred` with `resume_why: "memoria"` (shown as «aplazada:
+  memoria» in `mine`, `brief` and `audit`, which does not count it as a difference). `mine --wait S` (at most the
+  `remote-next` bound) asks again until a row is granted or S passes. The claimant's steps say: run `mine` until no
+  row is listed as pending or deferred, then the Remote Control loop, then `done`. While rows are deferred by memory,
+  `mine` renews the claim of the claimant that runs it, and `cross-project-message-gate` accepts the resume text of a
+  granted row inside the renewed window, always within `account_switch_ttl_s`. A claimant that leaves hands over as
+  today (`release`, the revive task's rescue). `remote-next` asks the budget instead of its own memory check when the
+  budget is on; its per-pass caps stay as an upper bound.
+- **The receiver-side hold of a switch.** `fallback-gate` already holds, during `resume_admission.cold_start_min` after
+  a switch to a small plan, the «stopped» task notifications of sessions that `account-switch` has not admitted yet
+  (`cold_start_stopped_task_decision`, reading `admission.low_cap` and `admission.admitted` of the switch event). With
+  the budget on, `account-switch` writes `admission.memory: true` in the event and the gate holds on every plan while
+  that flag is set. It cannot stop the process the app already started (F9), but it stops the turn's work (agents,
+  jobs, containers) until the session is admitted.
+- **End of a fallback episode (`supervisor-lock` watcher).** Before emitting `FALLBACK_END` for a project, the watcher
+  asks `wake-admit --source fallback-end --target <supervisor session>`; on `WAIT` it stays armed and asks again on its
+  next poll (the supervisor's process is alive, but its turn starts checks, agents and jobs: one budget unit). The same
+  path covers a project that leaves an episode through its override (F8).
+- **The sessions an episode held.** New `supervisor-lock wake-next --project <dir> [--wait S] [--json]`, the
+  `remote-next` pattern: `SEND <session> <text>` for the next held session of that project that the budget grants,
+  `WAIT <reason>`, or `NONE`. `modo-reserva.md` step 3 and the `FALLBACK_END` row of `vigilancia.md` say to loop it
+  until `NONE` instead of messaging the `held` list directly. A held session that already has a live process (it was
+  woken by the developer) is skipped as settled.
+- **Revival and Remote Control (`revival.py`, `rc.py`).** After the existing memory gate and cap, each planned target
+  is submitted to `wake-admit --source revive|rc`; a target not granted is deferred exactly as `memory_gate.trim` does
+  (entry restored, no attempt spent, a `DEFER` line), so a deferral never reaches GIVEUP or the developer.
+
+## D8 — The gate at the sender (`cross-project-message-gate`)
+
+- With the budget on, a `send_message`/`SendMessage` to a recipient that has no live process (F10) needs a grant for
+  that recipient in the ledger younger than `grant_valid_min`. Without one the gate denies, naming the reason and the
+  way to get a grant: `account-switch mine` for a resume, `supervisor-lock wake-next` for a held session, `heavy-job
+  wake-admit --source manual --target <id>` otherwise.
+- Cold means: `resolve()` finds the recipient as a local app session (a CLI registry row or an app session record)
+  and no row of it has a live pid. A recipient that `resolve()` returns as «not a local peer» (a subagent continued
+  with `SendMessage`, a teammate, a remote or cloud session) is never cold: the rule must not break subagent
+  follow-ups.
+- Not gated: a recipient with a live process (no cold start), a recipient that is not a local session, a turn the
+  developer drives (the presence rule the gate already applies), and every message when the budget is off or
+  `heavy-job` is absent.
+- Order with the gate's other checks: the cold-wake check runs after the existing verdicts that allow or deny a message
+  (cross-project, resume, revive, report markers), so it adds a reason to wait and never lets through what they deny.
+- Limit (F9): deliveries the app makes by itself are not gated.
+
+## D9 — The kill is recorded, told once and shown (`app-relaunch`)
+
+- While the app is alive, `check` stores in its state the cgroups that hold the app's processes (`app_units`, from
+  the `/proc/<pid>/cgroup` of the pids it already scans), refreshed with `last_seen_alive`.
+- On `MISSING` it reads the user journal once (`journalctl --user --since <last_seen_alive − 60 s> -g "systemd-oomd
+  killed"`, `$APP_RELAUNCH_JOURNALCTL` for tests, 10 s timeout) for a line naming one of `app_units`. Found: cause
+  `oomd`, with the time of the line. Not found or journal unreadable: cause `unknown` — never «closed by hand», never
+  guessed. When the system journal is readable, the pressure and the size of the oomd line (F3) are added, the size as
+  a percentage of the RAM; otherwise they are absent, not zero.
+- It appends `{at, cause, unit, pressure_pct, size_pct}` to `deaths` (last 20, pruned to 7 days), writes one trail line
+  `KILLED oomd <unit>` (or `GONE unknown`), and for cause `oomd` sends one desktop notification per death
+  (`notify_oomd_title`, `notify_oomd_text` with `{at}` and `{count_24h}`). A dry run reads and prints, writes nothing.
+- `status [--json]`: the last death with its cause and when the app came back, and the count of oomd kills in 24 h
+  and 7 days.
+- When the app is alive again after a `MISSING`, `check` runs `heavy-job oom-avoid apply --app-only` if `oom_avoid_mode`
+  is `app` (D5), and `heavy-job session-scope --reap` (D3).
+- Consumers, all in plain words and without codes:
+  - `revival.revive_text`: one sentence when the last death is `oomd` and younger than one hour («La app se cerró por
+    falta de memoria a las HH:MM y se relanzó a las HH:MM; las sesiones vuelven poco a poco.»);
+  - `watchdog`: its notice of a dead supervisor names that cause instead of asking to open the app;
+  - status reports: `reports.collect` adds the deaths since the previous slot to the snapshot, and `_section_queue`
+    («Cola de la máquina y de la nube») prints one line per death; without `app-relaunch`, nothing;
+  - the budget (D6) reads the last `oomd` death for its cool-down.
+
+## D10 — Every oomd kill is in the samples
+
+- `heavy-job sample` reads the user journal since the previous sample for `systemd-oomd killed` lines and stores
+  `oomd_kills: [{at, unit, kind}]` (`kind`: `app`, `session`, `job`, `browser-or-other`), from D1 and the session and
+  job records. `samples` adds kills per day and per kind. This is how mode `app` is judged (D5): which units oomd picks
+  once the app is avoided.
+
+## D11 — Container starts wait for memory (`stack_admission`, off)
+
+- `heavy_job_classifier` gains the class `stack` for `ddev start|restart`, `docker compose up` (not `--dry-run`) and
+  `docker run` without `--rm` (a one-shot container is short-lived). With `stack_admission` true, `heavy-job-gate`
+  denies a bare call and gives the wrapped form `heavy-job run --kind stack -- <command>`; the kind `stack` goes to the
+  light pool and waits for `heavy-job memory --need <stack_need_pct>` (default 10) before running, as `--need-memory`
+  does today. Off: the classifier's answer for these commands is unchanged.
+- Why: F2. A container cannot be oomd's victim, so the only lever the toolkit has over it is when it starts.
+
+## D12 — Configuration, neutral by default
+
+- `heavy-job` piece: `app_process_names` `["claude-desktop"]`, `session_process_names` `["claude"]`, `session_scopes`
+  false, `session_memory_high` null, `oom_avoid_mode` `"jobs"`, `wake_budget` `{enabled: false, per_window: 2,
+  window_min: 2, need_pct: 3, warmup_s: 120, grant_valid_min: 10, cooldown_min: 30, cooldown_per_window: 1}`,
+  `stack_admission` false, `stack_need_pct` 10.
+- `app-relaunch` piece: `notify_oomd_title`, `notify_oomd_text`; the death record needs no switch (the piece itself is
+  off by default and reading the journal changes nothing).
+- A wrong value keeps the default with one stderr line (`load_checked`, the house rule). Every value is a percentage, a
+  count, a duration, a switch or a process name; none names a machine or a project.
+- The owner turns them on in the machine's private override; a project never does (they are machine settings).
+
+## D13 — How it is verified without loading the machine
+
+- Unit tests only, synthetic: a fake `/proc` and cgroup tree (`HEAVY_JOB_CGROUP_ROOT`, `APP_RELAUNCH_PROC_ROOT`), fake
+  pressure files, fake `busctl`, `systemctl`, `journalctl` and `heavy-job memory` answers first on `PATH` or named by
+  environment variables, a throwaway `HOME`. A test that reaches a real binary fails (the fakes are checked).
+- One real-syscall test, as memory-guard's: the test starts a throwaway `sleep` tree of its own, adopts it into a
+  throwaway scope through the real `busctl`, reads `/proc/<pid>/cgroup`, and stops the unit by its exact name; it
+  skips where there is no user manager.
+- Feasibility on the real app only with throwaway sessions (task 0.1), never on a supervisor or a session of a project.
+- No pressure is generated on the laptop. Whether oomd under real pressure picks a session scope before the avoided app
+  is measured by D10 after the owner turns the options on; a cloud probe is attempted only if a cloud machine with a
+  user manager, PSI and systemd-oomd exists (task 0.4, UNKNOWN).
+- Locally: at most five test files per command, one command at a time, each through `heavy-job run --short`; the full
+  suite and the affected tests run in the cloud (`cloud-tests request --affected`).
+
+## Open decisions (the machine owner's)
+
+1. **Turn on session scopes and mode `app`** (`session_scopes: true`, `oom_avoid_mode: "app"`) once task 0.1 passes.
+   What dies instead of the app is then one session (or a browser or another app that reclaims more). Recommendation:
+   yes; the session's conversation survives and the existing paths resume it, while today everything dies.
+2. **A memory ceiling per session** (`session_memory_high`). Recommendation: leave it off for a week, then set it from
+   `samples` (the largest session seen, plus a margin), because a low value slows sessions that are working normally.
+3. **Root-level oomd settings** (pressure limit and duration, or watching the system slice so containers can be
+   picked). Recommendation: no change now; revisit only if the samples show kills that the budget and the stack
+   admission did not prevent. It needs root, so it is never done by a session.
+4. **Turn on the wake budget and the stack admission** with the default numbers (2 wakes per 2 minutes, 3 % of the RAM
+   per wake, 10 % per stack start). Recommendation: yes; a full resume of forty sessions then takes about forty
+   minutes instead of two, which is the point.
+
+## Risks
+
+- **A session moved but not driven any more** (H1 false). Mitigation: task 0.1 before any code; the hook fails open and
+  the option is off by default.
+- **Orphan sessions after an app death** (H2). Mitigation: D3 stops them by exact unit name.
+- **A resume that takes longer than its claim** (D7). Mitigation: the claim renews while rows wait for memory, within
+  the switch's lifetime; the rescue path takes over a claimant that leaves.
+- **A gate that blocks a legitimate wake** (D8). Mitigation: off by default; the denial names the command that grants;
+  warm targets and the developer's turns are never gated.
