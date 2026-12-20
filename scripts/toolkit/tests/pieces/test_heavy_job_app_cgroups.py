@@ -149,6 +149,36 @@ class RolesTest(AppCgroupsCase):
         self.process(7100, DOCK, ppid=1, start=900, argv=[BINARY, '--type=gpu-process'])
         self.assertEqual(self.roles()['app-gnome-claude-desktop-5555.scope'], 'leftover')
 
+    def test_an_older_scope_holding_a_process_that_started_before_the_live_main(self):
+        # a glob-matched scope whose processes are not in app_process_names (a browsing server, a crash handler)
+        self.live_app()
+        self.cgroup(OLD, GIB)
+        self.process(1112, OLD, ppid=1, start=100, argv=['/usr/bin/browse', 'serve'], name='browse')
+        self.process(1113, OLD, ppid=1, start=110, argv=['/opt/claude/chrome_crashpad_handler', '--no-rate-limit'],
+                     name='chrome_crashpad_handler')
+        entry = {g['unit']: g for g in self.hj_module.app_cgroups(self.root, self.proc)}['app-com.anthropic.Claude-1111.scope']
+        self.assertEqual((entry['role'], entry['by'], entry['glob'], entry['app_procs']), ('leftover', ['glob'], True, []))
+        self.assertEqual(entry['procs'], [1112, 1113])
+        self.assertNotIn('app-com.anthropic.Claude-1111.scope', self.hj_module.app_scope_usage(self.root)['units'])
+
+    def test_a_glob_scope_with_a_process_started_after_the_live_main_is_not_a_leftover(self):
+        self.live_app()
+        self.write('user-service/app.slice/app-com.anthropic.Claude-9999.scope/memory.current', f'{GIB // 4}\n')
+        self.process(9100, 'app.slice/app-com.anthropic.Claude-9999.scope', ppid=1, start=6000,
+                     argv=['/usr/bin/browse', 'serve'], name='browse')
+        self.assertEqual(self.roles()['app-com.anthropic.Claude-9999.scope'], 'helpers')
+
+    def test_a_glob_scope_with_nothing_readable_inside_stays_main_next_to_a_live_app(self):
+        self.live_app()
+        self.cgroup(OLD, GIB)                       # no process of this uid can be read in it
+        self.assertEqual(self.roles()['app-com.anthropic.Claude-1111.scope'], 'main')
+        self.assertIn('app-com.anthropic.Claude-1111.scope', self.hj_module.app_scope_usage(self.root)['units'])
+
+    def test_a_glob_scope_with_unnamed_processes_and_no_live_main_keeps_the_old_reading(self):
+        self.cgroup(OLD, GIB)
+        self.process(1112, OLD, ppid=1, start=100, argv=['/usr/bin/browse', 'serve'], name='browse')
+        self.assertEqual(self.roles(), {'app-com.anthropic.Claude-1111.scope': 'main'})
+
     def test_with_two_main_processes_the_newest_is_the_live_one(self):
         self.live_app()
         self.cgroup(OLD, GIB)

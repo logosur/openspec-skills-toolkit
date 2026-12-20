@@ -2054,10 +2054,12 @@ def app_cgroups(root=None, proc=None):
     - `helpers`: it holds processes of the live instance that are not the main one (descendants of the live main, or
       named processes started after it), such as the launcher scope of a relaunch;
     - `leftover`: it holds processes, and none of them belongs to the live instance (an earlier instance's scope; every
-      app cgroup when the app is not running). Never counted in the app's size and never protected.
+      app cgroup when the app is not running). Never counted in the app's size and never protected. A cgroup that a
+      glob matches is a leftover too, whatever its processes are called, when it is readable, holds no live process (none
+      of the live main's tree and none started after it) and the live main sits in another cgroup.
 
     A cgroup that only a glob matches and that holds no readable process keeps the old reading (`main`: counted):
-    nothing proves it is not the app's. `root` and `proc` name the cgroup tree and the /proc (tests: a fake pair).
+    nothing proves it is not the app's. The same when no live main exists to compare with. `root` and `proc` name the cgroup tree and the /proc (tests: a fake pair).
     Returns a sorted list of {'unit', 'rel', 'dir', 'role', 'by' ('process', 'glob' or both), 'glob' (matched by a
     glob), 'procs', 'current_kib', 'anon_kib', 'swap_kib'}, [] when the cgroup tree cannot be found."""
     root = root or user_service_cgroup()
@@ -2106,14 +2108,17 @@ def app_cgroups(root=None, proc=None):
         if _cgroup_int(path, 'memory.current') is None:
             continue
         pids = members.get(rel, [])
+        newer = live_main is not None and any(table[pid]['start'] >= table[live_main]['start'] for pid in pids)
         if live_main in pids:
             role = 'main'
-        elif any(pid in live for pid in pids):
+        elif any(pid in live for pid in pids) or newer:
             role = 'helpers'
-        elif pids:
+        elif pids and ('process' in info['by'] or live_main is not None):
+            # a named process of no live instance, or any process of a cgroup a glob matches while the live main sits in
+            # another cgroup (so the old scope of `browse serve` or a crash handler counts as a leftover too)
             role = 'leftover'
         else:
-            role = 'main'   # nothing readable inside: the old reading (a glob match is the app)
+            role = 'main'   # nothing readable inside, or no live instance to compare with: the old reading
         found.append({'unit': os.path.basename(rel), 'rel': rel, 'dir': path, 'role': role,
                       'by': sorted(info['by']), 'glob': rel in any_globs, 'procs': sorted(pids),
                       'app_procs': sorted(pid for pid in pids if pid in named),
