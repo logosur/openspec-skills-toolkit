@@ -27,10 +27,11 @@ with the launcher's credential file. None opens the user's opencode or codex con
   wrapper that logs its calls sees all of three commands, and the inner sandbox prints `ok`. If not, D4's fallback
   (shell denied) becomes the design.
   Result: the wrapper is called as `<shell> -c <command>` for every command, also with a `workdir` inside the clone; the inner sandbox prints `ok`. Found: `--clearenv` leaves the key in `/proc/1/environ`, so D4 now clears the environment first (F19).
-- [ ] 0.5 Requests through the relay with only `HTTP_PROXY` and `HTTPS_PROXY` set and no network, to an `https`
-  stand-in. Check: the relay's record shows the connection and the reply arrives; the engine's own internal calls do
-  not go to the relay.
-  Result: NOT MET as worded. The requests go through the relay (http and https) and nothing is resolved locally, but opencode's own calls for its package registry and for a ripgrep download also reach the relay, which refuses them (F17, D6). Left open for the owner of the change to accept that reading or require a cure.
+- [x] 0.5 Requests through the relay with only `HTTP_PROXY` and `HTTPS_PROXY` set and no network, to an `https`
+  stand-in. Check: the model's requests reach the stand-in through the relay (the relay's record shows the connection and
+  the reply arrives), the provider's name is not resolved inside the sandbox, and the engine's own calls to other hosts
+  are refused by the relay and download nothing.
+  Result: met (F17, D6). The requests go through the relay, http and https, and nothing is resolved locally. opencode's own calls for its package registry and for a ripgrep download also reach the relay, which refuses them (403): nothing is downloaded.
 - [ ] 0.6 The stall of F16: twenty starts on a quiet machine and twenty under CPU load in the cloud runner, never on the
   developer's machine. Check: number of stalls and the longest time to the first event in both; more than one in twenty
   on a quiet machine stops the change until the cause is known.

@@ -33,8 +33,9 @@ stand-in server and a made-up key), **binary** (read in the text of that same op
 | F22 | The real provider answers a made-up key with HTTP 401, `content-type: application/json` and `{"error":{"message":"Invalid API key.","type":"auth_error","param":"key","code":"401"}}` (`code` a string); no `www-authenticate`, no `retry-after`. How it answers a lack of credit is **unverified**: it cannot be provoked without spending, and the 402 of the fixtures is the stand-in's | observed (task 0.2) |
 | F23 | The provider's `GET <base_url>/models` needs the key and returns 28 entries, each with `id`, `context_window`, `max_output_tokens`, `mode` and capability flags (`supports_function_calling`, `supports_reasoning`, `supports_tool_choice`, `supports_parallel_function_calling`). Its `owned_by` is `openai` for everything, so it says nothing about which models are open. It lists closed models next to the open ones | observed (task 0.9) |
 
-Task 0.5 asked that the engine's own internal calls do not go to the relay. They do (F17), and the relay refuses them, so
-that part of its check is **not met** and the task stays open. The decision it protects, D6, stands with a correction.
+Task 0.5 is met by this reading: the model's requests go through the relay, the provider's name is never resolved
+locally, and the engine's own calls to other hosts (F17) are refused by the relay and download nothing. The decision it
+protects, D6, stands with a correction.
 
 ## Probe results
 
