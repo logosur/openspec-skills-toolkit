@@ -64,7 +64,7 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
   `global/settings/hooks.heavy-jobs.json` (`SessionStart`, `startup|resume|clear|compact`), contract
   `global/contracts/session-scope.yaml`, file listed in `global/modules/heavy-jobs.yaml`.
   Check: `python3 scripts/validate-toolkit.py` passes (hook has a contract, file has one module).
-- [ ] 2.3 `heavy-job session-scope --reap` (stop by exact unit name the recorded scopes of a dead app instance, forget
+- [x] 2.3 `heavy-job session-scope --reap` (stop by exact unit name the recorded scopes of a dead app instance, forget
   those whose CLI is gone); `sample` calls it.
   Check: the reap cases of `test_heavy_job_session_scope.py` pass (dead instance reaped, live instance kept, unrecorded
   unit never stopped).

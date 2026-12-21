@@ -414,6 +414,216 @@ class ListTest(ScopeCase):
         self.assertEqual(self.hj('session-scope', '--pid', '5001').returncode, 2)     # a session id too
 
 
+APP_RELAUNCH = str(REPO_ROOT / 'global/scripts/app-relaunch')
+OLD_MAIN, LIVE_MAIN = 4242, 4300
+
+
+class ReapFixtures(ScopeCase):
+    """Records and the processes they name: two scopes of a dead app instance and one of the live one."""
+
+    def record(self, unit, cli_pid, app_main_pid, app_main_start, cli_start=6010, session=SESSION_ID):
+        records = self.records()
+        records.append({'unit': unit, 'session': session, 'cli_pid': cli_pid, 'cli_start': cli_start,
+                        'app_main_pid': app_main_pid, 'app_main_start': app_main_start, 'created': 1.0,
+                        'memory_high': None, 'pids': 3})
+        os.makedirs(self.state, exist_ok=True)
+        with open(os.path.join(self.state, 'session-scopes.json'), 'w') as handle:
+            json.dump({'scopes': records}, handle)
+
+    def live_app(self):
+        """The live instance (main 4300, started at tick 7000) and the one session CLI that runs below it, 5600."""
+        self.cgroup(MAIN)
+        self.process(LIVE_MAIN, MAIN, 1, 7000, [BINARY], name='claude-desktop')
+        scope = 'app.slice/claude-session-live-1700000100.scope'
+        self.cgroup(scope)
+        self.process(5600, scope, LIVE_MAIN, 7100, ['claude'], name='claude')
+
+    def orphan(self, pid, scope):
+        """A session CLI whose app is gone (its parent was reparented to init), alive in its own scope."""
+        self.cgroup(f'app.slice/{scope}')
+        self.process(pid, f'app.slice/{scope}', 1, 6010, ['claude'], name='claude')
+
+    def two_dead_one_live(self):
+        self.live_app()
+        self.orphan(5001, 'claude-session-aaa-1700000001.scope')
+        self.orphan(5011, 'claude-session-bbb-1700000002.scope')
+        self.record('claude-session-aaa-1700000001.scope', 5001, OLD_MAIN, 5000)
+        self.record('claude-session-bbb-1700000002.scope', 5011, OLD_MAIN, 5000)
+        self.record('claude-session-live-1700000100.scope', 5600, LIVE_MAIN, 7000, cli_start=7100)
+
+    def reap(self, *args, **extra):
+        return self.hj('session-scope', '--reap', *args, env=dict(self.env, **extra))
+
+
+class ReapTest(ReapFixtures):
+    """`session-scope --reap` (design D3): a recorded scope whose app instance is gone is stopped by its exact unit name."""
+
+    def test_the_app_died_and_its_sessions_stayed(self):
+        self.two_dead_one_live()
+        out = self.reap()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(sorted(self.systemctl_calls()), ['--user stop claude-session-aaa-1700000001.scope',
+                                                          '--user stop claude-session-bbb-1700000002.scope'])
+        self.assertEqual([r['unit'] for r in self.records()], ['claude-session-live-1700000100.scope'])
+        stopped = [line for line in self.log_lines() if 'stopped' in line]
+        self.assertEqual(len(stopped), 2, self.log_lines())
+
+    def test_a_live_instance_is_kept_and_nothing_is_called(self):
+        self.live_app()
+        self.record('claude-session-live-1700000100.scope', 5600, LIVE_MAIN, 7000, cli_start=7100)
+        out = self.reap()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.systemctl_calls(), [])
+        self.assertEqual(len(self.records()), 1)
+
+    def test_a_record_whose_cli_is_gone_is_forgotten_not_stopped(self):
+        self.live_app()
+        self.record('claude-session-live-1700000100.scope', 5600, LIVE_MAIN, 7000, cli_start=7100)
+        self.record('claude-session-gone-1700000200.scope', 5999, LIVE_MAIN, 7000)
+        self.reap()
+        self.assertEqual(self.systemctl_calls(), [])
+        self.assertEqual([r['unit'] for r in self.records()], ['claude-session-live-1700000100.scope'])
+
+    def test_a_reused_pid_is_not_the_live_instance(self):
+        self.live_app()
+        self.orphan(5001, 'claude-session-aaa-1700000001.scope')
+        self.record('claude-session-aaa-1700000001.scope', 5001, LIVE_MAIN, 6500)   # same pid, another start time
+        self.reap()
+        self.assertEqual(self.systemctl_calls(), ['--user stop claude-session-aaa-1700000001.scope'])
+
+    def test_an_app_whose_binary_is_not_found_by_name_any_more_is_still_alive(self):
+        # the recorded main process is there with the same start time: whatever it is called now, it is not gone
+        self.live_app()
+        self.write(f'proc/{LIVE_MAIN}/stat', f'{LIVE_MAIN} (renamed) S 1 ' + '0 ' * 17 + '7000 0 0\n')
+        self.write(f'proc/{LIVE_MAIN}/cmdline', '/usr/lib/other/renamed\0')
+        self.record('claude-session-live-1700000100.scope', 5600, LIVE_MAIN, 7000, cli_start=7100)
+        self.reap()
+        self.assertEqual(self.systemctl_calls(), [])
+        self.assertEqual(len(self.records()), 1)
+
+    def test_a_unit_the_piece_did_not_record_is_never_stopped(self):
+        self.two_dead_one_live()
+        self.orphan(5700, 'claude-session-stranger-1700000300.scope')       # alive, named like ours, not in the record
+        self.cgroup('app.slice/claude-session-other-1700000400.scope')
+        self.reap()
+        calls = ' '.join(self.systemctl_calls())
+        self.assertNotIn('stranger', calls)
+        self.assertNotIn('other', calls)
+        self.assertEqual(len(self.systemctl_calls()), 2)
+
+    def test_a_record_with_an_odd_unit_name_is_dropped_without_a_call(self):
+        self.live_app()
+        for bad in ('../escape.scope', 'claude-session-x.service', '-r', 'app.slice', 'claude-session-a b.scope'):
+            self.record(bad, 5001, OLD_MAIN, 5000)
+        out = self.reap()
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.systemctl_calls(), [])
+        self.assertEqual(self.records(), [])
+
+    def test_a_unit_that_is_not_loaded_is_already_done(self):
+        self.two_dead_one_live()
+        self.write('fakes/notloaded', '1')
+        out = self.reap()
+        self.assertEqual((out.returncode, out.stderr), (0, ''))
+        self.assertEqual(len(self.systemctl_calls()), 2)
+        self.assertEqual([r['unit'] for r in self.records()], ['claude-session-live-1700000100.scope'])
+
+    def test_a_stop_that_fails_keeps_the_record_and_says_so(self):
+        self.two_dead_one_live()
+        self.write('fakes/stop-exit', '1')
+        out = self.reap()
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(len(self.records()), 3, 'tried again at the next sample')
+        self.assertTrue(any('failed' in line for line in self.log_lines()), self.log_lines())
+
+    def test_without_a_live_app_every_recorded_scope_of_a_dead_one_is_stopped(self):
+        self.orphan(5001, 'claude-session-aaa-1700000001.scope')
+        self.record('claude-session-aaa-1700000001.scope', 5001, OLD_MAIN, 5000)
+        self.reap()
+        self.assertEqual(self.systemctl_calls(), ['--user stop claude-session-aaa-1700000001.scope'])
+
+    def test_an_unreadable_proc_stops_nothing(self):
+        self.record('claude-session-aaa-1700000001.scope', 5001, OLD_MAIN, 5000)
+        out = self.reap()                                    # the fake /proc is empty: not «the app is gone»
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.systemctl_calls(), [])
+        self.assertEqual(len(self.records()), 1)
+
+    def test_a_dry_run_prints_the_stop_and_changes_nothing(self):
+        self.two_dead_one_live()
+        out = self.reap('--dry-run')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertIn('systemctl --user stop claude-session-aaa-1700000001.scope', out.stdout)
+        self.assertEqual(self.systemctl_calls(), [])
+        self.assertEqual(len(self.records()), 3)
+
+    def test_the_sample_reaps_even_with_the_option_off_and_off_without_records_calls_nothing(self):
+        out = self.hj('sample')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.systemctl_calls(), [])            # no record: nothing to do, nothing called
+        self.assertFalse(os.path.exists(os.path.join(self.state, SESSION_FILE)))
+        self.two_dead_one_live()
+        out = self.hj('sample')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(len(self.systemctl_calls()), 2)
+        self.assertEqual(len(self.records()), 1)
+
+    def test_a_failing_reap_never_fails_the_sample(self):
+        self.two_dead_one_live()
+        self.write('fakes/stop-exit', '1')
+        self.assertEqual(self.hj('sample').returncode, 0)
+
+    def test_a_moved_session_can_be_archived_without_a_reaper(self):
+        # the app archives a session by ending its processes: the scope empties and goes away by itself
+        # (CollectMode=inactive-or-failed); the next reap only forgets the record and calls nothing
+        self.live_app()
+        self.record('claude-session-live-1700000100.scope', 5600, LIVE_MAIN, 7000, cli_start=7100)
+        shutil.rmtree(os.path.join(self.proc, '5600'))
+        shutil.rmtree(os.path.join(self.root, 'app.slice/claude-session-live-1700000100.scope'))
+        out = self.reap()
+        self.assertEqual((out.returncode, out.stderr), (0, ''))
+        self.assertEqual(self.systemctl_calls(), [])
+        self.assertEqual(self.records(), [])
+
+
+SESSION_FILE = 'session-scopes.json'
+
+
+class AfterReturnTest(ReapFixtures):
+    """Task 9.1: `app-relaunch` really calls `session-scope --reap` when the app is back and `session_scopes` is on."""
+
+    def after_return(self, **piece):
+        with open(os.path.join(self.config, 'heavy-job.json'), 'w') as handle:
+            json.dump(piece, handle)
+        env = dict(self.env, APP_RELAUNCH_HEAVY_JOB=SCRIPT, APP_RELAUNCH_HOME=os.path.join(self.tmp, 'ar-home'))
+        saved = dict(os.environ)
+        self.addCleanup(lambda: (os.environ.clear(), os.environ.update(saved)))
+        os.environ.update(env)
+        loader = importlib.machinery.SourceFileLoader('app_relaunch_under_test', APP_RELAUNCH)
+        spec = importlib.util.spec_from_loader(loader.name, loader)
+        module = importlib.util.module_from_spec(spec)
+        loader.exec_module(module)
+        module.after_return({}, 1_900_000_000.0, True)
+        try:
+            with open(os.path.join(self.tmp, 'ar-home', 'log')) as handle:
+                return handle.read()
+        except OSError:
+            return ''
+
+    def test_with_the_option_on_the_return_stops_the_orphans_of_the_dead_instance(self):
+        self.two_dead_one_live()
+        trail = self.after_return(session_scopes=True)
+        self.assertIn('AFTER-RETURN session-scope --reap: done', trail)
+        self.assertEqual(sorted(self.systemctl_calls()), ['--user stop claude-session-aaa-1700000001.scope',
+                                                          '--user stop claude-session-bbb-1700000002.scope'])
+
+    def test_with_the_option_off_the_return_calls_nothing(self):
+        self.two_dead_one_live()
+        trail = self.after_return()
+        self.assertNotIn('session-scope', trail)
+        self.assertEqual(self.systemctl_calls(), [])
+
+
 class RealSyscallTest(unittest.TestCase):
     """The one test that touches the user manager for real: a throwaway `sleep` tree of its own is adopted into a
     throwaway scope through the real `busctl` by the same code the hook uses, and the unit is stopped by its exact name."""

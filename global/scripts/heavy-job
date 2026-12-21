@@ -2723,6 +2723,10 @@ def cmd_sample(args):
         oom_tidy()
     except Exception as err:   # never fails the watchdog pass
         print(f'heavy-job sample: oom-avoid: {type(err).__name__}', file=sys.stderr)
+    try:
+        session_scope_reap()   # a scope of an app instance that is gone must not outlive it (D3); nothing without records
+    except Exception as err:
+        print(f'heavy-job sample: session-scope: {type(err).__name__}', file=sys.stderr)
     return 0
 
 
@@ -3459,8 +3463,89 @@ def cmd_session_scope(args):
     return 0
 
 
+def session_scope_stop(unit, dry_run=False):
+    """Stop the scope `unit` by its exact name (`systemctl --user stop`). Returns (state, why): `stopped`, `gone` (the user
+    manager does not know it any more, so there is nothing to stop: the scope empties and disappears by itself when the
+    app ends the session's processes) or `failed`."""
+    argv = [systemctl_bin(), '--user', 'stop', unit]
+    if dry_run:
+        print(' '.join(shlex.quote(part) for part in argv))
+        return 'stopped', ''
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=20, stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError) as err:
+        return 'failed', type(err).__name__
+    if result.returncode == 0:
+        return 'stopped', ''
+    text = (result.stderr or result.stdout).strip()
+    if result.returncode == 5 or 'not loaded' in text.lower():
+        return 'gone', ''
+    return 'failed', (text.splitlines()[-1:] or [f'exit {result.returncode}'])[0][:160]
+
+
+def session_scope_reap(dry_run=False):
+    """Design D3. Each recorded scope whose app instance is gone (the main process it recorded, by pid and start time, is
+    not alive: dead, or its pid reused) is stopped by its exact unit name; a record whose CLI is gone is forgotten without a stop
+    (its scope goes away by itself once empty); a record with an odd unit name is dropped without a call. Only units this
+    piece recorded are ever named, never a pattern, and an unreadable /proc stops nothing. Returns {'stopped', 'gone',
+    'forgotten', 'dropped', 'failed'}, lists of unit names, or None when it could not take the lock."""
+    done = {'stopped': [], 'gone': [], 'forgotten': [], 'dropped': [], 'failed': []}
+    if not os.path.exists(os.path.join(state_dir(), SESSION_SCOPE_FILE)):
+        return done
+    with SessionScopeLock() as lock:
+        if not lock.acquired:
+            return None
+        records = session_scope_records()
+        table = _app_proc_table(proc_root())
+        if not records or not table:             # no /proc to read: «the app is gone» cannot be told from «unreadable»
+            return done
+        keep = []
+        for record in records:
+            unit = record['unit']
+            if not SESSION_SCOPE_RE.match(unit):
+                done['dropped'].append(unit)
+                continue
+            cli = table.get(record.get('cli_pid'))
+            cli_alive = bool(cli) and cli['start'] == record.get('cli_start')
+            app = table.get(record.get('app_main_pid'))      # the recorded main, whatever it is called now
+            same_app = bool(app) and app['start'] == record.get('app_main_start')
+            if same_app:
+                if cli_alive:
+                    keep.append(record)
+                else:
+                    done['forgotten'].append(unit)
+                continue
+            state, why = session_scope_stop(unit, dry_run)
+            if state == 'failed':
+                done['failed'].append(unit)
+                keep.append(record)
+                session_scope_log(f'failed to stop {unit}: {why}')
+                continue
+            done[state].append(unit)
+            if dry_run:
+                keep.append(record)
+            else:
+                session_scope_log(f'stopped {unit}: its app instance is gone'
+                                  + (' (the user manager no longer knows it)' if state == 'gone' else ''))
+        for unit in done['forgotten'] if not dry_run else ():
+            session_scope_log(f'forgot {unit}: its CLI is gone')
+        if not dry_run and len(keep) != len(records):
+            session_scope_save(keep)
+    return done
+
+
 def cmd_session_scope_reap(args):
-    return 0   # task 2.3
+    done = session_scope_reap(dry_run=args.dry_run)
+    if done is None:
+        print('heavy-job: session-scope --reap: el registro está ocupado, se reintenta en la próxima pasada', file=sys.stderr)
+        return 1
+    if args.json:
+        print(json.dumps(done, indent=2))
+    elif not args.dry_run:
+        print('session-scope --reap: ' + ', '.join(f'{len(done[key])} {text}' for key, text in
+              (('stopped', 'parado(s)'), ('gone', 'ya no existía(n)'), ('forgotten', 'olvidado(s)'),
+               ('dropped', 'descartado(s)'), ('failed', 'con fallo'))))
+    return 1 if done['failed'] else 0
 
 
 def pool_state(spec):
