@@ -434,6 +434,58 @@ class NeedMemoryTest(MemoryCase):
         self.assertIn('--need-memory 20', out.stderr)
         self.assertFalse(os.path.exists(marker))
 
+    def queued_in_light_pool(self):
+        queue = self.status()['light']['queue']
+        return queue if queue and queue[0].get('reason') == 'need-memory' else None
+
+    def stack_config(self, **values):
+        with open(os.path.join(self.config, 'heavy-job.json'), 'w') as handle:
+            json.dump(dict({'stack_admission': True}, **values), handle)
+
+    def test_a_stack_start_waits_for_stack_need_pct_in_the_queue(self):
+        self.stack_config(stack_need_pct=20)
+        marker, cmd = self.marker_job('ran')
+        proc = self.spawn('run', '--kind', 'stack', '--label', 'containers', '--', *cmd)
+        queue = self.wait_for(self.queued_in_light_pool, 'the need-memory reason of a stack start')
+        self.assertEqual(queue[0]['need'], 20)
+        self.assertEqual(queue[0]['kind'], 'stack')
+        light = self.status()['light']
+        self.assertFalse([e for e in light['slots'] if e['held']])
+        self.assertFalse([e for e in self.status()['slots'] if e['held']])
+        self.assertFalse(os.path.exists(marker))
+        self.write('meminfo', meminfo(32, 11.2))          # 35 %: need plus reserve
+        self.assertEqual(proc.wait(timeout=30), 0, proc.stderr.read())
+        self.assertTrue(os.path.exists(marker))
+
+    def test_a_stack_start_waits_for_ten_percent_by_default(self):
+        self.stack_config()                                # 10 % + 15 % of reserve = 25 %, and 20 % is available
+        marker, cmd = self.marker_job('ran')
+        out = self.hj('run', '--kind', 'stack', '--max-wait', '1.5', '--label', 'containers', '--', *cmd)
+        self.assertEqual(out.returncode, 75, out.stderr)
+        self.assertIn('--need-memory 10', out.stderr)
+        self.assertFalse(os.path.exists(marker))
+
+    def test_a_stack_start_goes_to_the_light_pool(self):
+        self.stack_config(stack_need_pct=20)
+        proc = self.spawn('run', '--kind', 'stack', '--label', 'containers', '--', sys.executable, '-c', 'pass')
+        self.wait_for(self.queued_in_light_pool, 'the stack start in the light queue')
+        self.assertEqual(self.status()['queue'], [])      # nothing waits in the cpu pool
+        proc.kill()
+
+    def test_with_the_option_off_the_kind_stack_is_an_ordinary_light_job(self):
+        marker, cmd = self.marker_job('ran')              # no config: stack_admission is false
+        out = self.hj('run', '--kind', 'stack', '--max-wait', '5', '--label', 'containers', '--', *cmd)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertTrue(os.path.exists(marker))
+
+    def test_a_wrong_stack_need_keeps_ten_with_one_stderr_line(self):
+        self.stack_config(stack_need_pct='lots')
+        marker, cmd = self.marker_job('ran')
+        out = self.hj('run', '--kind', 'stack', '--max-wait', '1.5', '--label', 'containers', '--', *cmd)
+        self.assertEqual(out.returncode, 75, out.stderr)
+        self.assertEqual(out.stderr.count('stack_need_pct'), 1, out.stderr)
+        self.assertIn('--need-memory 10', out.stderr)
+
     def test_detached_keeps_need_memory_in_job_json(self):
         marker, cmd = self.marker_job('ran')
         out = self.hj('run', '--detach', '--need-memory', '20', '--label', 'needy', '--', *cmd)

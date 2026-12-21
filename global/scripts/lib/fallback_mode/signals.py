@@ -66,22 +66,27 @@ def read_record(session):
     return record if isinstance(record, dict) else None
 
 
-def admitted(session, episode, marker):
-    """Whether the gate already admitted `marker` for `session` in `episode`."""
+def admitted(session, episode, marker, since=None):
+    """Whether the gate already admitted `marker` for `session` in `episode`: the one that started at `since`, when
+    the caller knows it. An episode number alone never says which episode it was: the counter of the numbers used to
+    restart with a lost state file, so a record of an older episode with the same number must not read as this one."""
     record = read_record(session)
     if not record or record.get('episode') != episode:
+        return False
+    if since is not None and record.get('since') != since:
         return False
     markers = record.get('markers')
     return isinstance(markers, list) and marker in markers
 
 
-def would_be_held(sessions, episode, line):
+def would_be_held(sessions, episode, line, since=None):
     """Whether the gate would hold the watcher signal `line` as a prompt of any of `sessions` (the CLI ids the
-    supervisor answers to) in `episode`: a signal of another episode, or one it already admitted for that session."""
+    supervisor answers to) in `episode`, the one that started at `since` when the caller knows it: a signal of another
+    episode, or one it already admitted for that session."""
     signal = parse(line.strip(), anchored=True)
     if not signal:
         return False
     marker, marker_episode = signal
     if marker_episode != episode:
         return True
-    return any(admitted(session, episode, marker) for session in sessions)
+    return any(admitted(session, episode, marker, since) for session in sessions)

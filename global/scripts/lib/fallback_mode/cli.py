@@ -59,16 +59,27 @@ def has_service(cfg: dict) -> bool:
     return any((entry.get('service') or '').strip() for entry in C.chain(cfg))
 
 
+def floored(stored, floor):
+    """The stored state with its episode raised to `floor` (the counter that outlives the state file): whatever wiped
+    or staled the state, the next episode is one past the highest ever recorded, so a number is never handed out twice
+    (the per-session marks of an episode would read a repeated number as one whose signals were already admitted).
+    Raising only the number, never the mode, cannot revive an old episode."""
+    if floor <= D.number((stored or {}).get('episode'), 0):
+        return stored
+    return dict(stored or {}, episode=floor)
+
+
 def cmd_tick(args, cfg, now):
     if machine_standby():
         return OK
     try:
         with S.locked():
             stored, _ = S.read_raw()
+            floor = S.episode_floor()
             if not C.active(cfg):
                 if not S.usable(stored, now, cfg['state_max_age_s']):
                     stored = None
-                decision = D.decide({}, None, stored, cfg, now)
+                decision = D.decide({}, None, floored(stored, floor), cfg, now)
                 reading = {}
             else:
                 reading = reader.read(cfg, now, fresh=args.fresh)
@@ -76,7 +87,7 @@ def cmd_tick(args, cfg, now):
                 if (stored is not None and not S.usable(stored, now, cfg['state_max_age_s'])
                         and not reading.get('trusted')):
                     stored = None
-                decision = D.decide(reading, reading.get('refusal'), stored, cfg, now)
+                decision = D.decide(reading, reading.get('refusal'), floored(stored, floor), cfg, now)
 
             prev = stored or {}
             provider_ok = prev.get('provider_ok')
@@ -105,6 +116,8 @@ def cmd_tick(args, cfg, now):
                 if change == 'down':
                     notified = decision['episode']
 
+            if decision['event'] == 'enter':
+                S.note_episode(decision['episode'], now)
             new = dict(decision, provider_ok=provider_ok, provider_notified_episode=notified,
                        provider_oks=(oks or None) if C.explicit(cfg) else None)
             new.update(provider_latch=S.latch(prev), run_fail_streak=prev.get('run_fail_streak'),

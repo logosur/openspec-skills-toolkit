@@ -1094,6 +1094,21 @@ class CliTests(CliBase):
         self.assertIn('fallback since', out.stdout)
         self.assertNotIn('synthetic-token', json.dumps(state))
 
+    def test_cli_tick_never_hands_an_episode_number_out_twice(self):
+        # flips.log showed episode 8 on one day and 1 on the next: a lost state file restarted the numbering, and the
+        # per-session marks of an episode read a repeated number as one whose signals were already admitted.
+        self.enable()
+        self.account(usage=usage_answer(five=91))
+        self.run_cli('tick', now=NOW)
+        self.assertEqual(self.state()['episode'], 1)
+        os.unlink(S.state_file())   # the state file is lost: the counter must not start the numbering over
+        self.account(usage=usage_answer(five=91, now=NOW + 3 * H))
+        self.run_cli('tick', now=NOW + 3 * H)
+        state = self.state()
+        self.assertEqual((state['mode'], state['episode']), ('fallback', 2))
+        self.assertEqual(json.loads(slurp(S.episode_seq_file()))['episode'], 2)
+        self.assertIn('enter episode=2', slurp(S.flips_log()))
+
     def test_cli_tick_below_the_threshold_stays_quiet(self):
         self.enable()
         self.account(usage=usage_answer(five=84, seven=84))
@@ -3976,8 +3991,8 @@ class GateBase(Base):
         S.write(dict(fallback_state(), episode=episode, **extra), NOW)
 
     def hook(self, event='UserPromptSubmit', prompt='hello', tool='Read', tool_input=None, session='S', origin='human',
-             env=None, raw=None):
-        payload = {'hook_event_name': event, 'session_id': session, 'cwd': self.cwd}
+             env=None, raw=None, cwd=None):
+        payload = {'hook_event_name': event, 'session_id': session, 'cwd': cwd or self.cwd}
         if event == 'UserPromptSubmit':
             payload.update(prompt=prompt, origin={'kind': origin} if origin else None)
         else:
@@ -4151,9 +4166,11 @@ class GateSwitchTests(GateBase):
         self.assertIsNone(self.task('revive-task'))
         self.assertFalse(self.held())
 
-    def test_gate_switch_the_revive_task_is_held_with_nothing_to_rescue(self):
-        self.assertEqual(self.task('revive-task')['decision'], 'block')
-        self.assertTrue(self.held())
+    def test_gate_switch_the_revive_task_passes_on_its_own_without_a_rescue(self):
+        # Its turn is the one that plans and sends every revival and archives the task's own earlier runs: an episode
+        # no longer holds it, or a dead supervisor stays stopped until the plan comes back (fallback-audit).
+        self.assertIsNone(self.task('revive-task'))
+        self.assertFalse(self.held())
 
     def test_gate_switch_another_scheduled_task_is_held_during_a_switch(self):
         self.install_switch({'event': '1', 'due_in': 0})
@@ -12424,6 +12441,92 @@ class AccountSwitchColdStartGateTests(Base):
             json.dump(ev, fh)
         out_max = self._run_gate({'hook_event_name': 'UserPromptSubmit', 'session_id': 'cli_other', 'prompt': prompt})
         self.assertIsNone(out_max)
+
+    PROMPT = '<task-notification><task-id>t1</task-id><status>stopped</status></task-notification>'
+
+    def _switch_event(self, **admission):
+        sw_dir = os.path.join(self.tmp, '.claude', 'state', 'account-switch')
+        os.makedirs(sw_dir, exist_ok=True)
+        with open(os.path.join(sw_dir, 'event.json'), 'w') as fh:
+            json.dump({'id': 'sw2', 'at': time.time() - 60, 'admission': admission}, fh)
+
+    def _prompt(self, session):
+        return self._run_gate({'hook_event_name': 'UserPromptSubmit', 'session_id': session, 'prompt': self.PROMPT})
+
+    def test_a_large_plan_holds_the_stopped_task_notice_of_a_session_the_cold_wake_budget_has_not_granted(self):
+        self._switch_event(enabled=True, low_cap=False, memory=True, admitted=['local_a', 'local_b'],
+                           admitted_cli=['cli_a', 'cli_b'], memory_deferred=['local_b', 'cli_b'])
+        out = self._prompt('cli_b')
+        self.assertIsNotNone(out)
+        self.assertEqual(out.get('decision'), 'block')
+        self.assertTrue(os.path.isfile(os.path.join(self.tmp, '.claude', 'state', 'fallback-mode',
+                                                    'held-switch-sw2.jsonl')))
+        self.assertIsNone(self._prompt('cli_a'))        # granted: its notice goes through
+        self.assertIsNone(self._prompt('cli_other'))    # not part of the resume at all: nothing changes
+
+    def test_a_large_plan_without_the_budget_holds_nothing(self):
+        self._switch_event(enabled=True, low_cap=False, admitted=['local_a', 'local_b'], admitted_cli=['cli_a', 'cli_b'])
+        self.assertIsNone(self._prompt('cli_b'))
+        # a list left behind without the flag holds nothing either
+        self._switch_event(enabled=True, low_cap=False, memory_deferred=['cli_b'])
+        self.assertIsNone(self._prompt('cli_b'))
+
+    def test_a_small_plan_keeps_its_hold_and_adds_the_rows_the_budget_has_not_granted(self):
+        self._switch_event(enabled=True, low_cap=True, memory=True, admitted=['local_a', 'local_b'],
+                           admitted_cli=['cli_a', 'cli_b'], memory_deferred=['local_b', 'cli_b'])
+        self.assertIsNotNone(self._prompt('cli_b'))     # admitted by quota, waiting for memory
+        self.assertIsNotNone(self._prompt('cli_other'))  # not admitted by quota
+        self.assertIsNone(self._prompt('cli_a'))
+
+    def _age_event(self, seconds_ago, **fields):
+        path = os.path.join(self.tmp, '.claude', 'state', 'account-switch', 'event.json')
+        with open(path) as fh:
+            event = json.load(fh)
+        event['at'] = time.time() - seconds_ago
+        event.update(fields)
+        with open(path, 'w') as fh:
+            json.dump(event, fh)
+
+    def test_the_hold_of_a_row_the_budget_has_not_granted_outlasts_the_cold_start_window(self):
+        self._switch_event(enabled=True, low_cap=False, memory=True, admitted=['local_a', 'local_b'],
+                           admitted_cli=['cli_a', 'cli_b'], memory_deferred=['local_b', 'cli_b'])
+        for age in (16 * 60, 3 * 3600):                  # past cold_start_min (15 min), well inside the ttl
+            self._age_event(age)
+            out = self._prompt('cli_b')
+            self.assertIsNotNone(out, age)
+            self.assertEqual(out.get('decision'), 'block')
+            self.assertIsNone(self._prompt('cli_a'))     # granted: nothing held
+            self.assertIsNone(self._prompt('cli_other'))  # not part of the resume
+
+    def test_a_held_notice_is_let_through_once_its_row_leaves_memory_deferred(self):
+        self._switch_event(enabled=True, low_cap=False, memory=True, admitted=['local_b'], admitted_cli=['cli_b'],
+                           memory_deferred=['local_b', 'cli_b'])
+        self._age_event(40 * 60)
+        self.assertIsNotNone(self._prompt('cli_b'))
+        # the next `mine` grants it: the row is no longer deferred
+        self._age_event(40 * 60, admission={'enabled': True, 'low_cap': False, 'memory': True, 'admitted': ['local_b'],
+                                            'admitted_cli': ['cli_b'], 'memory_deferred': []})
+        self.assertIsNone(self._prompt('cli_b'))
+
+    def test_the_extended_hold_ends_with_the_switch_lifetime_or_when_the_switch_is_done(self):
+        self._switch_event(enabled=True, low_cap=False, memory=True, memory_deferred=['cli_b'])
+        self._age_event(7 * 3600)                        # older than account_switch_ttl_s (6 h)
+        self.assertIsNone(self._prompt('cli_b'))
+        self._age_event(7 * 3600, not_before=time.time() - 3600)   # the ttl counts from not_before when it is later
+        self.assertIsNotNone(self._prompt('cli_b'))
+        self._age_event(20 * 60, done=True)
+        self.assertIsNone(self._prompt('cli_b'))
+
+    def test_past_the_cold_start_window_nothing_else_is_held_and_without_the_budget_nothing_is(self):
+        self._switch_event(enabled=True, low_cap=True, memory=True, admitted=['local_a'], admitted_cli=['cli_a'],
+                           memory_deferred=['cli_b'])
+        self._age_event(16 * 60)
+        self.assertIsNone(self._prompt('cli_other'))     # unadmitted by quota: its window is over
+        self.assertIsNone(self._prompt('cli_a'))
+        self.assertIsNotNone(self._prompt('cli_b'))
+        self._switch_event(enabled=True, low_cap=True, memory_deferred=['cli_b'])   # a list without the flag
+        self._age_event(16 * 60)
+        self.assertIsNone(self._prompt('cli_b'))
 
 
 if __name__ == '__main__':
