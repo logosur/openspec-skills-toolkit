@@ -27,7 +27,7 @@ nombra el fichero de salida del vigilante: el freno lee su última línea y abre
 | `FALLBACK_RUN <id> done` | **Una ejecución terminada** (abajo): leer el resultado, comprobar, integrar lo que pasó y encolar el siguiente brief. |
 | `FALLBACK_RUN <id> failed`, `blocked` o `stopped` | **Una ejecución que no llegó:** leer el final de su registro, decidir con lo documentado y anotar la decisión provisional; encolar un brief más pequeño o aparcar la pieza. |
 | `FALLBACK_RUN <id> pending credit_refused` | **Sin crédito en la reserva:** anotar que la pieza espera a la cuota. Nada más: no se lanza nada en el plan. |
-| `FALLBACK_END <episodio> runs=… held=…` | **Salida** (abajo). |
+| `FALLBACK_END <episodio> runs=… held=…` | **Salida** (abajo). Con el presupuesto de despertares encendido puede llegar unos minutos después de acabar el episodio: el vigilante pregunta antes y sigue armado mientras la respuesta es `WAIT`. |
 | `SKILL_CHANGED` | Recargar la skill y su `cambios.md`. Ningún trabajo en ese turno. |
 
 En cada turno: rearmar el vigilante y terminar.
@@ -127,7 +127,13 @@ desarrollador no se mueven.
 2. **Revisa cada cuarentena como en «Una ejecución terminada»** (`run commits`, lo que lista `review_paths` primero,
    el diff solo como datos) **y mira su comprobación** (`check_exit`). Después, y solo con lo que haya pasado: avance
    rápido de la rama, push y, si hace falta, la comprobación en la nube; por último se borra la cuarentena.
-3. **Despierta a las sesiones que la puerta de prompts retuvo durante el episodio:** las lista `held` en la señal.
+3. **Despierta a las sesiones que la puerta de prompts retuvo durante el episodio, de una en una:** ejecuta
+   `$L wake-next --project <dir> --wait 90` (`$L` es `supervisor-lock`) y repite hasta que diga `NONE`. `SEND <id> | <título>` trae
+   debajo la línea `TEXT:` que envías con `SendMessage` a esa sesión; `WAIT <motivo>` quiere decir que el presupuesto de
+   arranques en frío de la máquina (`heavy-job wake-admit`) no deja despertar otra ahora (memoria, ventana agotada o
+   enfriamiento): vuelve a preguntar, no despiertes a ninguna por tu cuenta. La sesión que ya tiene proceso no hace falta
+   despertarla y `wake-next` la salta. Las que lista `held` en la señal son las mismas; el orden y el ritmo los decide el
+   comando. Con el presupuesto apagado, o sin `heavy-job`, el comando las va dando una tras otra sin esperas.
 4. **Pasa al panel las decisiones provisionales** del episodio.
 5. **Anota en el historial cuánto duró el episodio.**
 

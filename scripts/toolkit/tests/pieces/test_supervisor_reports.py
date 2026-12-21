@@ -909,7 +909,8 @@ class ReportGeneratorsTest(ReportsBase):
     """The watchdog, the watcher and the heartbeat write the due slot by themselves, silently."""
 
     FAKE_NOW = '2026-12-20T10:05:00+00:00'
-    SLOT = '2026-12-20T1000.md'
+    SLOT_ID = FAKE_NOW[:11] + '10:00'
+    SLOT = SLOT_ID.replace(':', '') + '.md'
 
     def setUp(self):
         super().setUp()
@@ -919,6 +920,14 @@ class ReportGeneratorsTest(ReportsBase):
         r = self.run_cli('acquire', '--dir', self.repo_dir, '--session', 'local_sup')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.key = json.loads(self.run_cli('project', '--dir', self.repo_dir, '--json').stdout)['key']
+        # `acquire` stamps `started` with the real clock; the fake clock must not be older than that, or the slot
+        # counts as one the supervision began after, and nothing is generated
+        lock_path = os.path.join(self.home, '.claude', 'supervisor', 'locks', self.key + '.json')
+        lock = read_json(lock_path)
+        lock['started'] = (datetime.datetime.fromisoformat(self.FAKE_NOW) - datetime.timedelta(days=1)).isoformat(
+            timespec='seconds')
+        with open(lock_path, 'w') as fh:
+            json.dump(lock, fh)
 
     def slot_files(self):
         folder = self.reports_home(self.key)
@@ -931,7 +940,7 @@ class ReportGeneratorsTest(ReportsBase):
         self.assertEqual((first.returncode, second.returncode), (0, 0))
         self.assertNotIn('GENERATED', first.stdout + second.stdout)
         state = read_json(os.path.join(self.reports_home(self.key), 'state.json'))
-        self.assertEqual(list(state['slots']), ['2026-12-20T10:00'])
+        self.assertEqual(list(state['slots']), [self.SLOT_ID])
 
     def test_a_raising_collector_leaves_the_watchdog_output_and_exit_code_unchanged(self):
         fine = self.run_cli('watchdog')
@@ -1815,6 +1824,38 @@ class ReportsReviveTest(ReportsDeliveryBase):
         out = self.revive('19:15')
         self.assertEqual([t['slot'] for t in out['reports']], [f'{self.DAY}T18:00'])
         self.assertEqual(self.state()[f'{self.DAY}T10:00']['status'], 'superseded')
+
+
+    def start_episode(self):
+        import time
+        script = os.path.join(self.home, '.claude', 'scripts', 'fallback-mode')
+        folder = os.path.join(self.home, '.claude', 'state', 'fallback-mode')
+        os.makedirs(os.path.dirname(script), exist_ok=True)
+        os.makedirs(folder, exist_ok=True)
+        open(script, 'w').close()
+        with open(os.path.join(folder, 'state.json'), 'w') as fh:
+            json.dump({'mode': 'fallback', 'episode': 4, 'written_at': time.time()}, fh)
+
+    def test_a_held_report_wake_spends_no_attempt_and_leaves_its_slot_and_plan_alone(self):
+        self.ensure('10:02')
+        self.start_episode()
+        out = self.revive('10:05')
+        self.assertEqual(out['reports'], [])
+        self.assertTrue(any(n.startswith(f'HOLD-REPORT local_r {self.key}') for n in out['notes']), out['notes'])
+        entry = self.state()[f'{self.DAY}T10:00']
+        self.assertEqual((entry['status'], entry['attempts']), ('generated', 0))
+        self.assertNotIn('planned_at', entry)
+        revive_json = os.path.join(self.home, '.claude', 'supervisor', 'revive.json')
+        self.assertNotIn('report:' + self.key, read_json(revive_json) if os.path.exists(revive_json) else {})
+
+    def test_a_plan_project_report_wake_still_goes_out_during_an_episode(self):
+        self.ensure('10:02')
+        self.start_episode()
+        with open(os.path.join(self.config, 'fallback-mode.json'), 'w') as fh:
+            json.dump({'plan_projects': ['demo']}, fh)
+        (target,) = self.revive('10:05')['reports']
+        self.assertEqual((target['session_id'], target['slot'], target['attempt']), ('local_r', f'{self.DAY}T10:00', 1))
+        self.assertEqual(self.state()[f'{self.DAY}T10:00']['attempts'], 1)
 
 
 class ReportsDeliveryTest(ReportsDeliveryBase):

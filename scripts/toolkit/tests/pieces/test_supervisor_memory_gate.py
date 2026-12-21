@@ -409,6 +409,113 @@ class HoldCapTest(MemoryGateTest):
         self.assertEqual(len(self.plan()['targets']), 2, 'back to GO: only the per-pass cap applies')
 
 
+class WakeBudgetTest(MemoryGateTest):
+    """After the memory gate and the caps, each planned target is submitted to `heavy-job wake-admit --source revive`
+    (the cold-wake budget); the ones it does not grant are put back like a trimmed one."""
+
+    def setUp(self):
+        super().setUp()
+        self.left = os.path.join(self.tmp, 'wake-left')
+        self.wake_calls = os.path.join(self.tmp, 'wake-calls.log')
+        self.budget = os.path.join(self.tmp, 'fake-wake-heavy-job')
+        with open(self.budget, 'w') as fh:
+            fh.write('#!/usr/bin/env python3\n'
+                     'import json, sys\n'
+                     f'left_path, log = {self.left!r}, {self.wake_calls!r}\n'
+                     'args = sys.argv[1:]\n'
+                     'open(log, "a").write(" ".join(args) + "\\n")\n'
+                     'targets = [t for t in args[args.index("--target") + 1:] if not t.startswith("--")]\n'
+                     'left = int(open(left_path).read())\n'
+                     'rows = []\n'
+                     'for t in targets:\n'
+                     '    ok = left > 0\n'
+                     '    left -= ok\n'
+                     '    rows.append({"target": t, "verdict": "GRANT" if ok else "WAIT", "reason": "ok" if ok else "budget"})\n'
+                     'open(left_path, "w").write(str(left))\n'
+                     'print(json.dumps({"enabled": True, "results": rows, "all_granted": all(r["verdict"] == "GRANT" for r in rows)}))\n')
+        os.chmod(self.budget, 0o755)
+        self.window(0)
+        for n in range(5):
+            self.session(f'local_w{n}', f'cli-w{n}', self.repo(f'proj-{n}'), f'proj-{n} \u00b7 tarea',
+                         [self.error(300 + 60 * n)], live=False)   # a cut session whose process is gone: a cold start
+
+    def window(self, grants):
+        with open(self.left, 'w') as fh:
+            fh.write(str(grants))
+
+    def budget_plan(self):
+        return self.plan(SUPERVISOR_WAKE_BUDGET=self.budget)
+
+    def test_after_a_relaunch_the_supervisors_come_back_in_turns(self):
+        self.window(2)
+        first = self.budget_plan()
+        named = [t['session_id'] for t in first['targets']]
+        self.assertEqual(len(named), 2, first)
+        deferred = [n for n in first['notes'] if n.startswith('DEFER ') and 'wake budget' in n]
+        self.assertEqual(len(deferred), 3, first['notes'])
+        self.assertTrue(all('no attempt spent' in n for n in deferred), deferred)
+        left_out = [f'local_w{n}' for n in range(5) if f'local_w{n}' not in named]
+        for sid in left_out:
+            entry = self.revive_state().get(f'apierr:{sid}', {})
+            self.assertEqual(entry.get('attempts', 0), 0, entry)
+            self.assertNotIn('planned_at', entry)
+        self.assertEqual(len(self.gate_calls()), 1, 'the memory gate still ran first')
+        self.assertIn('wake-admit --source revive --target', self.wake_calls_text())
+        self.window(2)   # the next window
+        second = self.budget_plan()
+        again = [t['session_id'] for t in second['targets']]
+        self.assertEqual(len(again), 2, second)
+        self.assertFalse(set(again) & set(named), 'the next two, not the same ones')
+        self.assertEqual(second['targets'][0]['attempt'], 1)
+
+    def wake_calls_text(self):
+        try:
+            with open(self.wake_calls) as fh:
+                return fh.read()
+        except OSError:
+            return ''
+
+    def test_a_live_target_neither_asks_for_a_turn_nor_spends_one(self):
+        # a session that still has a process is cut by the API too: the notice starts nothing, so the budget is not asked
+        self.session('local_live', 'cli-live', self.repo('proj-live'), 'proj-live \u00b7 tarea', [self.error(200)])
+        self.window(2)
+        out = self.budget_plan()
+        named = [t['session_id'] for t in out['targets']]
+        self.assertIn('local_live', named, out)
+        self.assertEqual(len(named), 3, 'the live one and the two cold ones the window grants')
+        asked = self.wake_calls_text()
+        self.assertNotIn('local_live', asked)
+        with open(self.left) as fh:
+            self.assertEqual(fh.read(), '0', 'the two grants went to cold sessions only')
+        self.assertEqual(self.revive_state()['apierr:local_live']['attempts'], 1)
+
+    def test_a_cold_target_without_a_grant_is_put_back_without_spending_an_attempt(self):
+        self.window(0)
+        self.session('local_live', 'cli-live', self.repo('proj-live'), 'proj-live \u00b7 tarea', [self.error(200)])
+        out = self.budget_plan()
+        self.assertEqual([t['session_id'] for t in out['targets']], ['local_live'], out)
+        deferred = [n for n in out['notes'] if n.startswith('DEFER ') and 'wake budget' in n]
+        self.assertEqual(len(deferred), 5, out['notes'])
+        self.assertTrue(all('no attempt spent' in n for n in deferred), deferred)
+        state = self.revive_state()
+        self.assertEqual({k: e.get('attempts', 0) for k, e in state.items() if k != 'apierr:local_live'}, {})
+
+    def test_budget_off_or_absent_changes_nothing(self):
+        self.assertEqual(len(self.plan()['targets']), 5, 'the default of the suites is off')
+        self.assertEqual(self.wake_calls_text(), '')
+        self.age_plans(3600)
+        missing = self.plan(SUPERVISOR_WAKE_BUDGET=os.path.join(self.tmp, 'no-such-heavy-job'))
+        self.assertEqual(len(missing['targets']), 5)
+
+    def test_a_refusal_never_reaches_giveup(self):
+        self.window(0)
+        for _ in range(8):
+            out = self.budget_plan()
+            self.assertEqual(out['targets'], [], out)
+            self.assertFalse([n for n in out['notes'] if n.startswith('GIVEUP')], out['notes'])
+        self.assertEqual({k: e.get('attempts', 0) for k, e in self.revive_state().items()}, {})
+
+
 class HoldNoticeTest(MemoryGateTest):
     """The watchdog's notice of a dead supervisor names the real cause when the reviver is held by memory."""
 

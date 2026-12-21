@@ -44,6 +44,14 @@ tener que reanudarlas una a una.
   llegar al 60 % de uso de 5 h; las aplazadas siguen en `mine`/`brief` como «aplazada: cupo» y `audit` no las cuenta
   como diferencia. En los 30 min siguientes al cambio, `reanimar-supervisoras` pasa por el mismo límite, y durante la
   ventana fría (15 min) `fallback-gate` retiene los avisos de tarea parada en sesiones aún no admitidas.
+- **Admisión por memoria** (se activa con `wake_budget.enabled` de la pieza `heavy-job`; apagada por defecto): en
+  cualquier plan, las sesiones que el cupo admite pasan además por el presupuesto de despertares de `heavy-job`
+  (`wake-admit`, supervisoras primero), que deja arrancar pocas a la vez porque cada una abre una conversación con la
+  caché fría. La que no entra queda como «aplazada: memoria» y no se pierde: `mine --wait 100` vuelve a preguntar
+  dentro de esa espera y renueva la reclamación mientras haya filas aplazadas (`claim_renewed_at`, siempre dentro de la
+  vida del cambio), y `audit` no la cuenta como diferencia. Hasta que se admite, `fallback-gate` retiene el aviso de
+  tarea parada de esa sesión (`admission.memory`), también en un plan grande y más allá de la ventana fría, mientras
+  siga aplazada y el cambio no haya acabado ni caducado.
 - **Auditoría** (2026-12-11): tras reanudar, `account-switch audit --notify` comprueba sin cambiar nada que todo quedó
   como antes (registros, sesiones cargadas y reanudadas, Remote Control, barra lateral, orden de proyectos) y avisa si
   no. Las secciones de la barra lateral las aplica la supervisora que recibe el aviso (`sidebar-plan --claim`); si
