@@ -89,7 +89,7 @@ The only way out of the opencode process SHALL be the relay, and the relay SHALL
 #### Scenario: Another host
 - **GIVEN** a run whose provider is a local stand-in
 - **WHEN** a process in the sandbox asks the relay for any other host
-- **THEN** the connection is refused, and the relay's record of the run holds only the provider's address
+- **THEN** the connection is refused, and the relay's record of the run holds no accepted connection but the provider's address (the engine's own attempts at its package registry and at a ripgrep download are refused and may appear as refused)
 
 ### Requirement: OE8 — Commands of the model pass the gate and an inner sandbox
 Each command of the model SHALL run through the wrapper: first the decision of `fallback-gate` for that command, then an inner sandbox without the credential, without network and with `.git` read-only. A gate that denies, fails or does not answer SHALL stop the command. When the launcher cannot prove the wrapper works, it SHALL NOT start the model.
@@ -116,6 +116,11 @@ The private configuration SHALL deny every permission by default and allow only 
 - **GIVEN** a stand-in provider that answers with a read of a file outside the clone
 - **WHEN** the run handles that call
 - **THEN** the tool result is a refusal without the file's content and the run goes on to its next step
+
+#### Scenario: Searching needs a ripgrep binary
+- **GIVEN** a machine with `rg` on the launcher's `PATH`, and another without it
+- **WHEN** the model calls `grep` in a run on each
+- **THEN** the first answers with matches and no request but the provider's reaches the relay, and on the second the `glob` and `grep` tools are denied by the configuration and the log says why
 
 ### Requirement: OE10 — The launcher turns events into the runner's result
 The launcher SHALL read the event stream as it arrives and print one result object in the shape the runner reads from the Claude CLI. The final text SHALL be the text of the last message. A stream without a final step, or with an error event, SHALL be an error with a failed exit. The length of the stream SHALL NOT lose the end of it.
@@ -149,7 +154,7 @@ A refusal for credit SHALL be the provider's `credit_refusal_pattern` applied to
 - **THEN** no provider is latched
 
 ### Requirement: OE12 — Unknown failures and silence end the attempt
-A failure that is neither a refusal nor a rejection SHALL be `model_failed`. When no event arrives for `stall_s` seconds (900 by default, never above the run's own limit), the launcher SHALL stop every process of the engine and report an error that says it stalled.
+A failure that is neither a refusal nor a rejection SHALL be `model_failed`. When no event at all arrives within `start_s` seconds of the start (60 by default), or none for `stall_s` seconds after the first (900 by default), neither above the run's own limit, the launcher SHALL stop every process of the engine and report an error that says it stalled.
 
 #### Scenario: A provider error
 - **GIVEN** an error event with status 500
@@ -160,6 +165,11 @@ A failure that is neither a refusal nor a rejection SHALL be `model_failed`. Whe
 - **GIVEN** `stall_s` of 2 and a stand-in binary that prints nothing and ignores SIGTERM
 - **WHEN** a run starts
 - **THEN** it ends as `model_failed` naming the stall, and no process of it is alive
+
+#### Scenario: A silent start
+- **GIVEN** `start_s` of 2 and a stand-in binary that prints nothing and ignores SIGTERM
+- **WHEN** a run starts
+- **THEN** it ends as `model_failed` naming the start, and no process of it is alive
 
 ### Requirement: OE13 — The run's contract does not depend on the engine
 A run of the opencode engine SHALL write no git, leave its message in `.fallback-commit-message`, and end as one commit made by the runner and imported to `refs/fallback/<id>/<n>`, with the same review, check and sanitised output. A run of this engine that touches `.opencode/`, `opencode.json` or `opencode.jsonc` SHALL NOT be imported.

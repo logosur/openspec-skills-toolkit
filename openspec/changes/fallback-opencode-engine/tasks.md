@@ -10,36 +10,45 @@ real provider. A group starts when the groups it names are done and each of its 
 Probes use a private home, a made-up key and a local stand-in server, except 0.2 and 0.9, which make a few real requests
 with the launcher's credential file. None opens the user's opencode or codex configuration.
 
-- [ ] 0.1 Record the exact lines of `opencode run --pure --format json` for a reply, a tool call that works, one that
+- [x] 0.1 Record the exact lines of `opencode run --pure --format json` for a reply, a tool call that works, one that
   fails, a 401 and a 402, with the exit status of each. Check: one scrubbed fixture per case under
   `scripts/toolkit/tests/fixtures/`, and facts F7 and F8 confirmed or corrected.
-- [ ] 0.2 Record what a real provider of this kind answers for a wrong key and, if it can be seen without spending, for
+  Result: fixtures in `scripts/toolkit/tests/fixtures/opencode/` (reply, tool ok, tool fail, tool denied, 401, 402, two 429, one real task) with their exit statuses; F7 and F8 confirmed with more detail.
+- [x] 0.2 Record what a real provider of this kind answers for a wrong key and, if it can be seen without spending, for
   no credit: status, error type and text. Check: the values, without account data, in `design.md`; what cannot be
   provoked is marked unverified.
-- [ ] 0.3 A 429 without `retry-after`, with 5 s and with 3600 s: time to the end, events, exit status, and whether
+  Result: a made-up key is a 401 with an `auth_error` body (F22). No credit could not be provoked without spending: unverified.
+- [x] 0.3 A 429 without `retry-after`, with 5 s and with 3600 s: time to the end, events, exit status, and whether
   `--print-logs` gives a structured line for each refusal. Check: a table with the nine values, and D8 says whether a
   refusal can be seen before `stall_s`.
-- [ ] 0.4 The configured `shell`: called for every command, with which arguments and directory, also when the call names
+  Result: the table is in `design.md` (Probe results); a refusal is seen before `stall_s` only for a small `retry-after`; one structured line per refusal, without status (F9, D8). The 3600 s case ended by the probe's own limit at 61 s, not by the engine.
+- [x] 0.4 The configured `shell`: called for every command, with which arguments and directory, also when the call names
   a `workdir`; and whether an inner bubblewrap with its own process namespace starts inside the outer sandbox. Check: a
   wrapper that logs its calls sees all of three commands, and the inner sandbox prints `ok`. If not, D4's fallback
   (shell denied) becomes the design.
+  Result: the wrapper is called as `<shell> -c <command>` for every command, also with a `workdir` inside the clone; the inner sandbox prints `ok`. Found: `--clearenv` leaves the key in `/proc/1/environ`, so D4 now clears the environment first (F19).
 - [ ] 0.5 Requests through the relay with only `HTTP_PROXY` and `HTTPS_PROXY` set and no network, to an `https`
   stand-in. Check: the relay's record shows the connection and the reply arrives; the engine's own internal calls do
   not go to the relay.
+  Result: NOT MET as worded. The requests go through the relay (http and https) and nothing is resolved locally, but opencode's own calls for its package registry and for a ripgrep download also reach the relay, which refuses them (F17, D6). Left open for the owner of the change to accept that reading or require a cure.
 - [ ] 0.6 The stall of F16: twenty starts on a quiet machine and twenty under CPU load in the cloud runner, never on the
   developer's machine. Check: number of stalls and the longest time to the first event in both; more than one in twenty
   on a quiet machine stops the change until the cause is known.
-- [ ] 0.7 `fallback-gate` called by hand with the payload of a `Bash` call in a run's environment, outside the Claude
+  Result: NOT RUN, by order: `scripts/cloud/opencode-stall-probe.py` is written and must be run in the cloud runner (`scripts/cloud/README.md`). The cause was found meanwhile (F16): a background install that needs a route to the internet.
+- [x] 0.7 `fallback-gate` called by hand with the payload of a `Bash` call in a run's environment, outside the Claude
   CLI. Check: it denies `git commit`, allows a command of the allow-list, and how it says each is written down.
-- [ ] 0.8 `grep` and `glob` with no network and no `rg` in the sandbox, and then with it. Check: which one works, and
+  Result: allow is empty output, deny is one JSON line, exit 0 always, a failed or unparsable call is a deny (F20).
+- [x] 0.8 `grep` and `glob` with no network and no `rg` in the sandbox, and then with it. Check: which one works, and
   whether the launcher must bind a binary.
-- [ ] 0.9 One real task of a few steps (read, edit, a test command) with an open model of a real provider in a scratch
+  Result: without `rg` both tools fail and opencode tries a download; with a bound `rg` both work (F18, D5).
+- [x] 0.9 One real task of a few steps (read, edit, a test command) with an open model of a real provider in a scratch
   repository. Check: the edit is right, and the usage figures equal those of the provider's own page or are marked as
   not comparable.
+  Result: `kimi-k3.1-pro`, seven steps, 36 s, edit right, tests green, message written; usage figures marked not comparable (Probe results).
 
 ## 1. Configuration and chain (OE1, OE2, OE15) — after 0
 
-- [ ] 1.1 `L/config.py`: `engine`, `wire`, `limit`, `stall_s`, `binary` of an entry; an unknown engine or wire kept with
+- [ ] 1.1 `L/config.py`: `engine`, `wire`, `limit`, `start_s`, `stall_s`, `binary`, `ripgrep` of an entry; an unknown engine or wire kept with
   its reason, never turned into the default. Check: tests of each value; the shipped-defaults test stays green.
 - [ ] 1.2 `L/chain.py`: status `no_engine`, handled as `not_configured` in `states`, `waiting`, `credential_blocked`,
   `pick`, `describe`, `summary_ok` and `dispatch_pick`. Check: both scenarios of OE2 and the second one of OE1.
@@ -76,10 +85,10 @@ with the launcher's credential file. None opens the user's opencode or codex con
 - [ ] 5.1 `global/scripts/fallback-opencode`: refusals before the start (not a run's clone, no engine, no credential, no
   sandbox), reusing the checks of `claude-fallback` from the library instead of copying them. Check: exit 3 for each and
   a stand-in binary that was never started.
-- [ ] 5.2 The launch: temporary directory, private configuration, project instructions, environment, relay, sandbox.
-  Check: scenarios of OE3, OE4 and OE7 and the first one of OE5.
+- [ ] 5.2 The launch: temporary directory, private configuration, project instructions, environment, relay, sandbox, and
+  a ripgrep binary bound read-only (D5). Check: scenarios of OE3, OE4 and OE7, the first one of OE5 and the ripgrep one of OE9.
 - [ ] 5.3 The proof of the wrapper before the model starts. Check: the third scenario of OE8.
-- [ ] 5.4 The stall limit and the stop of the whole group. Check: the silent-engine scenario of OE12.
+- [ ] 5.4 The start and stall limits and the stop of the whole group. Check: the silent-start and silent-engine scenarios of OE12.
 - [ ] 5.5 What a request holds. Check: the scenario of OE17 against the recording stand-in.
 
 ## 6. Runner (OE3, OE10, OE11, OE12, OE13, OE16) — after 4 and 5
