@@ -22,9 +22,11 @@ except ImportError:  # no helper, or one older than load_checked: the code's def
     def _load_checked(piece, defaults):
         return dict(defaults)
 
+import os
 import re
 
 from . import plan
+from . import redact as R
 
 PIECE = 'fallback-mode'
 DEFAULT_PROVIDER = 'default'   # the name of the provider a config without `providers` has: the `provider` object
@@ -51,14 +53,16 @@ DEFAULTS = {
     # one-line token or an env file whose `NAME=value` line for that name holds it (other lines are ignored and never
     # read for their values). The CLI receives it under `token_env` when that is ANTHROPIC_AUTH_TOKEN or
     # ANTHROPIC_API_KEY, and as ANTHROPIC_AUTH_TOKEN otherwise (`redact.cli_token_env`), so another tool's env file
-    # works as it is.
+    # works as it is. `auth.base_url_env` (optional) names a variable of that same file that holds the base URL: when
+    # it is set the URL comes from there and `base_url` is not used (a missing or empty variable leaves the provider
+    # unusable, never the other source). A trailing `/v1` is dropped from either source: the CLI adds it itself.
     'provider': {
         'base_url': '',
         'health_url': '',
         'service': '',
         'model': '',
         'model_small': '',   # empty: the main model serves the small tier too
-        'auth': {'token_file': '', 'token_env': ''},
+        'auth': {'token_file': '', 'token_env': '', 'base_url_env': ''},
         'start_wait_s': 4,
         # How the provider's refusal for lack of credit looks: an HTTP status in `statuses`, and, when
         # `body_regex` is not empty, a body that matches it (the CLI's error type or error text). 402 is provisional
@@ -321,8 +325,66 @@ def provider_model_set(provider: dict) -> bool:
     return bool((provider.get('model') or '').strip())
 
 
+ENV_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
+
+
+def normalize_base_url(url: str) -> tuple[str, bool]:
+    """(url, trimmed): `url` without surrounding spaces and trailing slashes and, when it ends in `/v1`, without that
+    segment (the CLI adds `/v1/messages` to ANTHROPIC_BASE_URL itself, so a base that already ends in `/v1`, the
+    address of an OpenAI-compatible API, would be asked at `/v1/v1/messages`). `trimmed` says the `/v1` was dropped."""
+    url = (url or '').strip().rstrip('/')
+    if url.endswith('/v1'):
+        return url[:-len('/v1')].rstrip('/'), True
+    return url, False
+
+
+def _variable_url(provider: dict, name: str):
+    """(raw value, None) or (None, reason): the base URL the variable `name` holds in the provider's token file. The
+    value is a URL, not a secret, but a URL that carries credentials is refused, and the reason never holds a value."""
+    from urllib.parse import urlsplit
+    auth = provider.get('auth') or {}
+    if not ENV_NAME.fullmatch(name):
+        return None, 'auth.base_url_env is not a variable name'
+    if name == (auth.get('token_env') or '').strip():
+        return None, 'auth.base_url_env names the credential variable, not a base URL'
+    path = R.token_file({'provider': provider})
+    value, problem = R.read_variable(os.path.realpath(path) if path else None, name)
+    if problem:
+        return None, problem
+    try:
+        parts = urlsplit(value.strip())
+        valid = parts.scheme in ('http', 'https') and bool(parts.hostname) and parts.password is None \
+            and parts.username is None
+    except ValueError:
+        valid = False
+    if not valid:
+        return None, f'the variable {name} is not an http(s) URL without credentials'
+    return value, None
+
+
+def base_url_info(provider: dict) -> dict:
+    """Where a provider's base URL comes from and what it is: `url` ('' when there is none), `source` ('variable' when
+    `auth.base_url_env` is set, 'config' for `base_url`, '' for none), `variable` (the variable's name), `trimmed`
+    (a `/v1` was dropped) and `problem` (why a variable that is named gave no URL, else None). The variable wins over
+    `base_url` and never falls back to it."""
+    auth = provider.get('auth') if isinstance(provider.get('auth'), dict) else {}
+    name = (auth.get('base_url_env') or '').strip() if isinstance(auth.get('base_url_env'), str) else ''
+    if name:
+        raw, problem = _variable_url(provider, name)
+        source = 'variable'
+    else:
+        raw, problem, source = (provider.get('base_url') or ''), None, 'config'
+    url, trimmed = normalize_base_url(raw) if raw else ('', False)
+    if name and not url and not problem:
+        problem = f'the variable {name} holds no URL'
+    return {'url': url, 'source': source if (url or name) else '', 'variable': name, 'trimmed': trimmed,
+            'problem': problem}
+
+
 def provider_base_url(provider: dict) -> str:
-    return (provider.get('base_url') or '').strip()
+    """The base URL the CLI is given for `provider`: the variable's when `auth.base_url_env` is set, else `base_url`,
+    either one normalised (`normalize_base_url`)."""
+    return base_url_info(provider)['url']
 
 
 def model_set(cfg: dict) -> bool:
