@@ -97,13 +97,22 @@ def _paused_marker(cwd):
         return None
 
 
-def stopped_info(session, rows=None, now=None):
-    """The full judgement for one session id (a CLI id or an app `local_…` id): {session, ids, busy, cwd, stopped,
-    reasons, event, last_activity}. `event` is the epoch the stop is known to have begun (the newest evidence of the
-    reasons that hold, the last activity when only `idle` holds, None when nothing dates it); `rows` is an
-    already-collected CLI registry (census.read_json_files of `~/.claude/sessions/*.json`), read once per caller."""
-    now = time.time() if now is None else now
-    rows = cold_wake.matching(cold_wake.registry_rows() if rows is None else rows, [session])
+def _app_record(session):
+    """The desktop app's record of a session (its newest copy across the account folders) by app id or CLI id, or
+    None. A session whose process is gone has no row in the CLI registry; the app's own record still names its CLI id,
+    its folder and its title."""
+    try:
+        if _LIB not in sys.path:
+            sys.path.insert(0, _LIB)
+        import resume_cost
+        return resume_cost.app_record_of(session)
+    except Exception:
+        return None
+
+
+def identity(session, rows):
+    """(ids, cwd, title) a session answers to: the CLI registry rows `rows` that carry it first, and the app's record
+    for what the registry does not say (every row of a dead process is missing, so is its folder and CLI id)."""
     ids = [session]
     for rec in rows:
         for key in ('sessionId', 'hostSessionId'):
@@ -111,13 +120,37 @@ def stopped_info(session, rows=None, now=None):
             if isinstance(value, str) and value and value not in ids:
                 ids.append(value)
     cwd = next((rec.get('cwd') for rec in rows if isinstance(rec.get('cwd'), str) and rec.get('cwd')), None)
-    info = {'session': session, 'ids': ids, 'busy': _busy(rows), 'cwd': cwd,
+    title = next((rec.get('name') for rec in rows if isinstance(rec.get('name'), str) and rec.get('name')), None)
+    if not rows or not cwd:
+        app = _app_record(session)
+        if app:
+            for key in ('sessionId', 'cliSessionId'):
+                value = app.get(key)
+                if isinstance(value, str) and value and value not in ids:
+                    ids.append(value)
+            if not cwd and isinstance(app.get('cwd'), str) and app['cwd']:
+                cwd = app['cwd']
+            if not title and isinstance(app.get('title'), str) and app['title']:
+                title = app['title']
+    return ids, cwd, title
+
+
+def stopped_info(session, rows=None, now=None):
+    """The full judgement for one session id (a CLI id or an app `local_…` id): {session, ids, busy, cwd, title,
+    stopped, reasons, event, last_activity}. `event` is the epoch the stop is known to have begun (the newest evidence
+    of the reasons that hold, the last activity when only `idle` holds, None when nothing dates it); `rows` is an
+    already-collected CLI registry (census.read_json_files of `~/.claude/sessions/*.json`), read once per caller. A
+    session without a registry row takes its CLI id, folder and title from the app's record (`identity`)."""
+    now = time.time() if now is None else now
+    rows = cold_wake.matching(cold_wake.registry_rows() if rows is None else rows, [session])
+    ids, cwd, title = identity(session, rows)
+    info = {'session': session, 'ids': ids, 'busy': _busy(rows), 'cwd': cwd, 'title': title,
             'stopped': False, 'reasons': [], 'event': None, 'last_activity': None}
     if info['busy']:
         return info   # in a turn: a message is read at its next tool round and starts nothing
 
     paths = []
-    for cli in ids[1:] or ids:
+    for cli in [i for i in ids if not i.startswith('local_')] or ids:   # transcripts are named by the CLI id
         main, _ = transcripts.session_files(cli, cwd)
         if main and main not in paths:
             paths.append(main)
