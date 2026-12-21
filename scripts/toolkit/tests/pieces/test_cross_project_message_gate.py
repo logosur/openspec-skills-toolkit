@@ -1482,6 +1482,7 @@ class ResumeApprovalGateTest(unittest.TestCase):
     registry_row = ColdWakeTest.registry_row
     cold_session = ColdWakeTest.cold_session
     log = ColdWakeTest.log
+    grant = ColdWakeTest.grant
 
     def setUp(self):
         from scripts.toolkit.tests.pieces._fake_approval import FakeApproval
@@ -1527,11 +1528,39 @@ class ResumeApprovalGateTest(unittest.TestCase):
     def test_a_cheap_wake_of_a_stopped_session_goes_and_asks_as_a_spending_waker(self):
         self.cold_session()
         self.assertIsNone(self.send())
-        call = self.fake.admits()[0]['args']
+        calls = [c['args'] for c in self.fake.admits()]
+        self.assertEqual(2, len(calls), 'one ask that only looks, and the one that spends it at the end')
+        self.assertIn('--peek', calls[0])
+        call = calls[-1]
         self.assertEqual('gate', call[call.index('--source') + 1])
         self.assertNotIn('--peek', call)
         self.assertEqual(COLD_LOCAL, call[call.index('--target') + 1])
         self.assertIn('allow-resume-granted', self.log())
+
+    def test_an_approval_is_not_used_up_by_a_send_the_cold_wake_rule_then_refuses(self):
+        self.budget(True)   # the memory budget is on too, and nobody gave this session a grant
+        self.cold_session()
+        out = self.send()
+        self.assertEqual('deny', out['permissionDecision'])
+        self.assertIn('wake-admit', out['permissionDecisionReason'])   # refused by the budget, not by the approval
+        calls = [c['args'] for c in self.fake.admits()]
+        self.assertEqual(1, len(calls))
+        self.assertIn('--peek', calls[0])   # only looked: his yes is still there for the retry
+        self.assertNotIn('allow-resume-granted', self.log())
+        self.grant(COLD_LOCAL)              # the budget grants it; the same send is repeated
+        self.assertIsNone(self.send())
+        calls = [c['args'] for c in self.fake.admits()]
+        self.assertEqual(['--peek' in c for c in calls], [True, True, False])
+        self.assertIn('allow-resume-granted', self.log())
+
+    def test_a_wake_waiting_for_approval_is_refused_by_the_approval_before_the_budget_is_looked_at(self):
+        self.budget(True)
+        self.cold_session()
+        self.fake.verdicts({COLD_LOCAL: ['WAIT approval', '400 000 tokens']})
+        out = self.send()
+        self.assertEqual('deny', out['permissionDecision'])
+        self.assertIn('está esperando su decisión en', out['permissionDecisionReason'])
+        self.assertNotIn('wake-admit', out['permissionDecisionReason'])   # one reason, and a true one
 
     def test_an_expensive_wake_is_refused_with_its_figure_and_where_it_is_decided(self):
         self.cold_session()

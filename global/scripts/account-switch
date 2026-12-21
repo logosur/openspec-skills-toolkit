@@ -1429,7 +1429,7 @@ def row_text(s):
 
 
 def admit_resume_approval(event):
-    """The resume approval on top of the plan and the memory budget, on every plan: the rows still admitted are asked
+    """The resume approval on top of the plan admission and before the memory budget, on every plan: the rows still admitted are asked
     (`resume-approval admit --source account-switch --peek`), supervisors first. One that waits keeps `resume_deferred`
     with `resume_why: "aprobación"` (he decides in the project's questions session; a «denegada» one is settled); the claim
     is renewed while such rows wait. `admission.approval` says the approval is in use and `admission.approval_deferred`
@@ -1458,8 +1458,10 @@ def admit_resume_approval(event):
 
 
 def admit_resume(event):
-    """Plan and quota admission (`admit_resume_plan`), then the cold-wake budget (`admit_resume_memory`), then the resume
-    approval (`admit_resume_approval`). Returns True when `event` changed."""
+    """Plan and quota admission (`admit_resume_plan`), then the resume approval (`admit_resume_approval`), then the
+    cold-wake budget (`admit_resume_memory`). The approval comes before the budget so that a row he has not approved never
+    spends a grant of the budget: each step asks only the rows the steps before it let through, and a row has one reason
+    at a time (the first that holds it). Returns True when `event` changed."""
     if not event or not isinstance(event.get("sessions"), list):
         return False
 
@@ -1472,8 +1474,8 @@ def admit_resume(event):
             s.pop("resume_deferred", None)
             s.pop("resume_why", None)
     admit_resume_plan(event)
-    admit_resume_memory(event)
     admit_resume_approval(event)
+    admit_resume_memory(event)
     return snapshot() != before
 
 

@@ -1206,12 +1206,15 @@ def resume_where(ids, project) -> tuple:
     return where, batch_text
 
 
-def resume_approval_deny(payload: dict, to: str, sid: str) -> bool:
+def resume_approval_deny(payload: dict, to: str, sid: str, peek: bool = False) -> bool:
     """True when it denied (it wrote the answer). Deny a message that would wake a stopped local session at a cost its owner has not approved
     (resume-cost-approval). It runs only with the piece on, so every other send is untouched. Passes without asking the
     ledger when the developer is driving this session, or when it is the batch's own wake of a questions session; any
     other send asks the ledger as a waker that spends: GRANT lets it go (an approval is used up here), WAIT and DENIED
-    deny. A failure of the approval itself denies and warns the desktop: a send that cannot be priced is not made."""
+    deny. A failure of the approval itself denies and warns the desktop: a send that cannot be priced is not made.
+    With `peek` it only looks: a grant is not used up and not logged, and `_RUN["spend"]` is set so that `_main` asks
+    again, spending, once the rest of the checks (the cold-wake budget) let the send go: an approval is never used up
+    by a send that another rule then refuses."""
     if not resume_approval_enabled():
         return False
     try:
@@ -1248,7 +1251,7 @@ def resume_approval_deny(payload: dict, to: str, sid: str) -> bool:
     try:
         # the config session's reload notice is a wake like any other: a stopped supervisor waits for the batch
         source = "skill-reload" if RELOAD_MARKER in text else "gate"
-        data = resume_admit.ask(source, [ids[0]], text=text or None)
+        data = resume_admit.ask(source, [ids[0]], peek=peek, text=text or None)
     except Exception as exc:
         data = {"error": {ids[0]: ("WAIT", resume_admit.ERROR_REASON)}}
         log(sid, "resume-approval-error", to, type(exc).__name__)
@@ -1261,6 +1264,9 @@ def resume_approval_deny(payload: dict, to: str, sid: str) -> bool:
     row = next((r for r in data["results"] if isinstance(r, dict) and r.get("target") == ids[0]), None)
     verdict = str((row or {}).get("verdict") or "")
     if row is not None and verdict.startswith("GRANT"):
+        if peek:
+            _RUN["spend"] = True
+            return False
         log(sid, "allow-resume-granted", to, verdict)
         return False
     tokens = (row or {}).get("tokens")
@@ -1276,23 +1282,24 @@ def resume_approval_deny(payload: dict, to: str, sid: str) -> bool:
     return resume_deny(sid, to, label, str((row or {}).get("reason") or "espera"), figures, where)
 
 
-def cold_wake_deny(payload: dict, to: str, sid: str) -> None:
-    """Deny (write the answer) a message to a cold local session that has no grant in the budget's ledger."""
+def cold_wake_deny(payload: dict, to: str, sid: str) -> bool:
+    """Deny (write the answer) a message to a cold local session that has no grant in the budget's ledger. True when it
+    denied."""
     cfg = wake_budget_settings()
     if cfg is None:
-        return
+        return False
     cold = cold_recipient(to, payload.get("tool_name") or "", payload.get("session_id") or "")
     if cold is None:
-        return
+        return False
     ids, label = cold
     import heavy_job_wakes
     data = heavy_job_wakes.read(wake_ledger())
     if any(heavy_job_wakes.valid_grant(data, i, time.time(), cfg) is not None for i in ids):
         log(sid, "allow-cold-wake-granted", to, "concesión vigente del presupuesto de despertares")
-        return
+        return False
     if developer_drives(payload, sid):
         log(sid, "allow-cold-wake-developer", to, "turno que lleva el desarrollador")
-        return
+        return False
     target = ids[0]
     minutes = cfg["grant_valid_min"]
     log(sid, "deny-cold-wake", to, f"sin proceso vivo y sin concesión: {label}")
@@ -1313,6 +1320,7 @@ def cold_wake_deny(payload: dict, to: str, sid: str) -> None:
         },
         "systemMessage": f"cross-project-message-gate: despertar en frío sin concesión rechazado ({label[:60]})",
     }, sys.stdout)
+    return True
 
 
 def dialog_presence_text() -> str:
@@ -1373,21 +1381,29 @@ def _main() -> int:
         sys.stdout.write(answer)
         return code
     if _RUN["to"] and isinstance(_RUN["payload"], dict):
-        try:
-            denied = resume_approval_deny(_RUN["payload"], _RUN["to"], _RUN["sid"])
-        except Exception as exc:  # a send that cannot be priced is not made (the approval fails closed)
-            log(_RUN["sid"], "resume-approval-error", _RUN["to"], type(exc).__name__)
-            denied = False
-            if resume_approval_enabled():
+        _RUN["spend"] = False
+
+        def approval(peek):
+            try:
+                return resume_approval_deny(_RUN["payload"], _RUN["to"], _RUN["sid"], peek=peek)
+            except Exception as exc:  # a send that cannot be priced is not made (the approval fails closed)
+                log(_RUN["sid"], "resume-approval-error", _RUN["to"], type(exc).__name__)
+                if not resume_approval_enabled():
+                    return False
                 resume_notify_error(type(exc).__name__)
-                denied = resume_deny(_RUN["sid"], _RUN["to"], _RUN["to"], "resume-approval-error",
-                                     " (no se ha podido leer la aprobación)")
-        if denied:
+                return resume_deny(_RUN["sid"], _RUN["to"], _RUN["to"], "resume-approval-error",
+                                   " (no se ha podido leer la aprobación)")
+        # the order of the checks: the approval only looks, then the cold-wake budget, and the approval is used up last,
+        # so that a send another rule refuses never costs him an approval
+        if approval(True):
             return code
         try:
-            cold_wake_deny(_RUN["payload"], _RUN["to"], _RUN["sid"])
+            if cold_wake_deny(_RUN["payload"], _RUN["to"], _RUN["sid"]):
+                return code
         except Exception as exc:  # the extra rule never breaks a send: it fails open, and says so in the log
             log(_RUN["sid"], "cold-wake-error", _RUN["to"], type(exc).__name__)
+        if _RUN["spend"]:
+            approval(False)
     return code
 
 

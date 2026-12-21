@@ -309,6 +309,60 @@ class ReviveApprovalTests(ApiErrorBase):
         self.plan()
         self.assertNotIn('approved:local_gone', self.revive_state())
 
+    def fake_budget(self, grants):
+        """A heavy-job whose `wake-admit` grants the first `grants` targets of every call and logs what it was asked."""
+        self.budget_log = os.path.join(self.tmp, 'budget.log')
+        path = os.path.join(self.tmp, 'fake-wake-heavy-job')
+        with open(path, 'w') as fh:
+            fh.write('#!/usr/bin/env python3\nimport json, sys\nargs = sys.argv[1:]\n'
+                     f'open({self.budget_log!r}, "a").write(" ".join(args) + "\\n")\n'
+                     'targets = [t for t in args[args.index("--target") + 1:] if not t.startswith("--")]\n'
+                     f'rows = [{{"target": t, "verdict": "GRANT" if n < {grants} else "WAIT", "reason": "ok" if n < {grants} else "budget"}}'
+                     ' for n, t in enumerate(targets)]\n'
+                     'print(json.dumps({"enabled": True, "results": rows}))\n')
+        os.chmod(path, 0o755)
+        self.env['SUPERVISOR_WAKE_BUDGET'] = path
+
+    def test_a_target_waiting_for_approval_never_reaches_the_wake_budget_and_one_the_budget_defers_keeps_its_yes(self):
+        self.fake_budget(1)
+        self.fake.verdicts({'local_w1': ['WAIT', '400 000 tokens']})
+        out = self.plan()
+        with open(self.budget_log) as fh:
+            asked = fh.read()
+        self.assertNotIn('local_w1', asked, 'the budget is asked only for the targets the approval let through')
+        self.assertEqual(1, len(out['targets']), out)   # the budget granted one of the two it was asked about
+        deferred = [n for n in out['notes'] if n.startswith('DEFER ')]
+        self.assertEqual({'local_w0', 'local_w1', 'local_w2'} - {out['targets'][0]['session_id']},
+                         {n.split()[1] for n in deferred})
+        # nothing was spent: only looks (peek), and no attempt was counted for the deferred targets
+        self.assertTrue(all('--peek' in c['args'] for c in self.fake.admits()))
+        attempts = {k: v['attempts'] for k, v in self.revive_state().items() if isinstance(v, dict) and 'attempts' in v}
+        self.assertEqual(1, sum(attempts.values()), attempts)
+
+    def start_episode(self):
+        script = os.path.join(self.home, '.claude', 'scripts', 'fallback-mode')
+        os.makedirs(os.path.dirname(script), exist_ok=True)
+        with open(script, 'w') as fh:
+            fh.write('# test double: only its presence matters\n')
+        folder = os.path.join(self.home, '.claude', 'state', 'fallback-mode')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'state.json'), 'w') as fh:
+            json.dump({'mode': 'fallback', 'episode': 4, 'since': time.time() - 300, 'written_at': time.time()}, fh)
+
+    def test_a_wake_he_approved_for_a_project_the_episode_holds_waits_for_its_end_unplanned_and_unspent(self):
+        self.fake.approved([{'target': 'local_gone', 'text': 'Hola, sigue donde lo dejaste.', 'batch': 'b1',
+                             'project': 'proj-0', 'cwd': self.repo('proj-held'), 'decision': 'approve', 'at': 1.0}])
+        self.start_episode()
+        out = self.plan()
+        self.assertFalse([t for t in out['targets'] if t['reason'] == 'approved'], out)
+        self.assertTrue([n for n in out['notes'] if n.startswith('HOLD-APPROVED local_gone approved:local_gone')], out)
+        self.assertEqual(0, self.revive_state().get('approved:local_gone', {}).get('attempts', 0))
+        self.assertEqual([], [c for c in self.fake.calls() if c['args'][0] == 'approve'], 'his yes is not spent')
+        # the episode ends: the same approval is planned as before
+        os.remove(os.path.join(self.home, '.claude', 'state', 'fallback-mode', 'state.json'))
+        after = self.plan()
+        self.assertEqual(['approved:local_gone'], [t['key'] for t in after['targets'] if t['reason'] == 'approved'])
+
     def test_an_approved_wake_without_a_stored_text_is_left_to_its_waker(self):
         self.fake.approved([{'target': 'local_gone', 'text': None, 'batch': 'b1', 'project': 'p', 'at': 1.0}])
         out = self.plan()

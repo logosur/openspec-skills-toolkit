@@ -2871,6 +2871,66 @@ sys.exit(0 if done else 75)
         self.assertEqual(event['claimed_at'], claimed)
         self.assertAlmostEqual(event['claim_renewed_at'], time.time(), delta=10)
 
+    def run_with_both(self, *args, sid='me'):
+        """The script with the stand-in budget and the stand-in approval both on (the two steps of the same pass)."""
+        out = subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True, timeout=60,
+                             env=self.env(CLAUDE_CODE_SESSION_ID=sid, ACCOUNT_SWITCH_HEAVY_JOB=self.budget_job,
+                                          SUPERVISOR_RESUME_APPROVAL=self.fake_approval.path))
+        return out.returncode, out.stdout
+
+    def test_a_row_waiting_for_approval_never_spends_a_grant_of_the_memory_budget(self):
+        self.budget_on(5)
+        self.approval_on({'local_hard1': ['WAIT approval', '400 000 tokens']})
+        self.claimed_event(sessions=[('hard1', 'hard'), ('hard2', 'hard')], admission={})
+        for name in ('hard1', 'hard2'):
+            self.transcript(name, [user('x'), answer(LIMIT, error=True)])
+        rc, out = self.run_with_both('mine')
+        self.assertEqual(0, rc, out)
+        asked = ' '.join(self.budget_log())
+        self.assertIn('local_hard2', asked)
+        self.assertNotIn('local_hard1', asked)   # the budget was asked only for the rows the approval let through
+        rows = {r['sessionId']: r for r in self.saved_event()['sessions']}
+        self.assertEqual('aprobación', rows['local_hard1']['resume_why'])
+        self.assertFalse(rows['local_hard2'].get('resume_deferred'))
+
+    def test_two_reasons_in_one_pass_each_keep_their_own_notice_and_the_claim_alive(self):
+        self.budget_on(0)   # the budget grants nobody: every row the approval lets through waits for memory
+        self.approval_on({'local_hard1': ['WAIT approval', '400 000 tokens']})
+        claimed = time.time() - 25 * 60
+        self.claimed_event(sessions=[('hard1', 'hard'), ('hard2', 'hard')], claimed_at=claimed, admission={})
+        for name in ('hard1', 'hard2'):
+            self.transcript(name, [user('x'), answer(LIMIT, error=True)])
+        rc, out = self.run_with_both('mine')
+        self.assertEqual(0, rc, out)
+        event = self.saved_event()
+        rows = {r['sessionId']: r for r in event['sessions']}
+        self.assertEqual('aprobación', rows['local_hard1']['resume_why'])   # the first reason that holds a row names it
+        self.assertEqual('memoria', rows['local_hard2']['resume_why'])
+        self.assertIn('Aplazadas por aprobación', out)
+        self.assertIn('Aplazadas por memoria', out)
+        self.assertIn('- hard1 (local_hard1) · aplazada: aprobación', out)
+        self.assertIn('- hard2 (local_hard2) · aplazada: memoria', out)
+        # each list holds only its own rows: the gate holds the stopped-task notice of both
+        self.assertEqual(['local_hard2'], [i for i in event['admission']['memory_deferred'] if i.startswith('local_')])
+        self.assertEqual(['local_hard1'], [i for i in event['admission']['approval_deferred'] if i.startswith('local_')])
+        self.assertAlmostEqual(event['claim_renewed_at'], time.time(), delta=10)
+        self.assertEqual(claimed, event['claimed_at'])
+
+    def test_a_claim_renewed_while_rows_wait_for_approval_is_not_hollow_and_an_old_one_is(self):
+        mod = self.module()
+        self.approval_on({'local_hard1': ['WAIT approval', '400 000 tokens']})
+        old = time.time() - mod.HOLLOW_CLAIM - 5
+        self.claimed_event(sessions=[('hard1', 'hard')], claimed_at=old, at=time.time() - 400, admission={})
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        # nobody renewed it and its session ran no turn since it claimed: the rescue may take the event
+        self.assertIsNotNone(mod.rescue_due())
+        rc, out = self.run_with_approval('mine')    # the claimant is alive and its row waits for his yes
+        self.assertEqual(0, rc, out)
+        self.assertIsNone(mod.rescue_due(), 'a claim renewed while rows wait for his approval holds the event')
+        event = self.saved_event()
+        self.assertEqual(old, event['claimed_at'])
+        self.assertTrue(mod.live_claim(event))
+
     def test_the_approval_off_changes_nothing_in_mine(self):
         self.approval_on({'local_hard1': ['WAIT approval', 'tokens']})
         self.claimed_event(sessions=[('hard1', 'hard')], admission={})

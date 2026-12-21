@@ -269,6 +269,26 @@ class WakeNextApprovalTest(WakeNextBase):
         self.approval.verdicts({})   # his yes came
         self.assertTrue(self.wake_next().startswith('SEND local_a | '))
 
+    def test_a_session_waiting_for_approval_never_spends_a_grant_of_the_wake_budget(self):
+        self.budget_on()
+        self.grants(5)
+        self.cold('local_a')
+        self.held('local_a')
+        self.approval.verdicts({'local_a': ['WAIT approval', '400 000 tokens']})
+        self.assertTrue(self.wake_next().startswith('WAIT approval'))
+        self.assertEqual([], self.log(), 'the budget was not asked for a wake he has not approved')
+        self.approval.verdicts({})   # his yes came: now the budget is asked, once
+        self.assertTrue(self.wake_next().startswith('SEND local_a | '))
+        self.assertEqual(1, len(self.log()))
+
+    def test_a_granted_wake_that_the_budget_defers_does_not_spend_the_approval(self):
+        self.budget_on()
+        self.grants(0)
+        self.cold('local_a')
+        self.held('local_a')
+        self.assertTrue(self.wake_next().startswith('WAIT budget'))
+        self.assertTrue(all('--peek' in call['args'] for call in self.approval.admits()), 'only looked: nothing spent')
+
     def test_a_refused_session_says_denied(self):
         self.cold('local_a')
         self.held('local_a')

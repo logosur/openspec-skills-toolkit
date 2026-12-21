@@ -850,6 +850,11 @@ def plan_approved(data, now, targets, lines):
         text = str(row.get('text') or '')
         if sid in planned:
             continue   # named by another reason this run: that text goes, and its send spends the approval
+        if providers.fallback_of(project=row.get('cwd')):
+            # an episode wakes only a dead supervisor of a project the mode holds (the reserve-mode gate lets a planned
+            # send through whoever it is for): his approval waits, unspent and unplanned, for the end of the episode
+            lines.append(f'HOLD-APPROVED {sid} {key}: fallback mode, the wake he approved waits for the end of the episode')
+            continue
         if not text.strip():
             lines.append(f'NOTEXT-APPROVED {sid} {key}: approved, but the waker stored no text; it delivers on its own pass')
             continue
