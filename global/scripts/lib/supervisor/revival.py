@@ -398,7 +398,7 @@ def plan_skill(data, now, owners, excluded, lines, targets, after_s=None):
             entry['planned_at'] = now
             entry.pop('delivery', None)
             message = skill_text(owner, changed, paused)
-            entry['message_len'] = len(message.strip())   # the pause brake finds the planned text inside the prompt
+            entry['message_len'] = len(message.strip())   # the pause brake compares the text inside the message (lib/session_message.py)
             targets.append({'session_id': sid, 'project': subprojects.lock_project_name(owner, key), 'key': key,
                             'reason': 'skill', 'paused': paused, 'changed_at': time.strftime('%H:%M', time.localtime(changed)),
                             'attempt': entry['attempts'], 'message': message})
