@@ -282,9 +282,14 @@ def main(argv: list[str]) -> int:
     if not model:
         print('claude-fallback: provider.model is empty; configure a fallback model first', file=sys.stderr)
         return 3
+    # The URL as the CLI needs it: from the variable `auth.base_url_env` names in the credential file, else from
+    # `base_url`, a trailing `/v1` dropped (the CLI adds `/v1/messages`). The reason never holds a value.
     base_url = C.provider_base_url(cfg['provider'])
     if not base_url:
-        print('claude-fallback: provider.base_url is empty; configure the reserve provider\'s base URL first',
+        info = C.base_url_info(cfg['provider'])
+        print('claude-fallback: ' + (f'no base URL from the variable {info["variable"]}: {info["problem"]}'
+                                     if info['variable'] else
+                                     'provider.base_url is empty; configure the reserve provider\'s base URL first'),
               file=sys.stderr)
         return 3
     if not os.path.isfile(gate):

@@ -7,6 +7,7 @@ credential files (read to see whether they resolve, never kept) and from the sta
 
 A provider's `status`:
     not_configured  no base URL or no model
+    no_base_url     `auth.base_url_env` names a variable that gives no usable URL (missing, empty, not a URL): skipped
     no_credential   `auth` names a file that is missing, empty or unreadable (only in a `providers` chain): skipped
     latched         out of credit (or failed runs), waiting for its retry time
     credential_rejected  set by `mark_rejected` only: it rejected the credential of the run in hand, so that run does
@@ -51,7 +52,12 @@ def states(cfg: dict, stored: dict, now: float) -> list[dict]:
         entry = {'name': name, 'provider': provider, 'status': None, 'why': None,
                  'latch': S.latch_of(stored, name), 'phase': None, 'ok': S.ok_of(stored, name)}
         entry['phase'] = S.phase_of(entry['latch'], now)
-        if not (C.provider_base_url(provider) and C.provider_model_set(provider)):
+        info = C.base_url_info(provider)
+        if not C.provider_model_set(provider):
+            entry['status'] = 'not_configured'
+        elif not info['url'] and info['variable']:
+            entry['status'], entry['why'] = 'no_base_url', info['problem']
+        elif not info['url']:
             entry['status'] = 'not_configured'
         elif explicit and token_problem(provider):
             entry['status'], entry['why'] = 'no_credential', token_problem(provider)
@@ -87,7 +93,8 @@ def waiting(entries: list[dict]) -> bool:
     """True when the work waits for a provider's credit: every provider is latched, or cannot be used for want of a
     configuration or a credential, and at least one is latched."""
     return (any(entry['status'] == 'latched' for entry in entries)
-            and all(entry['status'] in ('latched', 'no_credential', 'not_configured') for entry in entries))
+            and all(entry['status'] in ('latched', 'no_credential', 'no_base_url', 'not_configured')
+                    for entry in entries))
 
 
 def credential_blocked(entries: list[dict]) -> bool:
@@ -96,7 +103,7 @@ def credential_blocked(entries: list[dict]) -> bool:
     that is merely out of credit or not answering never makes a run end this way: the work waits for it."""
     refused = ('no_credential', 'credential_rejected')
     return (any(entry['status'] in refused for entry in entries)
-            and all(entry['status'] in refused + ('not_configured',) for entry in entries))
+            and all(entry['status'] in refused + ('no_base_url', 'not_configured') for entry in entries))
 
 
 def pick(cfg: dict, stored: dict, now: float, run_id=None, exclude=()):
@@ -135,6 +142,8 @@ def describe(entry: dict, stamp) -> str:
         return 'not configured'
     if status == 'no_credential':
         return 'no credential (skipped)'
+    if status == 'no_base_url':
+        return 'no base URL (skipped)'
     if status == 'credential_rejected':
         return 'credential rejected'
     if status == 'down':
@@ -149,7 +158,7 @@ def summary_ok(cfg: dict, oks: dict, previous):
     """The one health value for the chain: True when some provider that can be used answers, False when some was
     probed and none answers, else `previous`."""
     seen = [oks[entry['name']] for entry in states(cfg, {'provider_oks': oks}, 0)
-            if entry['status'] != 'not_configured' and entry['status'] != 'no_credential'
+            if entry['status'] not in ('not_configured', 'no_credential', 'no_base_url')
             and isinstance(oks.get(entry['name']), bool)]
     if any(seen):
         return True

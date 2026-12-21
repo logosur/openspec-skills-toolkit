@@ -20,6 +20,7 @@ import sys
 import tempfile
 from urllib.parse import urlparse
 
+from . import config
 from . import paths
 from .redact import redact
 
@@ -947,7 +948,7 @@ def settings(cfg: dict, cwd: str, temporary: str, extra_deny=(), mandatory=None,
     # directory lie below them. The file tools are kept to the working directories instead, and every other location
     # keeps its own rules.
     file_denied = list(dict.fromkeys([*others, *_inherited_additional_directories()]))
-    providers = [_host(cfg['provider']['base_url'])]
+    providers = [_host(config.provider_base_url(cfg['provider']))]
     health = cfg['provider'].get('health_url', '')
     if health:
         health_host = _host(health)
