@@ -31,7 +31,7 @@
       ]
     },
     {
-      "matcher": "Agent|Task|mcp__ccd_session__start_session|advisor",
+      "matcher": "Agent|Task|mcp__ccd_session__start_session",
       "hooks": [
         {
           "type": "command",

@@ -1,7 +1,7 @@
 name: core
 summary: >-
   General mechanics for unattended agent work on one machine: authorship gate, process-kill gate,
-  agent-model gate (no subagent or session on an expensive model without a reason, a cap on the advisor),
+  agent-model gate (no subagent or session on an expensive model without a reason),
   mail-send gate (agents read and draft mail, never send or change it; the local test mailer is allowed),
   worktree placement, the machine role (`machine-role`: two machines with the same install and override never run the
   automation that acts outside the machine twice), the per-piece config helper, the project's own override
