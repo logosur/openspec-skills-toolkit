@@ -1,6 +1,6 @@
 ---
 name: qa
-description: Honest QA HTML report with mobile-first then desktop screenshots, combinatorial matrix, overlay-free captures, natural language. Auto-invoke on /qa, informe qa, reporte qa honesto, dame un reporte QA, qa con capturas.
+description: "Produce visual QA with mobile and desktop screenshots. Use on /qa or informe QA."
 ---
 
 # Comando QA — informe honesto con evidencia visual

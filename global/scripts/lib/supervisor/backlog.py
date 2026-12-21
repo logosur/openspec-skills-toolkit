@@ -457,11 +457,11 @@ def idle_block(owner, local, payload, now=None):
         more = f' y {len(work) - 6} más' if len(work) > 6 else ''
         return (f'Antes de terminar el turno: en {owner.get("project")} no trabaja nadie ahora mismo (ninguna sesión del '
                 f'proyecto ocupada, ningún subagente tuyo; solo esperas) y quedan {len(work)} change(s) con tareas '
-                f'abiertas sin aparcar: {listed}{more}. Esperar no es trabajar: lo que esperas (la cola de la máquina, un '
-                f'test, una respuesta) no ocupa a nadie. Lanza en este turno lo que no dependa de ello, con subagentes '
-                f'(`Agent`) o una sesión parada del proyecto, empezando por lo que más acerca la meta. Lo que ningún '
+                f'abiertas sin aparcar: {listed}{more}. Esperar no es trabajar. Verifica el alcance y la dependencia. Actúa en este turno solo sobre trabajo '
+                f'autorizado e independiente. Agrupa la pieza para su responsable actual. Si todo espera, deja la señal '
+                f'de reanudación. No abras agentes para ocupar la espera ni repitas sondeos. Lo que ningún '
                 f'agente puede hacer se aparca con lo que comprobaste (`supervisor-lock backlog --session {local} --park '
-                f'<change> --as … --why "…"`). Una supervisora actúa sin parar mientras quede trabajo, sin esperar a nadie.')
+                f'<change> --as … --why "…"`). Respeta pausas y órdenes de ahorro.')
     except Exception:
         try:
             util.hook_log('hook-errors.log', 'idle-block\n' + traceback.format_exc().rstrip())

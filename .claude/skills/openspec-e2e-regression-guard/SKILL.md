@@ -1,6 +1,6 @@
 ---
 name: openspec-e2e-regression-guard
-description: "Treats OpenSpec as the source of truth for E2E tests: assertions are never weakened, skipped or rewritten to get green, and code, tests and spec that disagree are surfaced to the user instead of being resolved silently. Use when an application change touches flows covered by E2E tests or an E2E test fails (E2E regresión)."
+description: "Protect E2E assertions. Use when a browser regression conflicts with the specification."
 ---
 
 # OpenSpec + E2E Regression Guard

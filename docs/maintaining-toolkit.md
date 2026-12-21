@@ -1,0 +1,79 @@
+# Mantenimiento del toolkit
+
+## Presupuesto de contexto
+
+Desde la raíz, compara las mismas rutas antes y después del cambio. La medición es local y no llama al modelo.
+
+```sh
+python3 -m scripts.catalog.context
+python3 -m scripts.catalog.context --all
+python3 -m scripts.catalog.context --files commands/run-spec.md skills/run-spec/SKILL.md skills/run-spec/references/tests.md skills/run-spec/references/release.md
+```
+
+Cuenta caracteres de los módulos del repositorio. Los overrides privados pueden sustituirlos. Las descripciones ya forman parte de sus archivos. Evita sumar ambas métricas o atribuir todo el catálogo a cada turno. Para evaluar el ahorro real, compara tareas equivalentes completadas con y sin la skill, incluyendo llamadas de agentes, latencia, entrada nueva, lectura y escritura de caché y salida por separado.
+
+En supervisión, mantén al principio del registro vigente el [resumen operativo](../global/skills/supervisa-sesiones/reference/registro-y-cierre.md). En reanudación o compactación ordinaria el hook aporta hasta 1200 caracteres. Reutiliza ese texto. Si hace falta comprobar cambios, usa `supervisor-lock brief --session <id> --since <versión>`. La primera palabra del resumen es su versión. Al cambiar el registro, la sesión, la fase o la ronda se recalcula. Con `--notes <directorio>` añade únicamente el primer encabezado fechado de Estado.md. La nota permanece intacta. Esta caché local no controla el historial que envía el cliente.
+
+## Export
+
+- `/exporta-spec` | `/exporta-spec <slug> [proyecto…]` | `/exporta-spec all [proyecto…]`.
+- Programa: `python3 -m scripts.catalog_copies list|plan|apply`, desde la raíz de este repo. Origen: un commit publicado (`--ref`, por defecto `origin/main`), nunca el árbol de trabajo.
+- Compara cada fichero con el historial del toolkit: lo antiguo se actualiza; lo que el proyecto adaptó, y toda su unidad, no se toca; no borra nada.
+- `apply` solo escribe en los `--target` indicados y no hace `git add`, commit ni push: publicar en cada proyecto sigue las reglas de ese proyecto.
+- Tras exportar: informar por proyecto de lo escrito, lo retenido y lo publicado.
+
+## Layout
+
+- `.cursor/{commands,skills,rules/*.mdc}` paquete Cursor original.
+- `.claude/{commands,skills/*/SKILL.md}` espejo nativo Claude Code; rules `.mdc` plegadas en `SKILL.md`.
+- `.{cursor,claude}/scripts/openspec-list.sh` listado de changes.
+- `docs/openspec/` índice, prompts, templates; compartido.
+- `install.sh` + `scripts/toolkit/` instalador (install, uninstall, status, verify, drift, pull, equivalence) y sus tests (`scripts/toolkit/tests/`, siempre en un `HOME` temporal).
+- `global/` lo que instalan los módulos que no es catálogo: `modules/*.yaml` (manifiestos), `hooks/`, `scripts/` (+ `lib/toolkit_config.py`), `rules/`, `skills/`, `CLAUDE.md` (bloque gestionado), `config/<pieza>.json` (valores por defecto), `settings/hooks.*.json` (fragmentos de hooks) y `contracts/<pieza>.yaml` (sondas).
+- `examples/override/` override de ejemplo para empezar (módulos por defecto); `examples/override-full/` lo enciende todo y su `try.sh` lo prueba entero desde cero en un `HOME` temporal (lo ejecuta la suite `full` de la nube). El override real nunca entra en el repo. `examples/project-override/` es el override de un proyecto de ejemplo (sintético): lo que va dentro del repositorio de cada proyecto consumidor.
+- `scripts/` validador del catálogo (`catalog/`), comprobador de privacidad (`privacy-check.py`, patrones y excepciones), sus tests; herramienta de este repo, no se instala ni se exporta.
+- `.{cursor,claude}/context/` salida de sesión, gitignored.
+
+## Invariantes
+
+- **Paridad `.cursor/` ↔ `.claude/`**: mismo set de commands (idéntico hoy) y skills. Cambio en uno → replicar en otro. `.claude/skills` tiene 4 extra que en Cursor son solo rule: `00-openspec-stack-agnostic`, `openspec-e2e-regression-guard`, `openspec-extract-spec-from-doc`, `openspec-fix-changes-gitignore`. Lo comprueba `scripts/validate-toolkit.py`; toda asimetría se declara, con motivo, en `scripts/catalog-exceptions.yaml`.
+- Rule `.mdc` con skill homónima: cambiar contenido → actualizar también `SKILL.md`.
+- `.cursor/skills/README.md` y `.claude/skills/README.md` nombran cada carpeta de skill de su árbol (lo comprueba el validador).
+- Nombres kebab-case; alias ES (`prepara-tarea`, …) + OPSX EN (`opsx-*`); serie numerada `00-`..`40-`.
+- Frontmatter: commands `description` (+ `argument-hint`); skills `name` (= carpeta) + `description`. YAML válido y claves permitidas: lo comprueba el validador.
+- Routing: skill invocable → `description` con qué + cuándo (`Use when`/`Use on`/`Auto-invoke on`/`Triggers on`), frases sacadas del repo, ≤ 1024 car., sin colisión TF-IDF ≥ 0.50. Duplicado → alias obsoleto (`Deprecated alias of <canónica>`, `disable-model-invocation: true`), nunca borrar.
+- Antes de fusionar un cambio: `python3 -m scripts.toolkit.behavior_check check --base origin/main` en verde en la máquina (lee las aprobaciones del desarrollador, la nube no puede): no se borra, salta ni vacía ningún test de la suite sin su aprobación.
+- Antes de cerrar un cambio del catálogo: en local solo `python3 -m unittest scripts/test_validate_toolkit.py && python3 scripts/validate-toolkit.py` y `python3 scripts/privacy-check.py`. Las suites no corren en GitHub Actions ni en el portátil: corren en la nube. Por defecto solo los tests afectados por el cambio, `~/.claude/scripts/cloud-tests request --affected --ref <rama subida>` (lo que correrá lo dice `cloud-tests affected`; el mapa es la sección `affected` de la receta); la suite completa solo cuando el selector la pide o con motivo, `--suite full --why "<motivo>"`. Se espera con `cloud-tests wait <run>` y su verde se cita con `cloud-tests result <run>`, sin hacerlo pasar por un verde de la completa. Receta en `.claude/cloud-tests.json`, scripts en `scripts/cloud/`. Detalle en `README.md` → «Validate the catalog».
+- Nunca hardcodear host/puerto/comandos ajenos.
+- **Dos fuentes, ninguna copia:** el catálogo vive solo en `.claude/` (el módulo `openspec` lo instala desde ahí) y lo demás en `global/`. La paridad compara `.claude/` ↔ `.cursor/`; `global/` no entra en ella.
+- **Cada fichero de `global/` pertenece a un solo módulo**; todo hook instalado tiene contrato en `global/contracts/`; una pieza solo cita lo que instala su módulo o sus dependencias (lo comprueba el validador, reglas `global-*`).
+- **Nada de una máquina concreta en `global/`:** rutas, hosts, proyectos y listas van a una pieza de config (`global/config/<pieza>.json`, leída con `toolkit_config.load`) con valor por defecto genérico; el valor real, al override. Un hook con la config rota falla abierto.
+- **Nada de un proyecto concreto en el toolkit:** ni en el catálogo ni en `global/`. Lo que un proyecto consumidor necesite adaptar lo declara ese proyecto en su propio repositorio, en `.claude/toolkit-override/` (`<pieza>.json` para las piezas de `global/`, `openspec.md` para el catálogo; en Cursor, `.cursor/toolkit-override/openspec.md`). Las claves que dan más de lo que la máquina permite (`grant`) solo valen con el fichero aprobado por el dueño de la máquina (`project-override approve`); un agente no lo aprueba por su cuenta. Stack, rutas, comandos y nombres de un proyecto en el catálogo los detecta el validador (regla `catalog-agnostic`; patrones y excepciones, con su motivo, en `scripts/agnostic-patterns.yaml`). Detalle en `README.md` → «Project override».
+- **Privacidad antes de cada commit:** `python3 scripts/privacy-check.py --staged --require-private` y `--message <fichero>` en 0; nada personal (IPs, correos, UUID de cuentas, rutas de home, nombres de proyectos o clientes, citas literales) entra en el repo. Ante la duda, al override.
+- **Las piezas solo se ejecutan en un `HOME` temporal** (`verify`, tests, `equivalence`); el `~/.claude` real solo se lee.
+- Antes de cerrar un cambio del instalador o de `global/`: la suite `full` en la nube (incluye `python3 -m unittest discover -s scripts/toolkit/tests -t .` y `examples/override-full/try.sh`; ninguno de los dos se corre en el portátil, son pesados). Si añades un módulo de tests, nada que tocar: `discover` lo encuentra solo. La prueba de carga del self-test de `supervisor-lock` es la suite `stress` y solo corre en la nube.
+- Prohibido: `git commit/push/merge` sin orden; cerrar apply/verify sin evidencia; aflojar aserciones E2E; deploy sin autorización escrita y verificaciones.
+- Fases `repasa-spec`/`run-spec` secuenciales, nunca paralelas. Gate se lee de disco (`GAPS.md`, `tasks.md`), no de lo que afirme un agente.
+
+## Qué .mdc leer según el tema (`.cursor/rules/`)
+
+| Tema | Archivo |
+|---|---|
+| Stack-agnostic | `00-openspec-stack-agnostic.mdc` |
+| Spec fuerte / workflow | `00-openspec-master.mdc`, `00-openspec-orchestrator.mdc`, `openspec-workflow.mdc` |
+| Refactor SOLID/DI | `10-openspec-refactor-solid.mdc` |
+| Hidratar proposals | `20-openspec-hydrate-spec.mdc` (`20-hydrate-spec`: alias obsoleto) |
+| Anti-alucinación | `30-openspec-anti-hallucination.mdc` (`openspec-anti-hallucination`: alias obsoleto) |
+| Apply seguro, scope, evidencia | `40-openspec-safe-apply.mdc` |
+| Gap analysis / GAPS.md | `openspec-gap-analysis.mdc` |
+| Pipeline `/repasa-spec` | `repasa-spec-openspec-pipeline.mdc` |
+| Loop `/run-spec` | `run-spec-openspec-loop.mdc` |
+| `/verifica-tarea`, `/comando-verificar` | `verifica-tarea-openspec-a-fondo.mdc`, `comando-verificar-a-fondo.mdc` |
+| `/qa`, `/html` | `comando-qa.mdc`, `comando-html.mdc` |
+| `/exporta-spec` | `comando-exporta-spec.mdc` |
+| Multiagente | `hazlo-en-modo-multiagente.mdc` |
+| Cierre de sesión | `cierra-sesion-check.mdc` |
+| E2E regresión | `openspec-e2e-regression-guard.mdc` |
+| Spec desde .doc/.docx | `openspec-extract-spec-from-doc.mdc` |
+| gitignore artefactos | `openspec-fix-changes-gitignore.mdc` |
+| RUNE specs | `rune-specs.mdc` |

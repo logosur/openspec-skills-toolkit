@@ -1,6 +1,6 @@
 ---
 name: rune-specs
-description: "Writes RUNE specifications (SIGNATURE, INTENT, BEHAVIOR, TESTS) for business-logic services such as validators, guards, mappers and calculators before they are implemented; optional and PHP-oriented, only for projects that adopt RUNE. Use when creating, documenting or refactoring such a service in a RUNE project, or when the user mentions RUNE specs or .rune files."
+description: "Write SIGNATURE, INTENT, BEHAVIOR and TESTS. Use when asked for a RUNE specification."
 ---
 
 # RUNE Specs for Business Logic

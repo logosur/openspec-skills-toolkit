@@ -1,6 +1,6 @@
 ---
 name: opsx-archive
-description: Archive a completed change in the experimental workflow
+description: "Archive a completed change."
 disable-model-invocation: true
 ---
 

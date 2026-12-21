@@ -39,14 +39,7 @@ Status ∈ `pending` · `running` · `done` · `skipped` · `blocked`.
 | tasks_prod_verify | |
 | result | `PASS` \| `FAIL` \| `UNKNOWN` |
 
-Computed from disk only:
-
-```bash
-C=openspec/changes/<slug>
-gaps_pending=$(grep -E '^\*{0,2}Gaps pending \(mejora \+ apply\): [0-9]+\*{0,2}$' "$C/GAPS.md" | tail -1 | grep -oE '[0-9]+' | tail -1)
-tasks_unchecked=$(grep -E '^[[:space:]]*- \[ \]' "$C/tasks.md" | grep -vc '\[prod-verify\]')
-tasks_prod_verify=$(grep -E '^[[:space:]]*- \[ \]' "$C/tasks.md" | grep -c '\[prod-verify\]')
-```
+Read the JSON from `python3 <run-spec skill directory>/gate.py "openspec/changes/<slug>"` after each review. Require one canonical pending count and a readable task checklist. Command errors block the gate.
 
 `PASS` iff `gaps_pending = 0` **and** `tasks_unchecked = 0`. A missing file or missing line is `UNKNOWN`, treated as `FAIL`.
 

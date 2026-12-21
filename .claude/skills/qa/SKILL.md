@@ -1,12 +1,11 @@
 ---
 name: qa
-description: Honest QA HTML report with mobile-first then desktop screenshots, combinatorial matrix, overlay-free captures, natural language. Auto-invoke on /qa, informe qa, reporte qa honesto, dame un reporte QA, qa con capturas.
+description: "Produce visual QA with mobile and desktop screenshots. Use on /qa or informe QA."
 ---
 
 # Comando QA — informe honesto con evidencia visual
 
 > **Command:** `.claude/commands/qa.md`  
-> **Rule (L2):** `.claude/skills/qa/SKILL.md`  
 > **Template:** Phase 5 below, or the project's own report template (override `## Evidence and reports`)
 
 When `/qa` runs, **read this skill in the same turn** and execute Phases 0–6. Delivers a stakeholder HTML report with verified screenshots (mobile first, desktop second) and a combinatorial matrix — **no hallucinations**.

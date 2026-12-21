@@ -1,6 +1,6 @@
 ---
 name: comando-verificar
-description: Deep combinatorial verification with matrix artifact — forms, services, casuistics. Auto-invoke on /comando-verificar, verifica a fondo, verify thoroughly, matriz de verificación, prueba todas las combinaciones.
+description: "Run a combinatorial test matrix. Use on /comando-verificar, verifica a fondo, prueba todas las combinaciones."
 ---
 
 # Comando verificar — deep verification skill

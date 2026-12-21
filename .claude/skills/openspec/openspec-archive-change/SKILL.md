@@ -1,6 +1,6 @@
 ---
 name: openspec-archive-change
-description: Archive a completed change in the experimental workflow. Use when the user wants to finalize and archive a change after implementation is complete.
+description: "Consolidate completed deltas. Use when asked to archive a finished OpenSpec change."
 license: MIT
 compatibility: Requires openspec CLI.
 metadata:

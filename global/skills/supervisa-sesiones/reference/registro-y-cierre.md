@@ -148,6 +148,25 @@ Si no hay herramientas de sesiones de la app (otro editor, por ejemplo), se dice
 
 Nunca se simula un censo que no se pudo hacer.
 
+## Resumen operativo compartido
+
+Al cambiar el objetivo, el responsable, la evidencia o el bloqueo, actualiza **al principio del registro existente** la sección `## Resumen operativo` con seis líneas breves, hasta 130 caracteres cada una. No dupliques el historial ni copies secretos.
+
+```text
+Objetivo: criterio de aceptación vigente
+Responsable: sesión, rama y pieza en curso
+Resultado: último cambio confirmado
+Evidencia: revisión y referencia a la comprobación
+Pendiente: bloqueo o señal que se espera
+Siguiente: una acción concreta al llegar la señal
+```
+
+Reutiliza el resumen del arranque. Si falta, usa `$L brief --session <id>` cuando esté disponible o extrae solo esa sección del registro. Si ya conoces su versión y necesitas comprobar cambios, añade `--since <versión>`. Para contrastar antecedentes, añade `--notes <directorio del proyecto en Obsidian>` únicamente si procede. Solo incluye el título reciente de Estado.md. Si necesitas más, lee la entrada pertinente. Verifica hechos y permisos en su fuente.
+
+Mantén un responsable por pieza. Pasa solo objetivo, límites, referencias, revisión y pregunta pendiente. El seguimiento vuelve al mismo responsable. Antes de repetir una prueba comprueba revisión, cambios sin publicar, entorno y alcance. No dupliques instalaciones. Verifica el arranque en un entorno aislado cuando la modificación afecte al inicio o a una reanudación.
+
+Si ya usas wrap_up y has atendido el único mensaje pendiente, inicia su recap con `Atendido: ` y el resultado concreto. No invoques herramientas extra para esto. Si faltan respuestas, no lo marques. El recordatorio de guardia sigue vigente.
+
 ## §10 Presupuesto de contexto
 
 | Regla | Para |
