@@ -146,7 +146,7 @@ las sesiones del plan y se reencola solo si hay otro episodio.
 
 - **Decide con los documentos** (reglas del proyecto, `Decisiones.md`, memorias) y anota cada decisión con su fuente.
   Lo que no zanjan, con la opción más reversible, anotada para el panel.
-- **No usa** asesor, subagentes, sesiones nuevas ni mensajes a otras sesiones, salvo la revisión marcada de arriba.
+- **No usa** subagentes, sesiones nuevas ni mensajes a otras sesiones, salvo la revisión marcada de arriba.
   La puerta de prompts los rechaza; no hace falta intentarlo.
 - **No lee transcripciones** durante un episodio. De un registro lee solo el final.
 - **Conserva su modelo:** ninguna pieza lo cambia durante un episodio.

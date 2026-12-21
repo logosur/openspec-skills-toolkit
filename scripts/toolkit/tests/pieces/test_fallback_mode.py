@@ -4059,7 +4059,7 @@ class GatePromptTests(GateBase):
         self.activate()
         out = self.hook(prompt='please do one small thing')
         context = out['hookSpecificOutput']['additionalContext']
-        for needle in ('nearly spent', 'short', 'runs', 'advisor', 'new sessions'):
+        for needle in ('nearly spent', 'short', 'runs', 'subagents', 'new sessions'):
             self.assertIn(needle, context)
         files = self.session_files()
         self.assertEqual(len(files), 1)
@@ -4902,12 +4902,6 @@ class GateRelayTests(GateBase):
                 self.assertIn('turn on the plan', reason)
                 self.assertNotIn('run add', reason)
 
-    def test_gate_relay_the_advisor_is_refused_when_the_host_submits_it(self):
-        self.activate()
-        reason = self.reason(tool='advisor', tool_input={'query': 'is this design right?'})
-        self.assertIn('advisor runs on a plan model', reason)
-        self.assertNotIn('run add', reason)
-
     def test_gate_relay_what_the_developer_types_passes_with_the_reading(self):
         self.activate(extra={'enabled': True, 'utilization': 12.0})
         out = self.hook(prompt='one small thing')
@@ -4930,14 +4924,13 @@ class GateRelayTests(GateBase):
         secret = 'synthetic-prompt-text-never-logged'
         self.hook(prompt='<task-notification>' + secret + '</task-notification>', origin='task-notification')
         self.reason(tool='Agent', tool_input=dict(self.AGENT, prompt=secret))
-        self.reason(tool='advisor', tool_input={'query': secret})
         self.noticed()
         self.assertIsNone(self.hook(event='PreToolUse', tool='Read', tool_input=self.READ))
         self.reason(tool='Edit', tool_input={'file_path': secret})
         self.reason(tool='Bash', tool_input={'command': 'git status'})
         lines = self.denials()
         self.assertEqual(lines, ['session=S tool=- kind=held-prompt', 'session=S tool=Agent kind=delegation',
-                                 'session=S tool=advisor kind=delegation', 'session=S tool=Edit kind=budget',
+                                 'session=S tool=Edit kind=budget',
                                  'session=S tool=Bash kind=budget'])
         raw = slurp(os.path.join(self.state_dir, 'denials.log'))
         self.assertRegex(raw.splitlines()[0], r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00 session=S')
@@ -4950,11 +4943,11 @@ class GateRelayTests(GateBase):
         self.assertEqual(self.denials(), lines)
 
     def test_gate_relay_the_hook_is_registered_for_every_refused_tool(self):
-        """The client fires PreToolUse only for tools the registration matches: the advisor and the messaging tools
-        are among them, whether or not the client does submit the advisor."""
+        """The client fires PreToolUse only for tools the registration matches: the subagent, session and messaging
+        tools are among them."""
         fragment = json.loads((REPO_ROOT / 'global/settings/hooks.fallback.json').read_text())
         matchers = [entry.get('matcher') or '' for entry in fragment['PreToolUse']]
-        for tool in ('advisor', 'SendMessage', 'Agent', 'Task', 'mcp__ccd_session__send_message',
+        for tool in ('SendMessage', 'Agent', 'Task', 'mcp__ccd_session__send_message',
                      'mcp__ccd_session__start_session'):
             with self.subTest(tool=tool):
                 self.assertTrue(any(re.fullmatch(matcher, tool) for matcher in matchers), matchers)
@@ -5146,7 +5139,6 @@ class GateRelayTests(GateBase):
         self.plan_session('work')
         self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input=self.AGENT))
         self.assertIsNone(self.hook(event='PreToolUse', tool='mcp__ccd_session__start_session', tool_input={}))
-        self.assertIsNone(self.hook(event='PreToolUse', tool='advisor', tool_input={}))
         notice = '<task-notification>' + ('synthetic ' * 40) + '</task-notification>'
         self.assertIsNone(self.hook(prompt=notice, origin='task-notification'))
         self.assertEqual(self.session_files(), [])   # no notice, no budget, no journal: the gate did nothing
@@ -5297,7 +5289,6 @@ class GateRelayTests(GateBase):
         PO.approve(found[2], 'fallback-mode', found[1], 'owner order')
         self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input=self.AGENT))
         self.assertIsNone(self.hook(event='PreToolUse', tool='mcp__ccd_session__start_session', tool_input={}))
-        self.assertIsNone(self.hook(event='PreToolUse', tool='advisor', tool_input={}))
         self.assertIsNone(self.hook(prompt=notice, origin='task-notification'))
         self.assertEqual(self.session_files(), [])
 

@@ -39,8 +39,8 @@ def texts(kind: str, reason=None, extra=None, service: bool = False) -> tuple[st
         return ('Automatic work moved to the fallback model',
                 f'The plan is nearly spent ({reason_text(reason)}). Automatic work now goes to the fallback model. '
                 f'{_extra(extra)} '
-                'What stays on the plan: the desktop app\'s own turns, what you type there, advisor consultations and '
-                'cloud sessions. If you want the app itself on the fallback provider, claude-desktop-provider can do '
+                'What stays on the plan: the desktop app\'s own turns, what you type there and cloud '
+                'sessions. If you want the app itself on the fallback provider, claude-desktop-provider can do '
                 'it; nothing was changed.')
     if kind == 'exit':
         return ('Back on the plan', f'{reason_text(reason)}. Automatic work goes to the plan again.')

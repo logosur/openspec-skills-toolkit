@@ -105,7 +105,7 @@ DEFAULTS = {
     'handoff_max_calls': 40,
     # Tools the gate refuses from the first call of a turn in an episode, in every session: they would do the work on
     # a plan model. A name that starts with `*` matches every tool whose name ends with the rest.
-    'relay_denied_tools': ['Agent', 'Task', '*start_session', '*spawn_task', '*hand_off_to_session', 'advisor',
+    'relay_denied_tools': ['Agent', 'Task', '*start_session', '*spawn_task', '*hand_off_to_session',
                            'SendMessage', '*send_message'],
     # Read-only review subagents on the plan allowed per finished reserve run and episode; 0 allows none.
     'relay_reviews_per_run': 1,

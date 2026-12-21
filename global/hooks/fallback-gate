@@ -67,7 +67,7 @@ SCHEDULED_TASK = re.compile(r'<scheduled-task name="([^"\n]{1,200})"')
 REVIEW_MARK = re.compile(r'\[relay-review ([0-9]{8}-[0-9]{6}-[0-9a-f]{6})\]')
 TYPED_CONTEXT = (
     'Fallback mode is active because the plan is nearly spent. Keep this turn short and put remaining work in '
-    'fallback-model runs with `fallback-mode run add`; do not use the advisor or create new sessions.'
+    'fallback-model runs with `fallback-mode run add`; do not start subagents or create new sessions.'
 )
 NOTICE = 'Fallback mode is active.'   # the full text is built per episode from the state (notice_text)
 RUN_ADD = ('`fallback-mode run add --cwd <worktree> --brief-file <brief> --check <command>`')
@@ -903,9 +903,6 @@ def desktop_decision(payload, cfg, current):
                 elif project_excluded(session_cwd(payload), cfg):
                     refuse('Fallback mode is active and this project is excluded from reserve runs: its work waits for '
                            'the plan. Do not queue a run for it; end the turn.', 'delegation')
-                elif tool == 'advisor':
-                    refuse('The advisor runs on a plan model: during an episode the work is decided with the documents, '
-                           'and the decision panel waits for after the episode.' + waiting_sentence(current, cfg), 'delegation')
                 elif is_message:
                     refuse('A message would wake another session for a turn on the plan, and that turn is held anyway: '
                            'during an episode no message goes to a session outside plan_projects or an approved '
