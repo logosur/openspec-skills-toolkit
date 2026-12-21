@@ -37,6 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces import message_frames as MF
 
 SCRIPT = str(REPO_ROOT / 'global/scripts/fallback-mode')
 LIB = str(REPO_ROOT / 'global/scripts/lib')
@@ -4043,6 +4044,33 @@ class GatePromptTests(GateBase):
         for _ in range(2):
             self.assertIsNone(self.hook(prompt='[cambio de cuenta] synthetic resume', origin='task-notification'))
         self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl')))
+
+    def test_gate_prompt_account_switch_notice_from_another_session_passes_in_every_real_form(self):
+        # 2026-12-21: the hook gets the bare `<cross-session-message from="…">` tag, with the marker as the first thing
+        # inside it (message_frames builds the forms as the app writes them; never write the plain form by hand).
+        self.activate()
+        for label, prompt in MF.real_forms('[cambio de cuenta] synthetic resume').items():
+            with self.subTest(label):
+                self.assertIsNone(self.hook(prompt=prompt, origin='peer'))
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl')))
+
+    def test_gate_prompt_other_messages_from_another_session_stay_held_in_the_real_forms(self):
+        self.activate()
+        text = '[cambio de cuenta] synthetic resume'
+        self.assertIsNone(self.hook(prompt=MF.bare(text), origin='peer'))
+        # this check reads the start of the text only (as it always did for a typed prompt), so a forgery that keeps the
+        # marker first and only adds words after it is not this check's to hold; the exact-text readers hold those
+        starts_with_marker = ('words inside the tag, after the text', 'a false closing tag with words after it',
+                              'a second message in the same prompt')
+        for label, prompt in MF.forgeries(text).items():
+            if label in starts_with_marker:
+                continue
+            with self.subTest(label):
+                self.assertEqual(self.hook(prompt=prompt, origin='peer')['decision'], 'block')
+        for label, prompt in (('another text', MF.bare('synthetic hello')),
+                              ('the marker later in the text', MF.bare('synthetic, about [cambio de cuenta]'))):
+            with self.subTest(label):
+                self.assertEqual(self.hook(prompt=prompt, origin='peer')['decision'], 'block')
 
     def test_gate_prompt_watcher_marker_passes_once_per_session_and_episode(self):
         self.activate()

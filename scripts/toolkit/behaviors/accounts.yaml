@@ -13,6 +13,8 @@ paths:
 - global/config/account-switch.json
 - global/hooks/cross-project-message-gate
 - global/scripts/project-pause
+- global/scripts/lib/session_message.py
+- global/hooks/fallback-gate
 - global/scripts/lib/supervisor/revival.py
 behaviors:
 - id: CSS-COPY
@@ -334,6 +336,47 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::SwitchNoticeBrake::test_a_session_the_event_does_not_list_is_blocked
   - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::SwitchNoticeBrake::test_an_expired_event_lets_nothing_through
   - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::SwitchNoticeBrake::test_without_an_event_the_marker_is_blocked
+- id: PP-BARE-FRAME-PASSES
+  statement: The pause brake lets the exact switch resume and the exact skill-reload notice through to their session when
+    the app hands the hook the bare message tag (nothing after it, the artifact block inside, or the app's paragraph), as
+    in the framed form.
+  since: fix/pause-bare-message-frame 2026-12-21
+  tests:
+  - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::BareFrameBrake::test_the_switch_resume_passes_in_every_form_of_the_app_message
+  - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::BareFrameBrake::test_the_switch_tasks_and_watcher_texts_pass_bare_for_their_kinds
+  - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::BareFrameBrake::test_the_reload_notice_passes_in_every_form_for_the_planned_session
+- id: PP-BARE-FRAME-BLOCKS
+  statement: In the bare form the brake still holds another session, a changed text, a forged closing tag, extra text or
+    paragraphs after the tag, a second tag, a tag without from, and any ordinary message from another session; a bare tag
+    is never the developer's.
+  since: fix/pause-bare-message-frame 2026-12-21
+  tests:
+  - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::BareFrameBrake::test_the_bare_switch_resume_for_a_session_the_event_does_not_list_is_blocked
+  - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::BareFrameBrake::test_a_changed_or_forged_switch_resume_is_blocked_in_the_bare_form
+  - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::BareFrameBrake::test_an_ordinary_message_from_another_session_is_blocked_in_the_bare_form
+  - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::BareFrameBrake::test_the_reload_notice_stays_held_for_another_session_a_changed_text_or_a_forgery_in_the_bare_form
+  - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::BareFrameBrake::test_a_bare_message_tag_is_never_typed_by_the_developer
+  - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::BareFrameBrake::test_the_brake_reads_the_frame_with_the_shared_reader_and_fails_closed_without_it
+- id: FG-REAL-FORM-PASSES
+  statement: During a fallback episode the gate lets the account-switch notice, the planned wake-up of a dead supervisor
+    and the planned skill-reload notice through in every form the hook gets a message from another session (the bare tag,
+    with the artifact block, with the app's paragraph, framed), as exactly the planned text.
+  since: fix/pause-bare-message-frame 2026-12-21
+  tests:
+  - scripts/toolkit/tests/pieces/test_fallback_mode.py::GatePromptTests::test_gate_prompt_account_switch_notice_from_another_session_passes_in_every_real_form
+  - scripts/toolkit/tests/pieces/test_fallback_gate_revival.py::GateRealFormTests::test_a_planned_wake_opens_one_turn_in_every_real_form
+  - scripts/toolkit/tests/pieces/test_fallback_gate_revival.py::GateRealFormTests::test_a_planned_skill_reload_notice_opens_one_turn_in_every_real_form
+  - scripts/toolkit/tests/pieces/test_session_message.py::SessionMessageReader::test_every_real_form_gives_back_exactly_the_senders_text
+- id: FG-REAL-FORM-HOLDS
+  statement: In the real forms the gate still holds a forged, changed or unplanned message, another session, a stale plan
+    and a report wake, and fails closed (holds) when the shared reader is not installed.
+  since: fix/pause-bare-message-frame 2026-12-21
+  tests:
+  - scripts/toolkit/tests/pieces/test_fallback_mode.py::GatePromptTests::test_gate_prompt_other_messages_from_another_session_stay_held_in_the_real_forms
+  - scripts/toolkit/tests/pieces/test_fallback_gate_revival.py::GateRealFormTests::test_forged_or_unplanned_wakes_stay_held_in_the_real_form
+  - scripts/toolkit/tests/pieces/test_fallback_gate_revival.py::GateRealFormTests::test_a_report_wake_stays_held_in_every_real_form_for_a_project_the_mode_holds
+  - scripts/toolkit/tests/pieces/test_fallback_gate_revival.py::GateRealFormTests::test_without_the_shared_reader_the_gate_fails_closed_and_stays_fast
+  - scripts/toolkit/tests/pieces/test_session_message.py::SessionMessageReader::test_no_near_miss_gives_back_the_text
 - id: SL-REVIVE-SWITCH
   statement: supervisor-lock revive reports an unclaimed switch with its rescue command, and the revive task runs it first.
   since: 4ebf373 2026-12-11

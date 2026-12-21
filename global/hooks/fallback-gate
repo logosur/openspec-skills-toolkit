@@ -54,6 +54,11 @@ except Exception:
         raise SystemExit(2)
     raise SystemExit(0)
 
+try:
+    import session_message as SM  # noqa: E402  (the strict reader of a message from another session)
+except Exception:
+    SM = None   # `message_text` then reads nothing as such a message: it fails closed
+
 NOT_HUMAN_PREFIXES = (
     'This session is being continued from a previous conversation', 'Background (from the session',
     '<task-notification', '<agent-message', '[Subagent hand-back]', '<local-command',
@@ -530,6 +535,20 @@ def switch_message(tool, tool_input):
     return bool(account) and isinstance(text, str) and text.lstrip().startswith(account)
 
 
+# A message from another session reaches the hook as the bare `<cross-session-message from="…">` tag (2026-12-21), or
+# in the app's frame; the one strict reader of both is the shared lib/session_message.py, which the pause brake uses too.
+# The account-switch notice and every planned wake-up are such messages: the marker is the first thing INSIDE the tag,
+# not the first thing of the prompt, and the planned text is what lies inside it, exactly. Without the library, a
+# prompt that opens like such a message is read as not exactly one (None): nothing passes by it and the gate holds it.
+def message_text(prompt):
+    """The sender's text of a message from another session in `prompt` (`session_message.unframed`), the prompt itself
+    when it is not one, or None when it opens like one and is not exactly one."""
+    if SM is not None:
+        return SM.unframed(prompt)
+    text = prompt.strip()
+    return None if text.startswith(('Another Claude session sent a message', '<cross-session-message')) else text
+
+
 def switch_task_name(prompt):
     """'resume' or 'revive' when the prompt is an app task at work on an account switch: the one that resumes the
     sessions, or the one that wakes supervisors while a switch waits for its rescue. Both tasks belong to
@@ -613,8 +632,10 @@ def planned_entry(text, now, to, episode, since):
     session id; any target when None), or None. The plan decides, never the text alone: a marker another session
     could type is no wake-up without an entry behind it, with its digest, its clock and the episode it was planned in
     (the number and the start: a plan of another episode, or of none, wakes nobody here). A prompt that delivers the
-    message wraps it, so every text from a marker onwards counts as the message; a send carries the planned text as
-    it is. The key says the plan: the same text planned again has another `planned_at`."""
+    message wraps it in the app's tag (the bare tag is what the hook gets; `message_text` reads it exactly, as the pause
+    brake does), so what lies inside the tag, with the artifact block taken off, counts as the message, and only that
+    for a prompt that is the bare tag; for any other prompt every text from a marker onwards counts too (older
+    reading, kept). A send carries the planned text as it is. The key says the plan: the same text planned again has another `planned_at`."""
     marker, valid = revive_settings()
     if not marker or not isinstance(text, str) or marker not in text:
         return None
@@ -626,10 +647,15 @@ def planned_entry(text, now, to, episode, since):
     if not isinstance(data, dict):
         return None
     candidates = {text.strip()}
-    index = text.find(marker)
-    while index != -1:
-        candidates.add(text[index:].strip())
-        index = text.find(marker, index + 1)
+    inside = message_text(text)
+    if inside is not None:
+        candidates.add(inside)   # the real forms of a delivery: what lies inside the tag, exactly
+    if not text.lstrip().startswith('<cross-session-message'):
+        # an older, looser reading, kept for a prompt that is not the bare tag: every text from a marker onwards
+        index = text.find(marker)
+        while index != -1:
+            candidates.add(text[index:].strip())
+            index = text.find(marker, index + 1)
     digests = {hashlib.sha256(candidate.encode('utf-8')).hexdigest() for candidate in candidates}
     for entry in data.values():
         if not isinstance(entry, dict):
@@ -891,7 +917,8 @@ def prompt_decision(payload, cfg, current, now):
     since = current.get('since')
     stripped = prompt.lstrip()
     account = account_marker()
-    if account and stripped.startswith(account):
+    inside = message_text(stripped)
+    if account and inside is not None and inside.startswith(account):
         return
     if switch_task(stripped):
         # Its turn resumes every session the switch stopped: no notice in the middle and no hand-off budget.
