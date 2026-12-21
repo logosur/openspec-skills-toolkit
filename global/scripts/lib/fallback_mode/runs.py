@@ -695,7 +695,22 @@ def result(run_id: str) -> dict:
         return stored
     data = load(run_id)
     return {'id': run_id, 'outcome': data.get('status'), 'reason': data.get('reason'),
-            **{key: data[key] for key in ('provider', 'refused_by', 'rejected_by') if data.get(key)}}
+            **{key: data[key] for key in ('provider', 'refused_by', 'rejected_by') if data.get(key)},
+            **({'usage': data['usage']} if 'usage' in data else {})}
+
+
+def usage_text(result: dict) -> str:
+    """One line of the token counts an opencode run recorded, or '' (a Claude run records none, and an opencode run
+    that got no figure says so). Only whole numbers are printed."""
+    if 'usage' not in result:
+        return ''
+    usage = result['usage']
+    if not isinstance(usage, dict):
+        return 'usage: no figures'
+    names = (('input', 'input'), ('output', 'output'), ('reasoning', 'reasoning'), ('cache_read', 'cache read'),
+             ('cache_write', 'cache write'), ('steps', 'steps'))
+    return 'usage: ' + ', '.join(f'{usage[key]} {label}' for key, label in names
+                                 if isinstance(usage.get(key), int) and not isinstance(usage.get(key), bool))
 
 
 # What `run logs` prints of a run's output log at most (design D18): the runner writes less, so only a log changed

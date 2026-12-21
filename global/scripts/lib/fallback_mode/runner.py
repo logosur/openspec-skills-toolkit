@@ -61,6 +61,24 @@ def launcher_path() -> str:
     return os.path.join(paths.claude_dir(), 'scripts', 'claude-fallback')
 
 
+def opencode_launcher_path() -> str:
+    return os.path.join(paths.claude_dir(), 'scripts', 'fallback-opencode')
+
+
+def launcher_command(provider: dict, name: str, tier, explicit: bool) -> list[str]:
+    """The command that serves one attempt on `provider` (named `name`), chosen by the provider's engine each time a
+    run goes on to another one (design D2 of `fallback-opencode-engine`). A Claude entry gets the Claude CLI's launcher
+    exactly as it always did; an opencode entry gets its own, which is always told the provider (such an entry only
+    exists in a chain) and takes nothing else."""
+    small = ['--fallback-tier', 'small'] if tier == 'small' else []
+    if C.engine_of(provider) == 'opencode':
+        return [opencode_launcher_path(), '--provider', name, *small]
+    command = [launcher_path(), '-p', '--permission-mode', 'bypassPermissions', '--output-format', 'json', *small]
+    if explicit:
+        command += ['--provider', name]   # a chain of one `default` has no name to pass: the launcher's only one
+    return command
+
+
 def _text(value) -> str:
     if isinstance(value, bytes):
         return value.decode(errors='replace')
@@ -1014,6 +1032,7 @@ def execute(run_id: str, cfg: dict, now: float, clock=None) -> dict:
     unserved = False   # the run ends because of rejected credentials: no provider served it
     cut = False   # an attempt of this execution was cut by a refusal for credit
     no_provider = None   # (outcome, reason, text) when no provider can serve the run at all
+    opencode_served = False   # the last attempt was served by the opencode engine: its `usage` is recorded (OE16)
     name = None
     while True:
         chosen = chain.pick(base_cfg, S.read(now, base_cfg['state_max_age_s']), now, run_id, exclude=tried)
@@ -1021,6 +1040,7 @@ def execute(run_id: str, cfg: dict, now: float, clock=None) -> dict:
             # Nothing can serve it: it ends blocked for the credential, or goes back to the queue (design D4).
             no_provider = no_provider_ending(base_cfg, S.read(now, base_cfg['state_max_age_s']), now, rejected)
             model_exit, reason = 127, no_provider[1]
+            opencode_served = False
             model_output = redact(no_provider[2], cfg)
             stdout_text, structured = '', None
             record, prepare_error = None, None
@@ -1037,11 +1057,8 @@ def execute(run_id: str, cfg: dict, now: float, clock=None) -> dict:
         provider_error = ''
         model_exit = 1
         reason = None
-        launcher = [launcher_path(), '-p', '--permission-mode', 'bypassPermissions', '--output-format', 'json']
-        if data.get('tier') == 'small':
-            launcher += ['--fallback-tier', 'small']
-        if C.explicit(base_cfg):
-            launcher += ['--provider', name]   # a chain of one `default` has no name to pass: the launcher's only one
+        launcher = launcher_command(chosen['provider'], name, data.get('tier'), C.explicit(base_cfg))
+        opencode_served = C.engine_of(chosen['provider']) == 'opencode'
         stdout_text = ''
         structured = None
         try:
@@ -1201,6 +1218,13 @@ def execute(run_id: str, cfg: dict, now: float, clock=None) -> dict:
               'started_at': data['started_at'], 'ended_at': now, 'authorship': found['authorship'],
               'provider': served, 'refused_by': refused_by, 'rejected_by': rejected_by,
               **runs.import_fields(found)}
+    if opencode_served:
+        # What the engine counted over the whole attempt, or null when it gave no figure. A Claude run has no such key.
+        result['usage'] = usage = structured.get('usage') if isinstance(structured, dict) \
+            and isinstance(structured.get('usage'), dict) else None
+        data['usage'] = usage
+    else:
+        data.pop('usage', None)   # an earlier attempt of the run on the opencode engine does not stand for this one
     data.update(status=outcome, outcome=outcome, reason=reason, attempts=attempts, model_error=model_error or None,
                 ended_at=now if outcome != 'pending' else None, runner_pid=None,
                 provider=served, refused_by=refused_by, rejected_by=rejected_by)

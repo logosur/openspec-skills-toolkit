@@ -12869,6 +12869,38 @@ class OpencodeImportTests(RunBase):
         self.assertNotIn('engine', beta)   # a Claude run's record is what it was
         self.assertNotIn('provider', beta)
 
+    def test_opencode_import_an_empty_leftover_of_the_launcher_is_removed_before_the_import_and_nothing_else(self):
+        self.commit(self.tree, {'opencode.jsonc': ''}, 'Track an empty one')
+        run_id, clone = self.clone('alpha')
+        os.mkdir(os.path.join(clone, '.opencode'))
+        write_file(os.path.join(clone, 'opencode.json'), '')
+        write_file(os.path.join(clone, 'tracked.txt'), 'after\n')
+        self.assertEqual(sorted(I.drop_leftovers(I.load(run_id))), ['.opencode', 'opencode.json'])
+        self.assertEqual(sorted(name for name in os.listdir(clone) if 'opencode' in name), ['opencode.jsonc'])
+        # what the run wrote there is not a leftover, and a Claude run's clone is never touched
+        write_file(os.path.join(clone, 'opencode.json'), '{}\n')
+        os.mkdir(os.path.join(clone, '.opencode'))
+        write_file(os.path.join(clone, '.opencode', 'x'), 'x')
+        self.assertEqual(I.drop_leftovers(I.load(run_id)), [])
+        beta_id, beta_clone = self.clone('beta')
+        write_file(os.path.join(beta_clone, 'opencode.json'), '')
+        self.assertEqual(I.drop_leftovers(I.load(beta_id)), [])
+        self.assertTrue(os.path.exists(os.path.join(beta_clone, 'opencode.json')))
+
+    def test_opencode_import_a_run_that_leaves_the_empty_stand_ins_is_imported_and_one_that_wrote_there_is_not(self):
+        for kind, content in (('empty', ''), ('written', '{}\n')):
+            run_id, clone = self.clone('alpha')
+            write_file(os.path.join(clone, 'opencode.json'), content)
+            write_file(os.path.join(clone, 'tracked.txt'), f'{kind}\n')
+            found = I.settle(run_id, cfg=C.load())
+            if kind == 'empty':
+                self.assertEqual((found['imported'], found['error']), (True, None))
+                self.assertEqual(self.git(self.repo, 'show', f'{found["quarantine_ref"]}:tracked.txt'), 'empty')
+                self.assertEqual(self.git(self.repo, 'ls-tree', '--name-only', found['quarantine_ref']), 'tracked.txt')
+            else:
+                self.assertFalse(found['imported'])
+                self.assertIn('opencode.json', found['error'])
+
     def test_opencode_import_a_run_of_this_engine_that_touches_its_configuration_is_not_imported(self):
         before = self.git(self.repo, 'rev-parse', 'feature/a')
         cases = (('a plugin', '.opencode/plugin/x.js'), ('the project file', 'opencode.json'),
@@ -13698,6 +13730,210 @@ class OpencodeRealClientTests(OpencodeLaunchBase):
         self.assertEqual(self.result(self.launch())['result'], 'RESULT: done')
         for answer in self.tool_answers():
             self.assertIn('found.txt', answer)
+
+
+class OpencodeRunnerBase(ProviderChainRunBase):
+    """A chain of Claude and opencode entries, each served by a launcher stub that logs its call into one file, so the
+    order of the calls across engines is visible. The stubs print the result object the runner reads."""
+
+    def setUp(self):
+        super().setUp()
+        self.engine_binary = os.path.join(self.tmp, 'opencode-binary')
+        write_file(self.engine_binary, '#!/bin/sh\nexit 0\n')
+        os.chmod(self.engine_binary, 0o755)
+        self.order_log = os.path.join(self.tmp, 'order.log')
+
+    def opencode_chain(self, *names, opencode=('alpha',)):
+        return self.chain(*names, **{name: {'engine': 'opencode', 'binary': self.engine_binary} for name in opencode})
+
+    def says(self, **fields):
+        """A shell body that prints one result object."""
+        path = os.path.join(self.tmp, f'reply-{len(os.listdir(self.tmp))}.json')
+        write_file(path, json.dumps(dict({'type': 'result', 'is_error': False, 'result': 'RESULT: done'}, **fields)) + '\n')
+        return f'cat "{path}"'
+
+    def stubs(self, opencode, claude=None):
+        """The two launchers: `opencode` and `claude` are the shell bodies that answer, each after logging its call."""
+        self.opencode_launcher(f'echo "opencode $*" >> "{self.order_log}"\ncat > /dev/null\n{opencode}')
+        self.launcher(f'echo "claude $*" >> "{self.order_log}"\ncat > /dev/null\n{claude or self.ANSWER}')
+
+    def opencode_launcher(self, body):
+        path = os.path.join(self.home, '.claude', 'scripts', 'fallback-opencode')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        write_file(path, '#!/bin/sh\n' + body + '\n')
+        os.chmod(path, 0o700)
+        return path
+
+    def calls(self):
+        try:
+            return slurp(self.order_log).splitlines()
+        except OSError:
+            return []
+
+    def stored(self, run_id):
+        return json.loads(slurp(os.path.join(self.state_dir, 'runs', run_id, 'run.json')))
+
+
+class OpencodeRunnerTests(OpencodeRunnerBase):
+    """OE3, OE11, OE12 and OE16 at the runner: the launcher of the provider's engine, and what each ending does."""
+
+    def test_opencode_runner_the_launcher_follows_the_engine_of_each_provider_in_both_orders(self):
+        self.opencode_chain('alpha', 'beta')
+        self.stubs(opencode=self.says(is_error=True, api_error_status=402, result='insufficient credit') + '\nexit 1')
+        (first,) = self.start()
+        self.tick()
+        self.assertEqual(self.calls(), ['opencode --provider alpha',
+                                        'claude -p --permission-mode bypassPermissions --output-format json --provider beta'])
+        self.assertEqual((self.row(first)['status'], self.row(first)['provider'], self.row(first)['attempts']),
+                         ('done', 'beta', 0))
+        # the other way round: the Claude entry refuses and the opencode one serves the same run
+        os.unlink(self.order_log)
+        self.opencode_chain('alpha', 'beta', opencode=('beta',))
+        self.stubs(opencode=self.says(), claude=CREDIT_REFUSAL)
+        S.clear_latches(self.state())
+        (second,) = self.start()
+        self.tick(NOW + 3600)
+        self.assertEqual(self.calls(), ['claude -p --permission-mode bypassPermissions --output-format json --provider alpha',
+                                        'opencode --provider beta'])
+        self.assertEqual((self.row(second)['status'], self.row(second)['provider'], self.row(second)['refused_by']),
+                         ('done', 'beta', ['alpha']))
+
+    def test_opencode_runner_the_small_tier_reaches_the_launcher_and_a_claude_entry_is_called_as_always(self):
+        self.opencode_chain('alpha', 'beta', opencode=('alpha',))
+        self.stubs(opencode=self.says())
+        tree = self.make_worktree(self.repo, 'tree-small', 'feature/small')
+        out = self.run_cli('run', 'add', '--cwd', tree, '--brief-file', self.brief(), '--check', 'exit 0', '--tier', 'small')
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.tick()
+        self.assertEqual(self.calls(), ['opencode --provider alpha --fallback-tier small'])
+        self.opencode_chain('alpha', 'beta', opencode=())
+        os.unlink(self.order_log)
+        self.stubs(opencode='exit 9')
+        tree = self.make_worktree(self.repo, 'tree-claude', 'feature/claude')
+        self.run_cli('run', 'add', '--cwd', tree, '--brief-file', self.brief(), '--check', 'exit 0', '--tier', 'small')
+        self.tick(NOW + 3600)
+        self.assertEqual(self.calls(), ['claude -p --permission-mode bypassPermissions --output-format json '
+                                        '--fallback-tier small --provider alpha'])
+
+    def test_opencode_runner_a_rejected_credential_passes_the_run_on_and_latches_nothing(self):
+        self.opencode_chain('alpha', 'beta')
+        self.stubs(opencode=self.says(is_error=True, api_error_status=401, api_error_type='auth_error',
+                                      result='Invalid API key.') + '\nexit 1')
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.calls()[0], 'opencode --provider alpha')
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['provider'], row['rejected_by'], row['refused_by'], row['attempts']),
+                         ('done', 'beta', ['alpha'], [], 0))
+        self.assertNotIn('alpha', self.state().get('provider_latches') or {})
+
+    def test_opencode_runner_text_about_credit_in_a_successful_run_latches_no_provider(self):
+        self.opencode_chain('alpha', 'beta')
+        self.stubs(opencode=self.says(result='the provider said 402 insufficient credit\nRESULT: done'))
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual((self.row(run_id)['status'], self.row(run_id)['provider']), ('done', 'alpha'))
+        self.assertEqual(self.state().get('provider_latches') or {}, {})
+        self.assertEqual(self.calls(), ['opencode --provider alpha'])
+
+    def test_opencode_runner_a_provider_error_is_a_failed_model_and_grows_the_streak(self):
+        self.opencode_chain('alpha', 'beta')
+        self.stubs(opencode=self.says(is_error=True, api_error_status=500, result='upstream failed') + '\nexit 1')
+        (run_id,) = self.start()
+        self.tick()
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason']), ('failed', 'model_failed'))
+        self.assertEqual(self.state()['provider_streaks']['alpha'], 1)
+        self.assertEqual(self.calls(), ['opencode --provider alpha'])   # an unknown failure is not passed on
+
+    def test_opencode_runner_a_launcher_that_refuses_to_start_ends_the_attempt_with_its_reason(self):
+        self.opencode_chain('alpha', 'beta')
+        self.stubs(opencode='echo "fallback-opencode: the sandbox does not hold; refusing to start" >&2\nexit 3')
+        (run_id,) = self.start()
+        self.tick()
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason']), ('failed', 'model_failed'))
+        self.assertIn('refusing to start', row['model_error'])
+        self.assertEqual(self.state()['provider_streaks']['alpha'], 1)
+
+    def test_opencode_runner_the_usage_of_the_attempt_is_recorded_and_a_claude_run_has_none(self):
+        figures = {'input': 160, 'output': 14, 'reasoning': 0, 'cache_read': 0, 'cache_write': 0, 'steps': 2}
+        self.opencode_chain('alpha', 'beta')
+        self.stubs(opencode=self.says(usage=figures),
+                   claude=self.says(usage={'input_tokens': 5, 'output_tokens': 6}))
+        (served,) = self.start()
+        self.tick()
+        self.assertEqual((self.stored(served)['usage'], self.result(served)['usage']), (figures, figures))
+        text = self.run_cli('run', 'result', served).stdout
+        self.assertIn('usage: 160 input, 14 output, 0 reasoning, 0 cache read, 0 cache write, 2 steps', text)
+        # no figure at all: null, never zeros
+        self.stubs(opencode=self.says(usage=None))
+        (empty,) = self.start()
+        self.tick(NOW + 60)
+        self.assertEqual((self.stored(empty)['usage'], self.result(empty)['usage']), (None, None))
+        self.assertIn('usage: no figures', self.run_cli('run', 'result', empty).stdout)
+        # a Claude run: its CLI's own `usage` object is not recorded, and neither key exists
+        self.opencode_chain('alpha', 'beta', opencode=())
+        self.stubs(opencode='exit 9', claude=self.says(usage={'input_tokens': 5}))
+        (claude,) = self.start()
+        self.tick(NOW + 120)
+        self.assertEqual(self.row(claude)['provider'], 'alpha')
+        self.assertNotIn('usage', self.stored(claude))
+        self.assertNotIn('usage', self.result(claude))
+        self.assertNotIn('usage:', self.run_cli('run', 'result', claude).stdout)
+
+
+class OpencodeRunTests(OpencodeLaunchBase):
+    """OE13, the first and third scenarios, through the whole path: the runner, the real launcher with a stand-in client
+    in the real sandboxes, the check, the import into quarantine and the sanitised output."""
+
+    def setUp(self):
+        super().setUp()
+        self.skip_without_nested_sandboxes()
+        scripts = os.path.join(self.home, '.claude', 'scripts')
+        os.makedirs(scripts, exist_ok=True)
+        os.symlink(self.LAUNCHER, os.path.join(scripts, 'fallback-opencode'))
+        self.account(usage=usage_answer(five=90))
+
+    def test_opencode_run_a_whole_run_ends_as_one_commit_in_quarantine_and_its_output_is_sanitised(self):
+        self.stand_in("""import re
+with open(os.path.join(clone, 'tracked.txt'), 'w') as fh:
+    fh.write('after\\n')
+with open(os.path.join(clone, '.fallback-commit-message'), 'w') as fh:
+    fh.write('Change the tracked file\\n\\nBecause the brief said so.\\n')
+finish('Done \\x1b[31mred\\x1b[0m \\x1b]0;title\\x07\\nRESULT: done')""")
+        branch = self.git(self.tree, 'rev-parse', 'feature/a')
+        out = self.run_cli('run', 'add', '--cwd', self.tree, '--brief-file', self.brief(), '--check',
+                           'grep -q after tracked.txt', '--now', env={'SYSTEMD_STUB_EXECUTE': '1'})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        run_id = out.stdout.strip().splitlines()[0]
+        result = self.result_of(run_id)
+        self.assertEqual((result['outcome'], result['reason'], result['check_exit'], result['provider']),
+                         ('done', None, 0, 'alpha'), result)
+        self.assertEqual(result['usage'], {'input': 3, 'output': 1, 'reasoning': 0, 'cache_read': 0, 'cache_write': 0,
+                                           'steps': 1})
+        ref = f'refs/fallback/{run_id}/1'
+        self.assertEqual(result['quarantine_ref'], ref)
+        self.assertEqual(self.git(self.repo, 'for-each-ref', '--format=%(refname)', 'refs/fallback'), ref)
+        self.assertEqual(self.git(self.repo, 'log', '-1', '--format=%an <%ae>|%cn <%ce>', ref),
+                         'Synthetic Test <test@example.invalid>|Synthetic Test <test@example.invalid>')
+        self.assertEqual(self.git(self.repo, 'show', f'{ref}:tracked.txt'), 'after')
+        self.assertEqual(self.git(self.tree, 'rev-parse', 'feature/a'), branch)   # no branch has moved
+        self.assertIn('\x1b', slurp(os.path.join(self.state_dir, 'runs', run_id, 'output.log')))   # the text had them
+        for shown in (self.run_cli('run', 'result', run_id).stdout, self.run_cli('run', 'logs', run_id).stdout,
+                      self.run_cli('run', 'commits', run_id).stdout):
+            self.assertNotIn('\x1b', shown)
+            self.assertNotIn('\x07', shown)
+        self.assertIn('Change the tracked file', self.run_cli('run', 'commits', run_id).stdout)
+        self.assertIn('Done red', self.run_cli('run', 'logs', run_id).stdout)
+        self.assertEqual(self.files_with(self.SECRET, self.state_dir), [])
+
+    def result_of(self, run_id):
+        out = self.run_cli('run', 'wait', run_id, '--timeout', '60')
+        with open(os.path.join(self.state_dir, 'runs', run_id, 'result.json')) as fh:
+            found = json.load(fh)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr + json.dumps(found))
+        return found
 
 
 class ProviderBaseUrlEnvTests(ProviderChainRunBase):

@@ -436,6 +436,29 @@ def _export_git(record: dict, scratch: str, git_args: list[str], timeout: int = 
     return b''.join(out).decode(errors='replace').strip() if stdout is None else ''
 
 
+def drop_leftovers(record: dict) -> list[str]:
+    """Remove from the clone of a run of the opencode engine what a killed launcher left behind: the empty stand-ins it
+    lays over the engine's configuration paths (`.opencode`, `opencode.json`, `opencode.jsonc`) so that the client
+    cannot load the clone's own. Only an empty directory or an empty ordinary file, and only a path that the reviewed
+    base does not track: anything the run itself wrote there stays, and the import refuses it. The names removed."""
+    if record.get('engine') != 'opencode':
+        return []
+    gone = []
+    for name in ('.opencode', 'opencode.json', 'opencode.jsonc'):
+        path = os.path.join(record['clone'], name)
+        try:
+            mode = os.lstat(path).st_mode
+            empty = (not os.listdir(path)) if stat.S_ISDIR(mode) else (stat.S_ISREG(mode) and os.lstat(path).st_size == 0)
+            if not empty or G.git_output(['ls-tree', '--name-only', record['base'], '--', name],
+                                         git_dir=record['common']):
+                continue
+            os.rmdir(path) if stat.S_ISDIR(mode) else os.unlink(path)
+            gone.append(name)
+        except (OSError, G.GuardError):
+            continue
+    return gone
+
+
 def export(record: dict, out_dir: str, cfg: dict | None = None) -> dict:
     """The one commit of the run and a pack of its objects (design D18). The run never commits: inside the export
     sandbox git reads the clone's final work tree into an index of the export's own, starting from the reviewed base,
@@ -1258,6 +1281,7 @@ def settle(run_id: str, between=None, cfg: dict | None = None, export_work: bool
             if mark is not None:
                 exported = mark['exported']   # exported before its settler died: the clone is not read again
             else:
+                drop_leftovers(record)
                 exported = export(record, runs.run_dir(run_id), cfg)
                 if not exported.get('error'):
                     _mark(run_id, record, 'exported', exported=exported)

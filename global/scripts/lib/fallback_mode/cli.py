@@ -666,6 +666,8 @@ def cmd_run(args, cfg, now):
                 served = runs.provider_text(result)
                 if served:
                     print(f'  {served}')
+                if runs.usage_text(result):
+                    print(f'  {runs.usage_text(result)}')
             return OK
         if args.run_command == 'stop':
             data = runs.stop(args.id, now)

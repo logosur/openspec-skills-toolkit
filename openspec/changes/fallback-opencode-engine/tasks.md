@@ -111,14 +111,18 @@ with the launcher's credential file. None opens the user's opencode or codex con
 
 ## 6. Runner (OE3, OE10, OE11, OE12, OE13, OE16) — after 4 and 5
 
-- [ ] 6.1 `L/runner.py`: the launcher chosen by the engine of the selected provider, again after each pass-on. Check: a
+- [x] 6.1 `L/runner.py`: the launcher chosen by the engine of the selected provider, again after each pass-on. Check: a
   mixed chain in both orders; the call for a Claude entry is byte for byte today's.
-- [ ] 6.2 Refusal, rejection and unknown failure through the existing branches. Check: the scenarios of OE11 and the first
+  Result: `runner.launcher_command(provider, name, tier, explicit)` picks the launcher by the engine of the provider chosen for each attempt, again after every pass-on; a Claude entry's command is the one it always was (tier before provider). Tests: `OpencodeRunnerTests` (both orders of a mixed chain, the small tier, the Claude call).
+- [x] 6.2 Refusal, rejection and unknown failure through the existing branches. Check: the scenarios of OE11 and the first
   of OE12.
-- [ ] 6.3 `usage` in `run.json` and `result.json`, and in `run result`. Check: the scenarios of OE16; a Claude run's files
+  Result: No new branch was needed: the launcher's result object goes through the existing ones. Tests: out of credit, rejected credential, text about credit, a 500 (`model_failed`, streak plus one) and an exit 3 refusal, all in `OpencodeRunnerTests`.
+- [x] 6.3 `usage` in `run.json` and `result.json`, and in `run result`. Check: the scenarios of OE16; a Claude run's files
   have no new key.
-- [ ] 6.4 A whole run with the stand-in binary: edit, message, commit in quarantine, check, sanitised output. Check: the
+  Result: `usage` is written to `run.json` and `result.json` only when the last attempt was served by an opencode entry (the Claude CLI's own `usage` object is never copied), as the launcher's object or null; `run result` prints one line. Tests: `test_opencode_runner_the_usage_of_the_attempt_is_recorded_and_a_claude_run_has_none`. The sums of the two scenarios of OE16 are the adapter's (`OpencodeAdapterTests`).
+- [x] 6.4 A whole run with the stand-in binary: edit, message, commit in quarantine, check, sanitised output. Check: the
   first and third scenarios of OE13.
+  Result: Test `OpencodeRunTests`: the real runner and launcher with the stand-in client in the real sandboxes; one commit with the owner's identity in `refs/fallback/<id>/1`, no branch moved, check run, escape sequences in the final text absent from `run result`, `run logs` and `run commits`. A message file with a control character is refused by the import, as for any engine. Before the export `I.drop_leftovers` removes an empty, untracked `.opencode`, `opencode.json` or `opencode.jsonc` that a killed launcher left as a stand-in (tests in `OpencodeImportTests`).
 
 ## 7. `status` and `doctor` (OE14) — after 1
 
