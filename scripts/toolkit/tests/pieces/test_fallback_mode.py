@@ -48,6 +48,7 @@ from fallback_mode import chain as CH  # noqa: E402
 from fallback_mode import config as C  # noqa: E402
 from fallback_mode import decide as D  # noqa: E402
 from fallback_mode import notify as N  # noqa: E402
+from fallback_mode import opencode as OC  # noqa: E402
 from fallback_mode import paths  # noqa: E402
 from fallback_mode import plan as PLAN  # noqa: E402
 from fallback_mode import cli as CLI  # noqa: E402
@@ -12431,6 +12432,388 @@ class OpencodeChainTests(ProviderChainRunBase):
         for entry in C.chain(C.load()):
             self.assertEqual(C.engine_of(entry), 'claude')
             self.assertIsNone(C.engine_problem(entry))
+
+
+OPENCODE_FIXTURES = REPO_ROOT / 'scripts/toolkit/tests/fixtures/opencode'
+
+
+def opencode_fixture(name):
+    """(lines, exit status) of one recorded run of `opencode run --pure --format json` (task 0.1)."""
+    lines = (OPENCODE_FIXTURES / f'{name}.jsonl').read_text().splitlines()
+    return lines, int((OPENCODE_FIXTURES / f'{name}.exit').read_text().strip())
+
+
+def opencode_event(kind, message='msg_1', **part):
+    return json.dumps({'type': kind, 'timestamp': 1, 'sessionID': 'ses_1', 'part': dict(part, messageID=message)})
+
+
+def opencode_step(message='msg_1', text=None, reason='stop', input=80, output=7, total=999999, cache=None, **extra):
+    """The events of one step: its start, an optional text and its end with `tokens`."""
+    lines = [opencode_event('step_start', message, type='step-start')]
+    if text is not None:
+        lines.append(opencode_event('text', message, type='text', text=text))
+    tokens = {'total': total, 'input': input, 'output': output, 'reasoning': 0, 'cache': cache or {'read': 0, 'write': 0}}
+    lines.append(opencode_event('step_finish', message, type='step-finish', reason=reason, tokens=tokens, **extra))
+    return lines
+
+
+class OpencodeAdapterTests(unittest.TestCase):
+    """OE10, OE11 and OE16 (adapter side): lines in, the result object the runner reads out."""
+
+    def usage(self, **over):
+        return dict({'input': 0, 'output': 0, 'reasoning': 0, 'cache_read': 0, 'cache_write': 0, 'steps': 0}, **over)
+
+    def test_opencode_adapter_a_reply_is_a_success_with_the_text_and_the_usage(self):
+        lines, status = opencode_fixture('reply')
+        self.assertEqual(OC.adapt(lines, status),
+                         {'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'Hello from the stand-in.',
+                          'usage': self.usage(input=80, output=7, steps=1), 'ignored_lines': 0})
+
+    def test_opencode_adapter_the_last_message_gives_the_text_and_every_step_gives_usage(self):
+        for name, text, steps in (('tool_ok', 'RESULT: done', 4), ('tool_fail', 'RESULT: could not finish', 3),
+                                  ('tool_denied', 'RESULT: refused', 3)):
+            with self.subTest(case=name):
+                lines, status = opencode_fixture(name)
+                result = OC.adapt(lines, status)
+                # a tool that failed, or was refused to the model, is not an error of the run
+                self.assertEqual((result['is_error'], result['subtype'], result['result']), (False, 'success', text))
+                self.assertEqual((result['usage']['steps'], result['usage']['input'], result['usage']['output']),
+                                 (steps, 80 * steps, 7 * steps))
+                self.assertNotIn('api_error_status', result)
+
+    def test_opencode_adapter_the_real_task_sums_the_parts_of_each_step_and_never_the_total(self):
+        lines, status = opencode_fixture('real_task')
+        result = OC.adapt(lines, status)
+        self.assertFalse(result['is_error'])
+        self.assertEqual(result['usage'], self.usage(input=7938, output=785, reasoning=516, cache_read=35072, steps=7))
+        self.assertTrue(result['result'].startswith('All 2 tests pass'))
+        self.assertTrue(result['result'].rstrip().splitlines()[-1].startswith('RESULT:'))
+
+    def test_opencode_adapter_a_401_and_a_402_carry_the_status_and_the_providers_own_error_type(self):
+        for name, status, kind, text in (('e401', 401, 'invalid_request_error', 'Invalid API key provided'),
+                                         ('e402', 402, 'insufficient_credit', 'Insufficient credit balance')):
+            with self.subTest(case=name):
+                lines, exit_status = opencode_fixture(name)
+                self.assertEqual(exit_status, 1)
+                self.assertEqual(OC.adapt(lines, exit_status),
+                                 {'type': 'result', 'subtype': 'error', 'is_error': True, 'api_error_status': status,
+                                  'api_error_type': kind, 'result': text, 'usage': None, 'ignored_lines': 0})
+                # an error event is an error whatever the exit status says
+                self.assertTrue(OC.adapt(lines, 0)['is_error'])
+
+    def test_opencode_adapter_a_429_that_ended_the_retries_is_an_error_with_that_status(self):
+        for name in ('e429_none', 'e429_retry5'):
+            with self.subTest(case=name):
+                lines, exit_status = opencode_fixture(name)
+                result = OC.adapt(lines, exit_status)
+                self.assertEqual((result['is_error'], result['api_error_status'], result['api_error_type']),
+                                 (True, 429, 'rate_limit_error'))
+
+    def test_opencode_adapter_the_result_object_is_what_the_runner_already_reads(self):
+        cfg = cfg_of()
+        for name, credit, credential in (('e402', True, False), ('e401', False, True), ('e429_none', False, False),
+                                         ('reply', False, False)):
+            with self.subTest(case=name):
+                lines, exit_status = opencode_fixture(name)
+                result = OC.adapt(lines, exit_status)
+                read = RUN.cli_result(json.dumps(result))
+                self.assertEqual(read, result)
+                self.assertEqual(RUN.credit_refused(read, cfg), credit)
+                self.assertEqual(RUN.credential_failure(exit_status, read, RUN.model_text('', read)), credential)
+        self.assertEqual(RUN.model_text('', RUN.cli_result(json.dumps(OC.adapt(*opencode_fixture('tool_ok'))))),
+                         'RESULT: done')
+
+    def test_opencode_adapter_text_of_the_model_or_of_a_tool_is_never_read_as_a_refusal(self):
+        lines = opencode_step('msg_1', text='402 insufficient credit, status 401, rate limit reached')
+        lines += [opencode_event('tool_use', 'msg_1', type='tool', tool='bash', state={
+            'status': 'completed', 'output': '{"statusCode": 402, "error": {"type": "insufficient_credit"}}',
+            'metadata': {'exit': 0}})]
+        result = OC.adapt(lines, 0)
+        self.assertEqual((result['is_error'], result['result']),
+                         (False, '402 insufficient credit, status 401, rate limit reached'))
+        self.assertNotIn('api_error_status', result)
+        self.assertNotIn('api_error_type', result)
+
+    def test_opencode_adapter_a_line_that_is_not_json_or_not_an_event_is_counted_and_ignored(self):
+        lines, status = opencode_fixture('tool_ok')
+        clean = OC.adapt(lines, status)
+        noisy = ['', 'not json at all', '[1, 2]', '5', 'null', '{"type": "mystery", "part": {}}', '{"no": "type"}',
+                 '{"type": 7}', '{"type": "text"', b'\xff\xfe broken bytes', '   ']
+        mixed = [lines[0], *lines[1:6], *noisy, *lines[6:]]
+        result = OC.adapt(mixed, status)
+        self.assertEqual(result['ignored_lines'], 9)   # the blank lines are no lines at all
+        self.assertEqual({k: v for k, v in result.items() if k != 'ignored_lines'},
+                         {k: v for k, v in clean.items() if k != 'ignored_lines'})
+
+    def test_opencode_adapter_a_known_event_with_no_part_or_a_part_of_the_wrong_shape_does_no_harm(self):
+        lines = ['{"type": "step_start"}', '{"type": "text", "part": "oops"}', '{"type": "text", "part": {"text": 5}}',
+                 '{"type": "step_finish", "part": {"reason": "stop", "tokens": "many"}}', '{"type": "tool_use"}',
+                 '{"type": "error"}']
+        result = OC.adapt(lines, 1)
+        self.assertEqual((result['is_error'], result['usage'], result['ignored_lines']), (True, None, 0))
+        self.assertEqual(result['result'], 'opencode reported an error (unknown)')
+
+    def test_opencode_adapter_a_stream_cut_before_its_final_step_is_an_error_even_with_exit_0(self):
+        lines, status = opencode_fixture('tool_ok')
+        for keep, why in ((3, 'after a tool event'), (4, 'after a step that went on to a tool'), (1, 'after a start'),
+                          (0, 'with no line at all')):
+            with self.subTest(why):
+                result = OC.adapt(lines[:keep], 0)
+                self.assertEqual((result['is_error'], result['result']), (True, 'opencode ended without a final step'))
+                self.assertNotIn('api_error_status', result)
+        result = OC.adapt(lines[:-1], 0)   # the last step started and wrote its text, but never ended
+        self.assertTrue(result['is_error'])
+        self.assertEqual(result['usage']['steps'], 3)   # what was paid for before the cut still counts
+
+    def test_opencode_adapter_a_step_that_ended_for_another_reason_than_stop_is_not_a_final_one(self):
+        for reason in ('length', 'tool-calls', 'error', None):
+            with self.subTest(reason=reason):
+                result = OC.adapt(opencode_step(text='partial', reason=reason), 0)
+                self.assertTrue(result['is_error'])
+        self.assertFalse(OC.adapt(opencode_step(text='whole'), 0)['is_error'])
+
+    def test_opencode_adapter_a_step_that_starts_after_the_final_one_makes_the_stream_unfinished(self):
+        lines = opencode_step('msg_1', text='first') + [opencode_event('step_start', 'msg_2', type='step-start')]
+        self.assertTrue(OC.adapt(lines, 0)['is_error'])
+
+    def test_opencode_adapter_a_failed_exit_without_an_error_event_names_the_status(self):
+        lines = opencode_step(text='done')
+        result = OC.adapt(lines, 3)
+        self.assertEqual((result['is_error'], result['result']), (True, 'opencode exited with status 3 and no error event'))
+        self.assertEqual(OC.adapt(lines, None)['result'], 'opencode was stopped before it finished')
+
+    def test_opencode_adapter_a_stall_is_an_error_that_says_which_limit_was_reached(self):
+        lines = opencode_step('msg_1', text='thinking', reason='tool-calls')
+        start = OC.adapt([], None, stalled='start', limit_s=2)
+        self.assertEqual((start['is_error'], start['result']),
+                         (True, 'opencode stalled at the start: no output line within 2 s of the start'))
+        later = OC.adapt(lines, None, stalled='stall', limit_s=900)
+        self.assertEqual(later['result'], 'opencode stalled: no output line for 900 s after the last one')
+        self.assertEqual(later['usage']['steps'], 1)
+        self.assertTrue(OC.adapt(opencode_step(text='whole'), 0, stalled='stall', limit_s=5)['is_error'])
+        self.assertEqual(OC.adapt([], None, stalled='other')['result'], 'opencode was stopped before it finished')
+
+    def test_opencode_adapter_only_the_last_message_gives_the_text(self):
+        lines = opencode_step('msg_1', text='Let me look.', reason='tool-calls') + opencode_step('msg_2', text='All done.')
+        self.assertEqual(OC.adapt(lines, 0)['result'], 'All done.')
+        lines = opencode_step('msg_1', text='Earlier words.', reason='tool-calls') + opencode_step('msg_2')
+        self.assertEqual(OC.adapt(lines, 0)['result'], '')   # the last message wrote nothing: not the one before
+        two_parts = [opencode_event('step_start', 'msg_3', type='step-start'),
+                     opencode_event('text', 'msg_3', type='text', text='one'),
+                     opencode_event('text', 'msg_3', type='text', text='two'),
+                     opencode_event('step_finish', 'msg_3', type='step-finish', reason='stop')]
+        self.assertEqual(OC.adapt(two_parts, 0)['result'], 'one\ntwo')
+
+    def test_opencode_adapter_the_text_kept_is_the_end_of_a_very_long_message(self):
+        body = 'x' * (OC.TEXT_MAX + 5000)
+        result = OC.adapt(opencode_step(text=body + '\nRESULT: done'), 0)
+        self.assertEqual(len(result['result']), OC.TEXT_MAX)
+        self.assertTrue(result['result'].endswith('\nRESULT: done'))
+
+    def test_opencode_adapter_an_error_event_reads_its_fields_whatever_their_shape(self):
+        def error(**error_fields):
+            return OC.adapt([json.dumps({'type': 'error', 'error': error_fields})], 1)
+        full = error(name='APIError', data={'message': 'Too many', 'statusCode': '429', 'responseBody': {
+            'error': {'type': 'rate_limit_error'}}})
+        self.assertEqual((full['api_error_status'], full['api_error_type'], full['result']),
+                         (429, 'rate_limit_error', 'Too many'))
+        for body in ('not json', '{"error": "plain text"}', '[1]', 7, None, '{"error": {"type": ""}}'):
+            with self.subTest(body=body):
+                self.assertNotIn('api_error_type', error(name='APIError', data={'message': 'm', 'responseBody': body}))
+        for status in (True, 4.5, 'x', None, [402]):
+            with self.subTest(status=status):
+                self.assertNotIn('api_error_status', error(name='APIError', data={'message': 'm', 'statusCode': status}))
+        self.assertEqual(error(name='UnknownError', message='plain')['result'], 'plain')   # no data object
+        self.assertEqual(error(name='UnknownError')['result'], 'opencode reported an error (UnknownError)')
+        self.assertEqual(len(error(data={'message': 'y' * 5000})['result']), OC.MESSAGE_MAX)
+
+    def test_opencode_adapter_the_last_error_event_is_the_one_reported(self):
+        first = json.dumps({'type': 'error', 'error': {'data': {'message': 'first', 'statusCode': 500}}})
+        second = json.dumps({'type': 'error', 'error': {'data': {'message': 'second'}}})
+        result = OC.adapt([first, second], 1)
+        self.assertEqual(result['result'], 'second')
+        self.assertNotIn('api_error_status', result)   # the status of the earlier error is not carried over
+
+    def test_opencode_adapter_two_final_step_events_add_up_and_no_figures_is_null(self):
+        lines = opencode_step('msg_1', text='a', reason='tool-calls') + opencode_step('msg_2', text='b')
+        result = OC.adapt(lines, 0)
+        self.assertEqual(result['usage'], self.usage(input=160, output=14, steps=2))   # `total` is never added
+        lines = [opencode_event('step_start', 'msg_1', type='step-start'),
+                 json.dumps({'type': 'error', 'error': {'data': {'message': 'boom', 'statusCode': 500}}})]
+        self.assertIsNone(OC.adapt(lines, 1)['usage'])
+        self.assertIsNone(OC.adapt([], 0)['usage'])
+
+    def test_opencode_adapter_usage_counts_reasoning_and_cache_apart_and_ignores_bad_numbers(self):
+        step = opencode_event('step_finish', 'msg_1', type='step-finish', reason='stop', tokens={
+            'total': 1, 'input': 10, 'output': 5, 'reasoning': 3, 'cache': {'read': 7, 'write': 2}})
+        bad = opencode_event('step_finish', 'msg_1', type='step-finish', reason='stop', tokens={
+            'input': -4, 'output': 1.5, 'reasoning': '3', 'cache': 'many'})
+        result = OC.adapt([step, bad], 0)
+        self.assertEqual(result['usage'], self.usage(input=10, output=5, reasoning=3, cache_read=7, cache_write=2, steps=2))
+
+    def test_opencode_adapter_a_line_is_accepted_with_or_without_its_newline_and_as_bytes(self):
+        lines, status = opencode_fixture('tool_ok')
+        expected = OC.adapt(lines, status)
+        self.assertEqual(OC.adapt([line + '\n' for line in lines], status), expected)
+        self.assertEqual(OC.adapt([line.encode() + b'\r\n' for line in lines], status), expected)
+
+    def test_opencode_adapter_a_line_over_the_limit_is_dropped_unread(self):
+        huge = '{"type": "text", "part": {"text": "' + 'z' * OC.LINE_MAX + '"}}'
+        result = OC.adapt(opencode_step(text='kept') + [huge, huge.encode()], 0)
+        self.assertEqual((result['is_error'], result['result'], result['ignored_lines']), (False, 'kept', 2))
+
+    def test_opencode_adapter_a_long_stream_is_read_as_it_arrives_and_its_memory_does_not_grow(self):
+        """OE10: more than 4 MiB of tool events that end with `RESULT: done`: the end is not lost, and what the adapter
+        holds is the last message, not the stream."""
+        import tracemalloc
+        block = 'q' * (60 * 1024)
+        count = 90   # 90 events of about 60 KiB, 5.4 MiB in all
+
+        def stream():
+            yield from opencode_step('msg_0', text='start', reason='tool-calls', input=1, output=1)[:1]
+            for number in range(count):
+                yield opencode_event('tool_use', f'msg_{number}', type='tool', tool='bash', state={
+                    'status': 'completed', 'output': block, 'metadata': {'exit': 0}})
+            yield from opencode_step('msg_last', text='RESULT: done')
+
+        adapter = OC.Adapter()
+        size = 0
+        tracemalloc.start()
+        try:
+            for line in stream():
+                size += len(line)
+                adapter.feed(line)
+            held, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertGreater(size, 4 * 1024 * 1024)
+        self.assertLess(peak, 1024 * 1024)   # the largest line, a copy or two of it, and the counters
+        result = adapter.finish(0)
+        self.assertEqual((result['is_error'], result['result']), (False, 'RESULT: done'))
+        self.assertEqual(result['usage']['steps'], 1)
+        self.assertEqual(adapter.lines, count + 4)
+
+
+class OpencodePrivateConfigTests(unittest.TestCase):
+    """OE4, OE5 and OE9 (the configuration side): the exact object, with no credential in it."""
+
+    SECRET = 'synthetic-credential-value-0000'
+
+    def provider(self, **over):
+        return dict({'name': 'alpha', 'engine': 'opencode', 'base_url': 'https://api.example.test/v1/', 'model': 'big-model',
+                     'model_small': 'small-model', 'auth': {'token_file': '/synthetic/token', 'token_env': 'RESERVE_TOKEN',
+                                                            'base_url_env': ''},
+                     'limit': {'context': 262144, 'output': 8192}}, **over)
+
+    def config(self, provider=None, tier='main', **over):
+        args = dict(base_url='https://api.example.test/v1', instructions='/run/tmp/instructions.md',
+                    shell='/opt/synthetic/fallback-opencode-shell')
+        args.update(over)
+        return OC.private_config(provider or self.provider(), tier, **args)
+
+    def test_opencode_config_object_is_exactly_the_one_in_the_design(self):
+        self.assertEqual(self.config(), {
+            '$schema': 'https://opencode.ai/config.json',
+            'enabled_providers': ['alpha'],
+            'model': 'alpha/big-model', 'small_model': 'alpha/small-model',
+            'share': 'disabled', 'autoupdate': False, 'snapshot': False, 'lsp': False, 'formatter': False,
+            'mcp': {}, 'plugin': [],
+            'permission': {'*': 'deny', 'read': 'allow', 'edit': 'allow', 'glob': 'allow', 'grep': 'allow',
+                           'list': 'allow', 'bash': 'allow', 'webfetch': 'deny', 'websearch': 'deny',
+                           'question': 'deny', 'task': 'deny', 'skill': 'deny', 'external_directory': 'deny'},
+            'provider': {'alpha': {
+                'npm': '@ai-sdk/openai-compatible', 'name': 'alpha',
+                'options': {'baseURL': 'https://api.example.test/v1', 'apiKey': '{env:FALLBACK_OPENCODE_API_KEY}'},
+                'models': {'big-model': {'name': 'big-model', 'tool_call': True,
+                                         'limit': {'context': 262144, 'output': 8192}},
+                           'small-model': {'name': 'small-model', 'tool_call': True,
+                                           'limit': {'context': 262144, 'output': 8192}}}}},
+            'instructions': ['/run/tmp/instructions.md'],
+            'shell': '/opt/synthetic/fallback-opencode-shell'})
+
+    def test_opencode_config_object_holds_no_value_of_the_credential_only_the_variable_name(self):
+        provider = self.provider(auth={'token_file': '/synthetic/token', 'token_env': 'RESERVE_TOKEN', 'base_url_env': ''})
+        text = json.dumps(self.config(provider))
+        self.assertNotIn(self.SECRET, text)
+        self.assertIn('{env:FALLBACK_OPENCODE_API_KEY}', text)
+        self.assertEqual(text.count('apiKey'), 1)
+        self.assertNotIn('/synthetic/token', text)   # not even where the credential file is
+        self.assertNotIn('RESERVE_TOKEN', text)
+        self.assertEqual(json.loads(text), self.config(provider))   # plain data, nothing that json cannot carry
+        # the name of the variable can be another one; it is the only thing about the credential the object holds
+        self.assertIn('{env:OTHER_NAME}', json.dumps(self.config(key_env='OTHER_NAME')))
+
+    def test_opencode_config_permissions_deny_everything_that_is_not_listed(self):
+        permission = self.config()['permission']
+        self.assertEqual(permission['*'], 'deny')
+        self.assertEqual({tool for tool, value in permission.items() if value == 'allow'},
+                         {'read', 'edit', 'glob', 'grep', 'list', 'bash'})
+        for tool in ('webfetch', 'websearch', 'question', 'task', 'skill', 'external_directory'):
+            self.assertEqual(permission[tool], 'deny', tool)
+        self.assertEqual(list(permission)[0], '*')   # the default first, the listed tools after it
+
+    def test_opencode_config_without_a_ripgrep_binary_glob_and_grep_are_denied_and_nothing_else_changes(self):
+        with_rg, without = self.config()['permission'], self.config(ripgrep=False)['permission']
+        self.assertEqual((without['glob'], without['grep']), ('deny', 'deny'))
+        self.assertEqual({k: v for k, v in without.items() if k not in ('glob', 'grep')},
+                         {k: v for k, v in with_rg.items() if k not in ('glob', 'grep')})
+        self.assertEqual(OC.permissions(), with_rg)
+
+    def test_opencode_config_the_tier_chooses_the_model_and_both_roles_stay_with_that_provider(self):
+        small = self.config(tier='small')
+        self.assertEqual((small['model'], small['small_model']), ('alpha/small-model', 'alpha/small-model'))
+        main = self.config(tier='main')
+        self.assertEqual((main['model'], main['small_model']), ('alpha/big-model', 'alpha/small-model'))
+        only = self.provider(model_small='')   # no small model: the main one serves both tiers
+        for tier in ('main', 'small'):
+            config = self.config(only, tier)
+            self.assertEqual((config['model'], config['small_model']), ('alpha/big-model', 'alpha/big-model'))
+            self.assertEqual(list(config['provider']['alpha']['models']), ['big-model'])
+        for config in (main, small):
+            self.assertEqual(config['enabled_providers'], ['alpha'])
+            self.assertEqual(list(config['provider']), ['alpha'])
+            self.assertTrue(config['model'].startswith('alpha/') and config['small_model'].startswith('alpha/'))
+        self.assertEqual(OC.model_ref(self.provider(), 'small'), 'alpha/small-model')
+        self.assertEqual(OC.model_ref(self.provider()), 'alpha/big-model')
+        self.assertEqual(OC.model_for_tier(only, 'small'), 'big-model')
+
+    def test_opencode_config_the_window_is_given_only_when_both_numbers_are_known(self):
+        for limit in ({'context': 0, 'output': 0}, {'context': 262144, 'output': 0}, {}, None, 'big'):
+            with self.subTest(limit=limit):
+                models = self.config(self.provider(limit=limit))['provider']['alpha']['models']
+                self.assertTrue(all('limit' not in model for model in models.values()))
+        models = self.config(self.provider(limit={'context': 1000, 'output': 100}))['provider']['alpha']['models']
+        self.assertTrue(all(model['limit'] == {'context': 1000, 'output': 100} for model in models.values()))
+
+    def test_opencode_config_instructions_and_shell_are_left_out_when_not_given(self):
+        config = self.config(instructions=None, shell=None)
+        self.assertNotIn('instructions', config)
+        self.assertNotIn('shell', config)
+        self.assertEqual(self.config()['instructions'], ['/run/tmp/instructions.md'])
+
+    def test_opencode_config_nothing_that_reaches_out_or_loads_code_is_on(self):
+        config = self.config()
+        self.assertEqual((config['share'], config['autoupdate'], config['snapshot'], config['lsp'], config['formatter']),
+                         ('disabled', False, False, False, False))
+        self.assertEqual((config['mcp'], config['plugin']), ({}, []))
+
+    def test_opencode_config_is_a_pure_function_of_its_inputs(self):
+        provider = self.provider()
+        before = copy.deepcopy(provider)
+        first = self.config(provider)
+        self.assertEqual(self.config(provider), first)
+        self.assertEqual(provider, before)
+        first['permission']['bash'] = 'deny'   # the caller may change its copy; the next object is not affected
+        self.assertEqual(self.config(provider)['permission']['bash'], 'allow')
+        self.assertEqual(OC.permissions()['bash'], 'allow')
+
+    def test_opencode_config_the_url_keeps_its_v1_for_this_engine_and_loses_it_for_the_claude_cli(self):
+        provider = self.provider()
+        self.assertEqual(C.wire_base_url(provider), 'https://api.example.test/v1')
+        self.assertEqual(C.provider_base_url(provider), 'https://api.example.test')   # today's behaviour, unchanged
+        self.assertEqual(C.wire_base_url(dict(provider, base_url='https://api.example.test/openai///')),
+                         'https://api.example.test/openai')
+        self.assertEqual(C.wire_base_url(dict(provider, base_url='')), '')
 
 
 class ProviderBaseUrlEnvTests(ProviderChainRunBase):

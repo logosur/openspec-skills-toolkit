@@ -415,12 +415,13 @@ def engine_problem(provider: dict, explicit: bool = True):
 ENV_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 
 
-def normalize_base_url(url: str) -> tuple[str, bool]:
+def normalize_base_url(url: str, keep_v1: bool = False) -> tuple[str, bool]:
     """(url, trimmed): `url` without surrounding spaces and trailing slashes and, when it ends in `/v1`, without that
     segment (the CLI adds `/v1/messages` to ANTHROPIC_BASE_URL itself, so a base that already ends in `/v1`, the
-    address of an OpenAI-compatible API, would be asked at `/v1/v1/messages`). `trimmed` says the `/v1` was dropped."""
+    address of an OpenAI-compatible API, would be asked at `/v1/v1/messages`). `trimmed` says the `/v1` was dropped.
+    `keep_v1` leaves it: the opencode engine takes the prefix of `/chat/completions` as it is written."""
     url = (url or '').strip().rstrip('/')
-    if url.endswith('/v1'):
+    if url.endswith('/v1') and not keep_v1:
         return url[:-len('/v1')].rstrip('/'), True
     return url, False
 
@@ -449,11 +450,11 @@ def _variable_url(provider: dict, name: str):
     return value, None
 
 
-def base_url_info(provider: dict) -> dict:
+def base_url_info(provider: dict, keep_v1: bool = False) -> dict:
     """Where a provider's base URL comes from and what it is: `url` ('' when there is none), `source` ('variable' when
     `auth.base_url_env` is set, 'config' for `base_url`, '' for none), `variable` (the variable's name), `trimmed`
     (a `/v1` was dropped) and `problem` (why a variable that is named gave no URL, else None). The variable wins over
-    `base_url` and never falls back to it."""
+    `base_url` and never falls back to it. `keep_v1` is for the opencode engine (see `normalize_base_url`)."""
     auth = provider.get('auth') if isinstance(provider.get('auth'), dict) else {}
     name = (auth.get('base_url_env') or '').strip() if isinstance(auth.get('base_url_env'), str) else ''
     if name:
@@ -461,11 +462,17 @@ def base_url_info(provider: dict) -> dict:
         source = 'variable'
     else:
         raw, problem, source = (provider.get('base_url') or ''), None, 'config'
-    url, trimmed = normalize_base_url(raw) if raw else ('', False)
+    url, trimmed = normalize_base_url(raw, keep_v1) if raw else ('', False)
     if name and not url and not problem:
         problem = f'the variable {name} holds no URL'
     return {'url': url, 'source': source if (url or name) else '', 'variable': name, 'trimmed': trimmed,
             'problem': problem}
+
+
+def wire_base_url(provider: dict) -> str:
+    """The base URL of an opencode provider: the prefix of `/chat/completions`, normally ending in `/v1`, from the same
+    two sources as `provider_base_url` but with the `/v1` kept ('' when there is none)."""
+    return base_url_info(provider, keep_v1=True)['url']
 
 
 def provider_base_url(provider: dict) -> str:

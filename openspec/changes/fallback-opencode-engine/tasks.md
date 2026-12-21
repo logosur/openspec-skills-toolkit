@@ -62,12 +62,15 @@ with the launcher's credential file. None opens the user's opencode or codex con
 
 ## 2. Event adapter and private configuration (OE4, OE5, OE9, OE10, OE16) — after 0.1
 
-- [ ] 2.1 New `L/opencode.py`, the adapter: a pure function from lines to the result object of D2. Check: tests over the
+- [x] 2.1 New `L/opencode.py`, the adapter: a pure function from lines to the result object of D2. Check: tests over the
   fixtures of 0.1, a line that is not JSON, an unknown type, a cut stream and the two scenarios of OE16.
-- [ ] 2.2 The adapter as a stream with bounded memory. Check: the 4 MiB scenario of OE10, with the memory it keeps
+  Result: `OC.adapt(lines, exit_status, stalled, limit_s)` over the fixtures of 0.1, a line that is not JSON, an unknown type, a cut stream and both scenarios of OE16. Tests: `OpencodeAdapterTests`.
+- [x] 2.2 The adapter as a stream with bounded memory. Check: the 4 MiB scenario of OE10, with the memory it keeps
   bounded by the last message and not by the stream.
-- [ ] 2.3 The private configuration as a pure function of the provider entry, the tier, the instructions file and the
+  Result: `OC.Adapter.feed(line)` / `finish(...)` keep counters, the last error and the last message's text only; a 5.4 MiB stream stays under 1 MiB of traced memory and ends with `RESULT: done`. Test: `test_opencode_adapter_a_long_stream_is_read_as_it_arrives_and_its_memory_does_not_grow`.
+- [x] 2.3 The private configuration as a pure function of the provider entry, the tier, the instructions file and the
   shell. Check: the exact object in a test; no value of the credential in it; permissions as in D5.
+  Result: `OC.private_config(provider, tier, base_url, instructions, shell, ripgrep, key_env)`; the exact object is in `OpencodePrivateConfigTests`, with only `{env:FALLBACK_OPENCODE_API_KEY}` for the credential. Every key and permission name is in the published configuration schema (read on 2026-12-21, which may be newer than 1.19.6); what the 1.19.6 binary does with each is for task 5.2's stand-in and 9.2.
 
 ## 3. Shell wrapper and sandbox (OE6, OE8) — after 0.4 and 0.7
 
