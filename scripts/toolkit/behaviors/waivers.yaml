@@ -6,3 +6,81 @@ waivers:
     whose process died stayed dead until the episode ended. The task now passes with a small budget and may only wake the
     supervisors its plan names, once per episode.
   order: Every project must use the reserve mode properly.
+- id: SUITE-TEST-8ea4c0c9-20261221
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_agent_model_gate.py::GateTest::test_advisor_cap_zero_denies_every_call
+  reason: The client retires the advisor tool, so its daily cap, its refusal in reserve mode and the measurement of its excess
+    have nothing left to act on. The control of models by task is unchanged and keeps its tests.
+  order: Retire the advisor from the toolkit and keep the automatic control of models by task.
+- id: SUITE-TEST-52c05de7-20261221
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_agent_model_gate.py::GateTest::test_advisor_counter_is_a_rolling_day
+  reason: The client retires the advisor tool, so its daily cap, its refusal in reserve mode and the measurement of its excess
+    have nothing left to act on. The control of models by task is unchanged and keeps its tests.
+  order: Retire the advisor from the toolkit and keep the automatic control of models by task.
+- id: SUITE-TEST-d09a6f82-20261221
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_agent_model_gate.py::GateTest::test_advisor_counts_per_session
+  reason: The client retires the advisor tool, so its daily cap, its refusal in reserve mode and the measurement of its excess
+    have nothing left to act on. The control of models by task is unchanged and keeps its tests.
+  order: Retire the advisor from the toolkit and keep the automatic control of models by task.
+- id: SUITE-TEST-1e4b018c-20261221
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_agent_model_gate.py::GateTest::test_advisor_is_allowed_below_the_cap_and_denied_above
+  reason: The client retires the advisor tool, so its daily cap, its refusal in reserve mode and the measurement of its excess
+    have nothing left to act on. The control of models by task is unchanged and keeps its tests.
+  order: Retire the advisor from the toolkit and keep the automatic control of models by task.
+- id: SUITE-TEST-8d071f5b-20261221
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_agent_model_gate.py::GateTest::test_advisor_session_id_never_leaves_the_state_dir
+  reason: The client retires the advisor tool, so its daily cap, its refusal in reserve mode and the measurement of its excess
+    have nothing left to act on. The control of models by task is unchanged and keeps its tests.
+  order: Retire the advisor from the toolkit and keep the automatic control of models by task.
+- id: SUITE-TEST-f82b6c3a-20261221
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_agent_model_gate.py::GateTest::test_advisor_with_a_corrupt_counter_starts_again
+  reason: The client retires the advisor tool, so its daily cap, its refusal in reserve mode and the measurement of its excess
+    have nothing left to act on. The control of models by task is unchanged and keeps its tests.
+  order: Retire the advisor from the toolkit and keep the automatic control of models by task.
+- id: SUITE-TEST-c4367945-20261221
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_agent_model_gate.py::GateTest::test_austerity_drops_the_advisor_cap_to_one
+  reason: The client retires the advisor tool, so its daily cap, its refusal in reserve mode and the measurement of its excess
+    have nothing left to act on. The control of models by task is unchanged and keeps its tests.
+  order: Retire the advisor from the toolkit and keep the automatic control of models by task.
+- id: SUITE-TEST-14986ff2-20261221
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_fallback_mode.py::GateRelayTests::test_gate_relay_the_advisor_is_refused_when_the_host_submits_it
+  reason: The client retires the advisor tool, so its daily cap, its refusal in reserve mode and the measurement of its excess
+    have nothing left to act on. The control of models by task is unchanged and keeps its tests.
+  order: Retire the advisor from the toolkit and keep the automatic control of models by task.
+- id: SUITE-TEST-00940549-20261221
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_usage_watch.py::AdvisorExcessCapTest::test_austerity_drops_the_cap_to_one
+  reason: The client retires the advisor tool, so its daily cap, its refusal in reserve mode and the measurement of its excess
+    have nothing left to act on. The control of models by task is unchanged and keeps its tests.
+  order: Retire the advisor from the toolkit and keep the automatic control of models by task.
+- id: SUITE-TEST-f53ee022-20261221
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_usage_watch.py::AdvisorExcessCapTest::test_five_to_eight_calls_are_not_a_finding_with_the_gate_cap_of_eight
+  reason: The client retires the advisor tool, so its daily cap, its refusal in reserve mode and the measurement of its excess
+    have nothing left to act on. The control of models by task is unchanged and keeps its tests.
+  order: Retire the advisor from the toolkit and keep the automatic control of models by task.
+- id: SUITE-TEST-aa2c2bee-20261221
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_usage_watch.py::AdvisorExcessCapTest::test_the_gate_cap_is_the_one_exceeded
+  reason: The client retires the advisor tool, so its daily cap, its refusal in reserve mode and the measurement of its excess
+    have nothing left to act on. The control of models by task is unchanged and keeps its tests.
+  order: Retire the advisor from the toolkit and keep the automatic control of models by task.
+- id: SUITE-TEST-09b0a14b-20261221
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_usage_watch.py::AdvisorExcessCapTest::test_without_the_piece_the_usage_watch_key_applies
+  reason: The client retires the advisor tool, so its daily cap, its refusal in reserve mode and the measurement of its excess
+    have nothing left to act on. The control of models by task is unchanged and keeps its tests.
+  order: Retire the advisor from the toolkit and keep the automatic control of models by task.
+- id: SUITE-TEST-85b78b6e-20261221
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_usage_watch.py::AgentsReportTest::test_advisor_cap_comes_from_the_gate_piece_when_installed
+  reason: The client retires the advisor tool, so its daily cap, its refusal in reserve mode and the measurement of its excess
+    have nothing left to act on. The control of models by task is unchanged and keeps its tests.
+  order: Retire the advisor from the toolkit and keep the automatic control of models by task.
