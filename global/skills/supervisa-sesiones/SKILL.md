@@ -1,6 +1,6 @@
 ---
 name: supervisa-sesiones
-description: "Supervisora de las sesiones de un proyecto y sus worktrees: las censa, reparte turnos de escritura, vigila las que se atascan, resuelve dudas técnicas delegadas con fuentes o panel, verifica lo terminado y agrupa en una cola lo que espera al desarrollador. Integra, despliega o archiva solo con autorización escrita. Auto-invoke on /supervisa-sesiones, supervisión maestra, supervisor maestro, supervisora maestra, modo supervisor maestro, supervisa todas las sesiones, orquesta todas las sesiones."
+description: "Coordina las sesiones y worktrees de un proyecto. Use on /supervisa-sesiones o supervisión desatendida."
 ---
 
 # Supervisa sesiones: una supervisora por proyecto
@@ -27,6 +27,8 @@ para que el trabajo pedido llegue hasta donde está autorizado, sin que una duda
    parcial** de las que bloquean trabajo (`ASKDUE`, `ask-queue list --due`) y las **reanudaciones caras** (F5).
    Nada espera «su respuesta» si no se le ha preguntado.
 
+En el registro mantén `## Resumen operativo` según `reference/registro-y-cierre.md`. Al retomar usa el resumen recibido o `$L brief` si existe. Reutiliza evidencias y responsable. No abras otra sesión para el mismo trabajo.
+
 ## Nunca parada: el trabajo sale de lo escrito
 
 Una espera no justifica dejar parado lo que no depende de ella. **Terminas cuando no queda nada autorizado que una
@@ -44,7 +46,7 @@ sesión pueda hacer dentro del alcance.** Antes de quedarte quieta recorres, por
 4. **La meta escrita del proyecto** (CLAUDE.md, README, registro de decisiones). Ordena el trabajo del alcance. Un paso
    que lo amplía se propone en `ask-queue`, no se empieza.
 
-- **Esperar no es trabajar.** Un trabajo en cola no está en marcha: lanzas lo que no depende de él.
+- **Esperar no es trabajar.** Avanza solo objetivos autorizados e independientes. Una espera no amplía el alcance. Si todo depende de una señal, arma el vigilante y cede el turno. No lances agentes para llenar la espera.
 - **Guardia** solo cuando las cuatro fuentes no dan trabajo autorizado. Lo escribes en el registro, en una sección
   «## Motivo de la guardia», una línea por fuente con lo que miraste. `$L beat --phase guardia` se niega (7) si queda
   backlog sin aparcar, si falta la sección o si un mensaje del desarrollador no tiene salida. De guardia, una orden suya
@@ -115,8 +117,7 @@ lee al entrar en cada fase. `$L skill-lint` lo comprueba.
 | Pasos únicos al recargar tras un cambio | `reference/cambios.md` |
 | Anti-patrones | `reference/anti-patrones.md` |
 
-**Tras compactar no se vuelve a invocar la skill:** rearmas el vigilante, lees el registro y solo la referencia de la
-fase. Tras un «[cambio de cuenta]» tampoco: el proceso es nuevo, pero la skill es la misma y recargarla entera acerca
+**Tras compactar no se vuelve a invocar la skill:** rearmas el vigilante, usas el resumen y solo la referencia de la fase. Tras un «[cambio de cuenta]» tampoco: el proceso es nuevo, pero la skill es la misma y recargarla entera acerca
 la compactación. Compruebas antes lo que murió con el proceso (esperas, subagentes, `cloud-tests status`,
 `heavy-job jobs`) y sigues como tras compactar. Se invoca otra vez con `SKILL_CHANGED` o con un proceso nuevo por otro
 motivo: lees los pasos nuevos de `reference/cambios.md`, haces `$L beat --session <id> --skill-seen` y rearmas el

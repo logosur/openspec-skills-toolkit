@@ -6,7 +6,7 @@ import time
 import traceback
 from datetime import datetime
 
-from . import backlog, lock as lock_mod, util
+from . import backlog, lock as lock_mod, turn_receipt, util
 
 
 # ---------------------------------------------------------------- the developer's own messages to the supervisor
@@ -98,6 +98,8 @@ def developer_block(owner, local, payload, now=None):
         with open(tmp, 'w') as fh:
             json.dump(done, fh)
         os.replace(tmp, path)
+    if len(unseen) == 1 and not backlog.on_guard(owner) and turn_receipt.acknowledged(payload, fresh[0]):
+        return ''
     one = len(fresh) == 1
     work = (f'Si {"ese mensaje" if one else "alguno"} pide trabajo, lo da por supuesto o describe lo que espera recibir, '
             f'es un objetivo nuevo: anótalo en el registro y lanza su primer paso en este turno, sin esperar a que lo '

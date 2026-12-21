@@ -1,12 +1,11 @@
 ---
 name: verifica-tarea
-description: OpenSpec change verification — 100% scenario matrix, VERIFY gates, honest evidence. Auto-invoke on /verifica-tarea, verifica la tarea, verify openspec change, verificación honesta openspec, comprueba el change.
+description: "Check all scenarios against VERIFY.md. Use on /verifica-tarea, verifica la tarea or verify OpenSpec change."
 ---
 
 # Verifica tarea — OpenSpec verification skill
 
 > **Command:** `.claude/commands/verifica-tarea.md`  
-> **Rule (L2):** `.claude/skills/verifica-tarea/SKILL.md`  
 > **OpenSpec:** `openspec/changes/<slug>/specs/**/spec.md`
 
 When `/verifica-tarea [<slug>]` runs, **read this skill in the same turn** and execute Phases 0–5. Complements (does not replace) `/comando-verificar`, `/gaps-spec` and the project's own close gate, if it has one.

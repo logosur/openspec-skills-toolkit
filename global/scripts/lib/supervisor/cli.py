@@ -3,7 +3,7 @@ import argparse
 import sys
 
 from . import (
-    actions, backlog, baton, census, closable, closing, cloud, fairness, hook as hook_mod, integration,
+    actions, backlog, baton, brief, census, closable, closing, cloud, fairness, hook as hook_mod, integration,
     lint, lock as lock_mod, projects, rc, recycle, reports, revival, settings, subprojects, titles, unshown, usage_role,
     wake_next, watch, waits, watchdog, workmode,
 )
@@ -30,6 +30,10 @@ def build_parser():
 
     p = add('project', projects.cmd_project, json_out=True, scoped=True)
     p.add_argument('--session', help='resolve the subproject this session belongs to (D3) when none is named')
+    p = add('brief', brief.cmd_brief, scoped=True)
+    p.add_argument('--session', help='resolve the supervision scope of this session')
+    p.add_argument('--notes', help='explicit project notes directory, for the latest Estado.md heading only')
+    p.add_argument('--since', help='previous summary token, to skip unchanged input')
     add('registry-dir', projects.cmd_registry_dir, scoped=True)
     for name, func in (('acquire', lock_mod.cmd_acquire), ('reclaim', lock_mod.cmd_reclaim)):
         p = add(name, func, session=True, scoped=True)

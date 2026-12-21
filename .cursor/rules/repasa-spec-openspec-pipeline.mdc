@@ -57,7 +57,7 @@ written down has done half the job.
 
 | Round ends with | Next |
 |-----------------|------|
-| `gaps_pending` = 0 | **Complete.** Report and stop |
+| `gaps_pending` = 0 | Report and stop. Partial if tasks or gates are blocked. |
 | `gaps_pending` > 0, round closed at least one gap, round < 5 | **Another round**, from Phase 2 |
 | `gaps_pending` > 0 and the round closed **nothing** | Stop — repeating an identical round repeats the work. Report why each gap resisted |
 | Round 5 reached with `gaps_pending` > 0 | Stop — report the remaining gaps and what each needs |
@@ -109,7 +109,7 @@ Combine with **`hazlo-en-modo-multiagente.mdc`**.
 |---------|-----------------|
 | No slug | Ask once — stop |
 | Phase 1: change folder missing | Stop before Phase 2 |
-| Phase 2: validate fails, no `tasks.md` | Stop before Phase 3 |
+| Phase 2: validation fails, readiness is unproven or tasks are missing | Stop before Phase 3 |
 | Phase 3: mid-apply blocker | Run Phase 4 anyway — report partial |
 | Loop: a round closes no gap | Stop after that round — report why each gap resisted |
 | Loop: round 5 reached | Stop — report the remaining gaps and what each needs |

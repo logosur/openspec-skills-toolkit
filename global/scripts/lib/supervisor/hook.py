@@ -8,7 +8,7 @@ import traceback
 from datetime import datetime
 
 from . import (
-    actions, ask_gate, backlog, census, closable, closing, cloud,
+    actions, ask_gate, backlog, brief, census, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
     lock as lock_mod, providers, rc, recycle, recycle_hook, reports_stop, session_roles, subprojects, supervised, titles,
     unshown, util, waits,
@@ -227,6 +227,11 @@ def _hook_decide(raw):
                        f'antes de nada, vuelve a invocar la skill supervisa-sesiones, rearma supervisor-lock wait --owner '
                        f'{local} en segundo plano y haz un tick. Del registro, lee solo las secciones de estado, nunca el '
                        f'fichero entero.')
+        if payload.get('source') in ('compact', 'resume'):
+            try:
+                context += brief.resume(owner)
+            except (Exception, SystemExit):
+                util.hook_log('hook-errors.log', 'session brief unavailable')
         return json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}})
     if event == 'Stop' and not payload.get('stop_hook_active'):
         # text-only check: only skill files, global rules or config ask for a skill reload; script-only changes are

@@ -14,6 +14,7 @@ import io
 import json
 import random
 import sys
+import subprocess
 import tempfile
 import textwrap
 import unittest
@@ -526,6 +527,43 @@ class GlobalTreeChecks(CatalogTestCase):
         self.write('global/skills/panel/SKILL.md', '---\nname: panel\ndescription: Decides things. Use when stuck.\n---\nbody\n')
         self.assertNoRule('trigger-clause')
 
+    def test_cycle_is_not_a_valid_dependency_closure(self):
+        self.write('global/modules/extra.yaml', 'name: extra\ndepends: [core]\n')
+        self.append('global/modules/core.yaml', 'depends: [extra]\n')
+        self.assertFinding('ERROR', 'global/modules/core.yaml', 'global-manifest', 'cycle')
+
+    def test_expanded_destinations_cannot_shadow_other_modules(self):
+        self.write('global/modules/extra.yaml', 'name: extra\nfiles: [{src: global/docs/, dest: rules/}]\n')
+        self.write('global/docs/gate.md', 'other policy')
+        self.assertFinding('ERROR', 'global/modules/extra.yaml', 'global-manifest', 'duplicate destination rules/gate.md')
+
+    def test_excluded_files_need_an_owner(self):
+        self.write('global/modules/extra.yaml', 'name: extra\nfiles: [{src: global/docs/, dest: docs/, exclude: [a]}]\n')
+        self.write('global/docs/a/rule.md', 'unreachable')
+        self.assertFinding('ERROR', 'global/docs/a/rule.md', 'global-orphan')
+
+    def test_bad_manifest_shape_does_not_stop_other_checks(self):
+        self.write('global/modules/extra.yaml', 'name: extra\nfiles: [broken]\n')
+        self.write('global/modules/missing.yaml', '[not, a, mapping]\n')
+        self.assertFinding('ERROR', 'global/modules/extra.yaml', 'global-manifest', 'invalid files')
+        self.assertFinding('ERROR', 'global/modules/missing.yaml', 'global-manifest', 'mapping')
+
+    def test_destination_must_stay_inside_installation(self):
+        self.write('global/modules/extra.yaml', 'name: extra\nfiles: [{src: global/docs/a, dest: ../outside}]\n')
+        self.assertFinding('ERROR', 'global/modules/extra.yaml', 'global-manifest', 'relative src')
+
+    def test_duplicate_contract(self):
+        self.write('global/contracts/z.yaml', 'dest: hooks/gate\nprobes: [{name: other}]\n')
+        self.assertFinding('ERROR', 'global/contracts/z.yaml', 'global-contract', 'duplicate contract')
+
+    def test_invocation_flag_must_be_boolean(self):
+        self.add_skill('bad', skill('bad', 'Bad. Use on /bad.', 'disable-model-invocation: "true"\n'))
+        self.assertFinding('ERROR', '.claude/skills/bad/SKILL.md', 'keys', 'boolean')
+
+    def test_explicit_global_wrapper_does_not_compete_for_routing(self):
+        self.write('global/skills/demo/SKILL.md', skill('demo', ALPHA, 'disable-model-invocation: true\n'))
+        self.assertNoRule('collision')
+
     def test_real_global_tree_is_clean(self):
         repo = Path(__file__).resolve().parent.parent
         found = [f.line() for f in vt.validate(repo) if f.rule.startswith('global-')]
@@ -878,6 +916,83 @@ class InlineCode(CatalogTestCase):
     def test_real_catalog_has_no_open_span(self):
         found = [f.line() for f in vt.validate(REPO_ROOT) if f.rule == 'inline-code']
         self.assertEqual([], found)
+
+
+class SkillReferences(CatalogTestCase):
+    def test_requires_existing_relative_reference(self):
+        self.append('.claude/skills/alpha/SKILL.md', '[Extra](references/check.md)\n')
+        self.assertFinding('ERROR', '.claude/skills/alpha/SKILL.md:9', 'skill-reference')
+        self.write('.claude/skills/alpha/references/check.md', 'Extra steps')
+        self.assertNoRule('skill-reference')
+
+
+class ContextCost(unittest.TestCase):
+    def test_excludes_manual_and_deferred_text_from_discovery(self):
+        from scripts.catalog.context import measure
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            files = {'skills/foo/SKILL.md': skill('foo', ALPHA),
+                     'skills/bar/SKILL.md': skill('bar', GAMMA, 'disable-model-invocation: true\n'),
+                     'skills/foo/references/more.md': 'later',
+                     'rules/a.md': 'always',
+                     'docs/x.md': 'manual'}
+            for name, text in files.items():
+                (root / name).parent.mkdir(parents=True, exist_ok=True)
+                (root / name).write_text(text)
+            counts = measure({name: root / name for name in files})
+            self.assertEqual(len(ALPHA), counts['skill_descriptions'])
+            self.assertEqual(6, counts['always'])
+            self.assertEqual(5, counts['references'])
+
+    def test_default_installation_budget(self):
+        from scripts.catalog.context import installed, measure, modules
+        files = installed(modules.DEFAULT_MODULES)
+        self.assertIn('skills/run-spec/gate.py', files)
+        self.assertIn('skills/run-spec/references/release.md', files)
+        self.assertIn('skills/openspec-apply-change/SKILL.md', files)
+        counts = measure(files)
+        self.assertLessEqual(counts['always'], 9000)
+        self.assertLessEqual(counts['skill_descriptions'] + counts['command_descriptions'], 4500)
+        self.assertLessEqual(counts['commands'], 25000)
+
+
+class RunGate(unittest.TestCase):
+    gate = REPO_ROOT / '.claude/skills/run-spec/gate.py'
+    count = 'Gaps pending (mejora + apply): 0'
+
+    def check(self, gaps, tasks, expected):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, data in [('GAPS.md', gaps), ('tasks.md', tasks)]:
+                if data is not None:
+                    (Path(tmp) / name).write_text(data)
+            result = subprocess.run([sys.executable, str(self.gate), tmp], capture_output=True, text=True)
+            self.assertEqual({'PASS': 0, 'FAIL': 1, 'UNKNOWN': 2}[expected], result.returncode, result.stderr)
+            report = json.loads(result.stdout)
+            self.assertEqual(expected, report['gate'])
+            return report
+
+    def test_both_editors_ship_the_same_gate(self):
+        self.assertEqual(self.gate.read_bytes(), (REPO_ROOT / '.cursor/skills/run-spec/gate.py').read_bytes())
+
+    def test_pending_tasks_and_production_residuals_are_distinct(self):
+        tasks = '- [x] ok\n  * [ ] do this\n- [ ] deploy [prod-verify]'
+        result = self.check('**' + self.count + '**', tasks, 'FAIL')
+        self.assertEqual((1, 1), (result['tasks_unchecked'], result['tasks_prod_verify']))
+        self.check(self.count, tasks.replace('* [ ]', '* [X]'), 'PASS')
+        self.check(self.count[:-1] + '3', '- [x] done', 'FAIL')
+
+    def test_examples_are_not_evidence(self):
+        self.check('~~~\n' + self.count + '\n~~~', '- [x] done', 'UNKNOWN')
+        self.check(self.count, '```md\n- [ ] sample\n```\n- [x] done', 'PASS')
+
+    def test_missing_empty_ambiguous_or_malformed_input_never_passes(self):
+        for gaps in [None, '', self.count + '\n' + self.count, self.count + '\n~~~',
+                     self.count + '\nGaps pending (mejora + apply): unknown']:
+            with self.subTest(gaps=gaps):
+                self.check(gaps, '- [x] done', 'UNKNOWN')
+        for tasks in [None, '', 'empty', '- [x] done\n- [ ]', '- [x] done\n- [?] unclear']:
+            with self.subTest(tasks=tasks):
+                self.check(self.count, tasks, 'UNKNOWN')
 
 
 if __name__ == '__main__':

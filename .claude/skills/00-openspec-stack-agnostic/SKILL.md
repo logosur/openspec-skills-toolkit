@@ -1,6 +1,6 @@
 ---
 name: 00-openspec-stack-agnostic
-description: "Keeps the OpenSpec toolkit stack-agnostic: base URL, auth helper, test, lint and build commands, E2E runner, evidence locations and every other project-specific value come from the consuming project (its toolkit override file, then its own docs), never from toolkit examples or another project. Use when a skill needs a runtime command, URL, path, runner or E2E auth in a consuming project, when a project must adapt the toolkit (toolkit override), or that project documents no local dev flow (nunca hardcodear host/puerto)."
+description: "Resolve project-specific commands, URLs and auth. Use when configuring the toolkit override or missing runtime settings."
 ---
 
 # OpenSpec — stack-agnostic toolkit

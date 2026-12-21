@@ -1,5 +1,5 @@
 ---
-description: "Honest OpenSpec gap analysis — multiagent loop (max 5 iter), evidence-backed GAPS.md; no implementation. Auto-invoke on NL: gap analysis, analiza gaps, revisar gaps, casuísticas faltantes, huecos en la spec, missing casuistics, GAPS.md, spec gaps, qué falta en la spec, gaps my-change, gaps en polling del módulo."
+description: "Find evidence-backed gaps without coding. Use on /gaps-spec, analiza gaps, casuísticas faltantes or GAPS.md."
 globs: openspec/changes/**/GAPS.md, openspec/changes/**/proposal.md, openspec/changes/**/specs/**/spec.md, openspec/changes/**/design.md, openspec/changes/**/tasks.md, openspec/changes/**/VERIFY.md, openspec/changes/**/OPERATOR.md
 alwaysApply: false
 ---
@@ -67,7 +67,7 @@ Requires `openspec/changes/<change-id>/`. Reads existing artefacts when present.
 
 ## Trigger with multiagent mode
 
-Combine with **`hazlo-en-modo-multiagente.mdc`**: orchestrator **delegates discovery** via `Task` subagents; subagents **read/search only** (no production fixes). Orchestrator **does not implement** — only validates evidence and updates `GAPS.md`.
+Combine with **`hazlo-en-modo-multiagente.mdc`**: resolve short checks directly and delegate only broad independent discovery via `Task`; subagents **read/search only** (no production fixes). Orchestrator **does not implement** — only validates evidence and updates `GAPS.md`.
 
 ## Roles
 

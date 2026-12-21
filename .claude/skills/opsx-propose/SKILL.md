@@ -1,6 +1,6 @@
 ---
 name: opsx-propose
-description: Propose a new change - create it and generate all artifacts in one step
+description: "Generate a new proposal and its artifacts."
 disable-model-invocation: true
 ---
 

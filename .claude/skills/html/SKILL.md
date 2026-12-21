@@ -1,12 +1,11 @@
 ---
 name: html
-description: Opens the requested document as HTML in system Chrome. Use on /html, abreme en chrome html, abre el html, open html in chrome, muestra el informe en chrome.
+description: "Display an artifact in Chrome. Use on /html or ábreme en HTML."
 ---
 
 # HTML — abrir en Chrome
 
 > **Command:** `.claude/commands/html.md`  
-> **Rule (L2):** `.claude/skills/html/SKILL.md`
 
 Shortcut for: **“abreme lo que te he pedido en chrome html”**. Resolves the target artifact, ensures an `.html` file exists, opens it in **host Chrome** — never the IDE browser for human viewing.
 
