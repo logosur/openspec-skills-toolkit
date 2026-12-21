@@ -52,6 +52,14 @@ tener que reanudarlas una a una.
   vida del cambio), y `audit` no la cuenta como diferencia. Hasta que se admite, `fallback-gate` retiene el aviso de
   tarea parada de esa sesión (`admission.memory`), también en un plan grande y más allá de la ventana fría, mientras
   siga aplazada y el cambio no haya acabado ni caducado.
+- **Aprobación de reanudaciones caras** (pieza `resume-approval`, apagada por defecto): después del cupo y antes de la
+  memoria, `account-switch` pregunta a `resume-approval admit --peek` por cada sesión que se iba a reanudar, las
+  supervisoras primero. La que sale cara queda como «aplazada: aprobación» y espera el visto bueno del desarrollador en el
+  lote de su proyecto; la que él rechazó queda «denegada» y no se envía; una barata sigue su camino. Una fila que espera
+  aprobación no gasta concesión del presupuesto de memoria ni un intento, y la reclamación se renueva mientras haya
+  alguna, como con la memoria. Cuando él aprueba, la fila sale en `mine` o la entrega la tarea de reanimación; el envío lo
+  vuelve a comprobar `cross-project-message-gate`, que gasta la aprobación una sola vez. Si dos motivos se aplican a una
+  fila, cada aviso dice el suyo.
 - **Auditoría** (2026-12-11): tras reanudar, `account-switch audit --notify` comprueba sin cambiar nada que todo quedó
   como antes (registros, sesiones cargadas y reanudadas, Remote Control, barra lateral, orden de proyectos) y avisa si
   no. Las secciones de la barra lateral las aplica la supervisora que recibe el aviso (`sidebar-plan --claim`); si
@@ -71,6 +79,10 @@ tener que reanudarlas una a una.
   - Antes de enviar, y otra vez si su turno se corta o se compacta, ejecuta `account-switch mine`. Si dice «No», no
     envía nada, no ejecuta `done` y sigue con lo suyo. Si dice «Sí», envía solo a las que lista. `--session` acepta
     su id `local_…` o el de la CLI.
+  - Con la pieza `resume-approval` encendida, «sin preguntar» vale solo para las reanudaciones baratas: `mine` deja las
+    caras como «aplazadas: aprobación» y no se envían. Quien reclama no pregunta él mismo al desarrollador ni espera esa
+    respuesta: sigue con `mine` (las aplazadas por memoria, con `--wait`), deja las de aprobación al lote de su proyecto y
+    ejecuta `done` cuando no quede ninguna admitida ni aplazada por memoria.
   - Si de verdad no puede enviar, ejecuta `account-switch release`, para que otra sesión tome el aviso.
   - Si el envío sale `refused` o `undelivered`, pide en una línea que se ponga en Bypass permissions la sesión que
     envía, y reintenta. Las sesiones cortadas por el error del límite solo aceptan el aviso de una sesión en Bypass.

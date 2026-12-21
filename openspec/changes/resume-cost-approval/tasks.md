@@ -72,9 +72,9 @@ runs (`fallback-mode run add`), one task group per run, reviewed by the supervis
 
 ## 7. Rules, skill, config
 
-- [ ] 7.1 Piece `resume-approval` (D10), default off; machine override on (private config, not the toolkit).
-- [ ] 7.2 Rule texts of D11, quoting the order and the four answers of 2026-12-21; supervision skill §8 and the
-  questions-session duties.
+- [x] 7.1 Piece `resume-approval` (D10), default off, with its contract and its row in the optional-pieces reference; the machine override (on) is private config, not the toolkit.
+- [x] 7.2 Rule texts of D11 in neutral words (no quote of his order or answers); supervision skill §8 and the
+  questions-session duties in its reference files, a one-time reload step in `cambios.md`.
 
 ## 8. Verification and install
 

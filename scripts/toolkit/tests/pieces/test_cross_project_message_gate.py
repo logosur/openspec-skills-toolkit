@@ -1606,6 +1606,22 @@ class ResumeApprovalGateTest(unittest.TestCase):
         self.assertIn('allow-resume-developer', self.log())
         self.assertEqual([], self.fake.calls())
 
+    def test_the_batch_wake_is_read_inside_the_wrapper_a_received_notice_comes_in(self):
+        self.cold_session()
+        self.fake.verdicts({COLD_LOCAL: ['WAIT approval', 'tokens']})
+        state = self.path('approval-state')
+        os.makedirs(state, exist_ok=True)
+        with open(os.path.join(state, 'batches.json'), 'w') as fh:
+            json.dump({'b1': {'id': 'b1', 'status': 'open', 'project': 'proj',
+                              'questions_sessions': [{'local': COLD_LOCAL, 'cli': COLD_CLI}], 'targets': []}}, fh)
+        wrapped = '<cross-session-message from="x">\n[reanudación] Hay una decisión pendiente en el lote b1.\n</cross-session-message>'
+        self.assertIsNone(self.send(text=wrapped))
+        self.assertIn('allow-resume-questions', self.log())
+        self.assertEqual([], self.fake.calls())
+        # a wrapper around any other text does not make it the batch's wake
+        out = self.send(text='<cross-session-message from="x">\nsigue con lo tuyo\n</cross-session-message>')
+        self.assertEqual('deny', out['permissionDecision'])
+
     def test_the_batch_wake_of_a_questions_session_passes_without_asking(self):
         self.cold_session()
         self.fake.verdicts({COLD_LOCAL: ['WAIT approval', 'tokens']})

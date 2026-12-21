@@ -40,9 +40,31 @@ trabajo sigue. Ni un panel, ni una supervisora, ni el modo de permisos lo levant
 
 ## Cuándo se le pregunta
 - **Al final**, todo junto, en la tanda final de la sesión de preguntas.
-- **Antes**, solo dos cosas, por la sesión de preguntas y sin parar nada: un rumbo radical votado por unanimidad del
-  panel, y la **tanda parcial** de las preguntas que bloquean trabajo (`ask-queue list --due`). Son las que bloquean algo
+- **Antes**, solo tres cosas, por la sesión de preguntas y sin parar nada: un rumbo radical votado por unanimidad del
+  panel, la **tanda parcial** de las preguntas que bloquean trabajo (`ask-queue list --due`) y la **reanudación cara**
+  (más abajo). Son las que bloquean algo
   que el desarrollador ordenó (`--order "<sus palabras>"`) o llevan más de un día (`ask_due_after_h`) bloqueando trabajo
   real, como mucho una tanda cada 12 horas (`ask_partial_batch_window_h`) salvo una orden nueva.
 - En `--blocks` se escribe el trabajo que de verdad bloquea, o «nada». Nadie dice que algo espera su respuesta si la
   pregunta no se le ha presentado.
+
+## Reanudar una sesión parada cuesta tokens del plan
+Por qué: despertar una sesión parada obliga a leer de nuevo toda su conversación con la caché fría, y despertar muchas a
+la vez puede gastar buena parte del límite de uso de la cuenta.
+- Con la pieza `resume-approval` encendida (apagada por defecto en el toolkit), todo lo que despierta una sesión parada
+  (cambio de cuenta, reanimación, aviso de empuje, fin de un episodio de reserva, Remote Control, un mensaje de otra
+  sesión) pregunta antes a `~/.claude/scripts/resume-approval admit`. Estima lo que costaría la primera llamada (tokens,
+  dólares de lista y porcentaje de cada ventana de uso) y decide: una reanudación barata sale sin preguntar y queda
+  anotada con su cifra (`resume-approval log`); una cara espera.
+- Es cara si cumple cualquiera de estas: su primera llamada escribe `ask_from_tokens` tokens o más; supone
+  `ask_from_pct` por ciento o más de alguna ventana; las reanudaciones baratas de los últimos `burst_window_min` minutos,
+  con esta, suman `burst_tokens`; o no se puede estimar (ante la duda, pregunta).
+- La cara no se envía: queda pendiente y las pendientes de un proyecto forman **un solo lote** en su sesión de preguntas,
+  con el coste a la vista, que se presenta enseguida, no en la tanda final ni dentro de la ventana de la tanda parcial.
+  Lo que no depende de esa sesión sigue. Lo que el desarrollador contesta ahí es la aprobación; una aprobación sirve una
+  vez y caduca (`approval_valid_min`).
+- Una sesión que el desarrollador lleva en persona no pasa por esto: su mensaje en ella es la orden. Tampoco el aviso del
+  propio lote a su sesión de preguntas.
+- Si la aprobación no se puede leer, el envío no se hace y se avisa en el escritorio: lo que no se puede valorar no se
+  despierta.
+- No es un límite duro ni una pregunta que pare nada: es el único gasto de uso que se le presenta antes del final.

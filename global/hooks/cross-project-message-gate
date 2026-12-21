@@ -1136,6 +1136,12 @@ def developer_drives(payload: dict, sid: str) -> bool:
 
 
 RESUME_WAKE_PREFIX = "[reanudación]"   # what the resume-approval batch writes to a project's questions session (D8)
+
+
+def wrapped_text(text: str) -> str:
+    """The text without a leading `<cross-session-message ...>` tag: a notice reaches the hooks wrapped in it, and the
+    check for the batch's own wake reads what is inside."""
+    return re.sub(r"^\s*<cross-session-message\b[^>]*>\s*", "", text or "")
 RESUME_NOTIFY_EVERY_S = 3600
 
 
@@ -1239,7 +1245,7 @@ def resume_approval_deny(payload: dict, to: str, sid: str, peek: bool = False) -
     if developer_drives(payload, sid):
         log(sid, "allow-resume-developer", to, "turno que lleva el desarrollador")
         return False
-    if text.lstrip().startswith(RESUME_WAKE_PREFIX):
+    if wrapped_text(text).startswith(RESUME_WAKE_PREFIX):
         try:
             import resume_batch
             batch = resume_batch.questions_session_of_open_batch(ids)
