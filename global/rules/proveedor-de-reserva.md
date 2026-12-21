@@ -53,6 +53,11 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
   nombre. La CLI la recibe con ese nombre si es `ANTHROPIC_AUTH_TOKEN` o `ANTHROPIC_API_KEY`, y si no, como
   `ANTHROPIC_AUTH_TOKEN`; ningún hook la hereda. Un run sin credencial acaba `blocked credential`; si el modelo sale
   con error sin commits, `model_failed`.
+- **La URL base también puede salir de ese fichero:** con `provider.auth.base_url_env` (opcional), la URL se lee de esa
+  variable del mismo fichero de entorno y sustituye a `base_url`. Si la variable falta, está vacía o no es una URL
+  `http(s)` sin credenciales, el proveedor se salta como uno sin credencial («no base URL (skipped)»). Se quitan los
+  espacios, las barras finales y un `/v1` final (la CLI añade `/v1/messages`); también a `base_url`. `doctor` dice de
+  dónde sale la URL, nombrando la variable, y si se le quitó el `/v1`.
 - **Una credencial rechazada se ve:** `fallback-mode status` deja de decir `provider ok` y nombra el proveedor (en una
   cadena), el run y desde cuándo, `doctor` falla y el dueño recibe un aviso por episodio, hasta que un run de ese
   proveedor entra.
