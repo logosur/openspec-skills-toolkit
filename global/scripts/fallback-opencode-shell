@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""The shell of the opencode engine: each command of the model passes the gate and runs in an inner sandbox (design D4
+of `fallback-opencode-engine`).
+
+    fallback-opencode-shell --settings <file> -c <command>
+
+opencode calls its configured `shell` as `<shell> -c <command>` for every command, in the run's clone or in the
+directory the call names. `fallback-opencode` configures a one-line script that adds `--settings`, a file of its own the
+run cannot write. Nothing of the wrapper comes from the environment, which holds the provider's credential.
+
+1. The gate's decision. `fallback-gate` gets the payload of a `Bash` call with the command and its directory, in an
+   environment without the credential. Only exit 0 with an empty output within the bound lets the command run. A
+   denial, a gate that fails, does not answer in time, answers anything else or is missing is a refusal: exit 126 with
+   the reason on standard error, which opencode shows to the model as the output of the command.
+2. The inner sandbox, the one of the run's check (`guard.check_command`): no network, its own processes, the clone
+   writable with its `.git` read-only, a private home and temporary directory. This process is replaced by bubblewrap
+   with an environment that never held the credential: with bubblewrap's own `--clearenv` it would stay readable in
+   `/proc/1/environ` of the sandbox. The exit status is the command's.
+"""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+
+ENTRY = os.path.realpath(__file__)
+sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
+
+REFUSED = 126
+GATE_TIMEOUT_S = 10
+ANSWER_MAX_CHARS = 4000
+
+
+class Refused(Exception):
+    """Why the command is not run, in words for the model."""
+
+
+def load_settings(path: str) -> dict:
+    """What the launcher wrote for this run. The names are the ones `fallback-opencode` writes; a missing one refuses."""
+    with open(path) as fh:
+        data = json.load(fh)
+    for name in ('clone', 'temporary', 'gate', 'gate_env', 'bwrap', 'filesystem', 'tmpfs_size'):
+        if name not in data:
+            raise ValueError(f'no {name}')
+    return data
+
+
+def kept_environment(kept) -> dict[str, str]:
+    """The few variables a command gets (`guard.KEPT_ENVIRONMENT`): the search path, the language and the terminal."""
+    return {key: value for key, value in os.environ.items() if key in kept or key.startswith('LC_')}
+
+
+def ask_gate(settings: dict, command: str, directory: str, environment: dict) -> None:
+    """Return when the gate allows the command; raise Refused in every other case."""
+    payload = json.dumps({'hook_event_name': 'PreToolUse', 'session_id': 'opencode', 'tool_name': 'Bash',
+                          'tool_input': {'command': command}, 'cwd': directory})
+    limit = settings.get('gate_timeout_s') or GATE_TIMEOUT_S
+    if not os.path.isfile(settings['gate']):
+        raise Refused('the gate is not there; an unjudged command is forbidden')
+    environment = dict(environment, HOME=settings['temporary'], TMPDIR=settings['temporary'], CLAUDE_FALLBACK_RUN='1',
+                       **settings['gate_env'])
+    try:
+        process = subprocess.Popen([sys.executable, '-I', settings['gate']], env=environment, cwd=directory, text=True,
+                                   stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   start_new_session=True)
+    except OSError:
+        raise Refused('the gate cannot start; an unjudged command is forbidden') from None
+    try:
+        answer, _errors = process.communicate(payload, timeout=limit)
+    except subprocess.TimeoutExpired:
+        raise Refused(f'the gate did not answer within {limit:g} s; an unjudged command is forbidden') from None
+    finally:
+        if process.returncode is None:
+            os.killpg(process.pid, signal.SIGKILL)
+            process.wait()
+    if process.returncode != 0:
+        raise Refused(f'the gate failed (exit {process.returncode}); an unjudged command is forbidden')
+    if not answer:
+        return
+    try:
+        reason = json.loads(answer)['hookSpecificOutput']['permissionDecisionReason']
+    except (ValueError, KeyError, TypeError):
+        reason = None
+    if not isinstance(reason, str) or not reason.strip():
+        raise Refused('the gate\'s answer cannot be read; an unjudged command is forbidden')
+    raise Refused(reason.strip()[:ANSWER_MAX_CHARS])
+
+
+def main(argv: list[str]) -> int:
+    if len(argv) != 4 or argv[0] != '--settings' or argv[2] != '-c':
+        raise Refused('this shell takes one command: --settings <file> -c <command>')
+    command = argv[3]
+    try:
+        from fallback_mode import guard as G
+        settings = load_settings(argv[1])
+        directory = os.path.realpath(os.getcwd())
+    except Exception as exc:
+        raise Refused(f'the run\'s settings cannot be read ({type(exc).__name__})') from None
+    clone = settings['clone']
+    if directory != clone and not directory.startswith(clone.rstrip(os.sep) + os.sep):
+        raise Refused('a command starts inside the run\'s work tree only')
+    environment = kept_environment(G.KEPT_ENVIRONMENT)
+    os.environ.pop('TMPDIR', None)   # what the sandbox is built from lies outside the directory the commands write
+    ask_gate(settings, command, directory, environment)
+    try:
+        inner = G.check_command({'sandbox': {'filesystem': settings['filesystem']}}, clone, settings['temporary'],
+                                command, bwrap=settings['bwrap'], tmpfs_size=settings['tmpfs_size'],
+                                directory=directory)
+    except (G.GuardError, OSError, ValueError) as exc:
+        raise Refused(f'the sandbox of the command cannot be built: {exc}') from None
+    try:
+        os.execve(inner[0], inner, environment)
+    except OSError as exc:
+        raise Refused(f'the sandbox of the command cannot start: {exc.strerror}') from None
+    return REFUSED   # not reached
+
+
+if __name__ == '__main__':
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except Refused as refusal:
+        print(f'fallback-opencode-shell: {refusal}', file=sys.stderr)
+        raise SystemExit(REFUSED)
+    except Exception as exc:
+        print(f'fallback-opencode-shell: the command was not run ({type(exc).__name__})', file=sys.stderr)
+        raise SystemExit(REFUSED)

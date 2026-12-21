@@ -13006,6 +13006,182 @@ class OpencodeImportTests(RunBase):
         self.assertNotIn('another-synthetic-value-9999', json.dumps(found))
 
 
+class OpencodeSandboxTests(Base):
+    """OE6: the outer sandbox takes paths that stay read-only inside a writable one, and without them the command is the
+    Claude engine's, unchanged."""
+
+    def test_opencode_sandbox_the_outer_command_without_protected_paths_is_todays(self):
+        readable, writable = os.path.join(self.tmp, 'r'), os.path.join(self.tmp, 'w')
+        for path in (readable, writable):
+            os.makedirs(path)
+        expected = ['/synthetic/bwrap', '--die-with-parent', '--unshare-all', *B.system_view_args(), '--dev', '/dev',
+                    '--proc', '/proc', *B.private_tmpfs(4096), '--new-session', '--ro-bind', readable, readable,
+                    '--bind', writable, writable, '--remount-ro', '/', '--remount-ro', '/dev', '--chdir', writable,
+                    '--', 'cli', 'arg']
+        arguments = (['cli', 'arg'], writable, [writable], [readable], '/synthetic/bwrap')
+        self.assertEqual(B.outer_command(*arguments, tmpfs_size=4096), expected)
+        self.assertEqual(B.outer_command(*arguments, tmpfs_size=4096, protected=()), expected)
+        inside = os.path.join(writable, '.git')
+        os.makedirs(inside)
+        changed = B.outer_command(*arguments, tmpfs_size=4096, protected=[inside])
+        at = expected.index('--remount-ro')   # after every writable path, and nothing else is different
+        self.assertEqual(changed, [*expected[:at], '--ro-bind', inside, inside, *expected[at:]])
+
+    def test_opencode_sandbox_only_the_clone_takes_a_write(self):
+        bwrap = shutil.which('bwrap')
+        if not bwrap:
+            self.skipTest('bubblewrap is not installed')
+        clone = os.path.join(self.tmp, 'clone')
+        os.makedirs(os.path.join(clone, '.git'))
+        script = (f'for f in "{clone}/a" "{clone}/.git/b" "{self.home}/c"; do '
+                  'if (: > "$f") 2>/dev/null; then echo yes; else echo no; fi; done')
+        command = ['sh', '-c', script]
+        done = subprocess.run(B.outer_command(command, clone, [clone], [], bwrap,
+                                              protected=[os.path.join(clone, '.git')]),
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stdout.split(), ['yes', 'no', 'no'], done.stderr)
+        self.assertEqual(os.listdir(os.path.join(clone, '.git')), [])
+        # without the list the clone's own bind leaves its git directory writable: what the list is for
+        done = subprocess.run(B.outer_command(command, clone, [clone], [os.path.join(clone, '.git')], bwrap),
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stdout.split(), ['yes', 'yes', 'no'], done.stderr)
+
+
+class OpencodeShellTests(Base):
+    """OE8: the wrapper every command of the opencode engine goes through: the gate's decision, then the inner
+    sandbox. The gate is a stand-in where its answer is what is tested, and the real one elsewhere."""
+
+    SHELL = str(REPO_ROOT / 'global/scripts/fallback-opencode-shell')
+    KEY = 'synthetic-credential-value-1111'
+
+    def setUp(self):
+        super().setUp()
+        self.clone = os.path.join(os.path.realpath(self.tmp), 'clone')
+        self.run_tmp = os.path.join(os.path.realpath(self.tmp), 'run-tmp')
+        os.makedirs(self.run_tmp)
+        subprocess.run(['git', 'init', '-q', '-b', 'main', self.clone], check=True)
+        self.set_config({'enabled': True})
+        self.stub('bwrap')
+
+    def gate(self, body):
+        """A stand-in gate that runs `body` (python) with the hook's payload in `payload`."""
+        path = os.path.join(self.tmp, 'gate')
+        write_file(path, f'import json, os, sys, time\npayload = json.load(sys.stdin)\n{body}\n')
+        return path
+
+    def sh(self, command, gate=None, bwrap=None, cwd=None, args=None, env=None, **over):
+        settings = {'clone': self.clone, 'temporary': self.run_tmp,
+                    'gate': gate or str(REPO_ROOT / 'global/hooks/fallback-gate'),
+                    'gate_env': {'CLAUDE_TOOLKIT_CONFIG_DIR': self.config_dir, 'FALLBACK_MODE_HOME': self.state_dir,
+                                 'FALLBACK_MODE_WORK_ROOT': self.clone, 'FALLBACK_MODE_TOKEN_FILE': ''},
+                    'bwrap': bwrap or os.path.join(self.bin, 'bwrap'), 'tmpfs_size': MIB_BYTES,
+                    'filesystem': {'denyRead': [], 'allowRead': []}, **over}
+        path = os.path.join(self.tmp, 'shell.json')
+        write_file(path, json.dumps(settings))
+        environ = self.env(PATH=self.bin + os.pathsep + os.defpath, **{OC.KEY_ENV: self.KEY}, **(env or {}))
+        return subprocess.run([sys.executable, '-I', self.SHELL, '--settings', path, *(args or ['-c', command])],
+                              capture_output=True, text=True, timeout=60, cwd=cwd or self.clone, env=environ)
+
+    def refused(self, done, *words):
+        self.assertEqual(done.returncode, 126, done.stdout + done.stderr)
+        self.assertEqual(done.stdout, '')
+        self.assertTrue(done.stderr.startswith('fallback-opencode-shell: '), done.stderr)
+        for word in words:
+            self.assertIn(word, done.stderr)
+        self.assertEqual(os.listdir(self.clone), ['.git'])   # nothing ran
+
+    def test_opencode_shell_a_command_the_gate_allows_runs_and_the_gate_was_asked_as_a_hook_is(self):
+        seen = os.path.join(self.tmp, 'seen.json')
+        gate = self.gate(f'json.dump([payload, dict(os.environ)], open({seen!r}, "w"))')
+        os.makedirs(os.path.join(self.clone, 'sub'))
+        done = self.sh('printf ran > here.txt', gate=gate, cwd=os.path.join(self.clone, 'sub'))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, '', ''))
+        payload, environ = json.loads(slurp(seen))
+        self.assertEqual((payload['hook_event_name'], payload['tool_name'], payload['tool_input'], payload['cwd']),
+                         ('PreToolUse', 'Bash', {'command': 'printf ran > here.txt'}, os.path.join(self.clone, 'sub')))
+        self.assertEqual(environ['CLAUDE_FALLBACK_RUN'], '1')
+        self.assertEqual(environ['FALLBACK_MODE_WORK_ROOT'], self.clone)
+        self.assertNotIn(self.KEY, json.dumps(environ))   # the gate does not need the credential and has none
+
+    def test_opencode_shell_a_denied_command_is_not_run_and_the_model_gets_the_gates_reason(self):
+        answer = {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                         'permissionDecisionReason': 'synthetic reason'}}
+        self.refused(self.sh('touch ran', gate=self.gate(f'print({json.dumps(answer)!r})')), 'synthetic reason')
+
+    def test_opencode_shell_a_gate_that_fails_refuses(self):
+        self.refused(self.sh('touch ran', gate=self.gate('sys.exit(2)')), 'the gate failed (exit 2)')
+
+    def test_opencode_shell_a_gate_that_does_not_answer_in_time_refuses_and_leaves_no_process(self):
+        pid = os.path.join(self.tmp, 'gate.pid')
+        gate = self.gate(f'open({pid!r}, "w").write(str(os.getpid()))\ntime.sleep(50)')
+        started = time.monotonic()
+        self.refused(self.sh('touch ran', gate=gate, gate_timeout_s=1), 'did not answer within 1 s')
+        self.assertLess(time.monotonic() - started, 1 + STARTUP_MARGIN_S)
+        self.assertFalse(os.path.exists(f'/proc/{slurp(pid)}'))
+
+    def test_opencode_shell_an_answer_that_cannot_be_read_refuses(self):
+        for answer in ('not json', '{}', '[]', ' ', json.dumps({'hookSpecificOutput': {'permissionDecision': 'allow'}})):
+            with self.subTest(answer=answer):
+                self.refused(self.sh('touch ran', gate=self.gate(f'print({answer!r})')), 'cannot be read')
+
+    def test_opencode_shell_a_missing_gate_or_a_call_of_another_form_refuses(self):
+        self.refused(self.sh('touch ran', gate=os.path.join(self.tmp, 'no-gate')), 'the gate is not there')
+        allow = self.gate('pass')
+        for args in (['-l', 'touch ran'], ['-c'], ['-c', 'touch ran', 'more'], ['touch ran']):
+            with self.subTest(args=args):
+                self.refused(self.sh('', gate=allow, args=args), 'takes one command')
+        self.refused(self.sh('touch ran', gate=allow, cwd=self.tmp), 'work tree only')
+        self.refused(self.sh('touch ran', gate=allow, bwrap=os.path.join(self.tmp, 'no-bwrap')), 'sandbox')
+
+    def test_opencode_shell_the_real_gate_decides_the_same_as_in_a_claude_run(self):
+        done = self.sh('ls -a')
+        self.assertEqual((done.returncode, done.stderr), (0, ''))
+        self.assertIn('.git', done.stdout.split())
+        for command, word in (('git commit -q -m x', 'does not change git state'), ('git push', 'push'),
+                              ('make deploy', 'deploys are forbidden'), ('curl http://x.invalid', 'allow-list')):
+            with self.subTest(command=command):
+                self.refused(self.sh(command), 'fallback-gate:', word)
+
+    def real_sandbox(self):
+        """The real bubblewrap, or a skip where it cannot keep a sandbox from making user namespaces."""
+        bwrap = shutil.which('bwrap')
+        if not bwrap:
+            self.skipTest('bubblewrap is not installed')
+        try:
+            B.userns_lock(bwrap)
+        except B.UsernsError as exc:
+            self.skipTest(str(exc))
+        return bwrap
+
+    def test_opencode_shell_the_credential_is_in_no_environment_a_command_can_read(self):
+        bwrap, allow = self.real_sandbox(), self.gate('pass')
+        done = self.sh('env; cat /proc/[0-9]*/environ; echo; ls -d /proc/[0-9]*', gate=allow, bwrap=bwrap)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('HOME=' + os.path.join(self.run_tmp, 'home'), done.stdout)   # it did print environments
+        self.assertIn('/proc/1\n', done.stdout)   # the sandbox's first process among them
+        self.assertNotIn(self.KEY, done.stdout + done.stderr)
+        self.assertNotIn(OC.KEY_ENV, done.stdout + done.stderr)
+        self.assertNotIn(self.state_dir, done.stdout)   # nor where the gate's own files are
+
+    def test_opencode_shell_the_inner_sandbox_has_no_network_a_read_only_git_and_a_writable_clone(self):
+        bwrap, allow = self.real_sandbox(), self.gate('pass')
+        listener = socket.create_server(('127.0.0.1', 0))
+        self.addCleanup(listener.close)
+        probe = ('import socket\n'
+                 'try:\n'
+                 f'    socket.create_connection(("127.0.0.1", {listener.getsockname()[1]}), 5)\n'
+                 '    print("connected")\n'
+                 'except OSError:\n'
+                 '    print("refused")\n')
+        write_file(os.path.join(self.clone, 'probe.py'), probe)
+        done = self.sh('python3 probe.py; (: > .git/x) 2>/dev/null && echo git || echo no-git; echo new > made.txt; '
+                       f'(: > "{self.home}/x") 2>/dev/null && echo home || echo no-home; exit 7', gate=allow, bwrap=bwrap)
+        self.assertEqual(done.stdout.split(), ['refused', 'no-git', 'no-home'], done.stderr)
+        self.assertEqual(done.returncode, 7)   # the command's own exit status
+        self.assertEqual(slurp(os.path.join(self.clone, 'made.txt')), 'new\n')
+        self.assertFalse(os.path.exists(os.path.join(self.clone, '.git', 'x')))
+
+
 class ProviderBaseUrlEnvTests(ProviderChainRunBase):
     """`auth.base_url_env`: the base URL comes from a variable of the credential file, normalised like `base_url`."""
 

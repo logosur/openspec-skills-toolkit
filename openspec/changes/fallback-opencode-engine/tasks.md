@@ -74,12 +74,15 @@ with the launcher's credential file. None opens the user's opencode or codex con
 
 ## 3. Shell wrapper and sandbox (OE6, OE8) — after 0.4 and 0.7
 
-- [ ] 3.1 `L/sandbox.py`: a read-only list bound after the writable paths in `outer_command`, empty by default. Check:
+- [x] 3.1 `L/sandbox.py`: a read-only list bound after the writable paths in `outer_command`, empty by default. Check:
   the command without it is identical to today's; with it a write to `.git` fails in a real sandbox.
-- [ ] 3.2 `global/scripts/fallback-opencode-shell`, the gate's decision: denied, failed, timed out or unreadable means
+  Result: `B.outer_command(..., protected=())`, bound read-only after the writable paths. Tests: `OpencodeSandboxTests` (the exact command without it, and a real sandbox where only `.git` and the home refuse a write).
+- [x] 3.2 `global/scripts/fallback-opencode-shell`, the gate's decision: denied, failed, timed out or unreadable means
   refused, with the reason for the model. Check: one test per case.
-- [ ] 3.3 The wrapper's inner sandbox. Check: the credential scenario of OE8, no network, `.git` read-only, a write in the
+  Result: `fallback-opencode-shell --settings <file> -c <command>`; the settings file is the launcher's, so nothing of the wrapper comes from an environment. Exit 126 with the reason on stderr for a denial, a failed, slow, missing or unreadable gate and a call of another form. Tests: `OpencodeShellTests`, one per case, and one with the real gate.
+- [x] 3.3 The wrapper's inner sandbox. Check: the credential scenario of OE8, no network, `.git` read-only, a write in the
   clone works, the exit status of the command is kept.
+  Result: the wrapper replaces itself with the command of `G.check_command` (new `directory` argument) in an environment built from the few names a check keeps. Tests: `test_opencode_shell_the_credential_is_in_no_environment_a_command_can_read` and `..._the_inner_sandbox_has_no_network_a_read_only_git_and_a_writable_clone`, both on the real bubblewrap.
 
 ## 4. Import checks (OE5, OE13) — after 0
 
