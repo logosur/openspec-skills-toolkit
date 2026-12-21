@@ -155,7 +155,7 @@ def admit(source, targets, text=None, now=None, cfg=None, estimator=None):
     if not cfg['enabled']:
         return {'enabled': False, 'results': [{'target': t, 'verdict': GRANT, 'reason': 'off'} for t in targets]}
     stopped = cost.supervisor_module('stopped')
-    registry = stopped.cold_wake.registry_rows()
+    registry = list(stopped.cold_wake.registry_rows())   # read once; a generator would be empty for the second target
     if estimator is None:
         estimator = cost.Estimator(now=now, cfg=cfg)
     account, windows, extra = calibration.current_account()
@@ -206,7 +206,10 @@ def admit(source, targets, text=None, now=None, cfg=None, estimator=None):
             decision_rows.append(row)
             if verdict == WAIT:
                 old = pending.get(target) if isinstance(pending.get(target), dict) else {}
+                title = next((r.get('name') for r in stopped.cold_wake.matching(registry, [target])
+                              if isinstance(r.get('name'), str) and r.get('name')), None)
                 entry = {'target': target, 'project': est['project'], 'source': source, 'reasons': info['reasons'],
+                         'cwd': info.get('cwd') or est.get('cwd'), 'title': title,
                          'text': text if text is not None else old.get('text'),
                          'first_asked': old.get('first_asked') or _iso(now), 'last_asked': _iso(now),
                          'event': info.get('event'), 'rule': rule,
@@ -224,6 +227,21 @@ def admit(source, targets, text=None, now=None, cfg=None, estimator=None):
         _write_json('pending.json', pending)
         _write_json('approvals.json', approvals)
     return {'enabled': True, 'results': results}
+
+
+def forget_pending(targets):
+    """Drop `targets` from the pending list (his answer settled them: an approval or a denial now stands for each, and
+    the next `admit` reads it). Returns the entries removed, {target: entry}."""
+    removed = {}
+    with _lock():
+        pending = _read_json('pending.json', {})
+        pending = pending if isinstance(pending, dict) else {}
+        for target in targets:
+            if target in pending:
+                removed[target] = pending.pop(target)
+        if removed:
+            _write_json('pending.json', pending)
+    return removed
 
 
 def _iso(epoch):

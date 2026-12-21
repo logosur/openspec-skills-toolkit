@@ -28,3 +28,22 @@ probes:
     corrupt_config: true
     exit: [0]
     stdout: json
+  - name: batch with the piece off batches nothing
+    args: [batch, --json]
+    exit: [0]
+    stdout: json
+    contains: '"enabled": false'
+  - name: list with nothing waiting says so
+    args: [list]
+    exit: [0]
+    contains: "nothing waits"
+  - name: show of a batch that does not exist is a usage error
+    args: [show, no-such-batch, --dialog]
+    exit: [2]
+  - name: answer of a batch that does not exist is a usage error
+    args: [answer, no-such-batch, --approve, local_probe]
+    exit: [2]
+  - name: wake with nothing owed prints nothing
+    args: [wake, --json]
+    exit: [0]
+    stdout: json

@@ -19,6 +19,25 @@
                                             when every target was granted, 75 otherwise
   resume-approval log [--last N]             the newest decisions with their figures, so he can see what went out
                                             without him
+  resume-approval batch [--json]             one open item per project in its ask-queue (`add --resume`, key
+                                            resume-approval:<project>) for the targets waiting for his yes: its text
+                                            is kept up to date, it closes when nothing waits, the project's
+                                            questions session is named for the `[reanudación]` wake and the desktop
+                                            is notified once per batch. Every tick of the watchdog runs it
+  resume-approval list [--json]              the open batches and the pending targets that belong to none
+  resume-approval show BATCH [--dialog] [--json]
+                                            one batch with fresh figures; --dialog prints the text of his dialog and
+                                            its options («Reanudar todas», «Elegir cuáles» in groups of four,
+                                            «No reanudar ninguna», and «Pasarlas a Sonnet y reanudar» only with
+                                            `sonnet_path` on)
+  resume-approval answer BATCH [--approve ID...] [--deny ID...] [--sonnet ID...]
+                                            record his choice per session: a one-shot approval of the batch's
+                                            figure, a denial, or (`sonnet_path` on) an approval priced on Sonnet.
+                                            The answered sessions stop waiting; the batch is answered when none is
+                                            left
+  resume-approval wake [--done BATCH] [--json]
+                                            the `[reanudación]` wakes owed to questions sessions; --done marks one
+                                            as sent (the sender gate lets exactly that text through)
 
 Settings come from the `resume-approval` config piece (~/.claude/toolkit/config/resume-approval.json); a missing or
 corrupt piece gives the design's defaults, and `enabled: false` (the toolkit default) grants every target and writes
@@ -37,6 +56,7 @@ ENTRY = os.path.realpath(__file__)
 sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
 
 import resume_calibration as calibration   # noqa: E402
+import resume_batch as batches             # noqa: E402
 import resume_cost as cost                 # noqa: E402
 import resume_ledger as ledger              # noqa: E402
 
@@ -132,6 +152,8 @@ def cmd_admit(args):
             print(f'resume-approval: cannot read {args.text_file}: {err}', file=sys.stderr)
             return 2
     answer = ledger.admit(args.source, args.target, text=text, now=args.now)
+    if answer['enabled'] and any(r['verdict'] == ledger.WAIT for r in answer['results']):
+        batches.sync_quiet(now=args.now)   # the waiting target reaches his queue at once, not at the next tick
     if args.json:
         print(json.dumps(answer, ensure_ascii=False, indent=1))
     else:
@@ -154,6 +176,89 @@ def cmd_log(args):
         figure = f" {cost.fmt_tokens(row.get('tokens'))} ≈ {cost.fmt_price(row.get('price'))}" \
             if row.get('tokens') is not None else ''
         print(f"{_time_str(row.get('at'))} {row.get('verdict')} {row.get('target')} ({row.get('source')}){figure}")
+    return 0
+
+
+def cmd_batch(args):
+    result = batches.sync(now=args.now)
+    if args.json:
+        print(json.dumps(result, ensure_ascii=False, indent=1))
+        return 0
+    if not result['enabled']:
+        print('off: the piece is disabled, nothing is batched')
+    for row in result['batches']:
+        print(f"{row['status']} {row['project']} {row['id'] or '-'}: {len(row['targets'])} session(s)"
+              + (' (new or grown)' if row['new'] else ''))
+    return 0
+
+
+def cmd_list(args):
+    data = batches.listing()
+    if args.json:
+        print(json.dumps(data, ensure_ascii=False, indent=1))
+        return 0
+    if not data['batches'] and not data['unbatched']:
+        print('nothing waits for his approval')
+    for batch in data['batches']:
+        sessions = ', '.join(s.get('local') or '?' for s in batch.get('questions_sessions') or []) or 'none found'
+        wake = batch.get('wake')
+        state = 'no wake owed' if not wake else ('wake sent' if wake.get('delivered_at') else 'wake owed')
+        print(f"{batch['id']}  {batch['project']}  {len(batch.get('targets') or [])} session(s)  "
+              f"questions session: {sessions}  [{state}]")
+        for target in batch.get('targets') or []:
+            print(f'    {target}')
+    if data['unbatched']:
+        print('waiting without a batch (no project directory or no ask-queue): ' + ', '.join(data['unbatched']))
+    return 0
+
+
+def cmd_show(args):
+    if batches.find_batch(args.batch) is None:
+        print(f'resume-approval: no batch {args.batch}', file=sys.stderr)
+        return 2
+    view = batches.dialog(args.batch, now=args.now)
+    if args.json:
+        print(json.dumps(view, ensure_ascii=False, indent=1))
+    elif args.dialog:
+        print(view['text'])
+        print('')
+        print('Opciones:')
+        for choice in view['choices']:
+            print(f"- {choice['label']}: {choice['description']}")
+        print('')
+        print('Para responder con `resume-approval answer` (identificadores internos: no se los enseñes tal cual al '
+              'desarrollador). «Elegir cuáles» va en grupos de a cuatro, las más caras primero:')
+        for n, group in enumerate(view['groups'], 1):
+            names = {s['session']: s['title'] or s['session'] for s in view['sessions']}
+            print(f"  grupo {n}: " + ', '.join(f"{names[t]} = {t}" for t in group))
+    else:
+        print(view['text'])
+    return 0
+
+
+def cmd_answer(args):
+    try:
+        done = batches.answer(args.batch, approve=args.approve or [], deny=args.deny or [], sonnet=args.sonnet or [],
+                              now=args.now)
+    except batches.AnswerError as err:
+        print(f'resume-approval: {err}', file=sys.stderr)
+        return 2
+    print(f"approved {len(done['approved'])} · sonnet {len(done['sonnet'])} · denied {len(done['denied'])} · "
+          f"still waiting {len(done['left'])}")
+    return 0
+
+
+def cmd_wake(args):
+    if args.done:
+        if not batches.wake_done(args.done, now=args.now):
+            print(f'resume-approval: no wake owed for {args.done}', file=sys.stderr)
+            return 2
+        return 0
+    wakes = batches.pending_wakes()
+    if args.json:
+        print(json.dumps(wakes, ensure_ascii=False, indent=1))
+    for wake in ([] if args.json else wakes):
+        print(f"{wake['batch']} {wake['session']} | {wake['text']}")
     return 0
 
 
@@ -186,6 +291,27 @@ def build_parser():
     p = sub.add_parser('log', parents=[common], help='the newest decisions with their figures (read only)')
     p.add_argument('--last', type=int, default=50, help='how many decisions to print (newest last)')
     p.set_defaults(func=cmd_log)
+    p = sub.add_parser('batch', parents=[common], help='one ask-queue item per project for the waiting targets')
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(func=cmd_batch)
+    p = sub.add_parser('list', parents=[common], help='the open batches and the targets that belong to none')
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(func=cmd_list)
+    p = sub.add_parser('show', parents=[common], help='one batch with fresh figures')
+    p.add_argument('batch', metavar='BATCH', help='the batch id (the id of its ask-queue item)')
+    p.add_argument('--dialog', action='store_true', help="print the text and options of his dialog")
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(func=cmd_show)
+    p = sub.add_parser('answer', parents=[common], help='record his choice for the sessions of a batch')
+    p.add_argument('batch', metavar='BATCH')
+    p.add_argument('--approve', nargs='+', metavar='ID', help='sessions he approved')
+    p.add_argument('--deny', nargs='+', metavar='ID', help='sessions he refused')
+    p.add_argument('--sonnet', nargs='+', metavar='ID', help='sessions to resume on Sonnet (sonnet_path must be on)')
+    p.set_defaults(func=cmd_answer)
+    p = sub.add_parser('wake', parents=[common], help='the [reanudación] wakes owed to questions sessions')
+    p.add_argument('--done', metavar='BATCH', help='mark the wake of this batch as sent')
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(func=cmd_wake)
     return parser
 
 

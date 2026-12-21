@@ -46,11 +46,11 @@ runs (`fallback-mode run add`), one task group per run, reviewed by the supervis
 
 ## 4. Batch and dialog
 
-- [ ] 4.1 `ask-queue add --resume` (presentable at once, outside the partial-batch window; `ask-queue-prompt` and the
+- [x] 4.1 `ask-queue add --resume` (presentable at once, outside the partial-batch window; `ask-queue-prompt` and the
   ask gate allow it in the questions session).
-- [ ] 4.2 `resume-approval batch`: one open item per project (`--key resume-approval:<project>`), updated text;
+- [x] 4.2 `resume-approval batch`: one open item per project (`--key resume-approval:<project>`), updated text;
   questions-session wake text; desktop notification; `fallback_questions_project`; `list`.
-- [ ] 4.3 `resume-approval show <batch> --dialog` (D5 text and choices, groups of 4 for «Elegir cuáles») and
+- [x] 4.3 `resume-approval show <batch> --dialog` (D5 text and choices, groups of 4 for «Elegir cuáles») and
   `answer <batch> --approve/--deny/--sonnet`.
 
 ## 5. Callers (D7)

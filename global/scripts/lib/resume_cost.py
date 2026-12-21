@@ -42,6 +42,9 @@ DEFAULTS = {
     'ask_from_pct': 5,
     'burst_tokens': 500000,
     'burst_window_min': 15,
+    # The «Pasarlas a Sonnet» path of the dialog (D5). It stays off until task 0.1 settles how a session that resumes
+    # on another model behaves: off, the dialog offers approve and deny only and `answer --sonnet` is refused.
+    'sonnet_path': False,
 }
 # A project name or null: where a batch goes when its project has no questions session (used by the batch, group 4).
 FALLBACK_QUESTIONS_PROJECT = None

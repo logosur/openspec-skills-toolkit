@@ -11,5 +11,6 @@
   "ask_from_tokens": 200000,
   "ask_from_pct": 5,
   "burst_tokens": 500000,
-  "burst_window_min": 15
+  "burst_window_min": 15,
+  "sonnet_path": false
 }

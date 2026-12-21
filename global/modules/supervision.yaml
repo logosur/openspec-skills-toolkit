@@ -105,6 +105,7 @@ files:
   - {src: global/scripts/lib/resume_cost.py, dest: scripts/lib/resume_cost.py, mode: "0755"}
   - {src: global/scripts/lib/resume_calibration.py, dest: scripts/lib/resume_calibration.py, mode: "0755"}
   - {src: global/scripts/lib/resume_ledger.py, dest: scripts/lib/resume_ledger.py, mode: "0755"}
+  - {src: global/scripts/lib/resume_batch.py, dest: scripts/lib/resume_batch.py, mode: "0755"}
   - {src: global/scripts/handoff-guard, dest: scripts/handoff-guard, mode: "0755"}
   - {src: global/scripts/app-relaunch, dest: scripts/app-relaunch, mode: "0755"}
   - {src: global/rules/proyectos-en-pausa.md, dest: rules/proyectos-en-pausa.md}

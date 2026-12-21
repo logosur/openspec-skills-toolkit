@@ -842,6 +842,13 @@ class AskGateDetachOnceTest(TitlesBase):
         self.assertEqual(self.ask(), '')
         self.assertEqual(self.decisions(), ['allow-mailbox', 'allow-mailbox', 'deny-mailbox-attached', 'allow-mailbox'])
 
+    def test_the_resume_approval_dialog_is_allowed_in_the_questions_session(self):
+        self.take_lock()
+        self.box()
+        text = '¿Reanudo las 3 sesiones paradas de demo? Gastarían unos 420 mil tokens (31 % del límite de 5 horas).'
+        self.assertEqual(self.ask(question=text), '')
+        self.assertEqual(self.decisions(), ['allow-mailbox'])
+
     def test_recognised_by_title_without_a_lock_is_denied_once_too(self):
         self.box(spawnedFrom={'sessionId': 'local_old'})
         self.assertIn('todavía cuelgas de la sesión local_old', self.reason(self.ask()))

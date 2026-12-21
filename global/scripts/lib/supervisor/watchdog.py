@@ -269,6 +269,20 @@ def record_plan_reading():
         pass
 
 
+def resume_batch_lines():
+    """The `RESUME-WAKE` lines of the approval batches (change resume-cost-approval, D5): at every tick the pending
+    approvals are brought into the ask-queue of their project and a batch whose questions session still has to be
+    woken is named, with the text to send. Nothing when the piece is off or the library is absent; never raises."""
+    try:
+        lib = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import resume_batch
+        return resume_batch.tick_lines()
+    except Exception:
+        return []
+
+
 def cmd_watchdog_with_nudge(args):
     if providers.machine_standby():
         # a standby machine only reports: no wake-up, no desktop notice, no rename of the remote copies
@@ -287,6 +301,9 @@ def cmd_watchdog_with_nudge(args):
     if lines:
         print('\n'.join(lines))
     record_plan_reading()   # after its own output: a reading never changes the watchdog's contract
+    batch_lines = resume_batch_lines()
+    if batch_lines:
+        print('\n'.join(batch_lines))
     try:
         titles.watchdog_sync()   # `titles --fix`: it never changes the watchdog's output contract or exit code
     except Exception as err:
