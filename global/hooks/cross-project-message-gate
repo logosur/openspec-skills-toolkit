@@ -1139,10 +1139,15 @@ RESUME_WAKE_PREFIX = "[reanudación]"   # what the resume-approval batch writes 
 
 
 def wrapped_text(text: str) -> str:
-    """The text without a leading `<cross-session-message ...>` tag: a notice reaches the hooks wrapped in it, and the
-    check for the batch's own wake reads what is inside."""
-    return re.sub(r"^\s*<cross-session-message\b[^>]*>\s*", "", text or "")
-RESUME_NOTIFY_EVERY_S = 3600
+    """The sender's text of `text` read by the strict reader of a message from another session (`session_message`): a
+    received notice comes wrapped in a `<cross-session-message>` tag and the check for the batch's own wake reads inside
+    it. A frame that is not exactly one message reads as empty text, so it is never the batch's wake."""
+    try:
+        import session_message
+    except ImportError:
+        return (text or "").lstrip()
+    inner = session_message.unframed(text or "")
+    return "" if inner is None else inner.lstrip()
 
 
 def resume_approval_enabled() -> bool:

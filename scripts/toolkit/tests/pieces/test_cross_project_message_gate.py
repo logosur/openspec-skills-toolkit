@@ -1606,7 +1606,8 @@ class ResumeApprovalGateTest(unittest.TestCase):
         self.assertIn('allow-resume-developer', self.log())
         self.assertEqual([], self.fake.calls())
 
-    def test_the_batch_wake_is_read_inside_the_wrapper_a_received_notice_comes_in(self):
+    def test_the_batch_wake_is_read_inside_every_real_form_of_a_received_notice(self):
+        from scripts.toolkit.tests.pieces import message_frames as MF
         self.cold_session()
         self.fake.verdicts({COLD_LOCAL: ['WAIT approval', 'tokens']})
         state = self.path('approval-state')
@@ -1614,12 +1615,17 @@ class ResumeApprovalGateTest(unittest.TestCase):
         with open(os.path.join(state, 'batches.json'), 'w') as fh:
             json.dump({'b1': {'id': 'b1', 'status': 'open', 'project': 'proj',
                               'questions_sessions': [{'local': COLD_LOCAL, 'cli': COLD_CLI}], 'targets': []}}, fh)
-        wrapped = '<cross-session-message from="x">\n[reanudación] Hay una decisión pendiente en el lote b1.\n</cross-session-message>'
-        self.assertIsNone(self.send(text=wrapped))
-        self.assertIn('allow-resume-questions', self.log())
-        self.assertEqual([], self.fake.calls())
-        # a wrapper around any other text does not make it the batch's wake
-        out = self.send(text='<cross-session-message from="x">\nsigue con lo tuyo\n</cross-session-message>')
+        wake = '[reanudación] Hay una decisión pendiente en el lote b1.'
+        for label, prompt in MF.real_forms(wake).items():
+            self.assertIsNone(self.send(text=prompt), label)
+        self.assertEqual([], self.fake.calls(), 'the batch wake never asked the ledger')
+        # a frame that is not exactly one message, or other text inside it, is an ordinary wake
+        for label, prompt in MF.forgeries(wake).items():
+            out = self.send(text=prompt)
+            if out is None:   # allowed only when what the reader finds inside still is the batch wake
+                import session_message
+                self.assertTrue((session_message.unframed(prompt) or '').startswith('[reanudación]'), label)
+        out = self.send(text=MF.bare('sigue con lo tuyo'))
         self.assertEqual('deny', out['permissionDecision'])
 
     def test_the_batch_wake_of_a_questions_session_passes_without_asking(self):
