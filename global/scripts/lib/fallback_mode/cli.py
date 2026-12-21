@@ -105,7 +105,7 @@ def cmd_tick(args, cfg, now):
                     # a provider waiting out a latch, or (in a `providers` chain) unconfigured or without its
                     # credential, is not asked
                     if entry['status'] == 'latched' or (C.explicit(cfg) and entry['status'] in (
-                            'not_configured', 'no_credential')):
+                            'not_configured', 'no_credential', 'no_base_url')):
                         continue
                     oks[entry['name']] = provider.check(C.for_provider(cfg, entry['name']))['ok']
                     probed = True
@@ -162,7 +162,7 @@ def cmd_tick(args, cfg, now):
 
 def provider_rows(cfg: dict, st: dict, now: float) -> list[dict]:
     """Every provider of the chain in order with its one state: `ok`, `out of credit since <time>, retry <time>`,
-    `no credential (skipped)`, `not answering` or `not configured` (design D7), and `credential rejected` while a
+    `no credential (skipped)`, `no base URL (skipped)`, `not answering` or `not configured` (design D7), and `credential rejected` while a
     rejection of a chain's provider stands."""
     entries = chain.states(cfg, st, now)
     if C.explicit(cfg):
@@ -325,8 +325,18 @@ def systemctl(*argv):
 
 def provider_credential_checks(pcfg: dict, report) -> None:
     """The base URL and credential checks of one provider (`pcfg` is `config.for_provider`'s); `report` prints a line."""
-    report(bool(C.provider_base_url(pcfg['provider'])), 'provider base URL configured' if C.provider_base_url(pcfg['provider']) else
-           'no provider base URL is configured (provider.base_url): no run can start')
+    info = C.base_url_info(pcfg['provider'])
+    if info['variable']:
+        # The URL is not a secret, but where it comes from is said by the variable's name, never by a value.
+        report(bool(info['url']), (f'provider base URL configured, read from the variable {info["variable"]} of the '
+                                   'credential file' if info['url'] else
+                                   f'no provider base URL: {info["problem"]} (provider.auth.base_url_env): no run can '
+                                   'start on this provider'))
+    else:
+        report(bool(info['url']), 'provider base URL configured, read from provider.base_url' if info['url'] else
+               'no provider base URL is configured (provider.base_url): no run can start')
+    if info['trimmed']:
+        report(True, 'the base URL ended in /v1: it is dropped, because the CLI adds /v1/messages itself')
     leftover = (C._raw_nested().get('provider') or {}) if not C.explicit(pcfg) else {}
     leftover = leftover.get('auth_token') if isinstance(leftover, dict) else None
     if leftover is not None:
@@ -440,6 +450,8 @@ def cmd_doctor(args, cfg, now):
             answering = provider.probe(health) if health else None
             if entry['status'] == 'no_credential':
                 line(False, f'no credential, skipped: {entry["why"]}', fails=False)
+            elif entry['status'] == 'no_base_url':
+                line(False, f'no base URL, skipped: {entry["why"]}', fails=False)
             elif entry['status'] == 'not_configured':
                 line(False, 'not configured (it needs a base URL and a model)', fails=False)
             elif health:
@@ -448,7 +460,8 @@ def cmd_doctor(args, cfg, now):
                      fails=False)
             else:
                 line(True, 'health URL not configured: known by its runs')
-            if entry['status'] not in ('no_credential', 'not_configured') and entry['name'] not in rejecting \
+            if entry['status'] not in ('no_credential', 'no_base_url', 'not_configured') \
+                    and entry['name'] not in rejecting \
                     and (answering is None or answering or not needed):
                 usable.append(entry['name'])
         report(bool(usable), f'at least one reserve provider is usable ({", ".join(usable) or "none"})')
@@ -582,7 +595,7 @@ def prepare_immediate_run(cfg, now):
         probed = False
         for entry in chain.states(cfg, new, now):
             if entry['status'] == 'latched' or (C.explicit(cfg) and entry['status'] in (
-                    'not_configured', 'no_credential')):
+                    'not_configured', 'no_credential', 'no_base_url')):
                 continue
             oks[entry['name']] = provider.check(C.for_provider(cfg, entry['name']))['ok']
             probed = True

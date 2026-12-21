@@ -44,6 +44,7 @@ CONFIG_FILE = REPO_ROOT / 'global/config/fallback-mode.json'
 if LIB not in sys.path:
     sys.path.insert(0, LIB)
 
+from fallback_mode import chain as CH  # noqa: E402
 from fallback_mode import config as C  # noqa: E402
 from fallback_mode import decide as D  # noqa: E402
 from fallback_mode import notify as N  # noqa: E402
@@ -10658,7 +10659,7 @@ class ConfigTests(Base):
         provider = C.load()['provider']
         for key in ('base_url', 'health_url', 'service', 'model', 'model_small'):
             self.assertEqual(provider[key], '', key)
-        self.assertEqual(provider['auth'], {'token_file': '', 'token_env': ''})
+        self.assertEqual(provider['auth'], {'token_file': '', 'token_env': '', 'base_url_env': ''})
         self.assertNotIn('auth_token', provider)
         self.assertNotIn('auth_token', json.dumps(CONFIG_FILE.read_text()))
         self.assertEqual(C.base_url(C.load()), '')
@@ -10666,13 +10667,17 @@ class ConfigTests(Base):
     def test_config_a_provider_entry_of_the_wrong_shape_keeps_the_default(self):
         default = C.DEFAULTS['provider']
         for key, bad in (('base_url', 3), ('health_url', ['x']), ('model_small', None), ('service', True),
-                         ('auth', 'file'), ('auth', {'token_file': 1, 'token_env': ['X']})):
+                         ('auth', 'file'), ('auth', {'token_file': 1, 'token_env': ['X']}),
+                         ('auth', {'base_url_env': 7})):
             with self.subTest(key=key, bad=bad):
                 self.set_config({'enabled': True, 'provider': {key: bad}})
                 got = C.load()['provider']
                 self.assertEqual(got[key], default[key])
         self.set_config({'provider': {'auth': {'token_file': '/synthetic/token', 'token_env': 'RESERVE_TOKEN'}}})
-        self.assertEqual(C.load()['provider']['auth'], {'token_file': '/synthetic/token', 'token_env': 'RESERVE_TOKEN'})
+        self.assertEqual(C.load()['provider']['auth'], {'token_file': '/synthetic/token', 'token_env': 'RESERVE_TOKEN',
+                                                        'base_url_env': ''})
+        self.set_config({'provider': {'auth': {'base_url_env': 'RESERVE_URL'}}})
+        self.assertEqual(C.load()['provider']['auth']['base_url_env'], 'RESERVE_URL')
 
     def test_config_the_full_example_has_the_new_shape_and_synthetic_values(self):
         """examples/override-full/config/fallback-mode.json: every key is one the module knows (each `providers` entry
@@ -12066,6 +12071,58 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         self.assertIn('default', out.stderr)
 
 
+    def env_file(self, name, url=None, token='synthetic-gw-credential'):
+        """An env file with the credential line and, when `url` is not None, the URL line."""
+        path = os.path.join(self.tmp, name)
+        with open(path, 'w') as fh:
+            fh.write(f'RESERVE_TOKEN={token}\n' + (f'export RESERVE_URL="{url}"\n' if url is not None else ''))
+        os.chmod(path, 0o600)
+        return path
+
+    def gateway(self, name, path, **over):
+        return dict({'name': name, 'health_url': self.server.url, 'model': f'{name}:big',
+                     'auth': {'token_file': path, 'token_env': 'RESERVE_TOKEN', 'base_url_env': 'RESERVE_URL'}}, **over)
+
+    def test_base_url_env_launcher_gives_the_cli_the_variables_url_without_its_v1(self):
+        base = f'http://127.0.0.1:{self.server.server.server_address[1]}'
+        path = self.env_file('gw.env', url=base + '/gw/v1/')
+        self.set_config({'enabled': True, 'providers': [self.gateway('gw', path, base_url='https://config.invalid')]})
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        call = self.fake_call()
+        self.assertEqual(call['env']['ANTHROPIC_BASE_URL'], base + '/gw')   # the CLI adds /v1/messages itself
+        self.assertEqual(call['env']['ANTHROPIC_AUTH_TOKEN'], 'synthetic-gw-credential')
+        settings = json.loads(call['argv'][call['argv'].index('--settings') + 1])
+        self.assertIn(B._host(base), settings['sandbox']['network']['allowedDomains'])   # the sandbox allows that host
+        self.assertNotIn('config.invalid', json.dumps(settings))
+
+    def test_base_url_env_launcher_passes_over_a_provider_whose_variable_is_missing(self):
+        base = f'http://127.0.0.1:{self.server.server.server_address[1]}'
+        self.set_config({'enabled': True, 'providers': [
+            self.gateway('alpha', self.env_file('alpha.env'), base_url=base + '/never'),   # no URL line: no fallback
+            self.gateway('beta', self.env_file('beta.env', url=base + '/beta/v1'))]})
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        call = self.fake_call()
+        self.assertEqual(call['argv'][:2], ['--model', 'beta:big'])
+        self.assertEqual(call['env']['ANTHROPIC_BASE_URL'], base + '/beta')
+
+    def test_base_url_env_launcher_refuses_to_start_without_the_url_and_never_prints_the_credential(self):
+        path = self.env_file('gw.env')   # the credential line only
+        self.set_config({'enabled': True, 'provider': dict(self.gateway('gw', path), base_url='')})
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn('RESERVE_URL', out.stderr)
+        self.assertNotIn('synthetic-gw-credential', out.stdout + out.stderr)
+        self.assertFalse(os.path.exists(self.output))   # the CLI never started
+
+    def test_base_url_env_launcher_without_the_field_keeps_the_configured_url_as_before(self):
+        base = f'http://127.0.0.1:{self.server.server.server_address[1]}'
+        out = self.run_launcher('-p', 'hi')   # the single-provider shape set up for the class
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(self.fake_call()['env']['ANTHROPIC_BASE_URL'], base)
+
+
 class ProviderChainRedactTests(Base):
     """R6: in a reserve process only the credential of the selected provider is known to the gate's redaction."""
 
@@ -12087,6 +12144,126 @@ class ProviderChainRedactTests(Base):
             self.assertIsNone(RED.token_file(cfg))   # an unknown name selects nothing: no token is ever guessed
         with mock.patch.dict(os.environ, {RED.PROVIDER_VAR: 'beta'}):
             self.assertIsNone(RED.token_file(cfg))   # outside a reserve process the variable means nothing
+
+
+class ProviderBaseUrlEnvTests(ProviderChainRunBase):
+    """`auth.base_url_env`: the base URL comes from a variable of the credential file, normalised like `base_url`."""
+
+    URL_LINE = 'RESERVE_URL'
+
+    def env_file(self, name='reserve.env', lines=None):
+        path = os.path.join(self.tmp, name)
+        with open(path, 'w') as fh:
+            fh.write('\n'.join(lines if lines is not None else
+                              ['RESERVE_TOKEN=synthetic-reserve-credential', 'RESERVE_URL=https://gw.example/api/v1']) + '\n')
+        os.chmod(path, 0o600)
+        return path
+
+    def gateway(self, name='gw', path=None, **auth):
+        path = path or self.env_file()
+        return {'name': name, 'base_url': 'https://config.example/anthropic', 'model': f'{name}:model',
+                'auth': dict({'token_file': path, 'token_env': 'RESERVE_TOKEN', 'base_url_env': self.URL_LINE}, **auth)}
+
+    def test_base_url_env_the_variable_replaces_base_url(self):
+        info = C.base_url_info(self.gateway())
+        self.assertEqual((info['url'], info['source'], info['variable'], info['problem']),
+                         ('https://gw.example/api', 'variable', 'RESERVE_URL', None))
+        self.assertEqual(C.provider_base_url(self.gateway()), 'https://gw.example/api')
+        self.set_config({'enabled': True, 'providers': [self.gateway()]})
+        self.assertEqual(C.base_url(C.load()), 'https://gw.example/api')   # what a queued run checks
+
+    def test_base_url_env_the_url_is_trimmed_of_spaces_slashes_and_a_final_v1(self):
+        cases = (('https://x.example/v1', 'https://x.example', True), ('https://x.example/v1/', 'https://x.example', True),
+                 ('  "https://x.example/api/v1//"  ', 'https://x.example/api', True),
+                 ('https://x.example/api/', 'https://x.example/api', False),
+                 ('https://x.example/apiv1', 'https://x.example/apiv1', False),
+                 ('https://x.example/v1/chat', 'https://x.example/v1/chat', False))
+        for raw, expected, trimmed in cases:
+            with self.subTest(raw=raw):
+                path = self.env_file(lines=['RESERVE_TOKEN=synthetic-reserve-credential', f'export RESERVE_URL={raw}'])
+                info = C.base_url_info(self.gateway(path=path))
+                self.assertEqual((info['url'], info['trimmed']), (expected, trimmed))
+                # a hand-written base_url is treated the same way
+                info = C.base_url_info({'base_url': raw.strip().strip('"')})
+                self.assertEqual((info['url'], info['source'], info['trimmed']), (expected, 'config', trimmed))
+
+    def test_base_url_env_a_variable_that_gives_no_url_skips_the_provider_and_the_chain_goes_on(self):
+        good = self.env_file('good.env')
+        bad_files = {
+            'absent': self.env_file('absent.env', ['RESERVE_TOKEN=synthetic-reserve-credential']),
+            'empty': self.env_file('empty.env', ['RESERVE_TOKEN=synthetic-reserve-credential', 'RESERVE_URL=']),
+            'not a url': self.env_file('word.env', ['RESERVE_TOKEN=synthetic-reserve-credential', 'RESERVE_URL=gw']),
+            'credentials in it': self.env_file('userinfo.env', [
+                'RESERVE_TOKEN=synthetic-reserve-credential', 'RESERVE_URL=https://user:synthetic-pass@gw.example/v1']),
+            'file missing': os.path.join(self.tmp, 'no-such.env')}
+        for why, path in bad_files.items():
+            with self.subTest(why):
+                self.set_config({'enabled': True, 'providers': [self.gateway('alpha', path), self.gateway('beta', good)]})
+                cfg = C.load()
+                entries = {e['name']: e for e in CH.states(cfg, {}, NOW)}
+                self.assertEqual(entries['alpha']['status'], 'no_base_url')
+                self.assertEqual(CH.describe(entries['alpha'], str), 'no base URL (skipped)')
+                self.assertEqual(C.provider_base_url(entries['alpha']['provider']), '')   # never base_url as a fallback
+                self.assertNotIn('synthetic-', entries['alpha']['why'])
+                self.assertEqual(CH.pick(cfg, {}, NOW)['name'], 'beta')
+        # when it is the only one, nothing can be picked and the work does not end "blocked credential"
+        self.set_config({'enabled': True, 'providers': [self.gateway('alpha', bad_files['absent'])]})
+        cfg = C.load()
+        self.assertIsNone(CH.pick(cfg, {}, NOW))
+        self.assertFalse(CH.credential_blocked(CH.states(cfg, {}, NOW)))
+
+    def test_base_url_env_the_credential_variable_is_never_read_as_a_url(self):
+        info = C.base_url_info(self.gateway(base_url_env='RESERVE_TOKEN'))
+        self.assertEqual(info['url'], '')
+        self.assertIn('credential variable', info['problem'])
+        info = C.base_url_info(self.gateway(base_url_env='not a name'))
+        self.assertEqual((info['url'], info['problem']), ('', 'auth.base_url_env is not a variable name'))
+
+    def test_base_url_env_without_the_field_everything_is_as_before(self):
+        entry = {'name': 'plain', 'base_url': 'https://plain.example/anthropic', 'model': 'plain:model',
+                 'auth': {'token_file': self.env_file(), 'token_env': 'RESERVE_TOKEN'}}
+        info = C.base_url_info(entry)
+        self.assertEqual((info['url'], info['source'], info['variable'], info['problem']),
+                         ('https://plain.example/anthropic', 'config', '', None))
+        self.set_config({'enabled': True, 'providers': [entry]})
+        cfg = C.load()
+        self.assertEqual(C.provider_named(cfg, 'plain')['auth']['base_url_env'], '')
+        self.assertEqual(CH.pick(cfg, {}, NOW)['name'], 'plain')
+        self.assertEqual(C.base_url_info({})['url'], '')   # no URL at all stays "not configured"
+        self.set_config({'enabled': True, 'providers': [dict(entry, base_url='')]})
+        self.assertEqual(CH.states(C.load(), {}, NOW)[0]['status'], 'not_configured')
+
+    def doctor(self):
+        self.install_launcher()
+        self.run_cli('tick')
+        return self.run_cli('doctor')
+
+    def test_base_url_env_status_and_doctor_say_where_the_url_comes_from_and_never_show_the_credential(self):
+        self.account(usage=usage_answer(five=90))
+        skipped = self.env_file('skipped.env', ['RESERVE_TOKEN=synthetic-skipped-credential'])
+        self.set_config({'enabled': True, 'providers': [self.gateway('alpha', skipped), self.gateway('beta')]})
+        out = self.doctor()
+        shown = out.stdout + out.stderr
+        self.assertEqual(out.returncode, 0, shown)   # one provider short of its URL does not fail it
+        self.assertIn('ok    [beta] provider base URL configured, read from the variable RESERVE_URL', shown)
+        self.assertIn('ok    [beta] the base URL ended in /v1: it is dropped', shown)
+        self.assertIn('warn  [alpha] no provider base URL: the token file has no line for the variable RESERVE_URL', shown)
+        self.assertIn('warn  [alpha] no base URL, skipped', shown)
+        self.assertIn('at least one reserve provider is usable (beta)', shown)
+        text = self.run_cli('status').stdout + self.run_cli('status', '--json').stdout
+        self.assertIn('alpha no base URL (skipped)', text)
+        self.assertIn('| beta ok', text)
+        self.assertIn('"status": "no_base_url"', text)
+        for secret in ('synthetic-reserve-credential', 'synthetic-skipped-credential'):
+            self.assertNotIn(secret, shown + text)
+
+    def test_base_url_env_doctor_of_a_hand_written_base_url_says_it_was_trimmed(self):
+        self.account(usage=usage_answer(five=90))
+        self.set_config({'enabled': True, 'providers': [dict(self.entry('plain'), base_url='https://plain.example/v1/')]})
+        shown = self.doctor().stdout
+        self.assertIn('read from provider.base_url', shown)
+        self.assertIn('the base URL ended in /v1: it is dropped', shown)
+        self.assertNotIn('variable', shown.split('read from provider.base_url')[0].split('plain]')[-1])
 
 
 class RunClockTests(ProviderChainRunBase):
