@@ -146,10 +146,19 @@ with the launcher's credential file. None opens the user's opencode or codex con
 
 ## 9. Verification — after 8
 
-- [ ] 9.1 The suite in the cloud. Check: green for the commit to be merged.
-- [ ] 9.2 One real queued run with an open model through the installed module, in a scratch project. Check: a reviewed
+- [x] 9.1 The suite in the cloud. Check: green for the commit to be merged.
+  Result: the whole suite for a32e5363 in the cloud, 6,479 tests, 0 failures.
+- [x] 9.2 One real queued run with an open model through the installed module, in a scratch project. Check: a reviewed
   commit in quarantine, `status` with the provider that served it, no trace of the credential, no process left.
-- [ ] 9.3 A pass-on between engines with a made-up key in the opencode entry. Check: `rejected_by` names it and the next
+  Result: installed 26d123ad; one queued run with `kimi-k3.1-pro`: 3 failing tests fixed, the check green, one commit in
+  quarantine with the developer's identity, the branch not moved; `status` and `run result` name the provider and its
+  usage (15 steps); the credential's value was not found in 6,324 files of state, logs and scratch; no client process
+  left.
+- [x] 9.3 A pass-on between engines with a made-up key in the opencode entry. Check: `rejected_by` names it and the next
   provider serves the run.
-- [ ] 9.4 `VERIFY.md` with the evidence for each requirement, and what stayed unverified. Check: every OE1 to OE17 has a
+  Result: with a made-up key in an opencode entry placed first, `rejected_by` names it and the next provider, of the
+  Claude engine, served the run.
+- [x] 9.4 `VERIFY.md` with the evidence for each requirement, and what stayed unverified. Check: every OE1 to OE17 has a
   line.
+  Result: `VERIFY.md` has one row per requirement with the tests that cover it and what is not verified for real (a
+  credit refusal by an opencode provider; a long run that needs compaction).
