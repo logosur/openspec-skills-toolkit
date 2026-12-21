@@ -97,7 +97,9 @@ def one_start(opencode, work, first_event_s, run_s):
     env = {'PATH': '/usr/bin:/bin', 'HOME': dirs['home'], 'XDG_CONFIG_HOME': dirs['config'],
            'XDG_DATA_HOME': dirs['data'], 'XDG_CACHE_HOME': dirs['cache'], 'XDG_STATE_HOME': dirs['state'],
            'OPENCODE_CONFIG': conf, 'OPENCODE_DISABLE_PROJECT_CONFIG': '1', 'OPENCODE_DISABLE_AUTOUPDATE': '1',
-           'OPENCODE_DISABLE_MODELS_FETCH': '1', 'PROBE_KEY': 'sk-madeup-0000'}
+           'OPENCODE_DISABLE_MODELS_FETCH': '1',
+           # The launcher turns the watcher off too: without inotify instances left it hangs every start.
+           'OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER': '1', 'PROBE_KEY': 'sk-madeup-0000'}
     t0 = time.monotonic()
     proc = subprocess.Popen([opencode, 'run', '--pure', '--format', 'json', '--title', 'probe', '--dir', dirs['repo'],
                              'Say ok.'], env=env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
