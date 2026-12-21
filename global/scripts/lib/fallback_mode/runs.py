@@ -250,7 +250,9 @@ def add(cwd: str, brief_file: str, check: str, label: str, immediate: bool, cfg:
         raise RunError(f'fallback-mode: unknown tier {tier!r}; use main or small')
     if not _provider_ready(cfg):
         # No base URL, no run: the work would fail at the launcher and the piece would look done with nothing done.
-        raise RunError('fallback-mode: no provider base URL is configured (provider.base_url); no run was queued')
+        # The URL may come from a variable of the credential file (`auth.base_url_env`), so both sources are named.
+        raise RunError('fallback-mode: no provider base URL is configured (provider.base_url or '
+                       'provider.auth.base_url_env); no run was queued')
     try:
         with open(brief_file) as fh:
             brief = fh.read()

@@ -11,6 +11,7 @@ from __future__ import annotations
 import fcntl
 import fnmatch
 import glob
+import hashlib
 import json
 import os
 import re
@@ -529,10 +530,53 @@ def switch_message(tool, tool_input):
     return bool(account) and isinstance(text, str) and text.lstrip().startswith(account)
 
 
+def switch_task_name(prompt):
+    """'resume' or 'revive' when the prompt is an app task at work on an account switch: the one that resumes the
+    sessions, or the one that wakes supervisors while a switch waits for its rescue. Both tasks belong to
+    `account-switch`, which says their ids and whether a rescue is due. Any doubt answers '': the prompt is then held
+    as any other."""
+    match = SCHEDULED_TASK.match(prompt)
+    if not match:
+        return ''
+    path = reader.account_switch_path()
+    if not os.path.isfile(path):
+        return ''
+    try:
+        switch = reader.load_account_switch(path)
+        if match.group(1) == switch.TASK_ID:
+            return 'resume'
+        if match.group(1) == switch.REVIVE_TASK_ID and switch.rescue_due() is not None:
+            return 'revive'
+    except Exception:
+        log_exception()
+    return ''
+
+
 def switch_task(prompt):
-    """Whether the prompt is an app task at work on an account switch: the one that resumes the sessions, or the one
-    that wakes supervisors while a switch waits for its rescue. Both tasks belong to `account-switch`, which says
-    their ids and whether a rescue is due. Any doubt answers False: the prompt is then held as any other."""
+    """Whether the prompt is one of the account-switch tasks at work on a switch."""
+    return bool(switch_task_name(prompt))
+
+
+def remember_switch_task(payload):
+    """A prompt given outside any episode may name the resume task or the revive task on a rescue; if the episode
+    enters before the turn's first call, that session is still the switch's (no notice and no budget). Keep the task
+    identity in the session record until the episode marks the turn."""
+    prompt = payload.get('prompt')
+    if not isinstance(prompt, str):
+        return
+    task = switch_task_name(prompt.lstrip())
+    if not task:
+        return
+    with session_store(payload.get('session_id') or 'unknown') as record:
+        record['switch_pending'] = task
+
+
+def revival_task(prompt):
+    """Whether the prompt opens the app task that revives dead supervisors, as the installed `account-switch` declares
+    it (`REVIVE_TASK_ID`, the same source `switch_task` trusts). The task's session lives in no project, so the cwd
+    says nothing here, and its turn is the one that plans and sends every revival and archives the task's own earlier
+    runs; without it a dead supervisor stays stopped for a whole episode even when its project stays on the plan. Any
+    doubt answers False: the prompt is then held as any other."""
     match = SCHEDULED_TASK.match(prompt)
     if not match:
         return False
@@ -541,12 +585,149 @@ def switch_task(prompt):
         return False
     try:
         switch = reader.load_account_switch(path)
-        if match.group(1) == switch.TASK_ID:
-            return True
-        return match.group(1) == switch.REVIVE_TASK_ID and switch.rescue_due() is not None
+        return match.group(1) == getattr(switch, 'REVIVE_TASK_ID', None)
     except Exception:
         log_exception()
         return False
+
+
+def revive_settings():
+    """(`marker`, `valid_s`) of the supervision piece: the marker every wake-up text of `supervisor-lock revive`
+    carries, and how long the plan that names a wake stays valid."""
+    cfg = load_checked('supervision', {'supervisor_revive_marker': '[reanimar supervisora]',
+                                       'supervisor_revive_valid_s': 1800})
+    marker = cfg.get('supervisor_revive_marker')
+    valid = cfg.get('supervisor_revive_valid_s')
+    return (marker if isinstance(marker, str) and marker.strip() else '',
+            valid if isinstance(valid, (int, float)) and not isinstance(valid, bool) and valid > 0 else 1800.0)
+
+
+def revive_plan_path():
+    """Where `supervisor-lock revive` wrote the plan of its wakes; the cross-project message gate reads the same
+    file, so one plan says the same to both."""
+    return os.path.expanduser(os.environ.get('CROSS_PROJECT_GATE_REVIVE') or '~/.claude/supervisor/revive.json')
+
+
+def planned_entry(text, now, to, episode, since):
+    """(key, entry) of the plan entry of `revive.json` that names `text` for `to` (its app session id or its CLI
+    session id; any target when None), or None. The plan decides, never the text alone: a marker another session
+    could type is no wake-up without an entry behind it, with its digest, its clock and the episode it was planned in
+    (the number and the start: a plan of another episode, or of none, wakes nobody here). A prompt that delivers the
+    message wraps it, so every text from a marker onwards counts as the message; a send carries the planned text as
+    it is. The key says the plan: the same text planned again has another `planned_at`."""
+    marker, valid = revive_settings()
+    if not marker or not isinstance(text, str) or marker not in text:
+        return None
+    try:
+        with open(revive_plan_path()) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    candidates = {text.strip()}
+    index = text.find(marker)
+    while index != -1:
+        candidates.add(text[index:].strip())
+        index = text.find(marker, index + 1)
+    digests = {hashlib.sha256(candidate.encode('utf-8')).hexdigest() for candidate in candidates}
+    for entry in data.values():
+        if not isinstance(entry, dict):
+            continue
+        if to is not None:
+            clis = entry.get('clis')
+            known = [entry.get('session'), entry.get('cli')] + (clis if isinstance(clis, list) else [])
+            if to not in known:
+                continue
+        if entry.get('episode') != episode or entry.get('since') != since:
+            continue
+        planned = entry.get('planned_at')
+        if not isinstance(planned, (int, float)) or isinstance(planned, bool) or not 0 <= now - planned <= valid:
+            continue
+        if entry.get('message_sha') in digests:
+            return f'{episode}:{since}:{entry["message_sha"]}:{planned}', entry
+    return None
+
+
+def planned_revival(text, now, to, episode, since):
+    """Whether `text` carries a message `supervisor-lock revive` planned for `to` in this episode in the last
+    `supervisor_revive_valid_s`: what the target of a wake-up receives."""
+    return planned_entry(text, now, to, episode, since) is not None
+
+
+SEND_RECORD_KEEP_S = 24 * 3600
+
+
+def revival_sends_path():
+    return os.path.join(paths.state_dir(), 'revival-sends.json')
+
+
+def revival_send_spent(key):
+    """Whether the planned send `key` was already let through."""
+    try:
+        with open(revival_sends_path()) as fh:
+            spent = json.load(fh)
+    except (OSError, ValueError):
+        return False
+    return isinstance(spent, dict) and key in spent
+
+
+def spend_revival_send(key, now):
+    """Records the planned send `key` as let through; False when another call had already spent it. The plan is one
+    send: without this a plan stays valid for `supervisor_revive_valid_s` and the same text could go out again."""
+    os.makedirs(paths.state_dir(), mode=0o700, exist_ok=True)
+    path = revival_sends_path()
+    with open(path + '.lock', 'a+') as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        try:
+            try:
+                with open(path) as fh:
+                    spent = json.load(fh)
+                if not isinstance(spent, dict):
+                    spent = {}
+            except (OSError, ValueError):
+                spent = {}
+            if key in spent:
+                return False
+            spent = {k: v for k, v in spent.items()
+                     if isinstance(v, (int, float)) and now - v < SEND_RECORD_KEEP_S}
+            spent[key] = now
+            fd, temporary = tempfile.mkstemp(dir=os.path.dirname(path), prefix='.sends-', suffix='.tmp')
+            try:
+                os.chmod(temporary, 0o600)
+                with os.fdopen(fd, 'w') as fh:
+                    json.dump(spent, fh, sort_keys=True)
+                    fh.write('\n')
+                os.replace(temporary, path)
+            except BaseException:
+                try:
+                    os.unlink(temporary)
+                except OSError:
+                    pass
+                raise
+            return True
+        finally:
+            fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+def planned_send_key(tool, tool_input, episode, since):
+    """The key of the plan whose wake-up text this call sends to its planned recipient in this episode, and that no
+    earlier call spent; None for any other call. It is the revival task's own send, which no other session may forge
+    (the plan says the text, the target and the episode) and which goes out once per plan."""
+    if tool != 'SendMessage' and not tool.endswith('send_message'):
+        return None
+    text = tool_input.get('message')
+    if not isinstance(text, str):
+        return None
+    found = planned_entry(text, paths.now(), message_recipient(tool, tool_input), episode, since)
+    if found is None or revival_send_spent(found[0]):
+        return None
+    return found[0]
+
+
+# The per-session marker a revival of that session sets: one wake of a dead supervisor opens a turn once per
+# supervisor and episode, exactly like the watcher signal it stands in for.
+REVIVE_SIGNAL = 'REVIVE'
 
 
 def is_human(payload, account):
@@ -567,8 +748,8 @@ def session_name(session):
 
 
 @contextmanager
-def session_record(session, episode):
-    """One locked per-session record; a new episode starts with no notice, calls or watcher markers."""
+def session_store(session):
+    """One locked per-session record: a yield of the mutable record, saved atomically at exit."""
     directory = os.path.join(paths.state_dir(), 'sessions')
     os.makedirs(directory, mode=0o700, exist_ok=True)
     path = SIG.record_path(session)
@@ -581,9 +762,7 @@ def session_record(session, episode):
                 if not isinstance(record, dict):
                     raise ValueError('session record is not an object')
             except FileNotFoundError:
-                record = None
-            if not record or record.get('episode') != episode:
-                record = {'episode': episode, 'noticed': False, 'calls': 0, 'markers': []}
+                record = {}
             yield record
             fd, temporary = tempfile.mkstemp(dir=directory, prefix='.session-', suffix='.tmp')
             try:
@@ -600,6 +779,23 @@ def session_record(session, episode):
                 raise
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+@contextmanager
+def session_record(session, episode, since=None):
+    """One locked per-session record; a new episode — another number, or the same number with another start — begins
+    with no notice, calls or watcher markers, keeping only a switch task remembered from a prompt that arrived before
+    the episode. `since` is the episode's start in the state: an episode number alone never says which episode it
+    was, because the counter of the numbers used to restart with a lost state file."""
+    with session_store(session) as record:
+        if not record or record.get('episode') != episode or (
+                since is not None and record.get('since') != since):
+            pending = record.get('switch_pending')
+            record.clear()
+            record.update({'episode': episode, 'since': since, 'noticed': False, 'calls': 0, 'markers': []})
+            if isinstance(pending, str) and pending:
+                record['switch_pending'] = pending
+        yield record
 
 
 def journal(payload, episode, now):
@@ -692,14 +888,26 @@ def prompt_decision(payload, cfg, current, now):
         raise ValueError('UserPromptSubmit prompt is not a string')
     session = payload.get('session_id') or 'unknown'
     episode = current.get('episode', 0)
+    since = current.get('since')
     stripped = prompt.lstrip()
     account = account_marker()
     if account and stripped.startswith(account):
         return
     if switch_task(stripped):
         # Its turn resumes every session the switch stopped: no notice in the middle and no hand-off budget.
-        with session_record(session, episode) as record:
-            record.update(noticed=True, calls=0, switch=True)
+        with session_record(session, episode, since) as record:
+            record.update(noticed=True, calls=0, switch=True, revival=False)
+            record.pop('switch_pending', None)
+        return
+    if revival_task(stripped):
+        # The revival task's turn plans and sends every wake of the machine and archives its own earlier runs, all
+        # inside the hand-off budget. Once it is spent, only this turn keeps its supervisor-lock calls, its look-ups
+        # and the planned sends still owed: the record says `revival` for this episode, so a session that merely sends
+        # a planned text, or asks the same things, has none of that. A session it wakes is judged by its own prompt,
+        # not by this one.
+        with session_record(session, episode, since) as record:
+            record.update(noticed=True, calls=0, switch=False, revival=True)
+            record.pop('switch_pending', None)
         return
     # The signal in the prompt's text first, then the one in the output file a task notice names: both open the
     # turn once per signal and start its budget again.
@@ -708,19 +916,32 @@ def prompt_decision(payload, cfg, current, now):
     for marker, marker_episode in signals:
         if marker_episode != episode:
             continue
-        with session_record(session, episode) as record:
+        with session_record(session, episode, since) as record:
             markers = record.setdefault('markers', [])
             if marker not in markers:
                 markers.append(marker)
-                record.update(calls=0, switch=False)   # a signal starts a turn: the budget begins again
+                record.update(calls=0, switch=False, revival=False)   # a signal starts a turn: the budget begins again
+                record.pop('switch_pending', None)
+                return
+    if planned_revival(prompt, now, session, episode, since):
+        # A wake-up of this session stands in for the signal of its watcher, which died with it: it opens a turn once
+        # per supervisor and episode, with the budget of a hand-off turn, and a second wake in the same episode is
+        # held below like any other automated prompt. A session whose project stays on the plan never comes this far:
+        # its prompts pass before the gate looks at any of this.
+        with session_record(session, episode, since) as record:
+            markers = record.setdefault('markers', [])
+            if REVIVE_SIGNAL not in markers:
+                markers.append(REVIVE_SIGNAL)
+                record.update(calls=0, switch=False, revival=False)
                 return
     if any(stripped.startswith(prefix) for prefix in cfg['held_prompt_prefixes']) or not is_human(payload, account):
         journal(payload, episode, now)
         block(f'Fallback mode is active (episode {episode}): this automated prompt is held; queue work with '
               '`fallback-mode run add` and let the session end its turn.', 'held-prompt', session)
         return
-    with session_record(session, episode) as record:
-        record.update(noticed=True, calls=0, switch=False)
+    with session_record(session, episode, since) as record:
+        record.update(noticed=True, calls=0, switch=False, revival=False)
+        record.pop('switch_pending', None)
     emit({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
                                  'additionalContext': TYPED_CONTEXT + ' ' + extra_sentence(current)}})
 
@@ -739,9 +960,19 @@ def waiting_sentence(current, cfg=None) -> str:
             'provider; nothing moves to another provider or to the plan.')
 
 
-def allowed_after_cap(tool, tool_input):
+def allowed_after_cap(tool, tool_input, record, send_key):
+    """What stays allowed once the hand-off budget is spent: the wrap-up of a turn, the stop of a session and the
+    supervisor commands, for any session; and, for the revival task's own turn only (its record says `revival` for
+    this episode), what it still owes that turn: the look-ups of the sessions it wakes and the wake-up sends
+    `supervisor-lock revive` planned and nobody spent yet (`send_key`). Archiving is not here: it counts inside the
+    budget, like any call."""
     if tool.startswith('mcp__ccd_turn__') or tool in ('mcp__ccd_session_mgmt__stop_session', 'stop_session'):
         return True
+    revival = isinstance(record, dict) and record.get('revival') is True
+    if tool in ('mcp__ccd_session_mgmt__get_session', 'mcp__ccd_session_mgmt__list_sessions'):
+        return revival
+    if send_key:
+        return revival
     if tool != 'Bash':
         return False
     command = tool_input.get('command')
@@ -881,19 +1112,33 @@ def desktop_decision(payload, cfg, current):
         raise ValueError('PreToolUse tool_input is not an object')
     session = payload.get('session_id') or 'unknown'
     episode = current.get('episode', 0)
+    since = current.get('since')
 
     def refuse(text, kind):
         deny(text, kind, session, tool)
 
     if switch_message(tool, tool_input):
         return
+    # A planned wake-up send, if this call is one: its plan and episode say so, and it goes out once.
+    send_key = planned_send_key(tool, tool_input, episode, since)
+
+    def spend_send():
+        """Spends the plan of the send this call carries; False (and refused) when another call spent it first."""
+        if send_key and not spend_revival_send(send_key, paths.now()):
+            refuse('This wake-up was already sent: a plan of `supervisor-lock revive` is one send. Plan it again '
+                   'with `supervisor-lock revive` if the target still needs it.', 'delegation')
+            return False
+        return True
     # Delegation is refused from the first call of a turn, before any budget is counted. Exceptions: a review subagent
-    # marked for a finished reserve run of this episode (counted below, when admitted), and a message whose recipient
-    # belongs to a project listed in `plan_projects` (that recipient is not held).
+    # marked for a finished reserve run of this episode (counted below, when admitted), a message whose recipient
+    # belongs to a project listed in `plan_projects` (that recipient is not held), and a wake-up text
+    # `supervisor-lock revive` planned for its recipient (the revival task's own send; its target is judged by the
+    # prompt that reaches it, once per supervisor and episode).
     review = None
     if denied_tool(tool, cfg):
         is_message = tool == 'SendMessage' or tool.endswith('send_message')
-        if is_message and message_to_plan_project(tool, tool_input, session, cfg):
+        if is_message and (message_to_plan_project(tool, tool_input, session, cfg)
+                           or send_key):
             pass
         else:
             review = review_verdict(tool_input, episode, cfg) if tool in ('Agent', 'Task') else None
@@ -916,19 +1161,28 @@ def desktop_decision(payload, cfg, current):
                            + waiting_sentence(current, cfg), 'delegation')
                 return
     if operation_in_progress(payload, cfg):
+        spend_send()
         return   # nothing in progress is cut in halves; a delegation tool was already refused above
-    with session_record(session, episode) as record:
+    with session_record(session, episode, since) as record:
+        if record.pop('switch_pending', None):
+            record.update(noticed=True, calls=0, switch=True, revival=False)
+            spend_send()
+            return
+        if record.get('switch'):
+            spend_send()
+            return
         if not record.get('noticed'):
             record.update(noticed=True, calls=0)
             deny(notice_text(current))
             return
-        if record.get('switch'):
-            return
         if record.get('calls', 0) >= cfg['handoff_max_calls']:
-            if allowed_after_cap(tool, tool_input):
+            if allowed_after_cap(tool, tool_input, record, send_key):
+                spend_send()
                 return
             reason = f'Fallback hand-off budget is spent ({cfg["handoff_max_calls"]} calls): end the turn.'
             refuse(reason, 'budget')
+            return
+        if not spend_send():
             return
         record['calls'] = record.get('calls', 0) + 1
         if review is not None:
@@ -1526,12 +1780,27 @@ def usable_fallback(current, now, session=None):
     return S.in_fallback(current, now, session)
 
 
+def memory_hold_open(event, now):
+    """True while the budget's hold may still apply to a deferred row: the switch is not done and is younger than
+    `account_switch_ttl_s`, counted from `max(at, not_before)` as `account-switch` counts it."""
+    if event.get('done'):
+        return False
+    ttl = load_checked('supervision', {'account_switch_ttl_s': 21600}).get('account_switch_ttl_s')
+    ttl = float(ttl) if isinstance(ttl, (int, float)) and not isinstance(ttl, bool) and ttl > 0 else 21600.0
+    not_before = event.get('not_before')
+    start = max(float(event['at']), float(not_before) if isinstance(not_before, (int, float)) else 0.0)
+    return now - start < ttl
+
+
 def cold_start_stopped_task_decision(payload, now):
     """During `resume_admission.cold_start_min` (default 15) after an account switch to a low-cap plan, hold
     `<task-notification>` with `<status>stopped</status>` for any session not yet admitted by `account-switch`,
     journaling it like fallback mode so it does not open a cold-cache turn. On any plan, while the switch's
     `admission.memory` is set, the same hold applies to a session `account-switch` has deferred for memory
-    (`admission.memory_deferred`): the cold-wake budget has not granted its wake yet."""
+    (`admission.memory_deferred`): the cold-wake budget has not granted its wake yet; a row the resume approval defers
+    (`admission.approval_deferred`) is held the same way. That hold does not end with the
+    cold-start window: it lasts while the row stays deferred, until the switch is done or its
+    `account_switch_ttl_s` (counted from `max(at, not_before)`) has passed."""
     if os.environ.get('CLAUDE_FALLBACK_RUN') == '1':
         return False
     prompt = payload.get('prompt')
@@ -1553,8 +1822,9 @@ def cold_start_stopped_task_decision(payload, now):
     if not isinstance(event, dict) or not isinstance(event.get('at'), (int, float)):
         return False
     age = now - float(event['at'])
-    if age < 0 or age > cold_min * 60:
+    if age < 0:
         return False
+    in_window = age <= cold_min * 60
     adm = event.get('admission') if isinstance(event.get('admission'), dict) else None
     if adm is not None:
         low_cap = bool(adm.get('low_cap', True))
@@ -1568,6 +1838,8 @@ def cold_start_stopped_task_decision(payload, now):
     # the resume approval holds its rows the same way (change resume-cost-approval): his yes has not come yet
     if (adm or {}).get('approval') is True:
         waiting |= set((adm or {}).get('approval_deferred') or [])
+    if not in_window and not (session in waiting and memory_hold_open(event, now)):
+        return False   # past the cold-start window only a row the budget or the approval still lists as deferred stays held
     if not low_cap and session not in waiting:
         return False
     admitted = set((adm or {}).get('admitted') or []) | set((adm or {}).get('admitted_cli') or [])
@@ -1597,6 +1869,8 @@ def main():
         if not usable_fallback(current, now, session):
             if event == 'UserPromptSubmit':
                 cold_start_stopped_task_decision(payload, now)
+                if not RESERVE_PROCESS:
+                    remember_switch_task(payload)
             return
         if plan_project(session_cwd(payload), cfg):
             return

@@ -1,1 +1,8 @@
-waivers: []
+waivers:
+- id: SUITE-TEST-072db367-20261221
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_fallback_mode.py::GateSwitchTests::test_gate_switch_the_revive_task_is_held_with_nothing_to_rescue
+  reason: During a fallback episode the revive task was held unless an account switch waited for its rescue, so a supervisor
+    whose process died stayed dead until the episode ended. The task now passes with a small budget and may only wake the
+    supervisors its plan names, once per episode.
+  order: Every project must use the reserve mode properly.

@@ -19,6 +19,10 @@ notes:
     Remote Control passes) ask the cold-wake budget first, and `cross-project-message-gate` refuses a message that would
     start a session with no process without a grant. Without the module or with the option off nothing changes.
   - >-
+    `app-relaunch` (itself off until its config piece turns it on) also reads the journal when the app disappears and,
+    when systemd-oomd killed it, tells it once in plain words (`notify_oomd_title`, `notify_oomd_text`); the revive
+    text, the dead-supervisor notice and the status report name a kill of the last hour or since the previous report.
+  - >-
     One repository can have more than one supervisor only when the machine's private override declares `subprojects`
     for it (supervision config piece, shipped empty): up to N+1 locks for N declarations, never two for the same
     scope. Without declarations nothing changes. The detail is skills/supervisa-sesiones/reference/subproyectos.md.

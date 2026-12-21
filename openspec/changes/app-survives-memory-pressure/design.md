@@ -254,13 +254,14 @@ Options compared (what each costs and what dies in the app's place):
   the budget on, `account-switch` writes `admission.memory: true` in the event and the gate holds on every plan while
   that flag is set. It cannot stop the process the app already started (F9), but it stops the turn's work (agents,
   jobs, containers) until the session is admitted.
-  **Known limit:** the hold is a `UserPromptSubmit` hook inside a session that already has its process, and it ends
-  `resume_admission.cold_start_min` minutes (15) after the switch. After that the row is no longer held even if the
-  budget still lists it as deferred: the stopped-task notice then opens a turn (agents, jobs) in that live process
-  without a unit of the budget. It is not a cold start (the process exists, and the resume text that would wake a
-  session without one stays refused by the gate of D8 without a grant), but the turn runs with a cold cache and it is
-  not counted. Closing it means keeping the hold for as long as the row is in `admission.memory_deferred`, within
-  `account_switch_ttl_s` (task 5.5).
+  **The hold's lifetime (task 5.5).** The hold is a `UserPromptSubmit` hook inside a session that already has its
+  process. For the quota rule it ends `resume_admission.cold_start_min` minutes (15) after the switch, as before. For a
+  row in `admission.memory_deferred` (with `admission.memory` set) it lasts until the budget grants the row (the next
+  `mine` removes it from the list), the switch is `done`, or the switch is older than `account_switch_ttl_s` counted
+  from `max(at, not_before)`. Without that, the stopped-task notice would open a turn (agents, jobs) in the live process
+  after 15 minutes without a unit of the budget: not a cold start (the resume text that would wake a session without a
+  process stays refused by the gate of D8 without a grant), but a turn with a cold cache that nothing counted. The hold
+  still cannot stop the process the app already started (F9); it stops the turn's work.
 - **End of a fallback episode (`supervisor-lock` watcher).** Before emitting `FALLBACK_END` for a project, the watcher
   asks `wake-admit --source fallback-end --target <supervisor session>` (the target is the lock's owner session, or the
   project's key when the lock has none); on `WAIT` it stays armed and asks again on its

@@ -13,6 +13,18 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
 - **Los avisos automáticos se retienen:** despertares, mensajes, notificaciones y nudges no abren turnos del plan.
   Las señales del vigilante sí lo abren, una vez cada una, tanto si vienen en el texto como si vienen en el fichero de
   salida que nombra el aviso de fin de tarea (solo un fichero de esa misma sesión).
+  Una reanimación cuyo objetivo es la supervisora de un proyecto que sigue en el plan pasa siempre, como si no
+  hubiera episodio: la tarea programada que la lleva abre su turno también durante un episodio.
+  Para un proyecto sujeto al modo, reanimar a una supervisora muerta ocupa el lugar de la señal de su vigilante, que
+  murió con ella: pasa una vez por supervisora y episodio, y ese turno lleva el presupuesto habitual
+  (`handoff_max_calls`).
+  Lo que deja pasar una reanimación es el plan que escribe `supervisor-lock revive` (con su texto exacto), nunca el
+  texto solo: sin ese plan detrás, y sin el rescate del cambio de cuenta, todo lo demás se retiene como siempre.
+  El plan nombra el episodio en que se hizo (número y comienzo) y los identificadores de su destinatario: solo vale
+  en ese episodio y para ese destinatario, tanto el envío como el aviso que llega. Un plan es un envío: pasa una vez.
+  Pasado el presupuesto, solo el turno de la propia tarea conserva sus consultas de sesiones y los envíos planificados
+  pendientes; archivar cuenta dentro del presupuesto. `supervisor-lock revive` no planifica a una supervisora a la que
+  la guardia ya dejó pasar en ese episodio, para no gastar intentos en un aviso que se retendría.
 - **Un cambio de cuenta nunca se retiene:** pasan la tarea de la app que reanuda las sesiones, la que la rescata
   mientras haya un cambio sin reclamar, y los mensajes «[cambio de cuenta]», al enviarlos y al recibirlos. El turno de
   esas dos tareas no gasta presupuesto; todo lo demás que el modo niega (subagentes, sesiones, otros mensajes), también
@@ -53,6 +65,11 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
   nombre. La CLI la recibe con ese nombre si es `ANTHROPIC_AUTH_TOKEN` o `ANTHROPIC_API_KEY`, y si no, como
   `ANTHROPIC_AUTH_TOKEN`; ningún hook la hereda. Un run sin credencial acaba `blocked credential`; si el modelo sale
   con error sin commits, `model_failed`.
+- **La URL base también puede salir de ese fichero:** con `provider.auth.base_url_env` (opcional), la URL se lee de esa
+  variable del mismo fichero de entorno y sustituye a `base_url`. Si la variable falta, está vacía o no es una URL
+  `http(s)` sin credenciales, el proveedor se salta como uno sin credencial («no base URL (skipped)»). Se quitan los
+  espacios, las barras finales y un `/v1` final (la CLI añade `/v1/messages`); también a `base_url`. `doctor` dice de
+  dónde sale la URL, nombrando la variable, y si se le quitó el `/v1`.
 - **Una credencial rechazada se ve:** `fallback-mode status` deja de decir `provider ok` y nombra el proveedor (en una
   cadena), el run y desde cuándo, `doctor` falla y el dueño recibe un aviso por episodio, hasta que un run de ese
   proveedor entra.

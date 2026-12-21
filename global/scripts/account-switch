@@ -261,6 +261,7 @@ BYPASS_WAIT = 3 * 60           # sessions cut by a limit error take the resume o
 # event, and he was asked to open a session. Now the app's revive task (reanimar-supervisoras, in every account, every
 # 15 min, Bypass permissions) claims an event the resume task left unclaimed: `rescue_due`, `brief --rescue`.
 RESCUE_EMPTY = 90              # the resume task's session missing, or without a single answer, this long after the start
+HOLLOW_CLAIM = RESCUE_EMPTY    # a claim with no turn from its session since it claimed holds nothing after this
 RESCUE_GRACE = BYPASS_WAIT     # an event still unclaimed this long after its start is rescued whatever the task shows
 RESCUE_MAX_WAIT = 100          # `brief --rescue` waits at most this for the rescue to be due: under a Bash call's 2 min
 RESCUE_DEADLINE = 35 * 60      # only after this (two runs of the revive task, with the app's jitter) is he told
@@ -1876,7 +1877,7 @@ def cmd_after_reset(args):
     event = load(EVENT, None)
     if not event or event.get("id") != args.event or event.get("done"):
         return 0
-    if event.get("claimed_by") and now() - claim_start(event) < CLAIM_TTL:
+    if live_claim(event):
         return 0
     state = load(STATE, {})
     if [state.get("account"), state.get("org")] != event["to"]:
@@ -2208,8 +2209,25 @@ def leave_alone(session_id):
 
 
 def live_claim(event):
-    """True while the event's claim is fresh enough that nobody else may take it (CLAIM_TTL)."""
-    return bool(event.get("claimed_by")) and now() - claim_start(event) < CLAIM_TTL
+    """True while the event's claim is fresh enough that nobody else may take it (CLAIM_TTL) and not hollow."""
+    return bool(event.get("claimed_by")) and now() - claim_start(event) < CLAIM_TTL \
+        and not hollow_claim(event)
+
+
+def hollow_claim(event):
+    """True when a claim has lasted long enough that a working session would have answered and its session has run no
+    turn since it claimed: a session that claimed at SessionStart and never got its prompt (2026-12-21) holds nothing.
+    The rescue sees the event as unclaimed and may take it."""
+    owner = str((event or {}).get("claimed_by") or "").removeprefix("scheduled-task:")
+    claimed_at = (event or {}).get("claimed_at") or 0
+    if not owner or now() - claimed_at < HOLLOW_CLAIM:
+        return False
+    if claim_start(event) > claimed_at:
+        return False   # only `mine` renews a claim, so its session is working: it waits for memory (D7)
+    try:
+        return not ran_turn_since(cli_of(owner), claimed_at)
+    except Exception:
+        return False
 
 
 def resume_task_state(event):
@@ -2281,7 +2299,7 @@ def claim(sid, mode=None, force=False, rescue=False):
         else:
             if now() < (event.get("not_before") or 0):
                 return None   # a session started now would die on the limit; after-reset tells him when
-            if event.get("claimed_by") and now() - claim_start(event) < CLAIM_TTL:
+            if live_claim(event):
                 return None
             if mode != "bypassPermissions" and now() - event["at"] < BYPASS_WAIT:
                 return None
@@ -2444,6 +2462,28 @@ def steps(event, scheduled=False):
     return "\n".join(lines)
 
 
+def task_run_of(session_id):
+    """TASK_ID or REVIVE_TASK_ID when `session_id` (its local or CLI id) is the session of a run of one of those app
+    tasks, else "". Only the active account's folder when the state names it, so a hook does not parse every record."""
+    if not session_id:
+        return ""
+    state = load(STATE, {})
+    if state.get("account") and state.get("org"):
+        folders = [os.path.join(APP_SESSIONS, state["account"], state["org"])]
+    else:
+        folders = glob.glob(os.path.join(APP_SESSIONS, "*", "*"))
+    for folder in folders:
+        paths = ([os.path.join(folder, session_id + ".json")] if session_id.startswith("local_")
+                 else glob.glob(os.path.join(folder, "local_*.json")))
+        for path in paths:
+            rec = load(path, {})
+            if rec.get("sessionId") == session_id or rec.get("cliSessionId") == session_id:
+                task = rec.get("scheduledTaskId")
+                if task in (TASK_ID, REVIVE_TASK_ID):
+                    return task
+    return ""
+
+
 def cmd_hook(args):
     try:
         payload = json.load(sys.stdin)
@@ -2455,7 +2495,12 @@ def cmd_hook(args):
     current = load(EVENT, None)
     if current and (current.get("not_before") or 0) > now():
         recheck_limit(current["id"])   # throttled: a limit lifted early (plan upgrade) must not keep this session out
-    event = claim(payload.get("session_id") or "", payload.get("permission_mode"))
+    sid = payload.get("session_id") or ""
+    if task_run_of(sid):
+        # The resume and revive tasks claim in their own turn (`brief --scheduled` / `brief --rescue`): claiming
+        # here took the event for a session whose prompt the gate then held, leaving a hollow claim for CLAIM_TTL.
+        return 0
+    event = claim(sid, payload.get("permission_mode"))
     if event:
         json.dump({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": steps(event)}},
                   sys.stdout, ensure_ascii=False)

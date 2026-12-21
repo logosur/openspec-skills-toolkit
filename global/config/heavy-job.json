@@ -32,6 +32,11 @@
   "app_process_names": [
     "claude-desktop"
   ],
+  "session_scopes": false,
+  "session_process_names": [
+    "claude"
+  ],
+  "session_memory_high": null,
   "samples_max_lines": 5000,
   "short_slots": 1,
   "short_max_s": 300,
@@ -57,6 +62,7 @@
   "stack_admission": false,
   "stack_need_pct": 10,
   "oom_avoid": false,
+  "oom_avoid_mode": "jobs",
   "oom_avoid_globs": [
     "app.slice/app-com.anthropic.Claude-*.scope",
     "app.slice/app-gnome-com.anthropic.Claude-*.scope",

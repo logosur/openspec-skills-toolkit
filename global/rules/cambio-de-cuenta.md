@@ -50,7 +50,8 @@ tener que reanudarlas una a una.
   caché fría. La que no entra queda como «aplazada: memoria» y no se pierde: `mine --wait 100` vuelve a preguntar
   dentro de esa espera y renueva la reclamación mientras haya filas aplazadas (`claim_renewed_at`, siempre dentro de la
   vida del cambio), y `audit` no la cuenta como diferencia. Hasta que se admite, `fallback-gate` retiene el aviso de
-  tarea parada de esa sesión (`admission.memory`), también en un plan grande.
+  tarea parada de esa sesión (`admission.memory`), también en un plan grande y más allá de la ventana fría, mientras
+  siga aplazada y el cambio no haya acabado ni caducado.
 - **Auditoría** (2026-12-11): tras reanudar, `account-switch audit --notify` comprueba sin cambiar nada que todo quedó
   como antes (registros, sesiones cargadas y reanudadas, Remote Control, barra lateral, orden de proyectos) y avisa si
   no. Las secciones de la barra lateral las aplica la supervisora que recibe el aviso (`sidebar-plan --claim`); si

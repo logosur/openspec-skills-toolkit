@@ -56,6 +56,55 @@ def _unquote(value: str) -> str:
     return value
 
 
+def _read_text(path: str):
+    """(text, None) or (None, reason): the file as text. The reason never holds the file's content."""
+    try:
+        with open(path) as fh:
+            text = fh.read()
+    except FileNotFoundError:
+        return None, 'the token file is missing'
+    except OSError:
+        return None, 'the token file cannot be read'
+    if not isinstance(text, str):
+        return None, 'the token file is not a text file'
+    return text, None
+
+
+def _assignment_lines(text: str) -> list[str]:
+    return [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith('#')]
+
+
+def _assigned(lines: list[str], name: str):
+    """The value of the last `NAME=value` line (an optional `export `, optional quotes) whose NAME is `name`, or None
+    when there is none: the last assignment wins, as in a shell. The other lines are never looked at beyond names."""
+    found = None
+    for line in lines:
+        match = _ASSIGNMENT.match(line)
+        if match and match.group(1) == name:
+            found = _unquote(match.group(2))
+    return found
+
+
+def read_variable(path: str | None, name: str):
+    """(value, None) or (None, reason): the value of the variable `name` in an env file (the same lines and quoting as
+    `read_token`). Used for what is not a credential, such as a base URL. `path` None or an empty `name` is a reason.
+    The reason never holds the file's content."""
+    if path is None:
+        return None, 'no file is configured (auth.token_file is empty)'
+    text, problem = _read_text(path)
+    if problem:
+        return None, problem
+    lines = _assignment_lines(text)
+    if not lines:
+        return None, 'the token file is empty'
+    found = _assigned(lines, name)
+    if found is None:
+        return None, f'the token file has no line for the variable {name}'
+    if not found.strip():
+        return None, f'the variable {name} is empty in the token file'
+    return found, None
+
+
 def read_token(path: str | None, name: str | None = None):
     """(token, None) or (None, reason). The reason never holds the file's content. `path` None means no credential is
     configured: ('', None).
@@ -66,24 +115,14 @@ def read_token(path: str | None, name: str | None = None):
     never looked at beyond their names. A file with one bare line keeps working with a name too."""
     if path is None:
         return '', None
-    try:
-        with open(path) as fh:
-            text = fh.read()
-    except FileNotFoundError:
-        return None, 'the token file is missing'
-    except OSError:
-        return None, 'the token file cannot be read'
-    if not isinstance(text, str):
-        return None, 'the token file is not a text file'
+    text, problem = _read_text(path)
+    if problem:
+        return None, problem
     if name:
-        lines = [line.strip() for line in text.splitlines() if line.strip() and not line.strip().startswith('#')]
+        lines = _assignment_lines(text)
         if not lines:
             return None, 'the token file is empty'
-        found = None
-        for line in lines:
-            match = _ASSIGNMENT.match(line)
-            if match and match.group(1) == name:
-                found = _unquote(match.group(2))   # the last assignment wins, as in a shell
+        found = _assigned(lines, name)
         if found is not None:
             if not found:
                 return None, f'the variable {name} is empty in the token file'
