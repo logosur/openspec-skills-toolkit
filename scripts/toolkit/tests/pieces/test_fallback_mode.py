@@ -6112,6 +6112,12 @@ printf 'RESULT: done\\n'
         self.assertEqual(message, 'Synthetic Test <test@example.invalid>\nSynthetic piece without attribution')
         self.assertEqual(self.result(run_id)['outcome'], 'done')
 
+    def test_run_exec_the_preamble_names_every_file_the_import_refuses_for_the_two_engines(self):
+        text = ' '.join(RUN.PREAMBLE.split())
+        self.assertIn('anything under a .claude or .opencode directory, a .mcp.json, an opencode.json, an opencode.jsonc '
+                      'or a CLAUDE.local.md: such work is never kept', text)
+        self.assertNotRegex(RUN.PREAMBLE, r'/')   # the preamble holds no path
+
     def test_run_exec_the_preamble_names_no_project_and_no_path_of_the_machine(self):
         self.execute_inline()
         run_id, stdin = self.add_inline()

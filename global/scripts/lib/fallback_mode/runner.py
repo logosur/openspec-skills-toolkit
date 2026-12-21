@@ -33,9 +33,9 @@ tree. Before you end, write the message of your work (a short subject line, a bl
 why) to the file .fallback-commit-message at the top of the work tree. When you end, the runner makes one commit of
 the final work tree on top of the branch you started from, with that message and the developer's identity, checks
 it, and keeps it unpublished for the supervisor to review; nothing else of the copy is kept. Do not add a nested git
-repository, and do not add, change or delete anything under a .claude directory, a .mcp.json or a CLAUDE.local.md:
-such work is never kept. Stop and report a decision that the available documents do not settle instead of guessing.
-Run no integration or deployment after your check.
+repository, and do not add, change or delete anything under a .claude or .opencode directory, a .mcp.json, an
+opencode.json, an opencode.jsonc or a CLAUDE.local.md: such work is never kept. Stop and report a decision that the
+available documents do not settle instead of guessing. Run no integration or deployment after your check.
 End your answer with exactly RESULT: done when the brief and its check are complete, or RESULT: blocked <why> when a
 documented decision or a hard limit prevents completion.
 
