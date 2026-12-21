@@ -31,10 +31,12 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
   stop the unit by its name and check it is gone. Record the exact argv in `design.md` D2. Check: the real-syscall test
   of task 2.1 reproduces it (run by hand on 2026-12-20, argv in D2, evidence in `evidence/feasibility.md`; the
   reproduction by the test itself is checked in task 2.1).
-- [ ] 0.4 **UNKNOWN — a cloud machine for oomd under pressure.** Find out whether a cloud runner of this repository has
+- [x] 0.4 **UNKNOWN — a cloud machine for oomd under pressure.** Find out whether a cloud runner of this repository has
   a user manager, PSI and `systemd-oomd` (`cloud-tests` recipe, a probe suite that only prints `oomctl dump` and
   `/proc/pressure/memory`). If yes, add a `stress`-like suite that checks oomd picks a session scope before an avoided
   app scope; if no, write that it stays measured by D10 only. No pressure on the laptop in either case.
+  - Result (suite `oomd-probe`, `scripts/cloud/oomd-probe.py`, 2026-12-21): the cloud runner has PSI, but no user manager
+    and no `systemd-oomd`. So there is no stress suite, and which scope oomd picks stays measured by D10 only.
 - [x] 0.5 **The claim window of a resume.** Read `account_switch_resume` in `global/hooks/cross-project-message-gate`
   and the claim helpers of `global/scripts/account-switch` (`claim_problem`, `holds_claim`, `CLAIM_WINDOW`); write in
   `design.md` D7 which field the renewal moves and which check reads it. Check: the note names functions that exist.

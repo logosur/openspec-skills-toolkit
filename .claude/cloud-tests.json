@@ -44,6 +44,11 @@
       "timeout_min": 15,
       "equivalent_to": "nothing local: measures what the fallback runner's disk watchdog relies on in a cloud session, then runs its RunDiskBoundTests; not a gate"
     },
+    "oomd-probe": {
+      "command": "python3 scripts/cloud/oomd-probe.py",
+      "timeout_min": 5,
+      "equivalent_to": "nothing local: read-only; prints whether the cloud session has a user systemd manager, /proc/pressure/memory and systemd-oomd (oomctl dump); creates no pressure; not a gate"
+    },
     "android-build-probe": {
       "command": "ANDROID_PROBE_OUT=build-out bash scripts/cloud/android-probe.sh",
       "timeout_min": 75,

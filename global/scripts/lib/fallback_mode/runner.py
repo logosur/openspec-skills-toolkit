@@ -33,9 +33,9 @@ tree. Before you end, write the message of your work (a short subject line, a bl
 why) to the file .fallback-commit-message at the top of the work tree. When you end, the runner makes one commit of
 the final work tree on top of the branch you started from, with that message and the developer's identity, checks
 it, and keeps it unpublished for the supervisor to review; nothing else of the copy is kept. Do not add a nested git
-repository, and do not add, change or delete anything under a .claude directory, a .mcp.json or a CLAUDE.local.md:
-such work is never kept. Stop and report a decision that the available documents do not settle instead of guessing.
-Run no integration or deployment after your check.
+repository, and do not add, change or delete anything under a .claude or .opencode directory, a .mcp.json, an
+opencode.json, an opencode.jsonc or a CLAUDE.local.md: such work is never kept. Stop and report a decision that the
+available documents do not settle instead of guessing. Run no integration or deployment after your check.
 End your answer with exactly RESULT: done when the brief and its check are complete, or RESULT: blocked <why> when a
 documented decision or a hard limit prevents completion.
 
@@ -62,7 +62,7 @@ def launcher_path() -> str:
 
 
 def opencode_launcher_path() -> str:
-    return os.path.join(paths.claude_dir(), 'scripts', 'fallback-opencode')
+    return paths.opencode_launcher_path()
 
 
 def launcher_command(provider: dict, name: str, tier, explicit: bool) -> list[str]:
@@ -1135,7 +1135,8 @@ def execute(run_id: str, cfg: dict, now: float, clock=None) -> dict:
                 unserved = True
                 break
             record_end(False, 'credential', now, cfg)   # drops an expired latch; a rejection is nothing to announce
-            record_credential(run_id, 'credential', model_exit, now, data.get('episode') or 0, name)
+            record_credential(run_id, 'credential', model_exit, now, data.get('episode') or 0, name,
+                              chain.rejection_names(base_cfg))
             continue
         if not (credit_refused(structured, cfg) and reason not in DISK_STOPS and not prepare_error):
             break
@@ -1251,7 +1252,7 @@ def execute(run_id: str, cfg: dict, now: float, clock=None) -> dict:
     elif notice == 'provider-latched':
         S.log_flip(now, 'provider-latched', episode, f'{name}: the chain goes on without it')
     record_credential(run_id, 'credential' if unserved else reason, model_exit, now, episode,
-                      name if C.explicit(base_cfg) else None)
+                      name if C.explicit(base_cfg) else None, chain.rejection_names(base_cfg))
     return result
 
 
@@ -1274,12 +1275,13 @@ def _stamp(epoch_s) -> str:
     return stamp(epoch_s)
 
 
-def record_credential(run_id: str, reason, model_exit: int, now: float, episode, provider=None) -> None:
+def record_credential(run_id: str, reason, model_exit: int, now: float, episode, provider=None, names=None) -> None:
     """A run that ended for want of an accepted credential is kept in the status (and told to the owner once per
-    episode) until a run signs in: a CLI that exited cleanly reached the provider with the credential."""
+    episode) until a run signs in: a CLI that exited cleanly reached the provider with the credential. `names` are the
+    providers of an explicit chain: a stored rejection of one that left it neither counts for the notice nor stays."""
     try:
         if reason == 'credential':
-            if S.mark_credential(run_id, now, episode, provider):
+            if S.mark_credential(run_id, now, episode, provider, names):
                 N.announce('credential-rejected', now, episode)
         elif model_exit == 0 and S.clear_credential(provider):
             S.log_flip(now, 'credential-accepted', episode, f'run {run_id} signed in')

@@ -44,7 +44,7 @@ Records SHALL be deduplicated by `message.id` across all files and all runs, the
 - **THEN** the next `collect` reads it from the start and the totals contain no duplicate
 
 ### Requirement: Cache writes and advisor calls are split out
-A response's cache writes SHALL be split into 5-minute and 1-hour writes from `cache_creation`; when only `cache_creation_input_tokens` is present, all of it SHALL count as 5-minute writes. Items of `usage.iterations` of type `advisor_message` SHALL be counted as separate advisor calls of the same session with their own model, and the main call SHALL use only the items of type `message` when iterations are present.
+A response's cache writes SHALL be split into 5-minute and 1-hour writes from `cache_creation`; when only `cache_creation_input_tokens` is present, all of it SHALL count as 5-minute writes. Old records with `advisor_message` iterations SHALL still be counted as separate calls, so past totals do not change.
 
 #### Scenario: Cache split
 - **WHEN** a response reports 100 one-hour and 50 five-minute cache-write tokens
@@ -55,8 +55,8 @@ A response's cache writes SHALL be split into 5-minute and 1-hour writes from `c
 - **THEN** the call records `cw5` 80 and `cw1h` 0
 
 #### Scenario: Advisor iteration
-- **WHEN** a response carries one `message` iteration and one `advisor_message` iteration
-- **THEN** the session has one main call and one advisor call, each with its own tokens
+- **WHEN** a stored response (written while the retired advisor existed) carries one `message` iteration and one `advisor_message` iteration
+- **THEN** the session has one main call and one call of kind `advisor`, each with its own tokens, and no rule or report treats it specially
 
 ### Requirement: Usage is weighted with the configured price table and nothing is dropped
 Weighted units SHALL be computed per call from the first `prices` entry whose regular expression matches the model id. A model that matches no entry SHALL still be counted in tokens and SHALL be listed under `unpriced_models` by `status --json` and on the page; it SHALL NOT be weighted as 0 silently.
@@ -153,17 +153,6 @@ Roles SHALL be read from the lock files `<supervisor home>/locks/*.json` that ar
 - **WHEN** the expensive subagents of a session are a panel (description matching `panel_pattern`) and one marked with the escalation mark
 - **THEN** no `expensive-subagents` finding is raised
 
-### Requirement: Advisor-excess rule
-`detect` SHALL raise an `advisor-excess` finding for a session that made more than `advisor_max_per_day` advisor calls in the last 24 hours.
-
-#### Scenario: Too many advisor calls
-- **WHEN** a session made six advisor calls in 24 hours and the cap is 4
-- **THEN** one `advisor-excess` finding is raised
-
-#### Scenario: Calls spread over days
-- **WHEN** a session made six advisor calls, three on each of two days 30 hours apart, and the cap is 4
-- **THEN** no `advisor-excess` finding is raised
-
 ### Requirement: Large-context rule
 `detect` SHALL raise a `large-context` finding for a session with `large_context_calls` consecutive main calls each reading at least `large_context_tokens` of context.
 
@@ -224,7 +213,7 @@ Each finding SHALL carry an id `<rule>-<10 hex>` derived only from the rule, the
 - **THEN** the store holds one finding per rule and scope, with `last_seen` updated
 
 #### Scenario: One config proposal from many sessions
-- **WHEN** three sessions each trigger `expensive-subagents` and `advisor-excess`
+- **WHEN** three sessions each trigger `expensive-subagents`
 - **THEN** the store holds one machine-wide finding proposing `agent-model-gate` `enabled` = true, listing the sessions as evidence
 
 #### Scenario: Value already in effect
@@ -243,8 +232,12 @@ Every threshold, pattern, path, price weight and text of `usage-watch` SHALL com
 - **THEN** every subcommand runs with the defaults and exits as it would with them
 
 #### Scenario: Wrong shape
-- **WHEN** the config sets `advisor_max_per_day` to the string "many"
-- **THEN** the rule uses the default cap
+- **WHEN** the config sets `expensive_subagents_min` to the string "many"
+- **THEN** the rule uses the default threshold
+
+#### Scenario: A retired key
+- **WHEN** an old config still sets `advisor_max_per_day`
+- **THEN** it loads without an error, the key is not in the loaded values and the other keys of that file apply
 
 ### Requirement: Nested configuration entries are checked one by one
 A `prices` entry SHALL count only when its key compiles as a regular expression and its value is five numbers of at least 0; when no entry is valid the default table SHALL be used. A pattern key that does not compile SHALL keep its default.
@@ -484,8 +477,7 @@ field. A bad argument SHALL exit 2.
 - **THEN** the object holds `window`, `subagents`, `panel_members`, `nonpanel`, `sessions_with_subagents`,
   `active_session_days`, `launches_per_session_day`, `short`, `short_share`, `relaunch`, `relaunch_share`,
   `relaunch_unknown`, `first_call_ctx_median`, `first_call_units`, `first_call_share`, `units` (`main`, `subagent`,
-  `advisor`, `subagent_share`, `advisor_share`) and `advisor` (`calls`, `session_days`, `per_session_day`, `over_cap`,
-  `cap`), all zero, and the exit code is 0
+  `subagent_share`), all zero, and the exit code is 0; there is no `advisor` section
 
 #### Scenario: Panel members are apart
 - **WHEN** the window holds three subagents described `Panel …` and two others
@@ -513,9 +505,8 @@ field. A bad argument SHALL exit 2.
 - **THEN** `active_session_days` is 2
 
 #### Scenario: Advisor cap source
-- **WHEN** the installed `agent-model-gate` piece sets `advisor_max_per_day` 8, `usage-watch`'s own key is 4, and a
-  session-day has 6 advisor calls
-- **THEN** `advisor.cap` is 8 and `advisor.over_cap` is 0
+- **WHEN** the installed `agent-model-gate` piece sets `advisor_max_per_day` 8 and a session-day has 6 old advisor calls
+- **THEN** the report holds no `advisor` section, no cap and no over-cap count
 
 #### Scenario: Read-only
 - **WHEN** `agents` runs on a populated store

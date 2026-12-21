@@ -171,7 +171,7 @@ def provider_rows(cfg: dict, st: dict, now: float) -> list[dict]:
     rejection of a chain's provider stands."""
     entries = chain.states(cfg, st, now)
     if C.explicit(cfg):
-        entries = chain.mark_rejected(entries, chain.rejected_providers())
+        entries = chain.mark_rejected(entries, chain.rejected_providers(cfg))
     rows = [{'name': entry['name'], 'status': entry['status'], 'state': chain.describe(entry, stamp),
              'since': (entry['latch'] or {}).get('since'), 'retry': (entry['latch'] or {}).get('until'),
              'why': entry['why']} for entry in entries]
@@ -241,7 +241,7 @@ def status_data(cfg: dict, now: float) -> dict:
         'providers': provider_rows(cfg, st, now),
         'run_fail_streak': st.get('run_fail_streak'), 'forced': st.get('forced') if S.forced_in_force(st, now) else None,
         'in_fallback': S.in_fallback(st, now), 'launcher_error': B.error(),
-        'credential_rejected': S.credential_rejected(),
+        'credential_rejected': chain.standing_rejection(cfg),
         'plan_projects': plan.entries(cfg.get('plan_projects')),
     }
 
@@ -473,7 +473,7 @@ def cmd_doctor(args, cfg, now):
             provider_credential_checks(pcfg, chain_report(entry['name'], report))
     else:
         provider_credential_checks(cfg, report)
-    for rejected in S.rejections(S.credential_rejected()):
+    for rejected in S.rejections(chain.standing_rejection(cfg)):
         report(False, credential_text(rejected) + '; check the credential file and `fallback-mode run logs '
                       f'{re.sub(r"[^0-9a-f-]", "", str(rejected.get("run")))[:40]}`')
     report(os.path.isfile(reader.account_switch_path()), 'accounts module (account-switch script) present')
@@ -507,7 +507,7 @@ def cmd_doctor(args, cfg, now):
     needed = st.get('mode') == 'fallback' or runs_queued()
     if C.explicit(cfg):
         # Each provider is checked on its own; the doctor fails only when none of them can be used (design D7).
-        usable, rejecting = [], chain.rejected_providers()
+        usable, rejecting = [], chain.rejected_providers(cfg)
         for entry in chain.states(cfg, S.read(now, cfg["state_max_age_s"]), now):
             line = chain_report(entry['name'], report)
             health = (entry['provider'].get('health_url') or '').strip()

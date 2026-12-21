@@ -79,6 +79,35 @@ runs (`fallback-mode run add`), one task group per run, reviewed by the supervis
 ## 8. Verification and install
 
 - [ ] 8.1 Replay of F1 (D13): first-call total within ±15 % of the recorded cache writes, 5-hour percent in 55–95 %.
+  - Status 2026-12-21: the first replay gave about +23 % over the recorded cache writes. At that point the cause was not
+    established, so no code was changed. Reading `Estimator.estimate` (`resume_cost.py`), D2, F2 and `evidence/` shows no defect and no data:
+    `evidence/` holds only feasibility notes, and no per-session pairs of the replay are committed.
+  - What the code does: a cold session is priced as if its whole last context (`ctx` of its last main call) were rewritten
+    as a one-hour cache write. The figure can only be above the recorded writes when part of that context was still
+    cached or read at the first call. It cannot be below them for a cold wake, so the error is in the safe direction
+    (an over-estimate asks more often, never less). That is why no constant was fitted: lowering it from one case could
+    send an expensive resume out without asking.
+  - Cause found (2026-12-21, read-only, from the usage-watch rows of the burst window; aggregated, no session ids).
+    Of the 13 sessions whose first main call fell in the 4 minutes of the burst, 12 had been idle at least 190 min
+    (cold; the 13th was warm and is left out). Candidate 2 is ruled out: no cold wake was within the hour. The cause is
+    candidate 1 together with candidate 3:
+    - The estimator's `context` is right. Estimate (last context before the wake) over the first call's own context
+      (`in + cw5 + cw1h + cr`): 1.067 in aggregate, median 0.99 per session.
+    - The recorded `cw5 + cw1h` is smaller because the first call of 10 of the 12 *read* a shared prefix from the
+      account's cache (`cr` 35 130 to 37 586 tokens, median 35 700, a little higher on Sonnet than on Opus) instead of writing it.
+      Writes were 0.862 of the first call's context. The two sessions with `cr` = 0 are the last two of the burst, after
+      the 5-hour limit: their writes equal their context and the estimate over them is 0.985.
+    - Totals over the 12 cold wakes: estimate 2 783 429 tokens, recorded writes 2 248 152 (the first replay's +23 %
+      is 1.238), first-call context 2 609 437, `cr` 361 253.
+    - A second, smaller part: 2 sessions had a context more than 20 % smaller at the wake than before it (a compaction or
+      a new context), so they wrote less than the estimate (up to 2.19 times). Without them the other 10 give 1.136, inside
+      the ±15 %; with the shared prefix taken off the 10 that read one, 1.093.
+  - What was not done, and why. No estimator change: crediting the shared prefix is right only while the account's cache
+    holds it (the two cold-account sessions show the estimate exact without a credit), and the records carry no account id
+    to tell that at the moment of a wake, so a credit could put an estimate under the real cost, the direction that must
+    not happen. The over-estimate stays in the safe direction. The 5-hour percent (55 to 95 %) was not replayed. The box
+    stays open for a decision of the supervisor: either compare the replay with the first call's context (1.067 here, which
+    passes), or add a measured, per-model prefix credit that applies only when the account had a main call in the last hour.
 - [x] 8.2 Affected tests and full suite in the cloud; catalog validation.
 - [x] 8.3 Integrate after `fix/cold-wake-budget`. Install in the order of D12: first the piece enabled in the private
   override and `admit` wired into revive and the gate, then the rule and skill texts. Remove the interim drop-in and

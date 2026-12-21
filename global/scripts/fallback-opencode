@@ -93,7 +93,7 @@ def choose(args: list[str]) -> tuple[dict, str]:
         raise Refusal('name a provider of the chain with --provider: ' + ', '.join(C.names(cfg)))
     if C.engine_of(entry) != ENGINE:
         raise Refusal(f'the provider {named[-1]!r} uses the {C.engine_of(entry)!r} engine, not {ENGINE}')
-    problem = C.engine_problem(entry, C.explicit(cfg))
+    problem = C.engine_problem(entry, C.explicit(cfg), launchers=False)   # this is the launcher, and it is running
     if problem:
         raise Refusal(problem)
     return C.for_provider(cfg, named[-1]), tier

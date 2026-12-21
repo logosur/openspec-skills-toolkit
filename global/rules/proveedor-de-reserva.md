@@ -42,8 +42,8 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
   crédito, queda en espera (su propio plazo de reintento) y **el mismo run pasa de inmediato al siguiente**, sin contar
   como intento fallido; cuando se acaba el plazo del primero, los runs nuevos vuelven a él. Un proveedor cuyo fichero de
   credencial falta o está vacío **se salta** (`status` dice «no credential (skipped)») y no bloquea a los demás; lo
-  mismo uno cuyo motor no puede servir («no engine (skipped)»: motor o protocolo desconocido, o sin binario), que
-  nunca sirve la CLI de Claude por defecto. Si
+  mismo uno cuyo motor no puede servir («no engine (skipped)»: motor o protocolo desconocido, sin binario o sin su
+  lanzador instalado), que nunca sirve la CLI de Claude por defecto. Si
   un proveedor **rechaza la credencial** (401, 403, «Not logged in»), el mismo run pasa al siguiente igual, sin plazo de
   reintento; solo acaba `blocked credential` cuando no queda ninguno utilizable.
   **Nunca fuera de la lista:** si todos están sin crédito o inservibles, el run queda esperando (`pending
@@ -90,7 +90,7 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
   dónde sale la URL, nombrando la variable, y si se le quitó el `/v1`.
 - **Una credencial rechazada se ve:** `fallback-mode status` deja de decir `provider ok` y nombra el proveedor (en una
   cadena), el run y desde cuándo, `doctor` falla y el dueño recibe un aviso por episodio, hasta que un run de ese
-  proveedor entra.
+  proveedor entra o el proveedor sale de la cadena (entonces deja de contar).
 - **Cada run trabaja en una copia privada de su rama publicada** (un clon en un directorio temporal suyo), dentro de
   un sandbox del lanzador que envuelve toda la CLI, y nunca ve el repositorio del desarrollador. **No escribe git:**
   edita los ficheros y deja su mensaje en `.fallback-commit-message`. Al terminar, el runner hace un solo commit del
