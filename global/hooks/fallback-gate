@@ -1526,12 +1526,26 @@ def usable_fallback(current, now, session=None):
     return S.in_fallback(current, now, session)
 
 
+def memory_hold_open(event, now):
+    """True while the budget's hold may still apply to a deferred row: the switch is not done and is younger than
+    `account_switch_ttl_s`, counted from `max(at, not_before)` as `account-switch` counts it."""
+    if event.get('done'):
+        return False
+    ttl = load_checked('supervision', {'account_switch_ttl_s': 21600}).get('account_switch_ttl_s')
+    ttl = float(ttl) if isinstance(ttl, (int, float)) and not isinstance(ttl, bool) and ttl > 0 else 21600.0
+    not_before = event.get('not_before')
+    start = max(float(event['at']), float(not_before) if isinstance(not_before, (int, float)) else 0.0)
+    return now - start < ttl
+
+
 def cold_start_stopped_task_decision(payload, now):
     """During `resume_admission.cold_start_min` (default 15) after an account switch to a low-cap plan, hold
     `<task-notification>` with `<status>stopped</status>` for any session not yet admitted by `account-switch`,
     journaling it like fallback mode so it does not open a cold-cache turn. On any plan, while the switch's
     `admission.memory` is set, the same hold applies to a session `account-switch` has deferred for memory
-    (`admission.memory_deferred`): the cold-wake budget has not granted its wake yet."""
+    (`admission.memory_deferred`): the cold-wake budget has not granted its wake yet. That hold does not end with the
+    cold-start window: it lasts while the row stays in `memory_deferred`, until the switch is done or its
+    `account_switch_ttl_s` (counted from `max(at, not_before)`) has passed."""
     if os.environ.get('CLAUDE_FALLBACK_RUN') == '1':
         return False
     prompt = payload.get('prompt')
@@ -1553,8 +1567,9 @@ def cold_start_stopped_task_decision(payload, now):
     if not isinstance(event, dict) or not isinstance(event.get('at'), (int, float)):
         return False
     age = now - float(event['at'])
-    if age < 0 or age > cold_min * 60:
+    if age < 0:
         return False
+    in_window = age <= cold_min * 60
     adm = event.get('admission') if isinstance(event.get('admission'), dict) else None
     if adm is not None:
         low_cap = bool(adm.get('low_cap', True))
@@ -1565,6 +1580,8 @@ def cold_start_stopped_task_decision(payload, now):
     session = payload.get('session_id') or 'unknown'
     # The cold-wake budget (`admission.memory`) holds the rows it has not granted yet on every plan, large ones too.
     waiting = set((adm or {}).get('memory_deferred') or []) if (adm or {}).get('memory') is True else set()
+    if not in_window and not (session in waiting and memory_hold_open(event, now)):
+        return False   # past the cold-start window only a row the budget still lists as deferred stays held
     if not low_cap and session not in waiting:
         return False
     admitted = set((adm or {}).get('admitted') or []) | set((adm or {}).get('admitted_cli') or [])

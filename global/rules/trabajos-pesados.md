@@ -67,6 +67,10 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   trabajo que espera, y `run|hold --priority-order '<sus palabras>'` lo lanza ya primero. Exige que el desarrollador
   haya escrito en esa misma sesión en los últimos `presence_min` minutos (necesita el módulo `supervision`; sin él no
   hay prioridad). Lo que ya corre no se para.
+- **Scopes por sesión (desactivado por defecto):** la pieza `heavy-job` trae `session_scopes`, `session_process_names`,
+  `session_memory_high` y `oom_avoid_mode` (`jobs`) en su valor neutro: cada sesión en su propio scope, para que un corte
+  por falta de memoria elija una sesión y no la app entera. `heavy-job session-scope` y la preferencia permanente de
+  `oom_avoid_mode: app` aún no están instalados: hoy esas claves no cambian nada.
 - **Presupuesto de despertares en frío (desactivado por defecto):** con `wake_budget.enabled` en la pieza `heavy-job`,
   despertar una sesión sin proceso necesita antes una concesión (`heavy-job wake-admit --source <quién> --target <id>`;
   `heavy-job wakes` muestra el libro): `per_window` concesiones cada `window_min` minutos, con memoria libre

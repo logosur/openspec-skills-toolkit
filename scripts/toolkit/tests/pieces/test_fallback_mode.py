@@ -12254,14 +12254,54 @@ class AccountSwitchColdStartGateTests(Base):
         self.assertIsNotNone(self._prompt('cli_other'))  # not admitted by quota
         self.assertIsNone(self._prompt('cli_a'))
 
-    def test_the_hold_ends_with_the_cold_start_window_whatever_the_budget_says(self):
-        self._switch_event(enabled=True, low_cap=False, memory=True, memory_deferred=['cli_b'])
+    def _age_event(self, seconds_ago, **fields):
         path = os.path.join(self.tmp, '.claude', 'state', 'account-switch', 'event.json')
         with open(path) as fh:
             event = json.load(fh)
-        event['at'] = time.time() - 16 * 60
+        event['at'] = time.time() - seconds_ago
+        event.update(fields)
         with open(path, 'w') as fh:
             json.dump(event, fh)
+
+    def test_the_hold_of_a_row_the_budget_has_not_granted_outlasts_the_cold_start_window(self):
+        self._switch_event(enabled=True, low_cap=False, memory=True, admitted=['local_a', 'local_b'],
+                           admitted_cli=['cli_a', 'cli_b'], memory_deferred=['local_b', 'cli_b'])
+        for age in (16 * 60, 3 * 3600):                  # past cold_start_min (15 min), well inside the ttl
+            self._age_event(age)
+            out = self._prompt('cli_b')
+            self.assertIsNotNone(out, age)
+            self.assertEqual(out.get('decision'), 'block')
+            self.assertIsNone(self._prompt('cli_a'))     # granted: nothing held
+            self.assertIsNone(self._prompt('cli_other'))  # not part of the resume
+
+    def test_a_held_notice_is_let_through_once_its_row_leaves_memory_deferred(self):
+        self._switch_event(enabled=True, low_cap=False, memory=True, admitted=['local_b'], admitted_cli=['cli_b'],
+                           memory_deferred=['local_b', 'cli_b'])
+        self._age_event(40 * 60)
+        self.assertIsNotNone(self._prompt('cli_b'))
+        # the next `mine` grants it: the row is no longer deferred
+        self._age_event(40 * 60, admission={'enabled': True, 'low_cap': False, 'memory': True, 'admitted': ['local_b'],
+                                            'admitted_cli': ['cli_b'], 'memory_deferred': []})
+        self.assertIsNone(self._prompt('cli_b'))
+
+    def test_the_extended_hold_ends_with_the_switch_lifetime_or_when_the_switch_is_done(self):
+        self._switch_event(enabled=True, low_cap=False, memory=True, memory_deferred=['cli_b'])
+        self._age_event(7 * 3600)                        # older than account_switch_ttl_s (6 h)
+        self.assertIsNone(self._prompt('cli_b'))
+        self._age_event(7 * 3600, not_before=time.time() - 3600)   # the ttl counts from not_before when it is later
+        self.assertIsNotNone(self._prompt('cli_b'))
+        self._age_event(20 * 60, done=True)
+        self.assertIsNone(self._prompt('cli_b'))
+
+    def test_past_the_cold_start_window_nothing_else_is_held_and_without_the_budget_nothing_is(self):
+        self._switch_event(enabled=True, low_cap=True, memory=True, admitted=['local_a'], admitted_cli=['cli_a'],
+                           memory_deferred=['cli_b'])
+        self._age_event(16 * 60)
+        self.assertIsNone(self._prompt('cli_other'))     # unadmitted by quota: its window is over
+        self.assertIsNone(self._prompt('cli_a'))
+        self.assertIsNotNone(self._prompt('cli_b'))
+        self._switch_event(enabled=True, low_cap=True, memory_deferred=['cli_b'])   # a list without the flag
+        self._age_event(16 * 60)
         self.assertIsNone(self._prompt('cli_b'))
 
 

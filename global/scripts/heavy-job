@@ -4749,6 +4749,40 @@ def stack_need_pct():
     return float(STACK_NEED_DEFAULT)
 
 
+SESSION_SETTING_DEFAULTS = {'session_scopes': False, 'session_process_names': ['claude'], 'session_memory_high': None,
+                            'oom_avoid_mode': 'jobs'}
+OOM_AVOID_MODES = ('jobs', 'app')
+
+
+def session_settings():
+    """The session-scope and oom-preference keys of the `heavy-job` config piece, each checked: `session_scopes`
+    (bool, false), `session_process_names` (a list of process names, `["claude"]`), `session_memory_high` (null for no
+    ceiling, else a size or a percentage of the RAM such as `"25%"`) and `oom_avoid_mode` (`jobs` or `app`). A wrong
+    value keeps its default with one stderr line per process, so the defaults change nothing."""
+    raw = _load_raw_config('heavy-job')
+    raw = raw if isinstance(raw, dict) else {}
+    values = {key: (list(default) if isinstance(default, list) else default)
+              for key, default in SESSION_SETTING_DEFAULTS.items()}
+    for key, default in SESSION_SETTING_DEFAULTS.items():
+        if key not in raw:
+            continue
+        value = raw[key]
+        if key == 'session_scopes':
+            ok = isinstance(value, bool)
+        elif key == 'session_process_names':
+            ok = isinstance(value, list) and bool(value) and all(isinstance(v, str) and v.strip() for v in value)
+        elif key == 'session_memory_high':
+            ok = value is None or (isinstance(value, str) and bool(MEMORY_HIGH_RE.match(value)))
+        else:
+            ok = value in OOM_AVOID_MODES and isinstance(value, str)
+        if ok:
+            values[key] = value
+        elif key not in _WAKE_WARNED:
+            _WAKE_WARNED.add(key)
+            print(f'heavy-job: config heavy-job.{key}={value!r} is not valid; using {default!r}', file=sys.stderr)
+    return values
+
+
 def need_memory_arg(args):
     """`--need-memory PCT` of run/hold (None without it), checked like `memory --need`: a percent of the total RAM that
     with the reserve stays within 100."""

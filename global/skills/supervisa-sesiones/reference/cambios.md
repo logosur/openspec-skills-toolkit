@@ -16,6 +16,16 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-21: arrancar un stack de contenedores y saber por qué murió la app
+
+1. Relee en `piezas-opcionales.md` las filas «Arranque de contenedores con admisión» y «Scopes por sesión». Motivo: con
+   `stack_admission` en la pieza `heavy-job`, un encargo que arranque contenedores (`ddev start`, `docker compose up`,
+   `docker run` sin `--rm`) los lanza con `heavy-job run --kind stack -- <comando>`; el hook rechaza la forma sin
+   envolver y dice cómo. Con la opción apagada, nada cambia.
+2. Si la app se cerró por falta de memoria, `app-relaunch` lo anota (el texto de reanimación, el aviso de supervisora
+   muerta y el informe de estado lo dicen con palabras llanas). No lo cuentes como un fallo de la sesión ni preguntes por
+   ello al desarrollador; las sesiones vuelven poco a poco por el presupuesto de despertares.
+
 ## 2026-12-20: los despertares en frío piden turno al presupuesto de la máquina (apagado por defecto)
 
 1. Relee en `modo-reserva.md` y `vigilancia.md` lo de `wake-next` y `piezas-opcionales.md` (fila «Presupuesto de

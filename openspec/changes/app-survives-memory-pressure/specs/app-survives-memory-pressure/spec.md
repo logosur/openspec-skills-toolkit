@@ -362,12 +362,19 @@ SHALL hold a «stopped» task notification of a session not yet admitted on ever
 - **WHEN** the same notification arrives
 - **THEN** it is not held
 
-#### Scenario: the hold ends with the cold-start window
+#### Scenario: the hold of a deferred row outlasts the cold-start window
 - **GIVEN** the budget on, a session still listed in `admission.memory_deferred`, and a switch older than
-  `resume_admission.cold_start_min`
+  `resume_admission.cold_start_min` but younger than `account_switch_ttl_s` (counted from `max(at, not_before)`) and not
+  done
 - **WHEN** a «stopped» task notification reaches that session
-- **THEN** it is not held (known limit, task 5.5), and the resume text for that session is still refused by the
-  sender's gate without a grant
+- **THEN** it is held and journaled, and the same notification is let through once the row has left
+  `admission.memory_deferred`, once the switch is done, or once it is older than `account_switch_ttl_s`
+
+#### Scenario: past the cold-start window nothing else is held
+- **GIVEN** the same switch, and a session that is not in `admission.memory_deferred` (not admitted by quota, or
+  granted), or a list left behind without `admission.memory`
+- **WHEN** a «stopped» task notification reaches that session after `resume_admission.cold_start_min`
+- **THEN** it is not held
 
 ### Requirement: The end of a fallback episode is staggered
 

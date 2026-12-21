@@ -100,7 +100,7 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 - [x] 5.4 `global/rules/cambio-de-cuenta.md`: one bullet on the memory admission of the resume (waves, «aplazada:
   memoria», nothing dropped). Check: `python3 scripts/validate-toolkit.py` passes.
 
-- [ ] 5.5 Keep the cold-start hold of `fallback-gate` while the row is in `admission.memory_deferred`, until the budget
+- [x] 5.5 Keep the cold-start hold of `fallback-gate` while the row is in `admission.memory_deferred`, until the budget
   grants it or `account_switch_ttl_s` ends, instead of ending it at `cold_start_min` (known limit of D7).
   Check: `test_fallback_mode.py` with a held notice past `cold_start_min` that stays held while the row is deferred and
   is let through once it leaves `memory_deferred`.
@@ -165,11 +165,11 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 
 ## 11. Config and docs (D12)
 
-- [ ] 11.1 `global/config/heavy-job.json` and `global/config/app-relaunch.json` with every new key at its neutral
+- [x] 11.1 `global/config/heavy-job.json` and `global/config/app-relaunch.json` with every new key at its neutral
   default; `load_checked` validation in the scripts.
   Check: «the defaults change nothing»: the existing heavy-job, account-switch, supervisor-lock, app-relaunch and
   message-gate test files pass unchanged (run in the cloud, task 12.3).
-- [ ] 11.2 `global/rules/trabajos-pesados.md` (session scopes, budget, stack start: one line each), the notes of
+- [x] 11.2 `global/rules/trabajos-pesados.md` (session scopes, budget, stack start: one line each), the notes of
   `global/modules/heavy-jobs.yaml` and `supervision.yaml`, `piezas-opcionales.md` and `cambios.md` of the supervision
   skill, `README.md` (module rows). Check: `python3 scripts/validate-toolkit.py` passes.
 
