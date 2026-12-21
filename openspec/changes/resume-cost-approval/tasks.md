@@ -79,6 +79,28 @@ runs (`fallback-mode run add`), one task group per run, reviewed by the supervis
 ## 8. Verification and install
 
 - [ ] 8.1 Replay of F1 (D13): first-call total within ±15 % of the recorded cache writes, 5-hour percent in 55–95 %.
+  - Status 2026-12-21: the first replay gave about +23 % over the recorded cache writes. Cause not established, so no
+    code was changed. Reading `Estimator.estimate` (`resume_cost.py`), D2, F2 and `evidence/` shows no defect and no data:
+    `evidence/` holds only feasibility notes, and no per-session pairs of the replay are committed.
+  - What the code does: a cold session is priced as if its whole last context (`ctx` of its last main call) were rewritten
+    as a one-hour cache write. The figure can only be above the recorded writes when part of that context was still
+    cached or read at the first call. It cannot be below them for a cold wake, so the error is in the safe direction
+    (an over-estimate asks more often, never less). That is why no constant was fitted: lowering it from one case could
+    send an expensive resume out without asking.
+  - Candidate causes, none checked (each makes real writes smaller than the context):
+    1. a prefix common to every session of the account (tool definitions, the start of the system prompt, the
+       global instructions) still cached from another session woken seconds earlier in the same burst, so the first
+       call reads it (`cr`) instead of writing it;
+    2. a session classed cold by `idle`, `no-process` or `account-changed` whose last call was less than an hour before
+       the wake, so its cache was still warm;
+    3. the replay compares the estimate (`first_call + typical turn`, field `sum`) or the context including `cr`
+       against `cw5 + cw1h` of the first call only, mixing two definitions.
+  - Data missing to settle it: for each of the 15 targets of F1, the usage-watch rows of its first call after the wake
+    (`in`, `cw5`, `cw1h`, `cr`, `ts`), the `ts` and `ctx` of its last call before it, and the `cache` and `context` that
+    `resume-approval estimate --json --now <wake time>` gives. With those, compare `cw5 + cw1h` with `context` per session:
+    a ratio near 1 for sessions idle more than an hour and well below 1 for the rest points to cause 2; a constant gap of
+    about the shared prefix on every session points to cause 1. Then decide whether the estimator needs a rule for
+    a shared warm prefix, or the replay only needs one definition on both sides.
 - [ ] 8.2 Affected tests and full suite in the cloud; catalog validation.
 - [ ] 8.3 Integrate after `fix/cold-wake-budget`. Install in the order of D12: first the piece enabled in the private
   override and `admit` wired into revive and the gate, then the rule and skill texts. Remove the interim drop-in and
