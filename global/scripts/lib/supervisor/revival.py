@@ -76,14 +76,17 @@ def live_hosts():
 
 
 def dead_supervisors(dead_after):
-    """(key, owner) of every lock whose owner has no process and no heartbeat for `dead_after` s, paused projects out."""
+    """(key, owner) of every lock whose owner has no process and no heartbeat for `dead_after` s, paused projects out.
+    A project in the fallback mode is not left out of the deaths: its dead supervisor is woken once per supervisor and
+    episode (the gate admits that turn in place of the signal of the watcher, which died with it), and a project that
+    stays on the plan is woken as if there were no episode at all."""
     live = live_hosts()
     store = lock_mod.Store()
     out = []
     for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
         key = os.path.basename(path)[:-5]
         owner = store.read(key)
-        if not owner or not owner.get('session_id') or (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))):
+        if not owner or not owner.get('session_id') or providers.pause_of(owner.get('checkout')):
             continue
         if owner.get('session_id') not in live and util.age_seconds(owner.get('heartbeat')) > dead_after:
             out.append((key, owner))
@@ -812,16 +815,13 @@ def cmd_revive(args):
             print('\n'.join(lines))
             print('NONE nothing to revive')
         return 0
-    # a project that stays on the plan is still woken: every target below is checked against its own project
-    if providers.fallback_of() and not providers.plan_projects_listed():
-        lines.append('HOLD fallback mode: no supervisor is woken until the episode ends')
-        if args.json:
-            print(json.dumps({'targets': targets, 'notes': lines, 'account_switch': None}, ensure_ascii=False,
-                             indent=1))
-        else:
-            print('\n'.join(lines))
-            print('NONE nothing to revive')
-        return 0
+    # An episode no longer holds the whole pass: the dead supervisors of every project are woken (a project that
+    # stays on the plan as if there were no episode, a project subject to the mode once per supervisor and episode,
+    # which is what the gate admits). Everything else below keeps checking its own project, so an episode still names
+    # no stalled, paused or unattended supervisor of a project the mode holds.
+    if providers.fallback_of():
+        lines.append('NOTE fallback mode: only dead supervisors are woken during the episode, once per supervisor '
+                     'and episode; every other reason keeps waiting for its own project')
     has_usage = providers.account_has_usage()
     # an account switch the app's resume task left unclaimed: this task claims it (account-switch brief --rescue); not
     # held by the memory gate, which spaces wake-ups of supervisors: a switch left every session stopped

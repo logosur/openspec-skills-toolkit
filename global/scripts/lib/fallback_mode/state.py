@@ -36,6 +36,46 @@ def flips_log() -> str:
     return os.path.join(paths.state_dir(), 'flips.log')
 
 
+def episode_seq_file() -> str:
+    """The counter of the episode numbers handed out. It is a file of its own so that it outlives `state.json`: a
+    state that went missing, corrupt or stale must not hand an old number out again, because the per-session marks of
+    an episode (`sessions/*.json`) would read a repeated number as one whose signals were already admitted."""
+    return os.path.join(paths.state_dir(), 'episode-seq.json')
+
+
+def episode_floor() -> int:
+    """The highest episode number ever handed out, or 0 when no episode was recorded (or the counter is unreadable)."""
+    try:
+        with open(episode_seq_file()) as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return 0
+    value = data.get('episode') if isinstance(data, dict) else None
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
+
+
+def note_episode(episode: int, now: float) -> None:
+    """Record that `episode` was handed out, never higher than one already recorded; never fatal: a count that cannot
+    be written only risks a repeated number, and the episode's `since` still tells the two apart."""
+    episode = max(int(episode), episode_floor())
+    try:
+        os.makedirs(paths.state_dir(), exist_ok=True)
+        fd, tmp = tempfile.mkstemp(dir=paths.state_dir(), prefix='episode.', suffix='.tmp')
+        try:
+            with os.fdopen(fd, 'w') as fh:
+                json.dump({'episode': episode, 'at': now}, fh, sort_keys=True)
+                fh.write('\n')
+            os.replace(tmp, episode_seq_file())
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        pass
+
+
 def read_raw():
     """(state dict, None) or (None, 'missing'|'corrupt')."""
     try:

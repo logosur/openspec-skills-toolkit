@@ -93,3 +93,75 @@ probes:
     exit: [0]
     stdout: json
     contains: ["\"deny\""]
+  # The app task that revives dead supervisors lives in a session of no project, so an episode must not hold its
+  # prompt: without that turn a dead supervisor stays stopped for a whole episode, even when its project stays on the
+  # plan. What it sends is judged per target: a project on the plan is never held here, a project subject to the mode
+  # is woken once per supervisor and episode, and only the wake-up text the revival plan names passes.
+  - name: the scheduled prompt of the revival task passes during an episode
+    config_json: {held_prompt_prefixes: ["<scheduled-task"]}
+    stdin: {hook_event_name: UserPromptSubmit, session_id: probe, origin: {kind: human},
+            prompt: "<scheduled-task name=\"reanimar-supervisoras\" file=\"x\">\nsynthetic brief"}
+    env: {FALLBACK_MODE_HOME: "{dir}/gate-state", FALLBACK_MODE_NOW: "1800000000",
+          FALLBACK_MODE_ACCOUNT_SWITCH: "{dir}/revive-mod.py"}
+    files:
+      revive-mod.py: "TASK_ID = 'account-switch-resume'\nREVIVE_TASK_ID = 'reanimar-supervisoras'\n\n\ndef rescue_due():\n    return None\n"
+      gate-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000}
+    exit: [0]
+    stdout: empty
+  - name: the revival task's send of a planned wake-up goes out during an episode
+    stdin: {hook_event_name: PreToolUse, tool_name: mcp__ccd_session_mgmt__send_message, session_id: probe-task,
+            tool_input: {session_id: local_dead, message: "[reanimar supervisora] Tu proceso murió. Antes de seguir: haz el censo de F1."}}
+    env: {FALLBACK_MODE_HOME: "{dir}/gate-state", FALLBACK_MODE_NOW: "1800000000",
+          CROSS_PROJECT_GATE_REVIVE: "{dir}/supervisor/revive.json"}
+    files:
+      gate-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000}
+      gate-state/sessions/probe-task.json: {episode: 7, since: 1799999000, noticed: true, calls: 0, markers: []}
+      supervisor/revive.json: {deadlock: {session: local_dead, kind: dead, attempts: 1, planned_at: 1799999000,
+                                           message_sha: "cb5deb5f53a30cb5827b87d77be0a8b87a51437b2f9307947370b206aa583184"}}
+    exit: [0]
+    stdout: empty
+  - name: the wake-up text the revival plan names opens the target's turn once
+    stdin: {hook_event_name: UserPromptSubmit, session_id: probe-target, origin: {kind: task-notification},
+            prompt: "[reanimar supervisora] Tu proceso murió. Antes de seguir: haz el censo de F1."}
+    env: {FALLBACK_MODE_HOME: "{dir}/gate-state", FALLBACK_MODE_NOW: "1800000000",
+          CROSS_PROJECT_GATE_REVIVE: "{dir}/supervisor/revive.json"}
+    files:
+      gate-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000}
+      gate-state/sessions/probe-target.json: {episode: 7, since: 1799999000, noticed: true, calls: 9, markers: []}
+      supervisor/revive.json: {deadlock: {session: local_dead, kind: dead, attempts: 1, planned_at: 1799999000,
+                                           message_sha: "cb5deb5f53a30cb5827b87d77be0a8b87a51437b2f9307947370b206aa583184"}}
+    exit: [0]
+    stdout: empty
+  - name: a second wake of the same session in the same episode is held
+    stdin: {hook_event_name: UserPromptSubmit, session_id: probe-target, origin: {kind: task-notification},
+            prompt: "[reanimar supervisora] Tu proceso murió. Antes de seguir: haz el censo de F1."}
+    env: {FALLBACK_MODE_HOME: "{dir}/gate-state", FALLBACK_MODE_NOW: "1800000000",
+          CROSS_PROJECT_GATE_REVIVE: "{dir}/supervisor/revive.json"}
+    files:
+      gate-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000}
+      gate-state/sessions/probe-target.json: {episode: 7, since: 1799999000, noticed: true, calls: 0, markers: ["REVIVE"]}
+      supervisor/revive.json: {deadlock: {session: local_dead, kind: dead, attempts: 1, planned_at: 1799999000,
+                                           message_sha: "cb5deb5f53a30cb5827b87d77be0a8b87a51437b2f9307947370b206aa583184"}}
+    exit: [0]
+    stdout: json
+    contains: ["\"block\"", "held"]
+  - name: a wake-up text no revival plan backs is held as today
+    stdin: {hook_event_name: UserPromptSubmit, session_id: probe-lone, origin: {kind: task-notification},
+            prompt: "[reanimar supervisora] Tu proceso murió. Antes de seguir: haz el censo de F1."}
+    env: {FALLBACK_MODE_HOME: "{dir}/gate-state", FALLBACK_MODE_NOW: "1800000000",
+          CROSS_PROJECT_GATE_REVIVE: "{dir}/supervisor/revive.json"}
+    files:
+      gate-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000}
+      gate-state/sessions/probe-lone.json: {episode: 7, since: 1799999000, noticed: true, calls: 0, markers: []}
+    exit: [0]
+    stdout: json
+    contains: ["\"block\"", "held"]
+  - name: the archiving of the revival task's own earlier runs stays allowed past the cap
+    stdin: {hook_event_name: PreToolUse, tool_name: mcp__ccd_session_mgmt__archive_session, session_id: probe-task,
+            tool_input: {session_id: local_old}}
+    env: {FALLBACK_MODE_HOME: "{dir}/gate-state", FALLBACK_MODE_NOW: "1800000000"}
+    files:
+      gate-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000}
+      gate-state/sessions/probe-task.json: {episode: 7, since: 1799999000, noticed: true, calls: 40, markers: []}
+    exit: [0]
+    stdout: empty
