@@ -16,6 +16,14 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-21: el asesor se retira; el modelo sigue eligiéndose por la tarea
+
+1. Claude Code retira la herramienta `advisor` (se apaga el 5 de enero). Deja de consultarla: una decisión compleja se
+   resuelve con lo documentado y, si eso no la zanja, con el panel de decisión; una spec o un encargo que pedían un modelo
+   más capaz van a un `Agent` con `model: "opus"` y su `[opus: <motivo>]`, y con `austerity` encendida van a Sonnet solo.
+   La tabla de modelos por rol y `agent-model-gate` no cambian.
+2. No hay paso manual: no rearmes el vigilante ni ejecutes nada más que `--skill-seen`.
+
 ## 2026-12-18: nada se cierra mientras quede algo sin enseñar al desarrollador
 
 1. Relee en `f4b-cierre-de-sesiones.md` «Entregas por enseñar» y la fila `HOLD-UNSHOWN` de `vigilancia.md`. Motivo (orden
