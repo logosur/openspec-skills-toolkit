@@ -128,7 +128,8 @@ autorización anotada se vuelve a comprobar en su fuente. Nunca se abre un regis
 
 **Tras un corte por límite de uso** (o un aviso `CUT`): primero el uso real, si la app lo enseña; después el censo
 (`$L sessions`, `$L closable`); y, si hay uso, un mensaje a cada sesión cortada para que retome su encargo, en ese
-turno. Si no hay uso, se aparcan con `hold` hasta la renovación y se arma el vigilante. Una sesión cortada no vuelve a
+turno. Con `resume-approval` encendida, una cortada cuya reanudación es cara espera el lote de su proyecto: no la
+despiertes por otro camino (`reference/f5-decisiones.md`, «Reanudaciones caras»). Si no hay uso, se aparcan con `hold` hasta la renovación y se arma el vigilante. Una sesión cortada no vuelve a
 trabajar sola.
 
 **Ticks programados** (`/loop /supervisa-sesiones`): no hacen falta, porque §W arma sus propias fuentes. Si se usan,

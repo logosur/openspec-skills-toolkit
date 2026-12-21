@@ -54,6 +54,11 @@ except Exception:
         raise SystemExit(2)
     raise SystemExit(0)
 
+try:
+    import session_message as SM  # noqa: E402  (the strict reader of a message from another session)
+except Exception:
+    SM = None   # `message_text` then reads nothing as such a message: it fails closed
+
 NOT_HUMAN_PREFIXES = (
     'This session is being continued from a previous conversation', 'Background (from the session',
     '<task-notification', '<agent-message', '[Subagent hand-back]', '<local-command',
@@ -68,7 +73,7 @@ SCHEDULED_TASK = re.compile(r'<scheduled-task name="([^"\n]{1,200})"')
 REVIEW_MARK = re.compile(r'\[relay-review ([0-9]{8}-[0-9]{6}-[0-9a-f]{6})\]')
 TYPED_CONTEXT = (
     'Fallback mode is active because the plan is nearly spent. Keep this turn short and put remaining work in '
-    'fallback-model runs with `fallback-mode run add`; do not use the advisor or create new sessions.'
+    'fallback-model runs with `fallback-mode run add`; do not start subagents or create new sessions.'
 )
 NOTICE = 'Fallback mode is active.'   # the full text is built per episode from the state (notice_text)
 RUN_ADD = ('`fallback-mode run add --cwd <worktree> --brief-file <brief> --check <command>`')
@@ -530,6 +535,20 @@ def switch_message(tool, tool_input):
     return bool(account) and isinstance(text, str) and text.lstrip().startswith(account)
 
 
+# A message from another session reaches the hook as the bare `<cross-session-message from="…">` tag (2026-12-21), or
+# in the app's frame; the one strict reader of both is the shared lib/session_message.py, which the pause brake uses too.
+# The account-switch notice and every planned wake-up are such messages: the marker is the first thing INSIDE the tag,
+# not the first thing of the prompt, and the planned text is what lies inside it, exactly. Without the library, a
+# prompt that opens like such a message is read as not exactly one (None): nothing passes by it and the gate holds it.
+def message_text(prompt):
+    """The sender's text of a message from another session in `prompt` (`session_message.unframed`), the prompt itself
+    when it is not one, or None when it opens like one and is not exactly one."""
+    if SM is not None:
+        return SM.unframed(prompt)
+    text = prompt.strip()
+    return None if text.startswith(('Another Claude session sent a message', '<cross-session-message')) else text
+
+
 def switch_task_name(prompt):
     """'resume' or 'revive' when the prompt is an app task at work on an account switch: the one that resumes the
     sessions, or the one that wakes supervisors while a switch waits for its rescue. Both tasks belong to
@@ -613,8 +632,10 @@ def planned_entry(text, now, to, episode, since):
     session id; any target when None), or None. The plan decides, never the text alone: a marker another session
     could type is no wake-up without an entry behind it, with its digest, its clock and the episode it was planned in
     (the number and the start: a plan of another episode, or of none, wakes nobody here). A prompt that delivers the
-    message wraps it, so every text from a marker onwards counts as the message; a send carries the planned text as
-    it is. The key says the plan: the same text planned again has another `planned_at`."""
+    message wraps it in the app's tag (the bare tag is what the hook gets; `message_text` reads it exactly, as the pause
+    brake does), so what lies inside the tag, with the artifact block taken off, counts as the message, and only that
+    for a prompt that is the bare tag; for any other prompt every text from a marker onwards counts too (older
+    reading, kept). A send carries the planned text as it is. The key says the plan: the same text planned again has another `planned_at`."""
     marker, valid = revive_settings()
     if not marker or not isinstance(text, str) or marker not in text:
         return None
@@ -626,10 +647,15 @@ def planned_entry(text, now, to, episode, since):
     if not isinstance(data, dict):
         return None
     candidates = {text.strip()}
-    index = text.find(marker)
-    while index != -1:
-        candidates.add(text[index:].strip())
-        index = text.find(marker, index + 1)
+    inside = message_text(text)
+    if inside is not None:
+        candidates.add(inside)   # the real forms of a delivery: what lies inside the tag, exactly
+    if not text.lstrip().startswith('<cross-session-message'):
+        # an older, looser reading, kept for a prompt that is not the bare tag: every text from a marker onwards
+        index = text.find(marker)
+        while index != -1:
+            candidates.add(text[index:].strip())
+            index = text.find(marker, index + 1)
     digests = {hashlib.sha256(candidate.encode('utf-8')).hexdigest() for candidate in candidates}
     for entry in data.values():
         if not isinstance(entry, dict):
@@ -891,7 +917,8 @@ def prompt_decision(payload, cfg, current, now):
     since = current.get('since')
     stripped = prompt.lstrip()
     account = account_marker()
-    if account and stripped.startswith(account):
+    inside = message_text(stripped)
+    if account and inside is not None and inside.startswith(account):
         return
     if switch_task(stripped):
         # Its turn resumes every session the switch stopped: no notice in the middle and no hand-off budget.
@@ -1148,9 +1175,6 @@ def desktop_decision(payload, cfg, current):
                 elif project_excluded(session_cwd(payload), cfg):
                     refuse('Fallback mode is active and this project is excluded from reserve runs: its work waits for '
                            'the plan. Do not queue a run for it; end the turn.', 'delegation')
-                elif tool == 'advisor':
-                    refuse('The advisor runs on a plan model: during an episode the work is decided with the documents, '
-                           'and the decision panel waits for after the episode.' + waiting_sentence(current, cfg), 'delegation')
                 elif is_message:
                     refuse('A message would wake another session for a turn on the plan, and that turn is held anyway: '
                            'during an episode no message goes to a session outside plan_projects or an approved '
@@ -1797,8 +1821,9 @@ def cold_start_stopped_task_decision(payload, now):
     `<task-notification>` with `<status>stopped</status>` for any session not yet admitted by `account-switch`,
     journaling it like fallback mode so it does not open a cold-cache turn. On any plan, while the switch's
     `admission.memory` is set, the same hold applies to a session `account-switch` has deferred for memory
-    (`admission.memory_deferred`): the cold-wake budget has not granted its wake yet. That hold does not end with the
-    cold-start window: it lasts while the row stays in `memory_deferred`, until the switch is done or its
+    (`admission.memory_deferred`): the cold-wake budget has not granted its wake yet; a row the resume approval defers
+    (`admission.approval_deferred`) is held the same way. That hold does not end with the
+    cold-start window: it lasts while the row stays deferred, until the switch is done or its
     `account_switch_ttl_s` (counted from `max(at, not_before)`) has passed."""
     if os.environ.get('CLAUDE_FALLBACK_RUN') == '1':
         return False
@@ -1834,8 +1859,11 @@ def cold_start_stopped_task_decision(payload, now):
     session = payload.get('session_id') or 'unknown'
     # The cold-wake budget (`admission.memory`) holds the rows it has not granted yet on every plan, large ones too.
     waiting = set((adm or {}).get('memory_deferred') or []) if (adm or {}).get('memory') is True else set()
+    # the resume approval holds its rows the same way (change resume-cost-approval): his yes has not come yet
+    if (adm or {}).get('approval') is True:
+        waiting |= set((adm or {}).get('approval_deferred') or [])
     if not in_window and not (session in waiting and memory_hold_open(event, now)):
-        return False   # past the cold-start window only a row the budget still lists as deferred stays held
+        return False   # past the cold-start window only a row the budget or the approval still lists as deferred stays held
     if not low_cap and session not in waiting:
         return False
     admitted = set((adm or {}).get('admitted') or []) | set((adm or {}).get('admitted_cli') or [])

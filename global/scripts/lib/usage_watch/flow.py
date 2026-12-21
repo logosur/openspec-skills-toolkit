@@ -325,8 +325,6 @@ def metric(cfg: dict, f: dict, d: Data, start: float, end: float) -> tuple[str, 
     elif scope.get('kind') == 'project':
         calls = [c for c in calls if d.session(c['session'])['project'] == scope.get('id')]
     rule = f.get('rule')
-    if rule == 'advisor-excess':
-        return 'advisor calls', float(len([c for c in calls if c['kind'] == 'advisor']))
     if rule == 'expensive-subagents':
         return 'units of expensive subagents', round(sum(c['units'] for c in calls if c['kind'] == 'subagent'
                                                          and expensive.search(c['model'])), 4)

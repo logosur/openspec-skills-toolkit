@@ -842,6 +842,13 @@ class AskGateDetachOnceTest(TitlesBase):
         self.assertEqual(self.ask(), '')
         self.assertEqual(self.decisions(), ['allow-mailbox', 'allow-mailbox', 'deny-mailbox-attached', 'allow-mailbox'])
 
+    def test_the_resume_approval_dialog_is_allowed_in_the_questions_session(self):
+        self.take_lock()
+        self.box()
+        text = '¿Reanudo las 3 sesiones paradas de demo? Gastarían unos 420 mil tokens (31 % del límite de 5 horas).'
+        self.assertEqual(self.ask(question=text), '')
+        self.assertEqual(self.decisions(), ['allow-mailbox'])
+
     def test_recognised_by_title_without_a_lock_is_denied_once_too(self):
         self.box(spawnedFrom={'sessionId': 'local_old'})
         self.assertIn('todavía cuelgas de la sesión local_old', self.reason(self.ask()))
@@ -2103,6 +2110,37 @@ print(lock._module('providers').fallback_of())
         self.still_holding(second)   # fresh state for the same episode: no new start
         self.write_fallback(mode='anthropic')
         self.assertEqual(self.finish(second), 'FALLBACK_END 4 runs=none held=none')
+
+    def test_fallback_end_waits_for_the_resume_approval_of_the_stopped_supervisor(self):
+        """The end of an episode turns a stopped supervisor's watcher into a running turn: that resume asks the approval
+        (it starts in a live process, so no message gate sees it) and the signal waits while it does not grant it. The
+        wait only looks (`--peek`) and asks the wake budget nothing; the ask that spends the approval comes after the
+        budget granted the wake."""
+        from scripts.toolkit.tests.pieces._fake_approval import FakeApproval
+        fake = FakeApproval(self.tmp)
+        fake.verdicts({'local_owner': ['WAIT approval', '400 000 tokens']})
+        counter, budget_env = self.fake_budget(5)
+        env = dict(budget_env, SUPERVISOR_RESUME_APPROVAL=fake.path)
+        self.write_fallback()
+        self.assertEqual(self.wait(env=env).stdout.strip(), self.START)
+        proc = self.arm(owner='local_owner', env=env)
+        self.still_holding(proc)
+        self.write_fallback(mode='anthropic')
+        end = time.time() + 10
+        while not fake.admits() and time.time() < end:   # the episode ended: the watcher asks, and waits for his yes
+            time.sleep(0.05)
+        self.still_holding(proc)
+        self.assertTrue(fake.admits())
+        call = fake.admits()[0]['args']
+        self.assertEqual('fallback-end', call[call.index('--source') + 1])
+        self.assertIn('--peek', call)   # the first ask only looks
+        self.assertFalse(os.path.exists(counter + '.log'), 'the budget was not asked for a wake he has not approved')
+        fake.verdicts({})   # his yes came
+        self.assertTrue(self.finish(proc).startswith('FALLBACK_END 4 '))
+        with open(counter + '.log') as fh:
+            self.assertEqual(1, len(fh.read().splitlines()), 'the budget granted the one wake')
+        self.assertTrue(any('--peek' not in c['args'] for c in fake.admits()), 'the last ask spends the approval')
+        self.assertNotIn('--peek', fake.admits()[-1]['args'])
 
     def fake_budget(self, allowed):
         """A heavy-job whose `wake-admit` grants `allowed` targets in all (the count lives in a file), and the env that names it."""

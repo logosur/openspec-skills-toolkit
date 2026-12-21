@@ -15,6 +15,13 @@
 # allow-cold-wake-developer). A recipient with a live process, one that is not a local session (a subagent or teammate,
 # a remote peer) and every message while the budget is off are never gated. It never allows what the checks above deny,
 # and any error in it fails open (action cold-wake-error).
+#
+# Resume-approval rule (change resume-cost-approval, D8). Its switch is `enabled` of the `resume-approval` config piece,
+# off by default. With it on and the command installed, a message the checks above let through is refused when its
+# recipient is a stopped local session and the ledger does not grant it (action deny-resume-approval, naming the figure,
+# the batch and the questions session where he decides); a grant is allow-resume-granted, a turn he drives
+# allow-resume-developer, the batch's own `[reanudación]` wake of a questions session allow-resume-questions. A ledger
+# that cannot be read refuses (action resume-approval-error). Every message while the piece is off is untouched.
 piece: cross-project-message-gate
 dest: hooks/cross-project-message-gate
 kind: hook
@@ -105,5 +112,68 @@ probes:
       registry/cold.json: {pid: 99999999, sessionId: "aaaaaaaa-5555-4555-8555-555555555555", hostSessionId: "local_aaaaaaaa-5555-4555-8555-555555555555", cwd: "{repo}", name: cold}
     env: {CROSS_PROJECT_GATE_STATE: "{dir}/state", CROSS_PROJECT_GATE_REGISTRY: "{dir}/registry", CROSS_PROJECT_GATE_APP_SESSIONS: "{dir}/app", CROSS_PROJECT_GATE_HEAVY_JOB: /bin/sh, HEAVY_JOB_DIR: "{dir}/ledger"}
     stdin: {tool_name: mcp__ccd_session_mgmt__send_message, session_id: probe, cwd: "{repo}", permission_mode: bypassPermissions, tool_input: {session_id: "local_aaaaaaaa-5555-4555-8555-555555555555", message: hello}}
+    exit: [0]
+    stdout: empty
+  - name: with approval on, a wake of a stopped session without an approval is refused with its figure and where he decides
+    repo: demo-repo
+    files:
+      config/resume-approval.json: {enabled: true}
+      registry/cold.json: {pid: 99999999, sessionId: "aaaaaaaa-5555-4555-8555-555555555555", hostSessionId: "local_aaaaaaaa-5555-4555-8555-555555555555", cwd: "{repo}", name: cold}
+      answer.json: {enabled: true, results: [{target: "local_aaaaaaaa-5555-4555-8555-555555555555", verdict: "WAIT approval", reason: "400 000 tokens", tokens: 400000, pct: 8, project: probe}]}
+    env: {CROSS_PROJECT_GATE_STATE: "{dir}/state", CROSS_PROJECT_GATE_REGISTRY: "{dir}/registry", CROSS_PROJECT_GATE_APP_SESSIONS: "{dir}/app", SUPERVISOR_SESSIONS_DIR: "{dir}/registry", RESUME_APPROVAL_STATE: "{dir}/resume", SUPERVISOR_NOTIFY: "", SUPERVISOR_RESUME_APPROVAL: "/bin/sh -c 'cat {dir}/answer.json; exit 75'"}
+    stdin: {tool_name: mcp__ccd_session_mgmt__send_message, session_id: probe, cwd: "{repo}", permission_mode: bypassPermissions, tool_input: {session_id: "local_aaaaaaaa-5555-4555-8555-555555555555", message: "hello"}}
+    exit: [0]
+    stdout: json
+    contains: ['"deny"', '400.000 tokens', 'esperando su decisi', 'No repitas el env']
+  - name: with approval on, a granted wake of a stopped session goes
+    repo: demo-repo
+    files:
+      config/resume-approval.json: {enabled: true}
+      registry/cold.json: {pid: 99999999, sessionId: "aaaaaaaa-5555-4555-8555-555555555555", hostSessionId: "local_aaaaaaaa-5555-4555-8555-555555555555", cwd: "{repo}", name: cold}
+      answer.json: {enabled: true, results: [{target: "local_aaaaaaaa-5555-4555-8555-555555555555", verdict: "GRANT", reason: approved}]}
+    env: {CROSS_PROJECT_GATE_STATE: "{dir}/state", CROSS_PROJECT_GATE_REGISTRY: "{dir}/registry", CROSS_PROJECT_GATE_APP_SESSIONS: "{dir}/app", SUPERVISOR_SESSIONS_DIR: "{dir}/registry", RESUME_APPROVAL_STATE: "{dir}/resume", SUPERVISOR_NOTIFY: "", SUPERVISOR_RESUME_APPROVAL: "/bin/sh -c 'cat {dir}/answer.json; exit 75'"}
+    stdin: {tool_name: mcp__ccd_session_mgmt__send_message, session_id: probe, cwd: "{repo}", permission_mode: bypassPermissions, tool_input: {session_id: "local_aaaaaaaa-5555-4555-8555-555555555555", message: "hello"}}
+    exit: [0]
+    stdout: empty
+  - name: with approval on, a turn he drives is allowed without asking the ledger
+    repo: demo-repo
+    files:
+      config/resume-approval.json: {enabled: true}
+      registry/cold.json: {pid: 99999999, sessionId: "aaaaaaaa-5555-4555-8555-555555555555", hostSessionId: "local_aaaaaaaa-5555-4555-8555-555555555555", cwd: "{repo}", name: cold}
+      answer.json: {enabled: true, results: [{target: "local_aaaaaaaa-5555-4555-8555-555555555555", verdict: "WAIT approval", reason: "400 000 tokens", tokens: 400000, pct: 8, project: probe}]}
+      transcript.jsonl: '{"type": "user", "timestamp": "{now_utc}", "origin": {"kind": "human"}, "message": {"role": "user", "content": [{"type": "text", "text": "despierta a esa sesión"}]}}'
+    env: {CROSS_PROJECT_GATE_STATE: "{dir}/state", CROSS_PROJECT_GATE_REGISTRY: "{dir}/registry", CROSS_PROJECT_GATE_APP_SESSIONS: "{dir}/app", SUPERVISOR_SESSIONS_DIR: "{dir}/registry", RESUME_APPROVAL_STATE: "{dir}/resume", SUPERVISOR_NOTIFY: "", SUPERVISOR_RESUME_APPROVAL: "/bin/sh -c 'cat {dir}/answer.json; exit 75'"}
+    stdin: {tool_name: mcp__ccd_session_mgmt__send_message, session_id: probe, cwd: "{repo}", permission_mode: bypassPermissions, transcript_path: "{dir}/transcript.jsonl", tool_input: {session_id: "local_aaaaaaaa-5555-4555-8555-555555555555", message: "hello"}}
+    exit: [0]
+    stdout: empty
+  - name: with approval on, the batch's own wake of its questions session is allowed
+    repo: demo-repo
+    files:
+      config/resume-approval.json: {enabled: true}
+      registry/cold.json: {pid: 99999999, sessionId: "aaaaaaaa-5555-4555-8555-555555555555", hostSessionId: "local_aaaaaaaa-5555-4555-8555-555555555555", cwd: "{repo}", name: cold}
+      answer.json: {enabled: true, results: [{target: "local_aaaaaaaa-5555-4555-8555-555555555555", verdict: "WAIT approval", reason: "400 000 tokens", tokens: 400000, pct: 8, project: probe}]}
+      resume/batches.json: {b1: {id: b1, status: open, project: probe, targets: [], questions_sessions: [{local: "local_aaaaaaaa-5555-4555-8555-555555555555", cli: "aaaaaaaa-5555-4555-8555-555555555555"}]}}
+    env: {CROSS_PROJECT_GATE_STATE: "{dir}/state", CROSS_PROJECT_GATE_REGISTRY: "{dir}/registry", CROSS_PROJECT_GATE_APP_SESSIONS: "{dir}/app", SUPERVISOR_SESSIONS_DIR: "{dir}/registry", RESUME_APPROVAL_STATE: "{dir}/resume", SUPERVISOR_NOTIFY: "", SUPERVISOR_RESUME_APPROVAL: "/bin/sh -c 'cat {dir}/answer.json; exit 75'"}
+    stdin: {tool_name: mcp__ccd_session_mgmt__send_message, session_id: probe, cwd: "{repo}", permission_mode: bypassPermissions, tool_input: {session_id: "local_aaaaaaaa-5555-4555-8555-555555555555", message: "[reanudación] Hay una decisión pendiente."}}
+    exit: [0]
+    stdout: empty
+  - name: with approval on, a ledger answer that cannot be read refuses the wake
+    repo: demo-repo
+    files:
+      config/resume-approval.json: {enabled: true}
+      answer.json: "{not json"
+      registry/cold.json: {pid: 99999999, sessionId: "aaaaaaaa-5555-4555-8555-555555555555", hostSessionId: "local_aaaaaaaa-5555-4555-8555-555555555555", cwd: "{repo}", name: cold}
+    env: {CROSS_PROJECT_GATE_STATE: "{dir}/state", CROSS_PROJECT_GATE_REGISTRY: "{dir}/registry", CROSS_PROJECT_GATE_APP_SESSIONS: "{dir}/app", SUPERVISOR_SESSIONS_DIR: "{dir}/registry", RESUME_APPROVAL_STATE: "{dir}/resume", SUPERVISOR_NOTIFY: "", SUPERVISOR_RESUME_APPROVAL: "/bin/sh -c 'cat {dir}/answer.json; exit 75'"}
+    stdin: {tool_name: mcp__ccd_session_mgmt__send_message, session_id: probe, cwd: "{repo}", permission_mode: bypassPermissions, tool_input: {session_id: "local_aaaaaaaa-5555-4555-8555-555555555555", message: "hello"}}
+    exit: [0]
+    stdout: json
+    contains: ['"deny"', 'no se ha podido leer la aprobaci']
+  - name: with approval off, a wake of a stopped session goes as before
+    repo: demo-repo
+    files:
+      registry/cold.json: {pid: 99999999, sessionId: "aaaaaaaa-5555-4555-8555-555555555555", hostSessionId: "local_aaaaaaaa-5555-4555-8555-555555555555", cwd: "{repo}", name: cold}
+      answer.json: {enabled: true, results: [{target: "local_aaaaaaaa-5555-4555-8555-555555555555", verdict: "WAIT approval", reason: "400 000 tokens", tokens: 400000, pct: 8, project: probe}]}
+    env: {CROSS_PROJECT_GATE_STATE: "{dir}/state", CROSS_PROJECT_GATE_REGISTRY: "{dir}/registry", CROSS_PROJECT_GATE_APP_SESSIONS: "{dir}/app", SUPERVISOR_SESSIONS_DIR: "{dir}/registry", RESUME_APPROVAL_STATE: "{dir}/resume", SUPERVISOR_NOTIFY: "", SUPERVISOR_RESUME_APPROVAL: "/bin/sh -c 'cat {dir}/answer.json; exit 75'"}
+    stdin: {tool_name: mcp__ccd_session_mgmt__send_message, session_id: probe, cwd: "{repo}", permission_mode: bypassPermissions, tool_input: {session_id: "local_aaaaaaaa-5555-4555-8555-555555555555", message: "hello"}}
     exit: [0]
     stdout: empty

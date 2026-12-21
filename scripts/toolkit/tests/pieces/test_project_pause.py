@@ -292,6 +292,48 @@ class CycleTests(Sandbox):
                                     {'id': 'elsewhere', 'enabled': True, 'cwd': self.tmp},
                                     {'id': 'already-off', 'enabled': False, 'cwd': repo}]}, fh)
 
+    def fake_estimate(self, enabled=True):
+        """A stand-in `resume-approval` whose `estimate --json` says the batch costs 400 000 tokens."""
+        path = os.path.join(self.tmp, 'fake-resume-approval')
+        answer = {'enabled': enabled, 'total': {'tokens': 400000, 'price': 1.5, 'unknown': False,
+                                                'pct_lines': ['about 8 % of the 5-hour limit']}}
+        with open(path, 'w') as fh:
+            fh.write(f"#!{sys.executable}\nimport json, sys\n"
+                     f"open({os.path.join(self.tmp, 'estimate-args')!r}, 'w').write(' '.join(sys.argv[1:]))\n"
+                     f"print(json.dumps({answer!r}))\n")
+        os.chmod(path, 0o755)
+        return path
+
+    def resume_with_estimate(self, command):
+        repo = self.repo()
+        self.write_registry(repo)
+        self.run_cli('pause', repo, '--order', 'test order', '--by', 'local_me')
+        self.run_cli('hook', stdin=json.dumps({'hook_event_name': 'UserPromptSubmit', 'cwd': repo,
+                                               'session_id': 'local_woken', 'prompt': '<task-notification> x'}))
+        self.typed('cli-me')
+        env = dict(self.as_session('cli-me'), SUPERVISOR_RESUME_APPROVAL=command)
+        done = self.run_cli('resume', repo, '--by', 'local_me', '--order', 'reanuda el proyecto', env=env)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout
+
+    def test_resume_shows_the_estimate_and_how_to_record_his_yes(self):
+        out = self.resume_with_estimate(self.fake_estimate())
+        self.assertIn('ESTIMATE waking 1 session(s): about 400,000 tokens', out)
+        self.assertIn('ESTIMATE about 8 % of the 5-hour limit', out)
+        self.assertIn('resume-approval approve --target', out)
+        with open(os.path.join(self.tmp, 'estimate-args')) as fh:
+            self.assertEqual('estimate --json --session local_woken', fh.read())
+        self.assertLess(out.index('ESTIMATE'), out.index('Send each one its text'))
+
+    def test_resume_prints_no_estimate_when_the_approval_is_off(self):
+        self.assertNotIn('ESTIMATE', self.resume_with_estimate('off'))
+
+    def test_resume_prints_no_estimate_when_the_piece_is_disabled(self):
+        self.assertNotIn('ESTIMATE', self.resume_with_estimate(self.fake_estimate(enabled=False)))
+
+    def test_resume_prints_no_estimate_when_the_command_is_absent(self):
+        self.assertNotIn('ESTIMATE', self.resume_with_estimate(os.path.join(self.tmp, 'absent')))
+
     def test_the_whole_cycle(self):
         repo = self.repo()
         self.write_registry(repo)

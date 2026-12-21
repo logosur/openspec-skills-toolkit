@@ -88,7 +88,7 @@ class ReserveReferenceTest(unittest.TestCase):
     def test_the_spend_rules(self):
         still = section(self.text, 'Qué sigue haciendo la supervisora y qué no')
         spent = section(self.text, 'El gasto del plan')
-        self.assertRegex(still, r'(?im)^\s*\- \*\*No usa\*\* asesor, subagentes, sesiones nuevas ni mensajes')
+        self.assertRegex(still, r'(?im)^\s*\- \*\*No usa\*\* subagentes, sesiones nuevas ni mensajes')
         self.assertIn('no se lee ninguna transcripción', self.text)
         self.assertIn('De un registro lee solo el final', still)
         self.assertRegex(still, r'(?i)conserva su modelo')

@@ -344,6 +344,59 @@ class AskQueueTest(Base):
         self.assertEqual(len(self.listing('--project', proj)), 1)
 
 
+class ResumeItemTest(Base):
+    """`add --resume`: the approval of an expensive resume is presentable at once and stays out of the partial batch."""
+
+    def add_resume(self, project, question='¿Reanudo 3 sesiones?', key='resume-approval:p', *extra):
+        r = self.run_cli('add', '--project', project, '--question', question, '--default', 'No reanudar',
+                         '--why', 'gasta tokens', '--blocks', 'las sesiones paradas', '--key', key, '--resume', *extra)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r.stdout.strip()
+
+    def test_flag_is_stored_listed_marked_and_filterable(self):
+        proj = self.mkdir('p')
+        plain = self.add(proj, 'normal')
+        rid = self.add_resume(proj)
+        items = {i['id']: i for i in self.listing('--project', proj)}
+        self.assertIs(items[rid]['resume'], True)
+        self.assertNotIn('resume', items[plain])
+        self.assertEqual([i['id'] for i in self.listing('--project', proj, '--resume')], [rid])
+        self.assertIn('[RESUME] ¿Reanudo 3 sesiones?', self.run_cli('list', '--project', proj).stdout)
+
+    def test_the_same_key_updates_the_open_item_and_keeps_one(self):
+        proj = self.mkdir('p')
+        first = self.add_resume(proj)
+        again = self.add_resume(proj, '¿Reanudo 4 sesiones?')
+        self.assertEqual(first, again)
+        (item,) = self.listing('--project', proj)
+        self.assertEqual(item['question'], '¿Reanudo 4 sesiones?')
+        self.assertIs(item['resume'], True)
+
+    def test_a_resume_item_is_never_blocking_due_even_with_an_order(self):
+        proj = self.mkdir('p')
+        self.add_resume(proj, '¿Reanudo?', 'resume-approval:p', '--order', 'sigue sin parar')
+        r = self.run_cli('list', '--due', '--json', '--project', proj)
+        self.assertEqual(json.loads(r.stdout), [])
+
+    def test_a_resume_item_asked_does_not_close_the_partial_batch_window(self):
+        proj = self.mkdir('p')
+        name = os.path.basename(proj)
+        rid = self.add_resume(proj)
+        self.run_cli('asked', rid)
+        old = self.add(proj, 'vieja', blocks='la tarea')
+        edit_ts = json.loads(self.run_cli('list', '--json', '--project', proj).stdout)
+        path = os.path.join(self.state, [n for n in os.listdir(self.state) if n.endswith('.jsonl')][0])
+        with open(path) as fh:
+            rows = [json.loads(line) for line in fh]
+        for row in rows:
+            if row['id'] == old:
+                row['ts'] = hours_ago(30)
+        with open(path, 'w') as fh:
+            fh.writelines(json.dumps(row, ensure_ascii=False) + '\n' for row in rows)
+        self.assertEqual(len(edit_ts), 2)
+        self.assertIn(f'partial batch {name}: due now (1)', self.run_cli('list', '--due', '--project', proj).stdout)
+
+
 class AskQueuePromptHookTest(Base):
     def setUp(self):
         super().setUp()
@@ -600,6 +653,24 @@ class AskQueuePromptHookTest(Base):
         r = self.hook(repo, self.human(repo, session='cli-mb'))
         self.assertEqual((r.returncode, r.stdout), (0, ''))
         self.assertEqual([l[2] for l in self.log_lines()], ['skip-mailbox'])
+
+    def test_the_mailbox_gets_only_resume_approvals_while_the_lock_is_alive(self):
+        repo = self.make_repo('repo')
+        self.add(repo, 'una normal')
+        r = self.run_cli('add', '--project', repo, '--question', '¿Reanudo 2 sesiones?', '--default', 'No reanudar',
+                         '--why', 'gasta tokens', '--blocks', 'sesiones paradas', '--key', 'resume-approval:repo',
+                         '--resume')
+        rid = r.stdout.strip()
+        self.supervise(repo, mailbox='local_mb')
+        self.session_record('mb', 'local_mb', repo, 'Preguntas de la supervisión')
+        out = self.hook(repo, self.human(repo, session='cli-mb')).stdout
+        context = json.loads(out)['hookSpecificOutput']['additionalContext']
+        for needle in (rid, 'resume-approval show', 'resume-approval answer', '--dialog'):
+            self.assertIn(needle, context)
+        self.assertNotIn('una normal', context)
+        self.assertEqual([l[2] for l in self.log_lines()], ['inject-resume:1'])
+        self.session_record('worker', 'local_worker', repo)
+        self.assertEqual(self.hook(repo, self.human(repo, session='cli-worker')).stdout, '')
 
     def test_inject_free_still_injects_once_the_lock_is_gone(self):
         repo = self.make_repo('repo')

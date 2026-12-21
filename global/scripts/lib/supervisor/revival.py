@@ -13,7 +13,7 @@ import traceback
 
 from . import (
     app_death, census, cold_wake, lint, lock as lock_mod, memory_gate, projects, providers, reports, settings, subprojects, transcripts,
-    unattended, util, wake_budget,
+    resume_admit, unattended, util, wake_budget,
 )
 
 
@@ -398,7 +398,7 @@ def plan_skill(data, now, owners, excluded, lines, targets, after_s=None):
             entry['planned_at'] = now
             entry.pop('delivery', None)
             message = skill_text(owner, changed, paused)
-            entry['message_len'] = len(message.strip())   # the pause brake finds the planned text inside the prompt
+            entry['message_len'] = len(message.strip())   # the pause brake compares the text inside the message (lib/session_message.py)
             targets.append({'session_id': sid, 'project': subprojects.lock_project_name(owner, key), 'key': key,
                             'reason': 'skill', 'paused': paused, 'changed_at': time.strftime('%H:%M', time.localtime(changed)),
                             'attempt': entry['attempts'], 'message': message})
@@ -817,6 +817,69 @@ def account_switch_admission_cap(now):
     return None, None
 
 
+def approval_gate(targets, data, before, lines):
+    """The approval of resumes (resume-approval `admit --peek`): a target the ledger does not grant is put back exactly
+    like a trimmed one (a DEFER line, no attempt spent) and its text is kept for the batch. The gate spends the approval
+    at the send, so this only looks. The skill-reload notices ask as `skill-reload`, so that the batch and the log say a
+    rule change is what would wake a stopped supervisor; every other reason asks as `revive`. With the piece off, or not
+    installed, it is a no-op."""
+    kept = list(targets)
+    for source in ('skill-reload', 'revive'):
+        group = [t for t in targets if (t.get('reason') == 'skill') == (source == 'skill-reload')]
+        answer = resume_admit.admit(source, [t['session_id'] for t in group], peek=True,
+                                    text={t['session_id']: t['message'] for t in group})
+        for target in group:
+            verdict = (answer or {}).get(target['session_id'])
+            if verdict is not None:
+                memory_gate._restore(target, data, before, lines, 'approval: ' + resume_admit.reason_text(verdict))
+                kept.remove(target)
+    return kept
+
+
+def plan_approved(data, now, targets, lines):
+    """The wakes he approved and that nobody has delivered (D6): one target of kind `approved` each, with the text the
+    waker that asked stored, so that this task delivers it when the waker's own window has closed. The attempts and the
+    spacing are those of every revive reason; the entry goes when the approval is spent (the gate spends it) or settled."""
+    planned = {t['session_id'] for t in targets}
+    rows = resume_admit.approved()
+    wanted = set()
+    for row in rows or []:
+        sid = row['target']
+        key = f'approved:{sid}'
+        wanted.add(key)
+        text = str(row.get('text') or '')
+        if sid in planned:
+            continue   # named by another reason this run: that text goes, and its send spends the approval
+        if providers.fallback_of(project=row.get('cwd')):
+            # an episode wakes only a dead supervisor of a project the mode holds (the reserve-mode gate lets a planned
+            # send through whoever it is for): his approval waits, unspent and unplanned, for the end of the episode
+            lines.append(f'HOLD-APPROVED {sid} {key}: fallback mode, the wake he approved waits for the end of the episode')
+            continue
+        if not text.strip():
+            lines.append(f'NOTEXT-APPROVED {sid} {key}: approved, but the waker stored no text; it delivers on its own pass')
+            continue
+        entry = data.get(key) or {}
+        if entry.get('kind') != 'approved' or entry.get('session') != sid or entry.get('incident') != row.get('at'):
+            entry = {'session': sid, 'kind': 'approved', 'incident': row.get('at'), 'attempts': 0}
+        if entry['attempts'] >= REVIVE_MAX_ATTEMPTS:
+            lines.append(f'GIVEUP-APPROVED {sid} {key} attempts={entry["attempts"]}')
+        elif now - entry.get('planned_at', 0) < REVIVE_RETRY_S:
+            lines.append(f'WAIT-APPROVED {sid} {key} last_attempt_min={int((now - entry["planned_at"]) / 60)}')
+        else:
+            entry['attempts'] += 1
+            entry['planned_at'] = now
+            entry.pop('delivery', None)
+            message = text if REVIVE_MARKER in text else f'{REVIVE_MARKER} {text}'
+            entry['project'] = row.get('project')
+            targets.append({'session_id': sid, 'project': row.get('project') or '', 'key': key, 'reason': 'approved',
+                            'batch': row.get('batch'), 'attempt': entry['attempts'], 'message': message})
+            util.hook_log('revive.log', f'PLAN-APPROVED {key} {sid} batch={row.get("batch")} attempt={entry["attempts"]}')
+        data[key] = entry
+    if rows is not None:
+        for key in [k for k in data if (data[k] or {}).get('kind') == 'approved' and k not in wanted]:
+            del data[key]   # spent, settled or expired: nothing is owed
+
+
 def cmd_revive(args):
     now = time.time()
     if getattr(args, 'text', None):
@@ -884,7 +947,7 @@ def cmd_revive(args):
             dead_keys = {k for k, _ in dead}
             for key in [k for k in data if k not in dead_keys
                         and (data[k] or {}).get('kind') not in ('unattended', 'stalled', 'paused-limit', 'apierr', 'skill',
-                                                                'recycled', 'report')]:
+                                                                'recycled', 'report', 'approved')]:
                 del data[key]  # alive again (or released): the next death is a new incident
             for key, owner in dead:
                 entry = data.get(key) or {}
@@ -1038,6 +1101,10 @@ def cmd_revive(args):
             plan_skill(data, now, skill_supervisors(None if skill_after is None else skill_after * 60, now),
                        dead_keys | stalled_keys | paused_keys | set(recycled) | set(pending) | {t['key'] for t in targets}, lines, targets)
             plan_report(data, now, live, set(api_handled), lines, targets)
+            # resume-approval (change resume-cost-approval, D7): what was planned asks first, before the caps, so that every
+            # expensive wake reaches his batch in one pass; then the wakes he already approved are added (D6)
+            targets = approval_gate(targets, data, before, lines)
+            plan_approved(data, now, targets, lines)
             targets = memory_gate.trim(targets, data, before, lines, memory_held[1])   # at most revive_max_per_pass, the rest kept
             switch_cap, switch_note = account_switch_admission_cap(now)
             if switch_note:
@@ -1107,6 +1174,10 @@ def cmd_revive(args):
         if t.get('reason') == 'report':
             print(f'REPORT {t["session_id"]} {t["lock_key"]} {t["slot"]} attempt={t["attempt"]}/'
                   f'{settings.REPORTS["max_attempts"]}')
+            continue
+        if t.get('reason') == 'approved':
+            print(f'APPROVED {t["session_id"]} {t["key"]} batch={t.get("batch")} attempt={t["attempt"]}/'
+                  f'{REVIVE_MAX_ATTEMPTS}')
             continue
         if t.get('reason') == 'unattended':
             print(f'UNATTENDED {t["session_id"]} {t["key"]} items={t["items"]} attempt={t["attempt"]}')

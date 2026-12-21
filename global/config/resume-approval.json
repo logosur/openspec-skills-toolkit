@@ -1,0 +1,16 @@
+{
+  "enabled": false,
+  "stale_after_min": 60,
+  "approval_valid_min": 60,
+  "reestimate_factor": 1.5,
+  "turn_sample": 10,
+  "calibration_samples": 20,
+  "fallback_questions_project": null,
+  "extra_usage_from_pct": 95,
+  "notify": true,
+  "ask_from_tokens": 200000,
+  "ask_from_pct": 5,
+  "burst_tokens": 500000,
+  "burst_window_min": 15,
+  "sonnet_path": false
+}

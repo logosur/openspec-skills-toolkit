@@ -17,7 +17,7 @@ import json
 import os
 import time
 
-from . import census, projects, subprojects, util, wake_budget, watch
+from . import census, projects, resume_admit, subprojects, util, wake_budget, watch
 
 WAIT_MAX_S = 100   # one call waits at most this inside: under a Bash call's 2 minutes
 POLL_S = 15
@@ -114,6 +114,12 @@ def look(project):
     row = state.pop('next')
     if row is None:
         return 'none', dict(state, why='nobody is left')
+    # the approval first, and only looking (the text travels as a message: the sender gate asks again and spends it), so
+    # that a wake he has not approved never spends a grant of the budget
+    answer = resume_admit.admit(SOURCE, [row['id']], peek=True, text=wake_text(row['count']))
+    verdict = (answer or {}).get(row['id'])
+    if verdict is not None:
+        return 'wait', 'denied' if verdict[0] == 'DENIED' else 'approval'
     granted, reason = wake_budget.admit_one(SOURCE, row['id'])
     if not granted:
         return 'wait', reason

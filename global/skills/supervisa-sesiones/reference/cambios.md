@@ -16,6 +16,23 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-21: el asesor se retira; el modelo sigue eligiéndose por la tarea
+
+1. Claude Code retira la herramienta `advisor` (se apaga el 5 de enero). Deja de consultarla: una decisión compleja se
+   resuelve con lo documentado y, si eso no la zanja, con el panel de decisión; una spec o un encargo que pedían un modelo
+   más capaz van a un `Agent` con `model: "opus"` y su `[opus: <motivo>]`, y con `austerity` encendida van a Sonnet solo.
+   La tabla de modelos por rol y `agent-model-gate` no cambian.
+2. No hay paso manual: no rearmes el vigilante ni ejecutes nada más que `--skill-seen`.
+
+## 2026-12-21: reanudar una sesión parada cara espera el visto bueno del desarrollador (apagado por defecto)
+
+1. Relee en `f5-decisiones.md` la sección «Reanudaciones caras: el lote de un proyecto» y en `piezas-opcionales.md` la
+   fila «Aprobación de reanudaciones caras». Motivo: despertar de golpe muchas sesiones paradas gastó una parte grande del
+   límite de uso de una cuenta; ahora lo que cuesta mucho espera su aprobación y lo barato sale solo.
+2. Solo con la pieza `resume-approval` encendida: no despiertes a mano una sesión parada que espere, entrega a la sesión
+   de preguntas el texto `[reanudación]` de una línea `RESUME-WAKE` y después `resume-approval wake --done <lote>`. Con la
+   pieza apagada, nada cambia.
+
 ## 2026-12-21: arrancar un stack de contenedores y saber por qué murió la app
 
 1. Relee en `piezas-opcionales.md` las filas «Arranque de contenedores con admisión» y «Scopes por sesión». Motivo: con

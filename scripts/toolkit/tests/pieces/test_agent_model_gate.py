@@ -1,4 +1,4 @@
-"""Tests for global/hooks/agent-model-gate (PreToolUse gate for subagent models and the advisor cap).
+"""Tests for global/hooks/agent-model-gate (PreToolUse gate for subagent and session models).
 
 The hook runs as a subprocess with the JSON on stdin, AGENT_MODEL_GATE_STATE and CLAUDE_TOOLKIT_CONFIG_DIR pointing
 into a temp dir, so neither the real cache nor the real config is touched.
@@ -9,7 +9,6 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import time
 import unittest
 
 from scripts.toolkit.paths import REPO_ROOT
@@ -44,6 +43,7 @@ class GateTest(unittest.TestCase):
         return self.run_hook({'tool_name': tool, 'session_id': session, 'cwd': cwd, 'tool_input': inp})
 
     def advisor(self, session='s1', cwd='/work/proj'):
+        """The retired advisor tool: a host that still submits it must get no verdict and no state."""
         return self.run_hook({'tool_name': 'advisor', 'session_id': session, 'cwd': cwd, 'tool_input': {}})
 
     def start(self, **inp):
@@ -145,45 +145,23 @@ class GateTest(unittest.TestCase):
     def test_start_session_ignores_the_panel_pattern(self):
         self.assert_denied(self.start(initiation='user_asked', title='Panel', prompt='Panel: vote', model='opus'))
 
-    # ---- advisor
+    # ---- the retired advisor
 
-    def test_advisor_is_allowed_below_the_cap_and_denied_above(self):
-        for _ in range(4):
-            self.assert_allowed(self.advisor())
-        reason = self.assert_denied(self.advisor(), 'cap is 4', 'without the advisor')
-        self.assertIn('4 time(s)', reason)
-        self.assertIn('deny-advisor-cap', self.log('decisions.log'))
+    def test_the_retired_advisor_tool_is_never_counted_or_denied(self):
+        for config in ({}, {'austerity': True}, {'austerity': True, 'advisor_max_per_day': 0}):
+            with self.subTest(config=config):
+                self.set_config(**config)
+                for _ in range(6):
+                    self.assert_allowed(self.advisor())
+        self.assertFalse(os.path.exists(self.state), 'nothing is counted any more, so no state is written')
 
-    def test_advisor_counts_per_session(self):
-        self.set_config(advisor_max_per_day=1)
-        self.assert_allowed(self.advisor(session='a'))
-        self.assert_denied(self.advisor(session='a'))
-        self.assert_allowed(self.advisor(session='b'))
-
-    def test_advisor_cap_zero_denies_every_call(self):
-        self.set_config(advisor_max_per_day=0)
-        self.assert_denied(self.advisor())
-
-    def test_advisor_counter_is_a_rolling_day(self):
-        self.set_config(advisor_max_per_day=1)
-        self.assert_allowed(self.advisor())
-        path = os.path.join(self.state, 's1.json')
-        with open(path, 'w') as fh:
-            json.dump({'advisor': [time.time() - 25 * 3600]}, fh)   # older than 24 hours: forgotten
-        self.assert_allowed(self.advisor())
-        self.assert_denied(self.advisor())
-
-    def test_advisor_with_a_corrupt_counter_starts_again(self):
-        os.makedirs(self.state)
-        with open(os.path.join(self.state, 's1.json'), 'w') as fh:
-            fh.write('{not json')
-        self.assert_allowed(self.advisor())
-
-    def test_advisor_session_id_never_leaves_the_state_dir(self):
-        self.set_config(advisor_max_per_day=1)
-        self.assert_allowed(self.advisor(session='../../escape'))
-        self.assertFalse(os.path.exists(os.path.join(self.tmp, 'escape.json')))
-        self.assertTrue(all(os.path.dirname(os.path.join(self.state, n)) == self.state for n in os.listdir(self.state)))
+    def test_an_old_override_with_the_retired_cap_still_loads_and_the_rest_still_applies(self):
+        self.set_config(austerity=True, advisor_max_per_day=1)
+        self.assert_denied(self.agent(description='implement ' + MARK, prompt='x', model='opus'), 'austerity')
+        self.assert_denied(self.agent(description='explore', prompt='look'), 'names no model')
+        self.assert_allowed(self.agent(description='explore', prompt='look', model='sonnet'))
+        self.assert_allowed(self.agent(description='Panel member', prompt='vote', model='opus'))
+        self.assertFalse(os.path.exists(os.path.join(self.state, 'errors.log')))
 
     # ---- austerity, config, exempt folders
 
@@ -200,16 +178,12 @@ class GateTest(unittest.TestCase):
         self.set_config(austerity=True)
         reason = self.assert_denied(self.agent(description='write the spec ' + MARK, prompt='x', model='opus'),
                                     'austerity')
-        for words in ('Sonnet', 'advisor', 'under its cap', 'panel stays on Opus'):
+        for words in ('Sonnet', 'decision panel', 'stays on Opus'):
             self.assertIn(words, reason)
+        self.assertNotIn('advisor', reason)
         reason = self.assert_denied(self.start(initiation='user_asked', title='t', prompt='x ' + MARK,
                                                model='claude-opus-5-5'), 'austerity')
-        self.assertIn('panel stays on Opus', reason)
-
-    def test_austerity_drops_the_advisor_cap_to_one(self):
-        self.set_config(austerity=True, advisor_max_per_day=4)
-        self.assert_allowed(self.advisor())
-        self.assert_denied(self.advisor(), 'cap is 1')
+        self.assertIn('stays on Opus', reason)
 
     def test_switches_turn_the_checks_off(self):
         self.set_config(require_explicit_model=False)
@@ -222,7 +196,6 @@ class GateTest(unittest.TestCase):
         calls = (lambda: self.agent(description='explore', prompt='look'),
                  lambda: self.agent(description='x', prompt='y', model='opus'),
                  lambda: self.start(initiation='user_asked', title='t', prompt='do it'),
-                 lambda: self.advisor(), lambda: self.advisor(), lambda: self.advisor(), lambda: self.advisor(),
                  lambda: self.advisor())
         for config in ({'enabled': False}, {'enabled': False, 'austerity': True, 'advisor_max_per_day': 0}):
             with self.subTest(config=config):
@@ -247,11 +220,9 @@ class GateTest(unittest.TestCase):
         self.assert_denied(self.agent(cwd='/work/proj', description='x', prompt='y'))
 
     def test_a_wrong_config_value_keeps_the_default(self):
-        self.set_config(advisor_max_per_day=-3, panel_pattern='', exempt_paths='/work/proj')
+        self.set_config(panel_pattern='', exempt_paths='/work/proj')
         self.assert_denied(self.agent(description='explore', prompt='look'))
-        for _ in range(4):
-            self.assert_allowed(self.advisor())
-        self.assert_denied(self.advisor(), 'cap is 4')
+        self.assert_allowed(self.agent(description='Panel member', prompt='vote', model='opus'))   # '^Panel' stays
         self.set_config(enabled='yes')   # not a boolean: the default (off) stays
         self.assert_allowed(self.agent(description='explore', prompt='look'))
 
@@ -273,7 +244,7 @@ class GateTest(unittest.TestCase):
                 self.assert_allowed(self.run_hook(raw))
         for payload in ({'tool_name': 'Agent'}, {'tool_name': 'Agent', 'tool_input': 'oops'},
                         {'tool_name': 'Agent', 'tool_input': {'description': 7, 'prompt': ['x'], 'model': 5}},
-                        {'tool_name': START, 'tool_input': None}, {'tool_name': 'advisor', 'session_id': 7}):
+                        {'tool_name': START, 'tool_input': None}, {'tool_name': 'Agent', 'session_id': 7}):
             with self.subTest(payload=payload):
                 result = self.run_hook(payload)
                 self.assertEqual(result.returncode, 0, result.stderr)
@@ -285,8 +256,10 @@ class GateTest(unittest.TestCase):
         env = dict(os.environ, HOME=self.tmp, AGENT_MODEL_GATE_STATE=os.path.join(blocker, 'sub'),
                    CLAUDE_TOOLKIT_CONFIG_DIR=self.config)
         result = subprocess.run([sys.executable, HOOK], capture_output=True, text=True, env=env, timeout=30,
-                                input=json.dumps({'tool_name': 'advisor', 'session_id': 's', 'tool_input': {}}))
-        self.assertEqual((result.returncode, result.stdout), (0, ''))
+                                input=json.dumps({'tool_name': 'Agent', 'session_id': 's', 'cwd': '/work/proj',
+                                                  'tool_input': {'description': 'explore', 'prompt': 'look'}}))
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout)['hookSpecificOutput']['permissionDecision'], 'deny')
 
 
 if __name__ == '__main__':

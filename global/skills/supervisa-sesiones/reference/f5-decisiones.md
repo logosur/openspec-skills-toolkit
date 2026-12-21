@@ -64,6 +64,30 @@ final, y una pregunta que bloquea algo se quedaría ahí para siempre.
   `$L backlog --session <id> --park <change> --as limite-duro --why "…"`); lo demás sigue.
 - **Sin sesión de preguntas** (turno ajeno, modo manual): esperan en la cola y lo anotas en el registro, con la hora;
   se mandan en el primer turno en que la puedas abrir.
+
+### Reanudaciones caras: el lote de un proyecto
+
+Con la pieza `resume-approval` encendida, despertar una sesión parada que costaría muchos tokens espera el visto bueno
+del desarrollador (`~/.claude/rules/despliegue-y-limites-duros.md`). Lo que te toca:
+
+- **No reanudas a mano** una sesión parada que esté esperando, ni la rodeas con otro camino: ni un mensaje tuyo, ni
+  `start_session`, ni un `revive` forzado. El aviso de reanudación que `$L revive --text` te da ya pasó por la
+  aprobación; si dice que espera, esperas. Las baratas salen solas y quedan en `resume-approval log`.
+- **El lote** es una pregunta de la cola por proyecto (`ask-queue list --resume --project "$PWD"`), con la clave
+  `resume-approval:<proyecto>`. Se presenta enseguida, sin la ventana de la tanda parcial y sin esperar a la final, y no
+  la mandas tú con `ask-queue asked`: la despierta el vigilante de la máquina con una línea `RESUME-WAKE <lote> <sesión>
+  | <texto>`; si te llega esa línea en el parte, envías ese texto tal cual a esa sesión de preguntas y después
+  `~/.claude/scripts/resume-approval wake --done <lote>`. Solo vale el texto que empieza por `[reanudación]` y solo para
+  la sesión de preguntas de ese proyecto.
+- **La sesión de preguntas**, al recibir ese aviso, ejecuta `resume-approval show <lote> --dialog`, abre el diálogo con
+  ese texto y esas opciones sin cambiarlas (las cifras llevan tokens y porcentaje del límite), y justo después de la
+  respuesta humana ejecuta `resume-approval answer <lote> --approve <ids> --deny <ids>`. Nunca contesta ella ni aprueba
+  una sesión que él no eligió.
+- **Tras su respuesta** las aprobadas salen por el camino de quien las pidió (la reclamación del cambio de cuenta, la
+  reanimación, el empuje); tú no las entregas. Una aprobación sirve una vez y caduca. Las rechazadas no se vuelven a
+  pedir hasta que cambie algo.
+- **En el parte y el informe**: cuántas esperan, de qué proyecto y que el lote está en su sesión de preguntas. No se dice
+  que esperan su respuesta si el diálogo no se le ha presentado.
 - **Lo que no se dice.** Ni en un parte, ni en un informe, ni en un resumen se dice que algo «espera su respuesta» o
   «necesita algo que solo tiene él» si esa pregunta no se le ha presentado. Se manda la tanda parcial y se dice en una
   línea en qué sesión verá el diálogo; si la ventana está cerrada, cuándo se abre.

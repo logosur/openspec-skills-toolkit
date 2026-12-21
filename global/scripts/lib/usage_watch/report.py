@@ -76,6 +76,7 @@ def figures(cfg: dict, now_ts: float, rows: list[dict]) -> dict:
         calls[row['kind']] += row['calls']
         for k in TOKENS:
             tokens[k] += row[k]
+    # `advisor` stays as a kind of old records only: the tool is retired but past transcripts still hold its calls.
     return {'week_units': week_units, 'total_units': total_units,
             'calls': {'main': calls['main'], 'subagent': calls['subagent'], 'advisor': calls['advisor'],
                       'total': sum(calls.values())},

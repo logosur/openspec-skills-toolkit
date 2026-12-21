@@ -40,7 +40,6 @@
   "empty_wake_max_output": 300,
   "role_model_min_share": 0.5,
   "expensive_subagents_min": 2,
-  "advisor_max_per_day": 4,
   "short_agent_max_tools": 5,
   "relaunch_similarity": 0.6,
   "relaunch_min_gap_s": 300,
@@ -93,10 +92,6 @@
     },
     "expensive-subagents": {
       "proposal": "Turn on agent-model-gate, so subagents need an explicit cheaper model or a reason.",
-      "undo": "Set agent-model-gate enabled back to false."
-    },
-    "advisor-excess": {
-      "proposal": "Turn on agent-model-gate, which keeps subagents on explicit cheaper models (the advisor cap itself is only measured here: no hook can enforce it).",
       "undo": "Set agent-model-gate enabled back to false."
     },
     "large-context": {

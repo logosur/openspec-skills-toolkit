@@ -37,6 +37,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces import message_frames as MF
 
 SCRIPT = str(REPO_ROOT / 'global/scripts/fallback-mode')
 LIB = str(REPO_ROOT / 'global/scripts/lib')
@@ -4044,6 +4045,33 @@ class GatePromptTests(GateBase):
             self.assertIsNone(self.hook(prompt='[cambio de cuenta] synthetic resume', origin='task-notification'))
         self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl')))
 
+    def test_gate_prompt_account_switch_notice_from_another_session_passes_in_every_real_form(self):
+        # 2026-12-21: the hook gets the bare `<cross-session-message from="…">` tag, with the marker as the first thing
+        # inside it (message_frames builds the forms as the app writes them; never write the plain form by hand).
+        self.activate()
+        for label, prompt in MF.real_forms('[cambio de cuenta] synthetic resume').items():
+            with self.subTest(label):
+                self.assertIsNone(self.hook(prompt=prompt, origin='peer'))
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl')))
+
+    def test_gate_prompt_other_messages_from_another_session_stay_held_in_the_real_forms(self):
+        self.activate()
+        text = '[cambio de cuenta] synthetic resume'
+        self.assertIsNone(self.hook(prompt=MF.bare(text), origin='peer'))
+        # this check reads the start of the text only (as it always did for a typed prompt), so a forgery that keeps the
+        # marker first and only adds words after it is not this check's to hold; the exact-text readers hold those
+        starts_with_marker = ('words inside the tag, after the text', 'a false closing tag with words after it',
+                              'a second message in the same prompt')
+        for label, prompt in MF.forgeries(text).items():
+            if label in starts_with_marker:
+                continue
+            with self.subTest(label):
+                self.assertEqual(self.hook(prompt=prompt, origin='peer')['decision'], 'block')
+        for label, prompt in (('another text', MF.bare('synthetic hello')),
+                              ('the marker later in the text', MF.bare('synthetic, about [cambio de cuenta]'))):
+            with self.subTest(label):
+                self.assertEqual(self.hook(prompt=prompt, origin='peer')['decision'], 'block')
+
     def test_gate_prompt_watcher_marker_passes_once_per_session_and_episode(self):
         self.activate()
         prompt = '<task-notification>FALLBACK 7</task-notification>'
@@ -4075,7 +4103,7 @@ class GatePromptTests(GateBase):
         self.activate()
         out = self.hook(prompt='please do one small thing')
         context = out['hookSpecificOutput']['additionalContext']
-        for needle in ('nearly spent', 'short', 'runs', 'advisor', 'new sessions'):
+        for needle in ('nearly spent', 'short', 'runs', 'subagents', 'new sessions'):
             self.assertIn(needle, context)
         files = self.session_files()
         self.assertEqual(len(files), 1)
@@ -4920,12 +4948,6 @@ class GateRelayTests(GateBase):
                 self.assertIn('turn on the plan', reason)
                 self.assertNotIn('run add', reason)
 
-    def test_gate_relay_the_advisor_is_refused_when_the_host_submits_it(self):
-        self.activate()
-        reason = self.reason(tool='advisor', tool_input={'query': 'is this design right?'})
-        self.assertIn('advisor runs on a plan model', reason)
-        self.assertNotIn('run add', reason)
-
     def test_gate_relay_what_the_developer_types_passes_with_the_reading(self):
         self.activate(extra={'enabled': True, 'utilization': 12.0})
         out = self.hook(prompt='one small thing')
@@ -4948,14 +4970,13 @@ class GateRelayTests(GateBase):
         secret = 'synthetic-prompt-text-never-logged'
         self.hook(prompt='<task-notification>' + secret + '</task-notification>', origin='task-notification')
         self.reason(tool='Agent', tool_input=dict(self.AGENT, prompt=secret))
-        self.reason(tool='advisor', tool_input={'query': secret})
         self.noticed()
         self.assertIsNone(self.hook(event='PreToolUse', tool='Read', tool_input=self.READ))
         self.reason(tool='Edit', tool_input={'file_path': secret})
         self.reason(tool='Bash', tool_input={'command': 'git status'})
         lines = self.denials()
         self.assertEqual(lines, ['session=S tool=- kind=held-prompt', 'session=S tool=Agent kind=delegation',
-                                 'session=S tool=advisor kind=delegation', 'session=S tool=Edit kind=budget',
+                                 'session=S tool=Edit kind=budget',
                                  'session=S tool=Bash kind=budget'])
         raw = slurp(os.path.join(self.state_dir, 'denials.log'))
         self.assertRegex(raw.splitlines()[0], r'^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+00:00 session=S')
@@ -4968,11 +4989,11 @@ class GateRelayTests(GateBase):
         self.assertEqual(self.denials(), lines)
 
     def test_gate_relay_the_hook_is_registered_for_every_refused_tool(self):
-        """The client fires PreToolUse only for tools the registration matches: the advisor and the messaging tools
-        are among them, whether or not the client does submit the advisor."""
+        """The client fires PreToolUse only for tools the registration matches: the subagent, session and messaging
+        tools are among them."""
         fragment = json.loads((REPO_ROOT / 'global/settings/hooks.fallback.json').read_text())
         matchers = [entry.get('matcher') or '' for entry in fragment['PreToolUse']]
-        for tool in ('advisor', 'SendMessage', 'Agent', 'Task', 'mcp__ccd_session__send_message',
+        for tool in ('SendMessage', 'Agent', 'Task', 'mcp__ccd_session__send_message',
                      'mcp__ccd_session__start_session'):
             with self.subTest(tool=tool):
                 self.assertTrue(any(re.fullmatch(matcher, tool) for matcher in matchers), matchers)
@@ -5164,7 +5185,6 @@ class GateRelayTests(GateBase):
         self.plan_session('work')
         self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input=self.AGENT))
         self.assertIsNone(self.hook(event='PreToolUse', tool='mcp__ccd_session__start_session', tool_input={}))
-        self.assertIsNone(self.hook(event='PreToolUse', tool='advisor', tool_input={}))
         notice = '<task-notification>' + ('synthetic ' * 40) + '</task-notification>'
         self.assertIsNone(self.hook(prompt=notice, origin='task-notification'))
         self.assertEqual(self.session_files(), [])   # no notice, no budget, no journal: the gate did nothing
@@ -5315,7 +5335,6 @@ class GateRelayTests(GateBase):
         PO.approve(found[2], 'fallback-mode', found[1], 'owner order')
         self.assertIsNone(self.hook(event='PreToolUse', tool='Agent', tool_input=self.AGENT))
         self.assertIsNone(self.hook(event='PreToolUse', tool='mcp__ccd_session__start_session', tool_input={}))
-        self.assertIsNone(self.hook(event='PreToolUse', tool='advisor', tool_input={}))
         self.assertIsNone(self.hook(prompt=notice, origin='task-notification'))
         self.assertEqual(self.session_files(), [])
 
@@ -12497,6 +12516,41 @@ class AccountSwitchColdStartGateTests(Base):
         self._switch_event(enabled=True, low_cap=True, memory_deferred=['cli_b'])   # a list without the flag
         self._age_event(16 * 60)
         self.assertIsNone(self._prompt('cli_b'))
+
+    def test_the_hold_of_a_row_waiting_for_the_resume_approval_outlasts_the_cold_start_window(self):
+        self._switch_event(enabled=True, low_cap=False, approval=True, admitted=['local_a', 'local_c'],
+                           admitted_cli=['cli_a', 'cli_c'], approval_deferred=['local_c', 'cli_c'])
+        for age in (60, 16 * 60, 3 * 3600):              # inside the window, past it, and well inside the ttl
+            self._age_event(age)
+            out = self._prompt('cli_c')
+            self.assertIsNotNone(out, age)
+            self.assertEqual(out.get('decision'), 'block')
+            self.assertIsNone(self._prompt('cli_a'), age)    # not waiting for anything: nothing held
+            self.assertIsNone(self._prompt('cli_other'), age)  # not part of the resume
+
+    def test_a_list_of_approval_rows_without_the_flag_holds_nothing_and_his_answer_releases_the_row(self):
+        self._switch_event(enabled=True, low_cap=False, approval_deferred=['cli_c'])   # a list without the flag
+        self._age_event(16 * 60)
+        self.assertIsNone(self._prompt('cli_c'))
+        self._switch_event(enabled=True, low_cap=False, approval=True, approval_deferred=['local_c', 'cli_c'])
+        self._age_event(40 * 60)
+        self.assertIsNotNone(self._prompt('cli_c'))
+        self._age_event(40 * 60, admission={'enabled': True, 'low_cap': False, 'approval': True, 'approval_deferred': []})
+        self.assertIsNone(self._prompt('cli_c'))         # the next `mine` found it approved: the row left the list
+
+    def test_two_deferral_reasons_in_one_switch_hold_each_their_own_rows_and_end_with_the_switch(self):
+        self._switch_event(enabled=True, low_cap=False, memory=True, approval=True, admitted=['local_b', 'local_c'],
+                           admitted_cli=['cli_b', 'cli_c'], memory_deferred=['local_b', 'cli_b'],
+                           approval_deferred=['local_c', 'cli_c'])
+        self._age_event(40 * 60)
+        self.assertIsNotNone(self._prompt('cli_b'))      # waits for memory
+        self.assertIsNotNone(self._prompt('cli_c'))      # waits for his approval
+        self.assertIsNone(self._prompt('cli_other'))
+        self._age_event(7 * 3600)                        # older than the switch's lifetime: both holds end
+        self.assertIsNone(self._prompt('cli_b'))
+        self.assertIsNone(self._prompt('cli_c'))
+        self._age_event(20 * 60, done=True)
+        self.assertIsNone(self._prompt('cli_c'))
 
 
 if __name__ == '__main__':

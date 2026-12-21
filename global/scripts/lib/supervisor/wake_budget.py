@@ -30,6 +30,8 @@ REASON_TEXT = {
     'memory': 'there is not enough free memory for another cold start',
     'cooldown': 'cooling down after a close for lack of memory',
     'unknown': 'heavy-job did not answer in time',
+    'approval': 'the resume waits for his approval in the project\'s questions session',
+    'denied': 'he refused this resume',
 }
 
 

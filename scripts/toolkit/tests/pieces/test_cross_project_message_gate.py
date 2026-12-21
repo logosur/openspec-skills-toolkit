@@ -929,6 +929,34 @@ class SupervisorReviveExceptionTest(SkillReloadExceptionTest):
         self.plan_apierr()
         self.assertRefused(self.send(to=TARGET, cwd=self.proj_a), 'solo la manda la tarea «Reanimar supervisoras»')
 
+    def plan_approved(self, text=REVIVE, ago=60, sent_ago=None, session='local_worker'):
+        """An entry of `revive` for a wake the developer approved (resume-cost-approval): kind `approved`."""
+        entry = {'session': session, 'kind': 'approved', 'attempts': 1, 'project': 'project-b',
+                 'planned_at': time.time() - ago, 'message_sha': hashlib.sha256(text.encode('utf-8')).hexdigest()}
+        if sent_ago is not None:
+            entry['sent_at'] = time.time() - sent_ago
+        with open(self.revive, 'w') as fh:
+            json.dump({'approved:' + session: entry}, fh)
+
+    def test_an_approved_wake_passes_with_its_own_text_only(self):
+        self.plan_approved()
+        self.assertRefused(self.send(to='local_worker', text=REVIVE + ' Y además haz otra cosa.'),
+                           'el texto no es el que planificó')
+        self.assertIsNone(self.send(to='local_worker'))
+        self.assertIn('allow-supervisor-revive', self.log())
+
+    def test_an_approved_wake_already_sent_is_gated(self):
+        self.plan_approved(ago=120, sent_ago=30)
+        self.assertRefused(self.send(to='local_worker'), 'ya se le envió el aviso de este plan')
+
+    def test_an_approved_wake_for_another_session_is_gated(self):
+        self.plan_approved(session='local_someone_else')
+        self.assertRefused(self.send(to='local_worker'), '«local_worker» no es una supervisora ni una sesión cortada')
+
+    def test_a_project_session_cannot_send_an_approved_wake(self):
+        self.plan_approved()
+        self.assertRefused(self.send(to='local_worker', cwd=self.proj_a), 'solo la manda la tarea «Reanimar supervisoras»')
+
     # the inherited reload tests do not apply to this marker
     test_config_session_reloads_a_supervisor_by_local_id_without_dialog = None
     test_the_supervisor_may_be_named_by_its_cli_session_id = None
@@ -1443,6 +1471,231 @@ class ColdWakeTest(unittest.TestCase):
         self.assertEqual(out['permissionDecision'], 'deny')
         self.assertIn('otro proyecto', out['permissionDecisionReason'])
         self.assertNotIn('cold-wake', self.log())
+
+
+class ResumeApprovalGateTest(unittest.TestCase):
+    """The approval step of the gate (change resume-cost-approval, 6.1): a message that would wake a stopped local
+    session at a cost nobody approved is refused. The ledger is a stand-in that answers what the test says (the real
+    one has its own tests); registry, app records and config are synthetic and inside a temp dir."""
+    setUp_cold = ColdWakeTest.setUp
+    path = ColdWakeTest.path
+    registry_row = ColdWakeTest.registry_row
+    cold_session = ColdWakeTest.cold_session
+    log = ColdWakeTest.log
+    grant = ColdWakeTest.grant
+
+    def setUp(self):
+        from scripts.toolkit.tests.pieces._fake_approval import FakeApproval
+        self.setUp_cold()
+        self.budget(False)   # only the approval is on
+        self.fake = FakeApproval(self.tmp)
+        self.piece(True)
+        self.questions_batch = None
+
+    def piece(self, enabled):
+        config = self.path('toolkit-config')
+        with open(os.path.join(config, 'resume-approval.json'), 'w') as fh:
+            json.dump({'enabled': enabled}, fh)
+
+    def budget(self, enabled, **extra):
+        ColdWakeTest.budget(self, enabled, **extra)
+
+    def send(self, to=COLD_LOCAL, text='sigue', transcript=None, command=None, extra_env=None):
+        payload = {'tool_name': TOOL, 'session_id': SENDER, 'cwd': self.proj, 'permission_mode': 'bypassPermissions',
+                   'tool_input': {'session_id': to, 'message': text}}
+        if transcript:
+            payload['transcript_path'] = transcript
+        env = gate_env(self.tmp, CROSS_PROJECT_GATE_STATE=self.path('state'), CROSS_PROJECT_GATE_REGISTRY=self.path('registry'),
+                       CROSS_PROJECT_GATE_APP_SESSIONS=self.path('app'), ACCOUNT_SWITCH_STATE=self.path('switch'),
+                       CROSS_PROJECT_GATE_HEAVY_JOB=self.heavy, HEAVY_JOB_DIR=self.path('ledger'),
+                       ASK_GATE_DIR=self.path('ask'), SUPERVISOR_SESSIONS_DIR=self.path('registry'),
+                       RESUME_APPROVAL_STATE=self.path('approval-state'), SUPERVISOR_NOTIFY=self.path('notify'),
+                       SUPERVISOR_RESUME_APPROVAL=command or self.fake.path, **(extra_env or {}))
+        out = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True,
+                             env=env, timeout=60)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)['hookSpecificOutput'] if out.stdout.strip() else None
+
+    def human_turn(self):
+        stamp = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - 30))
+        record = {'type': 'user', 'timestamp': stamp, 'origin': {'kind': 'human'},
+                  'message': {'role': 'user', 'content': [{'type': 'text', 'text': 'despierta a esa sesión'}]}}
+        transcript = self.path('transcript.jsonl')
+        with open(transcript, 'w') as fh:
+            fh.write(json.dumps(record) + '\n')
+        return transcript
+
+    def test_a_cheap_wake_of_a_stopped_session_goes_and_asks_as_a_spending_waker(self):
+        self.cold_session()
+        self.assertIsNone(self.send())
+        calls = [c['args'] for c in self.fake.admits()]
+        self.assertEqual(2, len(calls), 'one ask that only looks, and the one that spends it at the end')
+        self.assertIn('--peek', calls[0])
+        call = calls[-1]
+        self.assertEqual('gate', call[call.index('--source') + 1])
+        self.assertNotIn('--peek', call)
+        self.assertEqual(COLD_LOCAL, call[call.index('--target') + 1])
+        self.assertIn('allow-resume-granted', self.log())
+
+    def test_an_approval_is_not_used_up_by_a_send_the_cold_wake_rule_then_refuses(self):
+        self.budget(True)   # the memory budget is on too, and nobody gave this session a grant
+        self.cold_session()
+        out = self.send()
+        self.assertEqual('deny', out['permissionDecision'])
+        self.assertIn('wake-admit', out['permissionDecisionReason'])   # refused by the budget, not by the approval
+        calls = [c['args'] for c in self.fake.admits()]
+        self.assertEqual(1, len(calls))
+        self.assertIn('--peek', calls[0])   # only looked: his yes is still there for the retry
+        self.assertNotIn('allow-resume-granted', self.log())
+        self.grant(COLD_LOCAL)              # the budget grants it; the same send is repeated
+        self.assertIsNone(self.send())
+        calls = [c['args'] for c in self.fake.admits()]
+        self.assertEqual(['--peek' in c for c in calls], [True, True, False])
+        self.assertIn('allow-resume-granted', self.log())
+
+    def test_a_wake_waiting_for_approval_is_refused_by_the_approval_before_the_budget_is_looked_at(self):
+        self.budget(True)
+        self.cold_session()
+        self.fake.verdicts({COLD_LOCAL: ['WAIT approval', '400 000 tokens']})
+        out = self.send()
+        self.assertEqual('deny', out['permissionDecision'])
+        self.assertIn('está esperando su decisión en', out['permissionDecisionReason'])
+        self.assertNotIn('wake-admit', out['permissionDecisionReason'])   # one reason, and a true one
+
+    def test_an_expensive_wake_is_refused_with_its_figure_and_where_it_is_decided(self):
+        self.cold_session()
+        self.fake.verdicts({COLD_LOCAL: ['WAIT approval', '400 000 tokens']})
+        out = self.send()
+        self.assertEqual('deny', out['permissionDecision'])
+        reason = out['permissionDecisionReason']
+        self.assertIn('está esperando su decisión en', reason)
+        self.assertIn('No repitas el envío ni preguntes al desarrollador', reason)
+        self.assertIn('deny-resume-approval', self.log())
+
+    def test_the_refusal_names_the_figure_the_batch_and_the_questions_session(self):
+        self.cold_session()
+        self.fake.verdicts({COLD_LOCAL: ['WAIT approval', 'tokens', {'tokens': 400000, 'pct': 8.4, 'project': 'proj'}]})
+        state = self.path('approval-state')
+        os.makedirs(state, exist_ok=True)
+        with open(os.path.join(state, 'batches.json'), 'w') as fh:
+            json.dump({'b7': {'id': 'b7', 'status': 'open', 'project': 'proj', 'targets': [COLD_LOCAL]}}, fh)
+        reason = self.send()['permissionDecisionReason']
+        self.assertIn('400.000 tokens', reason)
+        self.assertIn('8 % del límite', reason)
+        self.assertIn('en el lote b7', reason)
+        self.assertIn('proj', reason.split('esperando su decisión en')[1])   # the questions session of that project
+
+    def test_a_refused_wake_says_so(self):
+        self.cold_session()
+        self.fake.verdicts({COLD_LOCAL: ['DENIED', 'denied']})
+        out = self.send()
+        self.assertEqual('deny', out['permissionDecision'])
+        self.assertIn('ya la rechazó', out['permissionDecisionReason'])
+
+    def test_an_approved_wake_goes_once_and_the_second_send_is_refused(self):
+        self.cold_session()
+        self.fake.verdicts({COLD_LOCAL: ['GRANT', 'approved']})   # the ledger spends his yes on this ask
+        self.assertIsNone(self.send())
+        self.fake.verdicts({COLD_LOCAL: ['WAIT approval', 'spent']})   # one yes, one wake
+        self.assertEqual('deny', self.send()['permissionDecision'])
+
+    def test_the_developers_own_turn_is_not_asked(self):
+        self.cold_session()
+        self.fake.verdicts({COLD_LOCAL: ['WAIT approval', 'tokens']})
+        self.assertIsNone(self.send(transcript=self.human_turn()))
+        self.assertIn('allow-resume-developer', self.log())
+        self.assertEqual([], self.fake.calls())
+
+    def test_the_batch_wake_is_read_inside_every_real_form_of_a_received_notice(self):
+        from scripts.toolkit.tests.pieces import message_frames as MF
+        self.cold_session()
+        self.fake.verdicts({COLD_LOCAL: ['WAIT approval', 'tokens']})
+        state = self.path('approval-state')
+        os.makedirs(state, exist_ok=True)
+        with open(os.path.join(state, 'batches.json'), 'w') as fh:
+            json.dump({'b1': {'id': 'b1', 'status': 'open', 'project': 'proj',
+                              'questions_sessions': [{'local': COLD_LOCAL, 'cli': COLD_CLI}], 'targets': []}}, fh)
+        wake = '[reanudación] Hay una decisión pendiente en el lote b1.'
+        for label, prompt in MF.real_forms(wake).items():
+            self.assertIsNone(self.send(text=prompt), label)
+        self.assertEqual([], self.fake.calls(), 'the batch wake never asked the ledger')
+        # a frame that is not exactly one message, or other text inside it, is an ordinary wake
+        for label, prompt in MF.forgeries(wake).items():
+            out = self.send(text=prompt)
+            if out is None:   # allowed only when what the reader finds inside still is the batch wake
+                import session_message
+                self.assertTrue((session_message.unframed(prompt) or '').startswith('[reanudación]'), label)
+        out = self.send(text=MF.bare('sigue con lo tuyo'))
+        self.assertEqual('deny', out['permissionDecision'])
+
+    def test_the_batch_wake_of_a_questions_session_passes_without_asking(self):
+        self.cold_session()
+        self.fake.verdicts({COLD_LOCAL: ['WAIT approval', 'tokens']})
+        state = self.path('approval-state')
+        os.makedirs(state, exist_ok=True)
+        with open(os.path.join(state, 'batches.json'), 'w') as fh:
+            json.dump({'b1': {'id': 'b1', 'status': 'open', 'project': 'proj',
+                              'questions_sessions': [{'local': COLD_LOCAL, 'cli': COLD_CLI}], 'targets': []}}, fh)
+        self.assertIsNone(self.send(text='[reanudación] Hay una decisión pendiente en el lote b1.'))
+        self.assertIn('allow-resume-questions', self.log())
+        self.assertEqual([], self.fake.calls())
+        # the same text to a session that is not that batch's questions session is an ordinary wake
+        other = 'local_bbbbbbbb-6666-4666-8666-666666666666'
+        self.registry_row('other', 'bbbbbbbb-6666-4666-8666-666666666666', other, DEAD_PID)
+        self.fake.verdicts({other: ['WAIT approval', 'tokens']})
+        out = self.send(to=other, text='[reanudación] Hay una decisión pendiente en el lote b1.')
+        self.assertEqual('deny', out['permissionDecision'])
+
+    def test_the_skill_reload_notice_asks_as_a_skill_reload(self):
+        self.cold_session()
+        self.send(text='[recarga de skill] relee la skill')
+        call = self.fake.admits()[0]['args']
+        self.assertEqual('skill-reload', call[call.index('--source') + 1])
+
+    def test_a_broken_ledger_refuses_and_warns_the_desktop_once_an_hour(self):
+        self.cold_session()
+        broken = self.path('broken-approval')
+        with open(broken, 'w') as fh:
+            fh.write('#!/bin/sh\necho not json\nexit 0\n')
+        os.chmod(broken, 0o755)
+        notify = self.path('notify')
+        with open(notify, 'w') as fh:
+            fh.write(f'#!/bin/sh\necho "$@" >> {self.path("notified")}\n')
+        os.chmod(notify, 0o755)
+        out = self.send(command=broken)
+        self.assertEqual('deny', out['permissionDecision'])
+        self.assertIn('no se ha podido leer la aprobación', out['permissionDecisionReason'])
+        self.send(command=broken)
+        with open(self.path('notified')) as fh:
+            self.assertEqual(1, len(fh.read().splitlines()))   # the second refusal does not notify again within the hour
+
+    def test_the_piece_off_or_missing_changes_nothing(self):
+        self.cold_session()
+        self.fake.verdicts({COLD_LOCAL: ['WAIT approval', 'tokens']})
+        self.piece(False)
+        self.assertIsNone(self.send())
+        self.piece(True)
+        self.assertIsNone(self.send(command='off'))
+        self.assertIsNone(self.send(command=self.path('no-such-command')))
+        self.assertEqual([], self.fake.calls())
+
+    def test_a_session_with_a_process_that_is_working_is_not_stopped(self):
+        self.registry_row('warm', COLD_CLI, COLD_LOCAL, os.getpid())
+        self.fake.verdicts({COLD_LOCAL: ['WAIT approval', 'tokens']})
+        self.assertIsNone(self.send())
+        self.assertEqual([], self.fake.calls())
+
+    def test_a_subagent_follow_up_is_never_asked(self):
+        payload = {'tool_name': 'SendMessage', 'session_id': SENDER, 'cwd': self.proj, 'permission_mode': 'bypassPermissions',
+                   'tool_input': {'to': 'researcher', 'message': 'sigue'}}
+        env = gate_env(self.tmp, CROSS_PROJECT_GATE_STATE=self.path('state'), CROSS_PROJECT_GATE_REGISTRY=self.path('registry'),
+                       CROSS_PROJECT_GATE_APP_SESSIONS=self.path('app'), ACCOUNT_SWITCH_STATE=self.path('switch'),
+                       SUPERVISOR_RESUME_APPROVAL=self.fake.path)
+        out = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True, env=env,
+                             timeout=60)
+        self.assertEqual('', out.stdout.strip())
+        self.assertEqual([], self.fake.calls())
+
 
 
 if __name__ == '__main__':
