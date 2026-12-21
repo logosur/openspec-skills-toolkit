@@ -1,0 +1,118 @@
+# Tasks — fallback-opencode-engine
+
+`T` is `scripts/toolkit/tests/pieces/test_fallback_mode.py`; `L` is `global/scripts/lib/fallback_mode/`. New tests have
+`opencode` in their name and run alone with `python3 -m unittest -k opencode scripts.toolkit.tests.pieces.test_fallback_mode`;
+the whole suite runs in the cloud. Tests use a stand-in binary and a local stand-in provider with a made-up key, never a
+real provider. A group starts when the groups it names are done and each of its tasks has passed its check.
+
+## 0. Feasibility probes (before any code; results go into the facts table of `design.md`)
+
+Probes use a private home, a made-up key and a local stand-in server, except 0.2 and 0.9, which make a few real requests
+with the launcher's credential file. None opens the user's opencode or codex configuration.
+
+- [ ] 0.1 Record the exact lines of `opencode run --pure --format json` for a reply, a tool call that works, one that
+  fails, a 401 and a 402, with the exit status of each. Check: one scrubbed fixture per case under
+  `scripts/toolkit/tests/fixtures/`, and facts F7 and F8 confirmed or corrected.
+- [ ] 0.2 Record what a real provider of this kind answers for a wrong key and, if it can be seen without spending, for
+  no credit: status, error type and text. Check: the values, without account data, in `design.md`; what cannot be
+  provoked is marked unverified.
+- [ ] 0.3 A 429 without `retry-after`, with 5 s and with 3600 s: time to the end, events, exit status, and whether
+  `--print-logs` gives a structured line for each refusal. Check: a table with the nine values, and D8 says whether a
+  refusal can be seen before `stall_s`.
+- [ ] 0.4 The configured `shell`: called for every command, with which arguments and directory, also when the call names
+  a `workdir`; and whether an inner bubblewrap with its own process namespace starts inside the outer sandbox. Check: a
+  wrapper that logs its calls sees all of three commands, and the inner sandbox prints `ok`. If not, D4's fallback
+  (shell denied) becomes the design.
+- [ ] 0.5 Requests through the relay with only `HTTP_PROXY` and `HTTPS_PROXY` set and no network, to an `https`
+  stand-in. Check: the relay's record shows the connection and the reply arrives; the engine's own internal calls do
+  not go to the relay.
+- [ ] 0.6 The stall of F16: twenty starts on a quiet machine and twenty under CPU load in the cloud runner, never on the
+  developer's machine. Check: number of stalls and the longest time to the first event in both; more than one in twenty
+  on a quiet machine stops the change until the cause is known.
+- [ ] 0.7 `fallback-gate` called by hand with the payload of a `Bash` call in a run's environment, outside the Claude
+  CLI. Check: it denies `git commit`, allows a command of the allow-list, and how it says each is written down.
+- [ ] 0.8 `grep` and `glob` with no network and no `rg` in the sandbox, and then with it. Check: which one works, and
+  whether the launcher must bind a binary.
+- [ ] 0.9 One real task of a few steps (read, edit, a test command) with an open model of a real provider in a scratch
+  repository. Check: the edit is right, and the usage figures equal those of the provider's own page or are marked as
+  not comparable.
+
+## 1. Configuration and chain (OE1, OE2, OE15) — after 0
+
+- [ ] 1.1 `L/config.py`: `engine`, `wire`, `limit`, `stall_s`, `binary` of an entry; an unknown engine or wire kept with
+  its reason, never turned into the default. Check: tests of each value; the shipped-defaults test stays green.
+- [ ] 1.2 `L/chain.py`: status `no_engine`, handled as `not_configured` in `states`, `waiting`, `credential_blocked`,
+  `pick`, `describe`, `summary_ok` and `dispatch_pick`. Check: both scenarios of OE2 and the second one of OE1.
+- [ ] 1.3 `launchable` and `claude-fallback --provider`: opencode entries passed over or refused with exit 3. Check: both
+  scenarios of OE15.
+
+## 2. Event adapter and private configuration (OE4, OE5, OE9, OE10, OE16) — after 0.1
+
+- [ ] 2.1 New `L/opencode.py`, the adapter: a pure function from lines to the result object of D2. Check: tests over the
+  fixtures of 0.1, a line that is not JSON, an unknown type, a cut stream and the two scenarios of OE16.
+- [ ] 2.2 The adapter as a stream with bounded memory. Check: the 4 MiB scenario of OE10, with the memory it keeps
+  bounded by the last message and not by the stream.
+- [ ] 2.3 The private configuration as a pure function of the provider entry, the tier, the instructions file and the
+  shell. Check: the exact object in a test; no value of the credential in it; permissions as in D5.
+
+## 3. Shell wrapper and sandbox (OE6, OE8) — after 0.4 and 0.7
+
+- [ ] 3.1 `L/sandbox.py`: a read-only list bound after the writable paths in `outer_command`, empty by default. Check:
+  the command without it is identical to today's; with it a write to `.git` fails in a real sandbox.
+- [ ] 3.2 `global/scripts/fallback-opencode-shell`, the gate's decision: denied, failed, timed out or unreadable means
+  refused, with the reason for the model. Check: one test per case.
+- [ ] 3.3 The wrapper's inner sandbox. Check: the credential scenario of OE8, no network, `.git` read-only, a write in the
+  clone works, the exit status of the command is kept.
+
+## 4. Import checks (OE5, OE13) — after 0
+
+- [ ] 4.1 `L/isolation.py`: the engine's configuration paths refused for runs of this engine only. Check: the scenario of
+  OE13, and a Claude run that adds the same path is imported as today.
+- [ ] 4.2 The tree and the message searched for the credential's value before the import. Check: the second scenario of
+  OE5, also with the value in a file name and in a binary file.
+
+## 5. Launcher (OE3 to OE9, OE12, OE17) — after 1, 2 and 3
+
+- [ ] 5.1 `global/scripts/fallback-opencode`: refusals before the start (not a run's clone, no engine, no credential, no
+  sandbox), reusing the checks of `claude-fallback` from the library instead of copying them. Check: exit 3 for each and
+  a stand-in binary that was never started.
+- [ ] 5.2 The launch: temporary directory, private configuration, project instructions, environment, relay, sandbox.
+  Check: scenarios of OE3, OE4 and OE7 and the first one of OE5.
+- [ ] 5.3 The proof of the wrapper before the model starts. Check: the third scenario of OE8.
+- [ ] 5.4 The stall limit and the stop of the whole group. Check: the silent-engine scenario of OE12.
+- [ ] 5.5 What a request holds. Check: the scenario of OE17 against the recording stand-in.
+
+## 6. Runner (OE3, OE10, OE11, OE12, OE13, OE16) — after 4 and 5
+
+- [ ] 6.1 `L/runner.py`: the launcher chosen by the engine of the selected provider, again after each pass-on. Check: a
+  mixed chain in both orders; the call for a Claude entry is byte for byte today's.
+- [ ] 6.2 Refusal, rejection and unknown failure through the existing branches. Check: the scenarios of OE11 and the first
+  of OE12.
+- [ ] 6.3 `usage` in `run.json` and `result.json`, and in `run result`. Check: the scenarios of OE16; a Claude run's files
+  have no new key.
+- [ ] 6.4 A whole run with the stand-in binary: edit, message, commit in quarantine, check, sanitised output. Check: the
+  first and third scenarios of OE13.
+
+## 7. `status` and `doctor` (OE14) — after 1
+
+- [ ] 7.1 The binary and its version: found, read by `tick` and `doctor` with a private home and a time limit, kept in the
+  state. Check: `status` starts no process; a changed file is read again.
+- [ ] 7.2 `L/cli.py`: rows, summary, `--json`, `doctor` lines, and credential checks that do not assume the Claude CLI's
+  variable names. Check: the scenarios of OE14.
+
+## 8. Documents and catalogue — after 6 and 7
+
+- [ ] 8.1 Shipped configuration, example override, contract probes and the module's list with the two new scripts. Check:
+  `python3 scripts/validate-toolkit.py` and the module and contract tests.
+- [ ] 8.2 The rule `proveedor-de-reserva.md` and `reference/modo-reserva.md`: the engine, `no_engine`, what differs and
+  the limit of D7. Check: the text tests of the module, and `python3 scripts/privacy-check.py --range origin/main..HEAD`.
+
+## 9. Verification — after 8
+
+- [ ] 9.1 The suite in the cloud. Check: green for the commit to be merged.
+- [ ] 9.2 One real queued run with an open model through the installed module, in a scratch project. Check: a reviewed
+  commit in quarantine, `status` with the provider that served it, no trace of the credential, no process left.
+- [ ] 9.3 A pass-on between engines with a made-up key in the opencode entry. Check: `rejected_by` names it and the next
+  provider serves the run.
+- [ ] 9.4 `VERIFY.md` with the evidence for each requirement, and what stayed unverified. Check: every OE1 to OE17 has a
+  line.
