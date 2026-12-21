@@ -32,6 +32,8 @@ stand-in server and a made-up key), **binary** (read in the text of that same op
 | F21 | A command the wrapper refuses is shown to the model as a completed call with `metadata.exit` 126 and the wrapper's stderr as output, and the run goes on | observed (task 0.4) |
 | F22 | The real provider answers a made-up key with HTTP 401, `content-type: application/json` and `{"error":{"message":"Invalid API key.","type":"auth_error","param":"key","code":"401"}}` (`code` a string); no `www-authenticate`, no `retry-after`. How it answers a lack of credit is **unverified**: it cannot be provoked without spending, and the 402 of the fixtures is the stand-in's | observed (task 0.2) |
 | F23 | The provider's `GET <base_url>/models` needs the key and returns 28 entries, each with `id`, `context_window`, `max_output_tokens`, `mode` and capability flags (`supports_function_calling`, `supports_reasoning`, `supports_tool_choice`, `supports_parallel_function_calling`). Its `owned_by` is `openai` for everything, so it says nothing about which models are open. It lists closed models next to the open ones | observed (task 0.9) |
+| F24 | A configuration planted in the clone is loaded by a second loader whatever `--pure` and `OPENCODE_DISABLE_PROJECT_CONFIG` say: a `.opencode/plugin/x.js` ran, with the client's whole environment, the credential included. The client's own configuration paths of the clone (`.opencode`, `opencode.json`, `opencode.jsonc`) are therefore covered by **empty, read-only stand-ins** in the sandbox's view (`outer_command(..., masked=...)`), and the clone is left as it was; an empty stand-in a killed launcher leaves behind is removed before the import when git does not track it (`isolation.drop_leftovers`) | observed (task 5.2) |
+| F25 | When the user has no inotify instance left (`fs.inotify.max_user_instances` is one count for the whole machine) the client hangs at **every** start, before its first request: its bundled file watcher waits for a thread that has already ended. This is another cause than F16's. `OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER` is therefore set for every run (a run of one brief needs no watcher) | observed (task 5.2) |
 
 Task 0.5 is met by this reading: the model's requests go through the relay, the provider's name is never resolved
 locally, and the engine's own calls to other hosts (F17) are refused by the relay and download nothing. The decision it
@@ -127,6 +129,7 @@ nor codex configuration can be read, whatever opencode looks for. The launcher d
 - `share` disabled, `autoupdate` and `snapshot` off, no MCP server, no plugin (`--pure` too);
 - the permissions of D5 and the shell of D4.
 
+The client's own configuration paths in the clone are hidden from it as well (F24), and its file watcher is off (F25).
 Every download that has a switch is switched off (models list, update, language servers). Two have none: the install of
 the plugin package and the download of ripgrep (F16, F17). They are not prevented but **refused** by the relay (D6), and the
 run needs a ripgrep binary in its view (D5). `--title` is given (F14).

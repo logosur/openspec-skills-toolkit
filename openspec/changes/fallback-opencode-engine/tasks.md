@@ -135,10 +135,12 @@ with the launcher's credential file. None opens the user's opencode or codex con
 
 ## 8. Documents and catalogue — after 6 and 7
 
-- [ ] 8.1 Shipped configuration, example override, contract probes and the module's list with the two new scripts. Check:
+- [x] 8.1 Shipped configuration, example override, contract probes and the module's list with the two new scripts. Check:
   `python3 scripts/validate-toolkit.py` and the module and contract tests.
-- [ ] 8.2 The rule `proveedor-de-reserva.md` and `reference/modo-reserva.md`: the engine, `no_engine`, what differs and
+  Result: the module lists `fallback-opencode` and `fallback-opencode-shell` (validate-toolkit: 0 errors, the two `global-orphan` errors gone); the shipped configuration already carried the engine keys from group 1; the full example override gains a third provider with `engine: opencode`; two new `fallback-mode` probes (a provider without its binary is skipped in `status` and named by `doctor`), 15 probes, 0 failures; `ProviderFallbackContractTest`, `test_override_hygiene`, `test_catalog_copies`, `test_doctor` and `test_drift_lock` OK. `test_installer` and `test_sync` as a whole hit a 280 s limit with no failure before it (not completed).
+- [x] 8.2 The rule `proveedor-de-reserva.md` and `reference/modo-reserva.md`: the engine, `no_engine`, what differs and
   the limit of D7. Check: the text tests of the module, and `python3 scripts/privacy-check.py --range origin/main..HEAD`.
+  Result: the rule gains the two engines, `no engine (skipped)` and the D7 limit; the reference lists the new state and what `status` and `run result` show; `test_supervisor_reserve_text` 10 tests OK; privacy-check on the range: 0 findings. Also done here: the stall probe binds its resolved binary's install root inside the no-network sandbox and exits 3 when a phase measured no start (design facts F24 and F25 added).
 
 ## 9. Verification — after 8
 

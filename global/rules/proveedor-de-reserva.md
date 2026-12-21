@@ -41,7 +41,9 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
   por proveedor). Cada run empieza por el primero de la lista que se puede usar. Si ese proveedor rechaza por falta de
   crédito, queda en espera (su propio plazo de reintento) y **el mismo run pasa de inmediato al siguiente**, sin contar
   como intento fallido; cuando se acaba el plazo del primero, los runs nuevos vuelven a él. Un proveedor cuyo fichero de
-  credencial falta o está vacío **se salta** (`status` dice «no credential (skipped)») y no bloquea a los demás. Si
+  credencial falta o está vacío **se salta** (`status` dice «no credential (skipped)») y no bloquea a los demás; lo
+  mismo uno cuyo motor no puede servir («no engine (skipped)»: motor o protocolo desconocido, o sin binario), que
+  nunca sirve la CLI de Claude por defecto. Si
   un proveedor **rechaza la credencial** (401, 403, «Not logged in»), el mismo run pasa al siguiente igual, sin plazo de
   reintento; solo acaba `blocked credential` cuando no queda ninguno utilizable.
   **Nunca fuera de la lista:** si todos están sin crédito o inservibles, el run queda esperando (`pending
@@ -65,6 +67,22 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
   nombre. La CLI la recibe con ese nombre si es `ANTHROPIC_AUTH_TOKEN` o `ANTHROPIC_API_KEY`, y si no, como
   `ANTHROPIC_AUTH_TOKEN`; ningún hook la hereda. Un run sin credencial acaba `blocked credential`; si el modelo sale
   con error sin commits, `model_failed`.
+- **Dos motores:** cada entrada de `providers` dice su `engine`: `claude` (el de siempre) u `opencode`, para un proveedor
+  de API compatible con OpenAI y modelos abiertos; su `base_url` es el prefijo de `/chat/completions` y conserva su
+  `/v1`. Con `opencode` el run lo sirve `fallback-opencode`, en el mismo sandbox y con la misma única salida de red (el
+  host del proveedor), y lo demás es igual: un solo commit en cuarentena, las mismas revisiones y ninguna rama
+  movida. Lo que cambia: la credencial llega al cliente en una sola variable de su proceso
+  (`FALLBACK_OPENCODE_API_KEY`) y no se escribe en ningún fichero; cada orden del modelo pasa por `fallback-gate` y por
+  un segundo sandbox sin red ni credencial, y el lanzador no arranca el modelo si no lo demuestra antes; un run que
+  toca `.opencode/`, `opencode.json` u `opencode.jsonc` no se importa, y tampoco uno cuyo árbol o mensaje contiene el
+  valor de la credencial; `usage` (tokens de entrada, salida, razonamiento, caché y pasos, sin coste) queda en
+  `run.json`, `result.json` y `run result`, y un run de Claude no lo lleva; un cliente en silencio (`start_s` al
+  empezar, `stall_s` después) acaba el intento como `model_failed`. `status` y `doctor` muestran motor, modelo, binario
+  y versión, y `doctor` avisa de una versión distinta de la probada; `status` no arranca ningún proceso.
+  `claude-fallback` no sirve estos proveedores: con su nombre sale con 3.
+  **Límite:** el proceso del cliente tiene la credencial y sus herramientas de fichero podrían leerla (por ejemplo por
+  un enlace a `/proc/self/environ`); solo llegaría al proveedor que ya la tiene o a los ficheros del run, y el import
+  busca el valor literal, no una copia codificada.
 - **La URL base también puede salir de ese fichero:** con `provider.auth.base_url_env` (opcional), la URL se lee de esa
   variable del mismo fichero de entorno y sustituye a `base_url`. Si la variable falta, está vacía o no es una URL
   `http(s)` sin credenciales, el proveedor se salta como uno sin credencial («no base URL (skipped)»). Se quitan los

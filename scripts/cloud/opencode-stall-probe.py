@@ -16,7 +16,8 @@ Ctrl-C. It reads nothing outside its own temporary directory, prints no key, and
 
 Phases: `quiet` (nothing else running), `load` (one CPU burner per core), and with --network none each of them again
 inside `bwrap --unshare-net` (needs bubblewrap), which is how the fallback runner's own sandbox looks to opencode.
-Exit 0 when the quiet phase stalled at most once in twenty starts, 1 when it stalled more, 2 for wrong usage or a
+Exit 0 when the quiet phase stalled at most once in twenty starts, 1 when it stalled more, 3 when a phase measured no
+start at all, 2 for wrong usage or a
 missing binary. The result is a measurement: the change stops (task 0.6) when the quiet phase fails.
 """
 import argparse
@@ -153,6 +154,16 @@ def stop(procs):
         proc.wait()
 
 
+def install_root(path):
+    """The directory to bind for a binary: the folder holding the `node_modules` its resolved path is in, else the
+    resolved file itself."""
+    real = os.path.realpath(path)
+    parts = real.split(os.sep)
+    if 'node_modules' in parts:
+        return os.sep.join(parts[:parts.index('node_modules')]) or os.sep
+    return real
+
+
 def phase(name, args, network_none, loaded, deadline_total):
     cpu = os.cpu_count() or 1
     procs = burners(cpu) if loaded else []
@@ -166,8 +177,12 @@ def phase(name, args, network_none, loaded, deadline_total):
             cmd = [sys.executable, os.path.abspath(__file__), '--worker', '--opencode', args.opencode, '--work', work,
                    '--first-event', str(args.first_event), '--run-s', str(args.run_s)]
             if network_none:
+                # `--tmpfs /tmp` hides a binary that lives under /tmp (an npm prefix), and a `.bin` link points into
+                # the package: bind the resolved binary's install root back, read-only, at its own path
+                root = install_root(args.opencode)
                 cmd = ['bwrap', '--unshare-net', '--die-with-parent', '--ro-bind', '/', '/', '--dev', '/dev',
-                       '--proc', '/proc', '--bind', work, work, '--tmpfs', '/tmp'] + cmd
+                       '--proc', '/proc', '--bind', work, work, '--tmpfs', '/tmp',
+                       '--ro-bind', root, root] + cmd
             proc = subprocess.Popen(cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                     text=True, start_new_session=True)
             CHILDREN.append(proc.pid)
@@ -208,7 +223,8 @@ def main():
     ap.add_argument('--worker', action='store_true', help=argparse.SUPPRESS)
     ap.add_argument('--work', help=argparse.SUPPRESS)
     args = ap.parse_args()
-    if not os.access(args.opencode, os.X_OK):
+    args.opencode = os.path.realpath(args.opencode)
+    if not os.access(args.opencode, os.X_OK) or not os.path.isfile(args.opencode):
         print('opencode-stall-probe: %s is not an executable file' % args.opencode, file=sys.stderr)
         return 2
     if args.worker:
@@ -229,7 +245,13 @@ def main():
         kill_all()
     quiet = [s for s in summaries if s['phase'] == 'quiet']
     bad = [s for s in quiet if s['stalls'] > max(1, s['measured'] // 20)]
-    print('RESULT ' + json.dumps({'quiet_phases_over_one_in_twenty': len(bad), 'phases': len(summaries)}))
+    unmeasured = [s['phase'] + '/' + s['network'] for s in summaries if s['measured'] == 0]
+    print('RESULT ' + json.dumps({'quiet_phases_over_one_in_twenty': len(bad), 'phases': len(summaries),
+                                  'phases_without_a_measured_start': unmeasured}))
+    if unmeasured:
+        print('opencode-stall-probe: no start was measured in %s: nothing was learned' % ', '.join(unmeasured),
+              file=sys.stderr)
+        return 3
     return 1 if bad else 0
 
 

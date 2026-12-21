@@ -9,7 +9,7 @@
 # of the probe itself, default 900; the install has its own 300 s).
 # Exit codes: 2 refused (not a cloud session); 97 could not be prepared (no node, npm or bwrap, the install failed or
 # gave another version); otherwise the probe's own (0 quiet phase stalled at most once in twenty, 1 more, 124 or 137 hard
-# limit hit, 2 wrong usage or no binary).
+# limit hit, 2 wrong usage or no binary, 3 a phase measured no start at all).
 set -uo pipefail
 
 OPENCODE_VERSION=${OPENCODE_VERSION:-1.19.6}

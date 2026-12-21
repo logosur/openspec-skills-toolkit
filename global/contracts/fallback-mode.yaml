@@ -109,6 +109,34 @@ probes:
     exit: [0]
     stdout: any
     contains: ["provider-a out of credit since", ", retry ", "provider-b ok", "provider ok"]
+  # A provider of the opencode engine whose client is missing is skipped like one without a credential, with the places
+  # that were looked at said by `doctor`; the next provider serves.
+  - name: status with an opencode provider without its binary skips it and says why
+    args: [status]
+    config_json: {enabled: true, providers: [
+      {name: provider-a, engine: opencode, base_url: "https://provider-a.example/v1", model: model-a,
+       binary: "/nonexistent/opencode"},
+      {name: provider-b, base_url: "https://provider-b.example/anthropic", model: model-b}]}
+    env: {FALLBACK_MODE_HOME: "{dir}/chain-state", FALLBACK_MODE_NOW: "1800000000"}
+    files:
+      chain-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000, trusted: true,
+                              reading_at: 1800000000, reading_source: synthetic, provider_ok: true,
+                              provider_oks: {provider-b: true},
+                              usage: {five_hour: 95, seven_day: 40}}
+    exit: [0]
+    stdout: any
+    contains: ["provider-a no engine (skipped) [opencode, model model-a, binary not found, version not read yet]",
+               "provider-b ok"]
+  - name: doctor reports an opencode provider without its binary and the path it looked at
+    args: [doctor]
+    config_json: {enabled: true, providers: [
+      {name: provider-a, engine: opencode, base_url: "https://provider-a.example/v1", model: model-a,
+       binary: "/nonexistent/opencode"},
+      {name: provider-b, base_url: "https://provider-b.example/anthropic", model: model-b}]}
+    env: {FALLBACK_MODE_HOME: "{dir}/chain-state", FALLBACK_MODE_NOW: "1800000000"}
+    exit: [0, 1]
+    stdout: any
+    contains: ["[provider-a] no engine, skipped: the opencode binary was not found (looked at /nonexistent/opencode)"]
   - name: status --json carries the providers of a chain in order
     args: [status, --json]
     config_json: {enabled: true, providers: [
