@@ -1826,6 +1826,38 @@ class ReportsReviveTest(ReportsDeliveryBase):
         self.assertEqual(self.state()[f'{self.DAY}T10:00']['status'], 'superseded')
 
 
+    def start_episode(self):
+        import time
+        script = os.path.join(self.home, '.claude', 'scripts', 'fallback-mode')
+        folder = os.path.join(self.home, '.claude', 'state', 'fallback-mode')
+        os.makedirs(os.path.dirname(script), exist_ok=True)
+        os.makedirs(folder, exist_ok=True)
+        open(script, 'w').close()
+        with open(os.path.join(folder, 'state.json'), 'w') as fh:
+            json.dump({'mode': 'fallback', 'episode': 4, 'written_at': time.time()}, fh)
+
+    def test_a_held_report_wake_spends_no_attempt_and_leaves_its_slot_and_plan_alone(self):
+        self.ensure('10:02')
+        self.start_episode()
+        out = self.revive('10:05')
+        self.assertEqual(out['reports'], [])
+        self.assertTrue(any(n.startswith(f'HOLD-REPORT local_r {self.key}') for n in out['notes']), out['notes'])
+        entry = self.state()[f'{self.DAY}T10:00']
+        self.assertEqual((entry['status'], entry['attempts']), ('generated', 0))
+        self.assertNotIn('planned_at', entry)
+        revive_json = os.path.join(self.home, '.claude', 'supervisor', 'revive.json')
+        self.assertNotIn('report:' + self.key, read_json(revive_json) if os.path.exists(revive_json) else {})
+
+    def test_a_plan_project_report_wake_still_goes_out_during_an_episode(self):
+        self.ensure('10:02')
+        self.start_episode()
+        with open(os.path.join(self.config, 'fallback-mode.json'), 'w') as fh:
+            json.dump({'plan_projects': ['demo']}, fh)
+        (target,) = self.revive('10:05')['reports']
+        self.assertEqual((target['session_id'], target['slot'], target['attempt']), ('local_r', f'{self.DAY}T10:00', 1))
+        self.assertEqual(self.state()[f'{self.DAY}T10:00']['attempts'], 1)
+
+
 class ReportsDeliveryTest(ReportsDeliveryBase):
     """The Stop of the reports session: its answer to a waking message must be the stored report."""
 

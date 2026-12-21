@@ -376,6 +376,12 @@ def plan_skill(data, now, owners, excluded, lines, targets, after_s=None):
             digests[broad] = lint.reload_digest(include_scripts=broad)
         digest = digests[broad]
         wanted.add(key)
+        if providers.fallback_of(project=owner.get('checkout')):
+            # an episode wakes only a dead supervisor of a project the mode holds: no notice is planned, no attempt is
+            # spent and its entry is kept as it is; the next run after the episode names it as before
+            lines.append(f'HOLD-SKILL {owner["session_id"]} {key}: fallback mode, the reload notice waits for the end of '
+                         'the episode')
+            continue
         sid = owner['session_id']
         entry = data.get(key) or {}
         if entry.get('kind') != 'skill' or entry.get('session') != sid or entry.get('incident') != digest:
@@ -425,6 +431,13 @@ def plan_report(data, now, live, skip, lines, targets):
             if record is None:
                 continue
             key = REPORT_KEY + owner['key']
+            if providers.fallback_of(project=owner.get('checkout')):
+                # an episode wakes only a dead supervisor of a project the mode holds: the slot is not touched (plan_wake
+                # would spend an attempt on it) and its entry is kept as it is; a project on the plan is not held
+                wanted.add(key)
+                lines.append(f'HOLD-REPORT {sid} {owner["key"]}: fallback mode, its report waits for the end of the '
+                             'episode')
+                continue
             plan = reports.plan_wake(owner, clock, (live.get(sid) or {}).get('status') == 'busy')
             if plan is None:
                 continue

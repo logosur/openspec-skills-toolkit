@@ -322,6 +322,42 @@ class ScriptOnlyReviveSplitTest(Base):
         self.assertIn('NO la levanta', paused_target['message'])
 
 
+class FallbackEpisodeTest(Base):
+    """During a provider-fallback episode only a dead supervisor of a project the mode holds is woken: the reload notice
+    waits (no attempt is spent, no entry written), and a project that stays on the plan is told as usual."""
+
+    def setUp(self):
+        super().setUp()
+        self.old_lock()
+
+    def start_episode(self):
+        script = os.path.join(self.home, '.claude', 'scripts', 'fallback-mode')
+        os.makedirs(os.path.dirname(script), exist_ok=True)
+        with open(script, 'w') as fh:
+            fh.write('# test double: only its presence matters\n')
+        self.state_file = os.path.join(self.home, '.claude', 'state', 'fallback-mode', 'state.json')
+        os.makedirs(os.path.dirname(self.state_file), exist_ok=True)
+        with open(self.state_file, 'w') as fh:
+            json.dump({'mode': 'fallback', 'episode': 4, 'written_at': time.time()}, fh)
+
+    def test_a_project_the_mode_holds_is_not_told_to_reload_and_no_attempt_is_spent(self):
+        self.start_episode()
+        plan = self.plan()
+        self.assertEqual(plan['targets'], [], plan)
+        self.assertTrue(any(line.startswith('HOLD-SKILL local_sup') for line in plan['notes']), plan['notes'])
+        self.assertEqual([e for e in self.revive_state().values() if e.get('kind') == 'skill'], [])
+        os.remove(self.state_file)   # the episode ends: the notice goes out as if nothing had happened
+        (target,) = self.skill_targets(self.plan())
+        self.assertEqual((target['paused'], target['attempt']), (False, 1))
+
+    def test_a_project_that_stays_on_the_plan_is_told_to_reload_during_the_episode(self):
+        self.start_episode()
+        with open(os.path.join(self.config, 'fallback-mode.json'), 'w') as fh:
+            json.dump({'plan_projects': ['demo']}, fh)
+        (target,) = self.skill_targets(self.plan())
+        self.assertEqual((target['session_id'], target['paused'], target['attempt']), ('local_sup', False, 1))
+
+
 class PauseBrakeTest(unittest.TestCase):
     """The UserPromptSubmit hook of project-pause: the planned reload notice passes, any other automatic prompt does not."""
 
