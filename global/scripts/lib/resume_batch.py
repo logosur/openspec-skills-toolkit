@@ -1,0 +1,426 @@
+"""The batch of pending approvals of one project and its dialog (change resume-cost-approval, D5).
+
+Every target the ledger leaves `WAIT approval` is a pending entry (`resume_ledger.pending`). `sync` turns the pending
+entries of each project into ONE open item of that project's ask-queue (`ask-queue add --resume --key
+resume-approval:<project>`: presentable at once, outside the final batch and the partial-batch window), updates its
+text when targets come or go, closes it when nothing is left to approve, and starts a new one after an answered one.
+The batch id is the ask-queue item id; `batches.json` (in the piece's store) remembers its targets, the questions
+session that has to show it, the wake text owed to that session and whether the desktop was notified.
+
+The questions session of the project is found among the app records (a questions title that names the project); a
+project without one uses `fallback_questions_project` (a project name, machine configuration); without either, nothing
+is lost: the batch stays in `resume-approval list` and the desktop notification says so.
+
+`dialog` builds the readable text of the developer's dialog from fresh estimates, and `answer` records his choice per
+session (`resume_ledger.record_decision`) and takes the answered sessions off the pending list. The «Pasarlas a
+Sonnet» path is behind the `sonnet_path` switch of the piece (off): until it is on the dialog does not offer it and
+`answer --sonnet` is refused.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+import sys
+
+import resume_calibration as calibration
+import resume_cost as cost
+import resume_ledger as ledger
+
+KEY_PREFIX = 'resume-approval:'
+GROUP_SIZE = 4                    # «Elegir cuáles»: a dialog asks at most four sessions at a time
+WAKE_PREFIX = '[reanudación]'     # the text the sender gate lets through to a questions session (D8)
+NOTIFY_TITLE = 'Reanudaciones esperando tu visto bueno'
+
+
+# ---------------------------------------------------------------- the ask-queue
+
+def _ask_queue(*args):
+    """(returncode, stdout) of one `ask-queue` command, or None when it is not installed or disabled
+    ($ASK_QUEUE_BIN, empty: off). The queue is the piece's only way to reach the developer."""
+    path = os.environ.get('ASK_QUEUE_BIN')
+    if path is not None and not path.strip():
+        return None
+    path = os.path.expanduser(path or '~/.claude/scripts/ask-queue')
+    if not os.path.isfile(path):
+        return None
+    try:
+        done = subprocess.run([sys.executable, path, *args], capture_output=True, text=True, timeout=30,
+                              stdin=subprocess.DEVNULL)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    return done.returncode, done.stdout.strip()
+
+
+def _item(cwd, item_id):
+    """The queue item `item_id` of the project of `cwd`, or None."""
+    answer = _ask_queue('list', '--project', cwd, '--resume', '--json')
+    if answer is None or answer[0] != 0:
+        return None
+    try:
+        items = json.loads(answer[1] or '[]')
+    except ValueError:
+        return None
+    return next((i for i in items if isinstance(i, dict) and i.get('id') == item_id), None)
+
+
+# ---------------------------------------------------------------- the questions session and the notification
+
+def questions_sessions(project, cfg):
+    """[{local, cli, title}] of the live questions sessions that name `project`, else those of the project in
+    `fallback_questions_project`. Empty when the app records cannot be read: nothing is guessed."""
+    try:
+        revival = cost.supervisor_module('revival')
+        roles = cost.supervisor_module('session_roles')
+        records = revival.app_sessions()
+    except Exception:
+        return []
+    for name in (project, cfg.get('fallback_questions_project')):
+        if not name:
+            continue
+        found = [{'local': sid, 'cli': rec.get('cliSessionId'), 'title': rec.get('title')}
+                 for sid, rec in sorted(records.items())
+                 if revival.is_questions_title(rec.get('title')) and roles.title_names_project(rec.get('title'), name)]
+        if found:
+            return found
+    return []
+
+
+def notify(title, text):
+    """A desktop notification through $SUPERVISOR_NOTIFY (default `routines notify`; empty: none). True when sent."""
+    cmd = os.environ.get('SUPERVISOR_NOTIFY', '~/.claude/scripts/routines notify')
+    if not cmd.strip():
+        return False
+    try:
+        argv = [os.path.expanduser(part) for part in shlex.split(cmd)] + [title, text]
+        return subprocess.run(argv, capture_output=True, text=True, timeout=30).returncode == 0
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return False
+
+
+# ---------------------------------------------------------------- figures
+
+def _sort_key(est):
+    price = est['first_call']['price']
+    return (0 if est['unknown'] else 1, -(price if isinstance(price, (int, float)) else 0),
+            -(est['first_call']['tokens'] or 0))
+
+
+def figures(targets, now, cfg, model=None):
+    """Fresh estimates of `targets`, most expensive first (an unknown cost first of all), with their totals:
+    {rows, total {tokens, price, unknown}, pct, pct_lines, extra}. `pct` is the largest percent of a calibrated window
+    the whole batch costs, or None."""
+    estimator = cost.Estimator(now=now, cfg=cfg)
+    rows = sorted((estimator.estimate(t, model=model) for t in targets), key=_sort_key)
+    total = cost.batch(rows)
+    price = total['price'] if not total['unknown'] else None
+    account, windows, extra = calibration.current_account()
+    lines, batch_extra = calibration.percent_lines(price, account=account, windows=windows, extra=extra, now=now,
+                                                   cfg=cfg)
+    pct = calibration.max_percent(price, account=account, windows=windows, now=now, cfg=cfg)
+    for row in rows:
+        row['pct'] = calibration.max_percent(row['sum']['price'] if not row['unknown'] else None, account=account,
+                                             windows=windows, now=now, cfg=cfg)
+    return {'rows': rows, 'total': total, 'pct': pct, 'pct_lines': lines,
+            'extra': calibration.extra_usage_line(price, windows or {}, batch_extra, cfg=cfg)}
+
+
+def _total_words(total):
+    if total['unknown']:
+        return 'coste desconocido en alguna'
+    return f"≈ {cost.fmt_tokens(total['tokens'])} ≈ {cost.fmt_price(total['price'])}"
+
+
+def _sessions(n):
+    return f"{n} {'sesión' if n == 1 else 'sesiones'}"
+
+
+def question_text(project, targets, view):
+    """The one-line question of the ask-queue item: how many sessions, what they would cost, the tightest percent."""
+    n = len(targets)
+    percent = f" (≈ {cost.fmt_pct(view['pct'])} del límite)" if view['pct'] is not None else ''
+    return (f"¿Reanudo {_sessions(n)} parada{'s' if n != 1 else ''} de {project}? "
+            f"Gastarían {_total_words(view['total'])}{percent}.")
+
+
+# ---------------------------------------------------------------- the batches
+
+def _batches():
+    data = ledger._read_json('batches.json', {})
+    return data if isinstance(data, dict) else {}
+
+
+def open_batches(batches=None):
+    return {bid: b for bid, b in (_batches() if batches is None else batches).items()
+            if isinstance(b, dict) and b.get('status') == 'open'}
+
+
+def _open_for(batches, project):
+    return next(((bid, b) for bid, b in open_batches(batches).items() if b.get('project') == project), (None, None))
+
+
+def sync(now=None, cfg=None):
+    """Bring the open batches in line with the pending entries (idempotent, safe to call from any tick). Returns
+    {'enabled', 'batches': [{id, project, targets, status, new, queued}]}; with the piece off it does nothing."""
+    cfg = cfg if cfg is not None else cost.load()
+    if not cfg['enabled']:
+        return {'enabled': False, 'batches': []}
+    now = cost.now_of(now)
+    pending = {t: e for t, e in ledger.pending().items() if isinstance(e, dict)}
+    by_project = {}
+    for target, entry in sorted(pending.items()):
+        by_project.setdefault(entry.get('project') or '?', []).append(entry)
+    batches = _batches()
+    report = []
+    notices = []
+    for project in sorted(set(by_project) | {b.get('project') for b in open_batches(batches).values()}):
+        entries = by_project.get(project, [])
+        targets = sorted(e['target'] for e in entries)
+        bid, batch = _open_for(batches, project)
+        cwd = (entries[0].get('cwd') if entries else None) or (batch or {}).get('cwd')
+        if batch is not None and cwd:
+            item = _item(cwd, bid)
+            if item is not None and item.get('status') not in ('open', 'asked'):
+                batch['status'] = 'answered'
+                batch['updated'] = now
+                bid, batch = None, None
+        if not entries:
+            if batch is not None:
+                if cwd:
+                    _ask_queue('close', bid, '--note', 'nothing is waiting for approval any more')
+                batch['status'] = 'closed'
+                batch['updated'] = now
+                report.append({'id': bid, 'project': project, 'targets': [], 'status': 'closed', 'new': False,
+                               'queued': True})
+            continue
+        view = figures(targets, now, cfg)
+        if not cwd:
+            report.append({'id': None, 'project': project, 'targets': targets, 'status': 'unqueued', 'new': False,
+                           'queued': False})
+            continue
+        queued = _ask_queue('add', '--project', cwd, '--question', question_text(project, targets, view),
+                            '--default', 'No reanudar', '--why',
+                            'Reanudar una sesión parada vuelve a leer toda su conversación y gasta tokens del plan.',
+                            '--blocks', 'las sesiones paradas de ' + project, '--key', KEY_PREFIX + project,
+                            '--resume')
+        item_id = queued[1].splitlines()[-1] if queued and queued[0] == 0 and queued[1] else None
+        if item_id is None:   # no ask-queue: the entries stay pending and `list` shows them
+            report.append({'id': None, 'project': project, 'targets': targets, 'status': 'unqueued', 'new': False,
+                           'queued': False})
+            continue
+        grown = batch is None or bool(set(targets) - set(batch.get('targets') or []))
+        if batch is None or item_id != bid:
+            sessions = questions_sessions(project, cfg)
+            batch = {'id': item_id, 'project': project, 'cwd': cwd, 'item': item_id, 'status': 'open',
+                     'created': now, 'questions_sessions': sessions, 'notified_at': None, 'wake': None}
+            batches[item_id] = batch
+            bid = item_id
+        batch.update(targets=targets, updated=now)
+        if grown:
+            batch['wake'] = ({'session': batch['questions_sessions'][0]['local'],
+                              'text': f"{WAKE_PREFIX} hay una tanda de reanudaciones de {project} que decidir: "
+                                      f"`~/.claude/scripts/resume-approval show {item_id} --dialog`.",
+                              'requested_at': now, 'delivered_at': None}
+                             if batch.get('questions_sessions') else None)
+            notices.append((project, item_id, view, bool(batch.get('questions_sessions'))))
+        report.append({'id': bid, 'project': project, 'targets': targets, 'status': 'open', 'new': grown,
+                       'queued': True})
+    with ledger._lock():
+        stored = _batches()
+        stored.update(batches)
+        ledger._write_json('batches.json', stored)
+    for project, item_id, view, has_session in notices:
+        if cfg.get('notify', True):
+            where = f'en «{cost.supervisor_module("settings").questions_title(project)}»' if has_session \
+                else 'sin sesión de preguntas del proyecto: `resume-approval list` las muestra'
+            percent = f", ≈ {cost.fmt_pct(view['pct'])} del límite" if view['pct'] is not None else ''
+            if notify(NOTIFY_TITLE + f': {project}',
+                      f"{_sessions(len(view['rows']))}, {_total_words(view['total'])}{percent}; {where}."):
+                _stamp_notified(item_id, now)
+    return {'enabled': True, 'batches': report}
+
+
+def _stamp_notified(item_id, now):
+    with ledger._lock():
+        stored = _batches()
+        if isinstance(stored.get(item_id), dict):
+            stored[item_id]['notified_at'] = now
+            ledger._write_json('batches.json', stored)
+
+
+def sync_quiet(now=None, cfg=None):
+    """`sync` that never raises: a ledger answer or a watchdog tick must not fail because the queue is unavailable."""
+    try:
+        return sync(now=now, cfg=cfg)
+    except Exception as err:   # noqa: BLE001
+        print(f'resume-approval: batch sync failed: {str(err)[:200] or type(err).__name__}', file=sys.stderr)
+        return None
+
+
+def tick_lines(now=None, cfg=None):
+    """What the watchdog prints for the supervisor: one line per batch whose questions session has to be woken with
+    the `[reanudación]` text (the supervisor sends it, then `resume-approval wake --done <batch>`)."""
+    result = sync_quiet(now=now, cfg=cfg)
+    if not result or not result['enabled']:
+        return []
+    lines = []
+    for bid, batch in sorted(open_batches().items()):
+        wake = batch.get('wake')
+        if isinstance(wake, dict) and not wake.get('delivered_at'):
+            lines.append(f"RESUME-WAKE {bid} {wake['session']} | {wake['text']}")
+    return lines
+
+
+def pending_wakes():
+    return [dict(b['wake'], batch=bid) for bid, b in sorted(open_batches().items())
+            if isinstance(b.get('wake'), dict) and not b['wake'].get('delivered_at')]
+
+
+def wake_done(batch_id, now=None):
+    now = cost.now_of(now)
+    with ledger._lock():
+        stored = _batches()
+        batch = stored.get(batch_id)
+        if not isinstance(batch, dict) or not isinstance(batch.get('wake'), dict):
+            return False
+        batch['wake']['delivered_at'] = now
+        ledger._write_json('batches.json', stored)
+    return True
+
+
+def questions_session_of_open_batch(session_ids):
+    """The open batch whose questions session is one of `session_ids` (local or CLI ids), or None: the sender gate
+    lets the `[reanudación]` wake through to it (D8)."""
+    wanted = {i for i in session_ids if isinstance(i, str) and i}
+    for bid, batch in sorted(open_batches().items()):
+        for session in batch.get('questions_sessions') or []:
+            if wanted & {session.get('local'), session.get('cli')}:
+                return bid
+    return None
+
+
+# ---------------------------------------------------------------- the dialog
+
+def _row_line(row):
+    who = row.get('title') or row['session']
+    state = 'frío' if row['cache'] == 'cold' else 'caliente'
+    if row['unknown']:
+        return f"- {who}: coste desconocido (sin registros ni transcripción)"
+    typical = f", turno típico ≈ {cost.fmt_tokens(row['typical']['tokens'])}" if row['typical'] else ''
+    pct = f" · ≈ {cost.fmt_pct(row['pct'])}" if row['pct'] is not None else ' · sin calibrar'
+    return (f"- {who} ({row['model'] or 'modelo desconocido'}, {state}): primera llamada al menos "
+            f"{cost.fmt_tokens(row['first_call']['tokens'])}{typical}, ≈ {cost.fmt_price(row['sum']['price'])}{pct}")
+
+
+def find_batch(batch_id):
+    batch = _batches().get(batch_id)
+    return batch if isinstance(batch, dict) else None
+
+
+def dialog(batch_id, now=None, cfg=None):
+    """The developer's dialog for one batch, from fresh estimates: {batch, project, text, choices, groups, sonnet}.
+    The text explains what is asked and why without any internal code; `choices` are the options of the first
+    question; `groups` the sessions of «Elegir cuáles», at most four per question, most expensive first."""
+    cfg = cfg if cfg is not None else cost.load()
+    now = cost.now_of(now)
+    batch = find_batch(batch_id)
+    if batch is None:
+        raise KeyError(batch_id)
+    pending = ledger.pending()
+    targets = [t for t in batch.get('targets') or [] if t in pending]
+    titles = {t: (pending[t] or {}).get('title') for t in targets}
+    view = figures(targets, now, cfg)
+    for row in view['rows']:
+        row['title'] = titles.get(row['session'])
+    n = len(view['rows'])
+    lines = [f"Hay {_sessions(n)} de «{batch['project']}» parada{'s' if n != 1 else ''} que se "
+             f"reanudar{'ían' if n != 1 else 'ía'} sola{'s' if n != 1 else ''}. "
+             'Reanudar una sesión parada hace que vuelva a leer toda su conversación, y eso gasta tokens del plan: por '
+             'eso no sale sin tu visto bueno. Las reanudaciones baratas ya salen solas y no están aquí.', '']
+    lines += [_row_line(r) for r in view['rows']]
+    lines += ['', f"En total: {_total_words(view['total'])}."]
+    lines += view['pct_lines']
+    if view['extra']:
+        lines.append(view['extra'])
+    lines += ['', 'Qué pasa según lo que elijas: «Reanudar todas» las despierta ahora, una por una; «Elegir cuáles» te '
+              'pregunta de cuatro en cuatro; «No reanudar ninguna» las deja paradas hasta que tú las abras.']
+    choices = [{'label': 'Reanudar todas', 'description': 'Se despiertan todas las sesiones de la lista.'},
+               {'label': 'Elegir cuáles', 'description': 'Te pregunto de cuatro en cuatro, las más caras primero.'},
+               {'label': 'No reanudar ninguna', 'description': 'Quedan paradas; no se vuelve a preguntar por esta '
+                                                               'parada.'}]
+    sonnet = None
+    if cfg.get('sonnet_path'):
+        sview = figures(targets, now, cfg, model='sonnet')
+        sonnet = {'total': sview['total'], 'pct': sview['pct']}
+        percent = f" (≈ {cost.fmt_pct(sview['pct'])} del límite)" if sview['pct'] is not None else ''
+        lines.append(f"Pasarlas a Sonnet costaría {_total_words(sview['total'])}{percent}: la primera llamada se "
+                     'escribe siempre en frío.')
+        choices.append({'label': 'Pasarlas a Sonnet y reanudar',
+                        'description': f"Cada sesión se reanuda con Sonnet: {_total_words(sview['total'])}."})
+    rows = view['rows']
+    groups = [[r['session'] for r in rows[i:i + GROUP_SIZE]] for i in range(0, len(rows), GROUP_SIZE)]
+    return {'batch': batch_id, 'project': batch['project'], 'text': '\n'.join(lines), 'choices': choices,
+            'groups': groups, 'sonnet': sonnet,
+            'sessions': [{'session': r['session'], 'title': r.get('title'), 'model': r['model'], 'cache': r['cache'],
+                          'tokens': r['first_call']['tokens'], 'price': r['sum']['price'], 'pct': r['pct']}
+                         for r in rows]}
+
+
+# ---------------------------------------------------------------- his answer
+
+class AnswerError(Exception):
+    pass
+
+
+def answer(batch_id, approve=(), deny=(), sonnet=(), now=None, cfg=None):
+    """Record his choice for the sessions of one batch: each `approve`d one gets a one-shot approval of the figure the
+    batch showed, each `deny`ed one a denial, each `sonnet` one an approval priced on Sonnet (only while the piece's
+    `sonnet_path` switch is on). The answered sessions leave the pending list; the batch is answered when none is
+    left. Returns {'approved', 'denied', 'sonnet', 'left'}."""
+    cfg = cfg if cfg is not None else cost.load()
+    now = cost.now_of(now)
+    batch = find_batch(batch_id)
+    if batch is None or batch.get('status') != 'open':
+        raise AnswerError(f'no open batch {batch_id}')
+    if sonnet and not cfg.get('sonnet_path'):
+        raise AnswerError('the Sonnet path is off (`sonnet_path` in the resume-approval piece)')
+    wanted = list(approve) + list(deny) + list(sonnet)
+    if len(set(wanted)) != len(wanted):
+        raise AnswerError('a session appears in more than one choice')
+    unknown = [t for t in wanted if t not in (batch.get('targets') or [])]
+    if unknown:
+        raise AnswerError('not in this batch: ' + ', '.join(unknown))
+    pending = ledger.pending()
+    estimator = cost.Estimator(now=now, cfg=cfg)
+    for target in wanted:
+        stored = (pending.get(target) or {}).get('estimate')
+        if target in sonnet:
+            est = estimator.estimate(target, model='sonnet')
+            stored = {'tokens': est['first_call']['tokens'], 'price': est['first_call']['price'], 'model': est['model'],
+                      'cache': est['cache']}
+        decision = 'deny' if target in deny else 'sonnet' if target in sonnet else 'approve'
+        ledger.record_decision(target, decision, batch=batch_id, estimate=stored, at=now, cfg=cfg,
+                               text=(pending.get(target) or {}).get('text'))
+    ledger.forget_pending(wanted)
+    left = [t for t in batch.get('targets') or [] if t in ledger.pending()]
+    with ledger._lock():
+        stored_batches = _batches()
+        if isinstance(stored_batches.get(batch_id), dict):
+            stored_batches[batch_id]['targets'] = left
+            stored_batches[batch_id]['updated'] = now
+            if not left:
+                stored_batches[batch_id]['status'] = 'answered'
+            ledger._write_json('batches.json', stored_batches)
+    if not left and batch.get('cwd'):
+        summary = f'{len(approve)} aprobadas, {len(sonnet)} con Sonnet, {len(deny)} rechazadas'
+        _ask_queue('answer', batch.get('item') or batch_id, '--text', summary)
+    return {'approved': list(approve), 'denied': list(deny), 'sonnet': list(sonnet), 'left': left}
+
+
+def listing():
+    """What `resume-approval list` shows: the open batches and the pending targets that belong to none."""
+    batches = open_batches()
+    covered = {t for b in batches.values() for t in b.get('targets') or []}
+    return {'batches': [dict(b, id=bid) for bid, b in sorted(batches.items())],
+            'unbatched': sorted(t for t in ledger.pending() if t not in covered)}

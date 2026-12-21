@@ -85,14 +85,14 @@ class Installed(base.Sandbox):
         self.write('settings.json', json.dumps(original))
         self.override_settings({
             'defaults': {'theme': 'dark', 'autoCompactWindow': 320000, 'env': {'KEEP': 'no', 'NEW': secret}},
-            'managed': {'model': 'sonnet', 'advisorModel': 'opus'},
+            'managed': {'model': 'sonnet', 'outputStyle': 'concise'},
         })
         code, out = self.run_cli('install', override=True)
         self.assertEqual(code, 0, out)
         self.assertNotIn(secret, out)                       # key paths only, never values
         self.assertIn('setting-set', out)
         live = self.settings()
-        self.assertEqual((live['model'], live['advisorModel'], live['theme']), ('sonnet', 'opus', 'light'))
+        self.assertEqual((live['model'], live['outputStyle'], live['theme']), ('sonnet', 'concise', 'light'))
         self.assertEqual(live['env'], {'KEEP': '1', 'NEW': secret})
         self.assertEqual(live['autoCompactWindow'], 320000)
         before = base.snapshot(self.target)

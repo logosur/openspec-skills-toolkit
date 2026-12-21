@@ -101,9 +101,8 @@ Rules for every task:
 
 ## 6. Gate (RP: delegation refused; verification let through; one review)
 
-- [x] 6.1 `relay_denied_tools` with the default list, denied before any budget is counted; `advisor` in the PreToolUse
-  registration of the hook (D7); every denial written to the gate's log with time, session and tool (the gate logs
-  only errors today). Check: tests «a subagent», «a message to another session», «the advisor»,
+- [x] 6.1 `relay_denied_tools` with the default list, denied before any budget is counted; every denial written to the gate's log with time, session and tool (the gate logs
+  only errors today). Check: tests «a subagent», «a message to another session»,
   «the developer types», «every denial is logged».
 - [x] 6.2 Budget per turn: every admitted prompt sets `calls` to zero; default `handoff_max_calls` 40 (D8.2).
   Check: tests «integration during an episode», «the budget is per turn», «the budget is spent», «the developer's

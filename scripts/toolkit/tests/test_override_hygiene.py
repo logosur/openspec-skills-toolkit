@@ -54,7 +54,8 @@ class ProbesIgnoreTheMachineConfig(base.Sandbox):
         return code, out.getvalue() + err.getvalue()
 
     def test_a_config_value_the_override_tuned_does_not_fail_verify(self):
-        # austerity denies a subagent with no model: the contract's "disabled by default" probes would fail if they read it
+        # austerity denies a subagent with no model: the contract's "disabled by default" probes would fail if they read it.
+        # `advisor_max_per_day` is a retired key an old override may still carry: it must neither fail nor matter.
         self.write('config/agent-model-gate.json',
                    json.dumps({'enabled': True, 'austerity': True, 'advisor_max_per_day': 1}), self.override)
         code, out = self.run_cli('install', override=True)

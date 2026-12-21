@@ -16,6 +16,9 @@ os.environ.setdefault('SUPERVISOR_MEMORY_GATE', 'off')
 # Nor does any supervision code ask the machine's heavy-job for a cold-wake grant: the budget is off unless a test points
 # SUPERVISOR_WAKE_BUDGET at a fake heavy-job.
 os.environ.setdefault('SUPERVISOR_WAKE_BUDGET', 'off')
+# Nor does any supervision code ask the machine's resume-approval whether a stopped session may be woken: it is off unless
+# a test points SUPERVISOR_RESUME_APPROVAL at the real script with its own state directory.
+os.environ.setdefault('SUPERVISOR_RESUME_APPROVAL', 'off')
 # And no test may change a real unit's oomd preference: `heavy-job oom-avoid` talks to a systemctl that does not exist
 # unless the test brings a fake one.
 os.environ.setdefault('HEAVY_JOB_SYSTEMCTL', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'systemctl'))

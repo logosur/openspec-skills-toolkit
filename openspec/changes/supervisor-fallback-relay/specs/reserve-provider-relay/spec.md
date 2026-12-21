@@ -614,7 +614,7 @@ suite.
 
 ### Requirement: Past the threshold the gate refuses delegation from the first call
 While the reserve mode is on, the gate SHALL deny every call of `Agent`, `Task`, `start_session`, `spawn_task`,
-`hand_off_to_session`, `advisor`, `SendMessage` and any tool whose name ends in `send_message`, in every session of
+`hand_off_to_session`, `SendMessage` and any tool whose name ends in `send_message`, in every session of
 the machine, before any budget is counted. The list SHALL be `relay_denied_tools` in the configuration. The reason
 SHALL give the command that queues a reserve run. The gate SHALL keep automated prompts held and shall let typed
 prompts through with a notice, as today.
@@ -628,12 +628,6 @@ prompts through with a notice, as today.
 - **GIVEN** an open episode
 - **WHEN** a session calls `SendMessage`
 - **THEN** the gate denies it and the reason says that the other session's turn would run on the plan
-
-#### Scenario: The advisor
-- **GIVEN** an open episode
-- **WHEN** the host submits an `advisor` call to the hook
-- **THEN** the gate denies it; when the host does not submit it, nothing changes and the usage measurement keeps
-  counting the excess
 
 #### Scenario: What the developer types
 - **GIVEN** an open episode

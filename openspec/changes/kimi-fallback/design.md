@@ -81,7 +81,7 @@ checks for `scripts/fallback-mode` and behaves as today without it.
 | Piece | In fallback mode | Stays Anthropic |
 |-------|------------------|-----------------|
 | (a) CLI launched by toolkit scripts | routines run through `claude-fallback`; a routine that needs claude.ai connectors or `--chrome` waits and runs after the mode ends; `cloud-tests` answers `LOCAL`; `claude-fallback --if-fallback` lets any other caller opt in | cloud sessions already running; outside callers that do not opt in (none found, E11) |
-| (b) subagents of desktop sessions | `Agent`/`Task` denied with a pointer to `fallback-mode run add`; Kimi processes keep their own subagents (Kimi on every tier) | advisor consultations (E9): only the rule discourages them |
+| (b) subagents of desktop sessions | `Agent`/`Task` denied with a pointer to `fallback-mode run add`; Kimi processes keep their own subagents (Kimi on every tier) | none |
 | (c) new sessions | `start_session`, `spawn_task`, `hand_off_to_session` denied with the same pointer; the developer can open `claude-fallback` in a terminal | none created by agents |
 | (d) desktop sessions' own turns | automated prompts held (watcher wakes, notifications, peer messages, app tasks, nudges); a session mid-turn is told once and its turn is capped; supervisors get one capped hand-off turn | the hand-off turns, the end of turns already running, prompts the developer types |
 

@@ -27,8 +27,6 @@ DEFAULT_PROPOSALS = {
                    'undo': 'Set the session back to its previous model.'},
     'expensive-subagents': {'proposal': 'Turn on agent-model-gate, so subagents need an explicit cheaper model or a reason.',
                             'undo': 'Set agent-model-gate enabled back to false.'},
-    'advisor-excess': {'proposal': 'Turn on agent-model-gate, which keeps subagents on explicit cheaper models (the advisor cap itself is only measured here: no hook can enforce it).',
-                       'undo': 'Set agent-model-gate enabled back to false.'},
     'large-context': {'proposal': 'Recycle this session before compacting it, by clearing it and handing a short baton to the fresh context: it keeps a large context for many calls.',
                       'undo': 'Nothing to undo.'},
     'idle-rewrite': {'proposal': 'Keep this session busy or let it end: each wake-up after a long pause rewrites its cache.',
@@ -107,7 +105,6 @@ DEFAULTS = {
     'empty_wake_max_output': 300,
     'role_model_min_share': 0.5,
     'expensive_subagents_min': 2,
-    'advisor_max_per_day': 4,
     # Subagent orchestration (the `agents` report and the `subagent-churn` rule): a short agent makes at most
     # `short_agent_max_tools` tool calls; an agent re-launches earlier work when a sibling of its session started
     # between `relaunch_min_gap_s` and `relaunch_max_gap_s` before and the word overlap of their first prompts is at

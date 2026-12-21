@@ -1,4 +1,4 @@
-"""Tests for global/scripts/usage-watch (module `usage`): configuration, counting, attribution, the ten rules, the
+"""Tests for global/scripts/usage-watch (module `usage`): configuration, counting, attribution, the nine rules, the
 findings store, the status line, the page, show and list, the timer and the write scope; and the sub-supervision role
 (part B): the usage role in supervisor-lock, ask, decide, apply, measure, the ticket gate hook, the watcher and the
 backlog hand-off.
@@ -125,17 +125,17 @@ class SkeletonTest(Base):
         with open(os.path.join(self.home.config_dir, 'usage-watch.json'), 'w') as fh:
             fh.write('{not json')
         with self.sandbox:
-            self.assertEqual(C.load()['advisor_max_per_day'], C.DEFAULTS['advisor_max_per_day'])
+            self.assertEqual(C.load()['expensive_subagents_min'], C.DEFAULTS['expensive_subagents_min'])
         r = self.run_cli('status')
         self.assertEqual(r.returncode, 0)
         self.assertIn('pace unknown', r.stdout)
 
     def test_wrong_shape_keeps_the_default(self):
-        self.home.config(advisor_max_per_day='many', week_start_hour=30, panel_pattern='(', cheap_roles='usage',
+        self.home.config(expensive_subagents_min='many', week_start_hour=30, panel_pattern='(', cheap_roles='usage',
                          proposals={'loop': {'proposal': 7}}, labels={'title': ''})
         with self.sandbox:
             cfg = C.load()
-        self.assertEqual(cfg['advisor_max_per_day'], 4)
+        self.assertEqual(cfg['expensive_subagents_min'], 2)
         self.assertEqual(cfg['week_start_hour'], 0)
         self.assertEqual(cfg['panel_pattern'], '^Panel')
         self.assertEqual(cfg['cheap_roles'], C.DEFAULTS['cheap_roles'])
@@ -143,13 +143,18 @@ class SkeletonTest(Base):
         self.assertEqual(cfg['labels']['title'], C.DEFAULT_LABELS['title'])
 
     def test_wrong_shape_threshold_is_not_used_by_the_rule(self):
-        # spec: advisor_max_per_day "many" -> the default cap (4): five advisor calls still fire
-        tr = self.home.transcript('s-adv')
-        tr.user(NOW - 2 * H, 'x')
-        for i in range(5):
-            scenarios._advisor(tr, NOW - 2 * H + i * 60, 1)
-        found = [c for c in self.detect(advisor_max_per_day='many') if c['rule'] == 'advisor-excess']
+        # expensive_subagents_min "many" -> the default threshold (2): three unmarked expensive subagents still fire
+        scenarios.subagents_fire(self.home, NOW)
+        found = [c for c in self.detect(expensive_subagents_min='many') if c['rule'] == 'expensive-subagents']
         self.assertEqual(len(found), 1)
+
+    def test_the_retired_advisor_key_in_an_old_config_is_ignored_without_an_error(self):
+        self.home.config(advisor_max_per_day=1, week_start_hour=5)
+        with self.sandbox:
+            cfg = C.load()
+        self.assertNotIn('advisor_max_per_day', cfg)
+        self.assertNotIn('advisor_max_per_day', C.DEFAULTS)
+        self.assertEqual(cfg['week_start_hour'], 5)   # the rest of that old file still counts
 
     def test_bad_price_entry(self):
         tr = self.home.transcript('s-price')
@@ -448,42 +453,38 @@ class BoundedReadTest(Base):
             self.assertEqual(cfg[key], C.DEFAULTS[key], key)
 
 
-class AdvisorExcessCapTest(Base):
-    """D-07: the `advisor-excess` rule reads the cap the `agents` report reads (the gate piece, 1 under austerity).
-    The piece is written with the gate off: with it on, the rule proposes nothing (the change is already in effect)."""
+def advisor_calls(tr, ts, n):
+    """Old transcripts hold advisor iterations next to the main call: the records stay readable and counted."""
+    its = [{'type': 'message', 'input_tokens': 5, 'output_tokens': 5}]
+    its += [{'type': 'advisor_message', 'model': scenarios.EXPENSIVE, 'input_tokens': 50, 'output_tokens': 10}
+            for _ in range(n)]
+    tr.assistant(ts, iterations=its)
 
-    def advisor_calls(self, n):
+
+class RetiredAdvisorTest(Base):
+    """The advisor tool was retired: no rule watches its calls any more, and its old records still parse."""
+
+    def test_many_old_advisor_calls_are_not_a_finding_whatever_the_gate_says(self):
         tr = self.home.transcript('s-adv')
         tr.user(NOW - 2 * H, 'x')
-        for i in range(n):
-            scenarios._advisor(tr, NOW - 2 * H + i * 60, 1)
+        for i in range(12):
+            advisor_calls(tr, NOW - 2 * H + i * 60, 1)
+        self.home.piece('agent-model-gate', {'enabled': False, 'austerity': True, 'advisor_max_per_day': 1})
+        self.assertEqual([c for c in self.detect() if 'advisor' in c['rule']], [])
+        self.assertNotIn('advisor-excess', rules.ALL_RULES)
+        self.assertNotIn('advisor-excess', C.DEFAULT_PROPOSALS)
 
-    def excess(self, **overrides):
-        return [c for c in self.detect(**overrides) if c['rule'] == 'advisor-excess']
-
-    def test_five_to_eight_calls_are_not_a_finding_with_the_gate_cap_of_eight(self):
-        self.advisor_calls(7)
-        self.home.piece('agent-model-gate', {'enabled': False, 'advisor_max_per_day': 8})
-        self.assertEqual(self.excess(advisor_max_per_day=4), [])
-
-    def test_the_gate_cap_is_the_one_exceeded(self):
-        self.advisor_calls(9)
-        self.home.piece('agent-model-gate', {'enabled': False, 'advisor_max_per_day': 8})
-        found = self.excess(advisor_max_per_day=4)
-        self.assertEqual(len(found), 1)
-        self.assertEqual(found[0]['evidence']['per_session'][0]['cap'], 8)
-
-    def test_austerity_drops_the_cap_to_one(self):
-        self.advisor_calls(2)
-        self.home.piece('agent-model-gate', {'enabled': False, 'advisor_max_per_day': 8, 'austerity': True})
-        self.assertEqual(len(self.excess()), 1)
-        self.home.piece('agent-model-gate', {'enabled': False, 'advisor_max_per_day': 8, 'austerity': False})
-        self.assertEqual(self.excess(), [])
-
-    def test_without_the_piece_the_usage_watch_key_applies(self):
-        self.advisor_calls(3)
-        self.assertEqual(self.excess(advisor_max_per_day=4), [])
-        self.assertEqual(len(self.excess(advisor_max_per_day=2)), 1)
+    def test_old_advisor_records_are_still_counted_in_the_totals(self):
+        tr = self.home.transcript('s-adv')
+        tr.user(NOW - 2 * H, 'x')
+        for i in range(3):
+            advisor_calls(tr, NOW - 2 * H + i * 60, 1)
+        with self.sandbox:
+            cfg = C.load()
+            collect_mod.collect(cfg, NOW)
+            d = Data(cfg, NOW)
+        self.assertEqual(len([c for c in d.calls if c['kind'] == 'advisor']), 3)
+        self.assertEqual(len([c for c in d.calls if c['kind'] == 'main']), 3)
 
 
 class FirstPromptTest(Base):
@@ -620,7 +621,7 @@ class AgentsReportTest(Base):
 
     FIELDS = ('window', 'subagents', 'panel_members', 'nonpanel', 'sessions_with_subagents', 'active_session_days',
               'launches_per_session_day', 'short', 'short_share', 'relaunch', 'relaunch_share', 'relaunch_unknown',
-              'first_call_ctx_median', 'first_call_units', 'first_call_share', 'units', 'advisor')
+              'first_call_ctx_median', 'first_call_units', 'first_call_share', 'units')
 
     def rep(self, days=7, now=NOW, project=None, start=None, **overrides):
         from usage_watch import agents
@@ -640,9 +641,8 @@ class AgentsReportTest(Base):
             self.assertIn(key, r)
         self.assertEqual((r['subagents'], r['nonpanel'], r['launches_per_session_day'], r['short_share'],
                           r['first_call_ctx_median']), (0, 0, 0, 0, 0))
-        self.assertEqual(set(r['units']), {'main', 'subagent', 'advisor', 'subagent_share', 'advisor_share'})
-        self.assertEqual({k: r['advisor'][k] for k in ('calls', 'session_days', 'per_session_day', 'over_cap')},
-                         dict(calls=0, session_days=0, per_session_day=0, over_cap=0))
+        self.assertEqual(set(r['units']), {'main', 'subagent', 'subagent_share'})
+        self.assertNotIn('advisor', r)
 
     def test_panel_members_are_apart(self):
         self.home.transcript('s1').turn(NOW - 5 * H)
@@ -713,17 +713,14 @@ class AgentsReportTest(Base):
         self.launch('a3', base + 1800, prompt='eta theta iota', tools=9)        # the same local day as a2
         self.assertEqual(self.rep()['active_session_days'], 2)
 
-    def test_advisor_cap_comes_from_the_gate_piece_when_installed(self):
+    def test_old_advisor_records_do_not_make_a_section_and_still_weigh_in_the_total(self):
         tr = self.home.transcript('s-adv')
         tr.user(NOW - 5 * H, 'work')
         for i in range(6):
-            scenarios._advisor(tr, NOW - 5 * H + i * 60, 1)
-        self.home.piece('agent-model-gate', {'enabled': True, 'advisor_max_per_day': 8})
-        r = self.rep(advisor_max_per_day=4)['advisor']
-        self.assertEqual((r['cap'], r['over_cap'], r['calls'], r['session_days'], r['per_session_day']), (8, 0, 6, 1, 6))
-        os.remove(os.path.join(self.home.config_dir, 'agent-model-gate.json'))
-        r = self.rep(advisor_max_per_day=4)['advisor']
-        self.assertEqual((r['cap'], r['over_cap']), (4, 1))
+            advisor_calls(tr, NOW - 5 * H + i * 60, 1)
+        r = self.rep()
+        self.assertNotIn('advisor', r)
+        self.assertEqual(r['units']['subagent_share'], 0)
 
     def test_a_past_window_ignores_later_records(self):
         self.launch('old', NOW - 13 * 86400, prompt='alpha beta gamma', tools=9)
@@ -826,7 +823,7 @@ class AgentsCommandTest(Base):
         self.assertEqual((data['nonpanel'], data['relaunch'], data['short']), (2, 1, 0))
         text = self.run_cli('agents', '--since', C.iso(NOW - 6 * H)).stdout
         self.assertIn('relaunch: 1\n', text)
-        self.assertIn('advisor.cap: 4\n', text)
+        self.assertNotIn('advisor', text)
         self.assertNotIn('{', text)
 
     def test_read_only(self):
@@ -1078,7 +1075,7 @@ class RuleCasesTest(Base):
 
     def test_pace_finding_is_for_the_project(self):
         with Sandbox(os.path.join(self.tmp, 'pace-scope')) as home:
-            home.config(**scenarios.CASES[7][3])
+            home.config(**scenarios.case_overrides('pace'))
             scenarios.pace_fire(home, NOW)
             cfg = C.load()
             collect_mod.collect(cfg, NOW)
@@ -1126,9 +1123,6 @@ class StoreTest(Base):
             home.transcript(f's{s}').turn(NOW - 3 * H)
             for i in range(3):
                 home.subagent(f's{s}', f'a{s}{i}', description='Explore', ts=NOW - H + i, model=scenarios.EXPENSIVE)
-            tr = home.transcript(f's{s}')
-            for i in range(6):
-                scenarios._advisor(tr, NOW - 2 * H + i * 60, 1)
 
     def test_detect_twice(self):
         scenarios.large_fire(self.home, NOW)
@@ -1148,7 +1142,7 @@ class StoreTest(Base):
         self.assertEqual((f['scope']['kind'], f['proposal']['piece'], f['proposal']['key'], f['proposal']['value']),
                          ('machine', 'agent-model-gate', 'enabled', True))
         self.assertEqual(f['evidence']['sessions'], ['s0', 's1', 's2'])
-        self.assertEqual(f['evidence']['rules'], ['expensive-subagents', 'advisor-excess'])
+        self.assertEqual(f['evidence']['rules'], ['expensive-subagents'])
         self.assertTrue(f['id'].startswith('config-'))
 
     def test_value_already_in_effect(self):
@@ -2112,7 +2106,7 @@ class ConfigApplyTest(RoleBase):
     def install(self):
         os.makedirs(os.path.join(self.home.override, 'config'), exist_ok=True)
         with open(os.path.join(self.home.override, 'config', 'agent-model-gate.json'), 'w') as fh:
-            json.dump({'advisor_max_per_day': 3}, fh)
+            json.dump({'panel_pattern': '^Board'}, fh)
         r = subprocess.run([sys.executable, '-m', 'scripts.toolkit', 'install', '--modules', 'core,usage',
                             '--override', self.home.override, '--target', os.path.join(self.home.root, '.claude')],
                            capture_output=True, text=True, env=self.home.env(), cwd=str(REPO_ROOT), timeout=300)
@@ -2135,7 +2129,7 @@ class ConfigApplyTest(RoleBase):
         r = self.role('apply', fid)
         self.assertEqual(r.returncode, 0, r.stderr)
         override = json.loads(read(os.path.join(self.home.override, 'config', 'agent-model-gate.json')))
-        self.assertEqual(override, {'advisor_max_per_day': 3, 'enabled': True})
+        self.assertEqual(override, {'panel_pattern': '^Board', 'enabled': True})
         self.assertTrue(json.loads(read(piece))['enabled'])
         from scripts.toolkit import config as toolkit_config
         expected = toolkit_config.render(toolkit_config.resolve(['agent-model-gate'], {'agent-model-gate': override})
@@ -2774,7 +2768,7 @@ class PaceDedupeTest(Planned):
     """Point 4: one pace finding where a session accounts for most of its project's."""
 
     def pace(self, **overrides):
-        cfg, plan = self.plan(**dict(scenarios.CASES[7][3], **overrides))
+        cfg, plan = self.plan(**dict(scenarios.case_overrides('pace'), **overrides))
         return [c['scope']['kind'] for c in plan['candidates'] if c['rule'] == 'pace']
 
     def test_the_project_one_is_kept_when_the_session_is_not_live(self):

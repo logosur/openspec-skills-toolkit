@@ -1,0 +1,159 @@
+"""One definition of a stopped session (change resume-cost-approval, D1).
+
+Every waker (D7) and the sender gate (D8) ask the same function, as `cold_wake.py` is the one definition of a cold
+session for the memory budget. A session in a turn now (busy in the CLI status, its process alive) is never stopped:
+a message to it is read at its next tool round and starts nothing. A session not in a turn is stopped when any of
+these holds:
+
+- `no-process`: no live process answers to its ids (`cold_wake.alive`, the budget change's definition, reused);
+- `idle`: its last activity (the newest of its last usage-watch call and its transcripts' mtime) is older than
+  `stale_after_min` of the `resume-approval` config piece;
+- `limit-cut`: its last turn ended on a usage-limit error (the newest transcript record is an assistant API-error
+  record with `error` `rate_limit`, the same detection `session-nudge` uses for its LIMIT kind);
+- `account-changed`: an account transition (the account-switch event) is newer than its last activity;
+- `paused`: its project is paused (the optional project-pause marker of its cwd, or a fallback episode holding it:
+  the same pause sites every other supervision reader honors).
+
+`stopped_info` also returns when the stop is known to have begun (`event`), so the approval ledger can tell a denial
+of this stop from a denial of an older one, and the ids the session answers to. Nothing here writes.
+"""
+import os
+import sys
+import time
+
+from . import census, cold_wake, providers, transcripts, util
+
+REASONS = ('no-process', 'idle', 'limit-cut', 'account-changed', 'paused')
+# D2 of the change: these reasons mean the prompt cache is gone, so the first call of a wake writes it cold.
+COLD_REASONS = ('no-process', 'idle', 'account-changed')
+
+_LIB = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))   # scripts/lib: resume_cost, toolkit_config
+
+
+def _resume_config():
+    """The `resume-approval` piece, for `stale_after_min`. A missing, corrupt or partial piece gives the default."""
+    try:
+        if _LIB not in sys.path:
+            sys.path.insert(0, _LIB)
+        from toolkit_config import load_checked
+        return load_checked('resume-approval', {'stale_after_min': 60.0})
+    except Exception:
+        return {'stale_after_min': 60.0}
+
+
+def stale_after_s():
+    """The idle window of `stale_after_min` in seconds (the piece's default when it cannot be read)."""
+    value = _resume_config().get('stale_after_min')
+    return float(value) * 60 if isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0 \
+        else 60.0 * 60
+
+
+def account_transition_at():
+    """Epoch of the newest account transition (the account-switch event, its `at`), or None when there is none or it
+    cannot be read. The event is the machine's own record of the switch; an app-log line is not re-read here."""
+    root = os.path.expanduser(os.environ.get('ACCOUNT_SWITCH_STATE', '~/.claude/state/account-switch'))
+    event = util.read_json(os.path.join(root, 'event.json'), None)
+    return util.num((event or {}).get('at')) if isinstance(event, dict) else None
+
+
+def _last_call_ts(ids):
+    """Epoch of the newest usage-watch call of `ids`, or None (no records, or the usage-watch library is absent)."""
+    try:
+        if _LIB not in sys.path:
+            sys.path.insert(0, _LIB)
+        import resume_cost
+        return resume_cost.last_call_ts(ids)
+    except Exception:
+        return None
+
+
+def _busy(rows):
+    """True when a registry record of the session says it is in a turn now (CLI status busy, its process alive).
+    A busy status of a process that is gone is a stale record: `cold_wake` then reads the session as cold."""
+    return any(rec.get('status') == 'busy' and census.process_alive(rec) for rec in rows)
+
+
+def _limit_cut_at(paths):
+    """Epoch of the usage-limit error that ended the last turn, or None. The same tail detection `session-nudge`
+    uses for its LIMIT kind: the newest record is an assistant API-error record with `error` `rate_limit`."""
+    for path in paths:
+        recs = transcripts.conv_records(path)
+        if recs and recs[-1]['type'] == 'assistant' and recs[-1].get('isApiErrorMessage') \
+                and recs[-1].get('error') == 'rate_limit':
+            return recs[-1]['_ts']
+    return None
+
+
+def _paused_marker(cwd):
+    """The pause marker of the project `cwd` belongs to, {} when a fallback episode holds the project (the same pause
+    sites every other supervision reader honors), or None when neither: not paused. The optional pieces, never a
+    raise."""
+    try:
+        marker, held = (providers.pause_of(cwd), providers.fallback_of(project=cwd) if cwd else None)
+        if isinstance(marker, dict):
+            return marker
+        return {} if held else None
+    except Exception:
+        return None
+
+
+def stopped_info(session, rows=None, now=None):
+    """The full judgement for one session id (a CLI id or an app `local_…` id): {session, ids, busy, cwd, stopped,
+    reasons, event, last_activity}. `event` is the epoch the stop is known to have begun (the newest evidence of the
+    reasons that hold, the last activity when only `idle` holds, None when nothing dates it); `rows` is an
+    already-collected CLI registry (census.read_json_files of `~/.claude/sessions/*.json`), read once per caller."""
+    now = time.time() if now is None else now
+    rows = cold_wake.matching(cold_wake.registry_rows() if rows is None else rows, [session])
+    ids = [session]
+    for rec in rows:
+        for key in ('sessionId', 'hostSessionId'):
+            value = rec.get(key)
+            if isinstance(value, str) and value and value not in ids:
+                ids.append(value)
+    cwd = next((rec.get('cwd') for rec in rows if isinstance(rec.get('cwd'), str) and rec.get('cwd')), None)
+    info = {'session': session, 'ids': ids, 'busy': _busy(rows), 'cwd': cwd,
+            'stopped': False, 'reasons': [], 'event': None, 'last_activity': None}
+    if info['busy']:
+        return info   # in a turn: a message is read at its next tool round and starts nothing
+
+    paths = []
+    for cli in ids[1:] or ids:
+        main, _ = transcripts.session_files(cli, cwd)
+        if main and main not in paths:
+            paths.append(main)
+    last_call = _last_call_ts(ids)
+    newest = [t for t in [last_call] + [util.file_mtime(path) for path in paths] if t]
+    activity = max(newest) if newest else None
+    info['last_activity'] = activity
+
+    reasons, events = [], []
+    if not cold_wake.alive(rows):
+        reasons.append('no-process')
+    if activity is not None and now - activity > stale_after_s():
+        reasons.append('idle')
+        events.append(activity + stale_after_s())
+    cut = _limit_cut_at(paths)
+    if cut is not None:
+        reasons.append('limit-cut')
+        events.append(cut)
+    transition = account_transition_at()
+    if transition is not None and (activity is None or transition > activity):
+        reasons.append('account-changed')
+        events.append(transition)
+    marker = _paused_marker(cwd)
+    if marker is not None:
+        reasons.append('paused')
+        at = util.parse_ts(marker.get('paused_at')) if marker else None
+        if at is not None:
+            events.append(at)
+    info['reasons'] = [r for r in REASONS if r in reasons]
+    info['event'] = max(events) if events else activity
+    info['stopped'] = bool(info['reasons'])
+    return info
+
+
+def stopped(session, rows=None, now=None):
+    """(stopped, reasons): the one definition every waker and the sender gate use (D1). Reasons are a subset of
+    `REASONS`, in its order; a session in a turn is never stopped."""
+    info = stopped_info(session, rows=rows, now=now)
+    return info['stopped'], tuple(info['reasons'])

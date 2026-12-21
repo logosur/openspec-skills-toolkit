@@ -14,7 +14,7 @@ en orientarse. Muchos agentes pequeños, o repetir un encargo, lo multiplican.
 - **Agentes nuevos deliberados** (no son relanzamientos; se dicen en `description`): cambio de rol o de modelo,
   verificación independiente o lectura a ciegas, cada miembro del panel de decisión y las fases con contexto limpio.
 - **Plan antes de lanzar:** la lista de tareas dice qué agentes habrá y qué pieza lleva cada uno.
-- **Asesor:** una consulta con todas las preguntas abiertas en ese momento, en los puntos que fija la regla de modelo
-  por rol. Su tope no lo impone ningún hook; con el módulo `usage` lo mide `usage-watch` (`advisor-excess`).
+- **Decisión compleja:** con lo documentado y, si no la zanja, con el panel de decisión, que reúne todas las preguntas
+  abiertas en una sola votación; no hay segunda opinión aparte.
 - **Se mide, no se deniega:** con el módulo `usage`, `usage-watch agents` da estas cifras y `subagent-churn` avisa a la
   supervisora del proyecto. Ningún hook deniega un lanzamiento por cómo está empaquetado.

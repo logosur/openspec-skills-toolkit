@@ -135,7 +135,6 @@
     "*start_session",
     "*spawn_task",
     "*hand_off_to_session",
-    "advisor",
     "SendMessage",
     "*send_message"
   ],

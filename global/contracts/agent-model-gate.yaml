@@ -17,10 +17,6 @@ probes:
     stdin: {tool_name: Agent, session_id: probe, tool_input: {description: implement, prompt: write it, model: opus}}
     exit: [0]
     stdout: empty
-  - name: disabled by default, the advisor is not counted
-    stdin: {tool_name: advisor, session_id: probe, tool_input: {}}
-    exit: [0]
-    stdout: empty
   - name: a corrupt config keeps it disabled
     stdin: {tool_name: Agent, session_id: probe, tool_input: {description: explore, prompt: look around}}
     corrupt_config: true

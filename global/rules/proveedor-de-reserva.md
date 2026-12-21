@@ -53,7 +53,7 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
   del límite; las sesiones ocupadas solo se paran si no están en una de esas operaciones.
 - **Siguen en el plan:** los prompts escritos por el desarrollador, el final de los turnos ya abiertos, los turnos de
   entrega y las sesiones de la nube que ya corrían. La integración y el despliegue esperan a la supervisora en el plan.
-- **No hay asesor, subagentes ni sesiones nuevas en los modelos del plan:** esas llamadas se sustituyen por runs del
+- **No hay subagentes ni sesiones nuevas en los modelos del plan:** esas llamadas se sustituyen por runs del
   proveedor de reserva. El desarrollador puede abrir `claude-fallback` en una terminal, fuera de todo repositorio
   (dentro de uno se niega a arrancar); con una cadena usa el primer proveedor utilizable y `--provider NOMBRE` elige
   uno (un nombre desconocido es un error que lista los nombres).

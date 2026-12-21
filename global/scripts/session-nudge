@@ -48,6 +48,10 @@ How (read from the bundled claude binary 2.1.309, then proved on one session on 
         one line per candidate (`SENT`, `HELD`, `DELEGATED`, `NOTED`, `DUE` or `WAIT` first) and, last, `nudged N
         session(s), M held` (plus `, K delegated to revive` and `, J noted` when there are some). --json adds
         `"sent"`, `"held"`, `"delegated"` and `"noted"` per candidate.
+        With the optional resume-approval piece on, every nudge a socket would deliver to a stopped session first asks
+        `resume-approval admit --source nudge-<kind>` (SUPERVISOR_RESUME_APPROVAL names the command): an expensive wake
+        waits for his yes (`WAIT approval` in the log, the event stays pending and is asked again next run), one he
+        refused is settled (`DENIED approval`, the event is recorded done) and a cheap one goes out as before.
         A last message that looks like a cut but fits no kind is logged to unclassified.log (with --send).
   session-nudge scan [--min-minutes 15] [--json]
         Same detection as `stuck`, but prints what a `stuck --send` would do now and writes nothing at all.
@@ -64,7 +68,7 @@ nothing; a session-scoped force is ignored).
 
 Environment overrides (tests): SESSION_NUDGE_HOME, SESSION_NUDGE_SESSIONS_DIR, SESSION_NUDGE_APP_GLOB,
 SESSION_NUDGE_PROJECTS_DIR, SESSION_NUDGE_HANDOFF_GUARD, SESSION_NUDGE_ASK_QUEUE, SESSION_NUDGE_VERIFY_S,
-SESSION_NUDGE_ACCOUNT_SWITCH, SESSION_NUDGE_FALLBACK_MODE, PROJECT_PAUSE_BIN.
+SESSION_NUDGE_ACCOUNT_SWITCH, SESSION_NUDGE_FALLBACK_MODE, PROJECT_PAUSE_BIN, SUPERVISOR_RESUME_APPROVAL.
 Exit codes: 0 ok, 1 not delivered (send), 2 usage / unknown target.
 """
 import argparse
@@ -206,6 +210,23 @@ def plan_project(cwd):
         return plan.plan_project(cwd)
     except Exception:
         return False
+
+
+def resume_verdict(cand):
+    """The approval of resumes for this candidate (change resume-cost-approval, D7): None when the nudge may go, else
+    (verdict, reason) with verdict WAIT (an expensive wake waits for his yes in the project's questions session) or
+    DENIED (he refused it). The nudge goes by a socket, with no message gate in between, so this ask spends an approval.
+    The piece off, or the supervision code not installed, answers None: nothing changes."""
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from supervisor import resume_admit
+    except Exception:
+        return None
+    target = cand.get('local') or cand['cli']
+    answer = resume_admit.admit('nudge-' + cand['kind'].lower(), [target])
+    return None if answer is None else answer.get(target)
 
 
 def sessions_dir():
@@ -937,6 +958,17 @@ def cmd_stuck(args):
                     log(f'{"QUEUED" if ok else "FAILED"} OPEN_DIALOG {cand["cli"]} {detail}')
                 else:
                     if attempts >= args.max:
+                        continue
+                    approval = resume_verdict(cand)
+                    if approval is not None and approval[0] == 'DENIED':
+                        # he refused this wake: the event is settled, it is not asked again
+                        log(f'DENIED approval {cand["kind"]} {cand["cli"]} he refused this wake, not sent')
+                        state[cand['key']] = now
+                        changed = True
+                        continue
+                    if approval is not None:
+                        # an expensive wake waits for his yes: the event stays, and the next run asks again
+                        log(f'WAIT approval {cand["kind"]} {cand["cli"]} {approval[1] or "waits for his approval"}')
                         continue
                     ok, detail = deliver(cand['reg'], cand['text'], cand['bypass'], verify_s())
                     if ok and detail != DELIVERED:

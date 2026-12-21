@@ -1,7 +1,7 @@
 name: core
 summary: >-
   General mechanics for unattended agent work on one machine: authorship gate, process-kill gate,
-  agent-model gate (no subagent or session on an expensive model without a reason, a cap on the advisor),
+  agent-model gate (no subagent or session on an expensive model without a reason),
   mail-send gate (agents read and draft mail, never send or change it; the local test mailer is allowed),
   worktree placement, the machine role (`machine-role`: two machines with the same install and override never run the
   automation that acts outside the machine twice), the per-piece config helper, the project's own override
@@ -23,6 +23,7 @@ files:
   - {src: global/scripts/lib/toolkit_config.py, dest: scripts/lib/toolkit_config.py, mode: "0755"}
   - {src: global/scripts/lib/project_override.py, dest: scripts/lib/project_override.py, mode: "0755"}
   - {src: global/scripts/lib/developer_presence.py, dest: scripts/lib/developer_presence.py, mode: "0755"}
+  - {src: global/scripts/lib/session_message.py, dest: scripts/lib/session_message.py, mode: "0755"}
   - {src: global/scripts/project-override, dest: scripts/project-override, mode: "0755"}
   - {src: global/hooks/commit-authorship-gate, dest: hooks/commit-authorship-gate, mode: "0755"}
   - {src: global/hooks/process-kill-gate, dest: hooks/process-kill-gate, mode: "0755"}

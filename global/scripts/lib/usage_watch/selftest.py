@@ -85,7 +85,7 @@ def counting_checks(root: str) -> list[str]:
             fails.append(f'counting: same id in two transcripts and two runs counted once (got {len(d.calls)} calls)')
         adv = [c for c in d.calls if c['kind'] == 'advisor']
         if len(adv) != 1 or adv[0]['model'] != 'model-adv' or (by_id.get('m3') or {}).get('in') != 7:
-            fails.append('counting: advisor iterations split from the main call')
+            fails.append('counting: an old advisor iteration is still split from the main call')
         if collect_mod.skipped_lines(cfg) != 1:
             fails.append('counting: a broken line is skipped and counted')
     return fails
@@ -180,7 +180,7 @@ def selection_checks(root: str) -> tuple[list[str], int]:
     check('grouping: two live sessions stay separate', [c['scope']['kind'] for c in two] == ['session', 'session'])
 
     # the pace duplicate
-    pace_cfg = dict(scenarios.CASES[7][3])
+    pace_cfg = scenarios.case_overrides('pace')
     pace = detect_rule(sub('pace-closed'), scenarios.pace_fire, pace_cfg, 'pace')
     check('pace: a session that is most of its project keeps only the project finding when not live',
           [c['scope']['kind'] for c in pace] == ['project'])

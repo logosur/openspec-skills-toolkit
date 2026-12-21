@@ -19,7 +19,7 @@ The check goes before `held_prompt_prefixes`: no configuration of a machine can 
 One resume takes a few commands and one message per session, and more as Remote Control comes back, so the hand-off
 budget (40 calls) does not fit it. The session's record gets `switch: true` and the budget is not counted until another
 prompt opens a turn there. It gets no notice in the middle. What the episode refuses to everybody (subagents, sessions,
-the advisor, other messages) is refused to it too.
+other messages) is refused to it too.
 
 ## D3. The message
 

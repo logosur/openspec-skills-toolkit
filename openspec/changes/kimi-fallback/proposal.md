@@ -76,8 +76,6 @@ small optional branches described in `fallback-routing`.
 - The desktop app's own turns: the hand-off turn of each supervisor (capped), a session already in the middle of a
   turn until it ends (it is told once and capped), and every prompt the developer types in the app. Moving them needs
   an app restart that only he may do; the notice mentions `claude-desktop-provider` once, as optional.
-- Advisor consultations: the hook is never called for them (evidence in `subagent-orchestration`), so only the rule
-  discourages them in fallback mode.
 - Cloud sessions (`claude --cloud`): they can never run on another provider; `cloud-tests` sends suites to local
   `heavy-job` instead, and nothing new is started in the cloud.
 - Callers of `claude -p` outside the toolkit: none found in the developer's projects (search to depth 4), and any that

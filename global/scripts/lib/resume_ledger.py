@@ -1,0 +1,311 @@
+"""The approval ledger and the verdict of one wake (change resume-cost-approval, D4 and D4b).
+
+Every waker (D7) and the sender gate (D8) call `admit` before they deliver. The store lives under
+`~/.claude/state/resume-approval/` behind one flock: `pending.json` (one entry per target waiting for his yes, with
+the waker's text), `approvals.json` (his decisions: approve, deny or sonnet, each one-shot and expiring),
+`decisions.log` (every verdict, one JSON line, with the figure it was taken on) — the open batches of `batches.json`
+are the batch half (group 4). With the piece off, every target is granted and nothing is written: today's behaviour.
+
+The verdict of one stopped target: `DENIED` when he said no to this target after the stop began; `GRANT` on an unspent
+approval younger than `approval_valid_min` whose estimate still holds (the estimate at send above
+`reestimate_factor` times the one he approved sends it back to `WAIT approval` with the new figure); `WAIT approval`
+when the wake is expensive by D4b — its cold first call writes `ask_from_tokens` tokens or more (0 asks for every
+stopped target, his first answer), its percent of a calibrated window reaches `ask_from_pct`, the cold first-call
+tokens let out below the threshold in the last `burst_window_min` minutes plus this one reach `burst_tokens`, or its
+cost is unknown — and `GRANT below threshold`, logged with its figure, otherwise. Exit 0 when every target was
+granted, 75 when any waits or was denied. There is no time-out that resumes anything.
+"""
+from __future__ import annotations
+
+import fcntl
+import json
+import os
+import time
+
+import resume_calibration as calibration
+import resume_cost as cost
+
+GRANT = 'GRANT'
+BELOW = 'GRANT below threshold'
+WAIT = 'WAIT approval'
+DENIED = 'DENIED'
+GRANTED = (GRANT, BELOW)
+KEEP_DAYS = 30          # approvals older than this are pruned on write
+
+DECISIONS = ('approve', 'deny', 'sonnet')
+
+
+def _path(name):
+    return os.path.join(cost.state_dir(), name)
+
+
+def _lock():
+    """Exclusive flock of the store, shared by every writer (admit, his answers, the batch)."""
+    os.makedirs(cost.state_dir(), exist_ok=True)
+    fh = open(_path('store.lock'), 'a')
+    fcntl.flock(fh, fcntl.LOCK_EX)
+    return fh
+
+
+def _read_json(name, default):
+    try:
+        with open(_path(name), encoding='utf-8') as fh:
+            data = json.load(fh)
+        return data if isinstance(data, type(default)) else default
+    except (OSError, ValueError):
+        return default
+
+
+def _write_json(name, data):
+    os.makedirs(cost.state_dir(), exist_ok=True)
+    tmp = _path(name) + f'.{os.getpid()}.tmp'
+    with open(tmp, 'w', encoding='utf-8') as fh:
+        json.dump(data, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    os.replace(tmp, _path(name))
+
+
+def _read_decisions():
+    """The decision rows of `decisions.log`, oldest first; a line that cannot be read is skipped, never raised."""
+    out = []
+    try:
+        with open(_path('decisions.log'), encoding='utf-8') as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict) and isinstance(rec.get('target'), str):
+                    out.append(rec)
+    except OSError:
+        pass
+    return out
+
+
+def _log_decision(row):
+    with open(_path('decisions.log'), 'a', encoding='utf-8') as fh:
+        fh.write(json.dumps(row, ensure_ascii=False, sort_keys=True) + '\n')
+
+
+def _newest_entry(approvals, target, decision):
+    """The newest entry of `target` with this decision, or None."""
+    found = None
+    for entry in approvals:
+        if entry.get('target') == target and entry.get('decision') == decision:
+            if found is None or (entry.get('at') or 0) > (found.get('at') or 0):
+                found = entry
+    return found
+
+
+def record_decision(target, decision, batch=None, estimate=None, at=None, cfg=None, text=None, order=None):
+    """One decision of his for `target` (what the dialog's `answer` writes, group 4): approve, deny or sonnet. An
+    approval is one-shot (`spent_at` is set by the wake it lets out) and expires after `approval_valid_min`."""
+    assert decision in DECISIONS
+    cfg = cfg if cfg is not None else cost.load()
+    now = cost.now_of(at)
+    with _lock():
+        approvals = _read_json('approvals.json', [])
+        if not isinstance(approvals, list):
+            approvals = []
+        approvals.append({'target': target, 'batch': batch, 'decision': decision, 'at': now,
+                         'expires': now + float(cfg['approval_valid_min']) * 60, 'spent_at': None,
+                         'estimate': estimate, 'text': text, 'order': order})
+        approvals = [a for a in approvals if (a.get('at') or 0) >= now - KEEP_DAYS * 86400]
+        _write_json('approvals.json', approvals)
+
+
+def _burst_sum(account, now, cfg, decision_rows, skip=None):
+    """The cold first-call tokens let out below the threshold in the last `burst_window_min` minutes on `account`
+    (every account when it cannot be told): {tokens, count}. D4b rule 3: a warm wake adds nothing. The rows of `skip`
+    (the target being asked) are left out: a waker's look and the gate's check of one wake are one wake."""
+    floor = now - float(cfg['burst_window_min']) * 60
+    tokens = count = 0
+    for row in decision_rows:
+        if row.get('verdict') != BELOW or not isinstance(row.get('at'), (int, float)) or row['at'] <= floor:
+            continue
+        if skip is not None and row.get('target') == skip:
+            continue
+        if account is None or row.get('account') in (None, account):
+            tokens += row.get('cold_tokens') or 0
+            count += 1
+    return {'tokens': tokens, 'count': count}
+
+
+def expensive(est, cfg, pct, burst):
+    """Which rule of D4b makes this wake expensive: ('unknown'|'tokens'|'pct'|'burst', detail) or (None, ''). The
+    figures are the piece's configuration; a cheap wake answers None."""
+    if est['unknown'] or est['cold_tokens'] is None:
+        return 'unknown', 'coste desconocido'
+    cold = est['cold_tokens'] or 0
+    if cfg['ask_from_tokens'] <= 0:
+        return 'tokens', 'every stopped target asks (ask_from_tokens 0)'
+    if cold >= cfg['ask_from_tokens']:
+        return 'tokens', cost.fmt_tokens(cold)
+    if pct is not None and pct >= cfg['ask_from_pct']:
+        return 'pct', f'{cost.fmt_pct(pct)} de una ventana'
+    if cold + burst['tokens'] >= cfg['burst_tokens']:
+        return 'burst', (f"varias reanudaciones seguidas: {burst['count']} en {int(cfg['burst_window_min'])} min, "
+                         f"{cost.fmt_tokens(burst['tokens'])} en total")
+    return None, ''
+
+
+def admit(source, targets, text=None, now=None, cfg=None, estimator=None, peek=False):
+    """The verdict for every target of one waker (D4). Returns {'enabled', 'results': [{target, verdict, reason,
+    tokens, cold_tokens, price, pct, project, rule}]}; the exit code is 0 when every target was granted, else 75.
+    Nothing is written with the piece off. With `peek` an approval that grants is not spent: a waker that delivers
+    through a message (the sender gate asks again and spends it) only looks; a waker that delivers on its own asks
+    without `peek`, and that ask spends. `text` is the waker's message for a waiting target: one string for all, or a
+    {target: text} dict."""
+    now = cost.now_of(now)
+    cfg = cfg if cfg is not None else cost.load()
+    targets = list(dict.fromkeys(t for t in targets if isinstance(t, str) and t))
+    if not cfg['enabled']:
+        return {'enabled': False, 'results': [{'target': t, 'verdict': GRANT, 'reason': 'off'} for t in targets]}
+    stopped = cost.supervisor_module('stopped')
+    registry = list(stopped.cold_wake.registry_rows())   # read once; a generator would be empty for the second target
+    if estimator is None:
+        estimator = cost.Estimator(now=now, cfg=cfg)
+    account, windows, extra = calibration.current_account()
+    results = []
+    with _lock():
+        pending = _read_json('pending.json', {})
+        pending = pending if isinstance(pending, dict) else {}
+        approvals = _read_json('approvals.json', [])
+        approvals = approvals if isinstance(approvals, list) else []
+        decision_rows = _read_decisions()
+        for target in targets:
+            info = stopped.stopped_info(target, rows=registry, now=now)
+            est = estimator.estimate(target, info=info)
+            price = est['first_call']['price']
+            pct = calibration.max_percent(price, account=account, windows=windows, now=now, cfg=cfg)
+            verdict, reason, rule, burst = GRANT, 'not-stopped', None, None
+            if info['stopped']:
+                denial = _newest_entry(approvals, target, 'deny')
+                if denial is not None and (denial.get('at') or 0) > (info.get('event') or 0):
+                    verdict, reason = DENIED, 'denied'
+                else:
+                    approval = _newest_entry(approvals, target, 'approve')
+                    sonnet = _newest_entry(approvals, target, 'sonnet')
+                    if sonnet is not None and (approval is None or (sonnet.get('at') or 0) > (approval.get('at') or 0)):
+                        approval = sonnet
+                    usable = approval if approval and approval.get('spent_at') is None \
+                        and (approval.get('expires') or 0) > now else None
+                    approved_tokens = ((usable or {}).get('estimate') or {}).get('tokens') \
+                        if isinstance((usable or {}).get('estimate'), dict) else None
+                    if usable is not None and isinstance(approved_tokens, (int, float)) \
+                            and est['first_call']['tokens'] is not None \
+                            and est['first_call']['tokens'] > cfg['reestimate_factor'] * approved_tokens:
+                        verdict, reason, rule = WAIT, 'reestimate', 'reestimate'
+                    elif usable is not None:
+                        verdict, reason = GRANT, 'approval'
+                        if not peek:
+                            approval['spent_at'] = now
+                    else:
+                        burst = _burst_sum(account, now, cfg, decision_rows, skip=target)
+                        rule, why = expensive(est, cfg, pct, burst)
+                        if rule is not None:
+                            verdict, reason = WAIT, why
+                        else:
+                            verdict, reason = BELOW, 'below threshold'
+            row = {'at': now, 'target': target, 'verdict': verdict, 'reason': reason, 'source': source,
+                   'tokens': est['first_call']['tokens'], 'cold_tokens': est['cold_tokens'], 'price': price,
+                   'pct': pct, 'account': account, 'project': est['project']}
+            if peek:
+                row['peek'] = True
+            _log_decision(row)
+            decision_rows.append(row)
+            if verdict == WAIT:
+                old = pending.get(target) if isinstance(pending.get(target), dict) else {}
+                title = next((r.get('name') for r in stopped.cold_wake.matching(registry, [target])
+                              if isinstance(r.get('name'), str) and r.get('name')), None)
+                entry = {'target': target, 'project': est['project'], 'source': source, 'reasons': info['reasons'],
+                         'cwd': info.get('cwd') or est.get('cwd'), 'title': title,
+                         'text': (text.get(target) if isinstance(text, dict) else text) or old.get('text'),
+                         'first_asked': old.get('first_asked') or _iso(now), 'last_asked': _iso(now),
+                         'event': info.get('event'), 'rule': rule,
+                         'estimate': {'tokens': est['first_call']['tokens'], 'price': price,
+                                      'model': est['model'], 'cache': est['cache']}}
+                if rule == 'burst':
+                    entry['burst'] = burst
+                pending[target] = entry
+            elif target in pending:
+                # granted at last, or denied and settled: it stops waiting for his yes
+                pending.pop(target, None)
+            results.append({'target': target, 'verdict': verdict, 'reason': reason, 'rule': rule,
+                            'tokens': est['first_call']['tokens'], 'cold_tokens': est['cold_tokens'],
+                            'price': price, 'pct': pct, 'project': est['project']})
+        _write_json('pending.json', pending)
+        _write_json('approvals.json', approvals)
+    return {'enabled': True, 'results': results}
+
+
+def forget_pending(targets):
+    """Drop `targets` from the pending list (his answer settled them: an approval or a denial now stands for each, and
+    the next `admit` reads it). Returns the entries removed, {target: entry}."""
+    removed = {}
+    with _lock():
+        pending = _read_json('pending.json', {})
+        pending = pending if isinstance(pending, dict) else {}
+        for target in targets:
+            if target in pending:
+                removed[target] = pending.pop(target)
+        if removed:
+            _write_json('pending.json', pending)
+    return removed
+
+
+def approved_unspent(now=None, cfg=None):
+    """The approvals he gave that no wake has used yet and that still hold, newest per session: [{target, decision,
+    text, batch, at, expires, project, cwd}] (D6: whoever goes first delivers it, the gate spends it). One whose session no
+    longer sleeps (gone, or woken since his yes) is closed as settled and not listed. Nothing with the piece off."""
+    now = cost.now_of(now)
+    cfg = cfg if cfg is not None else cost.load()
+    if not cfg['enabled']:
+        return []
+    stopped = cost.supervisor_module('stopped')
+    registry = list(stopped.cold_wake.registry_rows())
+    out = []
+    with _lock():
+        approvals = _read_json('approvals.json', [])
+        if not isinstance(approvals, list):
+            return []
+        newest = {}
+        for entry in approvals:
+            if entry.get('decision') in ('approve', 'sonnet') and entry.get('spent_at') is None \
+                    and (entry.get('expires') or 0) > now:
+                if entry['target'] not in newest or (entry.get('at') or 0) > (newest[entry['target']].get('at') or 0):
+                    newest[entry['target']] = entry
+        changed = False
+        for target, entry in sorted(newest.items()):
+            info = stopped.stopped_info(target, rows=registry, now=now)
+            if not info['stopped'] or (info.get('event') or 0) > (entry.get('at') or 0) + 1:
+                entry['spent_at'] = now      # closed: nothing left to wake, or he woke it himself after saying yes
+                entry['settled'] = True
+                changed = True
+                continue
+            out.append({'target': target, 'decision': entry['decision'], 'text': entry.get('text'),
+                        'batch': entry.get('batch'), 'at': entry.get('at'), 'expires': entry.get('expires'),
+                        'project': info.get('project') or (entry.get('estimate') or {}).get('project'),
+                        'cwd': info.get('cwd')})
+        if changed:
+            _write_json('approvals.json', approvals)
+    return out
+
+
+def _iso(epoch):
+    return time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(epoch))
+
+
+def exit_code(results):
+    return 0 if all(r['verdict'] in GRANTED for r in results) else 75
+
+
+def pending():
+    """The entries waiting for his yes, {target: entry} (read only)."""
+    data = _read_json('pending.json', {})
+    return data if isinstance(data, dict) else {}
+
+
+def log_rows(last=50):
+    """The newest `last` decision rows, newest last (what `resume-approval log` prints)."""
+    rows = _read_decisions()
+    return rows[-max(1, int(last)):]
