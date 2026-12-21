@@ -93,6 +93,27 @@ def dead_supervisors(dead_after):
     return out
 
 
+def cli_ids(session):
+    """The CLI session ids a session answers to (the prompt gate keys its records by them, a plan entry names its
+    target by them too), or [] when none is known. Never raises."""
+    try:
+        return [a for a in census.session_aliases(session) if a != session and not str(a).startswith('local_')]
+    except Exception:
+        return []
+
+
+def revived_this_episode(owner):
+    """Whether `fallback-gate` already let a wake-up through for this supervisor in the machine's current episode,
+    while its project is subject to the mode: the gate admits one wake per supervisor and episode, so another send
+    would only be held, and planning it would spend an attempt on it. A project that stays on the plan is never
+    held. Any doubt answers False."""
+    state = providers.fallback_of(project=owner.get('checkout'))
+    if not state:
+        return False
+    return providers.gate_admitted(cli_ids(owner.get('session_id')), state.get('episode', 0), 'REVIVE',
+                                   state.get('since'))
+
+
 def scope_note(owner):
     """One sentence naming the subproject lock a wake-up is for, so a supervisor of one scope never answers for another;
     empty for main and for a repository without subprojects (the text is then exactly the legacy one)."""
@@ -856,7 +877,10 @@ def cmd_revive(args):
                 entry = data.get(key) or {}
                 if entry.get('incident') != owner.get('heartbeat') or entry.get('session') != owner['session_id']:
                     entry = {'session': owner['session_id'], 'incident': owner.get('heartbeat'), 'attempts': 0}
-                if entry['attempts'] >= REVIVE_MAX_ATTEMPTS:
+                if revived_this_episode(owner):
+                    lines.append(f'HOLD-EPISODE {owner["session_id"]} {key}: the gate already let a wake-up through '
+                                 'for it in this episode, and admits one per supervisor and episode; none is planned')
+                elif entry['attempts'] >= REVIVE_MAX_ATTEMPTS:
                     lines.append(f'GIVEUP {owner["session_id"]} {key} attempts={entry["attempts"]}: the watchdog tells '
                                  'the developer')
                 elif now - entry.get('planned_at', 0) < REVIVE_RETRY_S:
@@ -1009,11 +1033,25 @@ def cmd_revive(args):
                 for target in targets[switch_cap:]:
                     memory_gate._restore(target, data, before, lines, 'account-switch quota admission')
                 targets = targets[:switch_cap]
+            episode = providers.fallback_of()
             for t in targets:   # one plan, one text: the message gate lets through only this text, and only once
                 entry = data.get(t['key'])
                 if isinstance(entry, dict):
                     entry['message_sha'] = message_sha(t['message'])
                     entry.pop('sent_at', None)
+                    # the episode the plan was made in (its number and its start) and the CLI ids of its target: the
+                    # reserve-mode gate lets the send and the wake-up through only in that episode and only for that
+                    # target, so a plan outlives neither its episode nor its recipient
+                    if episode:
+                        entry['episode'] = episode.get('episode', 0)
+                        entry['since'] = episode.get('since')
+                    else:
+                        entry.pop('episode', None)
+                        entry.pop('since', None)
+                    clis = cli_ids(t.get('session_id'))
+                    if clis:
+                        entry['clis'] = clis
+                        entry.setdefault('cli', clis[0])
             revive_save(data)
     if args.json:
         print(json.dumps({'targets': targets, 'notes': lines, 'account_switch': switch}, ensure_ascii=False, indent=1))

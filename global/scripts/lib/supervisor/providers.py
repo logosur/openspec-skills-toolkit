@@ -151,6 +151,21 @@ def gate_would_hold(sessions, episode, line, since=None):
         return False
 
 
+def gate_admitted(sessions, episode, marker, since=None):
+    """Whether `fallback-gate` already admitted `marker` for one of `sessions` (CLI session ids) in `episode`, the one
+    that started at `since` when the caller knows it. Any doubt answers False."""
+    if not sessions:
+        return False
+    try:
+        lib = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from fallback_mode import signals
+        return any(signals.admitted(session, episode, marker, since) for session in sessions)
+    except Exception:
+        return False
+
+
 def plan_projects_listed():
     """Whether any project stays on the plan during an episode (machine list or approved project override)."""
     try:

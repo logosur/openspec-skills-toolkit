@@ -116,7 +116,8 @@ probes:
     files:
       gate-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000}
       gate-state/sessions/probe-task.json: {episode: 7, since: 1799999000, noticed: true, calls: 0, markers: []}
-      supervisor/revive.json: {deadlock: {session: local_dead, kind: dead, attempts: 1, planned_at: 1799999000,
+      supervisor/revive.json: {deadlock: {session: local_dead, cli: probe-target, kind: dead, attempts: 1,
+                                           planned_at: 1799999000, episode: 7, since: 1799999000,
                                            message_sha: "cb5deb5f53a30cb5827b87d77be0a8b87a51437b2f9307947370b206aa583184"}}
     exit: [0]
     stdout: empty
@@ -128,7 +129,8 @@ probes:
     files:
       gate-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000}
       gate-state/sessions/probe-target.json: {episode: 7, since: 1799999000, noticed: true, calls: 9, markers: []}
-      supervisor/revive.json: {deadlock: {session: local_dead, kind: dead, attempts: 1, planned_at: 1799999000,
+      supervisor/revive.json: {deadlock: {session: local_dead, cli: probe-target, kind: dead, attempts: 1,
+                                           planned_at: 1799999000, episode: 7, since: 1799999000,
                                            message_sha: "cb5deb5f53a30cb5827b87d77be0a8b87a51437b2f9307947370b206aa583184"}}
     exit: [0]
     stdout: empty
@@ -140,7 +142,8 @@ probes:
     files:
       gate-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000}
       gate-state/sessions/probe-target.json: {episode: 7, since: 1799999000, noticed: true, calls: 0, markers: ["REVIVE"]}
-      supervisor/revive.json: {deadlock: {session: local_dead, kind: dead, attempts: 1, planned_at: 1799999000,
+      supervisor/revive.json: {deadlock: {session: local_dead, cli: probe-target, kind: dead, attempts: 1,
+                                           planned_at: 1799999000, episode: 7, since: 1799999000,
                                            message_sha: "cb5deb5f53a30cb5827b87d77be0a8b87a51437b2f9307947370b206aa583184"}}
     exit: [0]
     stdout: json
@@ -156,12 +159,32 @@ probes:
     exit: [0]
     stdout: json
     contains: ["\"block\"", "held"]
-  - name: the archiving of the revival task's own earlier runs stays allowed past the cap
+  - name: the archiving of the revival task's own earlier runs counts inside the budget, not past it
     stdin: {hook_event_name: PreToolUse, tool_name: mcp__ccd_session_mgmt__archive_session, session_id: probe-task,
             tool_input: {session_id: local_old}}
     env: {FALLBACK_MODE_HOME: "{dir}/gate-state", FALLBACK_MODE_NOW: "1800000000"}
     files:
       gate-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000}
-      gate-state/sessions/probe-task.json: {episode: 7, since: 1799999000, noticed: true, calls: 40, markers: []}
+      gate-state/sessions/probe-task.json: {episode: 7, since: 1799999000, noticed: true, calls: 40, markers: [], revival: true}
+    exit: [0]
+    stdout: json
+    contains: ["\"deny\"", "budget is spent"]
+  - name: the look-ups of the revival task stay allowed past the cap, for its own turn only
+    stdin: {hook_event_name: PreToolUse, tool_name: mcp__ccd_session_mgmt__list_sessions, session_id: probe-task,
+            tool_input: {}}
+    env: {FALLBACK_MODE_HOME: "{dir}/gate-state", FALLBACK_MODE_NOW: "1800000000"}
+    files:
+      gate-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000}
+      gate-state/sessions/probe-task.json: {episode: 7, since: 1799999000, noticed: true, calls: 40, markers: [], revival: true}
     exit: [0]
     stdout: empty
+  - name: an ordinary session past the cap gets no look-up of the revival task
+    stdin: {hook_event_name: PreToolUse, tool_name: mcp__ccd_session_mgmt__list_sessions, session_id: probe-ordinary,
+            tool_input: {}}
+    env: {FALLBACK_MODE_HOME: "{dir}/gate-state", FALLBACK_MODE_NOW: "1800000000"}
+    files:
+      gate-state/state.json: {mode: fallback, episode: 7, since: 1799999000, written_at: 1800000000}
+      gate-state/sessions/probe-ordinary.json: {episode: 7, since: 1799999000, noticed: true, calls: 40, markers: []}
+    exit: [0]
+    stdout: json
+    contains: ["\"deny\"", "budget is spent"]

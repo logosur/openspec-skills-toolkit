@@ -1027,6 +1027,80 @@ class ReportStampHookTest(TitlesBase):
         self.assertEqual([(t['session_id'], t['reason']) for t in data['targets']], [('local_sup', 'dead')], data)
         self.assertTrue(any('fallback' in note for note in data['notes']), data)
 
+    EPISODE_START = 1_800_000_000
+
+    def enable_episode(self, since=EPISODE_START):
+        """The same fallback state as `enable_fallback`, with the start of the episode the plan records."""
+        import time
+        self.enable_fallback()
+        state = os.path.join(self.home, '.claude', 'state', 'fallback-mode', 'state.json')
+        with open(state, 'w') as fh:
+            json.dump({'mode': 'fallback', 'episode': 4, 'since': since, 'written_at': time.time()}, fh)
+
+    def kill_owner(self):
+        (name,) = os.listdir(os.path.join(self.home, '.claude', 'supervisor', 'locks'))
+        path = os.path.join(self.home, '.claude', 'supervisor', 'locks', name)
+        with open(path) as fh:
+            owner = json.load(fh)
+        owner['heartbeat'] = (datetime.now().astimezone() - timedelta(seconds=1200)).isoformat(timespec='seconds')
+        with open(path, 'w') as fh:
+            json.dump(owner, fh)
+
+    def plan(self):
+        with open(os.path.join(self.home, '.claude', 'supervisor', 'revive.json')) as fh:
+            return json.load(fh)
+
+    def test_fallback_a_planned_wake_records_its_episode_and_the_ids_of_its_target(self):
+        self.enable_episode()
+        self.kill_owner()
+        r = self.run_cli('revive', '--json')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([t['session_id'] for t in json.loads(r.stdout)['targets']], ['local_sup'])
+        (entry,) = self.plan().values()
+        self.assertEqual((entry['episode'], entry['since']), (4, self.EPISODE_START))
+        self.assertEqual((entry['cli'], entry['clis']), ('cli-sup', ['cli-sup']))
+        self.assertTrue(entry['message_sha'])
+
+    def test_fallback_a_wake_planned_outside_an_episode_names_no_episode(self):
+        self.kill_owner()
+        r = self.run_cli('revive', '--json')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([t['session_id'] for t in json.loads(r.stdout)['targets']], ['local_sup'])
+        (entry,) = self.plan().values()
+        self.assertNotIn('episode', entry)
+        self.assertNotIn('since', entry)
+
+    def admit_wake(self, since):
+        folder = os.path.join(self.home, '.claude', 'state', 'fallback-mode', 'sessions')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'cli-sup.json'), 'w') as fh:
+            json.dump({'episode': 4, 'since': since, 'noticed': True, 'calls': 0, 'markers': ['REVIVE']}, fh)
+
+    def test_fallback_a_supervisor_the_gate_already_woke_this_episode_is_not_planned_again(self):
+        self.enable_episode()
+        self.kill_owner()
+        self.admit_wake(self.EPISODE_START)
+        r = self.run_cli('revive', '--json')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertEqual(data['targets'], [], data)
+        self.assertTrue(any(note.startswith('HOLD-EPISODE local_sup') for note in data['notes']), data)
+        # no attempt was spent on a wake the gate would hold
+        self.assertEqual([e.get('attempts', 0) for e in self.plan().values()], [0])
+
+    def test_fallback_a_wake_admitted_in_another_episode_with_the_same_number_does_not_hold_this_one(self):
+        self.enable_episode()
+        self.kill_owner()
+        self.admit_wake(self.EPISODE_START - 3600)   # an older episode that shares the number
+        r = self.run_cli('revive', '--json')
+        self.assertEqual([t['session_id'] for t in json.loads(r.stdout)['targets']], ['local_sup'])
+
+    def test_fallback_a_wake_admitted_before_a_death_outside_an_episode_does_not_hold_the_next_planning(self):
+        self.kill_owner()
+        self.admit_wake(self.EPISODE_START)   # stale marks of an old episode, none is running now
+        r = self.run_cli('revive', '--json')
+        self.assertEqual([t['session_id'] for t in json.loads(r.stdout)['targets']], ['local_sup'])
+
     def test_fallback_pause_sites_watchdog_never_nudges(self):
         self.enable_fallback()
         out = self.python(LOADER + '''
