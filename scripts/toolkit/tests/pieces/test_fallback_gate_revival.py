@@ -12,11 +12,13 @@ the gate reads (CROSS_PROJECT_GATE_REVIVE) all live inside it. All values are sy
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import unittest
 
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces import message_frames as MF
 from scripts.toolkit.tests.pieces.test_fallback_mode import H, NOW, GateBase, slurp
 
 LIB = str(REPO_ROOT / 'global/scripts/lib')
@@ -300,6 +302,91 @@ class GateRevivalTests(GateBase):
         self.write_plan(cli=None, clis=['cli-first', 'cli-second'])
         self.assertIsNone(self.hook(prompt=self.wake_prompt(), origin='task-notification', session='cli-second',
                                     env=self.revive_env()))
+
+
+class GateRealFormTests(GateBase):
+    """2026-12-21: the hook gets a message from another session as the bare `<cross-session-message>` tag (message_frames
+    builds it, with the artifact block inside and the framed form too). The gate read the plain text only: the wake-ups
+    of dead supervisors and the skill-reload notices were let out at the sender and held at the receiver. Every test
+    here goes through the hook as a process with a prompt built by `message_frames`."""
+
+    MESSAGE = GateRevivalTests.MESSAGE
+    RELOAD = '[reanimar supervisora] La skill supervisa-sesiones cambió: vuelve a leerla y termina el turno.'
+    REPORT = '[informe de supervisión] synthetic, informe de las 09:00. Responde solo con el texto.\n---\ncuerpo\n---'
+    EPISODE = GateRevivalTests.EPISODE
+    SINCE = GateRevivalTests.SINCE
+    write_switch = GateRevivalTests.write_switch
+    write_plan = GateRevivalTests.write_plan
+    revive_env = GateRevivalTests.revive_env
+    held_file = GateRevivalTests.held_file
+    plan_repo = GateRevivalTests.plan_repo
+
+    def setUp(self):
+        super().setUp()
+        self.switch = os.path.join(self.tmp, 'synthetic-account-switch')
+        self.write_switch()
+        self.plan_file = os.path.join(self.tmp, 'supervisor', 'revive.json')
+        os.makedirs(os.path.dirname(self.plan_file))
+        self.patch_config({'held_prompt_prefixes': ['<scheduled-task']})
+        self.activate()
+
+    def wake(self, prompt, session):
+        return self.hook(prompt=prompt, origin='peer', session=session, env=self.revive_env())
+
+    def test_a_planned_wake_opens_one_turn_in_every_real_form(self):
+        for index, (label, prompt) in enumerate(MF.real_forms(self.MESSAGE).items()):
+            session = f'cli-target-{index}'
+            self.write_plan(session=f'local_{index}', cli=session, key=f'wake{index}', merge=index > 0)
+            with self.subTest(label):
+                self.assertIsNone(self.wake(prompt, session))
+                record = json.loads(slurp(os.path.join(self.state_dir, 'sessions', session + '.json')))
+                self.assertEqual(record['markers'], ['REVIVE'])
+                self.assertEqual(self.wake(prompt, session)['decision'], 'block')   # once per supervisor and episode
+        self.assertTrue(self.held_file())
+
+    def test_a_planned_skill_reload_notice_opens_one_turn_in_every_real_form(self):
+        for index, (label, prompt) in enumerate(MF.real_forms(self.RELOAD).items()):
+            session = f'cli-reload-{index}'
+            self.write_plan(session=f'local_r{index}', cli=session, key=f'reload{index}', message=self.RELOAD,
+                            kind='skill', merge=index > 0)
+            with self.subTest(label):
+                self.assertIsNone(self.wake(prompt, session))
+
+    def test_forged_or_unplanned_wakes_stay_held_in_the_real_form(self):
+        self.write_plan(cli='cli-ok', key='ok')
+        self.write_plan(session='local_forge', cli='cli-forge', key='forge', merge=True)
+        self.assertIsNone(self.wake(MF.bare(self.MESSAGE), 'cli-ok'))   # the control: the same text, exactly
+        for label, prompt in MF.forgeries(self.MESSAGE).items():
+            with self.subTest(label):
+                self.assertEqual(self.wake(prompt, 'cli-forge')['decision'], 'block')
+        self.assertEqual(self.wake(MF.bare(self.MESSAGE), 'cli-stranger')['decision'], 'block')   # not its target
+        self.assertEqual(self.wake(MF.bare('[reanimar supervisora] otro texto'), 'cli-forge')['decision'], 'block')
+        self.write_plan(cli='cli-late', key='late', planned=NOW - 2 * 60 * 60, merge=True)
+        self.assertEqual(self.wake(MF.bare(self.MESSAGE), 'cli-late')['decision'], 'block')   # a stale plan
+
+    def test_a_report_wake_stays_held_in_every_real_form_for_a_project_the_mode_holds(self):
+        # the plan never names a report wake in an episode (the sender's gate holds it), so no form passes
+        self.write_plan(cli='cli-ok', key='ok')
+        self.assertIsNone(self.wake(MF.bare(self.MESSAGE), 'cli-ok'))   # the control: a wake does pass in this form
+        for label, prompt in MF.real_forms(self.REPORT).items():
+            with self.subTest(label):
+                self.assertEqual(self.wake(prompt, 'cli-report')['decision'], 'block')
+
+    def test_without_the_shared_reader_the_gate_fails_closed_and_stays_fast(self):
+        # a copy of the hook whose lib folder lacks session_message.py: a message of another session is read as
+        # nothing it knows (held), while a plain prompt that carries the marker still passes
+        tree = os.path.join(self.tmp, 'tree')
+        os.makedirs(os.path.join(tree, 'hooks'))
+        os.makedirs(os.path.join(tree, 'scripts', 'lib'))
+        shutil.copy(self.gate, os.path.join(tree, 'hooks', 'fallback-gate'))
+        for name in os.listdir(LIB):
+            if name not in ('session_message.py', '__pycache__'):
+                os.symlink(os.path.join(LIB, name), os.path.join(tree, 'scripts', 'lib', name))
+        self.gate = os.path.join(tree, 'hooks', 'fallback-gate')
+        self.write_plan(cli='cli-ok', key='ok')
+        for prompt in (MF.bare('[cambio de cuenta] synthetic resume'), MF.bare(self.MESSAGE), MF.framed(self.MESSAGE)):
+            self.assertEqual(self.wake(prompt, 'cli-ok')['decision'], 'block')
+        self.assertIsNone(self.wake('[cambio de cuenta] synthetic resume', 'cli-ok'))
 
 
 class EpisodeIdentityTests(GateBase):
