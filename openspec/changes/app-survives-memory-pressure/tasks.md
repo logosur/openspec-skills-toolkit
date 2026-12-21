@@ -71,7 +71,7 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 
 ## 3. The permanent preference, conditional (D5)
 
-- [ ] 3.1 `oom_avoid_mode` (`jobs` | `app`) in `global/scripts/heavy-job`: `oom_reconcile()` applies to `main`,
+- [x] 3.1 `oom_avoid_mode` (`jobs` | `app`) in `global/scripts/heavy-job`: `oom_reconcile()` applies to `main`,
   `helpers` and the shell only while no session process is inside them, removes an earlier mode-`app` avoid otherwise;
   `oom-avoid apply --app-only`; `status --json` `mode`, `effective_mode`, `blocked_by`.
   Check: new `test_heavy_job_oom_mode.py` passes (protected with sessions out, blocked with one inside, `jobs`

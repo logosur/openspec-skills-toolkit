@@ -3038,6 +3038,10 @@ def oom_reset_if_idle(own=None):
     if others:
         return False
     oom_set('none', quiet=True)
+    try:
+        oom_app_reconcile()   # mode `app`: what `none` just took off the app and the shell goes back on (design D5)
+    except Exception as err:   # noqa: BLE001 - the reset itself already happened
+        print(f'heavy-job: oom-avoid app: {type(err).__name__}', file=sys.stderr)
     return True
 
 
@@ -3077,6 +3081,149 @@ def oom_tidy():
         if oom_reset_if_idle():
             return
     oom_reconcile()
+    oom_app_reconcile()   # nothing at all (no /proc scan) in mode `jobs` without an earlier mode-app avoid
+
+
+OOM_APP_MARKER = 'oom-avoid-app.json'
+
+
+def oom_app_state(root=None):
+    """The state of `oom_avoid_mode` (design D5): {'mode', 'effective_mode', 'blocked_by', 'targets'}. In mode `app` the
+    targets are the app's `main` and `helpers` cgroups and the desktop shell (the `oom_avoid_globs` units that are not
+    app cgroups): never a leftover of an earlier instance, a session scope or a job scope. `blocked_by` counts the
+    processes named in `session_process_names` that still live inside `main` or `helpers`: the app is then no longer
+    the sessions' parent only in name, protecting it would protect the sessions, and the mode takes itself off
+    (`effective_mode` `jobs`). `targets` is a list of (unit, cgroup dir); without the mode, [] and no /proc scan."""
+    settings = session_settings()
+    state = {'mode': settings['oom_avoid_mode'], 'effective_mode': 'jobs', 'blocked_by': 0, 'targets': []}
+    if state['mode'] != 'app':
+        return state
+    root = root or user_service_cgroup()
+    if not root:
+        return state
+    groups = app_cgroups(root)
+    counted = [g for g in groups if g['role'] in ('main', 'helpers')]
+    table = _app_proc_table(proc_root())
+    names, app_names = set(settings['session_process_names']), set(app_process_names())
+    state['blocked_by'] = sum(1 for g in counted for pid in g['procs']
+                              if pid in table and proc_is_named(table[pid], names) and not proc_is_named(table[pid], app_names))
+    targets = {g['unit']: g['dir'] for g in counted}
+    in_groups = {g['unit'] for g in groups}
+    for unit, path in oom_avoid_units(root):
+        if unit not in in_groups:
+            targets.setdefault(unit, path)
+    state['targets'] = sorted(targets.items())
+    state['effective_mode'] = 'jobs' if state['blocked_by'] else 'app'
+    return state
+
+
+def oom_app_blocked_text(blocked):
+    return (f'modo app sin efecto: {blocked} {"sesión" if blocked == 1 else "sesiones"} '
+            'dentro del scope de la app (se vuelve a aplicar solo cuando no quede ninguna)')
+
+
+def oom_app_marker_units():
+    """{unit: cgroup path relative to the user's service cgroup} that mode `app` put the preference on."""
+    try:
+        with open(os.path.join(state_dir(), OOM_APP_MARKER)) as handle:
+            units = json.load(handle).get('units')
+    except (OSError, ValueError, AttributeError):
+        return {}
+    return {u: r for u, r in units.items() if isinstance(u, str) and isinstance(r, str)} if isinstance(units, dict) else {}
+
+
+def oom_app_marker_save(units):
+    path = os.path.join(state_dir(), OOM_APP_MARKER)
+    if not units:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return
+    tmp = f'{path}.{os.getpid()}'
+    with open(tmp, 'w') as handle:
+        json.dump({'at': time.time(), 'units': units}, handle)
+    os.replace(tmp, path)
+
+
+def oom_app_reconcile(dry_run=False, report=None):
+    """Mode `app`: put `avoid` on the targets that lack the attribute, or, with the mode off or blocked by a session
+    inside the app, take off only what an earlier pass of this mode put there (the marker `oom-avoid-app.json`; an
+    attribute somebody else set is never touched). Returns the number of units where it does not hold. `report` (a
+    dict) receives the state and the lists `applied`, `released`, `held`. Mode `jobs` with no marker: returns at once."""
+    marked = oom_app_marker_units()
+    mode = session_settings()['oom_avoid_mode']
+    if mode != 'app' and not marked:
+        return 0
+    state = oom_app_state()
+    report = report if report is not None else {}
+    report.update(state=state, applied=[], released=[], held=[])
+    root = user_service_cgroup()
+    failed = 0
+    if state['effective_mode'] == 'app':
+        for unit, path in state['targets']:
+            try:
+                if xattr_read(path, OOMD_AVOID_XATTR):
+                    continue
+            except OSError:
+                pass
+            why = oom_apply_unit(unit, path, 'avoid', dry_run)
+            if dry_run:
+                continue
+            if why:
+                failed += 1
+                print(f'heavy-job: oom-avoid app: avoid en {unit} NO es efectivo: {why}', file=sys.stderr)
+            else:
+                marked[unit] = os.path.relpath(path, root)
+                report['applied'].append(unit)
+        if not dry_run:
+            oom_app_marker_save(marked)
+        return failed
+    if marked and oom_avoid_on() and running_jobs():
+        report['held'] = sorted(marked)       # a job that asked for avoid runs: its end takes it off, not this pass
+        return 0
+    keep = dict(marked)
+    for unit, rel in sorted(marked.items()):
+        path = os.path.join(root, rel) if root else ''
+        if not path or not os.path.isdir(path):
+            keep.pop(unit)
+            continue
+        why = oom_apply_unit(unit, path, 'none', dry_run)
+        if dry_run:
+            continue
+        if why:
+            failed += 1
+            print(f'heavy-job: oom-avoid app: none en {unit} NO es efectivo: {why}', file=sys.stderr)
+        else:
+            keep.pop(unit)
+            report['released'].append(unit)
+    if not dry_run:
+        oom_app_marker_save(keep)
+    return failed
+
+
+def cmd_oom_avoid_app_only(args):
+    """`oom-avoid apply --app-only`: what the app does when it comes back (`app-relaunch`) so that the mode does not wait
+    for the next watchdog pass. Mode `jobs`: nothing to do. Exit 1 when the preference does not hold or nothing matched."""
+    if session_settings()['oom_avoid_mode'] != 'app':
+        print('heavy-job: oom-avoid: nada que aplicar: oom_avoid_mode es jobs')
+        return 0
+    report = {}
+    failed = oom_app_reconcile(dry_run=args.dry_run, report=report)
+    state = report['state']
+    if state['effective_mode'] != 'app':
+        print(f'heavy-job: oom-avoid: {oom_app_blocked_text(state["blocked_by"])}')
+        for unit in report['released']:
+            print(f'{unit}: ManagedOOMPreference=none (lo puso el modo app)')
+        return 1 if failed else 0
+    for unit in report['applied']:
+        print(f'{unit}: ManagedOOMPreference=avoid, atributo {OOMD_AVOID_XATTR} presente (leído del cgroup)')
+    if not state['targets']:
+        print('heavy-job: oom-avoid: ninguna unidad de la app que proteger', file=sys.stderr)
+        return 1
+    if not report['applied'] and not failed and not args.dry_run:
+        print('heavy-job: oom-avoid: la app y el escritorio ya tenían la preferencia')
+    return 1 if failed else 0
 
 
 def oom_unit_state(unit, path, root):
@@ -3116,10 +3263,17 @@ OOM_STATUS_SCOPE_NOTE = f'Comprobado: {OOM_STATUS_CHECKED}. No comprobado: {OOM_
 
 
 def cmd_oom_avoid(args):
+    if args.app_only and args.action != 'apply':
+        print('heavy-job: oom-avoid: --app-only solo vale con `apply`', file=sys.stderr)
+        return 2
+    if args.action == 'apply' and args.app_only:
+        return cmd_oom_avoid_app_only(args)
     if args.action in ('apply', 'reset'):
         return 1 if oom_set('avoid' if args.action == 'apply' else 'none', dry_run=args.dry_run) else 0
     root = user_service_cgroup()
-    rows = [oom_unit_state(unit, path, root) for unit, path in oom_avoid_units(root)] if root else []
+    mode = oom_app_state(root)
+    listed = mode['targets'] if mode['mode'] == 'app' else (oom_avoid_units(root) if root else [])
+    rows = [oom_unit_state(unit, path, root) for unit, path in listed] if root else []
     groups = app_cgroups(root) if root else []
     unmatched = [{'unit': g['unit'], 'rel': g['rel'], 'role': g['role'], 'processes': len(g['app_procs']),
                   'current_kib': g['current_kib']} for g in groups if g['app_procs'] and not g['glob']]
@@ -3127,7 +3281,8 @@ def cmd_oom_avoid(args):
             'app_cgroups': [{'unit': g['unit'], 'role': g['role'], 'by': g['by'], 'processes': len(g['procs']),
                              'current_kib': g['current_kib']} for g in groups], 'unmatched': unmatched,
             'applied': os.path.exists(os.path.join(state_dir(), OOM_AVOID_MARKER)), 'job_scopes': job_scopes(),
-            'jobs_running': running_jobs()}
+            'jobs_running': running_jobs(), 'mode': mode['mode'], 'effective_mode': mode['effective_mode'],
+            'blocked_by': mode['blocked_by']}
     # the same two sentences the text prints under «efectivo: sí»; `shown` says whether the text prints them now
     data['scope'] = {'checked': OOM_STATUS_CHECKED, 'not_checked': OOM_STATUS_NOT_CHECKED,
                      'shown': any(row['effective'] for row in rows)}
@@ -3137,6 +3292,11 @@ def cmd_oom_avoid(args):
     print(f'Política: oom_avoid {"activado" if data["enabled"] else "desactivado (por defecto)"}: '
           + ('run y hold piden avoid mientras su trabajo corre en su scope y lo quitan cuando no queda ninguno.'
              if data['enabled'] else 'nadie cambia ManagedOOMPreference salvo `heavy-job oom-avoid apply` a mano.'))
+    if mode['mode'] == 'app':
+        print('Modo app (oom_avoid_mode): la app y el escritorio llevan avoid también sin trabajos, mientras ninguna '
+              'sesión viva dentro de la app.')
+        if mode['blocked_by']:
+            print(f'  {oom_app_blocked_text(mode["blocked_by"])}.')
     if not root:
         print('No encuentro el cgroup del servicio del usuario (user@<uid>.service).')
         return 0
@@ -6910,6 +7070,9 @@ def build_parser():
                                    'elige oomd. Para probarlo, `apply` mientras hay un trabajo o con `oom_avoid` activado.',
                        formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument('action', choices=('status', 'apply', 'reset'), nargs='?', default='status')
+    p.add_argument('--app-only', action='store_true',
+                   help='con `apply`: aplicar solo lo que pide oom_avoid_mode=app (la app y el escritorio, nada si hay '
+                        'una sesión dentro de la app); con el modo jobs no hace nada. Lo llama app-relaunch al volver la app')
     p.add_argument('--dry-run', action='store_true', help='imprimir las órdenes de systemctl sin ejecutarlas')
     p.add_argument('--json', action='store_true')
     p = sub.add_parser('session-scope', help='cada sesión de la app en un scope propio (session_scopes, desactivado por defecto)',
