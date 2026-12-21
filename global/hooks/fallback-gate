@@ -529,24 +529,45 @@ def switch_message(tool, tool_input):
     return bool(account) and isinstance(text, str) and text.lstrip().startswith(account)
 
 
-def switch_task(prompt):
-    """Whether the prompt is an app task at work on an account switch: the one that resumes the sessions, or the one
-    that wakes supervisors while a switch waits for its rescue. Both tasks belong to `account-switch`, which says
-    their ids and whether a rescue is due. Any doubt answers False: the prompt is then held as any other."""
+def switch_task_name(prompt):
+    """'resume' or 'revive' when the prompt is an app task at work on an account switch: the one that resumes the
+    sessions, or the one that wakes supervisors while a switch waits for its rescue. Both tasks belong to
+    `account-switch`, which says their ids and whether a rescue is due. Any doubt answers '': the prompt is then held
+    as any other."""
     match = SCHEDULED_TASK.match(prompt)
     if not match:
-        return False
+        return ''
     path = reader.account_switch_path()
     if not os.path.isfile(path):
-        return False
+        return ''
     try:
         switch = reader.load_account_switch(path)
         if match.group(1) == switch.TASK_ID:
-            return True
-        return match.group(1) == switch.REVIVE_TASK_ID and switch.rescue_due() is not None
+            return 'resume'
+        if match.group(1) == switch.REVIVE_TASK_ID and switch.rescue_due() is not None:
+            return 'revive'
     except Exception:
         log_exception()
-        return False
+    return ''
+
+
+def switch_task(prompt):
+    """Whether the prompt is one of the account-switch tasks at work on a switch."""
+    return bool(switch_task_name(prompt))
+
+
+def remember_switch_task(payload):
+    """A prompt given outside any episode may name the resume task or the revive task on a rescue; if the episode
+    enters before the turn's first call, that session is still the switch's (no notice and no budget). Keep the task
+    identity in the session record until the episode marks the turn."""
+    prompt = payload.get('prompt')
+    if not isinstance(prompt, str):
+        return
+    task = switch_task_name(prompt.lstrip())
+    if not task:
+        return
+    with session_store(payload.get('session_id') or 'unknown') as record:
+        record['switch_pending'] = task
 
 
 def is_human(payload, account):
@@ -567,8 +588,8 @@ def session_name(session):
 
 
 @contextmanager
-def session_record(session, episode):
-    """One locked per-session record; a new episode starts with no notice, calls or watcher markers."""
+def session_store(session):
+    """One locked per-session record: a yield of the mutable record, saved atomically at exit."""
     directory = os.path.join(paths.state_dir(), 'sessions')
     os.makedirs(directory, mode=0o700, exist_ok=True)
     path = SIG.record_path(session)
@@ -581,9 +602,7 @@ def session_record(session, episode):
                 if not isinstance(record, dict):
                     raise ValueError('session record is not an object')
             except FileNotFoundError:
-                record = None
-            if not record or record.get('episode') != episode:
-                record = {'episode': episode, 'noticed': False, 'calls': 0, 'markers': []}
+                record = {}
             yield record
             fd, temporary = tempfile.mkstemp(dir=directory, prefix='.session-', suffix='.tmp')
             try:
@@ -600,6 +619,20 @@ def session_record(session, episode):
                 raise
         finally:
             fcntl.flock(lock, fcntl.LOCK_UN)
+
+
+@contextmanager
+def session_record(session, episode):
+    """One locked per-session record; a new episode starts with no notice, calls or watcher markers, keeping only a
+    switch task remembered from a prompt that arrived before the episode."""
+    with session_store(session) as record:
+        if not record or record.get('episode') != episode:
+            pending = record.get('switch_pending')
+            record.clear()
+            record.update({'episode': episode, 'noticed': False, 'calls': 0, 'markers': []})
+            if isinstance(pending, str) and pending:
+                record['switch_pending'] = pending
+        yield record
 
 
 def journal(payload, episode, now):
@@ -700,6 +733,7 @@ def prompt_decision(payload, cfg, current, now):
         # Its turn resumes every session the switch stopped: no notice in the middle and no hand-off budget.
         with session_record(session, episode) as record:
             record.update(noticed=True, calls=0, switch=True)
+            record.pop('switch_pending', None)
         return
     # The signal in the prompt's text first, then the one in the output file a task notice names: both open the
     # turn once per signal and start its budget again.
@@ -713,6 +747,7 @@ def prompt_decision(payload, cfg, current, now):
             if marker not in markers:
                 markers.append(marker)
                 record.update(calls=0, switch=False)   # a signal starts a turn: the budget begins again
+                record.pop('switch_pending', None)
                 return
     if any(stripped.startswith(prefix) for prefix in cfg['held_prompt_prefixes']) or not is_human(payload, account):
         journal(payload, episode, now)
@@ -721,6 +756,7 @@ def prompt_decision(payload, cfg, current, now):
         return
     with session_record(session, episode) as record:
         record.update(noticed=True, calls=0, switch=False)
+        record.pop('switch_pending', None)
     emit({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
                                  'additionalContext': TYPED_CONTEXT + ' ' + extra_sentence(current)}})
 
@@ -918,11 +954,14 @@ def desktop_decision(payload, cfg, current):
     if operation_in_progress(payload, cfg):
         return   # nothing in progress is cut in halves; a delegation tool was already refused above
     with session_record(session, episode) as record:
+        if record.pop('switch_pending', None):
+            record.update(noticed=True, calls=0, switch=True)
+            return
+        if record.get('switch'):
+            return
         if not record.get('noticed'):
             record.update(noticed=True, calls=0)
             deny(notice_text(current))
-            return
-        if record.get('switch'):
             return
         if record.get('calls', 0) >= cfg['handoff_max_calls']:
             if allowed_after_cap(tool, tool_input):
@@ -1590,6 +1629,8 @@ def main():
         if not usable_fallback(current, now, session):
             if event == 'UserPromptSubmit':
                 cold_start_stopped_task_decision(payload, now)
+                if not RESERVE_PROCESS:
+                    remember_switch_task(payload)
             return
         if plan_project(session_cwd(payload), cfg):
             return
