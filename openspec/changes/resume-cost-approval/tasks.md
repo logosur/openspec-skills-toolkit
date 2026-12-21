@@ -101,8 +101,8 @@ runs (`fallback-mode run add`), one task group per run, reviewed by the supervis
     a ratio near 1 for sessions idle more than an hour and well below 1 for the rest points to cause 2; a constant gap of
     about the shared prefix on every session points to cause 1. Then decide whether the estimator needs a rule for
     a shared warm prefix, or the replay only needs one definition on both sides.
-- [ ] 8.2 Affected tests and full suite in the cloud; catalog validation.
-- [ ] 8.3 Integrate after `fix/cold-wake-budget`. Install in the order of D12: first the piece enabled in the private
+- [x] 8.2 Affected tests and full suite in the cloud; catalog validation.
+- [x] 8.3 Integrate after `fix/cold-wake-budget`. Install in the order of D12: first the piece enabled in the private
   override and `admit` wired into revive and the gate, then the rule and skill texts. Remove the interim drop-in and
   reload; check the environment and a dry run of `session-nudge` (R «…interim hold…»). Keep `revive_max_per_pass` and
   `low_cap_plans` unless he says otherwise.

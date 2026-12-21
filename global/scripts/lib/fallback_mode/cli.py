@@ -20,6 +20,7 @@ from . import decide as D
 from . import notify as N
 from . import paths, plan, provider, reader, redact as R, runs
 from . import state as S
+from . import opencode as OC
 
 OK, FAILED, USAGE, REFUSED = 0, 1, 2, 3
 MAX_FORCE_S = 30 * 60
@@ -105,7 +106,7 @@ def cmd_tick(args, cfg, now):
                     # a provider waiting out a latch, or (in a `providers` chain) unconfigured or without its
                     # credential, is not asked
                     if entry['status'] == 'latched' or (C.explicit(cfg) and entry['status'] in (
-                            'not_configured', 'no_credential', 'no_base_url')):
+                            'not_configured', 'no_credential', 'no_base_url', 'no_engine')):
                         continue
                     oks[entry['name']] = provider.check(C.for_provider(cfg, entry['name']))['ok']
                     probed = True
@@ -118,8 +119,12 @@ def cmd_tick(args, cfg, now):
 
             if decision['event'] == 'enter':
                 S.note_episode(decision['episode'], now)
+            # The version of each opencode client is read here (and by `doctor`), only when its file changed; `status`
+            # shows what was kept and starts nothing.
+            versions = provider.engine_versions(cfg, prev.get('engine_versions')) if C.active(cfg) \
+                else prev.get('engine_versions')
             new = dict(decision, provider_ok=provider_ok, provider_notified_episode=notified,
-                       provider_oks=(oks or None) if C.explicit(cfg) else None)
+                       provider_oks=(oks or None) if C.explicit(cfg) else None, engine_versions=versions)
             new.update(provider_latch=S.latch(prev), run_fail_streak=prev.get('run_fail_streak'),
                        provider_latches={name: value for name, value in S.latches(prev).items()
                                          if name != S.DEFAULT_PROVIDER} or None,
@@ -127,7 +132,7 @@ def cmd_tick(args, cfg, now):
             if episode_over:
                 S.clear_latches(new)
                 S.clear_streaks(new)
-            for key in ('provider_oks', 'provider_latches', 'provider_streaks'):
+            for key in ('provider_oks', 'provider_latches', 'provider_streaks', 'engine_versions'):
                 if not new.get(key):
                     new.pop(key, None)   # a single provider keeps the state exactly as it always was
             S.write(new, now)
@@ -167,9 +172,44 @@ def provider_rows(cfg: dict, st: dict, now: float) -> list[dict]:
     entries = chain.states(cfg, st, now)
     if C.explicit(cfg):
         entries = chain.mark_rejected(entries, chain.rejected_providers())
-    return [{'name': entry['name'], 'status': entry['status'], 'state': chain.describe(entry, stamp),
+    rows = [{'name': entry['name'], 'status': entry['status'], 'state': chain.describe(entry, stamp),
              'since': (entry['latch'] or {}).get('since'), 'retry': (entry['latch'] or {}).get('until'),
              'why': entry['why']} for entry in entries]
+    for row, entry in zip(rows, entries):
+        if C.engine_of(entry['provider']) == 'opencode':
+            row.update(engine_row(entry['provider'], st))
+    return rows
+
+
+def engine_row(entry: dict, st: dict) -> dict:
+    """What `status` says of an opencode provider: the engine, the model(s), the binary and the version the tick read
+    (None until it did, or when the file has changed since). Nothing is started here: the binary is only looked for and
+    its file only examined."""
+    path = C.opencode_binary(entry)[0]
+    kept = (st.get('engine_versions') or {}).get(entry['name']) if isinstance(st.get('engine_versions'), dict) else None
+    version = None
+    if path and isinstance(kept, dict):
+        try:
+            info = os.stat(os.path.realpath(path))
+            if (kept.get('path'), kept.get('size'), kept.get('mtime_ns')) == (
+                    os.path.realpath(path), info.st_size, info.st_mtime_ns):
+                version = kept.get('version')
+        except OSError:
+            pass
+    return {'engine': 'opencode', 'model': entry.get('model') or None, 'model_small': entry.get('model_small') or None,
+            'binary': path, 'version': version, 'tested_version': OC.TESTED_VERSION}
+
+
+def engine_text(row: dict) -> str:
+    """The short phrase of `engine_row` for the status line."""
+    if row.get('engine') != 'opencode':
+        return ''
+    version = row.get('version')
+    text = f'opencode, model {row.get("model") or "none"}, binary {row.get("binary") or "not found"}, ' \
+           f'version {version or "not read yet"}'
+    if version and version != row.get('tested_version'):
+        text += f' (tested with {row.get("tested_version")})'
+    return text
 
 
 def provider_waiting(cfg: dict, st: dict, now: float) -> bool:
@@ -278,7 +318,9 @@ def status_line(s: dict) -> str:
                                     ('no provider usable' if s['provider_chain'] else 'NOT answering')))
     parts += [credential_text(row) for row in S.rejections(rejected)]
     if s['provider_chain']:
-        parts.append('providers in order: ' + ' | '.join(f'{row["name"]} {row["state"]}' for row in s['providers']))
+        parts.append('providers in order: ' + ' | '.join(
+            f'{row["name"]} {row["state"]}' + (f' [{engine_text(row)}]' if engine_text(row) else '')
+            for row in s['providers']))
         if s['provider_ignored']:
             parts.append('the `provider` setting is ignored: `providers` is set')
         if s['provider_waiting']:
@@ -325,7 +367,8 @@ def systemctl(*argv):
 
 def provider_credential_checks(pcfg: dict, report) -> None:
     """The base URL and credential checks of one provider (`pcfg` is `config.for_provider`'s); `report` prints a line."""
-    info = C.base_url_info(pcfg['provider'])
+    opencode = C.engine_of(pcfg['provider']) == 'opencode'
+    info = C.base_url_info(pcfg['provider'], keep_v1=opencode)
     if info['variable']:
         # The URL is not a secret, but where it comes from is said by the variable's name, never by a value.
         report(bool(info['url']), (f'provider base URL configured, read from the variable {info["variable"]} of the '
@@ -375,7 +418,10 @@ def provider_credential_checks(pcfg: dict, report) -> None:
                           + (f' (variable {token_env})' if token_env else ''), fails=False)
         else:
             report(True, 'the credential resolves' + (f' from variable {token_env}' if token_env else ''))
-            if token_env:
+            if token_env and opencode:
+                # The client's configuration names its own variable, whatever the file calls the line.
+                report(True, f'the opencode client receives the credential as {OC.KEY_ENV}')
+            elif token_env:
                 # The name the launcher gives it, computed as the launcher computes it: the CLI reads no other.
                 cli_env = R.cli_token_env(pcfg)
                 report(cli_env in R.CLI_CREDENTIAL_VARS,
@@ -390,6 +436,24 @@ def chain_report(name: str, report):
     def line(ok, text, fails=True):
         report(ok, f'[{name}] {text}', fails=False)
     return line
+
+
+def engine_report(entry: dict, line) -> None:
+    """The `doctor` lines of an opencode provider that has a binary: the engine, model and binary, the version read now
+    (a private home and a time limit; the tick keeps one for `status`), and a warning for a version other than the one
+    the engine was tested with. A missing binary is the `no_engine` line already. Never a failure of its own."""
+    path = C.opencode_binary(entry)[0]
+    if path is None:
+        return
+    found = provider.read_version(os.path.realpath(path))
+    version = found['version']
+    line(True, f'opencode engine: model {entry.get("model") or "none"}, binary {path}, '
+               f'version {version or "not read"}')
+    if version is None:
+        line(False, f'the opencode version could not be read: {found["problem"]}', fails=False)
+    elif version != OC.TESTED_VERSION:
+        line(False, f'the opencode version is {version}, not the tested {OC.TESTED_VERSION}: event shapes and the '
+                    'configuration may differ', fails=False)
 
 
 def cmd_doctor(args, cfg, now):
@@ -452,6 +516,8 @@ def cmd_doctor(args, cfg, now):
                 line(False, f'no credential, skipped: {entry["why"]}', fails=False)
             elif entry['status'] == 'no_base_url':
                 line(False, f'no base URL, skipped: {entry["why"]}', fails=False)
+            elif entry['status'] == 'no_engine':
+                line(False, f'no engine, skipped: {entry["why"]}', fails=False)
             elif entry['status'] == 'not_configured':
                 line(False, 'not configured (it needs a base URL and a model)', fails=False)
             elif health:
@@ -460,7 +526,9 @@ def cmd_doctor(args, cfg, now):
                      fails=False)
             else:
                 line(True, 'health URL not configured: known by its runs')
-            if entry['status'] not in ('no_credential', 'no_base_url', 'not_configured') \
+            if C.engine_of(entry['provider']) == 'opencode':
+                engine_report(entry['provider'], line)
+            if entry['status'] not in ('no_credential', 'no_base_url', 'no_engine', 'not_configured') \
                     and entry['name'] not in rejecting \
                     and (answering is None or answering or not needed):
                 usable.append(entry['name'])
@@ -595,7 +663,7 @@ def prepare_immediate_run(cfg, now):
         probed = False
         for entry in chain.states(cfg, new, now):
             if entry['status'] == 'latched' or (C.explicit(cfg) and entry['status'] in (
-                    'not_configured', 'no_credential', 'no_base_url')):
+                    'not_configured', 'no_credential', 'no_base_url', 'no_engine')):
                 continue
             oks[entry['name']] = provider.check(C.for_provider(cfg, entry['name']))['ok']
             probed = True
@@ -664,6 +732,8 @@ def cmd_run(args, cfg, now):
                 served = runs.provider_text(result)
                 if served:
                     print(f'  {served}')
+                if runs.usage_text(result):
+                    print(f'  {runs.usage_text(result)}')
             return OK
         if args.run_command == 'stop':
             data = runs.stop(args.id, now)

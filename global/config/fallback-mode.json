@@ -29,6 +29,16 @@
       "base_url_env": ""
     },
     "start_wait_s": 4,
+    "engine": "claude",
+    "wire": "",
+    "limit": {
+      "context": 0,
+      "output": 0
+    },
+    "start_s": 60,
+    "stall_s": 900,
+    "binary": "",
+    "ripgrep": "",
     "credit_refusal_pattern": {
       "statuses": [
         402

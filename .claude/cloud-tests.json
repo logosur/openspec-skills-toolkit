@@ -24,6 +24,11 @@
       "timeout_min": 60,
       "equivalent_to": "nothing local: a load test that fills every core on purpose and refuses to run outside a cloud session"
     },
+    "opencode-stall-probe": {
+      "command": "bash scripts/cloud/setup.sh && bash scripts/cloud/opencode-stall-probe.sh",
+      "timeout_min": 30,
+      "equivalent_to": "nothing local: installs the pinned opencode release into a temporary prefix and counts the stalled starts of `opencode run` in 20 starts quiet and 20 loaded, with the network open and none (task 0.6 of fallback-opencode-engine); it fills every core on purpose and refuses to run outside a cloud session; not a gate"
+    },
     "android-probe": {
       "command": "bash scripts/cloud/android-probe.sh",
       "timeout_min": 75,

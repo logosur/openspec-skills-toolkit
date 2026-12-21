@@ -12,7 +12,24 @@ Tools for Claude Code cloud sessions (claude.ai/code). They belong to this repos
 | `oomd-probe.py` | Read-only: prints whether the session has a user systemd manager, `/proc/pressure/memory` and `systemd-oomd` (`oomctl dump`); creates no memory pressure. Exit 0 whatever it finds, 3 when it could not measure. Not a gate (suite `oomd-probe`). |
 | `full-suite.sh` | The `full` suite: the validator, the privacy check, the toolkit's `discover` tests (in parallel shards, one per core; `FULL_SUITE_SHARDS=1` for series) and `examples/override-full/try.sh`. Runs every step and ends with a `tests/failures/errors` summary line, after the seconds each step took. |
 | `suite_shards.py` | The sharded `discover` step: `plan` splits the test files under `scripts/toolkit/tests` into balanced shards (by number of test methods) and verifies each file is in exactly one; `run` runs each shard in its own process with its own HOME and TMPDIR, kills one that overstays `--timeout` and names it, prints the shards' output one after another and fails when the shards ran another number of tests than `discover` finds. |
+| `opencode-stall-probe.py` | **Cloud runner only, never a developer's machine.** Task 0.6 of `fallback-opencode-engine`: counts the starts of `opencode run` that print nothing within 20 s (the stall of fact F16) and the longest time to the first line, in 20 starts on a quiet machine and 20 under one CPU burner per core, with the network open and, with `--network none`, inside `bwrap --unshare-net`. Bounded (about 10 minutes at most), own process groups, kills what it started. Exit 1 when the quiet phase stalls more than once in twenty. |
+| `opencode-stall-probe.sh` | The `opencode-stall-probe` suite (`cloud-tests request --suite opencode-stall-probe`): refuses to run outside a cloud session (exit 2), installs `opencode-ai` at the pinned release (`OPENCODE_VERSION`, 1.19.6, the one the probes used) into a temporary prefix, checks bubblewrap and the reported version (exit 97 when it cannot), and runs `opencode-stall-probe.py --network both` under a hard time limit (`OPENCODE_PROBE_LIMIT_S`, 900 s). Task 0.6 of `fallback-opencode-engine`; not a gate. |
 | `setup.sh` | Setup of this repository's cloud suites (`.claude/cloud-tests.json`): installs `socat`, `sqlite3`, `zstd`, `bubblewrap` and PyYAML only when missing; exits 97 when it cannot. |
+
+## The opencode stall probe
+
+```bash
+~/.claude/scripts/cloud-tests request --suite opencode-stall-probe       # the cloud suite: installs the pinned opencode itself
+python3 scripts/cloud/opencode-stall-probe.py --opencode "$(command -v opencode)" --network both   # by hand, in a cloud runner
+```
+
+By hand, run it in a cloud runner that has opencode installed and bubblewrap (`--network none` and `both` need it); stop at the
+first sign of trouble with Ctrl-C, which kills everything it started. It prints one line per start and a `SUMMARY` per
+phase. The four phases (quiet and loaded, network open and none) matter because on 2026-12-21 the stall was traced to
+opencode's background install of its plugin package, which needs the internet: with a route out the stall was frequent
+once a run lasted more than about ten seconds, with no route out (or only the fallback relay) it never showed. Paste the
+four summaries into `openspec/changes/fallback-opencode-engine/design.md` (fact F16) and tick task 0.6 only when the quiet
+phases stall at most once in twenty.
 
 ## Android build preset
 

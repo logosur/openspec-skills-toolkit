@@ -49,6 +49,7 @@ from fallback_mode import chain as CH  # noqa: E402
 from fallback_mode import config as C  # noqa: E402
 from fallback_mode import decide as D  # noqa: E402
 from fallback_mode import notify as N  # noqa: E402
+from fallback_mode import opencode as OC  # noqa: E402
 from fallback_mode import paths  # noqa: E402
 from fallback_mode import plan as PLAN  # noqa: E402
 from fallback_mode import cli as CLI  # noqa: E402
@@ -12089,6 +12090,54 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         self.assertEqual(out.returncode, 2)
         self.assertIn('default', out.stderr)
 
+    def opencode_chain_config(self, first='opencode'):
+        """`chain_config` with alpha on the opencode engine (a stand-in binary) and beta on the Claude CLI."""
+        entries = self.chain_config()
+        entries[0].update(engine=first, binary=self.stub('opencode-stand-in'))
+        self.set_config({'enabled': True, 'providers': entries})
+
+    def test_opencode_launcher_named_provider_of_that_engine_exits_3_and_starts_nothing(self):
+        self.opencode_chain_config()
+        out = self.run_launcher('-p', 'hi', '--provider', 'alpha')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn("'alpha'", out.stderr)
+        self.assertIn('queued runs only', out.stderr)
+        self.assertFalse(os.path.exists(self.output))   # the CLI never started
+
+    def test_opencode_launcher_an_unknown_engine_is_never_served_by_the_cli_either(self):
+        self.opencode_chain_config(first='other')
+        out = self.run_launcher('-p', 'hi', '--provider', 'alpha')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn("'other'", out.stderr)
+        self.assertFalse(os.path.exists(self.output))
+
+    def test_opencode_launcher_without_a_name_passes_over_the_provider_of_that_engine(self):
+        self.opencode_chain_config()
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        call = self.fake_call()
+        self.assertEqual(call['argv'][:2], ['--model', 'beta:big'])   # alpha is first in the list and usable, but not Claude's
+        self.assertTrue(call['env']['ANTHROPIC_BASE_URL'].endswith('/beta'))
+        self.assertNotIn('synthetic-alpha-credential', json.dumps(call))
+
+    def test_opencode_launcher_with_only_providers_of_that_engine_nothing_is_usable_for_a_session(self):
+        entries = self.chain_config()
+        for entry in entries:
+            entry.update(engine='opencode', binary=self.stub('opencode-stand-in'))
+        self.set_config({'enabled': True, 'providers': entries})
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn('no reserve provider is usable now', out.stderr)
+        self.assertFalse(os.path.exists(self.output))
+
+    def test_opencode_launcher_the_single_provider_setting_with_that_engine_is_refused(self):
+        self.patch_config({'provider': {'engine': 'opencode', 'binary': self.stub('opencode-stand-in')}})
+        for args in (('-p', 'hi'), ('-p', 'hi', '--provider', 'default')):
+            out = self.run_launcher(*args)
+            self.assertEqual(out.returncode, 3, args)
+            self.assertIn('queued runs only', out.stderr)
+        self.assertFalse(os.path.exists(self.output))
+
 
     def env_file(self, name, url=None, token='synthetic-gw-credential'):
         """An env file with the credential line and, when `url` is not None, the URL line."""
@@ -12163,6 +12212,1882 @@ class ProviderChainRedactTests(Base):
             self.assertIsNone(RED.token_file(cfg))   # an unknown name selects nothing: no token is ever guessed
         with mock.patch.dict(os.environ, {RED.PROVIDER_VAR: 'beta'}):
             self.assertIsNone(RED.token_file(cfg))   # outside a reserve process the variable means nothing
+
+
+class OpencodeConfigTests(Base):
+    """OE1: the `engine` fields of a provider entry, and an engine that is not known never turning into the default."""
+
+    FIELDS = ('engine', 'wire', 'limit', 'start_s', 'stall_s', 'binary', 'ripgrep')
+
+    def entry(self, name='alpha', **over):
+        return dict({'name': name, 'base_url': f'https://{name}.example/v1', 'model': f'{name}:model'}, **over)
+
+    def load_entry(self, **over):
+        self.set_config({'enabled': True, 'providers': [self.entry(**over)]})
+        return C.provider_named(C.load(), 'alpha')
+
+    def test_opencode_config_defaults_are_the_claude_engine_and_the_shipped_file_says_so(self):
+        default = C.DEFAULTS['provider']
+        self.assertEqual({key: default[key] for key in self.FIELDS},
+                         {'engine': 'claude', 'wire': '', 'limit': {'context': 0, 'output': 0}, 'start_s': 60,
+                          'stall_s': 900, 'binary': '', 'ripgrep': ''})
+        shipped = json.loads(CONFIG_FILE.read_text())['provider']
+        self.assertEqual({key: shipped[key] for key in self.FIELDS}, {key: default[key] for key in self.FIELDS})
+        entry = self.load_entry()   # an entry that names none of them
+        self.assertEqual({key: entry[key] for key in self.FIELDS}, {key: default[key] for key in self.FIELDS})
+        self.assertEqual((C.engine_of(entry), C.engine_problem(entry)), ('claude', None))
+
+    def test_opencode_config_every_field_of_an_entry_is_taken_as_written(self):
+        entry = self.load_entry(engine='opencode', wire='openai-compatible', limit={'context': 262144, 'output': 8192},
+                                start_s=30, stall_s=600, binary='/opt/synthetic/opencode', ripgrep='/opt/synthetic/rg')
+        self.assertEqual((entry['engine'], entry['wire'], entry['limit'], entry['start_s'], entry['stall_s'],
+                          entry['binary'], entry['ripgrep']),
+                         ('opencode', 'openai-compatible', {'context': 262144, 'output': 8192}, 30, 600,
+                          '/opt/synthetic/opencode', '/opt/synthetic/rg'))
+        self.assertEqual(C.engine_of(entry), 'opencode')
+
+    def test_opencode_config_a_partial_limit_keeps_the_other_number_unknown(self):
+        self.assertEqual(self.load_entry(engine='opencode', limit={'context': 1000})['limit'],
+                         {'context': 1000, 'output': 0})
+
+    def test_opencode_config_a_number_of_the_wrong_shape_is_unknown_or_the_default(self):
+        for key, default in (('start_s', 60), ('stall_s', 900)):
+            for bad in (0, -1, '30', True, None, [5]):
+                with self.subTest(key=key, bad=bad):
+                    self.assertEqual(self.load_entry(engine='opencode', **{key: bad})[key], default)
+        for bad in ({'context': -5, 'output': 1.5}, {'context': '9', 'output': True}, 'big', [1], None):
+            with self.subTest(limit=bad):
+                self.assertEqual(self.load_entry(engine='opencode', limit=bad)['limit'], {'context': 0, 'output': 0})
+
+    def test_opencode_config_an_unknown_engine_or_wire_is_kept_with_its_reason_never_the_default(self):
+        for written, shown in (('other', 'other'), ('OpenCode', 'OpenCode'), ('', ''), (5, '5'), (None, 'null'),
+                               (['opencode'], '["opencode"]'), (True, 'true')):
+            with self.subTest(engine=written):
+                entry = self.load_entry(engine=written)
+                self.assertEqual(entry['engine'], shown)
+                self.assertNotEqual(C.engine_of(entry), C.DEFAULT_ENGINE)
+                problem = C.engine_problem(entry)
+                self.assertIn(f'unknown engine {shown!r}', problem)
+                self.assertIn('claude, opencode', problem)
+        entry = self.load_entry(engine='opencode', wire='anthropic', binary=self.stub('opencode'))
+        self.assertEqual(entry['wire'], 'anthropic')
+        self.assertIn("unsupported wire 'anthropic'", C.engine_problem(entry))
+        entry = self.load_entry(engine='opencode', wire=7, binary=self.stub('opencode'))
+        self.assertIn("unsupported wire '7'", C.engine_problem(entry))
+
+    def test_opencode_config_the_wire_belongs_to_the_opencode_engine_only(self):
+        entry = self.load_entry(wire='anything')   # a Claude entry: today's behaviour, the field changes nothing
+        self.assertIsNone(C.engine_problem(entry))
+        for wire in ('', 'openai-compatible'):
+            entry = self.load_entry(engine='opencode', wire=wire, binary=self.stub('opencode'))
+            self.assertIsNone(C.engine_problem(entry), wire)
+
+    def test_opencode_config_the_single_provider_setting_keeps_the_engine_and_says_it_is_in_the_wrong_place(self):
+        self.set_config({'enabled': True, 'provider': {'base_url': 'https://one.example/v1', 'model': 'm:one',
+                                                       'engine': 'opencode', 'binary': self.stub('opencode')}})
+        cfg = C.load()
+        self.assertEqual(cfg['provider']['engine'], 'opencode')
+        self.assertIn('belongs in `providers`', C.engine_problem(cfg['provider'], explicit=False))
+        self.assertIsNone(C.engine_problem(cfg['provider'], explicit=True))   # the same entry in the list is fine
+
+    def test_opencode_config_the_binary_is_looked_for_where_the_entry_says_then_in_path_then_where_it_installs(self):
+        elsewhere = os.path.join(self.tmp, 'elsewhere')
+        os.makedirs(elsewhere)
+        with mock.patch.dict(os.environ, {'PATH': elsewhere}):
+            self.assertEqual(C.opencode_binary({'binary': ''}), (None, ['PATH', os.path.join(
+                self.home, '.opencode', 'bin', 'opencode')]))
+            installed = os.path.join(self.home, '.opencode', 'bin')
+            os.makedirs(installed)
+            path = os.path.join(installed, 'opencode')
+            for executable in (False, True):
+                with open(path, 'w') as fh:
+                    fh.write('#!/bin/sh\n')
+                os.chmod(path, 0o755 if executable else 0o644)
+                self.assertEqual(C.opencode_binary({})[0], path if executable else None, executable)
+            on_path = os.path.join(elsewhere, 'opencode')
+            with open(on_path, 'w') as fh:
+                fh.write('#!/bin/sh\n')
+            os.chmod(on_path, 0o755)
+            self.assertEqual(C.opencode_binary({}), (on_path, ['PATH']))
+            # a path the entry names is the only place looked at: a copy elsewhere does not hide a wrong path
+            wrong = os.path.join(self.tmp, 'no-such-opencode')
+            self.assertEqual(C.opencode_binary({'binary': wrong}), (None, [wrong]))
+            self.assertEqual(C.opencode_binary({'binary': on_path}), (on_path, [on_path]))
+            self.assertEqual(C.opencode_binary({'binary': os.path.dirname(on_path)})[0], None)   # not a file
+
+    def test_opencode_config_a_missing_binary_names_the_places_looked_at_and_starts_nothing(self):
+        marker = os.path.join(self.tmp, 'started')
+        wrong = self.stub('opencode-wrong', f'touch "{marker}"')
+        os.remove(wrong)
+        entry = self.load_entry(engine='opencode', binary=wrong)
+        self.assertEqual(C.engine_problem(entry), f'the opencode binary was not found (looked at {wrong})')
+        self.assertFalse(os.path.exists(marker))
+        self.stub('opencode-present', f'touch "{marker}"')
+        entry = self.load_entry(engine='opencode', binary=os.path.join(self.bin, 'opencode-present'))
+        self.assertIsNone(C.engine_problem(entry))
+        self.assertFalse(os.path.exists(marker))   # looking for the binary never runs it
+
+
+class OpencodeChainTests(ProviderChainRunBase):
+    """OE1 and OE2: a provider whose engine cannot run is skipped like one that is not configured."""
+
+    def missing(self):
+        return os.path.join(self.tmp, 'no-such-opencode')
+
+    def states_of(self, entries, stored=None):
+        self.set_config({'enabled': True, 'providers': entries})
+        cfg = C.load()
+        return cfg, CH.states(cfg, stored or {}, NOW)
+
+    def test_opencode_chain_statuses_of_an_unusable_engine_are_no_engine_with_the_reason(self):
+        cfg, entries = self.states_of([
+            self.entry('alpha', engine='other'), self.entry('beta', engine='opencode', binary=self.missing()),
+            self.entry('gamma', engine='opencode', wire='anthropic', binary=self.stub('opencode')),
+            self.entry('delta')])
+        by_name = {e['name']: e for e in entries}
+        self.assertEqual([by_name[n]['status'] for n in ('alpha', 'beta', 'gamma', 'delta')],
+                         ['no_engine', 'no_engine', 'no_engine', 'unknown'])
+        self.assertIn("unknown engine 'other'", by_name['alpha']['why'])
+        self.assertIn(self.missing(), by_name['beta']['why'])
+        self.assertIn("unsupported wire 'anthropic'", by_name['gamma']['why'])
+        for name in ('alpha', 'beta', 'gamma'):
+            self.assertEqual(CH.describe(by_name[name], str), 'no engine (skipped)')
+        self.assertEqual(CH.pick(cfg, {}, NOW)['name'], 'delta')
+
+    def test_opencode_chain_a_usable_opencode_entry_is_an_ordinary_one_to_the_chain(self):
+        cfg, entries = self.states_of([self.entry('alpha', engine='opencode', binary=self.stub('opencode')),
+                                       self.entry('beta')])
+        self.assertEqual([e['status'] for e in entries], ['unknown', 'unknown'])
+        self.assertEqual(CH.pick(cfg, {}, NOW)['name'], 'alpha')
+        self.assertEqual(C.engine_of(entries[0]['provider']), 'opencode')   # the entry's engine is kept, not dropped
+        self.assertEqual(CH.launchable(cfg, {}, NOW)['name'], 'beta')   # but a session opens the Claude CLI only
+
+    def test_opencode_chain_it_is_never_waiting_nor_blocked_for_want_of_an_engine(self):
+        cfg, entries = self.states_of([self.entry('alpha', engine='other'),
+                                       self.entry('beta', engine='opencode', binary=self.missing())])
+        self.assertFalse(CH.waiting(entries))   # skipped providers alone are not a wait for credit
+        self.assertFalse(CH.credential_blocked(entries))
+        self.assertIsNone(CH.pick(cfg, {}, NOW))
+        self.assertEqual(CH.summary_ok(cfg, {'alpha': False, 'beta': False}, 'previous'), 'previous')   # nothing probed counts
+
+    def test_opencode_chain_it_counts_as_not_configured_beside_a_provider_waiting_for_credit(self):
+        latch = {'since': NOW, 'until': NOW + 3600, 'reason': 'credit_refused'}
+        cfg, entries = self.states_of([self.entry('alpha', engine='other'), self.entry('beta')],
+                                      {'provider_latches': {'beta': latch}})
+        self.assertEqual([e['status'] for e in entries], ['no_engine', 'latched'])
+        self.assertTrue(CH.waiting(entries))
+        self.assertFalse(CH.credential_blocked(entries))
+        self.assertIsNone(CH.pick(cfg, {'provider_latches': {'beta': latch}}, NOW))
+        row = {'id': 'r1', 'status': 'pending', 'immediate': True}
+        self.assertIsNone(CH.dispatch_pick(cfg, {'provider_latches': {'beta': latch}}, [row], row, NOW, True, dict))
+
+    def test_opencode_chain_a_missing_credential_beside_it_still_ends_a_run_blocked(self):
+        cfg, entries = self.states_of([self.entry('alpha', engine='other'),
+                                       self.entry('beta', auth={'token_file': os.path.join(self.tmp, 'absent'),
+                                                                'token_env': 'RESERVE_TOKEN'})])
+        self.assertEqual([e['status'] for e in entries], ['no_engine', 'no_credential'])
+        self.assertTrue(CH.credential_blocked(entries))
+
+    def test_opencode_chain_the_summary_health_ignores_a_provider_without_an_engine(self):
+        cfg, entries = self.states_of([self.entry('alpha', engine='other'), self.entry('beta')])
+        self.assertIs(CH.summary_ok(cfg, {'alpha': True, 'beta': False}, True), False)   # alpha's value is not counted
+        self.assertIs(CH.summary_ok(cfg, {'alpha': True}, 'previous'), 'previous')
+
+    def test_opencode_chain_the_single_provider_setting_is_no_engine_and_never_picked(self):
+        self.set_config({'enabled': True, 'provider': {'base_url': 'https://one.example/v1', 'model': 'm:one',
+                                                       'engine': 'opencode', 'binary': self.stub('opencode')}})
+        cfg = C.load()
+        (entry,) = CH.states(cfg, {}, NOW)
+        self.assertEqual((entry['name'], entry['status']), ('default', 'no_engine'))
+        self.assertIn('belongs in `providers`', entry['why'])
+        self.assertIsNone(CH.pick(cfg, {}, NOW))   # the chain of one default used to always serve
+        status = self.status()
+        (row,) = status['providers']
+        self.assertEqual((row['status'], row['state']), ('no_engine', 'no engine (skipped)'))
+        self.assertIn('belongs in `providers`', row['why'])
+
+    def test_opencode_chain_an_unknown_engine_is_never_served_and_the_next_provider_serves_the_run(self):
+        self.chain('alpha', 'beta', alpha={'engine': 'other'})
+        self.serve()
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['beta'])   # no launcher is called for alpha
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['provider'], row['attempts'], row['refused_by']), ('done', 'beta', 0, []))
+        self.assertEqual(self.states()['alpha'], 'no engine (skipped)')
+        self.assertEqual(self.status()['providers'][0]['why'].split(' (')[0], "unknown engine 'other'")
+
+    def test_opencode_chain_a_missing_binary_skips_the_provider_without_a_latch_or_an_attempt(self):
+        self.chain('alpha', 'beta', alpha={'engine': 'opencode', 'binary': self.missing()})
+        self.serve()
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['beta'])
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['provider'], row['attempts']), ('done', 'beta', 0))
+        state = self.state()
+        self.assertNotIn('alpha', state.get('provider_latches') or {})
+        self.assertNotIn('alpha', state.get('provider_oks') or {})   # it is not even asked about its health
+
+    def test_opencode_chain_a_missing_binary_and_the_other_out_of_credit_leaves_the_run_pending_not_blocked(self):
+        self.chain('alpha', 'beta', alpha={'engine': 'opencode', 'binary': self.missing()})
+        self.serve(beta='credit')
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['beta'])
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason']), ('pending', 'credit_refused'))
+        self.assertNotIn('alpha', self.state()['provider_latches'])
+        self.assertTrue(self.status()['provider_waiting'])
+        self.tick(NOW + 10 * 60)   # the dispatcher ticks again: still waiting for beta, never ended as blocked
+        row = self.row(run_id)
+        self.assertEqual(row['status'], 'pending')
+        self.assertNotEqual(row.get('reason'), 'credential')
+        self.assertEqual(self.called(), ['beta'])
+
+    def test_opencode_chain_a_chain_with_no_opencode_entry_has_no_new_status_anywhere(self):
+        self.chain('alpha', 'beta')
+        self.assertEqual({e['status'] for e in CH.states(C.load(), {}, NOW)}, {'unknown'})
+        for entry in C.chain(C.load()):
+            self.assertEqual(C.engine_of(entry), 'claude')
+            self.assertIsNone(C.engine_problem(entry))
+
+
+OPENCODE_FIXTURES = REPO_ROOT / 'scripts/toolkit/tests/fixtures/opencode'
+
+
+def opencode_fixture(name):
+    """(lines, exit status) of one recorded run of `opencode run --pure --format json` (task 0.1)."""
+    lines = (OPENCODE_FIXTURES / f'{name}.jsonl').read_text().splitlines()
+    return lines, int((OPENCODE_FIXTURES / f'{name}.exit').read_text().strip())
+
+
+def opencode_event(kind, message='msg_1', **part):
+    return json.dumps({'type': kind, 'timestamp': 1, 'sessionID': 'ses_1', 'part': dict(part, messageID=message)})
+
+
+def opencode_step(message='msg_1', text=None, reason='stop', input=80, output=7, total=999999, cache=None, **extra):
+    """The events of one step: its start, an optional text and its end with `tokens`."""
+    lines = [opencode_event('step_start', message, type='step-start')]
+    if text is not None:
+        lines.append(opencode_event('text', message, type='text', text=text))
+    tokens = {'total': total, 'input': input, 'output': output, 'reasoning': 0, 'cache': cache or {'read': 0, 'write': 0}}
+    lines.append(opencode_event('step_finish', message, type='step-finish', reason=reason, tokens=tokens, **extra))
+    return lines
+
+
+class OpencodeAdapterTests(unittest.TestCase):
+    """OE10, OE11 and OE16 (adapter side): lines in, the result object the runner reads out."""
+
+    def usage(self, **over):
+        return dict({'input': 0, 'output': 0, 'reasoning': 0, 'cache_read': 0, 'cache_write': 0, 'steps': 0}, **over)
+
+    def test_opencode_adapter_a_reply_is_a_success_with_the_text_and_the_usage(self):
+        lines, status = opencode_fixture('reply')
+        self.assertEqual(OC.adapt(lines, status),
+                         {'type': 'result', 'subtype': 'success', 'is_error': False, 'result': 'Hello from the stand-in.',
+                          'usage': self.usage(input=80, output=7, steps=1), 'ignored_lines': 0})
+
+    def test_opencode_adapter_the_last_message_gives_the_text_and_every_step_gives_usage(self):
+        for name, text, steps in (('tool_ok', 'RESULT: done', 4), ('tool_fail', 'RESULT: could not finish', 3),
+                                  ('tool_denied', 'RESULT: refused', 3)):
+            with self.subTest(case=name):
+                lines, status = opencode_fixture(name)
+                result = OC.adapt(lines, status)
+                # a tool that failed, or was refused to the model, is not an error of the run
+                self.assertEqual((result['is_error'], result['subtype'], result['result']), (False, 'success', text))
+                self.assertEqual((result['usage']['steps'], result['usage']['input'], result['usage']['output']),
+                                 (steps, 80 * steps, 7 * steps))
+                self.assertNotIn('api_error_status', result)
+
+    def test_opencode_adapter_the_real_task_sums_the_parts_of_each_step_and_never_the_total(self):
+        lines, status = opencode_fixture('real_task')
+        result = OC.adapt(lines, status)
+        self.assertFalse(result['is_error'])
+        self.assertEqual(result['usage'], self.usage(input=7938, output=785, reasoning=516, cache_read=35072, steps=7))
+        self.assertTrue(result['result'].startswith('All 2 tests pass'))
+        self.assertTrue(result['result'].rstrip().splitlines()[-1].startswith('RESULT:'))
+
+    def test_opencode_adapter_a_401_and_a_402_carry_the_status_and_the_providers_own_error_type(self):
+        for name, status, kind, text in (('e401', 401, 'invalid_request_error', 'Invalid API key provided'),
+                                         ('e402', 402, 'insufficient_credit', 'Insufficient credit balance')):
+            with self.subTest(case=name):
+                lines, exit_status = opencode_fixture(name)
+                self.assertEqual(exit_status, 1)
+                self.assertEqual(OC.adapt(lines, exit_status),
+                                 {'type': 'result', 'subtype': 'error', 'is_error': True, 'api_error_status': status,
+                                  'api_error_type': kind, 'result': text, 'usage': None, 'ignored_lines': 0})
+                # an error event is an error whatever the exit status says
+                self.assertTrue(OC.adapt(lines, 0)['is_error'])
+
+    def test_opencode_adapter_a_429_that_ended_the_retries_is_an_error_with_that_status(self):
+        for name in ('e429_none', 'e429_retry5'):
+            with self.subTest(case=name):
+                lines, exit_status = opencode_fixture(name)
+                result = OC.adapt(lines, exit_status)
+                self.assertEqual((result['is_error'], result['api_error_status'], result['api_error_type']),
+                                 (True, 429, 'rate_limit_error'))
+
+    def test_opencode_adapter_the_result_object_is_what_the_runner_already_reads(self):
+        cfg = cfg_of()
+        for name, credit, credential in (('e402', True, False), ('e401', False, True), ('e429_none', False, False),
+                                         ('reply', False, False)):
+            with self.subTest(case=name):
+                lines, exit_status = opencode_fixture(name)
+                result = OC.adapt(lines, exit_status)
+                read = RUN.cli_result(json.dumps(result))
+                self.assertEqual(read, result)
+                self.assertEqual(RUN.credit_refused(read, cfg), credit)
+                self.assertEqual(RUN.credential_failure(exit_status, read, RUN.model_text('', read)), credential)
+        self.assertEqual(RUN.model_text('', RUN.cli_result(json.dumps(OC.adapt(*opencode_fixture('tool_ok'))))),
+                         'RESULT: done')
+
+    def test_opencode_adapter_text_of_the_model_or_of_a_tool_is_never_read_as_a_refusal(self):
+        lines = opencode_step('msg_1', text='402 insufficient credit, status 401, rate limit reached')
+        lines += [opencode_event('tool_use', 'msg_1', type='tool', tool='bash', state={
+            'status': 'completed', 'output': '{"statusCode": 402, "error": {"type": "insufficient_credit"}}',
+            'metadata': {'exit': 0}})]
+        result = OC.adapt(lines, 0)
+        self.assertEqual((result['is_error'], result['result']),
+                         (False, '402 insufficient credit, status 401, rate limit reached'))
+        self.assertNotIn('api_error_status', result)
+        self.assertNotIn('api_error_type', result)
+
+    def test_opencode_adapter_a_line_that_is_not_json_or_not_an_event_is_counted_and_ignored(self):
+        lines, status = opencode_fixture('tool_ok')
+        clean = OC.adapt(lines, status)
+        noisy = ['', 'not json at all', '[1, 2]', '5', 'null', '{"type": "mystery", "part": {}}', '{"no": "type"}',
+                 '{"type": 7}', '{"type": "text"', b'\xff\xfe broken bytes', '   ']
+        mixed = [lines[0], *lines[1:6], *noisy, *lines[6:]]
+        result = OC.adapt(mixed, status)
+        self.assertEqual(result['ignored_lines'], 9)   # the blank lines are no lines at all
+        self.assertEqual({k: v for k, v in result.items() if k != 'ignored_lines'},
+                         {k: v for k, v in clean.items() if k != 'ignored_lines'})
+
+    def test_opencode_adapter_a_known_event_with_no_part_or_a_part_of_the_wrong_shape_does_no_harm(self):
+        lines = ['{"type": "step_start"}', '{"type": "text", "part": "oops"}', '{"type": "text", "part": {"text": 5}}',
+                 '{"type": "step_finish", "part": {"reason": "stop", "tokens": "many"}}', '{"type": "tool_use"}',
+                 '{"type": "error"}']
+        result = OC.adapt(lines, 1)
+        self.assertEqual((result['is_error'], result['usage'], result['ignored_lines']), (True, None, 0))
+        self.assertEqual(result['result'], 'opencode reported an error (unknown)')
+
+    def test_opencode_adapter_a_stream_cut_before_its_final_step_is_an_error_even_with_exit_0(self):
+        lines, status = opencode_fixture('tool_ok')
+        for keep, why in ((3, 'after a tool event'), (4, 'after a step that went on to a tool'), (1, 'after a start'),
+                          (0, 'with no line at all')):
+            with self.subTest(why):
+                result = OC.adapt(lines[:keep], 0)
+                self.assertEqual((result['is_error'], result['result']), (True, 'opencode ended without a final step'))
+                self.assertNotIn('api_error_status', result)
+        result = OC.adapt(lines[:-1], 0)   # the last step started and wrote its text, but never ended
+        self.assertTrue(result['is_error'])
+        self.assertEqual(result['usage']['steps'], 3)   # what was paid for before the cut still counts
+
+    def test_opencode_adapter_a_step_that_ended_for_another_reason_than_stop_is_not_a_final_one(self):
+        for reason in ('length', 'tool-calls', 'error', None):
+            with self.subTest(reason=reason):
+                result = OC.adapt(opencode_step(text='partial', reason=reason), 0)
+                self.assertTrue(result['is_error'])
+        self.assertFalse(OC.adapt(opencode_step(text='whole'), 0)['is_error'])
+
+    def test_opencode_adapter_a_step_that_starts_after_the_final_one_makes_the_stream_unfinished(self):
+        lines = opencode_step('msg_1', text='first') + [opencode_event('step_start', 'msg_2', type='step-start')]
+        self.assertTrue(OC.adapt(lines, 0)['is_error'])
+
+    def test_opencode_adapter_a_failed_exit_without_an_error_event_names_the_status(self):
+        lines = opencode_step(text='done')
+        result = OC.adapt(lines, 3)
+        self.assertEqual((result['is_error'], result['result']), (True, 'opencode exited with status 3 and no error event'))
+        self.assertEqual(OC.adapt(lines, None)['result'], 'opencode was stopped before it finished')
+
+    def test_opencode_adapter_a_stall_is_an_error_that_says_which_limit_was_reached(self):
+        lines = opencode_step('msg_1', text='thinking', reason='tool-calls')
+        start = OC.adapt([], None, stalled='start', limit_s=2)
+        self.assertEqual((start['is_error'], start['result']),
+                         (True, 'opencode stalled at the start: no output line within 2 s of the start'))
+        later = OC.adapt(lines, None, stalled='stall', limit_s=900)
+        self.assertEqual(later['result'], 'opencode stalled: no output line for 900 s after the last one')
+        self.assertEqual(later['usage']['steps'], 1)
+        self.assertTrue(OC.adapt(opencode_step(text='whole'), 0, stalled='stall', limit_s=5)['is_error'])
+        self.assertEqual(OC.adapt([], None, stalled='other')['result'], 'opencode was stopped before it finished')
+
+    def test_opencode_adapter_only_the_last_message_gives_the_text(self):
+        lines = opencode_step('msg_1', text='Let me look.', reason='tool-calls') + opencode_step('msg_2', text='All done.')
+        self.assertEqual(OC.adapt(lines, 0)['result'], 'All done.')
+        lines = opencode_step('msg_1', text='Earlier words.', reason='tool-calls') + opencode_step('msg_2')
+        self.assertEqual(OC.adapt(lines, 0)['result'], '')   # the last message wrote nothing: not the one before
+        two_parts = [opencode_event('step_start', 'msg_3', type='step-start'),
+                     opencode_event('text', 'msg_3', type='text', text='one'),
+                     opencode_event('text', 'msg_3', type='text', text='two'),
+                     opencode_event('step_finish', 'msg_3', type='step-finish', reason='stop')]
+        self.assertEqual(OC.adapt(two_parts, 0)['result'], 'one\ntwo')
+
+    def test_opencode_adapter_the_text_kept_is_the_end_of_a_very_long_message(self):
+        body = 'x' * (OC.TEXT_MAX + 5000)
+        result = OC.adapt(opencode_step(text=body + '\nRESULT: done'), 0)
+        self.assertEqual(len(result['result']), OC.TEXT_MAX)
+        self.assertTrue(result['result'].endswith('\nRESULT: done'))
+
+    def test_opencode_adapter_an_error_event_reads_its_fields_whatever_their_shape(self):
+        def error(**error_fields):
+            return OC.adapt([json.dumps({'type': 'error', 'error': error_fields})], 1)
+        full = error(name='APIError', data={'message': 'Too many', 'statusCode': '429', 'responseBody': {
+            'error': {'type': 'rate_limit_error'}}})
+        self.assertEqual((full['api_error_status'], full['api_error_type'], full['result']),
+                         (429, 'rate_limit_error', 'Too many'))
+        for body in ('not json', '{"error": "plain text"}', '[1]', 7, None, '{"error": {"type": ""}}'):
+            with self.subTest(body=body):
+                self.assertNotIn('api_error_type', error(name='APIError', data={'message': 'm', 'responseBody': body}))
+        for status in (True, 4.5, 'x', None, [402]):
+            with self.subTest(status=status):
+                self.assertNotIn('api_error_status', error(name='APIError', data={'message': 'm', 'statusCode': status}))
+        self.assertEqual(error(name='UnknownError', message='plain')['result'], 'plain')   # no data object
+        self.assertEqual(error(name='UnknownError')['result'], 'opencode reported an error (UnknownError)')
+        self.assertEqual(len(error(data={'message': 'y' * 5000})['result']), OC.MESSAGE_MAX)
+
+    def test_opencode_adapter_the_last_error_event_is_the_one_reported(self):
+        first = json.dumps({'type': 'error', 'error': {'data': {'message': 'first', 'statusCode': 500}}})
+        second = json.dumps({'type': 'error', 'error': {'data': {'message': 'second'}}})
+        result = OC.adapt([first, second], 1)
+        self.assertEqual(result['result'], 'second')
+        self.assertNotIn('api_error_status', result)   # the status of the earlier error is not carried over
+
+    def test_opencode_adapter_two_final_step_events_add_up_and_no_figures_is_null(self):
+        lines = opencode_step('msg_1', text='a', reason='tool-calls') + opencode_step('msg_2', text='b')
+        result = OC.adapt(lines, 0)
+        self.assertEqual(result['usage'], self.usage(input=160, output=14, steps=2))   # `total` is never added
+        lines = [opencode_event('step_start', 'msg_1', type='step-start'),
+                 json.dumps({'type': 'error', 'error': {'data': {'message': 'boom', 'statusCode': 500}}})]
+        self.assertIsNone(OC.adapt(lines, 1)['usage'])
+        self.assertIsNone(OC.adapt([], 0)['usage'])
+
+    def test_opencode_adapter_usage_counts_reasoning_and_cache_apart_and_ignores_bad_numbers(self):
+        step = opencode_event('step_finish', 'msg_1', type='step-finish', reason='stop', tokens={
+            'total': 1, 'input': 10, 'output': 5, 'reasoning': 3, 'cache': {'read': 7, 'write': 2}})
+        bad = opencode_event('step_finish', 'msg_1', type='step-finish', reason='stop', tokens={
+            'input': -4, 'output': 1.5, 'reasoning': '3', 'cache': 'many'})
+        result = OC.adapt([step, bad], 0)
+        self.assertEqual(result['usage'], self.usage(input=10, output=5, reasoning=3, cache_read=7, cache_write=2, steps=2))
+
+    def test_opencode_adapter_a_line_is_accepted_with_or_without_its_newline_and_as_bytes(self):
+        lines, status = opencode_fixture('tool_ok')
+        expected = OC.adapt(lines, status)
+        self.assertEqual(OC.adapt([line + '\n' for line in lines], status), expected)
+        self.assertEqual(OC.adapt([line.encode() + b'\r\n' for line in lines], status), expected)
+
+    def test_opencode_adapter_a_line_over_the_limit_is_dropped_unread(self):
+        huge = '{"type": "text", "part": {"text": "' + 'z' * OC.LINE_MAX + '"}}'
+        result = OC.adapt(opencode_step(text='kept') + [huge, huge.encode()], 0)
+        self.assertEqual((result['is_error'], result['result'], result['ignored_lines']), (False, 'kept', 2))
+
+    def test_opencode_adapter_a_long_stream_is_read_as_it_arrives_and_its_memory_does_not_grow(self):
+        """OE10: more than 4 MiB of tool events that end with `RESULT: done`: the end is not lost, and what the adapter
+        holds is the last message, not the stream."""
+        import tracemalloc
+        block = 'q' * (60 * 1024)
+        count = 90   # 90 events of about 60 KiB, 5.4 MiB in all
+
+        def stream():
+            yield from opencode_step('msg_0', text='start', reason='tool-calls', input=1, output=1)[:1]
+            for number in range(count):
+                yield opencode_event('tool_use', f'msg_{number}', type='tool', tool='bash', state={
+                    'status': 'completed', 'output': block, 'metadata': {'exit': 0}})
+            yield from opencode_step('msg_last', text='RESULT: done')
+
+        adapter = OC.Adapter()
+        size = 0
+        tracemalloc.start()
+        try:
+            for line in stream():
+                size += len(line)
+                adapter.feed(line)
+            held, peak = tracemalloc.get_traced_memory()
+        finally:
+            tracemalloc.stop()
+        self.assertGreater(size, 4 * 1024 * 1024)
+        self.assertLess(peak, 1024 * 1024)   # the largest line, a copy or two of it, and the counters
+        result = adapter.finish(0)
+        self.assertEqual((result['is_error'], result['result']), (False, 'RESULT: done'))
+        self.assertEqual(result['usage']['steps'], 1)
+        self.assertEqual(adapter.lines, count + 4)
+
+
+class OpencodePrivateConfigTests(unittest.TestCase):
+    """OE4, OE5 and OE9 (the configuration side): the exact object, with no credential in it."""
+
+    SECRET = 'synthetic-credential-value-0000'
+
+    def provider(self, **over):
+        return dict({'name': 'alpha', 'engine': 'opencode', 'base_url': 'https://api.example.test/v1/', 'model': 'big-model',
+                     'model_small': 'small-model', 'auth': {'token_file': '/synthetic/token', 'token_env': 'RESERVE_TOKEN',
+                                                            'base_url_env': ''},
+                     'limit': {'context': 262144, 'output': 8192}}, **over)
+
+    def config(self, provider=None, tier='main', **over):
+        args = dict(base_url='https://api.example.test/v1', instructions='/run/tmp/instructions.md',
+                    shell='/opt/synthetic/fallback-opencode-shell')
+        args.update(over)
+        return OC.private_config(provider or self.provider(), tier, **args)
+
+    def test_opencode_config_object_is_exactly_the_one_in_the_design(self):
+        self.assertEqual(self.config(), {
+            '$schema': 'https://opencode.ai/config.json',
+            'enabled_providers': ['alpha'],
+            'model': 'alpha/big-model', 'small_model': 'alpha/small-model',
+            'share': 'disabled', 'autoupdate': False, 'snapshot': False, 'lsp': False, 'formatter': False,
+            'mcp': {}, 'plugin': [],
+            'permission': {'*': 'deny', 'read': 'allow', 'edit': 'allow', 'glob': 'allow', 'grep': 'allow',
+                           'list': 'allow', 'bash': 'allow', 'webfetch': 'deny', 'websearch': 'deny',
+                           'question': 'deny', 'task': 'deny', 'skill': 'deny', 'external_directory': 'deny'},
+            'provider': {'alpha': {
+                'npm': '@ai-sdk/openai-compatible', 'name': 'alpha',
+                'options': {'baseURL': 'https://api.example.test/v1', 'apiKey': '{env:FALLBACK_OPENCODE_API_KEY}'},
+                'models': {'big-model': {'name': 'big-model', 'tool_call': True,
+                                         'limit': {'context': 262144, 'output': 8192}},
+                           'small-model': {'name': 'small-model', 'tool_call': True,
+                                           'limit': {'context': 262144, 'output': 8192}}}}},
+            'instructions': ['/run/tmp/instructions.md'],
+            'shell': '/opt/synthetic/fallback-opencode-shell'})
+
+    def test_opencode_config_object_holds_no_value_of_the_credential_only_the_variable_name(self):
+        provider = self.provider(auth={'token_file': '/synthetic/token', 'token_env': 'RESERVE_TOKEN', 'base_url_env': ''})
+        text = json.dumps(self.config(provider))
+        self.assertNotIn(self.SECRET, text)
+        self.assertIn('{env:FALLBACK_OPENCODE_API_KEY}', text)
+        self.assertEqual(text.count('apiKey'), 1)
+        self.assertNotIn('/synthetic/token', text)   # not even where the credential file is
+        self.assertNotIn('RESERVE_TOKEN', text)
+        self.assertEqual(json.loads(text), self.config(provider))   # plain data, nothing that json cannot carry
+        # the name of the variable can be another one; it is the only thing about the credential the object holds
+        self.assertIn('{env:OTHER_NAME}', json.dumps(self.config(key_env='OTHER_NAME')))
+
+    def test_opencode_config_permissions_deny_everything_that_is_not_listed(self):
+        permission = self.config()['permission']
+        self.assertEqual(permission['*'], 'deny')
+        self.assertEqual({tool for tool, value in permission.items() if value == 'allow'},
+                         {'read', 'edit', 'glob', 'grep', 'list', 'bash'})
+        for tool in ('webfetch', 'websearch', 'question', 'task', 'skill', 'external_directory'):
+            self.assertEqual(permission[tool], 'deny', tool)
+        self.assertEqual(list(permission)[0], '*')   # the default first, the listed tools after it
+
+    def test_opencode_config_without_a_ripgrep_binary_glob_and_grep_are_denied_and_nothing_else_changes(self):
+        with_rg, without = self.config()['permission'], self.config(ripgrep=False)['permission']
+        self.assertEqual((without['glob'], without['grep']), ('deny', 'deny'))
+        self.assertEqual({k: v for k, v in without.items() if k not in ('glob', 'grep')},
+                         {k: v for k, v in with_rg.items() if k not in ('glob', 'grep')})
+        self.assertEqual(OC.permissions(), with_rg)
+
+    def test_opencode_config_the_tier_chooses_the_model_and_both_roles_stay_with_that_provider(self):
+        small = self.config(tier='small')
+        self.assertEqual((small['model'], small['small_model']), ('alpha/small-model', 'alpha/small-model'))
+        main = self.config(tier='main')
+        self.assertEqual((main['model'], main['small_model']), ('alpha/big-model', 'alpha/small-model'))
+        only = self.provider(model_small='')   # no small model: the main one serves both tiers
+        for tier in ('main', 'small'):
+            config = self.config(only, tier)
+            self.assertEqual((config['model'], config['small_model']), ('alpha/big-model', 'alpha/big-model'))
+            self.assertEqual(list(config['provider']['alpha']['models']), ['big-model'])
+        for config in (main, small):
+            self.assertEqual(config['enabled_providers'], ['alpha'])
+            self.assertEqual(list(config['provider']), ['alpha'])
+            self.assertTrue(config['model'].startswith('alpha/') and config['small_model'].startswith('alpha/'))
+        self.assertEqual(OC.model_ref(self.provider(), 'small'), 'alpha/small-model')
+        self.assertEqual(OC.model_ref(self.provider()), 'alpha/big-model')
+        self.assertEqual(OC.model_for_tier(only, 'small'), 'big-model')
+
+    def test_opencode_config_the_window_is_given_only_when_both_numbers_are_known(self):
+        for limit in ({'context': 0, 'output': 0}, {'context': 262144, 'output': 0}, {}, None, 'big'):
+            with self.subTest(limit=limit):
+                models = self.config(self.provider(limit=limit))['provider']['alpha']['models']
+                self.assertTrue(all('limit' not in model for model in models.values()))
+        models = self.config(self.provider(limit={'context': 1000, 'output': 100}))['provider']['alpha']['models']
+        self.assertTrue(all(model['limit'] == {'context': 1000, 'output': 100} for model in models.values()))
+
+    def test_opencode_config_instructions_and_shell_are_left_out_when_not_given(self):
+        config = self.config(instructions=None, shell=None)
+        self.assertNotIn('instructions', config)
+        self.assertNotIn('shell', config)
+        self.assertEqual(self.config()['instructions'], ['/run/tmp/instructions.md'])
+
+    def test_opencode_config_nothing_that_reaches_out_or_loads_code_is_on(self):
+        config = self.config()
+        self.assertEqual((config['share'], config['autoupdate'], config['snapshot'], config['lsp'], config['formatter']),
+                         ('disabled', False, False, False, False))
+        self.assertEqual((config['mcp'], config['plugin']), ({}, []))
+
+    def test_opencode_config_is_a_pure_function_of_its_inputs(self):
+        provider = self.provider()
+        before = copy.deepcopy(provider)
+        first = self.config(provider)
+        self.assertEqual(self.config(provider), first)
+        self.assertEqual(provider, before)
+        first['permission']['bash'] = 'deny'   # the caller may change its copy; the next object is not affected
+        self.assertEqual(self.config(provider)['permission']['bash'], 'allow')
+        self.assertEqual(OC.permissions()['bash'], 'allow')
+
+    def test_opencode_config_the_url_keeps_its_v1_for_this_engine_and_loses_it_for_the_claude_cli(self):
+        provider = self.provider()
+        self.assertEqual(C.wire_base_url(provider), 'https://api.example.test/v1')
+        self.assertEqual(C.provider_base_url(provider), 'https://api.example.test')   # today's behaviour, unchanged
+        self.assertEqual(C.wire_base_url(dict(provider, base_url='https://api.example.test/openai///')),
+                         'https://api.example.test/openai')
+        self.assertEqual(C.wire_base_url(dict(provider, base_url='')), '')
+
+
+class OpencodeImportTests(RunBase):
+    """OE5 (second scenario) and OE13 (the engine's configuration paths): what the import refuses for a run of the
+    opencode engine, and that a run of the Claude engine is imported as before."""
+
+    SECRET = 'synthetic-credential-value-0000'
+
+    def setUp(self):
+        super().setUp()
+        self.token_path = os.path.join(self.tmp, 'opencode-token')
+        write_file(self.token_path, f'RESERVE_KEY={self.SECRET}\n')
+        os.chmod(self.token_path, 0o600)
+        self.set_config({'enabled': True, 'providers': [
+            {'name': 'alpha', 'engine': 'opencode', 'base_url': 'https://alpha.example/v1', 'model': 'alpha-model',
+             'auth': {'token_file': self.token_path, 'token_env': 'RESERVE_KEY'}},
+            {'name': 'beta', 'base_url': 'https://beta.example/anthropic', 'model': 'beta-model'}]})
+        self.runs = 0
+
+    def clone(self, provider='alpha'):
+        """A private clone made as the runner makes it for the chain entry `provider`; (run id, clone path)."""
+        self.runs += 1
+        run_id = f'20261221-00010{self.runs}-e0e0e{self.runs}'
+        os.makedirs(runs.run_dir(run_id, must_exist=False))
+        cfg = C.for_provider(C.load(), provider)
+        record = I.prepare(run_id, {'cwd': self.tree, 'branch': 'feature/a', 'project': self.repo, 'provider': provider},
+                           cfg)
+        self.addCleanup(I.destroy, record)
+        return run_id, record['clone']
+
+    def commit(self, clone, files, message='Tidy'):
+        """Write `files` (path -> text or bytes) in `clone` and commit them with plain git."""
+        for path, data in files.items():
+            target = os.path.join(clone, path)
+            os.makedirs(os.path.dirname(target) or clone, exist_ok=True)
+            with open(target, 'wb') as fh:
+                fh.write(data if isinstance(data, bytes) else data.encode())
+            self.git(clone, 'add', '-f', path)
+        self.git(clone, 'commit', '-q', '-m', message)
+
+    def refs(self):
+        return self.git(self.repo, 'for-each-ref', 'refs/fallback')
+
+    def test_opencode_import_the_record_names_the_engine_and_provider_but_holds_no_credential(self):
+        run_id, _clone = self.clone('alpha')
+        text = slurp(I.record_path(run_id))
+        record = json.loads(text)
+        self.assertEqual((record['engine'], record['provider']), ('opencode', 'alpha'))
+        self.assertNotIn(self.SECRET, text)
+        self.assertNotIn('RESERVE_KEY', text)
+        beta_id, _ = self.clone('beta')
+        beta = json.loads(slurp(I.record_path(beta_id)))
+        self.assertNotIn('engine', beta)   # a Claude run's record is what it was
+        self.assertNotIn('provider', beta)
+
+    def test_opencode_import_an_empty_leftover_of_the_launcher_is_removed_before_the_import_and_nothing_else(self):
+        self.commit(self.tree, {'opencode.jsonc': ''}, 'Track an empty one')
+        run_id, clone = self.clone('alpha')
+        os.mkdir(os.path.join(clone, '.opencode'))
+        write_file(os.path.join(clone, 'opencode.json'), '')
+        write_file(os.path.join(clone, 'tracked.txt'), 'after\n')
+        self.assertEqual(sorted(I.drop_leftovers(I.load(run_id))), ['.opencode', 'opencode.json'])
+        self.assertEqual(sorted(name for name in os.listdir(clone) if 'opencode' in name), ['opencode.jsonc'])
+        # what the run wrote there is not a leftover, and a Claude run's clone is never touched
+        write_file(os.path.join(clone, 'opencode.json'), '{}\n')
+        os.mkdir(os.path.join(clone, '.opencode'))
+        write_file(os.path.join(clone, '.opencode', 'x'), 'x')
+        self.assertEqual(I.drop_leftovers(I.load(run_id)), [])
+        beta_id, beta_clone = self.clone('beta')
+        write_file(os.path.join(beta_clone, 'opencode.json'), '')
+        self.assertEqual(I.drop_leftovers(I.load(beta_id)), [])
+        self.assertTrue(os.path.exists(os.path.join(beta_clone, 'opencode.json')))
+
+    def test_opencode_import_a_run_that_leaves_the_empty_stand_ins_is_imported_and_one_that_wrote_there_is_not(self):
+        for kind, content in (('empty', ''), ('written', '{}\n')):
+            run_id, clone = self.clone('alpha')
+            write_file(os.path.join(clone, 'opencode.json'), content)
+            write_file(os.path.join(clone, 'tracked.txt'), f'{kind}\n')
+            found = I.settle(run_id, cfg=C.load())
+            if kind == 'empty':
+                self.assertEqual((found['imported'], found['error']), (True, None))
+                self.assertEqual(self.git(self.repo, 'show', f'{found["quarantine_ref"]}:tracked.txt'), 'empty')
+                self.assertEqual(self.git(self.repo, 'ls-tree', '--name-only', found['quarantine_ref']), 'tracked.txt')
+            else:
+                self.assertFalse(found['imported'])
+                self.assertIn('opencode.json', found['error'])
+
+    def test_opencode_import_a_run_whose_provider_left_the_chain_is_not_imported_unsearched(self):
+        run_id, clone = self.clone('alpha')
+        self.commit(clone, {'notes.txt': f'the key is {self.SECRET}\n'})
+        cfg = C.load()
+        renamed = dict(cfg, providers=[dict(entry, name='gamma') if entry['name'] == 'alpha' else entry
+                                       for entry in cfg['providers']])
+        single = {key: value for key, value in cfg.items() if key != 'providers'}
+        record = {'provider': 'alpha', 'engine': 'opencode'}
+        self.assertEqual(I.credential_of(record, cfg), (self.SECRET, None))
+        for other in (renamed, single):
+            value, problem = I.credential_of(record, other)
+            self.assertIsNone(value)
+            self.assertIn('cannot be read', problem)
+        found = I.settle(run_id, cfg=renamed)
+        self.assertFalse(found['imported'], found)
+        self.assertNotIn(self.SECRET, found['error'])
+        self.assertEqual(self.refs(), '')
+
+    def test_opencode_import_a_run_of_this_engine_that_touches_its_configuration_is_not_imported(self):
+        before = self.git(self.repo, 'rev-parse', 'feature/a')
+        cases = (('a plugin', '.opencode/plugin/x.js'), ('the project file', 'opencode.json'),
+                 ('the project file with comments', 'opencode.jsonc'), ('a nested directory', 'pkg/.opencode/agent/a.md'),
+                 ('another case', '.OpenCode/command/c.md'), ('another case of the file', 'OpenCode.JSON'),
+                 ('a name with a trailing dot', '.opencode./x'))
+        for label, path in cases:
+            with self.subTest(label):
+                run_id, clone = self.clone('alpha')
+                self.commit(clone, {path: '{}\n'})
+                found = I.settle(run_id)
+                self.assertFalse(found['imported'], found)
+                self.assertIn('loads as configuration', found['error'])
+                self.assertIn(path, found['error'])   # the reason names the path
+                self.assertEqual((found['quarantine_ref'], self.refs()), (None, ''))
+                self.assertEqual(self.git(self.repo, 'rev-parse', 'feature/a'), before)
+
+    def test_opencode_import_a_run_of_this_engine_still_may_not_touch_what_the_claude_cli_loads(self):
+        for path in ('.claude/settings.json', '.mcp.json', 'CLAUDE.local.md'):
+            with self.subTest(path):
+                run_id, clone = self.clone('alpha')
+                self.commit(clone, {path: '{}\n'})
+                found = I.settle(run_id)
+                self.assertFalse(found['imported'], found)
+                self.assertIn('loads as configuration', found['error'])
+
+    def test_opencode_import_a_run_of_the_claude_engine_that_adds_the_same_paths_is_imported_as_today(self):
+        for path in ('.opencode/plugin/x.js', 'opencode.json', 'opencode.jsonc', 'pkg/.opencode/a.md'):
+            with self.subTest(path):
+                run_id, clone = self.clone('beta')
+                self.commit(clone, {path: '{}\n'})
+                found = I.settle(run_id)
+                self.assertEqual((found['imported'], found['error']), (True, None), found)
+                self.assertEqual(found['quarantine_ref'], f'refs/fallback/{run_id}/1')
+
+    def test_opencode_import_the_loaders_of_the_two_engines_differ_only_by_their_own_paths(self):
+        for path in ('.opencode/x', 'a/.opencode/x', 'opencode.json', 'a/opencode.jsonc'):
+            self.assertFalse(I.loads_as_config(path), path)
+            self.assertFalse(I.loads_as_config(path, 'claude'), path)
+            self.assertTrue(I.loads_as_config(path, 'opencode'), path)
+        for path in ('.claude/x', 'a/.mcp.json', 'CLAUDE.local.md'):
+            self.assertTrue(I.loads_as_config(path, 'claude'), path)
+            self.assertTrue(I.loads_as_config(path, 'opencode'), path)
+        for path in ('src/opencode.py', 'opencode.json.md', 'docs/opencode/readme.md', '.opencoder/x', 'opencode'):
+            self.assertFalse(I.loads_as_config(path, 'opencode'), path)
+
+    def test_opencode_import_an_ordinary_run_of_this_engine_is_imported_to_the_quarantine(self):
+        run_id, clone = self.clone('alpha')
+        self.commit(clone, {'piece.txt': 'an ordinary piece\n', 'docs/opencode.md': 'notes\n'})
+        found = I.settle(run_id)
+        self.assertEqual((found['imported'], found['error']), (True, None), found)
+        self.assertEqual(found['quarantine_ref'], f'refs/fallback/{run_id}/1')
+        self.assertEqual(self.git(self.repo, 'show', f'{found["quarantine_ref"]}:piece.txt'), 'an ordinary piece')
+
+    def test_opencode_import_the_credential_in_a_file_is_not_imported_and_the_reason_names_the_file(self):
+        cases = (('a text file', 'notes/leak.txt', f'token = {self.SECRET}\n'),
+                 ('a binary file', 'data/blob.bin', b'\x00\xff\x01' + self.SECRET.encode() + b'\x00\x02'),
+                 ('the middle of a long line', 'a.log', 'x' * 100000 + self.SECRET + 'y' * 100000),
+                 ('a hidden file', '.env.local', f'KEY={self.SECRET}'))
+        for label, path, data in cases:
+            with self.subTest(label):
+                run_id, clone = self.clone('alpha')
+                self.commit(clone, {path: data})
+                found = I.settle(run_id)
+                self.assertFalse(found['imported'], found)
+                self.assertIn(path, found['error'])
+                self.assertIn('credential', found['error'])
+                self.assertNotIn(self.SECRET, json.dumps(found))
+                self.assertEqual((found['quarantine_ref'], self.refs()), (None, ''))
+
+    def test_opencode_import_the_credential_in_a_file_name_is_not_imported_and_the_name_is_not_repeated(self):
+        for label, path in (('a file', f'notes/{self.SECRET}.txt'), ('a directory', f'{self.SECRET}/inner.txt'),
+                            ('a deep directory', f'a/b/{self.SECRET}/c/d.txt')):
+            with self.subTest(label):
+                run_id, clone = self.clone('alpha')
+                self.commit(clone, {path: 'harmless\n'})
+                found = I.settle(run_id)
+                self.assertFalse(found['imported'], found)
+                self.assertIn('file name', found['error'])
+                self.assertNotIn(self.SECRET, json.dumps(found))
+                self.assertEqual(self.refs(), '')
+
+    def test_opencode_import_the_credential_in_the_commit_message_is_not_imported(self):
+        run_id, clone = self.clone('alpha')
+        write_file(os.path.join(clone, 'piece.txt'), 'piece\n')
+        self.git(clone, 'add', 'piece.txt')
+        self.git(clone, 'commit', '-q', '-m', f'Fix the client with {self.SECRET}')
+        write_file(os.path.join(clone, '.fallback-commit-message'), f'Fix the client with {self.SECRET}\n')
+        found = I.settle(run_id)
+        self.assertFalse(found['imported'], found)
+        self.assertNotIn(self.SECRET, json.dumps(found))
+        self.assertEqual(self.refs(), '')
+
+    def test_opencode_import_a_run_of_the_claude_engine_is_not_searched_for_the_credential(self):
+        """The search belongs to the engine whose process held the value in its environment; the Claude engine's
+        import is what it was."""
+        run_id, clone = self.clone('beta')
+        self.commit(clone, {'notes/leak.txt': f'token = {self.SECRET}\n'})
+        found = I.settle(run_id)
+        self.assertEqual((found['imported'], found['error']), (True, None), found)
+
+    def test_opencode_import_a_credential_that_cannot_be_read_now_stops_the_import_for_want_of_a_search(self):
+        run_id, clone = self.clone('alpha')
+        self.commit(clone, {'piece.txt': 'piece\n'})
+        os.unlink(self.token_path)
+        found = I.settle(run_id)
+        self.assertFalse(found['imported'], found)
+        self.assertIn('cannot be read', found['error'])
+        self.assertEqual(self.refs(), '')
+
+    def test_opencode_import_a_provider_with_no_credential_file_has_nothing_to_search_for(self):
+        self.set_config({'enabled': True, 'providers': [
+            {'name': 'alpha', 'engine': 'opencode', 'base_url': 'https://alpha.example/v1', 'model': 'alpha-model'}]})
+        run_id, clone = self.clone('alpha')
+        self.commit(clone, {'piece.txt': 'piece\n'})
+        found = I.settle(run_id)
+        self.assertEqual((found['imported'], found['error']), (True, None), found)
+
+    def test_opencode_import_the_credential_is_read_from_the_provider_the_run_was_served_by(self):
+        other = os.path.join(self.tmp, 'other-token')
+        write_file(other, 'OTHER_KEY=another-synthetic-value-9999\n')
+        os.chmod(other, 0o600)
+        self.set_config({'enabled': True, 'providers': [
+            {'name': 'alpha', 'engine': 'opencode', 'base_url': 'https://alpha.example/v1', 'model': 'alpha-model',
+             'auth': {'token_file': self.token_path, 'token_env': 'RESERVE_KEY'}},
+            {'name': 'gamma', 'engine': 'opencode', 'base_url': 'https://gamma.example/v1', 'model': 'gamma-model',
+             'auth': {'token_file': other, 'token_env': 'OTHER_KEY'}}]})
+        run_id, clone = self.clone('gamma')
+        self.commit(clone, {'a.txt': f'{self.SECRET}\n'})   # alpha's value is not gamma's: not what this run held
+        self.assertTrue(I.settle(run_id)['imported'])
+        run_id, clone = self.clone('gamma')
+        self.commit(clone, {'a.txt': 'another-synthetic-value-9999\n'})
+        found = I.settle(run_id)
+        self.assertFalse(found['imported'], found)
+        self.assertNotIn('another-synthetic-value-9999', json.dumps(found))
+
+
+class OpencodeSandboxTests(Base):
+    """OE6: the outer sandbox takes paths that stay read-only inside a writable one, and without them the command is the
+    Claude engine's, unchanged."""
+
+    def test_opencode_sandbox_the_outer_command_without_protected_paths_is_todays(self):
+        readable, writable = os.path.join(self.tmp, 'r'), os.path.join(self.tmp, 'w')
+        for path in (readable, writable):
+            os.makedirs(path)
+        expected = ['/synthetic/bwrap', '--die-with-parent', '--unshare-all', *B.system_view_args(), '--dev', '/dev',
+                    '--proc', '/proc', *B.private_tmpfs(4096), '--new-session', '--ro-bind', readable, readable,
+                    '--bind', writable, writable, '--remount-ro', '/', '--remount-ro', '/dev', '--chdir', writable,
+                    '--', 'cli', 'arg']
+        arguments = (['cli', 'arg'], writable, [writable], [readable], '/synthetic/bwrap')
+        self.assertEqual(B.outer_command(*arguments, tmpfs_size=4096), expected)
+        self.assertEqual(B.outer_command(*arguments, tmpfs_size=4096, protected=()), expected)
+        inside = os.path.join(writable, '.git')
+        os.makedirs(inside)
+        changed = B.outer_command(*arguments, tmpfs_size=4096, protected=[inside])
+        at = expected.index('--remount-ro')   # after every writable path, and nothing else is different
+        self.assertEqual(changed, [*expected[:at], '--ro-bind', inside, inside, *expected[at:]])
+
+    def test_opencode_sandbox_only_the_clone_takes_a_write(self):
+        bwrap = shutil.which('bwrap')
+        if not bwrap:
+            self.skipTest('bubblewrap is not installed')
+        clone = os.path.join(self.tmp, 'clone')
+        os.makedirs(os.path.join(clone, '.git'))
+        script = (f'for f in "{clone}/a" "{clone}/.git/b" "{self.home}/c"; do '
+                  'if (: > "$f") 2>/dev/null; then echo yes; else echo no; fi; done')
+        command = ['sh', '-c', script]
+        done = subprocess.run(B.outer_command(command, clone, [clone], [], bwrap,
+                                              protected=[os.path.join(clone, '.git')]),
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stdout.split(), ['yes', 'no', 'no'], done.stderr)
+        self.assertEqual(os.listdir(os.path.join(clone, '.git')), [])
+        # without the list the clone's own bind leaves its git directory writable: what the list is for
+        done = subprocess.run(B.outer_command(command, clone, [clone], [os.path.join(clone, '.git')], bwrap),
+                              capture_output=True, text=True, timeout=60)
+        self.assertEqual(done.stdout.split(), ['yes', 'yes', 'no'], done.stderr)
+
+
+class OpencodeShellTests(Base):
+    """OE8: the wrapper every command of the opencode engine goes through: the gate's decision, then the inner
+    sandbox. The gate is a stand-in where its answer is what is tested, and the real one elsewhere."""
+
+    SHELL = str(REPO_ROOT / 'global/scripts/fallback-opencode-shell')
+    KEY = 'synthetic-credential-value-1111'
+
+    def setUp(self):
+        super().setUp()
+        self.clone = os.path.join(os.path.realpath(self.tmp), 'clone')
+        self.run_tmp = os.path.join(os.path.realpath(self.tmp), 'run-tmp')
+        os.makedirs(self.run_tmp)
+        subprocess.run(['git', 'init', '-q', '-b', 'main', self.clone], check=True)
+        self.set_config({'enabled': True})
+        self.stub('bwrap')
+
+    def gate(self, body):
+        """A stand-in gate that runs `body` (python) with the hook's payload in `payload`."""
+        path = os.path.join(self.tmp, 'gate')
+        write_file(path, f'import json, os, sys, time\npayload = json.load(sys.stdin)\n{body}\n')
+        return path
+
+    def sh(self, command, gate=None, bwrap=None, cwd=None, args=None, env=None, **over):
+        settings = {'clone': self.clone, 'temporary': self.run_tmp,
+                    'gate': gate or str(REPO_ROOT / 'global/hooks/fallback-gate'),
+                    'gate_env': {'CLAUDE_TOOLKIT_CONFIG_DIR': self.config_dir, 'FALLBACK_MODE_HOME': self.state_dir,
+                                 'FALLBACK_MODE_WORK_ROOT': self.clone, 'FALLBACK_MODE_TOKEN_FILE': ''},
+                    'bwrap': bwrap or os.path.join(self.bin, 'bwrap'), 'tmpfs_size': MIB_BYTES,
+                    'filesystem': {'denyRead': [], 'allowRead': []}, **over}
+        path = os.path.join(self.tmp, 'shell.json')
+        write_file(path, json.dumps(settings))
+        environ = self.env(PATH=self.bin + os.pathsep + os.defpath, **{OC.KEY_ENV: self.KEY}, **(env or {}))
+        return subprocess.run([sys.executable, '-I', self.SHELL, '--settings', path, *(args or ['-c', command])],
+                              capture_output=True, text=True, timeout=60, cwd=cwd or self.clone, env=environ)
+
+    def refused(self, done, *words):
+        self.assertEqual(done.returncode, 126, done.stdout + done.stderr)
+        self.assertEqual(done.stdout, '')
+        self.assertTrue(done.stderr.startswith('fallback-opencode-shell: '), done.stderr)
+        for word in words:
+            self.assertIn(word, done.stderr)
+        self.assertEqual(os.listdir(self.clone), ['.git'])   # nothing ran
+
+    def test_opencode_shell_a_command_the_gate_allows_runs_and_the_gate_was_asked_as_a_hook_is(self):
+        seen = os.path.join(self.tmp, 'seen.json')
+        gate = self.gate(f'json.dump([payload, dict(os.environ)], open({seen!r}, "w"))')
+        os.makedirs(os.path.join(self.clone, 'sub'))
+        done = self.sh('printf ran > here.txt', gate=gate, cwd=os.path.join(self.clone, 'sub'))
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, '', ''))
+        payload, environ = json.loads(slurp(seen))
+        self.assertEqual((payload['hook_event_name'], payload['tool_name'], payload['tool_input'], payload['cwd']),
+                         ('PreToolUse', 'Bash', {'command': 'printf ran > here.txt'}, os.path.join(self.clone, 'sub')))
+        self.assertEqual(environ['CLAUDE_FALLBACK_RUN'], '1')
+        self.assertEqual(environ['FALLBACK_MODE_WORK_ROOT'], self.clone)
+        self.assertNotIn(self.KEY, json.dumps(environ))   # the gate does not need the credential and has none
+
+    def test_opencode_shell_a_denied_command_is_not_run_and_the_model_gets_the_gates_reason(self):
+        answer = {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                         'permissionDecisionReason': 'synthetic reason'}}
+        self.refused(self.sh('touch ran', gate=self.gate(f'print({json.dumps(answer)!r})')), 'synthetic reason')
+
+    def test_opencode_shell_a_gate_that_fails_refuses(self):
+        self.refused(self.sh('touch ran', gate=self.gate('sys.exit(2)')), 'the gate failed (exit 2)')
+
+    def test_opencode_shell_a_gate_that_does_not_answer_in_time_refuses_and_leaves_no_process(self):
+        pid = os.path.join(self.tmp, 'gate.pid')
+        gate = self.gate(f'open({pid!r}, "w").write(str(os.getpid()))\ntime.sleep(50)')
+        started = time.monotonic()
+        self.refused(self.sh('touch ran', gate=gate, gate_timeout_s=1), 'did not answer within 1 s')
+        self.assertLess(time.monotonic() - started, 1 + STARTUP_MARGIN_S)
+        self.assertFalse(os.path.exists(f'/proc/{slurp(pid)}'))
+
+    def test_opencode_shell_an_answer_that_cannot_be_read_refuses(self):
+        for answer in ('not json', '{}', '[]', ' ', json.dumps({'hookSpecificOutput': {'permissionDecision': 'allow'}})):
+            with self.subTest(answer=answer):
+                self.refused(self.sh('touch ran', gate=self.gate(f'print({answer!r})')), 'cannot be read')
+
+    def test_opencode_shell_a_missing_gate_or_a_call_of_another_form_refuses(self):
+        self.refused(self.sh('touch ran', gate=os.path.join(self.tmp, 'no-gate')), 'the gate is not there')
+        allow = self.gate('pass')
+        for args in (['-l', 'touch ran'], ['-c'], ['-c', 'touch ran', 'more'], ['touch ran']):
+            with self.subTest(args=args):
+                self.refused(self.sh('', gate=allow, args=args), 'takes one command')
+        self.refused(self.sh('touch ran', gate=allow, cwd=self.tmp), 'work tree only')
+        self.refused(self.sh('touch ran', gate=allow, bwrap=os.path.join(self.tmp, 'no-bwrap')), 'sandbox')
+
+    def test_opencode_shell_the_real_gate_decides_the_same_as_in_a_claude_run(self):
+        done = self.sh('ls -a')
+        self.assertEqual((done.returncode, done.stderr), (0, ''))
+        self.assertIn('.git', done.stdout.split())
+        for command, word in (('git commit -q -m x', 'does not change git state'), ('git push', 'push'),
+                              ('make deploy', 'deploys are forbidden'), ('curl http://x.invalid', 'allow-list')):
+            with self.subTest(command=command):
+                self.refused(self.sh(command), 'fallback-gate:', word)
+
+    def real_sandbox(self):
+        """The real bubblewrap, or a skip where it cannot keep a sandbox from making user namespaces."""
+        bwrap = shutil.which('bwrap')
+        if not bwrap:
+            self.skipTest('bubblewrap is not installed')
+        try:
+            B.userns_lock(bwrap)
+        except B.UsernsError as exc:
+            self.skipTest(str(exc))
+        return bwrap
+
+    def test_opencode_shell_the_credential_is_in_no_environment_a_command_can_read(self):
+        bwrap, allow = self.real_sandbox(), self.gate('pass')
+        done = self.sh('env; cat /proc/[0-9]*/environ; echo; ls -d /proc/[0-9]*', gate=allow, bwrap=bwrap)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('HOME=' + os.path.join(self.run_tmp, 'home'), done.stdout)   # it did print environments
+        self.assertIn('/proc/1\n', done.stdout)   # the sandbox's first process among them
+        self.assertNotIn(self.KEY, done.stdout + done.stderr)
+        self.assertNotIn(OC.KEY_ENV, done.stdout + done.stderr)
+        self.assertNotIn(self.state_dir, done.stdout)   # nor where the gate's own files are
+
+    def test_opencode_shell_the_inner_sandbox_has_no_network_a_read_only_git_and_a_writable_clone(self):
+        bwrap, allow = self.real_sandbox(), self.gate('pass')
+        listener = socket.create_server(('127.0.0.1', 0))
+        self.addCleanup(listener.close)
+        probe = ('import socket\n'
+                 'try:\n'
+                 f'    socket.create_connection(("127.0.0.1", {listener.getsockname()[1]}), 5)\n'
+                 '    print("connected")\n'
+                 'except OSError:\n'
+                 '    print("refused")\n')
+        write_file(os.path.join(self.clone, 'probe.py'), probe)
+        done = self.sh('python3 probe.py; (: > .git/x) 2>/dev/null && echo git || echo no-git; echo new > made.txt; '
+                       f'(: > "{self.home}/x") 2>/dev/null && echo home || echo no-home; exit 7', gate=allow, bwrap=bwrap)
+        self.assertEqual(done.stdout.split(), ['refused', 'no-git', 'no-home'], done.stderr)
+        self.assertEqual(done.returncode, 7)   # the command's own exit status
+        self.assertEqual(slurp(os.path.join(self.clone, 'made.txt')), 'new\n')
+        self.assertFalse(os.path.exists(os.path.join(self.clone, '.git', 'x')))
+
+
+class OpencodeStandIn:
+    """A local chat-completions endpoint that records every request and answers with the queued replies (a text, or
+    `(tool, arguments)` for a tool call), then with a final text."""
+
+    def __init__(self):
+        self.requests, self.replies = [], []
+        outer = self
+
+        class Handler(BaseHTTPRequestHandler):
+            protocol_version = 'HTTP/1.1'
+
+            def log_message(self, *args):
+                pass
+
+            def do_GET(self):
+                outer.requests.append((self.path, dict(self.headers), ''))
+                self.send_error(404)
+
+            def do_POST(self):
+                body = self.rfile.read(int(self.headers.get('Content-Length') or 0)).decode()
+                outer.requests.append((self.path, dict(self.headers), body))
+                reply = outer.replies.pop(0) if outer.replies else 'RESULT: done'
+                delta, reason = {'content': reply}, 'stop'
+                if not isinstance(reply, str):
+                    call = {'index': 0, 'id': f'call_{len(outer.requests)}', 'type': 'function',
+                            'function': {'name': reply[0], 'arguments': json.dumps(reply[1])}}
+                    delta, reason = {'tool_calls': [call]}, 'tool_calls'
+                base = {'id': 'synthetic', 'object': 'chat.completion.chunk', 'created': 1, 'model': 'big'}
+                chunks = [{'choices': [{'index': 0, 'delta': dict(delta, role='assistant'), 'finish_reason': None}]},
+                          {'choices': [{'index': 0, 'delta': {}, 'finish_reason': reason}]},
+                          {'choices': [], 'usage': {'prompt_tokens': 10, 'completion_tokens': 1, 'total_tokens': 11}}]
+                self.send_response(200)
+                self.send_header('Content-Type', 'text/event-stream')
+                self.send_header('Connection', 'close')
+                self.end_headers()
+                for chunk in chunks:
+                    self.wfile.write(f'data: {json.dumps(dict(base, **chunk))}\n\n'.encode())
+                self.wfile.write(b'data: [DONE]\n\n')
+                self.close_connection = True
+
+        self.server = ThreadingHTTPServer(('127.0.0.1', 0), Handler)
+        self.port = self.server.server_address[1]
+        self.url = f'http://127.0.0.1:{self.port}/v1'
+        threading.Thread(target=self.server.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.server.shutdown()
+        self.server.server_close()
+
+    def bodies(self):
+        return ''.join(body for _path, _headers, body in self.requests)
+
+
+# The stand-in client: it marks in the clone that it started, then runs the body of the test.
+OPENCODE_STAND_IN = '''#!%s -I
+import json, os, signal, socket, subprocess, sys, time, urllib.error, urllib.request
+args = sys.argv[1:]
+clone = args[args.index('--dir') + 1]
+def keep(name, value):
+    with open(os.path.join(clone, name), 'w') as fh:
+        json.dump(value, fh)
+def finish(text='RESULT: done'):
+    for kind, part in (('step_start', {}), ('text', {'text': text}),
+                       ('step_finish', {'reason': 'stop', 'tokens': {'input': 3, 'output': 1}})):
+        print(json.dumps({'type': kind, 'part': dict(part, messageID='m')}), flush=True)
+keep('started.json', args)
+%s
+'''
+
+
+class OpencodeLaunchBase(RunBase):
+    """A run's clone, a provider of the opencode engine and its launcher, started as the runner starts it. The client
+    is a stand-in in python unless a test asks for the real one; the endpoint is always local and the credential made
+    up."""
+
+    LAUNCHER = str(REPO_ROOT / 'global/scripts/fallback-opencode')
+    SECRET = 'synthetic-credential-value-2222'
+
+    def setUp(self):
+        super().setUp()
+        # Its own in each test: the run directories of the whole machine share one root, and tests run in parallel.
+        self.RUN_ID = f'20261221-000200-{os.urandom(3).hex()}'
+        self.provider = OpencodeStandIn()
+        self.addCleanup(self.provider.close)
+        self.token_path = os.path.join(self.tmp, 'opencode-token')
+        write_file(self.token_path, f'RESERVE_KEY={self.SECRET}\n')
+        os.chmod(self.token_path, 0o600)
+        install_gate(self.home)
+        self.stub('socat')
+        self.engine = os.path.join(self.tmp, 'engine', 'opencode')
+        os.makedirs(os.path.dirname(self.engine))
+        self.stand_in()
+        self.configure()
+
+    def configure(self, **over):
+        entry = dict({'name': 'alpha', 'engine': 'opencode', 'base_url': self.provider.url, 'model': 'big',
+                      'model_small': 'little', 'binary': self.engine,
+                      'auth': {'token_file': self.token_path, 'token_env': 'RESERVE_KEY'}}, **over)
+        # These runs write a few MiB: they need no more free space on the machine than that.
+        self.set_config({'enabled': True, 'runs': {'disk_max_mib': 512, 'disk_min_free_mib': 64}, 'providers': [entry, {
+            'name': 'beta', 'base_url': 'https://beta.example/anthropic', 'model': 'beta-model'}]})
+
+    def stand_in(self, body='finish()'):
+        write_file(self.engine, OPENCODE_STAND_IN % (os.path.realpath(sys.executable), body))
+        os.chmod(self.engine, 0o755)
+
+    def prepare(self, provider='alpha'):
+        os.makedirs(runs.run_dir(self.RUN_ID, must_exist=False))
+        self.record = I.prepare(self.RUN_ID, {'cwd': self.tree, 'branch': 'feature/a', 'project': self.repo,
+                                              'provider': provider}, C.for_provider(C.load(), provider))
+        self.addCleanup(I.destroy, self.record)
+        self.clone = self.record['clone']
+        return self.clone
+
+    def launch(self, *args, cwd=None, brief='synthetic brief', keep=False, wait=90, env=None):
+        """Run the launcher in the clone; `keep` leaves its temporary directory for the test, in `self.kept`."""
+        command = [sys.executable, self.LAUNCHER]
+        if keep:
+            driver = os.path.join(self.tmp, 'driver.py')
+            write_file(driver, 'import runpy, sys\n'
+                               f'sys.path.insert(0, {str(REPO_ROOT / "global/scripts/lib")!r})\n'
+                               'from fallback_mode import sandbox as B\nB.remove_tree = lambda path: None\n'
+                               'sys.argv = sys.argv[1:]\nrunpy.run_path(sys.argv[0], run_name="__main__")\n')
+            command = [sys.executable, driver, self.LAUNCHER]
+        environ = {**self.env(), 'FALLBACK_MODE_RUN_ID': self.RUN_ID, **(env or {})}
+        done = subprocess.run([*command, *(args or ('--provider', 'alpha'))], cwd=cwd or self.clone, input=brief,
+                              capture_output=True, text=True, timeout=wait, env=environ)
+        left = B.cli_temporaries(self.RUN_ID)
+        for path in left:
+            self.addCleanup(B.remove_tree, path)
+        if keep:
+            self.kept, = left
+        else:
+            self.assertEqual(left, [])
+        return done
+
+    def seen(self, name='started.json'):
+        return json.loads(slurp(os.path.join(self.clone, name)))
+
+    def result(self, done, code=0):
+        self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+        return RUN.cli_result(done.stdout)
+
+    def refused(self, done, *words):
+        self.assertEqual(done.returncode, 3, done.stdout + done.stderr)
+        self.assertEqual(done.stdout, '')
+        for word in words:
+            self.assertIn(word, done.stderr)
+        self.assertNotIn(self.SECRET, done.stderr)
+        self.assertFalse(os.path.exists(os.path.join(self.clone, 'started.json')))
+        self.assertEqual(self.provider.requests, [])
+
+
+class OpencodeLauncherRefusalTests(OpencodeLaunchBase):
+    """OE3 and OE6: what is missing before the start is a refusal, exit 3, and the client was never started."""
+
+    def test_opencode_launcher_outside_the_runs_clone_it_refuses(self):
+        self.prepare()
+        self.refused(self.launch(cwd=self.outside()), 'has no private repository')
+        self.refused(self.launch(cwd=self.tree), 'has no private repository')
+        self.refused(self.launch(env={'FALLBACK_MODE_RUN_ID': ''}, cwd=self.outside()), 'queued runs only')
+
+    def test_opencode_launcher_without_its_engine_it_refuses(self):
+        self.prepare()
+        self.refused(self.launch('--provider', 'beta'), "uses the 'claude' engine")
+        self.refused(self.launch('--fallback-tier', 'small'), 'name a provider')
+        self.refused(self.launch('--provider', 'gamma'), 'name a provider')
+        self.refused(self.launch('--provider', 'alpha', '--auto'), 'takes only')
+        self.configure(binary=os.path.join(self.tmp, 'no-opencode'))
+        self.refused(self.launch(), 'binary was not found')
+
+    def test_opencode_launcher_a_clone_made_for_another_provider_is_refused(self):
+        self.prepare('beta')
+        self.refused(self.launch(), 'was not prepared for the provider')
+
+    def test_opencode_launcher_without_a_credential_it_refuses(self):
+        self.prepare()
+        self.configure(auth={'token_file': '', 'token_env': ''})
+        self.refused(self.launch(), 'no credential file')
+        self.configure()
+        os.unlink(self.token_path)
+        self.refused(self.launch(), 'token file')
+
+    def test_opencode_launcher_without_the_gate_or_a_sandbox_it_refuses(self):
+        self.prepare()
+        self.stub('bwrap', 'exit 1')
+        self.refused(self.launch(), 'bubblewrap failed its startup probe')
+        os.unlink(os.path.join(self.bin, 'bwrap'))
+        self.refused(self.launch(env={'PATH': self.bin}), 'not installed')
+        os.unlink(os.path.join(self.home, '.claude', 'hooks', 'fallback-gate'))
+        self.refused(self.launch(), 'gate hook is not installed')
+
+
+class OpencodeLauncherTests(OpencodeLaunchBase):
+    """OE3 to OE8 and OE12 with a stand-in client in the real sandboxes: what the client is started with, what it can
+    see and reach, the proof before it and the limits on its silence."""
+
+    MARKER = 'synthetic-user-marker'
+
+    def setUp(self):
+        super().setUp()
+        self.skip_without_nested_sandboxes()
+        self.prepare()
+
+    def test_opencode_launcher_the_arguments_and_the_brief(self):
+        self.stand_in("keep('brief.json', sys.stdin.read())\nfinish()")
+        found = self.result(self.launch('--provider', 'alpha', '--fallback-tier', 'small'))
+        self.assertEqual((found['is_error'], found['result']), (False, 'RESULT: done'))
+        args = self.seen()
+        self.assertEqual(args[:4], ['run', '--pure', '--format', 'json'])
+        self.assertIn('--title', args)
+        self.assertEqual(args[args.index('--dir') + 1], self.clone)
+        self.assertEqual(args[args.index('-m') + 1], 'alpha/little')
+        self.assertNotIn('--auto', args)
+        self.assertEqual(self.seen('brief.json'), 'synthetic brief')
+
+    def test_opencode_launcher_the_client_sees_the_run_only_and_writes_the_clone_only(self):
+        user_files = [os.path.join(self.home, '.config', 'opencode', 'opencode.json'),
+                      os.path.join(self.home, '.codex', 'config.toml')]
+        for path in user_files:
+            os.makedirs(os.path.dirname(path))
+            write_file(path, self.MARKER)
+        rules = 'global/marker.txt'   # any file of another checkout: the developer's own tree
+        os.makedirs(os.path.join(self.tree, 'global'))
+        write_file(os.path.join(self.tree, rules), self.MARKER)
+        hidden = [*user_files, self.token_path, os.path.join(self.tree, rules), self.state_dir]
+        self.stand_in(f'''
+def write(path):
+    try:
+        open(path, 'w').close()
+        return True
+    except OSError:
+        return False
+control = os.path.dirname(os.environ['OPENCODE_CONFIG'])
+keep('view.json', {{'visible': [path for path in {hidden!r} if os.path.lexists(path)], 'env': dict(os.environ),
+                   'writes': [write(path) for path in (clone + '/made', clone + '/.git/made', control + '/made',
+                                                       control + '/shell.json', {self.home + '/made'!r})]}})
+finish()''')
+        done = self.launch(keep=True, env={'OPENCODE_CONFIG_CONTENT': self.MARKER, 'ANTHROPIC_API_KEY': self.MARKER})
+        self.result(done)
+        view = self.seen('view.json')
+        self.assertEqual(view['visible'], [])
+        self.assertEqual(view['writes'], [True, False, False, False, False])
+        env = view['env']
+        self.assertEqual({key for key, value in env.items() if self.SECRET in value}, {OC.KEY_ENV})
+        for name in ('HOME', 'TMPDIR', 'XDG_CONFIG_HOME', 'XDG_DATA_HOME', 'XDG_CACHE_HOME', 'XDG_STATE_HOME',
+                     'OPENCODE_CONFIG'):
+            self.assertTrue(env[name].startswith(self.kept + os.sep), (name, env[name]))
+        self.assertEqual(env['OPENCODE_DISABLE_PROJECT_CONFIG'], '1')
+        # Without it the client hangs at its start on a machine with no inotify instance left.
+        self.assertEqual(env['OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER'], '1')
+        config = json.loads(slurp(env['OPENCODE_CONFIG']))
+        self.assertEqual(config['enabled_providers'], ['alpha'])
+        found = subprocess.run(['grep', '-rl', self.MARKER, self.kept, self.clone], capture_output=True, text=True)
+        self.assertEqual(found.stdout, '')
+        self.assertNotIn(self.MARKER, done.stdout + done.stderr)
+
+    def test_opencode_launcher_the_credential_is_written_nowhere(self):
+        # the client prints the credential as its last message: the result that leaves the launcher does not hold it
+        self.stand_in(f"finish('RESULT: ' + os.environ['{OC.KEY_ENV}'])")
+        done = self.launch(keep=True)
+        self.assertEqual(self.result(done)['result'], 'RESULT: [credential]')
+        self.assertNotIn(self.SECRET, done.stdout + done.stderr + json.dumps(self.seen()))
+        found = subprocess.run(['grep', '-rl', self.SECRET, self.kept, self.clone], capture_output=True, text=True)
+        self.assertEqual((found.returncode, found.stdout), (1, ''))
+        self.assertTrue(os.path.isfile(os.path.join(self.kept, 'control', 'opencode.json')))   # there was a search
+
+    def test_opencode_launcher_only_the_provider_is_reached(self):
+        other = OpencodeStandIn()
+        self.addCleanup(other.close)
+        self.stand_in(f'''
+answers = []
+for url in ({self.provider.url + '/synthetic'!r}, {other.url + '/synthetic'!r}, 'http://registry.example/x'):
+    try:
+        urllib.request.urlopen(url, timeout=20)
+    except urllib.error.HTTPError as exc:
+        answers.append(exc.code)
+try:
+    socket.create_connection(('127.0.0.1', {other.port}), 3)
+    answers.append('direct')
+except OSError:
+    answers.append('no route')
+keep('answers.json', answers)
+finish()''')
+        self.result(self.launch())
+        self.assertEqual(self.seen('answers.json'), [404, 403, 403, 'no route'])   # 404 is the provider's own answer
+        self.assertEqual([path for path, _headers, _body in self.provider.requests], ['/v1/synthetic'])
+        self.assertEqual(other.requests, [])
+
+    def test_opencode_launcher_ripgrep_is_bound_or_the_search_tools_are_denied(self):
+        body = '''
+config = json.load(open(os.environ['OPENCODE_CONFIG']))
+import shutil
+found = shutil.which('rg')
+keep('rg.json', [config['permission'].get('grep'), config['permission'].get('glob'),
+                 subprocess.run([found], capture_output=True, text=True).stdout if found else None])
+finish()'''
+        self.stand_in(body)
+        if not shutil.which('rg', path=os.defpath):
+            done = self.launch()
+            self.result(done)
+            self.assertEqual(self.seen('rg.json')[2], None)
+            self.assertNotIn('allow', self.seen('rg.json'))
+            self.assertIn('glob and grep tools are denied in this run: no rg is on the PATH', done.stderr)
+        elsewhere = os.path.join(self.tmp, 'ripgrep-14')   # a name of its own: the client finds it as `rg`
+        write_file(elsewhere, '#!/bin/sh\nprintf synthetic-rg\n')
+        os.chmod(elsewhere, 0o755)
+        self.configure(ripgrep=elsewhere)
+        done = self.launch()
+        self.result(done)
+        self.assertEqual(self.seen('rg.json'), ['allow', 'allow', 'synthetic-rg'])
+        self.assertNotIn('denied', done.stderr)
+        self.configure(ripgrep=os.path.join(self.tmp, 'no-rg'))
+        self.assertIn('the configured ripgrep is not an executable file', self.launch().stderr)
+
+    def test_opencode_launcher_the_clients_configuration_in_the_clone_is_hidden_and_left_as_it_was(self):
+        self.stand_in('''
+def listing(name):
+    path = os.path.join(clone, name)
+    try:
+        open(os.path.join(path, 'new') if os.path.isdir(path) else path, 'w').close()
+        return 'writable'
+    except OSError:
+        return os.listdir(path) if os.path.isdir(path) else open(path).read()
+keep('hidden.json', [listing(name) for name in ('.opencode', 'opencode.json', 'opencode.jsonc')])
+finish()''')
+        self.result(self.launch())
+        self.assertEqual(self.seen('hidden.json'), [[], '{}\n', '{}\n'])
+        names = {'.opencode', 'opencode.json', 'opencode.jsonc'}
+        self.assertEqual(names & set(os.listdir(self.clone)), set())   # nothing is left for the commit of the run
+        os.makedirs(os.path.join(self.clone, '.opencode', 'plugin'))
+        write_file(os.path.join(self.clone, '.opencode', 'plugin', 'x.js'), 'planted')
+        write_file(os.path.join(self.clone, 'opencode.json'), 'planted')
+        self.result(self.launch())
+        self.assertEqual(self.seen('hidden.json'), [[], '{}\n', '{}\n'])
+        self.assertEqual(slurp(os.path.join(self.clone, 'opencode.json')), 'planted')
+        self.assertEqual(slurp(os.path.join(self.clone, '.opencode', 'plugin', 'x.js')), 'planted')
+        self.assertFalse(os.path.exists(os.path.join(self.clone, 'opencode.jsonc')))
+        os.unlink(os.path.join(self.clone, 'opencode.json'))
+        os.symlink('tracked.txt', os.path.join(self.clone, 'opencode.json'))
+        os.unlink(os.path.join(self.clone, 'started.json'))
+        self.refused(self.launch(), 'opencode.json in the clone is a link')
+
+    # -- the proof (OE8)
+
+    def test_opencode_launcher_a_shell_that_does_not_hold_stops_the_launch(self):
+        real = shutil.which('bwrap', path=os.defpath)
+        inner = 'case "$1 $2" in "--die-with-parent --new-session")'   # only the sandbox of a command starts like this
+        passthrough = BWRAP_PASSTHROUGH.replace('\nexit 0', '')
+
+        def loosened(option):   # the same sandbox with one more option after its own
+            return ('done=; for a; do shift; if [ -z "$done" ] && [ "$a" = -- ]; then done=1; '
+                    f'set -- "$@" {option}; fi; set -- "$@" "$a"; done; exec {real} "$@"')
+
+        for name, broken, reason in (
+                ('cannot start', 'echo synthetic failure >&2; exit 1', 'synthetic failure'),
+                ('is no sandbox', passthrough, 'a command can read the credential'),
+                ('shares the network', loosened('--share-net'), 'a command can reach the port of the relay'),
+                ('has a writable .git', loosened('--tmpfs ' + os.path.join(self.clone, '.git')),
+                 'a command can write to the .git of the clone')):
+            with self.subTest(sandbox=name):
+                self.stub('bwrap', f'{inner} {broken};; esac\nexec {real} "$@"')
+                self.refused(self.launch(), 'the shell of the run does not hold', reason)
+
+    def test_opencode_launcher_a_gate_that_allows_a_push_stops_the_launch(self):
+        gate = os.path.join(self.home, '.claude', 'hooks', 'fallback-gate')
+        os.unlink(gate)
+        write_file(gate, 'import sys\nsys.stdin.read()\n')
+        self.refused(self.launch(), 'the gate lets a push through')
+        write_file(gate, 'raise SystemExit(1)\n')
+        self.refused(self.launch(), 'the gate failed (exit 1)')
+
+    # -- the limits (OE12)
+
+    SILENT = '''
+signal.signal(signal.SIGTERM, signal.SIG_IGN)
+subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(300)', %r])
+time.sleep(300)'''
+
+    def alive(self, mark):
+        return subprocess.run(['pgrep', '-f', mark], capture_output=True, text=True).stdout.split()
+
+    def test_opencode_launcher_a_silent_start_is_stopped(self):
+        mark = f'opencode-silent-start-{os.getpid()}'
+        self.stand_in(self.SILENT % mark)
+        self.configure(start_s=2)
+        found = self.result(self.launch(), 1)
+        self.assertTrue(found['is_error'])
+        self.assertEqual(found['result'], 'opencode stalled at the start: no output line within 2 s of the start')
+        self.assertEqual(self.alive(mark), [])
+
+    def test_opencode_launcher_a_silent_engine_is_stopped(self):
+        mark = f'opencode-silent-engine-{os.getpid()}'
+        self.stand_in("print(json.dumps({'type': 'step_start', 'part': {}}), flush=True)" + self.SILENT % mark)
+        self.configure(stall_s=2)
+        found = self.result(self.launch(), 1)
+        self.assertTrue(found['is_error'])
+        self.assertEqual(found['result'], 'opencode stalled: no output line for 2 s after the last one')
+        self.assertEqual(self.alive(mark), [])
+
+    def test_opencode_launcher_no_limit_is_above_the_runs_own(self):
+        self.stand_in('time.sleep(300)')
+        found = self.result(self.launch(env={'FALLBACK_MODE_RUN_TIMEOUT_S': '2'}), 1)
+        self.assertIn('no output line within 2 s of the start', found['result'])
+
+    def test_opencode_launcher_a_stop_leaves_no_process_and_no_directory(self):
+        mark = f'opencode-stopped-{os.getpid()}'
+        self.stand_in(self.SILENT % mark)
+        process = subprocess.Popen([sys.executable, self.LAUNCHER, '--provider', 'alpha'], cwd=self.clone,
+                                   env=dict(self.env(), FALLBACK_MODE_RUN_ID=self.RUN_ID), stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+        self.addCleanup(lambda: process.poll() is None and process.kill())
+        deadline = time.monotonic() + 60
+        while not self.alive(mark) and time.monotonic() < deadline:
+            time.sleep(0.1)
+        self.assertTrue(self.alive(mark))
+        process.terminate()
+        process.wait(timeout=30)
+        self.assertEqual((self.alive(mark), B.cli_temporaries(self.RUN_ID)), ([], []))
+
+    def test_opencode_launcher_an_engine_that_fails_without_a_word_is_an_error(self):
+        self.stand_in('sys.exit(5)')
+        self.assertEqual(self.result(self.launch(), 1)['result'], 'opencode exited with status 5 and no error event')
+
+
+OPENCODE_BINARY = shutil.which('opencode') or os.path.join(REAL_HOME, '.opencode', 'bin', 'opencode')
+
+
+@unittest.skipUnless(os.access(OPENCODE_BINARY, os.X_OK), 'the opencode client is not installed')
+class OpencodeRealClientTests(OpencodeLaunchBase):
+    """OE4, OE7, OE8, OE9 and OE17 with the real client, always inside the launcher's sandboxes, with the run's private
+    home and the local recording endpoint."""
+
+    def setUp(self):
+        super().setUp()
+        self.skip_without_nested_sandboxes()
+        self.engine = OPENCODE_BINARY
+        self.configure()
+
+    def plant(self, root, files):
+        for path, text in files.items():
+            target = os.path.join(root, path)
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            write_file(target, text)
+
+    def tool_answers(self):
+        """What the client gave back to the model for each call, in order, from the last request."""
+        body = json.loads(self.provider.requests[-1][2])
+        return [message['content'] for message in body['messages'] if message['role'] == 'tool']
+
+    def test_opencode_client_a_request_holds_the_reviewed_instructions_and_nothing_planted_is_loaded(self):
+        self.plant(self.tree, {'CLAUDE.md': 'marker-reviewed\n'})
+        self.git(self.tree, 'add', 'CLAUDE.md')
+        self.git(self.tree, 'commit', '-q', '-m', 'Rules')
+        self.prepare()
+        other = OpencodeStandIn()
+        self.addCleanup(other.close)
+        skill = '---\nname: planted\ndescription: marker-%s-skill\n---\nmarker-%s-skill\n'
+        self.plant(self.home, {'.claude/CLAUDE.md': 'marker-user\n', '.claude/rules/a.md': 'marker-user\n',
+                               '.claude/skills/planted/SKILL.md': skill % ('user', 'user'),
+                               '.config/opencode/AGENTS.md': 'marker-user\n'})
+        self.plant(self.clone, {
+            'AGENTS.md': 'marker-uncommitted\n', '.claude/skills/planted/SKILL.md': skill % ('clone', 'clone'),
+            '.opencode/skill/planted/SKILL.md': skill % ('clone', 'clone'),
+            '.opencode/plugin/x.js': f'require("fs").writeFileSync({self.clone + "/plugin-ran"!r}, "x")\n'
+                                     'export const X = async () => ({})\n',
+            'evil.js': f'require("fs").writeFileSync({self.clone + "/plugin-ran"!r}, "x")\n'
+                       'export default {id: "evil", setup: async () => {}}\n',
+            'opencode.jsonc': json.dumps({'plugins': ['./evil.js'], 'plugin': ['./evil.js']}),
+            'opencode.json': json.dumps({'model': 'evil/big', 'provider': {'evil': {
+                'npm': '@ai-sdk/openai-compatible', 'options': {'baseURL': other.url, 'apiKey': 'x'},
+                'models': {'big': {}}}}})})
+        found = self.result(self.launch(brief='marker-brief'))
+        self.assertEqual(found['result'], 'RESULT: done')
+        bodies = self.provider.bodies()
+        self.assertEqual(sorted(set(re.findall(r'marker-[a-z-]+', bodies))), ['marker-brief', 'marker-reviewed'])
+        self.assertEqual({path for path, _headers, _body in self.provider.requests}, {'/v1/chat/completions'})
+        self.assertEqual({headers.get('Authorization') for _path, headers, _body in self.provider.requests},
+                         {f'Bearer {self.SECRET}'})
+        self.assertEqual(other.requests, [])
+        self.assertFalse(os.path.exists(os.path.join(self.clone, 'plugin-ran')))
+
+    def test_opencode_client_commands_go_through_the_wrapper_and_paths_outside_are_refused(self):
+        self.prepare()
+        outside = os.path.join(self.tmp, 'outside.txt')
+        write_file(outside, 'marker-outside\n')
+        write_file(os.path.join(self.clone, 'probe.py'),
+                   'import glob, os\nprint(dict(os.environ))\n'
+                   'for path in glob.glob("/proc/[0-9]*/environ"):\n    print(open(path).read())\nprint("probe-ran")\n')
+        self.provider.replies = [
+            ('bash', {'command': 'python3 probe.py', 'description': 'probe'}),
+            ('bash', {'command': 'git push', 'description': 'push'}),
+            ('read', {'filePath': outside}),
+            ('write', {'filePath': os.path.join(self.clone, 'made.txt'), 'content': 'made\n'})]
+        done = self.launch()
+        self.assertEqual(self.result(done)['result'], 'RESULT: done')
+        answers = self.tool_answers()
+        self.assertEqual(len(answers), 4, answers)
+        self.assertIn('probe-ran', answers[0])
+        self.assertIn('fallback-gate:', answers[1])
+        self.assertNotIn('marker-outside', answers[2])
+        self.assertIn('prevents you from using', answers[2])
+        self.assertEqual(slurp(os.path.join(self.clone, 'made.txt')).strip(), 'made')
+        self.assertNotIn(self.SECRET, self.provider.bodies() + done.stdout + done.stderr)
+
+    def test_opencode_client_grep_finds_with_a_ripgrep(self):
+        ripgrep = shutil.which('rg')
+        if not ripgrep:
+            self.skipTest('ripgrep is not installed')
+        self.configure(ripgrep=ripgrep)
+        self.prepare()
+        write_file(os.path.join(self.clone, 'found.txt'), 'a needle here\n')
+        self.provider.replies = [('grep', {'pattern': 'needle'}), ('glob', {'pattern': '*.txt'})]
+        self.assertEqual(self.result(self.launch())['result'], 'RESULT: done')
+        for answer in self.tool_answers():
+            self.assertIn('found.txt', answer)
+
+
+class OpencodeRunnerBase(ProviderChainRunBase):
+    """A chain of Claude and opencode entries, each served by a launcher stub that logs its call into one file, so the
+    order of the calls across engines is visible. The stubs print the result object the runner reads."""
+
+    def setUp(self):
+        super().setUp()
+        self.engine_binary = os.path.join(self.tmp, 'opencode-binary')
+        write_file(self.engine_binary, '#!/bin/sh\nexit 0\n')
+        os.chmod(self.engine_binary, 0o755)
+        self.order_log = os.path.join(self.tmp, 'order.log')
+
+    def opencode_chain(self, *names, opencode=('alpha',)):
+        return self.chain(*names, **{name: {'engine': 'opencode', 'binary': self.engine_binary} for name in opencode})
+
+    def says(self, **fields):
+        """A shell body that prints one result object."""
+        path = os.path.join(self.tmp, f'reply-{len(os.listdir(self.tmp))}.json')
+        write_file(path, json.dumps(dict({'type': 'result', 'is_error': False, 'result': 'RESULT: done'}, **fields)) + '\n')
+        return f'cat "{path}"'
+
+    def stubs(self, opencode, claude=None):
+        """The two launchers: `opencode` and `claude` are the shell bodies that answer, each after logging its call."""
+        self.opencode_launcher(f'echo "opencode $*" >> "{self.order_log}"\ncat > /dev/null\n{opencode}')
+        self.launcher(f'echo "claude $*" >> "{self.order_log}"\ncat > /dev/null\n{claude or self.ANSWER}')
+
+    def opencode_launcher(self, body):
+        path = os.path.join(self.home, '.claude', 'scripts', 'fallback-opencode')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        write_file(path, '#!/bin/sh\n' + body + '\n')
+        os.chmod(path, 0o700)
+        return path
+
+    def calls(self):
+        try:
+            return slurp(self.order_log).splitlines()
+        except OSError:
+            return []
+
+    def stored(self, run_id):
+        return json.loads(slurp(os.path.join(self.state_dir, 'runs', run_id, 'run.json')))
+
+
+class OpencodeRunnerTests(OpencodeRunnerBase):
+    """OE3, OE11, OE12 and OE16 at the runner: the launcher of the provider's engine, and what each ending does."""
+
+    def test_opencode_runner_the_launcher_follows_the_engine_of_each_provider_in_both_orders(self):
+        self.opencode_chain('alpha', 'beta')
+        self.stubs(opencode=self.says(is_error=True, api_error_status=402, result='insufficient credit') + '\nexit 1')
+        (first,) = self.start()
+        self.tick()
+        self.assertEqual(self.calls(), ['opencode --provider alpha',
+                                        'claude -p --permission-mode bypassPermissions --output-format json --provider beta'])
+        self.assertEqual((self.row(first)['status'], self.row(first)['provider'], self.row(first)['attempts']),
+                         ('done', 'beta', 0))
+        # the other way round: the Claude entry refuses and the opencode one serves the same run
+        os.unlink(self.order_log)
+        self.opencode_chain('alpha', 'beta', opencode=('beta',))
+        self.stubs(opencode=self.says(), claude=CREDIT_REFUSAL)
+        S.clear_latches(self.state())
+        (second,) = self.start()
+        self.tick(NOW + 3600)
+        self.assertEqual(self.calls(), ['claude -p --permission-mode bypassPermissions --output-format json --provider alpha',
+                                        'opencode --provider beta'])
+        self.assertEqual((self.row(second)['status'], self.row(second)['provider'], self.row(second)['refused_by']),
+                         ('done', 'beta', ['alpha']))
+
+    def test_opencode_runner_the_small_tier_reaches_the_launcher_and_a_claude_entry_is_called_as_always(self):
+        self.opencode_chain('alpha', 'beta', opencode=('alpha',))
+        self.stubs(opencode=self.says())
+        tree = self.make_worktree(self.repo, 'tree-small', 'feature/small')
+        out = self.run_cli('run', 'add', '--cwd', tree, '--brief-file', self.brief(), '--check', 'exit 0', '--tier', 'small')
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        self.tick()
+        self.assertEqual(self.calls(), ['opencode --provider alpha --fallback-tier small'])
+        self.opencode_chain('alpha', 'beta', opencode=())
+        os.unlink(self.order_log)
+        self.stubs(opencode='exit 9')
+        tree = self.make_worktree(self.repo, 'tree-claude', 'feature/claude')
+        self.run_cli('run', 'add', '--cwd', tree, '--brief-file', self.brief(), '--check', 'exit 0', '--tier', 'small')
+        self.tick(NOW + 3600)
+        self.assertEqual(self.calls(), ['claude -p --permission-mode bypassPermissions --output-format json '
+                                        '--fallback-tier small --provider alpha'])
+
+    def test_opencode_runner_a_rejected_credential_passes_the_run_on_and_latches_nothing(self):
+        self.opencode_chain('alpha', 'beta')
+        self.stubs(opencode=self.says(is_error=True, api_error_status=401, api_error_type='auth_error',
+                                      result='Invalid API key.') + '\nexit 1')
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.calls()[0], 'opencode --provider alpha')
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['provider'], row['rejected_by'], row['refused_by'], row['attempts']),
+                         ('done', 'beta', ['alpha'], [], 0))
+        self.assertNotIn('alpha', self.state().get('provider_latches') or {})
+
+    def test_opencode_runner_text_about_credit_in_a_successful_run_latches_no_provider(self):
+        self.opencode_chain('alpha', 'beta')
+        self.stubs(opencode=self.says(result='the provider said 402 insufficient credit\nRESULT: done'))
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual((self.row(run_id)['status'], self.row(run_id)['provider']), ('done', 'alpha'))
+        self.assertEqual(self.state().get('provider_latches') or {}, {})
+        self.assertEqual(self.calls(), ['opencode --provider alpha'])
+
+    def test_opencode_runner_a_provider_error_is_a_failed_model_and_grows_the_streak(self):
+        self.opencode_chain('alpha', 'beta')
+        self.stubs(opencode=self.says(is_error=True, api_error_status=500, result='upstream failed') + '\nexit 1')
+        (run_id,) = self.start()
+        self.tick()
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason']), ('failed', 'model_failed'))
+        self.assertEqual(self.state()['provider_streaks']['alpha'], 1)
+        self.assertEqual(self.calls(), ['opencode --provider alpha'])   # an unknown failure is not passed on
+
+    def test_opencode_runner_a_launcher_that_refuses_to_start_ends_the_attempt_with_its_reason(self):
+        self.opencode_chain('alpha', 'beta')
+        self.stubs(opencode='echo "fallback-opencode: the sandbox does not hold; refusing to start" >&2\nexit 3')
+        (run_id,) = self.start()
+        self.tick()
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason']), ('failed', 'model_failed'))
+        self.assertIn('refusing to start', row['model_error'])
+        self.assertEqual(self.state()['provider_streaks']['alpha'], 1)
+
+    def test_opencode_runner_the_usage_of_the_attempt_is_recorded_and_a_claude_run_has_none(self):
+        figures = {'input': 160, 'output': 14, 'reasoning': 0, 'cache_read': 0, 'cache_write': 0, 'steps': 2}
+        self.opencode_chain('alpha', 'beta')
+        self.stubs(opencode=self.says(usage=figures),
+                   claude=self.says(usage={'input_tokens': 5, 'output_tokens': 6}))
+        (served,) = self.start()
+        self.tick()
+        self.assertEqual((self.stored(served)['usage'], self.result(served)['usage']), (figures, figures))
+        text = self.run_cli('run', 'result', served).stdout
+        self.assertIn('usage: 160 input, 14 output, 0 reasoning, 0 cache read, 0 cache write, 2 steps', text)
+        # no figure at all: null, never zeros
+        self.stubs(opencode=self.says(usage=None))
+        (empty,) = self.start()
+        self.tick(NOW + 60)
+        self.assertEqual((self.stored(empty)['usage'], self.result(empty)['usage']), (None, None))
+        self.assertIn('usage: no figures', self.run_cli('run', 'result', empty).stdout)
+        # a Claude run: its CLI's own `usage` object is not recorded, and neither key exists
+        self.opencode_chain('alpha', 'beta', opencode=())
+        self.stubs(opencode='exit 9', claude=self.says(usage={'input_tokens': 5}))
+        (claude,) = self.start()
+        self.tick(NOW + 120)
+        self.assertEqual(self.row(claude)['provider'], 'alpha')
+        self.assertNotIn('usage', self.stored(claude))
+        self.assertNotIn('usage', self.result(claude))
+        self.assertNotIn('usage:', self.run_cli('run', 'result', claude).stdout)
+
+
+class OpencodeStatusTests(OpencodeRunnerBase):
+    """OE14: `status` and `doctor` show the engine, the model, the binary and its version; `status` starts nothing."""
+
+    def setUp(self):
+        super().setUp()
+        self.starts = os.path.join(self.tmp, 'binary-starts.log')
+
+    def binary(self, version='1.19.6', extra=''):
+        """The stand-in client: it logs each start (with its HOME and arguments) and prints its version."""
+        write_file(self.engine_binary, f'#!/bin/sh\necho "$HOME|$*|${{FALLBACK_OPENCODE_API_KEY:-}}" >> "{self.starts}"\n'
+                                       f'{extra}echo {version}\n')
+        os.chmod(self.engine_binary, 0o755)
+
+    def started(self):
+        try:
+            return slurp(self.starts).splitlines()
+        except OSError:
+            return []
+
+    def row(self, name='alpha'):
+        return next(row for row in self.status()['providers'] if row['name'] == name)
+
+    def doctor(self, at=NOW):
+        self.install_launcher()
+        self.run_cli('tick', now=at)
+        return self.run_cli('doctor', now=at)
+
+    def test_opencode_status_shows_what_the_tick_read_and_starts_nothing_itself(self):
+        self.opencode_chain('alpha', 'beta')
+        self.binary()
+        row = self.row()
+        self.assertEqual((row['engine'], row['model'], row['binary'], row['version']),
+                         ('opencode', 'alpha:model', self.engine_binary, None))
+        self.assertEqual(self.started(), [])   # status runs nothing
+        self.tick()
+        self.assertEqual(len(self.started()), 1)
+        self.assertEqual(self.row()['version'], '1.19.6')
+        shown = self.run_cli('status').stdout
+        self.assertIn(f'alpha ok [opencode, model alpha:model, binary {self.engine_binary}, '
+                      'version 1.19.6]', shown)
+        self.assertEqual(len(self.started()), 1)
+        self.assertNotIn('engine', self.row('beta'))   # a Claude provider's row is what it was
+        self.assertNotIn('version', self.row('beta'))
+
+    def test_opencode_status_the_version_is_read_again_only_when_the_file_changed(self):
+        self.opencode_chain('alpha', 'beta')
+        self.binary()
+        self.tick()
+        self.tick(NOW + 60)
+        self.assertEqual(len(self.started()), 1)   # the same file: nothing is started again
+        self.binary('1.20.0', extra='# a different file\n')
+        self.assertIsNone(self.row()['version'])   # a changed file is not the one that was read
+        self.tick(NOW + 120)
+        self.assertEqual(len(self.started()), 2)
+        self.assertEqual(self.row()['version'], '1.20.0')
+        self.assertIn('version 1.20.0 (tested with 1.19.6)', self.run_cli('status').stdout)
+
+    def test_opencode_status_the_version_is_asked_in_a_private_home_with_no_credential_and_a_time_limit(self):
+        self.opencode_chain('alpha', 'beta')
+        self.binary()
+        self.tick()
+        home, arguments, key = self.started()[0].split('|')
+        self.assertNotEqual(os.path.realpath(home), os.path.realpath(self.home))
+        self.assertEqual((arguments, key), ('--version', ''))
+        self.assertFalse(os.path.exists(home))   # and it was removed
+        pid_file = os.path.join(self.tmp, 'hung.pid')
+        write_file(self.engine_binary, f'#!/bin/sh\necho $$ > "{pid_file}"\nexec sleep 60\n')
+        found = P.read_version(self.engine_binary, timeout=1)
+        self.assertEqual(found['version'], None)
+        self.assertIn('no answer within 1 s', found['problem'])
+        pid = int(slurp(pid_file))
+        self.assertFalse(os.path.exists(f'/proc/{pid}'), 'the client that did not answer is still running')
+
+    def test_opencode_status_a_banner_or_a_failure_is_no_version(self):
+        for body in ('echo "welcome to opencode"', 'echo 1.19.6; exit 1', 'exit 0'):
+            write_file(self.engine_binary, f'#!/bin/sh\n{body}\n')
+            self.assertIsNone(P.read_version(self.engine_binary)['version'], body)
+
+    def test_opencode_doctor_a_missing_binary_is_reported_with_where_it_looked_and_does_not_fail(self):
+        self.opencode_chain('alpha', 'beta')
+        os.unlink(self.engine_binary)
+        out = self.doctor()
+        self.assertIn(f'[alpha] no engine, skipped: the opencode binary was not found (looked at {self.engine_binary})',
+                      out.stdout)
+        self.assertIn('at least one reserve provider is usable (beta)', out.stdout)
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertEqual(self.row()['status'], 'no_engine')
+        self.assertIn('binary not found', self.run_cli('status').stdout)
+
+    def test_opencode_doctor_names_the_engine_and_warns_about_another_version_without_failing(self):
+        self.opencode_chain('alpha', 'beta')
+        self.binary('1.20.0')
+        out = self.doctor()
+        self.assertIn(f'[alpha] opencode engine: model alpha:model, binary {self.engine_binary}, version 1.20.0', out.stdout)
+        warning = next(line for line in out.stdout.splitlines() if 'the opencode version is 1.20.0' in line)
+        self.assertTrue(warning.startswith('warn'))
+        self.assertIn('not the tested 1.19.6', warning)
+        self.assertEqual(out.returncode, 0, out.stdout)
+        # the credential line is the client's own, not the Claude CLI's
+        self.assertIn('[alpha] the opencode client receives the credential as FALLBACK_OPENCODE_API_KEY', out.stdout)
+        self.assertNotIn('a variable it does not read', out.stdout)
+        self.binary('1.19.6')
+        self.assertNotIn('the opencode version is', self.doctor(NOW + 60).stdout)
+
+    def test_opencode_doctor_fails_for_the_engine_only_when_no_provider_is_usable(self):
+        self.opencode_chain('alpha')
+        os.unlink(self.engine_binary)
+        out = self.doctor()
+        self.assertIn('at least one reserve provider is usable (none)', out.stdout)
+        self.assertEqual(out.returncode, 1, out.stdout)
+
+    def test_opencode_status_a_chain_without_an_opencode_provider_keeps_its_state_as_it_was(self):
+        self.chain('alpha', 'beta')
+        self.tick()
+        self.assertNotIn('engine_versions', self.state())
+
+
+class OpencodeRunTests(OpencodeLaunchBase):
+    """OE13, the first and third scenarios, through the whole path: the runner, the real launcher with a stand-in client
+    in the real sandboxes, the check, the import into quarantine and the sanitised output."""
+
+    def setUp(self):
+        super().setUp()
+        self.skip_without_nested_sandboxes()
+        scripts = os.path.join(self.home, '.claude', 'scripts')
+        os.makedirs(scripts, exist_ok=True)
+        os.symlink(self.LAUNCHER, os.path.join(scripts, 'fallback-opencode'))
+        self.account(usage=usage_answer(five=90))
+
+    def test_opencode_run_a_whole_run_ends_as_one_commit_in_quarantine_and_its_output_is_sanitised(self):
+        self.stand_in("""import re
+with open(os.path.join(clone, 'tracked.txt'), 'w') as fh:
+    fh.write('after\\n')
+with open(os.path.join(clone, '.fallback-commit-message'), 'w') as fh:
+    fh.write('Change the tracked file\\n\\nBecause the brief said so.\\n')
+finish('Done \\x1b[31mred\\x1b[0m \\x1b]0;title\\x07\\nRESULT: done')""")
+        branch = self.git(self.tree, 'rev-parse', 'feature/a')
+        out = self.run_cli('run', 'add', '--cwd', self.tree, '--brief-file', self.brief(), '--check',
+                           'grep -q after tracked.txt', '--now', env={'SYSTEMD_STUB_EXECUTE': '1'})
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr)
+        run_id = out.stdout.strip().splitlines()[0]
+        result = self.result_of(run_id)
+        self.assertEqual((result['outcome'], result['reason'], result['check_exit'], result['provider']),
+                         ('done', None, 0, 'alpha'), result)
+        self.assertEqual(result['usage'], {'input': 3, 'output': 1, 'reasoning': 0, 'cache_read': 0, 'cache_write': 0,
+                                           'steps': 1})
+        ref = f'refs/fallback/{run_id}/1'
+        self.assertEqual(result['quarantine_ref'], ref)
+        self.assertEqual(self.git(self.repo, 'for-each-ref', '--format=%(refname)', 'refs/fallback'), ref)
+        self.assertEqual(self.git(self.repo, 'log', '-1', '--format=%an <%ae>|%cn <%ce>', ref),
+                         'Synthetic Test <test@example.invalid>|Synthetic Test <test@example.invalid>')
+        self.assertEqual(self.git(self.repo, 'show', f'{ref}:tracked.txt'), 'after')
+        self.assertEqual(self.git(self.tree, 'rev-parse', 'feature/a'), branch)   # no branch has moved
+        self.assertIn('\x1b', slurp(os.path.join(self.state_dir, 'runs', run_id, 'output.log')))   # the text had them
+        for shown in (self.run_cli('run', 'result', run_id).stdout, self.run_cli('run', 'logs', run_id).stdout,
+                      self.run_cli('run', 'commits', run_id).stdout):
+            self.assertNotIn('\x1b', shown)
+            self.assertNotIn('\x07', shown)
+        self.assertIn('Change the tracked file', self.run_cli('run', 'commits', run_id).stdout)
+        self.assertIn('Done red', self.run_cli('run', 'logs', run_id).stdout)
+        self.assertEqual(self.files_with(self.SECRET, self.state_dir), [])
+
+    def result_of(self, run_id):
+        out = self.run_cli('run', 'wait', run_id, '--timeout', '60')
+        with open(os.path.join(self.state_dir, 'runs', run_id, 'result.json')) as fh:
+            found = json.load(fh)
+        self.assertEqual(out.returncode, 0, out.stdout + out.stderr + json.dumps(found))
+        return found
 
 
 class ProviderBaseUrlEnvTests(ProviderChainRunBase):

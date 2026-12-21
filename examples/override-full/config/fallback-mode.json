@@ -19,6 +19,15 @@
       "model": "example-model-b",
       "model_small": "example-model-b-small",
       "auth": {"token_file": "~/example-secrets/provider-b.env", "token_env": "ANTHROPIC_AUTH_TOKEN"}
+    },
+    {
+      "name": "provider-c",
+      "engine": "opencode",
+      "base_url": "https://provider-c.example/v1",
+      "model": "example-open-model",
+      "model_small": "example-open-model-small",
+      "binary": "~/example-tools/opencode",
+      "auth": {"token_file": "~/example-secrets/provider-c.env", "token_env": "EXAMPLE_OPEN_MODELS_KEY"}
     }
   ],
   "handoff_max_calls": 40,
