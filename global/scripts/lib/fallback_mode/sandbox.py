@@ -220,7 +220,8 @@ def preflight(env: dict) -> str | None:
 
 
 def outer_command(command: list[str], cwd: str, writable, readable, bwrap: str,
-                  interactive: bool = False, tmpfs_size: int = SCRATCH_TMPFS_BYTES, protected=()) -> list[str]:
+                  interactive: bool = False, tmpfs_size: int = SCRATCH_TMPFS_BYTES, protected=(),
+                  masked=()) -> list[str]:
     """The launcher's own sandbox around the whole process tree of the CLI, its hooks included (design D18, lever 2):
     the run's view of the system on an empty root (`system_view_args`), fresh `/proc`, `/dev` and temporary
     directories, every namespace unshared, the network too, and of the rest of the machine only `readable`
@@ -230,8 +231,9 @@ def outer_command(command: list[str], cwd: str, writable, readable, bwrap: str,
     launcher serves in a writable directory (`netrelay`). Its root and `/dev` are read-only and its temporary
     directories are `tmpfs_size` bytes each (design D18.9): nothing it writes outside `writable` grows past them.
     It cannot forbid user namespaces: the CLI's own sandbox needs one. `protected` names paths inside a writable one
-    that stay read-only (a clone's `.git`): they are bound last, since a later mount covers an earlier one. Empty by
-    default, and then the command is the one without it."""
+    that stay read-only (a clone's `.git`): they are bound last, since a later mount covers an earlier one. `masked`
+    holds (source, path) pairs: `path` shows `source` instead of what the disk has, read-only. Both are empty by
+    default, and then the command is the one without them."""
     argv = [bwrap, '--die-with-parent', '--unshare-all',
             *system_view_args(), '--dev', '/dev', '--proc', '/proc', *private_tmpfs(tmpfs_size)]
     if not interactive:
@@ -242,6 +244,8 @@ def outer_command(command: list[str], cwd: str, writable, readable, bwrap: str,
         argv += ['--bind', path, path]
     for path in sorted(dict.fromkeys(os.path.realpath(p) for p in protected if p), key=len):
         argv += ['--ro-bind', path, path]   # one that does not exist stops the sandbox: it is never left writable
+    for source, path in masked:
+        argv += ['--ro-bind', source, path]
     return [*argv, *read_only_view(), '--chdir', os.path.realpath(cwd), '--', *command]
 
 

@@ -95,14 +95,19 @@ with the launcher's credential file. None opens the user's opencode or codex con
 
 ## 5. Launcher (OE3 to OE9, OE12, OE17) — after 1, 2 and 3
 
-- [ ] 5.1 `global/scripts/fallback-opencode`: refusals before the start (not a run's clone, no engine, no credential, no
+- [x] 5.1 `global/scripts/fallback-opencode`: refusals before the start (not a run's clone, no engine, no credential, no
   sandbox), reusing the checks of `claude-fallback` from the library instead of copying them. Check: exit 3 for each and
   a stand-in binary that was never started.
-- [ ] 5.2 The launch: temporary directory, private configuration, project instructions, environment, relay, sandbox, and
+  Result: exit 3 with the reason and nothing started for a wrong argument, a provider that is missing or of another engine, a directory that is no run's clone, a run prepared for another provider, and a missing binary, credential, gate or sandbox. The checks of `claude-fallback` moved to `L/launch.py`, which both launchers import. Tests: `OpencodeLauncherRefusalTests`, and the existing launcher classes unchanged.
+- [x] 5.2 The launch: temporary directory, private configuration, project instructions, environment, relay, sandbox, and
   a ripgrep binary bound read-only (D5). Check: scenarios of OE3, OE4 and OE7, the first one of OE5 and the ripgrep one of OE9.
-- [ ] 5.3 The proof of the wrapper before the model starts. Check: the third scenario of OE8.
-- [ ] 5.4 The start and stall limits and the stop of the whole group. Check: the silent-start and silent-engine scenarios of OE12.
-- [ ] 5.5 What a request holds. Check: the scenario of OE17 against the recording stand-in.
+  Result: tests `OpencodeLauncherTests` (stand-in client, real sandboxes) and `OpencodeRealClientTests` (the real 1.19.6 against a local endpoint; skipped where it is not installed). Two findings with the real client. (a) `--pure` and `OPENCODE_DISABLE_PROJECT_CONFIG` do not cover a second configuration loader, which ran a planted `.opencode/plugin/x.js` with the credential in its environment: `.opencode`, `opencode.json` and `opencode.jsonc` of the clone are now covered by empty read-only stand-ins (`outer_command(..., masked=())`) and the clone is left as it was. (b) The client hung at every start when the user had no inotify instance left (`inotify_init1` gives `EMFILE` and its bundled watcher waits for a thread that has ended): `OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER` is set. This is another cause than F16's.
+- [x] 5.3 The proof of the wrapper before the model starts. Check: the third scenario of OE8.
+  Result: `fallback-opencode-shell --settings <file> --prove` in the run's own sandbox; a failed proof is exit 3, recorded for `status`. Tests: a gate that allows everything, and an inner sandbox with the network or a writable `.git`, each stop the run before the client starts.
+- [x] 5.4 The start and stall limits and the stop of the whole group. Check: the silent-start and silent-engine scenarios of OE12.
+  Result: each limit is at most the run's own; a client that ignores TERM is killed with all it started. Tests: a silent start, a silent engine, the cap, and a TERM to the launcher.
+- [x] 5.5 What a request holds. Check: the scenario of OE17 against the recording stand-in.
+  Result: with the real client the only markers in the requests are the brief's and the reviewed `CLAUDE.md`'s; nothing of the user's home, of the clone's uncommitted instructions, skills, plugins or configuration is sent or run. Test: `test_opencode_client_a_request_holds_the_reviewed_instructions_and_nothing_planted_is_loaded`.
 
 ## 6. Runner (OE3, OE10, OE11, OE12, OE13, OE16) — after 4 and 5
 

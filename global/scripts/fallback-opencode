@@ -1,0 +1,400 @@
+#!/usr/bin/env python3
+"""Serve one queued run with the opencode client (designs D2 to D8 of `fallback-opencode-engine`).
+
+    fallback-opencode --provider NAME [--fallback-tier main|small]  < brief
+
+The runner starts it in the run's private clone with the run's id in FALLBACK_MODE_RUN_ID and the brief on standard
+input. It prints one JSON object, the result the runner reads from the Claude CLI too, and exits 0, or 1 when the run
+ended in an error. It exits 3, with the reason on standard error and nothing started, when something it needs is not
+there: a provider of the opencode engine, its binary, its credential, the run's clone, the gate or the sandbox.
+
+What the client gets is all here. A private home and a private configuration, in a directory of the run it cannot write;
+the project's instructions as the reviewed commit holds them; the credential in one variable of its environment, never in
+a file or an argument. It runs in the launcher's own sandbox: the system view, the clone (its `.git` read-only) and the
+run's temporary directory, with no network but the relay to the provider's host. Every command of the model goes through
+`fallback-opencode-shell`, and the model does not start until that wrapper has proved, in this very sandbox, that it holds
+(`--prove`). A client that prints nothing for `start_s` after the start, or for `stall_s` after a line, is stopped with
+everything it started.
+"""
+from __future__ import annotations
+
+import fnmatch
+import json
+import os
+import select
+import shlex
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from urllib.parse import urlsplit
+
+ENTRY = os.path.realpath(__file__)
+sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
+
+from fallback_mode import config as C  # noqa: E402
+from fallback_mode import isolation as I  # noqa: E402
+from fallback_mode import netrelay as NR  # noqa: E402
+from fallback_mode import opencode as OC  # noqa: E402
+from fallback_mode import paths  # noqa: E402
+from fallback_mode import provider as P  # noqa: E402
+from fallback_mode import redact as R  # noqa: E402
+from fallback_mode import runner as RUN  # noqa: E402
+from fallback_mode import sandbox as B  # noqa: E402
+from fallback_mode.launch import NEVER_IN_CHILD, isolation_refusal, kept_environment, option_values  # noqa: E402
+
+ENGINE = 'opencode'
+REFUSED = 3
+STOP_GRACE_S = 3.0   # from TERM to KILL; shorter than the runner's own, which may be stopping this process meanwhile
+PROOF_TIMEOUT_S = 90
+POLL_S = 0.25
+SWITCHES = ('OPENCODE_DISABLE_PROJECT_CONFIG', 'OPENCODE_DISABLE_AUTOUPDATE', 'OPENCODE_DISABLE_MODELS_FETCH',
+            'OPENCODE_DISABLE_LSP_DOWNLOAD', 'OPENCODE_DISABLE_CLAUDE_CODE', 'OPENCODE_DISABLE_EXTERNAL_SKILLS',
+            # Its file watcher waits for ever, before the first request, when the user has no inotify instance left
+            # (`fs.inotify.max_user_instances`, one count for the whole machine); a run of one brief needs no watcher.
+            'OPENCODE_EXPERIMENTAL_DISABLE_FILEWATCHER')
+# What a second configuration loader of the client reads in the clone whatever `--pure` and the switches say, and whose
+# plugins it runs with the credential in their environment: each shows an empty, read-only stand-in in the sandbox.
+MASKED = (('.opencode', os.path.isdir), ('opencode.json', os.path.isfile), ('opencode.jsonc', os.path.isfile))
+
+
+class Refusal(Exception):
+    """Why the model is not started. `sandbox` marks a reason `fallback-mode status` shows."""
+
+    def __init__(self, reason: str, sandbox: bool = False):
+        super().__init__(reason)
+        self.sandbox = sandbox
+
+
+def say(text: str, cfg=None) -> None:
+    print(f'fallback-opencode: {R.redact(text, cfg)}', file=sys.stderr, flush=True)
+
+
+def write_private(path: str, text: str, mode: int = 0o600) -> str:
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, mode)
+    with os.fdopen(fd, 'w') as fh:
+        fh.write(text)
+    return path
+
+
+def choose(args: list[str]) -> tuple[dict, str]:
+    """(the configuration with the named provider selected, the tier) from the caller's arguments."""
+    args, named = option_values(args, '--provider')
+    args, tiers = option_values(args, '--fallback-tier')
+    tier = tiers[-1] if tiers else 'main'
+    if args:
+        raise Refusal('takes only --provider NAME and --fallback-tier main|small')
+    if tier not in ('main', 'small'):
+        raise Refusal(f'unknown tier {tier!r}; use main or small')
+    cfg = C.load()
+    entry = C.provider_named(cfg, named[-1]) if named else None
+    if entry is None:
+        raise Refusal('name a provider of the chain with --provider: ' + ', '.join(C.names(cfg)))
+    if C.engine_of(entry) != ENGINE:
+        raise Refusal(f'the provider {named[-1]!r} uses the {C.engine_of(entry)!r} engine, not {ENGINE}')
+    problem = C.engine_problem(entry, C.explicit(cfg))
+    if problem:
+        raise Refusal(problem)
+    return C.for_provider(cfg, named[-1]), tier
+
+
+def credential(cfg: dict) -> tuple[str, str]:
+    """(the credential, the real path of its file)."""
+    path = R.token_file(cfg)
+    if not path:
+        raise Refusal('the provider names no credential file (auth.token_file)')
+    token, problem = R.read_token(path, cfg['provider']['auth']['token_env'].strip() or None)
+    if problem:
+        raise Refusal(problem)
+    return token, os.path.realpath(path)
+
+
+def find_ripgrep(provider: dict, env: dict) -> tuple[str | None, str | None]:
+    """(real path of the ripgrep to bind, why there is none): the entry's `ripgrep`, else the one on the PATH."""
+    wanted = (provider.get('ripgrep') or '').strip()
+    if wanted:
+        path = os.path.realpath(os.path.expanduser(wanted))
+        if os.path.isfile(path) and os.access(path, os.X_OK):
+            return path, None
+        return None, 'the configured ripgrep is not an executable file'
+    found = shutil.which('rg', path=B.absolute_path(env))
+    return (os.path.realpath(found), None) if found else (None, 'no rg is on the PATH')
+
+
+def mask(clone: str, control: str) -> tuple[list[tuple[str, str]], list[str]]:
+    """((source, path) pairs that hide the client's configuration paths of the clone, the mount points made for it). A
+    mount needs something to lie on: what the clone does not have is made empty here and removed by `unmask`."""
+    empty = {'.opencode': os.path.join(control, 'empty')}
+    os.mkdir(empty['.opencode'], 0o700)
+    nothing = write_private(os.path.join(control, 'empty.json'), '{}\n')
+    pairs, made = [], []
+    try:
+        for name, right_kind in MASKED:
+            path = os.path.join(clone, name)
+            if not os.path.lexists(path):
+                if name in empty:
+                    os.mkdir(path)
+                else:
+                    write_private(path, '')
+                made.append(path)
+            elif os.path.islink(path) or not right_kind(path):
+                raise Refusal(f'{name} in the clone is a link or no ordinary file or directory, so it cannot be hidden '
+                              'from the client', sandbox=True)
+            pairs.append((empty.get(name, nothing), path))
+    except BaseException:
+        unmask(made)
+        raise
+    return pairs, made
+
+
+def unmask(made: list[str]) -> None:
+    """Remove the empty mount points `mask` made; anything that is not empty is left for the import to judge."""
+    for path in made:
+        try:
+            if os.path.islink(path):
+                continue
+            if os.path.isdir(path):
+                os.rmdir(path)
+            elif os.path.getsize(path) == 0:
+                os.unlink(path)
+        except OSError:
+            pass
+
+
+def inside(path: str, root: str) -> bool:
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+class Lines:
+    """Whole lines of a stream for the adapter. A line longer than it reads is cut, so memory is bounded."""
+
+    def __init__(self, adapter):
+        self.adapter, self.held = adapter, bytearray()
+
+    def feed(self, data: bytes) -> bool:
+        """True when `data` ended a line that is not blank."""
+        *whole, rest = data.split(b'\n')
+        ended = False
+        for part in whole:
+            self._hold(part)
+            ended = ended or bool(self.held.strip())
+            self.close()
+        self._hold(rest)
+        return ended
+
+    def _hold(self, part: bytes) -> None:
+        self.held += part[:max(0, OC.LINE_MAX + 1 - len(self.held))]
+
+    def close(self) -> None:
+        self.adapter.feed(bytes(self.held))
+        self.held.clear()
+
+
+def stop(process: subprocess.Popen) -> None:
+    """End the engine and all it started, TERM and then KILL, and wait until nothing holds its output."""
+    RUN._kill_group(process, STOP_GRACE_S)
+    process.wait()
+    deadline = time.monotonic() + STOP_GRACE_S
+    while time.monotonic() < deadline:
+        if select.select([process.stdout], [], [], POLL_S)[0] and not os.read(process.stdout.fileno(), 65536):
+            break
+    process.stdout.close()
+
+
+def serve(command: list[str], env: dict, start_s: float, stall_s: float) -> dict:
+    """Run the engine and return its result object. Its standard error is this process's own."""
+    adapter = OC.Adapter()
+    lines = Lines(adapter)
+    process = subprocess.Popen(command, env=env, stdout=subprocess.PIPE, start_new_session=True)
+    stalled = status = None
+    limit, last, reading = start_s, time.monotonic(), True
+    try:
+        while True:
+            left = last + limit - time.monotonic()
+            if left <= 0:
+                stalled = 'stall' if adapter.lines else 'start'
+                break
+            if not reading:
+                time.sleep(min(left, POLL_S))
+            elif select.select([process.stdout], [], [], min(left, POLL_S))[0]:
+                data = os.read(process.stdout.fileno(), 65536)
+                reading = bool(data)
+                if lines.feed(data):
+                    limit, last = stall_s, time.monotonic()
+                continue
+            if process.poll() is not None:
+                status = process.returncode
+                break
+    finally:
+        stop(process)
+    lines.close()
+    return adapter.finish(status, stalled, limit if stalled else None)
+
+
+def launch(cfg: dict, tier: str, record: dict, state: dict) -> int:
+    """Everything after the choice of the provider. `state` holds what was read from the caller's environment."""
+    provider = cfg['provider']
+    base_url = C.wire_base_url(provider)
+    if not base_url:
+        raise Refusal('the provider has no base URL')
+    if not OC.model_for_tier(provider, tier):
+        raise Refusal('the provider names no model')
+    gate = os.path.join(paths.claude_dir(), 'hooks', 'fallback-gate')
+    if not os.path.isfile(gate):
+        raise Refusal('the fallback gate hook is not installed')
+    gate = os.path.realpath(gate)
+    token, token_path = credential(cfg)
+    executable = os.path.realpath(C.opencode_binary(provider)[0])
+    clean = state['environment']
+    os.environ.clear()
+    os.environ.update(clean)
+    problem = B.dependency_problem(clean)
+    if problem:
+        raise Refusal(problem, sandbox=True)
+    bwrap = B.bwrap_path(clean)
+    clone = os.path.realpath(record['clone'])
+    try:   # its name carries the run's id: the runner's disk watchdog counts it with the clone
+        temporary = B.run_temporary(B.cli_temporary_prefix(state['run_id']))
+    except (ValueError, OSError) as exc:
+        raise Refusal(str(exc)) from None
+    relay, made = None, []
+    try:
+        # `control` is the launcher's: read-only in the sandbox. `home` is the client's own and no command of the model
+        # sees it. `tmp` is the only place, with the clone, a command of the model can write.
+        control, home, run_tmp = (os.path.join(temporary, name) for name in ('control', 'home', 'tmp'))
+        for path in (control, os.path.join(control, 'bin'), home, os.path.join(home, 'tmp'), run_tmp):
+            os.mkdir(path, 0o700)
+        try:
+            instructions = I.base_instructions(record, os.path.join(control, 'project-instructions.md'))
+            filesystem = B.settings(cfg, clone, run_tmp, extra_deny=[token_path], mandatory=state['mandatory'],
+                                    clone=True)['sandbox']['filesystem']
+        except Exception as exc:
+            raise Refusal(f'cannot prepare the run: {str(exc)[:200]}', sandbox=True) from None
+        shown = [path for path in filesystem.get('allowRead') or [] if path not in (clone, run_tmp)]
+        if B.in_system_view(token_path) or any(inside(token_path, path) for path in shown):
+            raise Refusal('the credential file lies in a place the run can read', sandbox=True)
+        ripgrep, missing = find_ripgrep(provider, clean)
+        if ripgrep:
+            os.symlink(ripgrep, os.path.join(control, 'bin', 'rg'))
+        else:
+            say(f'the glob and grep tools are denied in this run: {missing}')
+
+        interpreter = os.path.realpath(sys.executable)
+        wrapper = os.path.join(os.path.dirname(ENTRY), 'fallback-opencode-shell')
+        config_piece = os.path.join(state['config_dir'], 'fallback-mode.json')
+        socket_path = os.path.join(temporary, 'provider.sock')
+        settings = write_private(os.path.join(control, 'shell.json'), json.dumps({
+            'clone': clone, 'temporary': run_tmp, 'gate': gate, 'bwrap': bwrap, 'filesystem': filesystem,
+            'tmpfs_size': B.tmpfs_bytes(cfg['runs']), 'hidden': [socket_path, control, home],
+            # What the gate of a Claude run gets, but for the credential file and its log: neither is in this sandbox.
+            'gate_env': {'CLAUDE_TOOLKIT_CONFIG_DIR': state['config_dir'], 'FALLBACK_MODE_HOME': state['state_dir'],
+                         'ASK_QUEUE_DIR': state['queue_dir'], 'FALLBACK_MODE_WORK_ROOT': clone, R.TOKEN_FILE_VAR: '',
+                         R.PROVIDER_VAR: provider['name']}}))
+        shell = write_private(
+            os.path.join(control, 'fallback-opencode-shell'),
+            '#!/bin/sh\nexec ' + shlex.join([interpreter, '-I', wrapper, '--settings', settings]) + ' "$@"\n', 0o700)
+        config = write_private(os.path.join(control, 'opencode.json'), json.dumps(
+            OC.private_config(provider, tier, base_url, instructions, shell, bool(ripgrep)), indent=1))
+        env = {key: value for key, value in clean.items()
+               if not any(fnmatch.fnmatchcase(key, pattern) for pattern in (*NEVER_IN_CHILD, 'OPENCODE_*'))
+               and key not in R.CLI_CREDENTIAL_VARS}
+        env.update({name: '1' for name in SWITCHES})
+        env.update({
+            'PATH': os.path.join(control, 'bin') + os.pathsep + env.get('PATH', os.defpath), 'HOME': home,
+            'TMPDIR': os.path.join(home, 'tmp'), 'SHELL': shell, 'GIT_CONFIG_NOSYSTEM': '1', 'CLAUDE_FALLBACK_RUN': '1',
+            'OPENCODE_CONFIG': config, OC.KEY_ENV: token,   # the only place the credential goes
+            **{f'XDG_{name}_HOME': os.path.join(home, name.lower()) for name in ('CONFIG', 'DATA', 'CACHE', 'STATE')}})
+
+        problem = B.nesting_problem(clean)
+        if problem:
+            raise Refusal(problem, sandbox=True)
+        target = urlsplit(base_url)
+        try:
+            relay = NR.Relay(socket_path, [NR.authority(target.hostname or '',
+                                                        target.port or (443 if target.scheme == 'https' else 80))])
+        except (OSError, ValueError) as exc:
+            raise Refusal(f'cannot serve the provider to the sandbox: {exc}', sandbox=True) from None
+        relay_half = os.path.realpath(NR.__file__)
+        readable = [executable, bwrap, gate, os.path.join(os.path.dirname(os.path.dirname(gate)), 'scripts', 'lib'),
+                    wrapper, os.path.join(os.path.dirname(ENTRY), 'lib'), config_piece, interpreter, relay_half,
+                    ripgrep or '', *shown]
+
+        masked, made = mask(clone, control)
+
+        def sandboxed(command: list[str]) -> list[str]:
+            return B.outer_command([interpreter, '-I', relay_half, socket_path, *command], clone, [temporary, clone],
+                                   readable, bwrap, tmpfs_size=B.tmpfs_bytes(cfg['runs']),
+                                   protected=[control, os.path.join(clone, '.git')], masked=masked)
+
+        try:
+            proof = subprocess.run(sandboxed([shell, '--prove']), env=env, stdin=subprocess.DEVNULL,
+                                   capture_output=True, text=True, timeout=PROOF_TIMEOUT_S)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise Refusal(f'the shell of the run could not be proved ({type(exc).__name__})', sandbox=True) from None
+        if proof.returncode != 0:
+            raise Refusal('the shell of the run does not hold: '
+                          + (proof.stderr.strip()[-600:] or f'exit {proof.returncode}'), sandbox=True)
+        B.clear_error()
+        P.check(cfg)
+        result = serve(sandboxed([executable, 'run', '--pure', '--format', 'json', '--title',
+                                  f'fallback run {state["run_id"]}', '--dir', clone, '-m',
+                                  OC.model_ref(provider, tier)]), env,
+                       min(provider['start_s'], state['limit_s']), min(provider['stall_s'], state['limit_s']))
+    finally:
+        if relay is not None:
+            relay.close()
+        unmask(made)
+        B.remove_tree(temporary)
+    print(json.dumps({key: R.redact(value, cfg) for key, value in result.items()}), flush=True)
+    return 1 if result['is_error'] else 0
+
+
+def main(argv: list[str]) -> int:
+    cfg = None
+    try:
+        cfg, tier = choose(list(argv))
+        run_id = os.environ.get('FALLBACK_MODE_RUN_ID', '').strip()
+        if not run_id:
+            raise Refusal('serves queued runs only (fallback-mode run add)')
+        reason, record = isolation_refusal(os.getcwd(), run_id)
+        if reason:
+            raise Refusal(reason)
+        if (record.get('engine'), record.get('provider')) != (ENGINE, cfg['provider']['name']):
+            # The import searches the run for the credential of the provider the record names.
+            raise Refusal(f'run {run_id} was not prepared for the provider {cfg["provider"]["name"]!r}')
+        try:
+            from toolkit_config import config_dir as toolkit_config_dir
+            config_dir = str(toolkit_config_dir())
+        except Exception:
+            config_dir = os.path.join(paths.claude_dir(), 'toolkit', 'config')
+        # Read here, from the caller's own environment, which is reduced before anything else starts.
+        state = {'run_id': run_id, 'config_dir': config_dir, 'state_dir': paths.state_dir(),
+                 'queue_dir': os.path.realpath(os.path.expanduser(
+                     os.environ.get('ASK_QUEUE_DIR', '~/.claude/state/ask-queue'))),
+                 'mandatory': B.mandatory_denials(), 'limit_s': RUN.timeout_seconds(cfg),
+                 'environment': {key: value for key, value in kept_environment(cfg['env_keep']).items()
+                                 if key not in (R.TOKEN_FILE_VAR, R.PROVIDER_VAR,
+                                                cfg['provider']['auth']['token_env'].strip())}}
+        return launch(cfg, tier, record, state)
+    except Refusal as refusal:
+        if refusal.sandbox:
+            try:
+                B.record_error(str(refusal))
+            except OSError:
+                pass
+        say(f'{refusal}; refusing to start', cfg)
+        return REFUSED
+
+
+def _terminated(signum, _frame):
+    raise SystemExit(128 + signum)   # leaving this way stops the engine and removes the temporary directory
+
+
+if __name__ == '__main__':
+    signal.signal(signal.SIGTERM, _terminated)
+    try:
+        raise SystemExit(main(sys.argv[1:]))
+    except Exception as exc:
+        say(f'{type(exc).__name__}: {exc}')
+        raise SystemExit(1)

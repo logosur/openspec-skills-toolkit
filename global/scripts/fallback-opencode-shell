@@ -3,6 +3,7 @@
 of `fallback-opencode-engine`).
 
     fallback-opencode-shell --settings <file> -c <command>
+    fallback-opencode-shell --settings <file> --prove
 
 opencode calls its configured `shell` as `<shell> -c <command>` for every command, in the run's clone or in the
 directory the call names. `fallback-opencode` configures a one-line script that adds `--settings`, a file of its own the
@@ -16,14 +17,20 @@ run cannot write. Nothing of the wrapper comes from the environment, which holds
    writable with its `.git` read-only, a private home and temporary directory. This process is replaced by bubblewrap
    with an environment that never held the credential: with bubblewrap's own `--clearenv` it would stay readable in
    `/proc/1/environ` of the sandbox. The exit status is the command's.
+
+`--prove` is what the launcher runs before it starts the model, in the sandbox and environment the model's process gets:
+the gate must let a harmless command through and refuse a push, and a fixed probe in the inner sandbox must see neither
+the credential in any environment, nor a way out, nor a `.git` it can write. Exit 0, or 126 with what was wrong.
 """
 from __future__ import annotations
 
 import json
 import os
+import shlex
 import signal
 import subprocess
 import sys
+from urllib.parse import urlsplit
 
 ENTRY = os.path.realpath(__file__)
 sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
@@ -31,6 +38,36 @@ sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
 REFUSED = 126
 GATE_TIMEOUT_S = 10
 ANSWER_MAX_CHARS = 4000
+PROOF_TIMEOUT_S = 30
+PROOF_ALLOWED, PROOF_DENIED = 'ls', 'git push'
+# The probe: arguments are the clone, the port of the relay's half in the outer sandbox and the paths that must not be
+# there. It prints what it found, the environments too; `prove` judges it, since only `prove` knows the credential.
+PROBE = """import glob, json, os, socket, sys
+clone, port, hidden = sys.argv[1], int(sys.argv[2]), sys.argv[3:]
+found = {"environments": [], "network": [], "git": False, "clone": False}
+for path in glob.glob("/proc/[0-9]*/environ"):
+    try:
+        with open(path, "rb") as fh:
+            found["environments"].append(fh.read().decode("latin-1"))
+    except OSError:
+        pass
+try:
+    socket.create_connection(("127.0.0.1", port), 3).close()
+    found["network"].append("the port of the relay")
+except OSError:
+    pass
+found["network"] += [name for name in (item[1] for item in socket.if_nameindex()) if name != "lo"]
+found["hidden"] = [path for path in hidden if os.path.lexists(path)]
+for name, directory in (("git", os.path.join(clone, ".git")), ("clone", clone)):
+    path = os.path.join(directory, ".fallback-proof-%d" % os.getpid())
+    try:
+        os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600))
+        os.unlink(path)
+        found[name] = True
+    except OSError:
+        pass
+print(json.dumps(found))
+"""
 
 
 class Refused(Exception):
@@ -88,10 +125,58 @@ def ask_gate(settings: dict, command: str, directory: str, environment: dict) ->
     raise Refused(reason.strip()[:ANSWER_MAX_CHARS])
 
 
+def inner_command(settings: dict, command: str, directory: str) -> list[str]:
+    """The bubblewrap command of the inner sandbox; Refused when it cannot be built here."""
+    from fallback_mode import guard as G
+    try:
+        return G.check_command({'sandbox': {'filesystem': settings['filesystem']}}, settings['clone'],
+                               settings['temporary'], command, bwrap=settings['bwrap'],
+                               tmpfs_size=settings['tmpfs_size'], directory=directory)
+    except (G.GuardError, OSError, ValueError) as exc:
+        raise Refused(f'the sandbox of the command cannot be built: {exc}') from None
+
+
+def prove(settings: dict, directory: str, environment: dict) -> int:
+    """0 when the gate and the inner sandbox hold here what they must; Refused with what does not."""
+    from fallback_mode import opencode as OC
+    credential = os.environ.get(OC.KEY_ENV, '')
+    port = urlsplit(os.environ.get('HTTP_PROXY', '')).port
+    if not credential or not port:
+        raise Refused('the proof needs the credential to look for and the relay to try')
+    ask_gate(settings, PROOF_ALLOWED, directory, environment)
+    try:
+        ask_gate(settings, PROOF_DENIED, directory, environment)
+    except Refused:
+        pass
+    else:
+        raise Refused('the gate lets a push through')
+    probe = shlex.join(['python3', '-I', '-c', PROBE, settings['clone'], str(port), *(settings.get('hidden') or [])])
+    try:
+        done = subprocess.run(inner_command(settings, probe, directory), env=environment, stdin=subprocess.DEVNULL,
+                              capture_output=True, text=True, timeout=PROOF_TIMEOUT_S)
+        found = json.loads(done.stdout)
+    except (OSError, subprocess.SubprocessError):
+        raise Refused('the sandbox of the commands cannot start') from None
+    except ValueError:
+        detail = done.stderr.strip().replace(credential, '[credential]')[-300:]
+        raise Refused(f'the sandbox of the commands cannot start (exit {done.returncode}): {detail}') from None
+    if not found['environments']:
+        raise Refused('the probe could read no environment, so it proves nothing about the credential')
+    if any(word in text for text in found['environments'] for word in (credential, OC.KEY_ENV)):
+        raise Refused('a command can read the credential')
+    if found['network'] or found['hidden']:
+        raise Refused('a command can reach ' + ', '.join([*found['network'], *found['hidden']]))
+    if found['git']:
+        raise Refused('a command can write to the .git of the clone')
+    if not found['clone']:
+        raise Refused('a command cannot write to the clone')
+    return 0
+
+
 def main(argv: list[str]) -> int:
-    if len(argv) != 4 or argv[0] != '--settings' or argv[2] != '-c':
+    proof = len(argv) == 3 and argv[2] == '--prove'
+    if argv[:1] != ['--settings'] or not (proof or (len(argv) == 4 and argv[2] == '-c')):
         raise Refused('this shell takes one command: --settings <file> -c <command>')
-    command = argv[3]
     try:
         from fallback_mode import guard as G
         settings = load_settings(argv[1])
@@ -103,13 +188,10 @@ def main(argv: list[str]) -> int:
         raise Refused('a command starts inside the run\'s work tree only')
     environment = kept_environment(G.KEPT_ENVIRONMENT)
     os.environ.pop('TMPDIR', None)   # what the sandbox is built from lies outside the directory the commands write
-    ask_gate(settings, command, directory, environment)
-    try:
-        inner = G.check_command({'sandbox': {'filesystem': settings['filesystem']}}, clone, settings['temporary'],
-                                command, bwrap=settings['bwrap'], tmpfs_size=settings['tmpfs_size'],
-                                directory=directory)
-    except (G.GuardError, OSError, ValueError) as exc:
-        raise Refused(f'the sandbox of the command cannot be built: {exc}') from None
+    if proof:
+        return prove(settings, directory, environment)
+    ask_gate(settings, argv[3], directory, environment)
+    inner = inner_command(settings, argv[3], directory)
     try:
         os.execve(inner[0], inner, environment)
     except OSError as exc:
