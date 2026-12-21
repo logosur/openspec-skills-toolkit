@@ -4,14 +4,14 @@ import re
 import time
 import traceback
 
-from . import backlog, language, providers, util
+from . import backlog, language, providers, settings, util
 
 
 # ---------------------------------------------------------------- periodic report
 # The skill asks for a status report («parte», reference/vigilancia.md) every so often; text alone did not get it
 # written, so the Stop hook asks for it when it is due.
-REPORT_EVERY_S = 30 * 60
-REPORT_EVERY_GUARD_S = 2 * 60 * 60
+REPORT_EVERY_S = int(settings.STATUS_REPORT_MIN * 60)     # `status_report_min` of the piece `supervision`
+REPORT_EVERY_GUARD_S = max(2 * 60 * 60, REPORT_EVERY_S)   # on guard never more often than at work
 REPORT_MIN_CHARS = 350
 REPORT_MIN_PROOFS = 2
 _RE_PROOF = re.compile(r'`[^`\n]{3,}`')
