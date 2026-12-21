@@ -35,6 +35,8 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
   a user manager, PSI and `systemd-oomd` (`cloud-tests` recipe, a probe suite that only prints `oomctl dump` and
   `/proc/pressure/memory`). If yes, add a `stress`-like suite that checks oomd picks a session scope before an avoided
   app scope; if no, write that it stays measured by D10 only. No pressure on the laptop in either case.
+  - Probe ready, not run: suite `oomd-probe` (`scripts/cloud/oomd-probe.py`, read-only, no pressure). Its first run in the
+    cloud decides which branch above applies; this task stays open until then.
 - [x] 0.5 **The claim window of a resume.** Read `account_switch_resume` in `global/hooks/cross-project-message-gate`
   and the claim helpers of `global/scripts/account-switch` (`claim_problem`, `holds_claim`, `CLAIM_WINDOW`); write in
   `design.md` D7 which field the renewal moves and which check reads it. Check: the note names functions that exist.
