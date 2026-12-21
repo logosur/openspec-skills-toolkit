@@ -1,4 +1,4 @@
-"""The ten detection rules (design D5) and the candidates they produce (design D6).
+"""The nine detection rules (design D5) and the candidates they produce (design D6).
 
 Every rule works on the stored records as of `now`, every threshold is a key of the config piece, and each rule has a
 firing case and a healthy case in the tests and in `self-test`. Session rules look at the last 24 hours; `pace` uses
@@ -24,11 +24,11 @@ DAY = 86400
 HOUR = 3600
 NOTE_RULES = ('loop', 'empty-wakes', 'large-context', 'idle-rewrite', 'pace', 'subagent-churn')
 MODEL_RULES = ('role-model', 'expensive-automation')
-CONFIG_RULES = ('expensive-subagents', 'advisor-excess')
+CONFIG_RULES = ('expensive-subagents',)
 GROUPABLE = ('loop', 'empty-wakes', 'role-model', 'large-context', 'idle-rewrite', 'expensive-automation',
              'subagent-churn')
 TOP_SESSIONS, TOP_LOCATIONS = 5, 10
-ALL_RULES = ('loop', 'empty-wakes', 'role-model', 'expensive-subagents', 'advisor-excess', 'large-context',
+ALL_RULES = ('loop', 'empty-wakes', 'role-model', 'expensive-subagents', 'large-context',
              'idle-rewrite', 'pace', 'expensive-automation', 'subagent-churn')
 GATE_PIECE, GATE_KEY, GATE_VALUE = 'agent-model-gate', 'enabled', True
 
@@ -226,12 +226,6 @@ class Detector:
             calls = [c for _, cs in unmarked for c in cs]
             self.config_triggers.append(('expensive-subagents', sid, {'subagents': len(unmarked)}, calls))
 
-    def advisor_excess(self, sid):
-        calls = self.by_session[sid]['advisor']
-        cap = agents_mod.advisor_cap(self.cfg)
-        if len(calls) > cap:
-            self.config_triggers.append(('advisor-excess', sid, {'advisor_calls_24h': len(calls), 'cap': cap}, calls))
-
     def subagent_churn(self, sid):
         """Re-launched work or short lookups launched as agents (design D5): both counts, the flagged agents'
         descriptions and locations, never a prompt."""
@@ -411,7 +405,6 @@ class Detector:
             out += self.empty_wakes(sid)
             out += self.role_model(sid)
             self.expensive_subagents(sid)
-            self.advisor_excess(sid)
             out += self.large_context(sid)
             out += self.idle_rewrite(sid)
             out += self.subagent_churn(sid)

@@ -74,29 +74,6 @@ def subagents_healthy(home: Home, now):
                   ts=now - H + 60, model=EXPENSIVE)
 
 
-def _advisor(tr, ts, n):
-    its = [{'type': 'message', 'input_tokens': 5, 'output_tokens': 5}]
-    its += [{'type': 'advisor_message', 'model': EXPENSIVE, 'input_tokens': 50, 'output_tokens': 10} for _ in range(n)]
-    tr.assistant(ts, iterations=its)
-
-
-def advisor_fire(home: Home, now):
-    tr = home.transcript('s-adv')
-    tr.user(now - 5 * H, 'work')
-    for i in range(6):
-        _advisor(tr, now - 5 * H + i * 600, 1)
-
-
-def advisor_healthy(home: Home, now):
-    tr = home.transcript('s-adv')
-    tr.user(now - 31 * H, 'work')
-    for i in range(3):
-        _advisor(tr, now - 31 * H + i * 600, 1)
-    tr.user(now - H, 'more')
-    for i in range(3):
-        _advisor(tr, now - H + i * 60, 1)
-
-
 def large_fire(home: Home, now):
     home.live('s-ctx')
     tr = home.transcript('s-ctx')
@@ -248,10 +225,14 @@ CASES = [
     ('empty-wakes', empty_fire, empty_healthy, {'empty_wakes_min_per_day': 24}),
     ('role-model', role_fire, role_healthy, {}),
     ('expensive-subagents', subagents_fire, subagents_healthy, {'expensive_subagents_min': 2}),
-    ('advisor-excess', advisor_fire, advisor_healthy, {'advisor_max_per_day': 4}),
     ('large-context', large_fire, large_healthy, {'large_context_calls': 20}),
     ('idle-rewrite', idle_fire, idle_healthy, {'idle_rewrite_min_count': 3}),
     ('pace', pace_fire, pace_healthy, {'prices': UNIT_PER_INPUT_TOKEN, 'pace_factor': 3, 'pace_min_units': 20}),
     ('expensive-automation', automation_fire, automation_healthy, {'automation_min_share': 0.6}),
     ('subagent-churn', churn_fire, churn_healthy, {'churn_relaunch_min': 3, 'churn_short_min': 3}),
 ]
+
+
+def case_overrides(rule: str) -> dict:
+    """The config overrides of one rule's case, found by name so that adding or removing a rule moves nothing."""
+    return dict(next(c for c in CASES if c[0] == rule)[3])

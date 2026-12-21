@@ -130,6 +130,8 @@ def assistant_calls(obj: dict) -> list[dict]:
             if item.get('type') == 'message':
                 main = _add(main or {}, usage_of(item))
             elif item.get('type') == 'advisor_message':
+                # The advisor tool is retired, but transcripts written while it existed still hold these
+                # iterations: they stay counted (priced like any call) so old totals do not change.
                 adv_model = item.get('model') if isinstance(item.get('model'), str) and item.get('model') else model
                 calls.append({'id': f'{msg_id}#advisor{i}', 'kind': 'advisor', 'model': adv_model, 'tools': [],
                               'text': None, **usage_of(item)})

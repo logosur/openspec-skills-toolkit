@@ -168,8 +168,7 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument('--applier', choices=('usage-role', 'project-supervisor'))
     s.add_argument('--json', action='store_true')
     s.set_defaults(func=cmd_list)
-    s = sub.add_parser('agents', help='how subagents are launched and packed, and the advisor against its cap '
-                       '(read-only)')
+    s = sub.add_parser('agents', help='how subagents are launched and packed (read-only)')
     when = s.add_mutually_exclusive_group()
     when.add_argument('--days', type=_positive_days, help='window length in days, ending now (default 7)')
     when.add_argument('--since', type=_time, help='window start (ISO-8601, naive = UTC, or epoch seconds)')
