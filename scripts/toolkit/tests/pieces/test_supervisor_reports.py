@@ -909,7 +909,8 @@ class ReportGeneratorsTest(ReportsBase):
     """The watchdog, the watcher and the heartbeat write the due slot by themselves, silently."""
 
     FAKE_NOW = '2026-12-20T10:05:00+00:00'
-    SLOT = '2026-12-20T1000.md'
+    SLOT_ID = FAKE_NOW[:11] + '10:00'
+    SLOT = SLOT_ID.replace(':', '') + '.md'
 
     def setUp(self):
         super().setUp()
@@ -919,6 +920,14 @@ class ReportGeneratorsTest(ReportsBase):
         r = self.run_cli('acquire', '--dir', self.repo_dir, '--session', 'local_sup')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.key = json.loads(self.run_cli('project', '--dir', self.repo_dir, '--json').stdout)['key']
+        # `acquire` stamps `started` with the real clock; the fake clock must not be older than that, or the slot
+        # counts as one the supervision began after, and nothing is generated
+        lock_path = os.path.join(self.home, '.claude', 'supervisor', 'locks', self.key + '.json')
+        lock = read_json(lock_path)
+        lock['started'] = (datetime.datetime.fromisoformat(self.FAKE_NOW) - datetime.timedelta(days=1)).isoformat(
+            timespec='seconds')
+        with open(lock_path, 'w') as fh:
+            json.dump(lock, fh)
 
     def slot_files(self):
         folder = self.reports_home(self.key)
@@ -931,7 +940,7 @@ class ReportGeneratorsTest(ReportsBase):
         self.assertEqual((first.returncode, second.returncode), (0, 0))
         self.assertNotIn('GENERATED', first.stdout + second.stdout)
         state = read_json(os.path.join(self.reports_home(self.key), 'state.json'))
-        self.assertEqual(list(state['slots']), ['2026-12-20T10:00'])
+        self.assertEqual(list(state['slots']), [self.SLOT_ID])
 
     def test_a_raising_collector_leaves_the_watchdog_output_and_exit_code_unchanged(self):
         fine = self.run_cli('watchdog')
