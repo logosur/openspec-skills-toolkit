@@ -12,7 +12,8 @@ the gate of a reserve process is named in the settings the launcher passes, so i
 main|small` selects the model tier of the run (default main). With a chain of reserve providers (the `providers`
 key), `--provider NAME` selects one by its name (an unknown name is an error that lists the names); without it the
 launcher uses the first provider of the chain that is configured, has its credential and is not waiting out a
-refusal for credit. Only the selected provider's base URL, models and credential reach the process. `CLAUDE_FALLBACK_RUN=1` is the only marker hooks use to
+refusal for credit. Providers of another engine (`engine`: `opencode`) serve queued runs only: they are passed over
+without `--provider`, and named with it the launcher exits 3 and starts nothing. Only the selected provider's base URL, models and credential reach the process. `CLAUDE_FALLBACK_RUN=1` is the only marker hooks use to
 recognise this
 process; the inherited entrypoint is deliberately discarded. `FALLBACK_CLAUDE_BIN` selects a fake CLI in tests.
 
@@ -276,6 +277,13 @@ def main(argv: list[str]) -> int:
         chosen = entry['name']
     else:
         chosen = C.DEFAULT_PROVIDER
+    # Only the Claude CLI opens here: a provider of another engine serves queued runs only, and one whose engine is not
+    # known is never served by the CLI either (the first of a chain is already chosen among Claude-engine providers).
+    engine = C.engine_of(C.provider_named(cfg, chosen))
+    if engine != C.DEFAULT_ENGINE:
+        print(f'claude-fallback: the provider {chosen!r} uses the {engine!r} engine, which serves queued runs only; '
+              f'name a provider of the claude engine', file=sys.stderr)
+        return 3
     cfg = C.for_provider(cfg, chosen)
 
     model = cfg['provider']['model'].strip()

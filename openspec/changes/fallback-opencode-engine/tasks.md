@@ -50,12 +50,15 @@ with the launcher's credential file. None opens the user's opencode or codex con
 
 ## 1. Configuration and chain (OE1, OE2, OE15) — after 0
 
-- [ ] 1.1 `L/config.py`: `engine`, `wire`, `limit`, `start_s`, `stall_s`, `binary`, `ripgrep` of an entry; an unknown engine or wire kept with
+- [x] 1.1 `L/config.py`: `engine`, `wire`, `limit`, `start_s`, `stall_s`, `binary`, `ripgrep` of an entry; an unknown engine or wire kept with
   its reason, never turned into the default. Check: tests of each value; the shipped-defaults test stays green.
-- [ ] 1.2 `L/chain.py`: status `no_engine`, handled as `not_configured` in `states`, `waiting`, `credential_blocked`,
+  Result: `engine`, `wire`, `limit`, `start_s`, `stall_s`, `binary` and `ripgrep` are in `DEFAULTS['provider']` and the shipped file; an engine or wire that is not known (any type) is kept as text and `C.engine_problem` gives the reason. Tests: `OpencodeConfigTests`.
+- [x] 1.2 `L/chain.py`: status `no_engine`, handled as `not_configured` in `states`, `waiting`, `credential_blocked`,
   `pick`, `describe`, `summary_ok` and `dispatch_pick`. Check: both scenarios of OE2 and the second one of OE1.
-- [ ] 1.3 `launchable` and `claude-fallback --provider`: opencode entries passed over or refused with exit 3. Check: both
+  Result: status `no_engine` (`C.engine_problem`: unknown engine or wire, `opencode` in the single `provider`, no binary), handled like `not_configured` everywhere the chain lists statuses. Tests: `OpencodeChainTests`.
+- [x] 1.3 `launchable` and `claude-fallback --provider`: opencode entries passed over or refused with exit 3. Check: both
   scenarios of OE15.
+  Result: `launchable` skips any provider whose engine is not `claude`; `claude-fallback` exits 3 for a named one (and for the single `provider` setting). Tests: the `test_opencode_launcher_*` ones of `ProviderChainLauncherTests`.
 
 ## 2. Event adapter and private configuration (OE4, OE5, OE9, OE10, OE16) — after 0.1
 

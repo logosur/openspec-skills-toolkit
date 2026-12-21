@@ -12070,6 +12070,54 @@ with open(os.environ["FALLBACK_MODE_FAKE_OUT"], "w") as fh:
         self.assertEqual(out.returncode, 2)
         self.assertIn('default', out.stderr)
 
+    def opencode_chain_config(self, first='opencode'):
+        """`chain_config` with alpha on the opencode engine (a stand-in binary) and beta on the Claude CLI."""
+        entries = self.chain_config()
+        entries[0].update(engine=first, binary=self.stub('opencode-stand-in'))
+        self.set_config({'enabled': True, 'providers': entries})
+
+    def test_opencode_launcher_named_provider_of_that_engine_exits_3_and_starts_nothing(self):
+        self.opencode_chain_config()
+        out = self.run_launcher('-p', 'hi', '--provider', 'alpha')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn("'alpha'", out.stderr)
+        self.assertIn('queued runs only', out.stderr)
+        self.assertFalse(os.path.exists(self.output))   # the CLI never started
+
+    def test_opencode_launcher_an_unknown_engine_is_never_served_by_the_cli_either(self):
+        self.opencode_chain_config(first='other')
+        out = self.run_launcher('-p', 'hi', '--provider', 'alpha')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn("'other'", out.stderr)
+        self.assertFalse(os.path.exists(self.output))
+
+    def test_opencode_launcher_without_a_name_passes_over_the_provider_of_that_engine(self):
+        self.opencode_chain_config()
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 0, out.stderr)
+        call = self.fake_call()
+        self.assertEqual(call['argv'][:2], ['--model', 'beta:big'])   # alpha is first in the list and usable, but not Claude's
+        self.assertTrue(call['env']['ANTHROPIC_BASE_URL'].endswith('/beta'))
+        self.assertNotIn('synthetic-alpha-credential', json.dumps(call))
+
+    def test_opencode_launcher_with_only_providers_of_that_engine_nothing_is_usable_for_a_session(self):
+        entries = self.chain_config()
+        for entry in entries:
+            entry.update(engine='opencode', binary=self.stub('opencode-stand-in'))
+        self.set_config({'enabled': True, 'providers': entries})
+        out = self.run_launcher('-p', 'hi')
+        self.assertEqual(out.returncode, 3)
+        self.assertIn('no reserve provider is usable now', out.stderr)
+        self.assertFalse(os.path.exists(self.output))
+
+    def test_opencode_launcher_the_single_provider_setting_with_that_engine_is_refused(self):
+        self.patch_config({'provider': {'engine': 'opencode', 'binary': self.stub('opencode-stand-in')}})
+        for args in (('-p', 'hi'), ('-p', 'hi', '--provider', 'default')):
+            out = self.run_launcher(*args)
+            self.assertEqual(out.returncode, 3, args)
+            self.assertIn('queued runs only', out.stderr)
+        self.assertFalse(os.path.exists(self.output))
+
 
     def env_file(self, name, url=None, token='synthetic-gw-credential'):
         """An env file with the credential line and, when `url` is not None, the URL line."""
@@ -12144,6 +12192,245 @@ class ProviderChainRedactTests(Base):
             self.assertIsNone(RED.token_file(cfg))   # an unknown name selects nothing: no token is ever guessed
         with mock.patch.dict(os.environ, {RED.PROVIDER_VAR: 'beta'}):
             self.assertIsNone(RED.token_file(cfg))   # outside a reserve process the variable means nothing
+
+
+class OpencodeConfigTests(Base):
+    """OE1: the `engine` fields of a provider entry, and an engine that is not known never turning into the default."""
+
+    FIELDS = ('engine', 'wire', 'limit', 'start_s', 'stall_s', 'binary', 'ripgrep')
+
+    def entry(self, name='alpha', **over):
+        return dict({'name': name, 'base_url': f'https://{name}.example/v1', 'model': f'{name}:model'}, **over)
+
+    def load_entry(self, **over):
+        self.set_config({'enabled': True, 'providers': [self.entry(**over)]})
+        return C.provider_named(C.load(), 'alpha')
+
+    def test_opencode_config_defaults_are_the_claude_engine_and_the_shipped_file_says_so(self):
+        default = C.DEFAULTS['provider']
+        self.assertEqual({key: default[key] for key in self.FIELDS},
+                         {'engine': 'claude', 'wire': '', 'limit': {'context': 0, 'output': 0}, 'start_s': 60,
+                          'stall_s': 900, 'binary': '', 'ripgrep': ''})
+        shipped = json.loads(CONFIG_FILE.read_text())['provider']
+        self.assertEqual({key: shipped[key] for key in self.FIELDS}, {key: default[key] for key in self.FIELDS})
+        entry = self.load_entry()   # an entry that names none of them
+        self.assertEqual({key: entry[key] for key in self.FIELDS}, {key: default[key] for key in self.FIELDS})
+        self.assertEqual((C.engine_of(entry), C.engine_problem(entry)), ('claude', None))
+
+    def test_opencode_config_every_field_of_an_entry_is_taken_as_written(self):
+        entry = self.load_entry(engine='opencode', wire='openai-compatible', limit={'context': 262144, 'output': 8192},
+                                start_s=30, stall_s=600, binary='/opt/synthetic/opencode', ripgrep='/opt/synthetic/rg')
+        self.assertEqual((entry['engine'], entry['wire'], entry['limit'], entry['start_s'], entry['stall_s'],
+                          entry['binary'], entry['ripgrep']),
+                         ('opencode', 'openai-compatible', {'context': 262144, 'output': 8192}, 30, 600,
+                          '/opt/synthetic/opencode', '/opt/synthetic/rg'))
+        self.assertEqual(C.engine_of(entry), 'opencode')
+
+    def test_opencode_config_a_partial_limit_keeps_the_other_number_unknown(self):
+        self.assertEqual(self.load_entry(engine='opencode', limit={'context': 1000})['limit'],
+                         {'context': 1000, 'output': 0})
+
+    def test_opencode_config_a_number_of_the_wrong_shape_is_unknown_or_the_default(self):
+        for key, default in (('start_s', 60), ('stall_s', 900)):
+            for bad in (0, -1, '30', True, None, [5]):
+                with self.subTest(key=key, bad=bad):
+                    self.assertEqual(self.load_entry(engine='opencode', **{key: bad})[key], default)
+        for bad in ({'context': -5, 'output': 1.5}, {'context': '9', 'output': True}, 'big', [1], None):
+            with self.subTest(limit=bad):
+                self.assertEqual(self.load_entry(engine='opencode', limit=bad)['limit'], {'context': 0, 'output': 0})
+
+    def test_opencode_config_an_unknown_engine_or_wire_is_kept_with_its_reason_never_the_default(self):
+        for written, shown in (('other', 'other'), ('OpenCode', 'OpenCode'), ('', ''), (5, '5'), (None, 'null'),
+                               (['opencode'], '["opencode"]'), (True, 'true')):
+            with self.subTest(engine=written):
+                entry = self.load_entry(engine=written)
+                self.assertEqual(entry['engine'], shown)
+                self.assertNotEqual(C.engine_of(entry), C.DEFAULT_ENGINE)
+                problem = C.engine_problem(entry)
+                self.assertIn(f'unknown engine {shown!r}', problem)
+                self.assertIn('claude, opencode', problem)
+        entry = self.load_entry(engine='opencode', wire='anthropic', binary=self.stub('opencode'))
+        self.assertEqual(entry['wire'], 'anthropic')
+        self.assertIn("unsupported wire 'anthropic'", C.engine_problem(entry))
+        entry = self.load_entry(engine='opencode', wire=7, binary=self.stub('opencode'))
+        self.assertIn("unsupported wire '7'", C.engine_problem(entry))
+
+    def test_opencode_config_the_wire_belongs_to_the_opencode_engine_only(self):
+        entry = self.load_entry(wire='anything')   # a Claude entry: today's behaviour, the field changes nothing
+        self.assertIsNone(C.engine_problem(entry))
+        for wire in ('', 'openai-compatible'):
+            entry = self.load_entry(engine='opencode', wire=wire, binary=self.stub('opencode'))
+            self.assertIsNone(C.engine_problem(entry), wire)
+
+    def test_opencode_config_the_single_provider_setting_keeps_the_engine_and_says_it_is_in_the_wrong_place(self):
+        self.set_config({'enabled': True, 'provider': {'base_url': 'https://one.example/v1', 'model': 'm:one',
+                                                       'engine': 'opencode', 'binary': self.stub('opencode')}})
+        cfg = C.load()
+        self.assertEqual(cfg['provider']['engine'], 'opencode')
+        self.assertIn('belongs in `providers`', C.engine_problem(cfg['provider'], explicit=False))
+        self.assertIsNone(C.engine_problem(cfg['provider'], explicit=True))   # the same entry in the list is fine
+
+    def test_opencode_config_the_binary_is_looked_for_where_the_entry_says_then_in_path_then_where_it_installs(self):
+        elsewhere = os.path.join(self.tmp, 'elsewhere')
+        os.makedirs(elsewhere)
+        with mock.patch.dict(os.environ, {'PATH': elsewhere}):
+            self.assertEqual(C.opencode_binary({'binary': ''}), (None, ['PATH', os.path.join(
+                self.home, '.opencode', 'bin', 'opencode')]))
+            installed = os.path.join(self.home, '.opencode', 'bin')
+            os.makedirs(installed)
+            path = os.path.join(installed, 'opencode')
+            for executable in (False, True):
+                with open(path, 'w') as fh:
+                    fh.write('#!/bin/sh\n')
+                os.chmod(path, 0o755 if executable else 0o644)
+                self.assertEqual(C.opencode_binary({})[0], path if executable else None, executable)
+            on_path = os.path.join(elsewhere, 'opencode')
+            with open(on_path, 'w') as fh:
+                fh.write('#!/bin/sh\n')
+            os.chmod(on_path, 0o755)
+            self.assertEqual(C.opencode_binary({}), (on_path, ['PATH']))
+            # a path the entry names is the only place looked at: a copy elsewhere does not hide a wrong path
+            wrong = os.path.join(self.tmp, 'no-such-opencode')
+            self.assertEqual(C.opencode_binary({'binary': wrong}), (None, [wrong]))
+            self.assertEqual(C.opencode_binary({'binary': on_path}), (on_path, [on_path]))
+            self.assertEqual(C.opencode_binary({'binary': os.path.dirname(on_path)})[0], None)   # not a file
+
+    def test_opencode_config_a_missing_binary_names_the_places_looked_at_and_starts_nothing(self):
+        marker = os.path.join(self.tmp, 'started')
+        wrong = self.stub('opencode-wrong', f'touch "{marker}"')
+        os.remove(wrong)
+        entry = self.load_entry(engine='opencode', binary=wrong)
+        self.assertEqual(C.engine_problem(entry), f'the opencode binary was not found (looked at {wrong})')
+        self.assertFalse(os.path.exists(marker))
+        self.stub('opencode-present', f'touch "{marker}"')
+        entry = self.load_entry(engine='opencode', binary=os.path.join(self.bin, 'opencode-present'))
+        self.assertIsNone(C.engine_problem(entry))
+        self.assertFalse(os.path.exists(marker))   # looking for the binary never runs it
+
+
+class OpencodeChainTests(ProviderChainRunBase):
+    """OE1 and OE2: a provider whose engine cannot run is skipped like one that is not configured."""
+
+    def missing(self):
+        return os.path.join(self.tmp, 'no-such-opencode')
+
+    def states_of(self, entries, stored=None):
+        self.set_config({'enabled': True, 'providers': entries})
+        cfg = C.load()
+        return cfg, CH.states(cfg, stored or {}, NOW)
+
+    def test_opencode_chain_statuses_of_an_unusable_engine_are_no_engine_with_the_reason(self):
+        cfg, entries = self.states_of([
+            self.entry('alpha', engine='other'), self.entry('beta', engine='opencode', binary=self.missing()),
+            self.entry('gamma', engine='opencode', wire='anthropic', binary=self.stub('opencode')),
+            self.entry('delta')])
+        by_name = {e['name']: e for e in entries}
+        self.assertEqual([by_name[n]['status'] for n in ('alpha', 'beta', 'gamma', 'delta')],
+                         ['no_engine', 'no_engine', 'no_engine', 'unknown'])
+        self.assertIn("unknown engine 'other'", by_name['alpha']['why'])
+        self.assertIn(self.missing(), by_name['beta']['why'])
+        self.assertIn("unsupported wire 'anthropic'", by_name['gamma']['why'])
+        for name in ('alpha', 'beta', 'gamma'):
+            self.assertEqual(CH.describe(by_name[name], str), 'no engine (skipped)')
+        self.assertEqual(CH.pick(cfg, {}, NOW)['name'], 'delta')
+
+    def test_opencode_chain_a_usable_opencode_entry_is_an_ordinary_one_to_the_chain(self):
+        cfg, entries = self.states_of([self.entry('alpha', engine='opencode', binary=self.stub('opencode')),
+                                       self.entry('beta')])
+        self.assertEqual([e['status'] for e in entries], ['unknown', 'unknown'])
+        self.assertEqual(CH.pick(cfg, {}, NOW)['name'], 'alpha')
+        self.assertEqual(C.engine_of(entries[0]['provider']), 'opencode')   # the entry's engine is kept, not dropped
+        self.assertEqual(CH.launchable(cfg, {}, NOW)['name'], 'beta')   # but a session opens the Claude CLI only
+
+    def test_opencode_chain_it_is_never_waiting_nor_blocked_for_want_of_an_engine(self):
+        cfg, entries = self.states_of([self.entry('alpha', engine='other'),
+                                       self.entry('beta', engine='opencode', binary=self.missing())])
+        self.assertFalse(CH.waiting(entries))   # skipped providers alone are not a wait for credit
+        self.assertFalse(CH.credential_blocked(entries))
+        self.assertIsNone(CH.pick(cfg, {}, NOW))
+        self.assertEqual(CH.summary_ok(cfg, {'alpha': False, 'beta': False}, 'previous'), 'previous')   # nothing probed counts
+
+    def test_opencode_chain_it_counts_as_not_configured_beside_a_provider_waiting_for_credit(self):
+        latch = {'since': NOW, 'until': NOW + 3600, 'reason': 'credit_refused'}
+        cfg, entries = self.states_of([self.entry('alpha', engine='other'), self.entry('beta')],
+                                      {'provider_latches': {'beta': latch}})
+        self.assertEqual([e['status'] for e in entries], ['no_engine', 'latched'])
+        self.assertTrue(CH.waiting(entries))
+        self.assertFalse(CH.credential_blocked(entries))
+        self.assertIsNone(CH.pick(cfg, {'provider_latches': {'beta': latch}}, NOW))
+        row = {'id': 'r1', 'status': 'pending', 'immediate': True}
+        self.assertIsNone(CH.dispatch_pick(cfg, {'provider_latches': {'beta': latch}}, [row], row, NOW, True, dict))
+
+    def test_opencode_chain_a_missing_credential_beside_it_still_ends_a_run_blocked(self):
+        cfg, entries = self.states_of([self.entry('alpha', engine='other'),
+                                       self.entry('beta', auth={'token_file': os.path.join(self.tmp, 'absent'),
+                                                                'token_env': 'RESERVE_TOKEN'})])
+        self.assertEqual([e['status'] for e in entries], ['no_engine', 'no_credential'])
+        self.assertTrue(CH.credential_blocked(entries))
+
+    def test_opencode_chain_the_summary_health_ignores_a_provider_without_an_engine(self):
+        cfg, entries = self.states_of([self.entry('alpha', engine='other'), self.entry('beta')])
+        self.assertIs(CH.summary_ok(cfg, {'alpha': True, 'beta': False}, True), False)   # alpha's value is not counted
+        self.assertIs(CH.summary_ok(cfg, {'alpha': True}, 'previous'), 'previous')
+
+    def test_opencode_chain_the_single_provider_setting_is_no_engine_and_never_picked(self):
+        self.set_config({'enabled': True, 'provider': {'base_url': 'https://one.example/v1', 'model': 'm:one',
+                                                       'engine': 'opencode', 'binary': self.stub('opencode')}})
+        cfg = C.load()
+        (entry,) = CH.states(cfg, {}, NOW)
+        self.assertEqual((entry['name'], entry['status']), ('default', 'no_engine'))
+        self.assertIn('belongs in `providers`', entry['why'])
+        self.assertIsNone(CH.pick(cfg, {}, NOW))   # the chain of one default used to always serve
+        status = self.status()
+        (row,) = status['providers']
+        self.assertEqual((row['status'], row['state']), ('no_engine', 'no engine (skipped)'))
+        self.assertIn('belongs in `providers`', row['why'])
+
+    def test_opencode_chain_an_unknown_engine_is_never_served_and_the_next_provider_serves_the_run(self):
+        self.chain('alpha', 'beta', alpha={'engine': 'other'})
+        self.serve()
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['beta'])   # no launcher is called for alpha
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['provider'], row['attempts'], row['refused_by']), ('done', 'beta', 0, []))
+        self.assertEqual(self.states()['alpha'], 'no engine (skipped)')
+        self.assertEqual(self.status()['providers'][0]['why'].split(' (')[0], "unknown engine 'other'")
+
+    def test_opencode_chain_a_missing_binary_skips_the_provider_without_a_latch_or_an_attempt(self):
+        self.chain('alpha', 'beta', alpha={'engine': 'opencode', 'binary': self.missing()})
+        self.serve()
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['beta'])
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['provider'], row['attempts']), ('done', 'beta', 0))
+        state = self.state()
+        self.assertNotIn('alpha', state.get('provider_latches') or {})
+        self.assertNotIn('alpha', state.get('provider_oks') or {})   # it is not even asked about its health
+
+    def test_opencode_chain_a_missing_binary_and_the_other_out_of_credit_leaves_the_run_pending_not_blocked(self):
+        self.chain('alpha', 'beta', alpha={'engine': 'opencode', 'binary': self.missing()})
+        self.serve(beta='credit')
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.called(), ['beta'])
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['reason']), ('pending', 'credit_refused'))
+        self.assertNotIn('alpha', self.state()['provider_latches'])
+        self.assertTrue(self.status()['provider_waiting'])
+        self.tick(NOW + 10 * 60)   # the dispatcher ticks again: still waiting for beta, never ended as blocked
+        row = self.row(run_id)
+        self.assertEqual(row['status'], 'pending')
+        self.assertNotEqual(row.get('reason'), 'credential')
+        self.assertEqual(self.called(), ['beta'])
+
+    def test_opencode_chain_a_chain_with_no_opencode_entry_has_no_new_status_anywhere(self):
+        self.chain('alpha', 'beta')
+        self.assertEqual({e['status'] for e in CH.states(C.load(), {}, NOW)}, {'unknown'})
+        for entry in C.chain(C.load()):
+            self.assertEqual(C.engine_of(entry), 'claude')
+            self.assertIsNone(C.engine_problem(entry))
 
 
 class ProviderBaseUrlEnvTests(ProviderChainRunBase):

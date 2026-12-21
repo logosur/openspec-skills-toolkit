@@ -105,7 +105,7 @@ def cmd_tick(args, cfg, now):
                     # a provider waiting out a latch, or (in a `providers` chain) unconfigured or without its
                     # credential, is not asked
                     if entry['status'] == 'latched' or (C.explicit(cfg) and entry['status'] in (
-                            'not_configured', 'no_credential', 'no_base_url')):
+                            'not_configured', 'no_credential', 'no_base_url', 'no_engine')):
                         continue
                     oks[entry['name']] = provider.check(C.for_provider(cfg, entry['name']))['ok']
                     probed = True
@@ -452,6 +452,8 @@ def cmd_doctor(args, cfg, now):
                 line(False, f'no credential, skipped: {entry["why"]}', fails=False)
             elif entry['status'] == 'no_base_url':
                 line(False, f'no base URL, skipped: {entry["why"]}', fails=False)
+            elif entry['status'] == 'no_engine':
+                line(False, f'no engine, skipped: {entry["why"]}', fails=False)
             elif entry['status'] == 'not_configured':
                 line(False, 'not configured (it needs a base URL and a model)', fails=False)
             elif health:
@@ -460,7 +462,7 @@ def cmd_doctor(args, cfg, now):
                      fails=False)
             else:
                 line(True, 'health URL not configured: known by its runs')
-            if entry['status'] not in ('no_credential', 'no_base_url', 'not_configured') \
+            if entry['status'] not in ('no_credential', 'no_base_url', 'no_engine', 'not_configured') \
                     and entry['name'] not in rejecting \
                     and (answering is None or answering or not needed):
                 usable.append(entry['name'])
@@ -595,7 +597,7 @@ def prepare_immediate_run(cfg, now):
         probed = False
         for entry in chain.states(cfg, new, now):
             if entry['status'] == 'latched' or (C.explicit(cfg) and entry['status'] in (
-                    'not_configured', 'no_credential', 'no_base_url')):
+                    'not_configured', 'no_credential', 'no_base_url', 'no_engine')):
                 continue
             oks[entry['name']] = provider.check(C.for_provider(cfg, entry['name']))['ok']
             probed = True
