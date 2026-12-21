@@ -529,6 +529,23 @@ def switch_message(tool, tool_input):
     return bool(account) and isinstance(text, str) and text.lstrip().startswith(account)
 
 
+# A message from another session reaches the hook as the bare `<cross-session-message from="…">` tag (2026-12-21, read
+# from the hook records of project-pause and the queues of the receiving sessions; the transcript shows the app's
+# announcement line before it and a paragraph after it, which the hook never gets). The account-switch notice is such a
+# message: its marker is the first thing INSIDE the tag, not the first thing of the prompt.
+SESSION_MESSAGE_OPEN = re.compile(r'(?:Another Claude session sent a message:\n)?'
+                                  r'<cross-session-message(?P<attrs>(?: [a-z][a-z-]*="[^"<>\n]*")+)>\n')
+
+
+def message_text(prompt):
+    """The text a message from another session carries (what follows its opening tag), or the prompt itself when it is
+    not one. Only the start is read: the callers ask whether the text starts with a marker, as they do for a prompt."""
+    found = SESSION_MESSAGE_OPEN.match(prompt)
+    if not found or ' from="' not in found.group('attrs'):
+        return prompt
+    return prompt[found.end():].lstrip()
+
+
 def switch_task(prompt):
     """Whether the prompt is an app task at work on an account switch: the one that resumes the sessions, or the one
     that wakes supervisors while a switch waits for its rescue. Both tasks belong to `account-switch`, which says
@@ -694,7 +711,7 @@ def prompt_decision(payload, cfg, current, now):
     episode = current.get('episode', 0)
     stripped = prompt.lstrip()
     account = account_marker()
-    if account and stripped.startswith(account):
+    if account and message_text(stripped).startswith(account):
         return
     if switch_task(stripped):
         # Its turn resumes every session the switch stopped: no notice in the middle and no hand-off budget.

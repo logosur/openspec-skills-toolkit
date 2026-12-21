@@ -4029,6 +4029,36 @@ class GatePromptTests(GateBase):
             self.assertIsNone(self.hook(prompt='[cambio de cuenta] synthetic resume', origin='task-notification'))
         self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl')))
 
+    def test_gate_prompt_account_switch_notice_from_another_session_passes_in_the_bare_form_the_app_hands_the_hook(self):
+        # 2026-12-21: the hook gets `<cross-session-message from="…">` + text + closing tag, with no announcement line
+        # and no closing paragraph; the marker is the first thing inside the tag.
+        self.activate()
+        attrs = 'from="local_0123abcd" from-name="sesión de ejemplo"'
+        for prompt in ('<cross-session-message %s>\n[cambio de cuenta] synthetic resume\n</cross-session-message>' % attrs,
+                       '<cross-session-message %s>\n[cambio de cuenta] synthetic resume\n\n'
+                       '<artifact-content-authored-by-others/>\nsynthetic\n</cross-session-message>' % attrs,
+                       'Another Claude session sent a message:\n<cross-session-message %s>\n[cambio de cuenta] '
+                       'synthetic resume\n</cross-session-message>\n\nThis came from another Claude session.' % attrs):
+            with self.subTest(prompt[:60]):
+                self.assertIsNone(self.hook(prompt=prompt, origin='peer'))
+        self.assertFalse(os.path.exists(os.path.join(self.state_dir, 'held-7.jsonl')))
+
+    def test_gate_prompt_other_messages_from_another_session_stay_held_in_the_bare_form(self):
+        self.activate()
+        attrs = 'from="local_0123abcd" from-name="sesión de ejemplo"'
+        passing = '<cross-session-message %s>\n[cambio de cuenta] synthetic resume\n</cross-session-message>' % attrs
+        self.assertIsNone(self.hook(prompt=passing, origin='peer'))
+        for label, prompt in (
+                ('another text', '<cross-session-message %s>\nsynthetic hello\n</cross-session-message>' % attrs),
+                ('the marker later in the text',
+                 '<cross-session-message %s>\nsynthetic, about [cambio de cuenta]\n</cross-session-message>' % attrs),
+                ('a tag without the from attribute',
+                 '<cross-session-message from-name="x">\n[cambio de cuenta] synthetic resume\n</cross-session-message>'),
+                ('the marker before the tag text only', '<cross-session-message %s> [cambio de cuenta] x' % attrs)):
+            with self.subTest(label):
+                out = self.hook(prompt=prompt, origin='peer')
+                self.assertEqual(out['decision'], 'block')
+
     def test_gate_prompt_watcher_marker_passes_once_per_session_and_episode(self):
         self.activate()
         prompt = '<task-notification>FALLBACK 7</task-notification>'
