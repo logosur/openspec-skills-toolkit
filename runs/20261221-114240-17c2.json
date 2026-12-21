@@ -1,0 +1,15 @@
+{
+ "run": "20261221-114240-17c2",
+ "suite": "oomd-probe",
+ "sha": "5396fc33344c3d0c4e5037d12cf78ee79fd93103",
+ "tree": "4323a28ac299927bab73bf9ff0df6d4fcfd6312c",
+ "exit": 0,
+ "duration_s": 0,
+ "cores": 4,
+ "tests_file": null,
+ "tests_counts": null,
+ "summary": "oomd-probe: exit 0; user-manager=no (offline), psi-memory=yes (avg10/60/300 0.00), oomd=no (no oomctl); no per-test results (tests_file null)",
+ "failures": [],
+ "log_tail": "oomd-probe user-manager: no\noomd-probe user-manager-detail: offline\noomd-probe psi-memory: yes\noomd-probe psi-memory-detail: some avg10=0.00 avg60=0.00 avg300=0.00 total=0\noomd-probe oomd: no\noomd-probe oomd-detail: no oomctl\noomd-probe summary: user-manager=no psi-memory=yes oomd=no",
+ "finished_at": "2026-12-21T10:44:34+00:00"
+}
