@@ -13883,6 +13883,123 @@ class OpencodeRunnerTests(OpencodeRunnerBase):
         self.assertNotIn('usage:', self.run_cli('run', 'result', claude).stdout)
 
 
+class OpencodeStatusTests(OpencodeRunnerBase):
+    """OE14: `status` and `doctor` show the engine, the model, the binary and its version; `status` starts nothing."""
+
+    def setUp(self):
+        super().setUp()
+        self.starts = os.path.join(self.tmp, 'binary-starts.log')
+
+    def binary(self, version='1.19.6', extra=''):
+        """The stand-in client: it logs each start (with its HOME and arguments) and prints its version."""
+        write_file(self.engine_binary, f'#!/bin/sh\necho "$HOME|$*|${{FALLBACK_OPENCODE_API_KEY:-}}" >> "{self.starts}"\n'
+                                       f'{extra}echo {version}\n')
+        os.chmod(self.engine_binary, 0o755)
+
+    def started(self):
+        try:
+            return slurp(self.starts).splitlines()
+        except OSError:
+            return []
+
+    def row(self, name='alpha'):
+        return next(row for row in self.status()['providers'] if row['name'] == name)
+
+    def doctor(self, at=NOW):
+        self.install_launcher()
+        self.run_cli('tick', now=at)
+        return self.run_cli('doctor', now=at)
+
+    def test_opencode_status_shows_what_the_tick_read_and_starts_nothing_itself(self):
+        self.opencode_chain('alpha', 'beta')
+        self.binary()
+        row = self.row()
+        self.assertEqual((row['engine'], row['model'], row['binary'], row['version']),
+                         ('opencode', 'alpha:model', self.engine_binary, None))
+        self.assertEqual(self.started(), [])   # status runs nothing
+        self.tick()
+        self.assertEqual(len(self.started()), 1)
+        self.assertEqual(self.row()['version'], '1.19.6')
+        shown = self.run_cli('status').stdout
+        self.assertIn(f'alpha ok [opencode, model alpha:model, binary {self.engine_binary}, '
+                      'version 1.19.6]', shown)
+        self.assertEqual(len(self.started()), 1)
+        self.assertNotIn('engine', self.row('beta'))   # a Claude provider's row is what it was
+        self.assertNotIn('version', self.row('beta'))
+
+    def test_opencode_status_the_version_is_read_again_only_when_the_file_changed(self):
+        self.opencode_chain('alpha', 'beta')
+        self.binary()
+        self.tick()
+        self.tick(NOW + 60)
+        self.assertEqual(len(self.started()), 1)   # the same file: nothing is started again
+        self.binary('1.20.0', extra='# a different file\n')
+        self.assertIsNone(self.row()['version'])   # a changed file is not the one that was read
+        self.tick(NOW + 120)
+        self.assertEqual(len(self.started()), 2)
+        self.assertEqual(self.row()['version'], '1.20.0')
+        self.assertIn('version 1.20.0 (tested with 1.19.6)', self.run_cli('status').stdout)
+
+    def test_opencode_status_the_version_is_asked_in_a_private_home_with_no_credential_and_a_time_limit(self):
+        self.opencode_chain('alpha', 'beta')
+        self.binary()
+        self.tick()
+        home, arguments, key = self.started()[0].split('|')
+        self.assertNotEqual(os.path.realpath(home), os.path.realpath(self.home))
+        self.assertEqual((arguments, key), ('--version', ''))
+        self.assertFalse(os.path.exists(home))   # and it was removed
+        pid_file = os.path.join(self.tmp, 'hung.pid')
+        write_file(self.engine_binary, f'#!/bin/sh\necho $$ > "{pid_file}"\nexec sleep 60\n')
+        found = P.read_version(self.engine_binary, timeout=1)
+        self.assertEqual(found['version'], None)
+        self.assertIn('no answer within 1 s', found['problem'])
+        pid = int(slurp(pid_file))
+        self.assertFalse(os.path.exists(f'/proc/{pid}'), 'the client that did not answer is still running')
+
+    def test_opencode_status_a_banner_or_a_failure_is_no_version(self):
+        for body in ('echo "welcome to opencode"', 'echo 1.19.6; exit 1', 'exit 0'):
+            write_file(self.engine_binary, f'#!/bin/sh\n{body}\n')
+            self.assertIsNone(P.read_version(self.engine_binary)['version'], body)
+
+    def test_opencode_doctor_a_missing_binary_is_reported_with_where_it_looked_and_does_not_fail(self):
+        self.opencode_chain('alpha', 'beta')
+        os.unlink(self.engine_binary)
+        out = self.doctor()
+        self.assertIn(f'[alpha] no engine, skipped: the opencode binary was not found (looked at {self.engine_binary})',
+                      out.stdout)
+        self.assertIn('at least one reserve provider is usable (beta)', out.stdout)
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.assertEqual(self.row()['status'], 'no_engine')
+        self.assertIn('binary not found', self.run_cli('status').stdout)
+
+    def test_opencode_doctor_names_the_engine_and_warns_about_another_version_without_failing(self):
+        self.opencode_chain('alpha', 'beta')
+        self.binary('1.20.0')
+        out = self.doctor()
+        self.assertIn(f'[alpha] opencode engine: model alpha:model, binary {self.engine_binary}, version 1.20.0', out.stdout)
+        warning = next(line for line in out.stdout.splitlines() if 'the opencode version is 1.20.0' in line)
+        self.assertTrue(warning.startswith('warn'))
+        self.assertIn('not the tested 1.19.6', warning)
+        self.assertEqual(out.returncode, 0, out.stdout)
+        # the credential line is the client's own, not the Claude CLI's
+        self.assertIn('[alpha] the opencode client receives the credential as FALLBACK_OPENCODE_API_KEY', out.stdout)
+        self.assertNotIn('a variable it does not read', out.stdout)
+        self.binary('1.19.6')
+        self.assertNotIn('the opencode version is', self.doctor(NOW + 60).stdout)
+
+    def test_opencode_doctor_fails_for_the_engine_only_when_no_provider_is_usable(self):
+        self.opencode_chain('alpha')
+        os.unlink(self.engine_binary)
+        out = self.doctor()
+        self.assertIn('at least one reserve provider is usable (none)', out.stdout)
+        self.assertEqual(out.returncode, 1, out.stdout)
+
+    def test_opencode_status_a_chain_without_an_opencode_provider_keeps_its_state_as_it_was(self):
+        self.chain('alpha', 'beta')
+        self.tick()
+        self.assertNotIn('engine_versions', self.state())
+
+
 class OpencodeRunTests(OpencodeLaunchBase):
     """OE13, the first and third scenarios, through the whole path: the runner, the real launcher with a stand-in client
     in the real sandboxes, the check, the import into quarantine and the sanitised output."""

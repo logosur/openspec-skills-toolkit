@@ -18,7 +18,9 @@ permissions, and the credential only as the name of an environment variable.
 from __future__ import annotations
 
 import json
+import re
 
+TESTED_VERSION = '1.19.6'   # the client the event shapes and the configuration were probed with (`doctor` warns on another)
 KEY_ENV = 'FALLBACK_OPENCODE_API_KEY'   # the one variable that holds the credential in the engine's process
 PROVIDER_PACKAGE = '@ai-sdk/openai-compatible'
 SCHEMA = 'https://opencode.ai/config.json'
@@ -30,6 +32,13 @@ LINE_MAX = 8 << 20   # bytes of one line read; a longer one is dropped unread
 MESSAGE_MAX = 2000
 TYPE_MAX = 200
 STALL_KINDS = ('start', 'stall')
+
+
+def parse_version(text) -> str | None:
+    """The version the client printed for `--version`: its first line, when it is a dotted number (an optional
+    pre-release or build suffix kept). Anything else, including a banner or an error, is None."""
+    line = text.strip().splitlines()[0].strip() if isinstance(text, str) and text.strip() else ''
+    return line if re.fullmatch(r'v?\d+\.\d+\.\d+[0-9A-Za-z.+-]{0,40}', line) else None
 
 
 # ------------------------------------------------------------------------------------------------- the adapter

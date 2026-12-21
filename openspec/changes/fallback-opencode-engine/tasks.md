@@ -126,10 +126,12 @@ with the launcher's credential file. None opens the user's opencode or codex con
 
 ## 7. `status` and `doctor` (OE14) — after 1
 
-- [ ] 7.1 The binary and its version: found, read by `tick` and `doctor` with a private home and a time limit, kept in the
+- [x] 7.1 The binary and its version: found, read by `tick` and `doctor` with a private home and a time limit, kept in the
   state. Check: `status` starts no process; a changed file is read again.
-- [ ] 7.2 `L/cli.py`: rows, summary, `--json`, `doctor` lines, and credential checks that do not assume the Claude CLI's
+  Result: `provider.read_version(path)` runs `<binary> --version` in a private empty home, a clean environment, no input and a 10 s limit (its own process group is ended on a timeout); `provider.engine_versions` keeps `{path, size, mtime_ns, version, problem}` per opencode provider in the state (`engine_versions`) and starts nothing for a file it already read. `tick` calls it; `status` only reads what was kept and shows none for a file that changed since. Tests: `OpencodeStatusTests`. The real 1.19.6 prints `1.19.6` inside a sandbox with a private home (observed by hand, not by a test).
+- [x] 7.2 `L/cli.py`: rows, summary, `--json`, `doctor` lines, and credential checks that do not assume the Claude CLI's
   variable names. Check: the scenarios of OE14.
+  Result: `status` rows (and `--json`) of an opencode provider carry `engine`, `model`, `model_small`, `binary`, `version`, `tested_version`; the line adds `[opencode, model M, binary B, version V]` and `(tested with T)` for another one. `doctor` prints the engine line with the version read now, warns for another version, keeps the `no_engine` line with the paths looked at, and for the credential says the client receives it as `FALLBACK_OPENCODE_API_KEY` instead of the Claude CLI's variable check. Tests: `OpencodeStatusTests` (missing binary, another version, no failure unless no provider is usable).
 
 ## 8. Documents and catalogue — after 6 and 7
 
