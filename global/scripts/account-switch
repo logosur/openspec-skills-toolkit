@@ -2132,6 +2132,8 @@ def hollow_claim(event):
     claimed_at = (event or {}).get("claimed_at") or 0
     if not owner or now() - claimed_at < HOLLOW_CLAIM:
         return False
+    if claim_start(event) > claimed_at:
+        return False   # only `mine` renews a claim, so its session is working: it waits for memory (D7)
     try:
         return not ran_turn_since(cli_of(owner), claimed_at)
     except Exception:
