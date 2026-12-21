@@ -151,7 +151,7 @@ needs, so it reads no transcript; and that it reads the end of a run's log and n
 - **THEN** it says that no transcript is read during an episode and that only the end of a run's log is read
 
 ### Requirement: The supervisor delegates nothing during an episode
-The skill's reserve reference SHALL state that during an episode the supervisor uses no advisor, subagent, session or
+The skill's reserve reference SHALL state that during an episode the supervisor uses no subagent, session or
 message tool apart from the one marked review per finished run; that it decides with the documents and leaves the
 decision panel for after the episode; and that it keeps its own model because no piece can change it.
 

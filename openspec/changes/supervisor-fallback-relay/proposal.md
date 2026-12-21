@@ -30,8 +30,8 @@ missing or wrong for the order it now has to carry:
   emitting anything else until the episode ends, and the gate gives a session 25 tool calls for the whole episode.
   A weekly episode lasts days: finished reserve runs pile up unintegrated, a failed one is seen only at the end, and
   the next brief of a piece cannot be queued.
-- **The rule exists as text only.** The skill says «no advisor» during an episode; the gate does not deny the
-  advisor. The skill also names one provider and a fixed 85 % / 75 % pair in five places.
+- **The rule exists as text only.** The skill says «no subagents» during an episode; the gate does not deny
+  them. The skill also names one provider and a fixed 85 % / 75 % pair in five places.
 
 ## What Changes
 
@@ -49,7 +49,7 @@ All of it extends the `provider-fallback` module and the supervision skill; no n
 - **Quota exhausted means wait.** A run refused for lack of credit goes back to the queue; one run is tried again
   per retry interval; nothing selects another provider or a plan model.
 - **Gate on delegation.** Past the threshold the gate refuses, from the first call of a turn, every tool that starts
-  a subagent, a session or an advisor call, and the messages that would wake another session. It lets the supervisor
+  a subagent or a session, and the messages that would wake another session. It lets the supervisor
   verify, integrate and record within a budget per turn, plus one independent review per finished run.
 - **Signals.** `FALLBACK` carries the reading; a new `FALLBACK_RUN` wakes the supervisor when a reserve run of its
   project finishes, fails or is held for credit, so it integrates and queues the next brief during the episode.

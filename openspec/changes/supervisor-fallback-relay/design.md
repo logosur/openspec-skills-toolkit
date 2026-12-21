@@ -135,13 +135,12 @@ Choices taken where the tasks left room:
   a refused probe starts the interval again from its refusal.
 - **Task 5.4.** The latch and the failure count are cleared by the tick that ends the episode, together with the
   ordinary pending runs (D35). A `--now` run does not get around the wait.
-- **Task 6.1, the list.** `relay_denied_tools` names `Agent`, `Task`, `advisor`, `SendMessage`, and, with a leading
+- **Task 6.1, the list.** `relay_denied_tools` names `Agent`, `Task`, `SendMessage`, and, with a leading
   `*`, every tool whose name ends in `start_session`, `spawn_task`, `hand_off_to_session` or `send_message`: so the
   list names no host. A refusal of these tools comes before the one-time notice and before any budget is counted,
   and writes no session record.
 - **Task 6.1, the registration.** The hook is registered for PreToolUse with the matcher `.*`, which already covers
-  `advisor` and the messaging tools. Whether the client submits the advisor to the hook is not in the toolkit's
-  hands (F18); the refusal is there for when it does.
+  the subagent, session and messaging tools.
 - **Task 6.1, the log.** Every refusal of an episode writes one line to `denials.log` in the state directory: the
   time, the session, the tool and a kind (`delegation`, `review`, `budget` or `held-prompt`). No prompt, no tool
   input and no reason text: the held prompts stay in their own journal. With the module off nothing is refused and
@@ -289,7 +288,6 @@ user), whatever the budget:
 | Refused | Why |
 |---|---|
 | `Agent`, `Task`, `start_session`, `spawn_task`, `hand_off_to_session` | as today (F15): they would do the work on a plan model |
-| `advisor` | the skill already forbids it (F17). The client may not fire the hook for it (F18): the refusal is registered anyway and the skill text stays; `usage-watch` keeps measuring the excess |
 | `SendMessage` and any tool whose name ends in `send_message` | a message wakes another session for a turn on a plan model, and the prompt gate holds that turn anyway (F15), so the message is spent for nothing |
 
 The list is `relay_denied_tools` in the configuration, so a host that names a tool differently can add it.
@@ -355,7 +353,7 @@ Written in `modo-reserva.md`, checked by tests on the shipped text:
 | `SKILL_CHANGED` | The reload of today (`cambios.md`): no work, the entry of D11, re-arm the watcher |
 
 How little it spends: it is woken only by the signals above (D9); the signal line and `run result --json`
-carry what the turn needs, so no transcript is read; the budget per turn bounds it; no advisor, subagent, session or
+carry what the turn needs, so no transcript is read; the budget per turn bounds it; no subagent, session or
 message; decisions are taken with the documents and recorded for the panel of later. Its own model it keeps (F26):
 no piece can change it. When paid extra usage is on, the signal says so and the skill makes the supervisor write it
 in its report (D2).

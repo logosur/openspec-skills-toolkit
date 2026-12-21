@@ -46,7 +46,7 @@ never hold a process with `CLAUDE_FALLBACK_RUN=1`.
 ### Requirement: Typed prompts pass with a note
 
 A prompt typed by the developer in `fallback` mode SHALL pass with additional context saying that the plan is nearly
-spent, that the turn should stay short and put work in Kimi runs, and that the advisor and new sessions are not used;
+spent, that the turn should stay short and put work in Kimi runs, and that subagents and new sessions are not used;
 it SHALL start a new tool-call budget for that session.
 
 #### Scenario: Developer writes
