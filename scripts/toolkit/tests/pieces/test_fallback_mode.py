@@ -194,6 +194,21 @@ class Base(unittest.TestCase):
         os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
         return path
 
+    OPENCODE_FILES = ('fallback-opencode', 'fallback-opencode-shell')
+
+    def install_opencode_files(self):
+        """The two files the opencode engine needs among the machine's scripts, as stand-ins that do nothing: its
+        launcher and the wrapper of the model's commands. Returns their paths, in that order."""
+        scripts = os.path.join(self.home, '.claude', 'scripts')
+        os.makedirs(scripts, exist_ok=True)
+        out = []
+        for name in self.OPENCODE_FILES:
+            path = os.path.join(scripts, name)
+            write_file(path, '#!/bin/sh\nexit 0\n')
+            os.chmod(path, 0o700)
+            out.append(path)
+        return out
+
     def env(self, **extra):
         """The environment of a script run: the temporary HOME, config and state, and a PATH holding only the stubs,
         so a missing stub can never reach the real systemctl, routines or notify-send."""
@@ -12295,6 +12310,10 @@ class OpencodeConfigTests(Base):
 
     FIELDS = ('engine', 'wire', 'limit', 'start_s', 'stall_s', 'binary', 'ripgrep')
 
+    def setUp(self):
+        super().setUp()
+        self.install_opencode_files()
+
     def entry(self, name='alpha', **over):
         return dict({'name': name, 'base_url': f'https://{name}.example/v1', 'model': f'{name}:model'}, **over)
 
@@ -12391,6 +12410,29 @@ class OpencodeConfigTests(Base):
             self.assertEqual(C.opencode_binary({'binary': on_path}), (on_path, [on_path]))
             self.assertEqual(C.opencode_binary({'binary': os.path.dirname(on_path)})[0], None)   # not a file
 
+    def test_opencode_config_a_missing_launcher_file_is_a_problem_that_names_the_file(self):
+        binary = self.stub('opencode')
+        entry = self.load_entry(engine='opencode', binary=binary)
+        launcher, shell = (os.path.join(self.home, '.claude', 'scripts', name) for name in self.OPENCODE_FILES)
+        self.assertEqual((paths.opencode_launcher_path(), paths.opencode_shell_path()), (launcher, shell))
+        self.assertEqual(RUN.opencode_launcher_path(), launcher)   # one place says where the launcher is
+        self.assertIsNone(C.engine_problem(entry))
+        for path in (launcher, shell):
+            with self.subTest(path=path):
+                os.chmod(path, 0o600)   # there, but not executable
+                self.assertEqual(C.engine_problem(entry), f'the opencode launcher file {path} is not installed or not executable')
+                self.assertIsNone(C.engine_problem(entry, launchers=False))   # the launcher itself does not ask
+                os.unlink(path)
+                self.assertIn(path, C.engine_problem(entry))
+                write_file(path, '#!/bin/sh\nexit 0\n')
+                os.chmod(path, 0o700)
+                self.assertIsNone(C.engine_problem(entry))
+        self.assertIn('binary was not found', C.engine_problem(self.load_entry(engine='opencode', binary=self.missing_binary())))
+        self.assertIsNone(C.engine_problem(self.load_entry()))   # the Claude engine has no launcher file of this kind
+
+    def missing_binary(self):
+        return os.path.join(self.tmp, 'no-such-opencode')
+
     def test_opencode_config_a_missing_binary_names_the_places_looked_at_and_starts_nothing(self):
         marker = os.path.join(self.tmp, 'started')
         wrong = self.stub('opencode-wrong', f'touch "{marker}"')
@@ -12406,6 +12448,10 @@ class OpencodeConfigTests(Base):
 
 class OpencodeChainTests(ProviderChainRunBase):
     """OE1 and OE2: a provider whose engine cannot run is skipped like one that is not configured."""
+
+    def setUp(self):
+        super().setUp()
+        self.install_opencode_files()
 
     def missing(self):
         return os.path.join(self.tmp, 'no-such-opencode')
@@ -12429,6 +12475,29 @@ class OpencodeChainTests(ProviderChainRunBase):
         for name in ('alpha', 'beta', 'gamma'):
             self.assertEqual(CH.describe(by_name[name], str), 'no engine (skipped)')
         self.assertEqual(CH.pick(cfg, {}, NOW)['name'], 'delta')
+
+    def test_opencode_chain_a_missing_launcher_file_skips_the_provider_like_a_missing_binary(self):
+        launcher, shell = (os.path.join(self.home, '.claude', 'scripts', name) for name in self.OPENCODE_FILES)
+        binary = self.stub('opencode')
+        for path in (launcher, shell):
+            with self.subTest(path=path):
+                self.install_opencode_files()
+                os.unlink(path)
+                cfg, entries = self.states_of([self.entry('alpha', engine='opencode', binary=binary), self.entry('beta')])
+                self.assertEqual([e['status'] for e in entries], ['no_engine', 'unknown'])
+                self.assertIn(path, entries[0]['why'])
+                self.assertEqual(CH.describe(entries[0], str), 'no engine (skipped)')
+                self.assertEqual(CH.pick(cfg, {}, NOW)['name'], 'beta')
+                self.assertEqual(self.latches(), {})   # nothing latched, no attempt counted
+        self.install_opencode_files()
+        cfg, entries = self.states_of([self.entry('alpha', engine='opencode', binary=binary), self.entry('beta')])
+        self.assertEqual(CH.pick(cfg, {}, NOW)['name'], 'alpha')   # with both files back it serves again
+
+    def latches(self):
+        try:
+            return self.state().get('provider_latches') or {}
+        except OSError:
+            return {}
 
     def test_opencode_chain_a_usable_opencode_entry_is_an_ordinary_one_to_the_chain(self):
         cfg, entries = self.states_of([self.entry('alpha', engine='opencode', binary=self.stub('opencode')),
@@ -13855,6 +13924,7 @@ class OpencodeRunnerBase(ProviderChainRunBase):
         write_file(self.engine_binary, '#!/bin/sh\nexit 0\n')
         os.chmod(self.engine_binary, 0o755)
         self.order_log = os.path.join(self.tmp, 'order.log')
+        self.install_opencode_files()
 
     def opencode_chain(self, *names, opencode=('alpha',)):
         return self.chain(*names, **{name: {'engine': 'opencode', 'binary': self.engine_binary} for name in opencode})
@@ -13910,6 +13980,18 @@ class OpencodeRunnerTests(OpencodeRunnerBase):
                                         'opencode --provider beta'])
         self.assertEqual((self.row(second)['status'], self.row(second)['provider'], self.row(second)['refused_by']),
                          ('done', 'beta', ['alpha']))
+
+    def test_opencode_runner_a_missing_launcher_file_skips_the_provider_and_the_next_serves_the_run(self):
+        self.opencode_chain('alpha', 'beta')
+        self.stubs(opencode=self.says(), claude=self.ANSWER)
+        os.unlink(os.path.join(self.home, '.claude', 'scripts', 'fallback-opencode-shell'))
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.calls(), ['claude -p --permission-mode bypassPermissions --output-format json --provider beta'])
+        row = self.row(run_id)
+        self.assertEqual((row['status'], row['provider'], row['attempts'], row['refused_by'], row['rejected_by']),
+                         ('done', 'beta', 0, [], []))
+        self.assertEqual(self.state().get('provider_latches') or {}, {})
 
     def test_opencode_runner_the_small_tier_reaches_the_launcher_and_a_claude_entry_is_called_as_always(self):
         self.opencode_chain('alpha', 'beta', opencode=('alpha',))
@@ -14085,6 +14167,29 @@ class OpencodeStatusTests(OpencodeRunnerBase):
         self.assertEqual(self.row()['status'], 'no_engine')
         self.assertIn('binary not found', self.run_cli('status').stdout)
 
+    def test_opencode_doctor_a_missing_launcher_file_is_named_and_the_provider_is_not_usable(self):
+        self.opencode_chain('alpha', 'beta')
+        for name in self.OPENCODE_FILES:
+            with self.subTest(name=name):
+                self.install_opencode_files()
+                path = os.path.join(self.home, '.claude', 'scripts', name)
+                self.assertNotIn('no_engine', [row['status'] for row in self.status()['providers']])
+                os.unlink(path)
+                out = self.doctor()
+                self.assertIn(f'[alpha] no engine, skipped: the opencode launcher file {path} is not installed or not executable',
+                              out.stdout)
+                self.assertIn('at least one reserve provider is usable (beta)', out.stdout)
+                self.assertEqual(out.returncode, 0, out.stdout)
+                self.assertEqual((self.row()['status'], self.row()['state']), ('no_engine', 'no engine (skipped)'))
+                self.assertIn('no engine (skipped)', self.run_cli('status').stdout)
+        os.unlink(os.path.join(self.home, '.claude', 'scripts', 'fallback-opencode'))
+        self.install_opencode_files()
+        os.unlink(os.path.join(self.home, '.claude', 'scripts', 'fallback-opencode'))
+        self.opencode_chain('alpha', opencode=('alpha',))   # no other provider: the doctor fails
+        out = self.doctor()
+        self.assertIn('at least one reserve provider is usable (none)', out.stdout)
+        self.assertEqual(out.returncode, 1, out.stdout)
+
     def test_opencode_doctor_names_the_engine_and_warns_about_another_version_without_failing(self):
         self.opencode_chain('alpha', 'beta')
         self.binary('1.20.0')
@@ -14123,6 +14228,8 @@ class OpencodeRunTests(OpencodeLaunchBase):
         scripts = os.path.join(self.home, '.claude', 'scripts')
         os.makedirs(scripts, exist_ok=True)
         os.symlink(self.LAUNCHER, os.path.join(scripts, 'fallback-opencode'))
+        os.symlink(os.path.join(os.path.dirname(self.LAUNCHER), 'fallback-opencode-shell'),
+                   os.path.join(scripts, 'fallback-opencode-shell'))
         self.account(usage=usage_answer(five=90))
 
     def test_opencode_run_a_whole_run_ends_as_one_commit_in_quarantine_and_its_output_is_sanitised(self):

@@ -18,6 +18,16 @@ def claude_dir() -> str:
     return os.path.expanduser('~/.claude')
 
 
+def opencode_launcher_path() -> str:
+    """The launcher the runner starts for a provider of the opencode engine."""
+    return os.path.join(claude_dir(), 'scripts', 'fallback-opencode')
+
+
+def opencode_shell_path() -> str:
+    """The wrapper the opencode launcher hands every command of the model to."""
+    return os.path.join(claude_dir(), 'scripts', 'fallback-opencode-shell')
+
+
 def now() -> float:
     """Epoch seconds; FALLBACK_MODE_NOW (epoch or ISO timestamp) simulates the clock."""
     forced = os.environ.get('FALLBACK_MODE_NOW', '').strip()

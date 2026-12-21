@@ -9,7 +9,8 @@ A provider's `status`:
     not_configured  no base URL or no model
     no_base_url     `auth.base_url_env` names a variable that gives no usable URL (missing, empty, not a URL): skipped
     no_engine       the engine cannot serve: an engine or wire the module does not know, `opencode` in the single
-                    `provider` setting, or no opencode binary (`config.engine_problem`): skipped, like not_configured
+                    `provider` setting, or no opencode binary or launcher file (`config.engine_problem`): skipped, like
+                    not_configured
     no_credential   `auth` names a file that is missing, empty or unreadable (only in a `providers` chain): skipped
     latched         out of credit (or failed runs), waiting for its retry time
     credential_rejected  set by `mark_rejected` only: it rejected the credential of the run in hand, so that run does

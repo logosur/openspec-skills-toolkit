@@ -27,7 +27,7 @@ import os
 import re
 import shutil
 
-from . import plan
+from . import paths, plan
 from . import redact as R
 
 PIECE = 'fallback-mode'
@@ -392,10 +392,23 @@ def _executable(path: str) -> bool:
     return os.path.isfile(path) and os.access(path, os.X_OK)
 
 
-def engine_problem(provider: dict, explicit: bool = True):
+def launcher_problem():
+    """Why the launcher of the opencode engine cannot be started, or None: `fallback-opencode` (which the runner
+    starts) and `fallback-opencode-shell` (which it hands every command of the model to) are both installed and
+    executable. The reason names the file. The paths are the ones `runner.opencode_launcher_path()` gives; both read
+    them from `paths`, because `runner` imports this module and so cannot be imported here."""
+    for path in (paths.opencode_launcher_path(), paths.opencode_shell_path()):
+        if not _executable(path):
+            return f'the opencode launcher file {path} is not installed or not executable'
+    return None
+
+
+def engine_problem(provider: dict, explicit: bool = True, launchers: bool = True):
     """Why the engine of `provider` cannot serve a run, or None. `claude` never has one (the launcher judges the CLI).
     For `opencode`: it belongs in `providers` (`explicit` is False for the single `provider` object), its `wire` is
-    supported, and its binary exists. Any other engine is unknown. The reason never holds a credential."""
+    supported, its binary exists and, with `launchers`, its two launcher files are installed and executable (the
+    launcher itself asks without them: it is the one running). Any other engine is unknown. The reason never holds a
+    credential."""
     engine = engine_of(provider)
     if engine == DEFAULT_ENGINE:
         return None
@@ -409,7 +422,7 @@ def engine_problem(provider: dict, explicit: bool = True):
     path, looked = opencode_binary(provider)
     if path is None:
         return 'the opencode binary was not found (looked at ' + ', '.join(looked) + ')'
-    return None
+    return launcher_problem() if launchers else None
 
 
 ENV_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')

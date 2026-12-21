@@ -62,7 +62,7 @@ def launcher_path() -> str:
 
 
 def opencode_launcher_path() -> str:
-    return os.path.join(paths.claude_dir(), 'scripts', 'fallback-opencode')
+    return paths.opencode_launcher_path()
 
 
 def launcher_command(provider: dict, name: str, tier, explicit: bool) -> list[str]:
