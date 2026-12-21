@@ -32,11 +32,13 @@ with the launcher's credential file. None opens the user's opencode or codex con
   the reply arrives), the provider's name is not resolved inside the sandbox, and the engine's own calls to other hosts
   are refused by the relay and download nothing.
   Result: met (F17, D6). The requests go through the relay, http and https, and nothing is resolved locally. opencode's own calls for its package registry and for a ripgrep download also reach the relay, which refuses them (403): nothing is downloaded.
-- [ ] 0.6 The stall of F16: twenty starts on a quiet machine and twenty under CPU load in the cloud runner, never on the
+- [x] 0.6 The stall of F16: twenty starts on a quiet machine and twenty under CPU load in the cloud runner, never on the
   developer's machine. Check: number of stalls and the longest time to the first event in both; more than one in twenty
   on a quiet machine stops the change until the cause is known.
   Result: NOT RUN, by order: `scripts/cloud/opencode-stall-probe.py` is written and must be run in the cloud runner (`scripts/cloud/README.md`). The cause was found meanwhile (F16): a background install that needs a route to the internet.
   Prepared (not run): the suite `opencode-stall-probe` of `.claude/cloud-tests.json` runs `scripts/cloud/opencode-stall-probe.sh`, which installs the pinned opencode 1.19.6 into a temporary prefix and runs the probe with a hard time limit; ask for it with `cloud-tests request --suite opencode-stall-probe`.
+  Result (client 1.19.6, file watcher off): 80 of 80 starts measured, 0 stalls, with the network open and none; median
+  2.3 s quiet and 6.5 s under load, 8.1 s at most.
 - [x] 0.7 `fallback-gate` called by hand with the payload of a `Bash` call in a run's environment, outside the Claude
   CLI. Check: it denies `git commit`, allows a command of the allow-list, and how it says each is written down.
   Result: allow is empty output, deny is one JSON line, exit 0 always, a failed or unparsable call is a deny (F20).

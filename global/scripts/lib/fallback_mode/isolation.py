@@ -872,7 +872,9 @@ def credential_of(record: dict, cfg: dict | None) -> tuple[str | None, str | Non
     try:
         cfg = cfg if cfg is not None else C.load()
         name = record.get('provider') or ''
-        if name and C.explicit(cfg) and name in C.names(cfg):
+        if name and name not in C.names(cfg):   # renamed or removed since the run started: its key is not known here
+            return None, 'the credential of the run\'s provider cannot be read to search the run for it'
+        if name and C.explicit(cfg):
             cfg = C.for_provider(cfg, name)
         if R.token_file(cfg) is None:
             return None, None

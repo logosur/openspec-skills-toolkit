@@ -12920,6 +12920,24 @@ class OpencodeImportTests(RunBase):
                 self.assertFalse(found['imported'])
                 self.assertIn('opencode.json', found['error'])
 
+    def test_opencode_import_a_run_whose_provider_left_the_chain_is_not_imported_unsearched(self):
+        run_id, clone = self.clone('alpha')
+        self.commit(clone, {'notes.txt': f'the key is {self.SECRET}\n'})
+        cfg = C.load()
+        renamed = dict(cfg, providers=[dict(entry, name='gamma') if entry['name'] == 'alpha' else entry
+                                       for entry in cfg['providers']])
+        single = {key: value for key, value in cfg.items() if key != 'providers'}
+        record = {'provider': 'alpha', 'engine': 'opencode'}
+        self.assertEqual(I.credential_of(record, cfg), (self.SECRET, None))
+        for other in (renamed, single):
+            value, problem = I.credential_of(record, other)
+            self.assertIsNone(value)
+            self.assertIn('cannot be read', problem)
+        found = I.settle(run_id, cfg=renamed)
+        self.assertFalse(found['imported'], found)
+        self.assertNotIn(self.SECRET, found['error'])
+        self.assertEqual(self.refs(), '')
+
     def test_opencode_import_a_run_of_this_engine_that_touches_its_configuration_is_not_imported(self):
         before = self.git(self.repo, 'rev-parse', 'feature/a')
         cases = (('a plugin', '.opencode/plugin/x.js'), ('the project file', 'opencode.json'),
