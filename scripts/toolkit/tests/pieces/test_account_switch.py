@@ -27,6 +27,7 @@ from unittest import mock
 from scripts.toolkit.paths import REPO_ROOT
 
 SCRIPT = os.environ.get('ACCOUNT_SWITCH_SCRIPT') or str(REPO_ROOT / 'global/scripts/account-switch')
+GATE = str(REPO_ROOT / 'global/hooks/fallback-gate')
 ASK_QUEUE = str(REPO_ROOT / 'global/scripts/ask-queue')
 ROUTINES_SCRIPT = os.environ.get('ROUTINES_SCRIPT') or str(REPO_ROOT / 'global/scripts/routines')
 LIMIT = "You've hit your weekly limit · resets Nov 5, 2am (Europe/Madrid)"
@@ -2646,6 +2647,133 @@ class AccountSwitchTest(unittest.TestCase):
             self.assertLess(task.index('account-switch done'), task.index('account-switch audit --notify'))
         changes = (REPO_ROOT / 'global/skills/supervisa-sesiones/reference/cambios.md').read_text(encoding='utf-8')
         self.assertIn('sidebar-plan\n   --claim', changes)
+
+    # --- 2026-12-21: the SessionStart hook and the fallback gate never race the switch -------------------------------
+
+    def fallback_state(self, episode=7, mode='fallback'):
+        path = os.path.join(self.home, '.claude', 'state', 'fallback-mode', 'state.json')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as fh:
+            json.dump({'mode': mode, 'episode': episode, 'since': time.time() - 3600, 'entered_key': 'K1',
+                       'reason': {'kind': 'window', 'window': 'five_hour', 'utilization': 95},
+                       'written_at': time.time()}, fh)
+        return os.path.dirname(path)
+
+    def gate_config(self, **extra):
+        config_dir = os.path.join(self.home, '.claude', 'toolkit', 'config')
+        os.makedirs(config_dir, exist_ok=True)
+        with open(os.path.join(config_dir, 'fallback-mode.json'), 'w') as fh:
+            json.dump({'enabled': True, 'provider': {'model': 'm:cloud'},
+                       'held_prompt_prefixes': ['<scheduled-task'], **extra}, fh)
+        return config_dir
+
+    def gate(self, event='UserPromptSubmit', session='S', prompt=None, tool='Read', tool_input=None, origin=None):
+        payload = {'hook_event_name': event, 'session_id': session, 'cwd': self.home}
+        if event == 'UserPromptSubmit':
+            payload.update(prompt=prompt, origin={'kind': origin} if origin else None)
+        else:
+            payload.update(tool_name=tool, tool_input=tool_input or {})
+        env = {k: v for k, v in self.env().items()
+               if not k.startswith(('CLAUDE_FALLBACK', 'FALLBACK_MODE_'))
+               and k not in ('CLAUDE_PROJECT_DIR', 'FALLBACK_MODE_NOW')}
+        env.update(CLAUDE_TOOLKIT_CONFIG_DIR=os.path.join(self.home, '.claude', 'toolkit', 'config'),
+                   FALLBACK_MODE_HOME=os.path.join(self.home, '.claude', 'state', 'fallback-mode'),
+                   FALLBACK_MODE_ACCOUNT_SWITCH=SCRIPT)
+        out = subprocess.run([sys.executable, GATE], input=json.dumps(payload), capture_output=True, text=True,
+                             env=env, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        self.assertEqual(out.stderr, '', out.stderr)
+        return json.loads(out.stdout) if out.stdout.strip() else None
+
+    def test_a_scheduled_task_session_does_not_claim_at_session_start(self):
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.event([('hard1', 'hard')], at=time.time() - 200)
+        for task, cli in (('account-switch-resume', 'resumer'), ('reanimar-supervisoras', 'reviver')):
+            with self.subTest(task=task):
+                self.record(cli, scheduledTaskId=task)
+                self.assertEqual(self.hook(sid=cli, mode='bypassPermissions'), '')
+                self.assertIsNone(self.saved_event()['claimed_by'])
+        self.assertIn('local_hard1', self.hook(sid='ordinary', mode='bypassPermissions'))
+        self.assertEqual(self.saved_event()['claimed_by'], 'ordinary')
+
+    def test_this_sessions_claim_leaves_the_revive_prompt_the_switch_budget_and_another_sessions_the_revival_budget(self):
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.event([('hard1', 'hard')], at=time.time() - 200)
+        self.record('reviver', scheduledTaskId='reanimar-supervisoras')
+        state_dir = self.fallback_state(episode=7)
+        self.gate_config()
+        # the revive task's SessionStart does not claim: the rescue is still due and its prompt passes
+        self.assertEqual(self.hook(sid='reviver', mode='bypassPermissions'), '')
+        self.assertIsNone(self.saved_event()['claimed_by'])
+        prompt = '<scheduled-task name="reanimar-supervisoras" file="x">\nsynthetic brief'
+        self.assertIsNone(self.gate(prompt=prompt, session='reviver'))
+        self.assertFalse(os.path.exists(os.path.join(state_dir, 'held-7.jsonl')))
+        with open(os.path.join(state_dir, 'sessions', 'reviver.json')) as fh:
+            record = json.load(fh)
+        self.assertTrue(record['switch'], 'while the rescue is due its turn is the switch\'s: no budget')
+        # another session's live claim ends the rescue: the prompt is still the revival task's (it wakes the dead
+        # supervisors of an episode), but its turn carries the hand-off budget and no longer the switch's freedom
+        self.assertIn('local_hard1', self.hook(sid='other', mode='bypassPermissions'))
+        self.assertEqual(self.saved_event()['claimed_by'], 'other')
+        self.assertIsNone(self.gate(prompt=prompt, session='reviver'))
+        self.assertFalse(os.path.exists(os.path.join(state_dir, 'held-7.jsonl')))
+        with open(os.path.join(state_dir, 'sessions', 'reviver.json')) as fh:
+            record = json.load(fh)
+        self.assertFalse(record['switch'])
+        self.assertTrue(record['noticed'])
+        # an ordinary scheduled task is held whoever claims the switch
+        other_task = '<scheduled-task name="other-scheduled-task" file="x">\nsynthetic brief'
+        self.assertEqual(self.gate(prompt=other_task, session='reviver')['decision'], 'block')
+        self.assertTrue(os.path.exists(os.path.join(state_dir, 'held-7.jsonl')))
+
+    def test_a_hollow_claim_does_not_hold_the_event_for_the_rescue(self):
+        mod = self.module()
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        old = time.time() - mod.HOLLOW_CLAIM - 5
+        self.event([('hard1', 'hard')], at=time.time() - 400, claimed_by='hollow', claimed_at=old)
+        self.assertIsNotNone(mod.rescue_due(), 'a session that claimed and ran no turn holds nothing')
+        rc, out = self.run_rc('brief', '--rescue', '--scheduled', sid='reviver')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('CAMBIO DE CUENTA', out)
+        self.assertEqual(self.saved_event()['claimed_by'], 'scheduled-task:reviver')
+        # a claimant that has answered since it claimed keeps its live claim
+        self.transcript('talker', [user('x'), self.stamped(answer('Sigo con lo mío.'), 5)])
+        self.event([('hard1', 'hard')], at=time.time() - 400, claimed_by='talker', claimed_at=old)
+        self.assertIsNone(mod.rescue_due())
+
+    def test_a_switch_task_prompt_before_the_episode_is_still_a_switch_session(self):
+        self.event([('hard1', 'hard')], at=time.time() - 200)
+        self.gate_config(handoff_max_calls=2)
+        state_dir = self.fallback_state(episode=6, mode='anthropic')
+        for task, session in (('account-switch-resume', 'resume-session'),
+                              ('reanimar-supervisoras', 'revive-session')):
+            with self.subTest(task=task):
+                self.fallback_state(episode=6, mode='anthropic')
+                denials = os.path.join(state_dir, 'denials.log')
+                if os.path.exists(denials):
+                    os.unlink(denials)
+                prompt = f'<scheduled-task name="{task}" file="x">\nsynthetic brief'
+                self.assertIsNone(self.gate(prompt=prompt, session=session))
+                self.fallback_state(episode=7)
+                for _ in range(5):
+                    self.assertIsNone(self.gate(event='PreToolUse', tool='Bash',
+                                                tool_input={'command': 'true'}, session=session))
+                path = os.path.join(state_dir, 'sessions', f'{session}.json')
+                with open(path) as fh:
+                    record = json.load(fh)
+                self.assertEqual((record['noticed'], record['switch'], record['calls']), (True, True, 0))
+                self.assertFalse(os.path.exists(os.path.join(state_dir, 'denials.log')))
+                denied = self.gate(event='PreToolUse', tool='Agent', tool_input={'prompt': 'x'}, session=session)
+                self.assertIn('subagents', denied['hookSpecificOutput']['permissionDecisionReason'])
+
+    def test_a_regular_session_prompt_before_the_episode_still_gets_the_notice(self):
+        self.gate_config()
+        self.fallback_state(episode=6, mode='anthropic')
+        self.assertIsNone(self.gate(prompt='synthetic typed question', origin='human', session='regular'))
+        self.fallback_state(episode=7)
+        out = self.gate(event='PreToolUse', tool='Bash', tool_input={'command': 'true'}, session='regular')
+        self.assertIn('Fallback mode is active', out['hookSpecificOutput']['permissionDecisionReason'])
+
 
 class SubprojectAccountSwitchTest(unittest.TestCase):
     """Where a repository declares subprojects, every lock is one supervisor: its owner, closer and questions session are
