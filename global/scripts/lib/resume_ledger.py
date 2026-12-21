@@ -96,7 +96,7 @@ def _newest_entry(approvals, target, decision):
     return found
 
 
-def record_decision(target, decision, batch=None, estimate=None, at=None, cfg=None):
+def record_decision(target, decision, batch=None, estimate=None, at=None, cfg=None, text=None, order=None):
     """One decision of his for `target` (what the dialog's `answer` writes, group 4): approve, deny or sonnet. An
     approval is one-shot (`spent_at` is set by the wake it lets out) and expires after `approval_valid_min`."""
     assert decision in DECISIONS
@@ -108,18 +108,21 @@ def record_decision(target, decision, batch=None, estimate=None, at=None, cfg=No
             approvals = []
         approvals.append({'target': target, 'batch': batch, 'decision': decision, 'at': now,
                          'expires': now + float(cfg['approval_valid_min']) * 60, 'spent_at': None,
-                         'estimate': estimate})
+                         'estimate': estimate, 'text': text, 'order': order})
         approvals = [a for a in approvals if (a.get('at') or 0) >= now - KEEP_DAYS * 86400]
         _write_json('approvals.json', approvals)
 
 
-def _burst_sum(account, now, cfg, decision_rows):
+def _burst_sum(account, now, cfg, decision_rows, skip=None):
     """The cold first-call tokens let out below the threshold in the last `burst_window_min` minutes on `account`
-    (every account when it cannot be told): {tokens, count}. D4b rule 3: a warm wake adds nothing."""
+    (every account when it cannot be told): {tokens, count}. D4b rule 3: a warm wake adds nothing. The rows of `skip`
+    (the target being asked) are left out: a waker's look and the gate's check of one wake are one wake."""
     floor = now - float(cfg['burst_window_min']) * 60
     tokens = count = 0
     for row in decision_rows:
         if row.get('verdict') != BELOW or not isinstance(row.get('at'), (int, float)) or row['at'] <= floor:
+            continue
+        if skip is not None and row.get('target') == skip:
             continue
         if account is None or row.get('account') in (None, account):
             tokens += row.get('cold_tokens') or 0
@@ -145,10 +148,13 @@ def expensive(est, cfg, pct, burst):
     return None, ''
 
 
-def admit(source, targets, text=None, now=None, cfg=None, estimator=None):
+def admit(source, targets, text=None, now=None, cfg=None, estimator=None, peek=False):
     """The verdict for every target of one waker (D4). Returns {'enabled', 'results': [{target, verdict, reason,
     tokens, cold_tokens, price, pct, project, rule}]}; the exit code is 0 when every target was granted, else 75.
-    Nothing is written with the piece off."""
+    Nothing is written with the piece off. With `peek` an approval that grants is not spent: a waker that delivers
+    through a message (the sender gate asks again and spends it) only looks; a waker that delivers on its own asks
+    without `peek`, and that ask spends. `text` is the waker's message for a waiting target: one string for all, or a
+    {target: text} dict."""
     now = cost.now_of(now)
     cfg = cfg if cfg is not None else cost.load()
     targets = list(dict.fromkeys(t for t in targets if isinstance(t, str) and t))
@@ -191,9 +197,10 @@ def admit(source, targets, text=None, now=None, cfg=None, estimator=None):
                         verdict, reason, rule = WAIT, 'reestimate', 'reestimate'
                     elif usable is not None:
                         verdict, reason = GRANT, 'approval'
-                        approval['spent_at'] = now
+                        if not peek:
+                            approval['spent_at'] = now
                     else:
-                        burst = _burst_sum(account, now, cfg, decision_rows)
+                        burst = _burst_sum(account, now, cfg, decision_rows, skip=target)
                         rule, why = expensive(est, cfg, pct, burst)
                         if rule is not None:
                             verdict, reason = WAIT, why
@@ -202,6 +209,8 @@ def admit(source, targets, text=None, now=None, cfg=None, estimator=None):
             row = {'at': now, 'target': target, 'verdict': verdict, 'reason': reason, 'source': source,
                    'tokens': est['first_call']['tokens'], 'cold_tokens': est['cold_tokens'], 'price': price,
                    'pct': pct, 'account': account, 'project': est['project']}
+            if peek:
+                row['peek'] = True
             _log_decision(row)
             decision_rows.append(row)
             if verdict == WAIT:
@@ -210,7 +219,7 @@ def admit(source, targets, text=None, now=None, cfg=None, estimator=None):
                               if isinstance(r.get('name'), str) and r.get('name')), None)
                 entry = {'target': target, 'project': est['project'], 'source': source, 'reasons': info['reasons'],
                          'cwd': info.get('cwd') or est.get('cwd'), 'title': title,
-                         'text': text if text is not None else old.get('text'),
+                         'text': (text.get(target) if isinstance(text, dict) else text) or old.get('text'),
                          'first_asked': old.get('first_asked') or _iso(now), 'last_asked': _iso(now),
                          'event': info.get('event'), 'rule': rule,
                          'estimate': {'tokens': est['first_call']['tokens'], 'price': price,
@@ -242,6 +251,43 @@ def forget_pending(targets):
         if removed:
             _write_json('pending.json', pending)
     return removed
+
+
+def approved_unspent(now=None, cfg=None):
+    """The approvals he gave that no wake has used yet and that still hold, newest per session: [{target, decision,
+    text, batch, at, expires, project}] (D6: whoever goes first delivers it, the gate spends it). One whose session no
+    longer sleeps (gone, or woken since his yes) is closed as settled and not listed. Nothing with the piece off."""
+    now = cost.now_of(now)
+    cfg = cfg if cfg is not None else cost.load()
+    if not cfg['enabled']:
+        return []
+    stopped = cost.supervisor_module('stopped')
+    registry = list(stopped.cold_wake.registry_rows())
+    out = []
+    with _lock():
+        approvals = _read_json('approvals.json', [])
+        if not isinstance(approvals, list):
+            return []
+        newest = {}
+        for entry in approvals:
+            if entry.get('decision') in ('approve', 'sonnet') and entry.get('spent_at') is None \
+                    and (entry.get('expires') or 0) > now:
+                if entry['target'] not in newest or (entry.get('at') or 0) > (newest[entry['target']].get('at') or 0):
+                    newest[entry['target']] = entry
+        changed = False
+        for target, entry in sorted(newest.items()):
+            info = stopped.stopped_info(target, rows=registry, now=now)
+            if not info['stopped'] or (info.get('event') or 0) > (entry.get('at') or 0) + 1:
+                entry['spent_at'] = now      # closed: nothing left to wake, or he woke it himself after saying yes
+                entry['settled'] = True
+                changed = True
+                continue
+            out.append({'target': target, 'decision': entry['decision'], 'text': entry.get('text'),
+                        'batch': entry.get('batch'), 'at': entry.get('at'), 'expires': entry.get('expires'),
+                        'project': info.get('project') or (entry.get('estimate') or {}).get('project')})
+        if changed:
+            _write_json('approvals.json', approvals)
+    return out
 
 
 def _iso(epoch):

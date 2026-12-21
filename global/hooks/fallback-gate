@@ -1565,6 +1565,9 @@ def cold_start_stopped_task_decision(payload, now):
     session = payload.get('session_id') or 'unknown'
     # The cold-wake budget (`admission.memory`) holds the rows it has not granted yet on every plan, large ones too.
     waiting = set((adm or {}).get('memory_deferred') or []) if (adm or {}).get('memory') is True else set()
+    # the resume approval holds its rows the same way (change resume-cost-approval): his yes has not come yet
+    if (adm or {}).get('approval') is True:
+        waiting |= set((adm or {}).get('approval_deferred') or [])
     if not low_cap and session not in waiting:
         return False
     admitted = set((adm or {}).get('admitted') or []) | set((adm or {}).get('admitted_cli') or [])

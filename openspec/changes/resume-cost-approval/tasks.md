@@ -55,13 +55,13 @@ runs (`fallback-mode run add`), one task group per run, reviewed by the supervis
 
 ## 5. Callers (D7)
 
-- [ ] 5.1 `session-nudge`: `admit` before `deliver()` for every due kind; WAIT keeps the event; DENIED records it.
-- [ ] 5.2 `revive`: `admit` before the memory gate; DEFER `approval`; DENIED settled; kind `approved` (D6).
-- [ ] 5.3 `account-switch mine` and `remote-next`: deferred «aprobación», claim renewal while waiting, `audit` does not
+- [x] 5.1 `session-nudge`: `admit` before `deliver()` for every due kind; WAIT keeps the event; DENIED records it.
+- [x] 5.2 `revive`: `admit` before the memory gate; DEFER `approval`; DENIED settled; kind `approved` (D6).
+- [x] 5.3 `account-switch mine` and `remote-next`: deferred «aprobación», claim renewal while waiting, `audit` does not
   count it as a difference.
-- [ ] 5.4 `rc.py`, the watcher's `FALLBACK_END` and `wake-next`.
-- [ ] 5.5 Skill reload: revive kind `skill` and the config session's `[recarga de skill]` go through `admit`; probe.
-- [ ] 5.6 `project-pause resume`: prints the batch estimate; texts carry the approval written after his yes in that
+- [x] 5.4 `rc.py`, the watcher's `FALLBACK_END` and `wake-next`.
+- [x] 5.5 Skill reload: revive kind `skill` and the config session's `[recarga de skill]` go through `admit`; probe.
+- [x] 5.6 `project-pause resume`: prints the batch estimate; texts carry the approval written after his yes in that
   session.
 
 ## 6. Sender gate (D8)

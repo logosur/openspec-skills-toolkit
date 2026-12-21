@@ -400,7 +400,8 @@ def answer(batch_id, approve=(), deny=(), sonnet=(), now=None, cfg=None):
             stored = {'tokens': est['first_call']['tokens'], 'price': est['first_call']['price'], 'model': est['model'],
                       'cache': est['cache']}
         decision = 'deny' if target in deny else 'sonnet' if target in sonnet else 'approve'
-        ledger.record_decision(target, decision, batch=batch_id, estimate=stored, at=now, cfg=cfg)
+        ledger.record_decision(target, decision, batch=batch_id, estimate=stored, at=now, cfg=cfg,
+                               text=(pending.get(target) or {}).get('text'))
     ledger.forget_pending(wanted)
     left = [t for t in batch.get('targets') or [] if t in ledger.pending()]
     with ledger._lock():

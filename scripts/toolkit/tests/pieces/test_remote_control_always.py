@@ -512,6 +512,45 @@ class LostAndAdmissionTest(SignalAndGateTest):
         self.assertEqual(rows['local_child']['deferred'], 'memory')
         self.assertIsNone(rows['local_box']['deferred'])
 
+    def fake_approval(self, verdicts):
+        from scripts.toolkit.tests.pieces._fake_approval import FakeApproval
+        self.approval = FakeApproval(self.tmp)
+        self.approval.verdicts(verdicts)
+        self.env['SUPERVISOR_RESUME_APPROVAL'] = self.approval.path
+
+    def test_a_wake_the_resume_approval_holds_is_deferred_and_gives_back_its_place(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=5)
+        self.fake_heavy_job(0)
+        self.fake_approval({'local_closer': ['WAIT approval', '400 000 tokens']})
+        for sid in ('local_box', 'local_closer'):
+            self.off(sid, 20)
+        self.kill('local_box', 'local_closer')
+        self.settled()
+        self.wait()
+        rows = self.rc_rows()
+        self.assertIsNone(rows['local_box']['deferred'])
+        self.assertEqual('approval', rows['local_closer']['deferred'])
+        with open(self.state_path()) as handle:
+            self.assertEqual(['local_box'], sorted(json.load(handle)['wakes']), 'a held wake keeps no place in the pass')
+        call = self.approval.admits()[0]['args']
+        self.assertIn('--peek', call)
+        self.assertEqual('rc', call[call.index('--source') + 1])
+        self.approval.verdicts({})   # his yes came
+        self.wait()
+        self.assertIsNone(self.rc_rows()['local_closer']['deferred'])
+
+    def test_the_approval_off_leaves_the_rc_wakes_alone(self):
+        self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=5)
+        self.fake_heavy_job(0)
+        self.fake_approval({'local_box': ['WAIT approval', 'tokens']})
+        self.env['SUPERVISOR_RESUME_APPROVAL'] = 'off'
+        self.off('local_box', 20)
+        self.kill('local_box')
+        self.settled()
+        self.wait()
+        self.assertIsNone(self.rc_rows()['local_box']['deferred'])
+        self.assertEqual([], self.approval.calls())
+
     def test_the_cap_is_kept_across_calls_in_the_same_pass(self):
         self.write_config(remote_control_always=True, rc_off_grace_min=10, rc_wakes_per_pass=1)
         self.fake_heavy_job(0)

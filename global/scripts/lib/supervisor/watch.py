@@ -10,7 +10,7 @@ import traceback
 from . import (
     actions, askdue, backlog, census, closable, cloud, human_turns, interrupted,
     lint, lock as lock_mod, machine_queue, projects, providers, questions_wake,
-    rc, recycle, reports, revival, subprojects, transcripts, settings, unshown, util, verdicts, wake_budget, wakes,
+    rc, recycle, reports, resume_admit, revival, subprojects, transcripts, settings, unshown, util, verdicts, wake_budget, wakes,
 )
 
 
@@ -302,6 +302,11 @@ def hold_while_fallback(project, interval, owner=None):
                 # The end of the episode starts the supervisor's turn (checks, agents, jobs): one cold wake, drawn from
                 # the budget. On WAIT the marker stays as it is and this poll asks again, so the watcher stays armed;
                 # a project that left the episode through its override takes this same branch.
+                time.sleep(max(0.05, float(interval or 30)))
+                continue
+            if not resume_admit.admit_one('fallback-end', owner or project['key'])[0]:
+                # the same turn is a resume of a stopped supervisor (resume-approval): it starts in a live process, so no
+                # message gate sees it and this ask spends the approval; on WAIT the marker stays and the poll asks again
                 time.sleep(max(0.05, float(interval or 30)))
                 continue
             util.write_json_atomic(path, {'active': False, 'episode': episode})

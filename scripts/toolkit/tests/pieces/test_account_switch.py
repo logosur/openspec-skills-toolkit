@@ -2799,6 +2799,103 @@ sys.exit(0 if done else 75)
             self.assertIn('Ninguna sesión admitida en esta ola.', buf.getvalue())
             self.assertIn('aplazada: memoria', buf.getvalue())
 
+    # --- the resume approval on every plan (change resume-cost-approval, 5.3) -------------------------------------
+
+    def approval_on(self, verdicts=None):
+        """Install the stand-in `resume-approval` (it records its calls) and answer `verdicts` {id: [verdict, reason]};
+        every other target is granted."""
+        from scripts.toolkit.tests.pieces._fake_approval import FakeApproval
+        self.fake_approval = FakeApproval(self.tasks)
+        self.fake_approval.verdicts(verdicts or {})
+        return self.fake_approval.path
+
+    def run_with_approval(self, *args, sid='me'):
+        out = subprocess.run([sys.executable, SCRIPT, *args], capture_output=True, text=True, timeout=60,
+                             env=self.env(CLAUDE_CODE_SESSION_ID=sid, SUPERVISOR_RESUME_APPROVAL=self.fake_approval.path))
+        return out.returncode, out.stdout
+
+    def test_an_expensive_row_waits_for_approval_and_the_cheap_one_goes(self):
+        self.approval_on({'local_hard2': ['WAIT approval', '400 000 tokens']})
+        self.claimed_event(sessions=[('hard1', 'hard'), ('hard2', 'hard')], admission={})
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.transcript('hard2', [user('x'), answer(LIMIT, error=True)])
+        rc, out = self.run_with_approval('mine')
+        self.assertEqual(rc, 0, out)
+        self.assertIn('   - local_hard1 · hard1', out)
+        self.assertNotIn('   - local_hard2 · hard2', out)
+        self.assertIn('- hard2 (local_hard2) · aplazada: aprobación', out)
+        self.assertIn('Aplazadas por aprobación', out)
+        rows = {r['sessionId']: r for r in self.saved_event()['sessions']}
+        self.assertEqual('aprobación', rows['local_hard2']['resume_why'])
+        self.assertTrue(rows['local_hard2']['resume_deferred'])
+        self.assertTrue(self.saved_event()['admission']['approval'])
+        self.assertIn('local_hard2', self.saved_event()['admission']['approval_deferred'])   # what fallback-gate holds
+        # it asks as a peek: the sender gate spends the approval at the send
+        call = self.fake_approval.admits()[0]['args']
+        self.assertIn('--peek', call)
+        self.assertEqual('account-switch', call[call.index('--source') + 1])
+
+    def test_a_refused_row_is_final_and_leaves_the_pending_list(self):
+        self.approval_on({'local_hard2': ['DENIED', 'denied']})
+        self.claimed_event(sessions=[('hard1', 'hard'), ('hard2', 'hard')], admission={})
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.transcript('hard2', [user('x'), answer(LIMIT, error=True)])
+        rc, out = self.run_with_approval('mine')
+        self.assertNotIn('local_hard2', out)   # a refusal is settled: nothing is owed to it, and it is not listed
+        rows = {r['sessionId']: r for r in self.saved_event()['sessions']}
+        self.assertEqual('denegada', rows['local_hard2']['resume_why'])
+        self.transcript('hard1', [self.delivery()])
+        rc, out = self.run_with_approval('mine')
+        self.assertIn('No falta ninguna', out)   # a refusal is not a pending resume
+
+    def test_a_row_released_by_his_yes_goes_on_the_next_ask(self):
+        self.approval_on({'local_hard1': ['WAIT approval', 'tokens']})
+        self.claimed_event(sessions=[('hard1', 'hard')], admission={})
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        rc, out = self.run_with_approval('mine')
+        self.assertNotIn('   - local_hard1 · hard1', out)
+        self.fake_approval.verdicts({})
+        rc, out = self.run_with_approval('mine')
+        self.assertIn('   - local_hard1 · hard1', out)
+        rows = {r['sessionId']: r for r in self.saved_event()['sessions']}
+        self.assertFalse(rows['local_hard1'].get('resume_deferred'))
+
+    def test_mine_renews_the_claim_while_rows_wait_for_approval(self):
+        self.approval_on({'local_hard1': ['WAIT approval', 'tokens']})
+        claimed = time.time() - 25 * 60
+        self.claimed_event(sessions=[('hard1', 'hard')], claimed_at=claimed, admission={})
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.run_with_approval('mine')
+        event = self.saved_event()
+        self.assertEqual(event['claimed_at'], claimed)
+        self.assertAlmostEqual(event['claim_renewed_at'], time.time(), delta=10)
+
+    def test_the_approval_off_changes_nothing_in_mine(self):
+        self.approval_on({'local_hard1': ['WAIT approval', 'tokens']})
+        self.claimed_event(sessions=[('hard1', 'hard')], admission={})
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        out = subprocess.run([sys.executable, SCRIPT, 'mine'], capture_output=True, text=True, timeout=60,
+                             env=self.env(CLAUDE_CODE_SESSION_ID='me', SUPERVISOR_RESUME_APPROVAL='off')).stdout
+        self.assertIn('   - local_hard1 · hard1', out)
+        self.assertEqual([], self.fake_approval.calls())
+
+    def test_remote_next_defers_a_short_text_whose_session_waits_for_approval(self):
+        self.approval_on({'local_idle1': ['WAIT approval', 'tokens']})
+        self.remote_scene()
+        event = self.saved_event()
+        event.update(claimed_by='claimer', claimed_at=time.time() - 60)
+        with open(os.path.join(self.state, 'event.json'), 'w') as fh:
+            json.dump(event, fh)
+        self.rc_log(self.rc_off('local_idle1'))
+        rc, out = self.run_with_approval('remote-next', '--wait', '0', sid='claimer')
+        self.assertEqual(0, rc, out)
+        self.assertTrue(out.startswith('WAIT:'), out)
+        row = next(r for r in self.saved_event()['sessions'] if r['sessionId'] == 'local_idle1')
+        self.assertEqual(('deferred', 'approval'), (row['wake'], row['why']))
+        call = self.fake_approval.admits()[0]['args']
+        self.assertEqual('rc-ping', call[call.index('--source') + 1])
+        self.assertIn('--peek', call)
+
     def test_mine_renews_the_claim_while_rows_wait_for_memory_and_never_rewrites_claimed_at(self):
         self.budget_on(0)
         claimed = time.time() - 25 * 60

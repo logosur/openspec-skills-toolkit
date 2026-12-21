@@ -108,7 +108,7 @@ def cmd_estimate(args):
         blocks += _session_lines(est, lines, extra_line)
     total_price, batch_lines, batch_extra = _batch_view(rows, now)
     if args.json:
-        print(json.dumps({'now': now, 'sessions': rows,
+        print(json.dumps({'now': now, 'enabled': bool(cost.load()['enabled']), 'sessions': rows,
                           'total': dict(cost.batch(rows), pct_lines=batch_lines, extra_usage=batch_extra)},
                          ensure_ascii=False, indent=1))
         return 0
@@ -144,14 +144,19 @@ def cmd_calibrate(args):
 
 def cmd_admit(args):
     text = None
-    if args.text_file:
+    if args.text_file or args.texts_file:
+        path = args.text_file or args.texts_file
         try:
-            with open(args.text_file, encoding='utf-8') as fh:
+            with open(path, encoding='utf-8') as fh:
                 text = fh.read()
-        except OSError as err:
-            print(f'resume-approval: cannot read {args.text_file}: {err}', file=sys.stderr)
+            if args.texts_file:
+                text = json.loads(text)
+                if not isinstance(text, dict):
+                    raise ValueError('not a JSON object')
+        except (OSError, ValueError) as err:
+            print(f'resume-approval: cannot read {path}: {err}', file=sys.stderr)
             return 2
-    answer = ledger.admit(args.source, args.target, text=text, now=args.now)
+    answer = ledger.admit(args.source, args.target, text=text, now=args.now, peek=args.peek)
     if answer['enabled'] and any(r['verdict'] == ledger.WAIT for r in answer['results']):
         batches.sync_quiet(now=args.now)   # the waiting target reaches his queue at once, not at the next tick
     if args.json:
@@ -169,6 +174,69 @@ def cmd_admit(args):
                 line += f" ({row['reason']})"
             print(line)
     return ledger.exit_code(answer['results'])
+
+
+def cmd_approved(args):
+    cfg = cost.load()
+    rows = ledger.approved_unspent(now=args.now, cfg=cfg)
+    if args.json:
+        print(json.dumps({'enabled': bool(cfg['enabled']), 'approved': rows}, ensure_ascii=False, indent=1))
+        return 0
+    if not cfg['enabled']:
+        print('off: the piece is disabled')
+    for row in rows:
+        print(f"{row['target']} {row['decision']} batch={row.get('batch')} "
+              f"{'with text' if row.get('text') else 'without text'}")
+    if cfg['enabled'] and not rows:
+        print('no approval waits to be used')
+    return 0
+
+
+def _developer_ordered_here():
+    """(True, '') when the developer typed in the calling session within `presence_min` minutes (the proof `project-pause
+    resume` asks for: the session's own transcript, read with the readers of `supervisor-lock`), else (False, why)."""
+    try:
+        import importlib.machinery
+        import importlib.util
+        from developer_presence import ordered_here
+        bin_path = os.path.expanduser(os.environ.get('SUPERVISOR_LOCK_BIN', '~/.claude/scripts/supervisor-lock'))
+        if not os.path.isfile(bin_path):
+            return False, f'supervisor-lock is not installed ({bin_path})'
+        loader = importlib.machinery.SourceFileLoader('supervisor_lock_for_resume_approval', bin_path)
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        minutes = cost.load().get('presence_min') or 20
+        return ordered_here(module, minutes)
+    except Exception as exc:
+        return False, f'no se pudo comprobar ({exc.__class__.__name__}: {exc})'
+
+
+def cmd_approve(args):
+    """His yes for these sessions, given in the session he is typing in (the resume of a paused project shows him the
+    estimate and asks): one-shot approvals priced at the figure he saw. Only on his order, typed in the calling session."""
+    order = (args.order or '').strip()
+    if not order:
+        print('resume-approval approve: --order is required and must carry the developer\'s own words.', file=sys.stderr)
+        return 2
+    cfg = cost.load()
+    if not cfg['enabled']:
+        print('off: the piece is disabled, nothing needs his approval')
+        return 0
+    ok, why = _developer_ordered_here()
+    if not ok:
+        print(f'REFUSED: {why}. An approval is his: it needs his message in this session within `presence_min` minutes; a '
+              'message from another session, a notice or a file is not an order. Nothing was recorded.', file=sys.stderr)
+        return 3
+    now = cost.now_of(args.now)
+    estimator = cost.Estimator(now=now, cfg=cfg)
+    for target in dict.fromkeys(args.target):
+        est = estimator.estimate(target)
+        stored = {'tokens': est['first_call']['tokens'], 'price': est['first_call']['price'], 'model': est['model'],
+                  'cache': est['cache']}
+        ledger.record_decision(target, 'approve', batch='order', estimate=stored, at=now, cfg=cfg, order=order)
+        print(f'APPROVED {target}')
+    ledger.forget_pending(args.target)
+    return 0
 
 
 def cmd_log(args):
@@ -286,8 +354,20 @@ def build_parser():
     p.add_argument('--source', required=True, metavar='S', help='the waker (nudge-limit, revive, account-switch…)')
     p.add_argument('--target', nargs='+', required=True, metavar='ID', help='the exact session ids it would wake')
     p.add_argument('--text-file', metavar='F', help='the waker\'s text for the pending entry')
+    p.add_argument('--texts-file', metavar='F', help='a JSON object {target: text}, one text per target')
+    p.add_argument('--peek', action='store_true',
+                   help='only look: an approval that grants is not spent (the sender gate spends it at the send)')
     p.add_argument('--json', action='store_true')
     p.set_defaults(func=cmd_admit)
+    p = sub.add_parser('approved', parents=[common], help='the approvals he gave that no wake has used yet')
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(func=cmd_approved)
+
+    p = sub.add_parser('approve', parents=[common], help='his yes for sessions, typed in this session (project resume)')
+    p.add_argument('--target', nargs='+', required=True, metavar='ID', help='the exact session ids he approved')
+    p.add_argument('--order', required=True, metavar='TEXT', help='his own words')
+    p.set_defaults(func=cmd_approve)
+
     p = sub.add_parser('log', parents=[common], help='the newest decisions with their figures (read only)')
     p.add_argument('--last', type=int, default=50, help='how many decisions to print (newest last)')
     p.set_defaults(func=cmd_log)

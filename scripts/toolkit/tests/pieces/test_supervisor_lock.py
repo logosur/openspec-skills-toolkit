@@ -2009,6 +2009,29 @@ print(lock._module('providers').fallback_of())
         self.write_fallback(mode='anthropic')
         self.assertEqual(self.finish(second), 'FALLBACK_END 4 runs=none held=none')
 
+    def test_fallback_end_waits_for_the_resume_approval_of_the_stopped_supervisor(self):
+        """The end of an episode turns a stopped supervisor's watcher into a running turn: that resume asks the approval
+        (it starts in a live process, so no message gate sees it) and the signal waits while it does not grant it."""
+        from scripts.toolkit.tests.pieces._fake_approval import FakeApproval
+        fake = FakeApproval(self.tmp)
+        fake.verdicts({'local_owner': ['WAIT approval', '400 000 tokens']})
+        env = {'SUPERVISOR_RESUME_APPROVAL': fake.path}
+        self.write_fallback()
+        self.assertEqual(self.wait(env=env).stdout.strip(), self.START)
+        proc = self.arm(owner='local_owner', env=env)
+        self.still_holding(proc)
+        self.write_fallback(mode='anthropic')
+        end = time.time() + 10
+        while not fake.admits() and time.time() < end:   # the episode ended: the watcher asks, and waits for his yes
+            time.sleep(0.05)
+        self.still_holding(proc)
+        self.assertTrue(fake.admits())
+        call = fake.admits()[0]['args']
+        self.assertEqual('fallback-end', call[call.index('--source') + 1])
+        self.assertNotIn('--peek', call)   # a live process: this ask spends
+        fake.verdicts({})   # his yes came
+        self.assertTrue(self.finish(proc).startswith('FALLBACK_END 4 '))
+
     def fake_budget(self, allowed):
         """A heavy-job whose `wake-admit` grants `allowed` targets in all (the count lives in a file), and the env that names it."""
         counter = os.path.join(self.tmp, 'wake-grants-left')

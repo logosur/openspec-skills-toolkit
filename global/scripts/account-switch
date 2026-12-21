@@ -910,11 +910,14 @@ REMOTE_REASONS = {
     "old": "llevaba días sin actividad: lo recupera sola en su próximo turno",
     "cap": "fuera del cupo de avisos de este cambio",
     "memory": "aplazada por memoria (heavy-job)",
+    "approval": "espera la aprobación de la reanudación en Preguntas de su proyecto",
+    "denied": "el desarrollador rechazó la reanudación",
     "plan": "la cuenta nueva es de un plan pequeño",
     "limit": "la cuenta nueva está sin uso",
     "time": "se acabó el tiempo de la tanda de avisos",
 }
-FINAL_REASONS = ("supervisor", "old", "time")   # never queued again; the others can be, when the cause goes away
+QUEUED_DEFERRALS = ("memory", "approval")   # deferred rows that stay in the queue: the next pass asks again
+FINAL_REASONS = ("supervisor", "old", "time", "denied")   # never queued again; the others can be, when the cause goes away
 SUPERVISOR_LIB = os.environ.get("ACCOUNT_SWITCH_SUPERVISOR_LIB") or os.path.join(
     os.path.dirname(os.path.realpath(__file__)), "lib")
 HEAVY_JOB = os.environ.get("ACCOUNT_SWITCH_HEAVY_JOB", os.path.join(HOME, ".claude", "scripts", "heavy-job"))
@@ -951,6 +954,25 @@ def remote_memory(need):
     return "GO" if code == 0 else "WAIT"
 
 
+def remote_approval(rows):
+    """The resume approval for the Remote Control pings about to go (`--source rc-ping --peek`): the rows it does not
+    grant are deferred («approval», or «denied» for good) and the rest go on. Returns (rows still to wake, any waiting)."""
+    texts = {row["sessionId"]: remote_text() + (PAUSED_REMOTE_NOTE if row.get("paused") else "") for row in rows}
+    answer = resume_approval([row["sessionId"] for row in rows], source="rc-ping", texts=texts)
+    if answer is None or not any(answer.get(row["sessionId"]) for row in rows):
+        return rows, False
+    with locked():
+        late = load(EVENT, None)
+        if late:
+            for row in late.get("sessions", []):
+                verdict = answer.get(row.get("sessionId"))
+                if row.get("kind") == "remote" and verdict:
+                    _defer(row, "denied" if verdict[0] == "DENIED" else "approval")
+            late["remote_memory_at"] = now()
+            save(EVENT, late)
+    return [row for row in rows if not answer.get(row["sessionId"])], True
+
+
 def _defer(row, why):
     if row.get("why") != why or row.get("wake") != "deferred":
         row.update(wake="deferred", why=why, deferred_at=now())
@@ -980,7 +1002,7 @@ def admit_remote(event):
             _defer(row, blocked)
         elif room > 0:
             room -= 1
-            if row.get("why") != "memory":   # a memory deferral is still in the queue: the next pass asks again
+            if row.get("why") not in QUEUED_DEFERRALS:   # a memory or approval deferral is still in the queue: the next pass asks again
                 row["wake"] = "queued"
                 row.pop("why", None)
                 row.pop("deferred_at", None)
@@ -992,7 +1014,7 @@ def admit_remote(event):
 def remote_queue(event):
     """The "remote" rows still to wake, most recently active first."""
     rows = [x for x in event["sessions"] if x.get("kind") == "remote"
-            and (x.get("wake") == "queued" or (x.get("wake") == "deferred" and x.get("why") == "memory"))]
+            and (x.get("wake") == "queued" or (x.get("wake") == "deferred" and x.get("why") in QUEUED_DEFERRALS))]
     return sorted(rows, key=lambda x: -(x.get("active_at") or 0))
 
 
@@ -1371,9 +1393,72 @@ def admit_resume_memory(event):
     adm["memory_deferred"] = waiting
 
 
+APPROVAL_WHY = ("aprobación", "denegada")   # resume_why of a row the resume approval holds (change resume-cost-approval)
+
+
+def resume_approval(ids, source="account-switch", texts=None, peek=True):
+    """Ask the resume approval (`resume-approval admit`, through the supervision client) for these sessions, in order.
+    None when it is not in use (the piece is off, or the command is not installed): everything is granted. Otherwise
+    {id: None (granted) | (verdict, reason)} with verdict WAIT or DENIED. `peek` because the texts of this script travel as
+    messages: the sender gate asks again at the send and spends the approval."""
+    if not ids:
+        return None
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from supervisor import resume_admit
+    except Exception:
+        return None
+    return resume_admit.admit(source, ids, peek=peek, text=texts)
+
+
+def row_text(s):
+    """The exact text `send_blocks` gives this row (stored with a waiting wake, so that an approval delivers it)."""
+    kind, paused = s.get("kind"), bool(s.get("paused"))
+    if kind == "watcher":
+        return watcher_text(s.get("subproject")) + PAUSED_WATCHER_NOTE if paused else supervisor_text(s.get("subproject"))
+    if kind == "tasks":
+        return tasks_text() + (PAUSED_NOTE if paused else "")
+    if kind == "questions":
+        return questions_text(s.get("asked") or [], s["subproject"] if "subproject" in s else ANY_SCOPE)
+    if kind == "remote":
+        return remote_text() + (PAUSED_REMOTE_NOTE if paused else "")
+    return resume_text() + (PAUSED_NOTE if paused else "")
+
+
+def admit_resume_approval(event):
+    """The resume approval on top of the plan and the memory budget, on every plan: the rows still admitted are asked
+    (`resume-approval admit --source account-switch --peek`), supervisors first. One that waits keeps `resume_deferred`
+    with `resume_why: "aprobación"` (he decides in the project's questions session; a «denegada» one is settled); the claim
+    is renewed while such rows wait. `admission.approval` says the approval is in use and `admission.approval_deferred`
+    lists the ids (local and CLI) of the rows still waiting, which fallback-gate holds like the memory ones."""
+    adm = event.setdefault("admission", {})
+    adm.pop("approval_deferred", None)
+    rows = [s for s in event["sessions"] if s.get("kind") != "remote"]
+    live = [s for s in rows if not s.get("resume_deferred") and not settled(s, event["at"])]
+    if not live:
+        return
+    roles = lock_roles()
+    live.sort(key=lambda s: 0 if _is_supervisor_row(s, roles) else 1)
+    answer = resume_approval([s["sessionId"] for s in live], texts={s["sessionId"]: row_text(s) for s in live})
+    if answer is None:
+        adm.pop("approval", None)
+        return
+    adm["approval"] = True
+    waiting = []
+    for s in live:
+        verdict = answer.get(s["sessionId"])
+        if verdict is not None:
+            s["resume_deferred"] = True
+            s["resume_why"] = "denegada" if verdict[0] == "DENIED" else "aprobación"
+            waiting += [i for i in (s["sessionId"], s.get("cliSessionId")) if i]
+    adm["approval_deferred"] = waiting
+
+
 def admit_resume(event):
-    """Plan and quota admission (`admit_resume_plan`), then the cold-wake budget (`admit_resume_memory`). Returns True
-    when `event` changed."""
+    """Plan and quota admission (`admit_resume_plan`), then the cold-wake budget (`admit_resume_memory`), then the resume
+    approval (`admit_resume_approval`). Returns True when `event` changed."""
     if not event or not isinstance(event.get("sessions"), list):
         return False
 
@@ -1381,8 +1466,13 @@ def admit_resume(event):
         return json.dumps({"rows": [s for s in event["sessions"] if s.get("kind") != "remote"],
                            "admission": event.get("admission")}, sort_keys=True)
     before = snapshot()
+    for s in event["sessions"]:
+        if s.get("kind") != "remote" and s.get("resume_why") in APPROVAL_WHY:   # asked again: his answer may have come
+            s.pop("resume_deferred", None)
+            s.pop("resume_why", None)
     admit_resume_plan(event)
     admit_resume_memory(event)
+    admit_resume_approval(event)
     return snapshot() != before
 
 
@@ -2324,7 +2414,7 @@ def steps(event, scheduled=False):
                  "pasado un minuto; si sigue igual, dile al desarrollador en una línea que ponga esta sesión en Bypass "
                  "permissions y vuelve a enviarlas. No las des por perdidas.")
     deferred = [s for s in event.get("sessions") or [] if s.get("kind") != "remote" and s.get("resume_deferred")
-                and s.get("resume_why") != "memoria"]
+                and s.get("resume_why") != "memoria" and s.get("resume_why") not in APPROVAL_WHY]
     if deferred:
         lines.append("Admisión por cupo: " + str(len(deferred)) + " sesiones quedan en estado «aplazada: cupo» "
                      "(no enviarlas todavía; salen en olas siguientes):")
@@ -2335,6 +2425,11 @@ def steps(event, scheduled=False):
                      "sesiones «aplazadas: memoria» (no enviarlas todavía). Ninguna se pierde: ejecuta `mine --wait 100` "
                      "(espera dentro y renueva tu plazo) las veces que haga falta, hasta que no liste ninguna pendiente ni "
                      "aplazada, y solo entonces el Remote Control y `done`.")
+    if (event.get("admission") or {}).get("approval"):
+        lines.append("Aprobación de reanudaciones caras: `mine` deja «aplazadas: aprobación» las sesiones cuya reanudación "
+                     "gastaría muchos tokens (no enviarlas todavía): esperan el visto bueno del desarrollador en la sesión "
+                     "de preguntas de su proyecto y salen en `mine` en cuanto lo da. Las «rechazadas» no se envían. Ninguna "
+                     "se pierde: `mine` renueva tu plazo mientras esperan.")
     step = connectors_step(event.get("connectors_missing") or [], scheduled)
     if step:
         lines.append("3. " + step)
@@ -2475,9 +2570,13 @@ def cmd_mine(args):
                     event = live
         else:
             admit_resume(event)
-        left = [s for s in event["sessions"] if s.get("kind") != "remote" and not settled(s, event["at"])]
+        # a row he refused is settled for this event: nothing is owed to it, so the claimant may finish
+        left = [s for s in event["sessions"] if s.get("kind") != "remote" and not settled(s, event["at"])
+                and s.get("resume_why") != "denegada"]
         by_memory = [s for s in left if s.get("resume_deferred") and s.get("resume_why") == "memoria"]
-        if by_memory:   # the claimant is working through the waves: its window starts again
+        by_approval = [s for s in left if s.get("resume_deferred") and s.get("resume_why") in APPROVAL_WHY]
+        if by_memory or [s for s in by_approval if s.get("resume_why") == "aprobación"]:
+            # the claimant is working through the waves, or rows wait for his yes: its window starts again
             event["claim_renewed_at"] = renew_claim(caller) or event.get("claim_renewed_at")
         if [s for s in left if not s.get("resume_deferred")] or not by_memory or now() >= until:
             break
@@ -2489,12 +2588,18 @@ def cmd_mine(args):
     later = (f" Después, y antes de `done` (con el cambio terminado, el control de mensajes los rechaza), {queued} que "
              f"solo perdieron el Remote Control: {REMOTE_LOOP}" if queued else "")
     deferred_block = []
-    by_quota = [s for s in deferred_left if s.get("resume_why") != "memoria"]
+    by_quota = [s for s in deferred_left if s.get("resume_why") != "memoria" and s.get("resume_why") not in APPROVAL_WHY]
     if by_quota:
         deferred_block.append("Aplazadas por cupo (no enviar ahora, salen en la siguiente ola):")
         for s in by_quota:
             deferred_block.append(f"- {s.get('title') or '?'} ({s['sessionId']}) · aplazada: "
                                   f"{s.get('resume_why') or 'cupo'}")
+    if by_approval:
+        deferred_block.append("Aplazadas por aprobación (no enviar: reanudarlas gastaría muchos tokens y espera el visto "
+                              "bueno del desarrollador en la sesión de preguntas de su proyecto; vuelve a ejecutar "
+                              "`~/.claude/scripts/account-switch mine` más tarde, salen en cuanto lo da):")
+        for s in by_approval:
+            deferred_block.append(f"- {s.get('title') or '?'} ({s['sessionId']}) · aplazada: aprobación")
     if by_memory:
         deferred_block.append("Aplazadas por memoria (no enviar ahora: la máquina despierta pocas sesiones a la vez; "
                               "vuelve a ejecutar `~/.claude/scripts/account-switch mine --wait 100` hasta que no quede "
@@ -2588,7 +2693,7 @@ def _remote_look(caller, own):
         deadline = min(event["remote_loop_at"] + REMOTE["loop_min"] * 60, (event.get("claimed_at") or 0) + CLAIM_WINDOW)
         if queue and now() >= deadline:
             for row in queue:
-                if row.get("why") != "memory":
+                if row.get("why") not in QUEUED_DEFERRALS:
                     _defer(row, "time")
             queue, changed = [], True
         window = REMOTE["pass_min"] * 60
@@ -2621,6 +2726,7 @@ def remote_counts(event):
 def counts_words(counts):
     words = {"sent": "avisadas", "back": "lo recuperaron solas", "supervisor": "las lleva su supervisora",
              "old": "llevaban días sin actividad", "cap": "fuera del cupo", "memory": "aplazadas por memoria",
+             "approval": "esperan aprobación", "denied": "rechazadas por el desarrollador",
              "plan": "plan pequeño", "limit": "cuenta sin uso", "time": "se acabó el tiempo"}
     return ", ".join(f"{n} {words.get(k, k)}" for k, n in sorted(counts.items())) or "ninguna"
 
@@ -2635,6 +2741,10 @@ def cmd_remote_next(args):
     until = now() + max(0, args.wait)
     while True:
         status, data, event = _remote_look(caller, own)
+        if status == "take":
+            data, approval_wait = remote_approval(data)   # resume-approval: a ping to a stopped session is a wake too
+            if not data:
+                status, data = "wait", now() + REMOTE["pass_min"] * 60
         if status == "take":
             granted = wake_budget([row["sessionId"] for row in data])   # None: the budget is off, heavy-job's memory check
             verdict = remote_memory(REMOTE["need_pct"] * len(data)) if granted is None else None
