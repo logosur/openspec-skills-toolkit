@@ -83,10 +83,12 @@ with the launcher's credential file. None opens the user's opencode or codex con
 
 ## 4. Import checks (OE5, OE13) — after 0
 
-- [ ] 4.1 `L/isolation.py`: the engine's configuration paths refused for runs of this engine only. Check: the scenario of
+- [x] 4.1 `L/isolation.py`: the engine's configuration paths refused for runs of this engine only. Check: the scenario of
   OE13, and a Claude run that adds the same path is imported as today.
-- [ ] 4.2 The tree and the message searched for the credential's value before the import. Check: the second scenario of
+  Result: `I.loads_as_config(path, engine)` (engine from the run's record, written by `I.prepare` for a non-Claude engine only); `.opencode/`, `opencode.json`, `opencode.jsonc` refused for opencode runs, imported for Claude runs. Tests: `OpencodeImportTests` (the path cases, the Claude control and the loader table).
+- [x] 4.2 The tree and the message searched for the credential's value before the import. Check: the second scenario of
   OE5, also with the value in a file name and in a binary file.
+  Result: `I.credential_in_work(...)` reads the value afresh from the run's provider (`I.credential_of`; the record holds only the provider's name) and searches the commit message, the changed path names and every new blob before the import; an unreadable credential file also stops the import. Tests: `OpencodeImportTests` (text, binary, a long line, file and directory names, commit message). Search is for the literal value only: an encoded copy (base64, split) is not found.
 
 ## 5. Launcher (OE3 to OE9, OE12, OE17) — after 1, 2 and 3
 

@@ -12816,6 +12816,196 @@ class OpencodePrivateConfigTests(unittest.TestCase):
         self.assertEqual(C.wire_base_url(dict(provider, base_url='')), '')
 
 
+class OpencodeImportTests(RunBase):
+    """OE5 (second scenario) and OE13 (the engine's configuration paths): what the import refuses for a run of the
+    opencode engine, and that a run of the Claude engine is imported as before."""
+
+    SECRET = 'synthetic-credential-value-0000'
+
+    def setUp(self):
+        super().setUp()
+        self.token_path = os.path.join(self.tmp, 'opencode-token')
+        write_file(self.token_path, f'RESERVE_KEY={self.SECRET}\n')
+        os.chmod(self.token_path, 0o600)
+        self.set_config({'enabled': True, 'providers': [
+            {'name': 'alpha', 'engine': 'opencode', 'base_url': 'https://alpha.example/v1', 'model': 'alpha-model',
+             'auth': {'token_file': self.token_path, 'token_env': 'RESERVE_KEY'}},
+            {'name': 'beta', 'base_url': 'https://beta.example/anthropic', 'model': 'beta-model'}]})
+        self.runs = 0
+
+    def clone(self, provider='alpha'):
+        """A private clone made as the runner makes it for the chain entry `provider`; (run id, clone path)."""
+        self.runs += 1
+        run_id = f'20261221-00010{self.runs}-e0e0e{self.runs}'
+        os.makedirs(runs.run_dir(run_id, must_exist=False))
+        cfg = C.for_provider(C.load(), provider)
+        record = I.prepare(run_id, {'cwd': self.tree, 'branch': 'feature/a', 'project': self.repo, 'provider': provider},
+                           cfg)
+        self.addCleanup(I.destroy, record)
+        return run_id, record['clone']
+
+    def commit(self, clone, files, message='Tidy'):
+        """Write `files` (path -> text or bytes) in `clone` and commit them with plain git."""
+        for path, data in files.items():
+            target = os.path.join(clone, path)
+            os.makedirs(os.path.dirname(target) or clone, exist_ok=True)
+            with open(target, 'wb') as fh:
+                fh.write(data if isinstance(data, bytes) else data.encode())
+            self.git(clone, 'add', '-f', path)
+        self.git(clone, 'commit', '-q', '-m', message)
+
+    def refs(self):
+        return self.git(self.repo, 'for-each-ref', 'refs/fallback')
+
+    def test_opencode_import_the_record_names_the_engine_and_provider_but_holds_no_credential(self):
+        run_id, _clone = self.clone('alpha')
+        text = slurp(I.record_path(run_id))
+        record = json.loads(text)
+        self.assertEqual((record['engine'], record['provider']), ('opencode', 'alpha'))
+        self.assertNotIn(self.SECRET, text)
+        self.assertNotIn('RESERVE_KEY', text)
+        beta_id, _ = self.clone('beta')
+        beta = json.loads(slurp(I.record_path(beta_id)))
+        self.assertNotIn('engine', beta)   # a Claude run's record is what it was
+        self.assertNotIn('provider', beta)
+
+    def test_opencode_import_a_run_of_this_engine_that_touches_its_configuration_is_not_imported(self):
+        before = self.git(self.repo, 'rev-parse', 'feature/a')
+        cases = (('a plugin', '.opencode/plugin/x.js'), ('the project file', 'opencode.json'),
+                 ('the project file with comments', 'opencode.jsonc'), ('a nested directory', 'pkg/.opencode/agent/a.md'),
+                 ('another case', '.OpenCode/command/c.md'), ('another case of the file', 'OpenCode.JSON'),
+                 ('a name with a trailing dot', '.opencode./x'))
+        for label, path in cases:
+            with self.subTest(label):
+                run_id, clone = self.clone('alpha')
+                self.commit(clone, {path: '{}\n'})
+                found = I.settle(run_id)
+                self.assertFalse(found['imported'], found)
+                self.assertIn('loads as configuration', found['error'])
+                self.assertIn(path, found['error'])   # the reason names the path
+                self.assertEqual((found['quarantine_ref'], self.refs()), (None, ''))
+                self.assertEqual(self.git(self.repo, 'rev-parse', 'feature/a'), before)
+
+    def test_opencode_import_a_run_of_this_engine_still_may_not_touch_what_the_claude_cli_loads(self):
+        for path in ('.claude/settings.json', '.mcp.json', 'CLAUDE.local.md'):
+            with self.subTest(path):
+                run_id, clone = self.clone('alpha')
+                self.commit(clone, {path: '{}\n'})
+                found = I.settle(run_id)
+                self.assertFalse(found['imported'], found)
+                self.assertIn('loads as configuration', found['error'])
+
+    def test_opencode_import_a_run_of_the_claude_engine_that_adds_the_same_paths_is_imported_as_today(self):
+        for path in ('.opencode/plugin/x.js', 'opencode.json', 'opencode.jsonc', 'pkg/.opencode/a.md'):
+            with self.subTest(path):
+                run_id, clone = self.clone('beta')
+                self.commit(clone, {path: '{}\n'})
+                found = I.settle(run_id)
+                self.assertEqual((found['imported'], found['error']), (True, None), found)
+                self.assertEqual(found['quarantine_ref'], f'refs/fallback/{run_id}/1')
+
+    def test_opencode_import_the_loaders_of_the_two_engines_differ_only_by_their_own_paths(self):
+        for path in ('.opencode/x', 'a/.opencode/x', 'opencode.json', 'a/opencode.jsonc'):
+            self.assertFalse(I.loads_as_config(path), path)
+            self.assertFalse(I.loads_as_config(path, 'claude'), path)
+            self.assertTrue(I.loads_as_config(path, 'opencode'), path)
+        for path in ('.claude/x', 'a/.mcp.json', 'CLAUDE.local.md'):
+            self.assertTrue(I.loads_as_config(path, 'claude'), path)
+            self.assertTrue(I.loads_as_config(path, 'opencode'), path)
+        for path in ('src/opencode.py', 'opencode.json.md', 'docs/opencode/readme.md', '.opencoder/x', 'opencode'):
+            self.assertFalse(I.loads_as_config(path, 'opencode'), path)
+
+    def test_opencode_import_an_ordinary_run_of_this_engine_is_imported_to_the_quarantine(self):
+        run_id, clone = self.clone('alpha')
+        self.commit(clone, {'piece.txt': 'an ordinary piece\n', 'docs/opencode.md': 'notes\n'})
+        found = I.settle(run_id)
+        self.assertEqual((found['imported'], found['error']), (True, None), found)
+        self.assertEqual(found['quarantine_ref'], f'refs/fallback/{run_id}/1')
+        self.assertEqual(self.git(self.repo, 'show', f'{found["quarantine_ref"]}:piece.txt'), 'an ordinary piece')
+
+    def test_opencode_import_the_credential_in_a_file_is_not_imported_and_the_reason_names_the_file(self):
+        cases = (('a text file', 'notes/leak.txt', f'token = {self.SECRET}\n'),
+                 ('a binary file', 'data/blob.bin', b'\x00\xff\x01' + self.SECRET.encode() + b'\x00\x02'),
+                 ('the middle of a long line', 'a.log', 'x' * 100000 + self.SECRET + 'y' * 100000),
+                 ('a hidden file', '.env.local', f'KEY={self.SECRET}'))
+        for label, path, data in cases:
+            with self.subTest(label):
+                run_id, clone = self.clone('alpha')
+                self.commit(clone, {path: data})
+                found = I.settle(run_id)
+                self.assertFalse(found['imported'], found)
+                self.assertIn(path, found['error'])
+                self.assertIn('credential', found['error'])
+                self.assertNotIn(self.SECRET, json.dumps(found))
+                self.assertEqual((found['quarantine_ref'], self.refs()), (None, ''))
+
+    def test_opencode_import_the_credential_in_a_file_name_is_not_imported_and_the_name_is_not_repeated(self):
+        for label, path in (('a file', f'notes/{self.SECRET}.txt'), ('a directory', f'{self.SECRET}/inner.txt'),
+                            ('a deep directory', f'a/b/{self.SECRET}/c/d.txt')):
+            with self.subTest(label):
+                run_id, clone = self.clone('alpha')
+                self.commit(clone, {path: 'harmless\n'})
+                found = I.settle(run_id)
+                self.assertFalse(found['imported'], found)
+                self.assertIn('file name', found['error'])
+                self.assertNotIn(self.SECRET, json.dumps(found))
+                self.assertEqual(self.refs(), '')
+
+    def test_opencode_import_the_credential_in_the_commit_message_is_not_imported(self):
+        run_id, clone = self.clone('alpha')
+        write_file(os.path.join(clone, 'piece.txt'), 'piece\n')
+        self.git(clone, 'add', 'piece.txt')
+        self.git(clone, 'commit', '-q', '-m', f'Fix the client with {self.SECRET}')
+        write_file(os.path.join(clone, '.fallback-commit-message'), f'Fix the client with {self.SECRET}\n')
+        found = I.settle(run_id)
+        self.assertFalse(found['imported'], found)
+        self.assertNotIn(self.SECRET, json.dumps(found))
+        self.assertEqual(self.refs(), '')
+
+    def test_opencode_import_a_run_of_the_claude_engine_is_not_searched_for_the_credential(self):
+        """The search belongs to the engine whose process held the value in its environment; the Claude engine's
+        import is what it was."""
+        run_id, clone = self.clone('beta')
+        self.commit(clone, {'notes/leak.txt': f'token = {self.SECRET}\n'})
+        found = I.settle(run_id)
+        self.assertEqual((found['imported'], found['error']), (True, None), found)
+
+    def test_opencode_import_a_credential_that_cannot_be_read_now_stops_the_import_for_want_of_a_search(self):
+        run_id, clone = self.clone('alpha')
+        self.commit(clone, {'piece.txt': 'piece\n'})
+        os.unlink(self.token_path)
+        found = I.settle(run_id)
+        self.assertFalse(found['imported'], found)
+        self.assertIn('cannot be read', found['error'])
+        self.assertEqual(self.refs(), '')
+
+    def test_opencode_import_a_provider_with_no_credential_file_has_nothing_to_search_for(self):
+        self.set_config({'enabled': True, 'providers': [
+            {'name': 'alpha', 'engine': 'opencode', 'base_url': 'https://alpha.example/v1', 'model': 'alpha-model'}]})
+        run_id, clone = self.clone('alpha')
+        self.commit(clone, {'piece.txt': 'piece\n'})
+        found = I.settle(run_id)
+        self.assertEqual((found['imported'], found['error']), (True, None), found)
+
+    def test_opencode_import_the_credential_is_read_from_the_provider_the_run_was_served_by(self):
+        other = os.path.join(self.tmp, 'other-token')
+        write_file(other, 'OTHER_KEY=another-synthetic-value-9999\n')
+        os.chmod(other, 0o600)
+        self.set_config({'enabled': True, 'providers': [
+            {'name': 'alpha', 'engine': 'opencode', 'base_url': 'https://alpha.example/v1', 'model': 'alpha-model',
+             'auth': {'token_file': self.token_path, 'token_env': 'RESERVE_KEY'}},
+            {'name': 'gamma', 'engine': 'opencode', 'base_url': 'https://gamma.example/v1', 'model': 'gamma-model',
+             'auth': {'token_file': other, 'token_env': 'OTHER_KEY'}}]})
+        run_id, clone = self.clone('gamma')
+        self.commit(clone, {'a.txt': f'{self.SECRET}\n'})   # alpha's value is not gamma's: not what this run held
+        self.assertTrue(I.settle(run_id)['imported'])
+        run_id, clone = self.clone('gamma')
+        self.commit(clone, {'a.txt': 'another-synthetic-value-9999\n'})
+        found = I.settle(run_id)
+        self.assertFalse(found['imported'], found)
+        self.assertNotIn('another-synthetic-value-9999', json.dumps(found))
+
+
 class ProviderBaseUrlEnvTests(ProviderChainRunBase):
     """`auth.base_url_env`: the base URL comes from a variable of the credential file, normalised like `base_url`."""
 
