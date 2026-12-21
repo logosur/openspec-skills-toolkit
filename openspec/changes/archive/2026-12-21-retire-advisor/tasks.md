@@ -26,7 +26,7 @@ Requirement references: the deltas under `specs/`. Decisions: D1-D7 in `design.m
 
 - [x] 3.1 Edit the active changes that spec'd the advisor refusal or mentioned it in texts (`supervisor-fallback-relay`,
   `kimi-fallback`, `fallback-switch-resume`); keep their dated evidence rows.
-- [ ] 3.2 On archive: apply the deltas to `openspec/specs/{agent-model-gate,subagent-orchestration,usage-watch}` and edit
+- [x] 3.2 On archive: apply the deltas to `openspec/specs/{agent-model-gate,subagent-orchestration,usage-watch}` and edit
   the Purpose paragraphs of the first two, which still describe the advisor cap (a Purpose is not part of a delta).
 
 ## 4. Verification

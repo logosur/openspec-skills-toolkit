@@ -2,14 +2,12 @@
 
 ## Purpose
 
-Make sessions launch fewer, better-packed subagents: one always-loaded rule holds the packing rules, the texts that launch subagents point to it instead of repeating it, and it agrees with the model-per-role rule and with how the advisor cap actually works.
+Make sessions launch fewer, better-packed subagents: one always-loaded rule holds the packing rules, the texts that launch subagents point to it instead of repeating it, and it agrees with the model-per-role rule and with the rule that makes `agent-model-gate` require an explicit model.
 
 ## Requirements
 
 ### Requirement: One always-loaded rule holds the packing rules
-The toolkit SHALL ship `global/rules/orquestacion-de-subagentes.md`, installed by the `core` module to
-`rules/orquestacion-de-subagentes.md`, stating the nine points of design D2 in at most 20 lines. `global/CLAUDE.md` SHALL
-point to it in one bullet.
+The toolkit SHALL ship `global/rules/orquestacion-de-subagentes.md`, installed by the `core` module to `rules/orquestacion-de-subagentes.md`, stating the packing points of design D2 in at most 20 lines. `global/CLAUDE.md` SHALL point to it in one bullet.
 
 #### Scenario: Installed by core
 - **WHEN** `python3 scripts/validate-toolkit.py` runs on the tree
@@ -21,11 +19,7 @@ point to it in one bullet.
 
 #### Scenario: Every point is present
 - **WHEN** the rule is read
-- **THEN** it names: about five tool calls as the lookup limit; one agent per piece with its micro-tasks as steps of one
-  brief; parallel agents only for disjoint material; `SendMessage` within 5 minutes or with a smaller context, otherwise
-  a fresh agent carrying the previous result; role or model change, independent verification, panel members and
-  fresh-context phases as deliberate fresh agents; the plan in the task list; one advisor consultation per moment;
-  `usage-watch agents` and `subagent-churn`
+- **THEN** it names: about five tool calls as the lookup limit; one agent per piece with its micro-tasks as steps of one brief; parallel agents only for disjoint material; `SendMessage` within 5 minutes or with a smaller context, otherwise a fresh agent carrying the previous result; role or model change, independent verification, panel members and fresh-context phases as deliberate fresh agents; the plan in the task list; a complex decision settled with the documents and then the decision panel, with no separate second opinion; `usage-watch agents` and `subagent-churn`
 
 #### Scenario: The global instructions point to it
 - **WHEN** `global/CLAUDE.md` is read
@@ -83,15 +77,6 @@ and SHALL cite the packing rule.
 #### Scenario: Implementer row
 - **WHEN** the Implementer row or bullet of `global/rules/modelo-por-rol.md` is read
 - **THEN** it says the micro-tasks of a piece go in one agent's brief, each with its check
-
-### Requirement: The advisor cap is described as it works
-`global/rules/subagentes-con-modelo-explicito.md` SHALL say that the host does not call `agent-model-gate` for the advisor,
-so its daily cap does not act, and that `usage-watch`'s `advisor-excess` rule measures it when the `usage` module is
-installed. It SHALL NOT change any other statement of that rule.
-
-#### Scenario: No promise of enforcement
-- **WHEN** the rule's advisor sentence is read
-- **THEN** it does not say the gate imposes the advisor cap, and it names `advisor-excess`
 
 ### Requirement: An override that replaces an edited text gets the same edit
 For a machine whose override replaces one of the edited texts, the change SHALL NOT be counted as installed there until
