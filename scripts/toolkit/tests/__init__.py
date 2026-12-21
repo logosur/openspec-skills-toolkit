@@ -13,6 +13,9 @@ os.environ.setdefault('HEAVY_JOB_CGROUP_ROOT', os.path.join(os.sep, 'nonexistent
 # Nor does `supervisor-lock revive` ask the machine's heavy-job for its memory verdict: the gate is off unless a test
 # points SUPERVISOR_MEMORY_GATE at a fake heavy-job.
 os.environ.setdefault('SUPERVISOR_MEMORY_GATE', 'off')
+# Nor does any supervision code ask the machine's heavy-job for a cold-wake grant: the budget is off unless a test points
+# SUPERVISOR_WAKE_BUDGET at a fake heavy-job.
+os.environ.setdefault('SUPERVISOR_WAKE_BUDGET', 'off')
 # And no test may change a real unit's oomd preference: `heavy-job oom-avoid` talks to a systemctl that does not exist
 # unless the test brings a fake one.
 os.environ.setdefault('HEAVY_JOB_SYSTEMCTL', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'systemctl'))

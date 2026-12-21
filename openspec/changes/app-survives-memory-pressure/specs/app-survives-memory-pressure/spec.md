@@ -273,6 +273,12 @@ with reason `off`, no ledger SHALL be written, and every caller and gate of this
 - **WHEN** `account-switch mine` and `supervisor-lock wake-next` run
 - **THEN** they list exactly what they would list with the budget off
 
+#### Scenario: a heavy-job that cannot answer fails open and says so
+- **GIVEN** a `heavy-job` that exits with 3, or prints something that is not JSON, or does not know `wake-admit`
+- **WHEN** `supervisor-lock wake-next` or a revive pass asks the budget
+- **THEN** every target is granted as with the budget off, and one line per call is appended to `wake-budget.log`
+  naming the cause and how many targets went through unasked; a budget that answers `enabled: false` writes no line
+
 ### Requirement: The resume after an account switch is admitted by memory on every plan
 
 With the budget on, `account-switch` SHALL submit the resume rows its plan and quota rule admits, supervisors first, to
@@ -356,6 +362,20 @@ SHALL hold a «stopped» task notification of a session not yet admitted on ever
 - **WHEN** the same notification arrives
 - **THEN** it is not held
 
+#### Scenario: the hold of a deferred row outlasts the cold-start window
+- **GIVEN** the budget on, a session still listed in `admission.memory_deferred`, and a switch older than
+  `resume_admission.cold_start_min` but younger than `account_switch_ttl_s` (counted from `max(at, not_before)`) and not
+  done
+- **WHEN** a «stopped» task notification reaches that session
+- **THEN** it is held and journaled, and the same notification is let through once the row has left
+  `admission.memory_deferred`, once the switch is done, or once it is older than `account_switch_ttl_s`
+
+#### Scenario: past the cold-start window nothing else is held
+- **GIVEN** the same switch, and a session that is not in `admission.memory_deferred` (not admitted by quota, or
+  granted), or a list left behind without `admission.memory`
+- **WHEN** a «stopped» task notification reaches that session after `resume_admission.cold_start_min`
+- **THEN** it is not held
+
 ### Requirement: The end of a fallback episode is staggered
 
 With the budget on, the supervisor watcher SHALL ask `wake-admit --source fallback-end --target <supervisor session>`
@@ -397,6 +417,11 @@ list directly.
 - **THEN** the first answer is `SEND` for one cold session, the second `WAIT budget`, the third (next window) `SEND` for
   the other cold session, and a fourth call answers `NONE`
 
+#### Scenario: the project is named with --project
+- **GIVEN** a project with one cold held session
+- **WHEN** the supervisor runs `wake-next --project <dir>` and, in another test, `wake-next --dir <dir>`
+- **THEN** both name the same project and answer the same
+
 #### Scenario: off hands out every held session
 - **GIVEN** the budget off and two cold held sessions
 - **WHEN** `wake-next` runs three times
@@ -404,12 +429,12 @@ list directly.
 
 ### Requirement: Revival and Remote Control wakes draw from the same budget
 
-With the budget on, `supervisor-lock revive` and `supervisor-lock rc` SHALL submit each planned target, after their
-existing memory gate and cap, to `wake-admit --source revive|rc`. A target not granted SHALL be deferred as
-`memory_gate.trim` defers: its entry restored, no attempt spent, one `DEFER` line; a deferral SHALL never reach GIVEUP
-or the developer.
+With the budget on, `supervisor-lock revive` and `supervisor-lock rc` SHALL submit each planned target that is cold (no
+live process) to `wake-admit --source revive|rc`, after their memory gate and cap. A live target SHALL neither ask nor
+spend a grant. A target not granted SHALL be deferred like `memory_gate.trim` does: entry restored, no attempt spent,
+one `DEFER` line, never GIVEUP.
 
-**Detector**: the planning pass of `revival.py` and `rc.py`.
+**Detector**: the planning pass of `revival.py` and `rc.py`, and `cold_wake.py`.
 **Signal**: `DEFER … wake budget` lines and `heavy-job wakes`.
 **Gate**: the budget.
 **Test**: `test_supervisor_memory_gate.py` and `test_remote_control_always.py`.
@@ -420,6 +445,13 @@ or the developer.
 - **THEN** two are named, three are `DEFER` with their attempts unchanged, and the next pass after the window names the
   next two
 
+#### Scenario: a live target does not spend a turn
+- **GIVEN** the budget granting two, five cold sessions cut by an API error and one session that still has a process and
+  is also named
+- **WHEN** a revive pass plans
+- **THEN** the live one is named without being asked to the budget, the two grants go to cold sessions, and the other
+  three cold ones are `DEFER` with their attempts unchanged
+
 ### Requirement: A cold wake without a grant is refused at the sender
 
 With the budget on, `cross-project-message-gate` SHALL deny a message to a local app session with no live process
@@ -427,7 +459,7 @@ unless the ledger holds a grant for it younger than `grant_valid_min`, naming th
 recipient and a turn the developer drives SHALL not be gated by this rule, which SHALL run after the gate's existing
 verdicts and never allow what they deny.
 
-**Detector**: the gate's recipient resolution (`registry()`, alive by pid).
+**Detector**: the gate's recipient resolution (`registry()`) and `cold_wake.alive()`.
 **Signal**: the denial text.
 **Gate**: this rule.
 **Test**: `test_cross_project_message_gate.py`, fake ledger and registry.
@@ -458,6 +490,16 @@ verdicts and never allow what they deny.
   rule
 - **WHEN** he has it send a message
 - **THEN** this rule does not deny it
+
+#### Scenario: a failure of the rule lets the message through
+- **GIVEN** the budget on, a cold recipient and an error raised inside the rule
+- **WHEN** a message is sent
+- **THEN** the gate allows it and `decisions.log` gets a `cold-wake-error` line
+
+#### Scenario: it never allows what another check denies
+- **GIVEN** the budget on, a grant for the recipient, and a recipient of another project
+- **WHEN** a message is sent
+- **THEN** the gate's cross-project verdict stands and no cold-wake line is written
 
 ### Requirement: Container starts wait for memory when the option is on
 

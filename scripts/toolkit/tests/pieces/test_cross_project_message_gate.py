@@ -7,6 +7,7 @@ temp config piece; DefaultsTest covers what a fresh install does.
 import importlib.machinery
 import importlib.util
 import hashlib
+import io
 import json
 import os
 import shutil
@@ -168,6 +169,44 @@ class CrossProjectGateTest(unittest.TestCase):
         out = self.send()
         self.assertStale(out)
         self.assertIn('caducó a las', out['permissionDecisionReason'])
+
+    # --- a claim renewed while rows wait for memory (D7): a deferred row is never lost ---------------------------
+
+    def test_a_renewed_claim_keeps_its_window_open_for_a_row_that_waited_for_memory(self):
+        self.event(claimed_at=time.time() - 40 * 60, claim_renewed_at=time.time() - 5 * 60)
+        self.assertAllowed(self.send())
+
+    def test_a_renewal_that_is_itself_older_than_the_window_does_not_reopen_it(self):
+        self.event(claimed_at=time.time() - 70 * 60, claim_renewed_at=time.time() - 31 * 60)
+        out = self.send()
+        self.assertStale(out)
+        self.assertIn('caducó a las', out['permissionDecisionReason'])
+
+    def test_a_renewal_never_outlives_the_switch_itself(self):
+        self.event(at=time.time() - 7 * 3600, claimed_at=time.time() - 40 * 60, claim_renewed_at=time.time() - 60)
+        self.assertStale(self.send())
+
+    def test_a_renewal_does_not_make_another_session_the_claimant(self):
+        self.event(claimed_by=OTHER, claimed_at=time.time() - 40 * 60, claim_renewed_at=time.time() - 60)
+        self.assertStale(self.send())
+
+    def test_a_renewal_dated_in_the_future_or_of_the_wrong_type_renews_nothing(self):
+        for bad in (time.time() + 3600, 'now', True, None):
+            self.event(claimed_at=time.time() - 40 * 60, claim_renewed_at=bad)
+            self.assertStale(self.send())
+            with open(os.path.join(self.state, 'decisions.log'), 'w'):
+                pass
+
+    def test_the_row_that_waited_is_still_listed_and_gets_its_text_in_the_later_wave(self):
+        # a row deferred by memory stays in the list with its flags; the gate looks only at the claim and the list
+        self.event()
+        with open(os.path.join(self.switch, 'event.json')) as fh:
+            data = json.load(fh)
+        data['sessions'][0].update(resume_deferred=True, resume_why='memoria')
+        data['admission'] = {'memory': True}
+        with open(os.path.join(self.switch, 'event.json'), 'w') as fh:
+            json.dump(data, fh)
+        self.assertAllowed(self.send())
 
     def test_finished_event_is_denied(self):
         self.event(done=True)
@@ -1206,6 +1245,204 @@ class SubprojectMessageGateTest(unittest.TestCase):
                 self.assertEqual(out['permissionDecision'], 'ask')
                 reverse = self.send(self.MKT_CLI, self.other, mode='default')
                 self.assertEqual(reverse['permissionDecision'], 'ask')
+
+
+COLD_LOCAL = 'local_aaaaaaaa-5555-4555-8555-555555555555'
+COLD_CLI = 'aaaaaaaa-5555-4555-8555-555555555555'
+DEAD_PID = 99999999
+
+
+class ColdWakeTest(unittest.TestCase):
+    """The cold-wake rule (design D8): a message to a local app session with no live process needs a grant in the
+    ledger of the budget. Registry, app records, ledger and heavy-job are all synthetic and inside a temp dir."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='cold-wake-gate-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        for name in ('state', 'registry', 'app', 'switch', 'ledger', 'ask'):
+            os.makedirs(os.path.join(self.tmp, name))
+        self.proj = os.path.join(self.tmp, 'project-a')
+        os.makedirs(self.proj)
+        subprocess.run(['git', 'init', '-q', self.proj], check=True)
+        self.proj = os.path.realpath(self.proj)
+        self.heavy = os.path.join(self.tmp, 'heavy-job')
+        with open(self.heavy, 'w') as fh:
+            fh.write('#!/bin/sh\nexit 0\n')
+        os.chmod(self.heavy, 0o755)
+        self.budget(True)
+
+    def path(self, *parts):
+        return os.path.join(self.tmp, *parts)
+
+    def budget(self, enabled, **extra):
+        """The `heavy-job` piece of the throwaway config."""
+        config = self.path('toolkit-config')
+        os.makedirs(config, exist_ok=True)
+        with open(os.path.join(config, 'heavy-job.json'), 'w') as fh:
+            json.dump({'wake_budget': dict({'enabled': enabled}, **extra)}, fh)
+
+    def registry_row(self, name, session_id, host, pid):
+        with open(self.path('registry', name + '.json'), 'w') as fh:
+            json.dump({'pid': pid, 'sessionId': session_id, 'hostSessionId': host, 'cwd': self.proj, 'name': name}, fh)
+
+    def cold_session(self, in_registry=True):
+        """A local session with no live process: a registry row of a dead pid, or only the app's record."""
+        if in_registry:
+            self.registry_row('cold', COLD_CLI, COLD_LOCAL, DEAD_PID)
+        else:
+            folder = self.path('app', 'account', 'org')
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, COLD_LOCAL + '.json'), 'w') as fh:
+                json.dump({'sessionId': COLD_LOCAL, 'cliSessionId': COLD_CLI, 'cwd': self.proj, 'title': 'cold one'}, fh)
+
+    def grant(self, target, ago=120):
+        path = self.path('ledger', 'wakes.json')
+        data = {'grants': [{'target': target, 'source': 'manual', 'at': time.time() - ago}], 'refusals': []}
+        with open(path, 'w') as fh:
+            json.dump(data, fh)
+
+    def send(self, to=COLD_LOCAL, tool=TOOL, transcript=None, mode='bypassPermissions'):
+        payload = {'tool_name': tool, 'session_id': SENDER, 'cwd': self.proj, 'permission_mode': mode}
+        payload['tool_input'] = {'to': to, 'message': 'sigue'} if tool == 'SendMessage' else \
+            {'session_id': to, 'message': 'sigue'}
+        if transcript:
+            payload['transcript_path'] = transcript
+        env = gate_env(self.tmp, CROSS_PROJECT_GATE_STATE=self.path('state'), CROSS_PROJECT_GATE_REGISTRY=self.path('registry'),
+                       CROSS_PROJECT_GATE_APP_SESSIONS=self.path('app'), ACCOUNT_SWITCH_STATE=self.path('switch'),
+                       CROSS_PROJECT_GATE_HEAVY_JOB=self.heavy, HEAVY_JOB_DIR=self.path('ledger'),
+                       ASK_GATE_DIR=self.path('ask'), SUPERVISOR_SESSIONS_DIR=self.path('registry'))
+        out = subprocess.run([sys.executable, HOOK], input=json.dumps(payload), capture_output=True, text=True,
+                             env=env, timeout=30)
+        self.assertEqual(out.returncode, 0, out.stderr)
+        return json.loads(out.stdout)['hookSpecificOutput'] if out.stdout.strip() else None
+
+    def log(self):
+        try:
+            with open(self.path('state', 'decisions.log')) as fh:
+                return fh.read()
+        except OSError:
+            return ''
+
+    def test_an_ungranted_cold_wake_is_refused_and_names_the_ways_to_get_a_grant(self):
+        self.cold_session()
+        out = self.send()
+        self.assertEqual(out['permissionDecision'], 'deny')
+        reason = out['permissionDecisionReason']
+        self.assertIn(f'heavy-job wake-admit --source manual --target {COLD_LOCAL}', reason)
+        self.assertIn('account-switch mine', reason)
+        self.assertIn('supervisor-lock wake-next', reason)
+        self.assertIn('deny-cold-wake', self.log())
+
+    def test_a_granted_cold_wake_passes_under_any_of_the_ids_of_the_session(self):
+        self.cold_session()
+        self.grant(COLD_LOCAL)
+        self.assertIsNone(self.send())
+        self.assertIn('allow-cold-wake-granted', self.log())
+        self.grant(COLD_CLI)   # the grant under the CLI id, the message to the local id
+        self.assertIsNone(self.send())
+
+    def test_a_grant_older_than_grant_valid_min_is_no_grant(self):
+        self.cold_session()
+        self.budget(True, grant_valid_min=10)
+        self.grant(COLD_LOCAL, ago=11 * 60)
+        self.assertEqual(self.send()['permissionDecision'], 'deny')
+        self.grant(COLD_LOCAL, ago=9 * 60)
+        self.assertIsNone(self.send())
+
+    def test_a_session_known_only_by_the_app_record_is_cold_too(self):
+        self.cold_session(in_registry=False)
+        out = self.send(to=COLD_CLI)
+        self.assertEqual(out['permissionDecision'], 'deny')
+        self.assertIn(f'--target {COLD_LOCAL}', out['permissionDecisionReason'])
+        self.grant(COLD_LOCAL)
+        self.assertIsNone(self.send(to=COLD_CLI))
+
+    def test_a_warm_recipient_is_not_gated(self):
+        self.registry_row('warm', COLD_CLI, COLD_LOCAL, os.getpid())
+        self.assertIsNone(self.send())
+        self.assertNotIn('cold-wake', self.log())
+
+    def test_a_subagent_follow_up_is_not_gated_and_no_ledger_is_read(self):
+        self.assertIsNone(self.send(to='researcher', tool='SendMessage'))
+        self.assertNotIn('cold-wake', self.log())
+        broken = self.path('ledger', 'wakes.json')
+        with open(broken, 'w') as fh:
+            fh.write('{not json')
+        self.assertIsNone(self.send(to='researcher', tool='SendMessage'))
+
+    def test_a_session_nothing_is_known_about_is_not_cold(self):
+        out = self.send(to='bbbbbbbb-6666-4666-8666-666666666666')
+        self.assertEqual(out['permissionDecision'], 'deny')   # the gate's own verdict: it cannot know its project
+        self.assertNotIn('deny-cold-wake', self.log())
+        self.assertIn('deny-dialog', self.log())
+
+    def test_the_developers_own_turn_is_not_gated(self):
+        self.cold_session()
+        stamp = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - 30))
+        record = {'type': 'user', 'timestamp': stamp, 'origin': {'kind': 'human'},
+                  'message': {'role': 'user', 'content': [{'type': 'text', 'text': 'despierta a esa sesión'}]}}
+        transcript = self.path('transcript.jsonl')
+        with open(transcript, 'w') as fh:
+            fh.write(json.dumps(record) + '\n')
+        self.assertIsNone(self.send(transcript=transcript))
+        self.assertIn('allow-cold-wake-developer', self.log())
+        stale = dict(record, timestamp=time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - 3 * 3600)))
+        with open(transcript, 'w') as fh:
+            fh.write(json.dumps(stale) + '\n')
+        self.assertEqual(self.send(transcript=transcript)['permissionDecision'], 'deny')
+
+    def test_budget_off_or_without_heavy_job_changes_nothing(self):
+        self.cold_session()
+        self.budget(False)
+        self.assertIsNone(self.send())
+        self.budget(True)
+        os.remove(self.heavy)
+        self.assertIsNone(self.send())
+        self.assertNotIn('cold-wake', self.log())
+
+    def test_without_the_piece_at_all_nothing_changes(self):
+        self.cold_session()
+        os.remove(self.path('toolkit-config', 'heavy-job.json'))
+        self.assertIsNone(self.send())
+
+    def test_an_error_inside_the_rule_lets_the_message_through_and_is_logged(self):
+        self.cold_session()
+        payload = {'tool_name': TOOL, 'session_id': SENDER, 'cwd': self.proj, 'permission_mode': 'bypassPermissions',
+                   'tool_input': {'session_id': COLD_LOCAL, 'message': 'sigue'}}
+        values = dict(gate_env(self.tmp, CROSS_PROJECT_GATE_STATE=self.path('state'),
+                               CROSS_PROJECT_GATE_REGISTRY=self.path('registry'),
+                               CROSS_PROJECT_GATE_APP_SESSIONS=self.path('app'), ACCOUNT_SWITCH_STATE=self.path('switch'),
+                               CROSS_PROJECT_GATE_HEAVY_JOB=self.heavy, HEAVY_JOB_DIR=self.path('ledger')))
+        with mock.patch.dict(os.environ, values):
+            loader = importlib.machinery.SourceFileLoader('gate_for_cold_wake_error', HOOK)
+            module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+            loader.exec_module(module)
+            with mock.patch.object(module, 'cold_recipient', side_effect=RuntimeError('boom')), \
+                    mock.patch('sys.stdin', io.StringIO(json.dumps(payload))), \
+                    mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                self.assertEqual(module._main(), 0)
+        self.assertEqual(out.getvalue(), '', 'an allow writes nothing')
+        self.assertIn('cold-wake-error', self.log())
+        self.assertIn('RuntimeError', self.log())
+
+    def test_an_unreadable_ledger_is_no_grant(self):
+        self.cold_session()
+        with open(self.path('ledger', 'wakes.json'), 'w') as fh:
+            fh.write('{not json')
+        self.assertEqual(self.send()['permissionDecision'], 'deny')
+
+    def test_it_never_allows_what_the_other_checks_deny(self):
+        other = os.path.join(self.tmp, 'project-b')
+        os.makedirs(other)
+        subprocess.run(['git', 'init', '-q', other], check=True)
+        with open(self.path('registry', 'other.json'), 'w') as fh:
+            json.dump({'pid': DEAD_PID, 'sessionId': COLD_CLI, 'hostSessionId': COLD_LOCAL, 'cwd': os.path.realpath(other),
+                       'name': 'other'}, fh)
+        self.grant(COLD_LOCAL)   # even with a grant, the cross-project verdict stands
+        out = self.send()
+        self.assertEqual(out['permissionDecision'], 'deny')
+        self.assertIn('otro proyecto', out['permissionDecisionReason'])
+        self.assertNotIn('cold-wake', self.log())
 
 
 if __name__ == '__main__':

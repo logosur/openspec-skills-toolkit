@@ -261,6 +261,7 @@ BYPASS_WAIT = 3 * 60           # sessions cut by a limit error take the resume o
 # event, and he was asked to open a session. Now the app's revive task (reanimar-supervisoras, in every account, every
 # 15 min, Bypass permissions) claims an event the resume task left unclaimed: `rescue_due`, `brief --rescue`.
 RESCUE_EMPTY = 90              # the resume task's session missing, or without a single answer, this long after the start
+HOLLOW_CLAIM = RESCUE_EMPTY    # a claim with no turn from its session since it claimed holds nothing after this
 RESCUE_GRACE = BYPASS_WAIT     # an event still unclaimed this long after its start is rescued whatever the task shows
 RESCUE_MAX_WAIT = 100          # `brief --rescue` waits at most this for the rescue to be due: under a Bash call's 2 min
 RESCUE_DEADLINE = 35 * 60      # only after this (two runs of the revive task, with the app's jitter) is he told
@@ -488,6 +489,15 @@ def holds_claim(event, sid):
     return any(owner in (i, "scheduled-task:" + i) for i in {sid, cli_of(sid)})
 
 
+def claim_start(event):
+    """When the claim's window starts: the later of `claimed_at` and `claim_renewed_at`. `mine` renews while sessions
+    wait for memory (D7); it never rewrites `claimed_at`, which the audit and the Remote Control loop read as it was."""
+    renewed = event.get("claim_renewed_at")
+    if not isinstance(renewed, (int, float)) or isinstance(renewed, bool) or renewed > now():
+        renewed = 0   # a value that is not a past time renews nothing
+    return max(event.get("claimed_at") or 0, renewed)
+
+
 def claim_problem(event, sid):
     """Why `sid` may not act on this event, or "" when it holds the current, fresh claim.
     Same rule as account_switch_resume() in ~/.claude/hooks/cross-project-message-gate."""
@@ -499,7 +509,7 @@ def claim_problem(event, sid):
         return CLAIM_NOBODY
     if not holds_claim(event, sid):
         return "lo reclamó otra sesión"
-    claimed_at = event.get("claimed_at") or 0
+    claimed_at = claim_start(event)
     if not 0 <= now() - claimed_at < CLAIM_WINDOW:
         return "tu reclamación caducó a las " + hhmm(claimed_at + CLAIM_WINDOW)
     return ""
@@ -1300,7 +1310,84 @@ def _is_supervisor_row(row, roles=None):
     return row.get("sessionId") in roles
 
 
+def wake_budget_on():
+    """True when the `heavy-job` piece turns the cold-wake budget on (`wake_budget.enabled`). Read here so that a budget
+    that is off costs no process: heavy-job itself decides the rest."""
+    value = _toolkit_config("heavy-job", {"wake_budget": {}}).get("wake_budget")
+    return isinstance(value, dict) and value.get("enabled") is True
+
+
+def wake_budget(ids, source="account-switch"):
+    """Ask heavy-job's cold-wake budget (`wake-admit`) for these sessions, in order. None when the budget is not in use
+    (heavy-job absent or too old to know the command, no JSON answer, or the budget off): everything is granted and
+    nothing was asked. Otherwise the set of ids granted now; a call that times out or answers a malformed document
+    grants none, and the caller asks again."""
+    if not ids or not HEAVY_JOB or not os.access(HEAVY_JOB, os.X_OK) or not wake_budget_on():
+        return None
+    try:
+        out = subprocess.run([HEAVY_JOB, "wake-admit", "--source", source, "--target", *ids, "--json"],
+                             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=20)
+    except OSError:
+        return None
+    except subprocess.SubprocessError:
+        return set()
+    if out.returncode not in (0, 75):
+        return None   # a heavy-job without the command (argparse exits 2): nothing to ask
+    try:
+        data = json.loads(out.stdout)
+        if not data.get("enabled"):
+            return None
+        return {r["target"] for r in data["results"] if r.get("verdict") == "GRANT"}
+    except ValueError:
+        return None   # no JSON answer (an old heavy-job, or a stand-in): the budget is not in use
+    except (KeyError, TypeError, AttributeError):
+        return set()
+
+
+def admit_resume_memory(event):
+    """The cold-wake budget on top of the plan admission, on every plan (D7): the rows admitted by plan and not yet
+    settled are submitted to `wake_budget`, supervisors first; one not granted keeps `resume_deferred` with
+    `resume_why: "memoria"`. `admission.memory` says the budget is in use and `admission.memory_deferred` lists the
+    ids (local and CLI) of the rows still waiting for it: fallback-gate holds their stopped-task notices on every
+    plan, the way it holds the rows deferred by quota."""
+    adm = event.setdefault("admission", {})
+    rows = [s for s in event["sessions"] if s.get("kind") != "remote"]
+    live = [s for s in rows if not s.get("resume_deferred") and not settled(s, event["at"])]
+    adm.pop("memory_deferred", None)
+    if not live:
+        return
+    roles = lock_roles()
+    live.sort(key=lambda s: 0 if _is_supervisor_row(s, roles) else 1)   # stable: the plan's order inside each class
+    granted = wake_budget([s["sessionId"] for s in live])
+    if granted is None:
+        adm.pop("memory", None)
+        return
+    adm["memory"] = True
+    waiting = []
+    for s in live:
+        if s["sessionId"] not in granted:
+            s["resume_deferred"] = True
+            s["resume_why"] = "memoria"
+            waiting += [i for i in (s["sessionId"], s.get("cliSessionId")) if i]
+    adm["memory_deferred"] = waiting
+
+
 def admit_resume(event):
+    """Plan and quota admission (`admit_resume_plan`), then the cold-wake budget (`admit_resume_memory`). Returns True
+    when `event` changed."""
+    if not event or not isinstance(event.get("sessions"), list):
+        return False
+
+    def snapshot():
+        return json.dumps({"rows": [s for s in event["sessions"] if s.get("kind") != "remote"],
+                           "admission": event.get("admission")}, sort_keys=True)
+    before = snapshot()
+    admit_resume_plan(event)
+    admit_resume_memory(event)
+    return snapshot() != before
+
+
+def admit_resume_plan(event):
     """Plan and 5-hour quota admission for non-remote resume notices (2026-12-13).
     On non-low-cap plans (e.g. Max) with a usage reading, or when disabled, all sessions are admitted as before.
     On low-cap plans (or without a usage reading), admits up to `first_wave_max` per wave (supervisors first), spaced
@@ -1700,7 +1787,7 @@ def cmd_after_reset(args):
     event = load(EVENT, None)
     if not event or event.get("id") != args.event or event.get("done"):
         return 0
-    if event.get("claimed_by") and now() - (event.get("claimed_at") or 0) < CLAIM_TTL:
+    if live_claim(event):
         return 0
     state = load(STATE, {})
     if [state.get("account"), state.get("org")] != event["to"]:
@@ -2032,8 +2119,25 @@ def leave_alone(session_id):
 
 
 def live_claim(event):
-    """True while the event's claim is fresh enough that nobody else may take it (CLAIM_TTL)."""
-    return bool(event.get("claimed_by")) and now() - (event.get("claimed_at") or 0) < CLAIM_TTL
+    """True while the event's claim is fresh enough that nobody else may take it (CLAIM_TTL) and not hollow."""
+    return bool(event.get("claimed_by")) and now() - claim_start(event) < CLAIM_TTL \
+        and not hollow_claim(event)
+
+
+def hollow_claim(event):
+    """True when a claim has lasted long enough that a working session would have answered and its session has run no
+    turn since it claimed: a session that claimed at SessionStart and never got its prompt (2026-12-21) holds nothing.
+    The rescue sees the event as unclaimed and may take it."""
+    owner = str((event or {}).get("claimed_by") or "").removeprefix("scheduled-task:")
+    claimed_at = (event or {}).get("claimed_at") or 0
+    if not owner or now() - claimed_at < HOLLOW_CLAIM:
+        return False
+    if claim_start(event) > claimed_at:
+        return False   # only `mine` renews a claim, so its session is working: it waits for memory (D7)
+    try:
+        return not ran_turn_since(cli_of(owner), claimed_at)
+    except Exception:
+        return False
 
 
 def resume_task_state(event):
@@ -2105,7 +2209,7 @@ def claim(sid, mode=None, force=False, rescue=False):
         else:
             if now() < (event.get("not_before") or 0):
                 return None   # a session started now would die on the limit; after-reset tells him when
-            if event.get("claimed_by") and now() - (event.get("claimed_at") or 0) < CLAIM_TTL:
+            if live_claim(event):
                 return None
             if mode != "bypassPermissions" and now() - event["at"] < BYPASS_WAIT:
                 return None
@@ -2118,6 +2222,7 @@ def claim(sid, mode=None, force=False, rescue=False):
             return None
         admit_resume(event)
         event.update(claimed_by=sid, claimed_at=now())
+        event.pop("claim_renewed_at", None)
         save(EVENT, event)
     return event
 
@@ -2236,12 +2341,18 @@ def steps(event, scheduled=False):
                  "sesión no está en Bypass permissions (comprobado el 2026-11-04). Si te pasa, reinténtalo una vez "
                  "pasado un minuto; si sigue igual, dile al desarrollador en una línea que ponga esta sesión en Bypass "
                  "permissions y vuelve a enviarlas. No las des por perdidas.")
-    deferred = [s for s in event.get("sessions") or [] if s.get("kind") != "remote" and s.get("resume_deferred")]
+    deferred = [s for s in event.get("sessions") or [] if s.get("kind") != "remote" and s.get("resume_deferred")
+                and s.get("resume_why") != "memoria"]
     if deferred:
         lines.append("Admisión por cupo: " + str(len(deferred)) + " sesiones quedan en estado «aplazada: cupo» "
                      "(no enviarlas todavía; salen en olas siguientes):")
         for s in deferred:
             lines.append(f"  - {s.get('title') or '?'} ({s['sessionId']}) · aplazada: {s.get('resume_why') or 'cupo'}")
+    if (event.get("admission") or {}).get("memory"):
+        lines.append("Admisión por memoria: la máquina despierta pocas sesiones a la vez, así que `mine` puede dejar "
+                     "sesiones «aplazadas: memoria» (no enviarlas todavía). Ninguna se pierde: ejecuta `mine --wait 100` "
+                     "(espera dentro y renueva tu plazo) las veces que haga falta, hasta que no liste ninguna pendiente ni "
+                     "aplazada, y solo entonces el Remote Control y `done`.")
     step = connectors_step(event.get("connectors_missing") or [], scheduled)
     if step:
         lines.append("3. " + step)
@@ -2256,6 +2367,28 @@ def steps(event, scheduled=False):
     return "\n".join(lines)
 
 
+def task_run_of(session_id):
+    """TASK_ID or REVIVE_TASK_ID when `session_id` (its local or CLI id) is the session of a run of one of those app
+    tasks, else "". Only the active account's folder when the state names it, so a hook does not parse every record."""
+    if not session_id:
+        return ""
+    state = load(STATE, {})
+    if state.get("account") and state.get("org"):
+        folders = [os.path.join(APP_SESSIONS, state["account"], state["org"])]
+    else:
+        folders = glob.glob(os.path.join(APP_SESSIONS, "*", "*"))
+    for folder in folders:
+        paths = ([os.path.join(folder, session_id + ".json")] if session_id.startswith("local_")
+                 else glob.glob(os.path.join(folder, "local_*.json")))
+        for path in paths:
+            rec = load(path, {})
+            if rec.get("sessionId") == session_id or rec.get("cliSessionId") == session_id:
+                task = rec.get("scheduledTaskId")
+                if task in (TASK_ID, REVIVE_TASK_ID):
+                    return task
+    return ""
+
+
 def cmd_hook(args):
     try:
         payload = json.load(sys.stdin)
@@ -2267,7 +2400,12 @@ def cmd_hook(args):
     current = load(EVENT, None)
     if current and (current.get("not_before") or 0) > now():
         recheck_limit(current["id"])   # throttled: a limit lifted early (plan upgrade) must not keep this session out
-    event = claim(payload.get("session_id") or "", payload.get("permission_mode"))
+    sid = payload.get("session_id") or ""
+    if task_run_of(sid):
+        # The resume and revive tasks claim in their own turn (`brief --scheduled` / `brief --rescue`): claiming
+        # here took the event for a session whose prompt the gate then held, leaving a hollow claim for CLAIM_TTL.
+        return 0
+    event = claim(sid, payload.get("permission_mode"))
     if event:
         json.dump({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": steps(event)}},
                   sys.stdout, ensure_ascii=False)
@@ -2345,39 +2483,69 @@ def caller_id(args):
     return getattr(args, "session", None) or os.environ.get("CLAUDE_CODE_SESSION_ID") or ""
 
 
+def renew_claim(caller):
+    """The claimant is alive and still has rows waiting for memory: start its claim window again (`claim_renewed_at`,
+    never `claimed_at`). Bounded by the switch's own lifetime: an expired or finished event is not renewed."""
+    with locked():
+        event = load(EVENT, None)
+        if not event or event.get("done") or event_expired(event) or not holds_claim(event, caller):
+            return None
+        event["claim_renewed_at"] = now()
+        save(EVENT, event)
+        return event["claim_renewed_at"]
+
+
 def cmd_mine(args):
     """Is the event still this session's, and which listed sessions still need the resume, and with which text? The list
     is computed now: a session that holds the resume, was archived or has run a turn since the switch is not in it
-    (settled). It writes only when the app log has named sessions since the list was made (kind "tasks")."""
-    event = load(EVENT, None)
-    problem = claim_problem(event, caller_id(args))
-    if problem:
-        print(f"No: {problem}. No envíes nada, no preguntes al desarrollador y sigue con tu tarea.")
-        return 1
-    own = cli_of(caller_id(args).removeprefix("scheduled-task:"))
-    event = refreshed_event(own) or event   # sessions the app log reported after the list was made
-    if "admission" in event:
-        with locked():
-            live = load(EVENT, None)
-            if live and live.get("id") == event.get("id"):
-                if admit_resume(live):
-                    save(EVENT, live)
-                event = live
-    else:
-        admit_resume(event)
-    head = f"Sí: el aviso es tuyo hasta las {hhmm(event['claimed_at'] + CLAIM_WINDOW)}."
-    left = [s for s in event["sessions"] if s.get("kind") != "remote" and not settled(s, event["at"])]
+    (settled). It writes only when the app log has named sessions since the list was made (kind "tasks"), when the
+    admission changed, and to renew the claim while rows wait for memory. `--wait S` (at most REMOTE_WAIT) asks the
+    cold-wake budget again until a row is admitted or S passes."""
+    caller = caller_id(args)
+    until = now() + min(max(0, getattr(args, "wait", 0) or 0), REMOTE_WAIT)
+    while True:
+        event = load(EVENT, None)
+        problem = claim_problem(event, caller)
+        if problem:
+            print(f"No: {problem}. No envíes nada, no preguntes al desarrollador y sigue con tu tarea.")
+            return 1
+        own = cli_of(caller.removeprefix("scheduled-task:"))
+        event = refreshed_event(own) or event   # sessions the app log reported after the list was made
+        if "admission" in event:
+            with locked():
+                live = load(EVENT, None)
+                if live and live.get("id") == event.get("id"):
+                    if admit_resume(live):
+                        save(EVENT, live)
+                    event = live
+        else:
+            admit_resume(event)
+        left = [s for s in event["sessions"] if s.get("kind") != "remote" and not settled(s, event["at"])]
+        by_memory = [s for s in left if s.get("resume_deferred") and s.get("resume_why") == "memoria"]
+        if by_memory:   # the claimant is working through the waves: its window starts again
+            event["claim_renewed_at"] = renew_claim(caller) or event.get("claim_renewed_at")
+        if [s for s in left if not s.get("resume_deferred")] or not by_memory or now() >= until:
+            break
+        pause(max(1, min(REMOTE_POLL, until - now())))
+    head = f"Sí: el aviso es tuyo hasta las {hhmm(claim_start(event) + CLAIM_WINDOW)}."
     admitted_left = [s for s in left if not s.get("resume_deferred")]
     deferred_left = [s for s in left if s.get("resume_deferred")]
     queued = len(remote_queue(event))
     later = (f" Después, y antes de `done` (con el cambio terminado, el control de mensajes los rechaza), {queued} que "
              f"solo perdieron el Remote Control: {REMOTE_LOOP}" if queued else "")
     deferred_block = []
-    if deferred_left:
+    by_quota = [s for s in deferred_left if s.get("resume_why") != "memoria"]
+    if by_quota:
         deferred_block.append("Aplazadas por cupo (no enviar ahora, salen en la siguiente ola):")
-        for s in deferred_left:
+        for s in by_quota:
             deferred_block.append(f"- {s.get('title') or '?'} ({s['sessionId']}) · aplazada: "
                                   f"{s.get('resume_why') or 'cupo'}")
+    if by_memory:
+        deferred_block.append("Aplazadas por memoria (no enviar ahora: la máquina despierta pocas sesiones a la vez; "
+                              "vuelve a ejecutar `~/.claude/scripts/account-switch mine --wait 100` hasta que no quede "
+                              "ninguna):")
+        for s in by_memory:
+            deferred_block.append(f"- {s.get('title') or '?'} ({s['sessionId']}) · aplazada: memoria")
     if not admitted_left:
         if deferred_block:
             print(head + " Ninguna sesión admitida en esta ola.")
@@ -2428,6 +2596,7 @@ def cmd_release(args):
             print("No: este aviso de cambio de cuenta no es tuyo; no hace falta que hagas nada. Sigue con tu tarea.")
             return 1
         event.update(claimed_by=None, claimed_at=None)
+        event.pop("claim_renewed_at", None)
         save(EVENT, event)
     print("Hecho: el aviso queda libre para otra sesión. Sigue con tu tarea.")
     return 0
@@ -2512,7 +2681,8 @@ def cmd_remote_next(args):
     while True:
         status, data, event = _remote_look(caller, own)
         if status == "take":
-            verdict = remote_memory(REMOTE["need_pct"] * len(data))
+            granted = wake_budget([row["sessionId"] for row in data])   # None: the budget is off, heavy-job's memory check
+            verdict = remote_memory(REMOTE["need_pct"] * len(data)) if granted is None else None
             with locked():
                 late = load(EVENT, None)
                 ids = {row["sessionId"] for row in data}
@@ -2521,7 +2691,7 @@ def cmd_remote_next(args):
                 for row in rows:
                     if row not in remote_queue(late):
                         continue
-                    if verdict == "GO":
+                    if (verdict == "GO") if granted is None else (row["sessionId"] in granted):
                         row.update(wake="sent", sent_at=now())
                         row.pop("why", None)
                         row.pop("deferred_at", None)
@@ -3279,7 +3449,10 @@ def main():
     p = sub.add_parser("done")
     p.add_argument("--session")
     p.add_argument("--force", action="store_true")
-    sub.add_parser("mine").add_argument("--session")
+    p = sub.add_parser("mine")
+    p.add_argument("--session")
+    p.add_argument("--wait", type=float, default=0, metavar="S",
+                   help="while sessions wait for memory, ask again for at most S seconds (up to REMOTE_WAIT)")
     sub.add_parser("release").add_argument("--session")
     for name in ("hook", "status", "doctor", "connectors"):
         sub.add_parser(name)

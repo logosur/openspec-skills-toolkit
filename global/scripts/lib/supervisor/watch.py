@@ -10,7 +10,7 @@ import traceback
 from . import (
     actions, askdue, backlog, census, closable, cloud, human_turns, interrupted,
     lint, lock as lock_mod, machine_queue, projects, providers, questions_wake,
-    rc, recycle, reports, revival, subprojects, transcripts, settings, unshown, util, verdicts, wakes,
+    rc, recycle, reports, revival, subprojects, transcripts, settings, unshown, util, verdicts, wake_budget, wakes,
 )
 
 
@@ -265,11 +265,12 @@ def hold_while_fallback(project, interval, owner=None):
         return False
     path = fallback_watch_path(project['key'])
 
-    def held(episode):
-        """Would the gate hold this line for the owner's session? It admits each signal once per session and episode
-        (a project that left `plan_projects` mid-episode is told of the episode only if it was not told before)."""
+    def held(episode, since=None):
+        """Would the gate hold this line for the owner's session? It admits each signal once per session and episode,
+        and only while that episode started at `since` (a number handed out twice is not the same episode); a project
+        that left `plan_projects` mid-episode is told of the episode only if it was not told before."""
         ids = owner_cli_ids(owner) if owner else []
-        return lambda line: providers.gate_would_hold(ids, episode, line)
+        return lambda line: providers.gate_would_hold(ids, episode, line, since)
 
     while True:
         seen = util.read_json(path, {})
@@ -277,14 +278,15 @@ def hold_while_fallback(project, interval, owner=None):
         active = providers.fallback_of(project=project.get('checkout'))
         if active:
             episode = active.get('episode', 0)
-            if not seen.get('active') or seen.get('episode') != episode:
-                util.write_json_atomic(path, {'active': True, 'episode': episode, 'delivered': {}})
+            since = active.get('since')
+            if not seen.get('active') or seen.get('episode') != episode or seen.get('since') != since:
+                util.write_json_atomic(path, {'active': True, 'episode': episode, 'since': since, 'delivered': {}})
                 line = fallback_line(active)
-                if held(episode)(line):
+                if held(episode, since)(line):
                     continue   # the session was told of this episode already: stay armed, announce the runs and the end
                 emit(line)
                 return True
-            line = pending_run_signal(project, episode, active, seen, path, held(episode))
+            line = pending_run_signal(project, episode, active, seen, path, held(episode, since))
             if line:
                 emit(line)
                 return True
@@ -298,6 +300,12 @@ def hold_while_fallback(project, interval, owner=None):
                 time.sleep(max(0.05, float(interval or 30)))
                 continue
             episode = seen.get('episode', 0)
+            if not wake_budget.admit_one('fallback-end', owner or project['key'])[0]:
+                # The end of the episode starts the supervisor's turn (checks, agents, jobs): one cold wake, drawn from
+                # the budget. On WAIT the marker stays as it is and this poll asks again, so the watcher stays armed;
+                # a project that left the episode through its override takes this same branch.
+                time.sleep(max(0.05, float(interval or 30)))
+                continue
             util.write_json_atomic(path, {'active': False, 'episode': episode})
             emit(f'FALLBACK_END {episode}' + fallback_end_details(project, episode))
             return True
