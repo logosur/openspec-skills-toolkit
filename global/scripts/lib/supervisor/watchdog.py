@@ -1,6 +1,7 @@
 """The watchdog: stale or dead supervisors, alerts and nudges."""
 import glob
 import os
+import sys
 import time
 import traceback
 from datetime import datetime
@@ -253,6 +254,21 @@ def nudge_stuck():
     return code
 
 
+def record_plan_reading():
+    """One calibration reading of the current account (change resume-cost-approval, D3), at every tick: what the
+    percent-of-window estimates are derived from. Nothing when the piece is off, when the account cannot be told
+    (no account-switch, an org-mismatch, no answer), or when the state cannot be written: a reading never fails the
+    watchdog."""
+    try:
+        lib = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import resume_calibration
+        resume_calibration.record_reading()
+    except Exception:
+        pass
+
+
 def cmd_watchdog_with_nudge(args):
     if providers.machine_standby():
         # a standby machine only reports: no wake-up, no desktop notice, no rename of the remote copies
@@ -270,6 +286,7 @@ def cmd_watchdog_with_nudge(args):
     code = cmd_watchdog(args, frozenset(woken))
     if lines:
         print('\n'.join(lines))
+    record_plan_reading()   # after its own output: a reading never changes the watchdog's contract
     try:
         titles.watchdog_sync()   # `titles --fix`: it never changes the watchdog's output contract or exit code
     except Exception as err:

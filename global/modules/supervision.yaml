@@ -72,6 +72,15 @@ notes:
     machine-wide fallback state: Stop passes, nudges and automatic wake or work offers are held, and the watcher emits
     `FALLBACK` once per episode and `FALLBACK_END` with run and held-session details. Without the module they behave
     exactly as before.
+  - >-
+    resume-approval (config piece `resume-approval`, off in the toolkit) is the approval a stopped session's wake
+    needs when it would be expensive: `lib/supervisor/stopped.py` is the one definition of a stopped session, the
+    `resume-approval` command estimates what a wake would cost (from the usage-watch records and prices, percent of
+    each limit window from a calibration of plan readings the watchdog tick stores), and every waker asks
+    `resume-approval admit` before it delivers: an expensive wake waits for his yes in its project's questions
+    session, a cheap one goes out logged with its figure, and nothing resumes without an answer. Off, every target is
+    granted and nothing is written: today's behaviour. Without the usage-watch and account-switch pieces there are no
+    records, no prices and no windows, so an estimate reads unknown and asks (fail safe, nothing guessed).
 # Named by these pieces and not installed by this module or its dependencies: installed by another module
 # (account-switch, routines, heavy-job, usage-watch) or absent from the toolkit. Every caller works without them.
 project_provided:
@@ -92,6 +101,10 @@ files:
   - {src: global/scripts/lib/workflow_triggers.py, dest: scripts/lib/workflow_triggers.py, mode: "0755"}
   - {src: global/scripts/project-pause, dest: scripts/project-pause, mode: "0755"}
   - {src: global/scripts/session-nudge, dest: scripts/session-nudge, mode: "0755"}
+  - {src: global/scripts/resume-approval, dest: scripts/resume-approval, mode: "0755"}
+  - {src: global/scripts/lib/resume_cost.py, dest: scripts/lib/resume_cost.py, mode: "0755"}
+  - {src: global/scripts/lib/resume_calibration.py, dest: scripts/lib/resume_calibration.py, mode: "0755"}
+  - {src: global/scripts/lib/resume_ledger.py, dest: scripts/lib/resume_ledger.py, mode: "0755"}
   - {src: global/scripts/handoff-guard, dest: scripts/handoff-guard, mode: "0755"}
   - {src: global/scripts/app-relaunch, dest: scripts/app-relaunch, mode: "0755"}
   - {src: global/rules/proyectos-en-pausa.md, dest: rules/proyectos-en-pausa.md}
@@ -128,4 +141,4 @@ hooks:
 # supervisa-sesiones/reference/piezas-opcionales.md. Only a default: a machine's own value, or its override's, wins.
 settings:
   - global/settings/base.supervision.json
-config: [supervision, session-nudge, handoff-guard, app-relaunch]
+config: [supervision, session-nudge, handoff-guard, app-relaunch, resume-approval]

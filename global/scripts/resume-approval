@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""resume-approval: the cost of waking a stopped session, and his approval before it goes out (module supervision).
+
+  resume-approval estimate --session ID... [--model M] [--json]
+                                            what waking these sessions would cost: the context of each one's last
+                                            main call (deduplicated by message id, its transcript when no call is
+                                            recorded), written cold or read warm at the model it will run on, the
+                                            median of its recent turns, the sum, and the percent of every limit
+                                            window of the account («sin calibrar» when the window has no
+                                            calibration yet: nothing is guessed)
+  resume-approval calibrate --show [--json]  the list price of one percent point per account and window, with the
+                                            sample count, from the readings every watchdog tick stores
+  resume-approval admit --source S --target ID... [--text-file F] [--json]
+                                            the verdict every waker asks for before it delivers: GRANT (not
+                                            stopped, or an unspent approval), GRANT below threshold (a cheap wake,
+                                            logged with its figure), WAIT approval (expensive by the thresholds of
+                                            the piece: recorded as pending with the waker's text, and nothing
+                                            resumes without his yes) or DENIED (he said no to this stop). Exit 0
+                                            when every target was granted, 75 otherwise
+  resume-approval log [--last N]             the newest decisions with their figures, so he can see what went out
+                                            without him
+
+Settings come from the `resume-approval` config piece (~/.claude/toolkit/config/resume-approval.json); a missing or
+corrupt piece gives the design's defaults, and `enabled: false` (the toolkit default) grants every target and writes
+nothing: today's behaviour. Prices and records come from the `usage-watch` piece; the account's windows from the
+optional `account-switch`. Nothing is sent to any session by any command here.
+
+Exit codes: 0 ok · 2 usage error · 75 a target waits for his approval or was denied.
+"""
+import argparse
+import json
+import os
+import sys
+import time
+
+ENTRY = os.path.realpath(__file__)
+sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
+
+import resume_calibration as calibration   # noqa: E402
+import resume_cost as cost                 # noqa: E402
+import resume_ledger as ledger              # noqa: E402
+
+
+def _batch_view(rows, now):
+    """The percent and extra-usage lines of a whole batch: the tightest figures, priced at the batch's total."""
+    if rows and all(isinstance(r['sum']['price'], (int, float)) for r in rows):
+        price = sum(r['sum']['price'] for r in rows)
+    else:
+        price = None
+    account, windows, extra = calibration.current_account()
+    lines, batch_extra = calibration.percent_lines(price, account=account, windows=windows, extra=extra, now=now)
+    return price, lines, calibration.extra_usage_line(price, windows or {}, batch_extra)
+
+
+def _session_lines(est, pct_lines, extra_line):
+    """One session's estimate as text (D2's wording: «al menos», «turno típico ≈», the sum)."""
+    out = [f"{est['session']} · {'frío' if est['cache'] == 'cold' else 'caliente'} · {est['model'] or 'modelo desconocido'}"
+           + (f" · proyecto {est['project']}" if est['project'] else '')]
+    if est['unknown']:
+        out.append('  coste desconocido (sin registros ni transcripción)')
+        return out
+    first = est['first_call']
+    out.append(f"  primera llamada: al menos {cost.fmt_tokens(first['tokens'])} ≈ {cost.fmt_price(first['price'])}")
+    typical = est['typical']
+    if typical:
+        out.append(f"  turno típico: ≈ {cost.fmt_tokens(typical['tokens'])} ≈ {cost.fmt_price(typical['price'])}")
+        out.append(f"  en total: ≈ {cost.fmt_tokens(est['sum']['tokens'])} ≈ {cost.fmt_price(est['sum']['price'])}")
+    else:
+        out.append('  turno típico: ≈ desconocido')
+        out.append(f"  en total: al menos {cost.fmt_tokens(first['tokens'])} ≈ {cost.fmt_price(first['price'])}")
+    out += [f'  {line}' for line in pct_lines]
+    if extra_line:
+        out.append(f'  {extra_line}')
+    return out
+
+
+def cmd_estimate(args):
+    now = cost.now_of(args.now)
+    estimator = cost.Estimator(now=now)
+    account, windows, extra = calibration.current_account()
+    rows, blocks = [], []
+    for session in args.session:
+        est = estimator.estimate(session)
+        price = est['sum']['price'] if not est['unknown'] else None
+        lines, _ = calibration.percent_lines(price, account=account, windows=windows, extra=extra, now=now)
+        extra_line = calibration.extra_usage_line(price, windows or {}, extra)
+        rows.append(dict(est, pct_lines=lines, extra_usage=extra_line))
+        blocks += _session_lines(est, lines, extra_line)
+    total_price, batch_lines, batch_extra = _batch_view(rows, now)
+    if args.json:
+        print(json.dumps({'now': now, 'sessions': rows,
+                          'total': dict(cost.batch(rows), pct_lines=batch_lines, extra_usage=batch_extra)},
+                         ensure_ascii=False, indent=1))
+        return 0
+    if len(rows) > 1:
+        if total_price is None:
+            print(f"total de {len(rows)} sesiones: coste desconocido en "
+                  f"{sum(1 for r in rows if r['unknown'])} sesión(es)")
+        else:
+            print(f"total de {len(rows)} sesiones: ≈ {cost.fmt_tokens(cost.batch(rows)['tokens'])} "
+                  f"≈ {cost.fmt_price(total_price)}")
+        if batch_lines:
+            print('\n'.join(batch_lines))
+        if batch_extra:
+            print(batch_extra)
+    print('\n'.join(blocks))
+    return 0
+
+
+def cmd_calibrate(args):
+    rows = calibration.calibrate_rows(now=args.now)
+    if args.json:
+        print(json.dumps({'now': cost.now_of(args.now), 'windows': rows}, ensure_ascii=False, indent=1))
+        return 0
+    if not rows:
+        print('Sin lecturas todavía: cada tick del vigilante guarda una lectura del plan de la cuenta activa.')
+        return 0
+    for row in rows:
+        state = f"{cost.fmt_price(row['units'])}/punto ({row['samples']} pares)" if row['units'] is not None \
+            else f"sin calibrar ({row['pairs']} pares)"
+        print(f"cuenta {row['account']} · {calibration.window_label(row['window'])}: {state}")
+    return 0
+
+
+def cmd_admit(args):
+    text = None
+    if args.text_file:
+        try:
+            with open(args.text_file, encoding='utf-8') as fh:
+                text = fh.read()
+        except OSError as err:
+            print(f'resume-approval: cannot read {args.text_file}: {err}', file=sys.stderr)
+            return 2
+    answer = ledger.admit(args.source, args.target, text=text, now=args.now)
+    if args.json:
+        print(json.dumps(answer, ensure_ascii=False, indent=1))
+    else:
+        for row in answer['results']:
+            line = f"{row['verdict']} {row['target']}"
+            if row['verdict'] == ledger.BELOW:
+                line += f": {cost.fmt_tokens(row['tokens'])} ≈ {cost.fmt_price(row['price'])}"
+                if row['pct'] is not None:
+                    line += f" · ≈ {cost.fmt_pct(row['pct'])}"
+            elif row['verdict'] == ledger.WAIT and row['reason']:
+                line += f": {row['reason']}"
+            elif row['reason'] and row['reason'] not in ('off', 'not-stopped'):
+                line += f" ({row['reason']})"
+            print(line)
+    return ledger.exit_code(answer['results'])
+
+
+def cmd_log(args):
+    for row in ledger.log_rows(args.last):
+        figure = f" {cost.fmt_tokens(row.get('tokens'))} ≈ {cost.fmt_price(row.get('price'))}" \
+            if row.get('tokens') is not None else ''
+        print(f"{_time_str(row.get('at'))} {row.get('verdict')} {row.get('target')} ({row.get('source')}){figure}")
+    return 0
+
+
+def _time_str(epoch):
+    return time.strftime('%Y-%m-%d %H:%M', time.localtime(epoch)) if isinstance(epoch, (int, float)) else '??:??'
+
+
+def build_parser():
+    parser = argparse.ArgumentParser(prog='resume-approval', description=__doc__.split('\n')[0])
+    sub = parser.add_subparsers(dest='cmd', required=True)
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument('--now', default=None, help='tests only: the instant to use instead of the clock')
+    p = sub.add_parser('estimate', parents=[common], help='what waking these sessions would cost')
+    p.add_argument('--session', nargs='+', required=True, metavar='ID', help='a session id (CLI or app local_)')
+    p.add_argument('--model', default=None,
+                  help="the model the wake will run on: a full id, or a family word (sonnet: the «Pasarlas a Sonnet» "
+                       'variant, always a cold write)')
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(func=cmd_estimate)
+    p = sub.add_parser('calibrate', parents=[common], help='units per percent point per account and window')
+    p.add_argument('--show', action='store_true', required=True, help='print the calibration (read only)')
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(func=cmd_calibrate)
+    p = sub.add_parser('admit', parents=[common], help='the verdict every waker asks for before it delivers')
+    p.add_argument('--source', required=True, metavar='S', help='the waker (nudge-limit, revive, account-switch…)')
+    p.add_argument('--target', nargs='+', required=True, metavar='ID', help='the exact session ids it would wake')
+    p.add_argument('--text-file', metavar='F', help='the waker\'s text for the pending entry')
+    p.add_argument('--json', action='store_true')
+    p.set_defaults(func=cmd_admit)
+    p = sub.add_parser('log', parents=[common], help='the newest decisions with their figures (read only)')
+    p.add_argument('--last', type=int, default=50, help='how many decisions to print (newest last)')
+    p.set_defaults(func=cmd_log)
+    return parser
+
+
+def main(argv=None):
+    args = build_parser().parse_args(argv)
+    return args.func(args)
+
+
+if __name__ == '__main__':
+    sys.exit(main())

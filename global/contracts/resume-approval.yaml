@@ -1,0 +1,30 @@
+piece: resume-approval
+dest: scripts/resume-approval
+kind: cli
+config: resume-approval
+# Safe probes only: no probe sends to a session (the piece has no delivery of its own), and a throwaway HOME has no
+# records, no transcripts and no account to ask, so every figure reads unknown or off.
+probes:
+  - name: help lists the subcommands
+    args: [--help]
+    exit: [0]
+    contains: estimate
+  - name: a session with no records estimates unknown, never zero
+    args: [estimate, --session, local_probe, --json]
+    exit: [0]
+    stdout: json
+    contains: '"unknown": true'
+  - name: admit with the piece off grants every target and writes nothing
+    args: [admit, --source, probe, --target, local_probe, --json]
+    exit: [0]
+    stdout: json
+    contains: '"verdict": "GRANT"'
+  - name: calibrate --show without readings says so
+    args: [calibrate, --show]
+    exit: [0]
+    contains: "Sin lecturas"
+  - name: a corrupt config does not crash
+    args: [estimate, --session, local_probe, --json]
+    corrupt_config: true
+    exit: [0]
+    stdout: json
