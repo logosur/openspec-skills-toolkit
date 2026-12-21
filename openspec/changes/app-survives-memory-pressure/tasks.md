@@ -60,7 +60,7 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
   config `session_scopes`, `session_process_names`, `session_memory_high`.
   Check: new `test_heavy_job_session_scope.py` passes (moved with MCP children, idempotent, off, not in the app,
   refused, timeout, ceiling set, wrong ceiling), including the real-syscall test on a throwaway `sleep` tree.
-- [ ] 2.2 New hook `global/hooks/session-scope` (calls 2.1 with a 5 s timeout, prints nothing, exits 0), registered in
+- [x] 2.2 New hook `global/hooks/session-scope` (calls 2.1 with a 5 s timeout, prints nothing, exits 0), registered in
   `global/settings/hooks.heavy-jobs.json` (`SessionStart`, `startup|resume|clear|compact`), contract
   `global/contracts/session-scope.yaml`, file listed in `global/modules/heavy-jobs.yaml`.
   Check: `python3 scripts/validate-toolkit.py` passes (hook has a contract, file has one module).

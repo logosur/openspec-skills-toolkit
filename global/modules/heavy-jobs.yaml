@@ -60,6 +60,7 @@ files:
   - {src: global/scripts/lib/heavy_job_wakes.py, dest: scripts/lib/heavy_job_wakes.py}
   - {src: global/scripts/lib/app_build_policy.py, dest: scripts/lib/app_build_policy.py}
   - {src: global/hooks/heavy-job-gate, dest: hooks/heavy-job-gate, mode: "0755"}
+  - {src: global/hooks/session-scope, dest: hooks/session-scope, mode: "0755"}
   - {src: global/rules/trabajos-pesados.md, dest: rules/trabajos-pesados.md}
   - {src: global/scripts/cloud-tests, dest: scripts/cloud-tests, mode: "0755"}
   - {src: global/scripts/lib/cloud_tests_kit.py, dest: scripts/lib/cloud_tests_kit.py}
