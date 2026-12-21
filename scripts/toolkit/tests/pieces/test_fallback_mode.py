@@ -11836,6 +11836,19 @@ class ProviderChainRunTests(ProviderChainRunBase):
     def rejections_told(self):
         return [line for line in self.notices() if 'rejected the credential' in line]
 
+    def test_chain_run_a_rejection_after_a_stale_one_in_the_same_episode_is_still_told_to_the_owner(self):
+        self.chain('alpha')
+        self.serve(alpha='reject')
+        self.tick()   # the episode is under way when the run is queued
+        episode = self.state()['episode']
+        S.mark_credential('0a1b2c', NOW, episode, 'beta')   # beta left the chain after it was told
+        self.assertEqual(S.credential_rejected()['notified_episode'], episode)
+        (run_id,) = self.start()
+        self.tick()
+        self.assertEqual(self.row(run_id)['reason'], 'credential')
+        self.assertEqual(len(self.rejections_told()), 1, self.notices())
+        self.assertEqual([row['provider'] for row in S.rejections(S.credential_rejected())], ['alpha'])
+
     def test_chain_run_a_rejected_credential_passes_the_same_run_on_at_once(self):
         self.chain('alpha', 'beta')
         self.serve(alpha='reject')
@@ -11962,10 +11975,73 @@ class ProviderChainStatusTests(ProviderChainRunBase):
         self.assertIn('REJECTED', out.stdout)
         self.assertEqual(self.status()['credential_rejected']['provider'], 'beta')
 
+    def test_chain_status_a_rejection_of_a_provider_that_left_the_chain_is_ignored(self):
+        self.chain('alpha', 'beta')
+        self.serve()
+        S.mark_credential('run-x', NOW, 1, 'beta')
+        self.assertIn('provider beta', self.run_cli('status').stdout)
+        self.chain('alpha')   # beta is removed from the chain: no run of it will ever sign in
+        out = self.run_cli('status')
+        self.assertNotIn('REJECTED', out.stdout)
+        self.assertNotIn('provider beta', out.stdout)
+        data = self.status()
+        self.assertIsNone(data['credential_rejected'])
+        self.assertEqual([row['name'] for row in data['providers']], ['alpha'])
+        self.assertTrue(os.path.exists(S.credential_file()))   # the stored mark is left alone: only the readers skip it
+
+    def test_chain_status_a_rejection_of_a_provider_still_in_the_chain_stays_beside_a_stale_one(self):
+        self.chain('alpha', 'beta', 'gamma')
+        S.mark_credential('run-old', NOW, 1, 'gamma')
+        S.mark_credential('run-new', NOW + 5, 1, 'alpha')
+        self.chain('alpha', 'beta')   # gamma left, alpha is still there
+        data = self.status()
+        self.assertEqual([row['provider'] for row in S.rejections(data['credential_rejected'])], ['alpha'])
+        self.assertEqual(data['credential_rejected']['provider'], 'alpha')
+        out = self.run_cli('status').stdout
+        self.assertIn('provider alpha', out)
+        self.assertNotIn('provider gamma', out)
+        self.assertEqual({row['name']: row['status'] for row in data['providers']}['alpha'], 'credential_rejected')
+
+    def test_chain_status_a_rejection_with_no_provider_name_stays_with_an_explicit_chain(self):
+        self.chain('alpha', 'beta')
+        S.mark_credential('abc123', NOW, 1)   # recorded before there was a chain: it names no provider
+        out = self.run_cli('status').stdout
+        self.assertIn('REJECTED', out)
+        self.assertIn('run abc123 ended blocked credential', out)
+        self.assertEqual(self.status()['credential_rejected']['run'], 'abc123')
+
+    def test_chain_status_without_an_explicit_chain_keeps_every_recorded_rejection(self):
+        self.account(usage=usage_answer(five=90))
+        self.set_config({'enabled': True, 'provider': {'base_url': 'https://old.example', 'model': 'm:old'}})
+        S.mark_credential('run-x', NOW, 1, 'gone')
+        self.assertEqual(self.status()['credential_rejected']['provider'], 'gone')
+        self.assertIn('provider gone', self.run_cli('status').stdout)
+
+    def test_a_rejection_of_a_provider_that_left_the_chain_neither_counts_for_the_notice_nor_is_kept(self):
+        S.mark_credential('run-old', NOW, 1, 'beta')   # told to the owner in episode 1
+        self.assertFalse(S.mark_credential('run-new', NOW + 5, 1, 'alpha'))   # no chain given: told already
+        S.clear_credential()
+        S.mark_credential('run-old', NOW, 1, 'beta')
+        self.assertTrue(S.mark_credential('run-new', NOW + 5, 1, 'alpha', ['alpha']))
+        self.assertEqual([row['provider'] for row in S.rejections(S.credential_rejected())], ['alpha'])
+
     def doctor(self, at=NOW):
         self.install_launcher()
         self.run_cli('tick', now=at)
         return self.run_cli('doctor', now=at)
+
+    def test_chain_doctor_does_not_fail_for_a_rejection_of_a_provider_that_left_the_chain(self):
+        entries = self.chain('alpha', 'beta')
+        self.serve()
+        S.mark_credential('run-x', NOW, 1, 'beta')
+        self.set_config({'enabled': True, 'providers': [dict(entries[0], health_url=self.provider())]})
+        out = self.doctor()
+        self.assertNotIn('REJECTED', out.stdout)
+        self.assertEqual(out.returncode, 0, out.stdout)
+        self.set_config({'enabled': True, 'providers': [dict(e, health_url=self.provider()) for e in entries]})
+        out = self.doctor()   # beta is back in the chain: its rejection stands again
+        self.assertIn('FAIL  reserve credential REJECTED', out.stdout)
+        self.assertEqual(out.returncode, 1, out.stdout)
 
     def test_chain_doctor_checks_each_provider_and_fails_only_when_none_is_usable(self):
         entries = self.chain('alpha', 'beta')

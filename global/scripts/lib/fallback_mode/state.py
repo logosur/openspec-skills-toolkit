@@ -298,16 +298,28 @@ def credential_file() -> str:
     return os.path.join(paths.state_dir(), 'credential.json')
 
 
-def credential_rejected():
+def credential_rejected(names=None):
     """`{'run', 'since', 'notified_episode'[, 'provider', 'more']}` while a reserve provider has rejected the
     credential of the last run that reached it, else None. The top fields are one rejection; `more` lists those of
-    the other providers of a chain (`rejections` reads them all)."""
+    the other providers of a chain (`rejections` reads them all). With `names` (the providers of an explicit chain),
+    a rejection of a provider that is not among them is left out: no run of it will ever sign in to clear it, so it
+    must not stand for ever. A rejection with no provider name stays."""
     try:
         with open(credential_file()) as fh:
             data = json.load(fh)
     except (OSError, ValueError):
         return None
-    return data if isinstance(data, dict) and isinstance(data.get('run'), str) else None
+    if not (isinstance(data, dict) and isinstance(data.get('run'), str)):
+        return None
+    if names is None:
+        return data
+    rows = [row for row in rejections(data) if not row.get('provider') or row['provider'] in names]
+    if not rows:
+        return None
+    kept = dict(rows[0], notified_episode=data.get('notified_episode'))
+    if rows[1:]:
+        kept['more'] = rows[1:]
+    return kept
 
 
 def rejections(data) -> list[dict]:
@@ -338,12 +350,13 @@ def _write_rejections(rows: list[dict], episode) -> None:
         raise
 
 
-def mark_credential(run_id: str, now: float, episode, provider=None) -> bool:
+def mark_credential(run_id: str, now: float, episode, provider=None, names=None) -> bool:
     """Record that the credential of run `run_id` was rejected. The first rejection of a provider keeps its time.
     Returns whether the owner is to be told: once per episode while any rejection lasts. `provider` names the chain
-    entry that rejected it; without one (no chain) there is a single record."""
+    entry that rejected it; without one (no chain) there is a single record. `names` (the providers of an explicit
+    chain) drops the rejections of a provider that left it, and they do not count for the notice either."""
     with locked():
-        stored = credential_rejected()
+        stored = credential_rejected(names)
         rows = [row for row in rejections(stored) if provider and row.get('provider')]
         index = next((i for i, row in enumerate(rows) if row['provider'] == provider), None)
         previous = rows[index] if index is not None else {}

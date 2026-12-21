@@ -90,7 +90,7 @@ reserva y vuelve al plan cuando se recupera. Es opcional; sin el módulo instala
   dónde sale la URL, nombrando la variable, y si se le quitó el `/v1`.
 - **Una credencial rechazada se ve:** `fallback-mode status` deja de decir `provider ok` y nombra el proveedor (en una
   cadena), el run y desde cuándo, `doctor` falla y el dueño recibe un aviso por episodio, hasta que un run de ese
-  proveedor entra.
+  proveedor entra o el proveedor sale de la cadena (entonces deja de contar).
 - **Cada run trabaja en una copia privada de su rama publicada** (un clon en un directorio temporal suyo), dentro de
   un sandbox del lanzador que envuelve toda la CLI, y nunca ve el repositorio del desarrollador. **No escribe git:**
   edita los ficheros y deja su mensaje en `.fallback-commit-message`. Al terminar, el runner hace un solo commit del

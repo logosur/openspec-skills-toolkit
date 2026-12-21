@@ -1135,7 +1135,8 @@ def execute(run_id: str, cfg: dict, now: float, clock=None) -> dict:
                 unserved = True
                 break
             record_end(False, 'credential', now, cfg)   # drops an expired latch; a rejection is nothing to announce
-            record_credential(run_id, 'credential', model_exit, now, data.get('episode') or 0, name)
+            record_credential(run_id, 'credential', model_exit, now, data.get('episode') or 0, name,
+                              chain.rejection_names(base_cfg))
             continue
         if not (credit_refused(structured, cfg) and reason not in DISK_STOPS and not prepare_error):
             break
@@ -1251,7 +1252,7 @@ def execute(run_id: str, cfg: dict, now: float, clock=None) -> dict:
     elif notice == 'provider-latched':
         S.log_flip(now, 'provider-latched', episode, f'{name}: the chain goes on without it')
     record_credential(run_id, 'credential' if unserved else reason, model_exit, now, episode,
-                      name if C.explicit(base_cfg) else None)
+                      name if C.explicit(base_cfg) else None, chain.rejection_names(base_cfg))
     return result
 
 
@@ -1274,12 +1275,13 @@ def _stamp(epoch_s) -> str:
     return stamp(epoch_s)
 
 
-def record_credential(run_id: str, reason, model_exit: int, now: float, episode, provider=None) -> None:
+def record_credential(run_id: str, reason, model_exit: int, now: float, episode, provider=None, names=None) -> None:
     """A run that ended for want of an accepted credential is kept in the status (and told to the owner once per
-    episode) until a run signs in: a CLI that exited cleanly reached the provider with the credential."""
+    episode) until a run signs in: a CLI that exited cleanly reached the provider with the credential. `names` are the
+    providers of an explicit chain: a stored rejection of one that left it neither counts for the notice nor stays."""
     try:
         if reason == 'credential':
-            if S.mark_credential(run_id, now, episode, provider):
+            if S.mark_credential(run_id, now, episode, provider, names):
                 N.announce('credential-rejected', now, episode)
         elif model_exit == 0 and S.clear_credential(provider):
             S.log_flip(now, 'credential-accepted', episode, f'run {run_id} signed in')

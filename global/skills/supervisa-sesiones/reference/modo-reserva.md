@@ -98,7 +98,7 @@ desarrollador no se mueven.
      «la comprobación necesitara internet».
    - `blocked credential` («Not logged in», 401, 403): la reserva no tiene una credencial utilizable. Reencolar no
      sirve; se anota como límite duro (credencial nueva o corregida) y `fallback-mode doctor` dice qué falta.
-     `fallback-mode status` lo dice también («credential REJECTED», con el run y la hora) hasta que un run entra, y
+     `fallback-mode status` lo dice también («credential REJECTED», con el run y la hora) hasta que un run entra o el proveedor sale de la cadena, y
      el dueño ya recibió un aviso: la supervisora no le escribe otro.
    - `check_failed`: el modelo terminó bien y su comprobación falló.
    - **Con una cadena de proveedores** (`providers`): `fallback-mode status` lista cada proveedor en orden con un solo

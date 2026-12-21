@@ -75,9 +75,23 @@ def states(cfg: dict, stored: dict, now: float) -> list[dict]:
     return out
 
 
-def rejected_providers() -> set:
-    """The providers whose rejection of the credential still stands: no run of theirs has signed in since."""
-    return {row.get('provider') for row in S.rejections(S.credential_rejected()) if row.get('provider')}
+def rejection_names(cfg):
+    """The providers a stored rejection may name: those of an explicit chain. None (no filter) for the single
+    `provider` setting or when no config is given, which keeps every rejection as it was recorded."""
+    return C.names(cfg) if cfg is not None and C.explicit(cfg) else None
+
+
+def standing_rejection(cfg):
+    """`state.credential_rejected()` without the rejections of a provider that is no longer in the explicit chain
+    (a run of it would be the only thing to clear them, and there will be none). A rejection with no provider name
+    always stays."""
+    return S.credential_rejected(rejection_names(cfg))
+
+
+def rejected_providers(cfg=None) -> set:
+    """The providers whose rejection of the credential still stands: no run of theirs has signed in since. With the
+    config, only those still in an explicit chain."""
+    return {row.get('provider') for row in S.rejections(standing_rejection(cfg)) if row.get('provider')}
 
 
 def still_rejected(rejected_by) -> list[str]:
