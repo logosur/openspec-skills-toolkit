@@ -226,6 +226,54 @@ class MemoryWaitInSlotTest(GateHelpers, unittest.TestCase):
                                       'python serve.py'))
 
 
+class StackStartTest(GateHelpers, unittest.TestCase):
+    """With `stack_admission` on a bare container start is denied with the wrapped form; off it is not touched."""
+
+    def setUp(self):
+        super().setUp()
+        os.makedirs(os.path.join(self.state, 'config'))
+
+    def option(self, **values):
+        with open(os.path.join(self.state, 'config', 'heavy-job.json'), 'w') as handle:
+            json.dump(values, handle)
+
+    def test_a_bare_stack_start_is_denied_with_the_wrapped_form(self):
+        self.option(stack_admission=True)
+        for command in ('ddev start', 'ddev restart', 'docker compose up -d', 'docker-compose up',
+                        'docker run -d nginx', 'cd /x && docker compose -f a.yml up'):
+            with self.subTest(command=command):
+                reason = self.assert_denied(self.bash(command))
+                self.assertIn('heavy-job run --kind stack', reason)
+                self.assertIn('trabajos-pesados.md', reason)
+        self.assertIn('kind=stack', self.read_log('decisions.log'))
+
+    def test_one_shot_and_dry_runs_are_not_stacks(self):
+        self.option(stack_admission=True)
+        for command in ('docker run --rm alpine true', 'docker compose up --dry-run', 'docker compose ps',
+                        'docker compose down', 'ddev stop', 'ddev exec ls', 'docker ps'):
+            with self.subTest(command=command):
+                self.assert_allowed(self.bash(command))
+
+    def test_the_wrapped_form_is_allowed(self):
+        self.option(stack_admission=True)
+        self.assert_allowed(self.bash("heavy-job run --kind stack --label up -- docker compose up -d"))
+        self.assert_allowed(self.bash("~/.claude/scripts/heavy-job run --kind stack -- ddev start"))
+
+    def test_off_leaves_every_stack_command_alone(self):
+        for config in ({}, {'stack_admission': False}, {'stack_admission': 'yes'}):
+            self.option(**config)
+            for command in ('ddev start', 'docker compose up -d', 'docker run -d nginx'):
+                with self.subTest(config=config, command=command):
+                    self.assert_allowed(self.bash(command))
+
+    def test_no_config_at_all_is_off(self):
+        self.assert_allowed(self.bash('ddev start'))
+
+    def test_a_stack_start_does_not_hide_a_heavy_command(self):
+        self.option(stack_admission=True)
+        self.assert_denied(self.bash('npm ci'))
+
+
 if __name__ == '__main__':
     unittest.main()
 

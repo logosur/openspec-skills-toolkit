@@ -77,54 +77,59 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 
 ## 4. The cold-wake budget (D6)
 
-- [ ] 4.1 `heavy-job wake-admit` and `heavy-job wakes` (ledger `wakes.json` under `flock`, window, warm-up, `need ×
+- [x] 4.1 `heavy-job wake-admit` and `heavy-job wakes` (ledger `wakes.json` under `flock`, window, warm-up, `need ×
   in flight`, grant reuse, cool-down read from `app-relaunch` state), config `wake_budget`.
   Check: new `test_heavy_job_wake_budget.py` passes (burst capped, warm-up counted, retry not spent twice, cool-down,
   off writes nothing, UNKNOWN never grants, concurrent calls under the lock grant at most the window).
 
 ## 5. Account switch (D7)
 
-- [ ] 5.1 `admit_resume()` adds the budget on every plan (supervisors first, reason «memoria»); `mine --wait S` renews
+- [x] 5.1 `admit_resume()` adds the budget on every plan (supervisors first, reason «memoria»); `mine --wait S` renews
   the claim while rows wait for memory, by writing `claim_renewed_at` (never `claimed_at`: `claim_problem()`,
   `live_claim()` and `claim()` read `max(claimed_at, claim_renewed_at or 0)`, `audit_resumed()` keeps `claimed_at`); `steps()` text; `audit` ignores rows deferred by memory; `remote-next` asks the
   budget when it is on.
   Check: `scripts/toolkit/tests/pieces/test_account_switch.py` passes with the new cases (large plan in waves, next
   wave from `mine`, budget off unchanged).
-- [ ] 5.2 `account_switch_resume` in `global/hooks/cross-project-message-gate` reads `max(claimed_at, claim_renewed_at or 0)` (task 0.5),
+- [x] 5.2 `account_switch_resume` in `global/hooks/cross-project-message-gate` reads `max(claimed_at, claim_renewed_at or 0)` (task 0.5),
   bounded by `account_switch_ttl_s`.
   Check: `test_cross_project_message_gate.py` passes with «a deferred row is never lost».
-- [ ] 5.3 `account-switch` writes `admission.memory: true` in the switch event when the budget is on; the cold-start
+- [x] 5.3 `account-switch` writes `admission.memory: true` in the switch event when the budget is on; the cold-start
   hold of `global/hooks/fallback-gate` (`cold_start_stopped_task_decision`) applies on every plan while it is set.
   Check: `test_fallback_mode.py` passes with a large-plan switch whose unadmitted session's stopped-task notification
   is held, and the budget-off case unchanged.
-- [ ] 5.4 `global/rules/cambio-de-cuenta.md`: one bullet on the memory admission of the resume (waves, «aplazada:
+- [x] 5.4 `global/rules/cambio-de-cuenta.md`: one bullet on the memory admission of the resume (waves, «aplazada:
   memoria», nothing dropped). Check: `python3 scripts/validate-toolkit.py` passes.
+
+- [x] 5.5 Keep the cold-start hold of `fallback-gate` while the row is in `admission.memory_deferred`, until the budget
+  grants it or `account_switch_ttl_s` ends, instead of ending it at `cold_start_min` (known limit of D7).
+  Check: `test_fallback_mode.py` with a held notice past `cold_start_min` that stays held while the row is deferred and
+  is let through once it leaves `memory_deferred`.
 
 ## 6. End of a fallback episode (D7)
 
-- [ ] 6.1 New `global/scripts/lib/supervisor/wake_budget.py` (client of `heavy-job wake-admit`, absent heavy-job =
+- [x] 6.1 New `global/scripts/lib/supervisor/wake_budget.py` (client of `heavy-job wake-admit`, absent heavy-job =
   granted; not the existing `wakes.py`, which is the watcher's journal)
   and `supervisor-lock wake-next --project DIR [--wait S] [--json]` in `cli.py` (held sessions of the ended episode from
   `held-<episode>.jsonl`, live ones settled).
   Check: new `test_supervisor_wake_next.py` passes (one by one across windows, live one skipped, `NONE`, budget off
   hands out all).
-- [ ] 6.2 The watcher in `watch.py` asks the budget before `FALLBACK_END` and stays armed on `WAIT` (also for a project
+- [x] 6.2 The watcher in `watch.py` asks the budget before `FALLBACK_END` and stays armed on `WAIT` (also for a project
   that leaves by override).
   Check: the `FALLBACK_END` tests of `test_supervisor_lock.py` pass, with the new staggered case.
-- [ ] 6.3 Skill references: `global/skills/supervisa-sesiones/reference/modo-reserva.md` («Salir», step 3: loop
+- [x] 6.3 Skill references: `global/skills/supervisa-sesiones/reference/modo-reserva.md` («Salir», step 3: loop
   `wake-next` until `NONE`), the `FALLBACK_END` row of `vigilancia.md`, the entry in `cambios.md`.
   Check: `python3 scripts/validate-toolkit.py` passes.
 
 ## 7. Revival and Remote Control (D7)
 
-- [ ] 7.1 `revival.py` and `rc.py` submit their planned targets to the budget after the memory gate and cap; a target
+- [x] 7.1 `revival.py` and `rc.py` submit their planned targets to the budget after the memory gate and cap; a target
   not granted is deferred as `memory_gate.trim` does.
   Check: `test_supervisor_memory_gate.py` passes with «after a relaunch the supervisors come back in turns», and
   `test_remote_control_always.py` still passes.
 
 ## 8. The gate at the sender (D8)
 
-- [ ] 8.1 Cold-wake rule in `global/hooks/cross-project-message-gate` (after the existing verdicts; cold only for a
+- [x] 8.1 Cold-wake rule in `global/hooks/cross-project-message-gate` (after the existing verdicts; cold only for a
   recipient `resolve()` finds as a local app session with no live pid; warm recipient, subagent, teammate, remote peer,
   developer's turn, budget off and no heavy-job not gated); contract probes in
   `global/contracts/cross-project-message-gate.yaml`.
@@ -153,18 +158,18 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 
 ## 10. Container starts (D11)
 
-- [ ] 10.1 Class `stack` in `global/scripts/lib/heavy_job_classifier.py`; `heavy-job-gate` denies a bare stack start
+- [x] 10.1 Class `stack` in `global/scripts/lib/heavy_job_classifier.py`; `heavy-job-gate` denies a bare stack start
   with the wrapped form when `stack_admission` is on; kind `stack` in the light pool waits for `stack_need_pct`.
   Check: `test_heavy_job_gate.py` passes (stack denied with the form, one-shot and dry run not stacks, off unchanged),
   and `test_heavy_job_memory.py` still passes.
 
 ## 11. Config and docs (D12)
 
-- [ ] 11.1 `global/config/heavy-job.json` and `global/config/app-relaunch.json` with every new key at its neutral
+- [x] 11.1 `global/config/heavy-job.json` and `global/config/app-relaunch.json` with every new key at its neutral
   default; `load_checked` validation in the scripts.
   Check: «the defaults change nothing»: the existing heavy-job, account-switch, supervisor-lock, app-relaunch and
   message-gate test files pass unchanged (run in the cloud, task 12.3).
-- [ ] 11.2 `global/rules/trabajos-pesados.md` (session scopes, budget, stack start: one line each), the notes of
+- [x] 11.2 `global/rules/trabajos-pesados.md` (session scopes, budget, stack start: one line each), the notes of
   `global/modules/heavy-jobs.yaml` and `supervision.yaml`, `piezas-opcionales.md` and `cambios.md` of the supervision
   skill, `README.md` (module rows). Check: `python3 scripts/validate-toolkit.py` passes.
 

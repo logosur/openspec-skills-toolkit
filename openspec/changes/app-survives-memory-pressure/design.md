@@ -193,6 +193,18 @@ Options compared (what each costs and what dies in the app's place):
 - `heavy-job wakes [--json]`: the window, the grants in flight, the last refusals and their reasons.
 - `wake_budget.enabled` false (the default): every target `GRANT` with reason `off`, nothing written; the callers then
   behave exactly as today. A caller that finds no `heavy-job` treats every target as granted, as today.
+- **Sources are free text.** `--source` accepts any name; the callers of this change use `account-switch`,
+  `fallback-end` (the watcher), `wake-next`, `revive`, `rc` and `manual` (a session asking for itself or for another,
+  as the sender's gate tells it to). The name only labels the grant in the ledger and in `heavy-job wakes`; it never
+  changes a verdict.
+- **A budget that cannot answer fails open (supervisor client, `wake_budget.py`).** An answer that is not usable (an
+  exit code other than 0 and 75, an error launching it, output that is not JSON, or JSON that does not say
+  `enabled: true`) is treated as «the budget is not in use»: every target is granted. A `heavy-job` that is missing,
+  too old to know `wake-admit` (it exits 2) or broken must not stop the wakes that today go out unasked, and a wake
+  held back by a crash would be a session lost, which D7 forbids. A budget that is simply off answers
+  `enabled: false` and is not an anomaly. What is left to see: every unusable answer appends one line to
+  `wake-budget.log` in the supervisor's home («unusable (exit 3): 2 target(s) of revive granted unasked»), so a budget
+  that silently stopped limiting is visible; a call that merely times out is a wait (`unknown`), not a grant.
 - Why `heavy-job`: it already owns the memory reading, the samples and the admission of jobs; `account-switch`,
   `supervisor-lock` and the gate already call it optionally. The supervisor side reaches it through a new
   `lib/supervisor/wake_budget.py`; the existing `lib/supervisor/wakes.py` is the watcher's wake journal, unrelated.
@@ -210,6 +222,12 @@ Options compared (what each costs and what dies in the app's place):
   granted row inside the renewed window, always within `account_switch_ttl_s`. A claimant that leaves hands over as
   today (`release`, the revive task's rescue). `remote-next` asks the budget instead of its own memory check when the
   budget is on; its per-pass caps stay as an upper bound.
+- **A switch claimed before the upgrade has no `admission`.** An event written by an older `account-switch` has no
+  `admission` key. `mine` still admits its rows by memory, but only in memory for that call: it does not write
+  `admission.memory` or `admission.memory_deferred` into the event (it is the old file's shape, and a second claimant
+  could not trust a half-written block), so each `mine` asks the budget again from the plan. The sender's gate (D8) does
+  not depend on those flags, so a cold row is still refused without a grant; only the receiver-side hold below does,
+  and it does not apply to such an event. The window of this case is the few events that were open at the upgrade.
 - **The claim window of a resume (FACT, read in task 0.5).** What the window is made of today:
   - the field is `claimed_at` of the switch event (`event.json`, `SWITCH_EVENT` in the gate), written once, together with
     `claimed_by`, by `claim()` in `account-switch`;
@@ -236,18 +254,42 @@ Options compared (what each costs and what dies in the app's place):
   the budget on, `account-switch` writes `admission.memory: true` in the event and the gate holds on every plan while
   that flag is set. It cannot stop the process the app already started (F9), but it stops the turn's work (agents,
   jobs, containers) until the session is admitted.
+  **The hold's lifetime (task 5.5).** The hold is a `UserPromptSubmit` hook inside a session that already has its
+  process. For the quota rule it ends `resume_admission.cold_start_min` minutes (15) after the switch, as before. For a
+  row in `admission.memory_deferred` (with `admission.memory` set) it lasts until the budget grants the row (the next
+  `mine` removes it from the list), the switch is `done`, or the switch is older than `account_switch_ttl_s` counted
+  from `max(at, not_before)`. Without that, the stopped-task notice would open a turn (agents, jobs) in the live process
+  after 15 minutes without a unit of the budget: not a cold start (the resume text that would wake a session without a
+  process stays refused by the gate of D8 without a grant), but a turn with a cold cache that nothing counted. The hold
+  still cannot stop the process the app already started (F9); it stops the turn's work.
 - **End of a fallback episode (`supervisor-lock` watcher).** Before emitting `FALLBACK_END` for a project, the watcher
-  asks `wake-admit --source fallback-end --target <supervisor session>`; on `WAIT` it stays armed and asks again on its
+  asks `wake-admit --source fallback-end --target <supervisor session>` (the target is the lock's owner session, or the
+  project's key when the lock has none); on `WAIT` it stays armed and asks again on its
   next poll (the supervisor's process is alive, but its turn starts checks, agents and jobs: one budget unit). The same
   path covers a project that leaves an episode through its override (F8).
-- **The sessions an episode held.** New `supervisor-lock wake-next --project <dir> [--wait S] [--json]`, the
+- **The sessions an episode held.** New `supervisor-lock wake-next --project <dir> [--wait S] [--json]` (`--project` is
+  an alias of the `--dir` every project-scoped subcommand takes; the budget source is `wake-next`), the
   `remote-next` pattern: `SEND <session> <text>` for the next held session of that project that the budget grants,
   `WAIT <reason>`, or `NONE`. `modo-reserva.md` step 3 and the `FALLBACK_END` row of `vigilancia.md` say to loop it
   until `NONE` instead of messaging the `held` list directly. A held session that already has a live process (it was
   woken by the developer) is skipped as settled.
 - **Revival and Remote Control (`revival.py`, `rc.py`).** After the existing memory gate and cap, each planned target
-  is submitted to `wake-admit --source revive|rc`; a target not granted is deferred exactly as `memory_gate.trim` does
-  (entry restored, no attempt spent, a `DEFER` line), so a deferral never reaches GIVEUP or the developer.
+  **that is cold** is submitted to `wake-admit --source revive|rc`; a target not granted is deferred exactly as
+  `memory_gate.trim` does (entry restored, no attempt spent, a `DEFER` line), so a deferral never reaches GIVEUP or the
+  developer. The budget is for cold wakes (D6): a notice to a session that has a process (a skill-reload or report
+  notice to a live supervisor, an API-error retry of a session that kept its process) starts nothing, so it neither
+  asks for a grant nor spends one, and cannot delay a session that is cold.
+- **One definition of cold (`lib/supervisor/cold_wake.py`).** A session is warm when a CLI registry record names it by
+  `sessionId` or `hostSessionId` and `census.process_alive` is true for that record (the pid exists and, when the record
+  carries `procStart`, started at that time); everything else is cold. `revival.py`, `rc.py` and the gate of D8 use the
+  same `alive()` test, so the three can never disagree about which sessions the budget covers.
+
+- **The prompts of the two app tasks are not changed.** `account-switch-resume` and `reanimar-supervisoras` (under
+  `global/scheduled-tasks/`) do not name the budget, and this change does not ask them to: the first runs `account-switch
+  brief` and `mine` and does what `mine` prints (including «vuelve a ejecutar `mine --wait 100`» while rows are deferred
+  by memory), the second sends the `message` of each target `revive --json` names, which is already after the budget.
+  Both therefore follow the waves without a new instruction. No task of this change edits them; a change to what they
+  say is the owner's, since a scheduled task lives in the app (`rutinas-globales.md`).
 
 ## D8 — The gate at the sender (`cross-project-message-gate`)
 
@@ -256,7 +298,7 @@ Options compared (what each costs and what dies in the app's place):
   way to get a grant: `account-switch mine` for a resume, `supervisor-lock wake-next` for a held session, `heavy-job
   wake-admit --source manual --target <id>` otherwise.
 - Cold means: `resolve()` finds the recipient as a local app session (a CLI registry row or an app session record)
-  and no row of it has a live pid. A recipient that `resolve()` returns as «not a local peer» (a subagent continued
+  and no row of it has a live process (`cold_wake.alive()`, the definition shared with D7). A recipient that `resolve()` returns as «not a local peer» (a subagent continued
   with `SendMessage`, a teammate, a remote or cloud session) is never cold: the rule must not break subagent
   follow-ups.
 - Not gated: a recipient with a live process (no cold start), a recipient that is not a local session, a turn the
@@ -264,6 +306,20 @@ Options compared (what each costs and what dies in the app's place):
   `heavy-job` is absent.
 - Order with the gate's other checks: the cold-wake check runs after the existing verdicts that allow or deny a message
   (cross-project, resume, revive, report markers), so it adds a reason to wait and never lets through what they deny.
+- **How the rule enters the hook.** `_main()` runs the hook's existing decision (`_decide()`) with its standard output
+  captured. Whatever that wrote (a deny, an ask) is passed on untouched, so the new rule is never reached when another
+  check has spoken. Only when the decision wrote nothing (an allow) does the cold-wake rule look at the recipient.
+- **A failure of the rule lets the message through.** Any exception in the rule (an unforeseen record shape, a failing
+  lookup; an unreadable ledger is not one, it reads as empty and so as «no grant») allows the send and appends `cold-wake-error <exception name>` to `decisions.log`; a rule that only adds a
+  reason to wait must never become a reason a session cannot talk. The decision log also records `deny-cold-wake`,
+  `allow-cold-wake-granted` (a grant for any id of the session: local id, CLI id) and `allow-cold-wake-developer`.
+- **A turn the developer drives is not gated.** The rule asks the supervisor ask gate's own presence test
+  (`ask_gate.present_verdict` with its presence window: a message of his in that session recent enough, or a dialog he
+  answered), so «he told this session to wake that one» goes out without a grant. When the transcript cannot be read,
+  the presence is unknown and counts as away: the rule applies.
+- **Test knobs.** `CROSS_PROJECT_GATE_HEAVY_JOB` (the heavy-job file whose presence and executable bit switch the rule
+  on; default `~/.claude/scripts/heavy-job`) and `HEAVY_JOB_DIR` (the ledger's directory, as `heavy-job` itself reads
+  it), next to the gate's existing `CROSS_PROJECT_GATE_*` paths and the ask gate's `ASK_GATE_*`.
 - Limit (F9): deliveries the app makes by itself are not gated.
 
 ## D9 — The kill is recorded, told once and shown (`app-relaunch`)

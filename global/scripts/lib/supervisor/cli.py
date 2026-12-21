@@ -5,7 +5,7 @@ import sys
 from . import (
     actions, backlog, baton, census, closable, closing, cloud, fairness, hook as hook_mod, integration,
     lint, lock as lock_mod, projects, rc, recycle, reports, revival, settings, subprojects, titles, unshown, usage_role,
-    watch, waits, watchdog, workmode,
+    wake_next, watch, waits, watchdog, workmode,
 )
 
 
@@ -235,6 +235,10 @@ def build_parser():
     p.add_argument('--lint', action='store_true', help='check the registry cells the report prints: REPORTLINT-OK or '
                    'REPORTLINT lines (exit 1)')
     p.add_argument('--now', metavar='ISO', help='tests only: the instant to use instead of the clock')
+    p = add('wake-next', wake_next.cmd_wake_next, json_out=True, scoped=True)
+    p.add_argument('--project', dest='dir', metavar='DIR', help='alias of --dir')
+    p.add_argument('--wait', type=float, default=0, metavar='S',
+                   help=f'while the budget says WAIT, ask again for at most S seconds (up to {wake_next.WAIT_MAX_S})')
     add('hook', hook_mod.cmd_hook, directory=False)
     add('self-test', run_self_test)
     return parser

@@ -16,6 +16,38 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-21: arrancar un stack de contenedores y saber por qué murió la app
+
+1. Relee en `piezas-opcionales.md` las filas «Arranque de contenedores con admisión» y «Scopes por sesión». Motivo: con
+   `stack_admission` en la pieza `heavy-job`, un encargo que arranque contenedores (`ddev start`, `docker compose up`,
+   `docker run` sin `--rm`) los lanza con `heavy-job run --kind stack -- <comando>`; el hook rechaza la forma sin
+   envolver y dice cómo. Con la opción apagada, nada cambia.
+2. Si la app se cerró por falta de memoria, `app-relaunch` lo anota (el texto de reanimación, el aviso de supervisora
+   muerta y el informe de estado lo dicen con palabras llanas). No lo cuentes como un fallo de la sesión ni preguntes por
+   ello al desarrollador; las sesiones vuelven poco a poco por el presupuesto de despertares.
+
+## 2026-12-20: los despertares en frío piden turno al presupuesto de la máquina (apagado por defecto)
+
+1. Relee en `modo-reserva.md` y `vigilancia.md` lo de `wake-next` y `piezas-opcionales.md` (fila «Presupuesto de
+   despertares en frío»). Motivo: despertar a decenas de sesiones a la vez (cambio de cuenta, fin de un episodio de
+   reserva, reanimación, Remote Control) disparó la presión de memoria y `systemd-oomd` mató la app dos veces.
+2. Con `wake_budget.enabled` en la pieza `heavy-job`, tus mensajes a una sesión sin proceso necesitan una concesión
+   reciente: si el hook rechaza el envío con «no tiene proceso vivo», pide el turno con
+   `heavy-job wake-admit --source manual --target <id>` y repite el envío; no preguntes al desarrollador por ello.
+   La reanudación tras un cambio de cuenta se reparte con `account-switch mine` (sigue pidiendo la reclamación; se
+   renueva mientras haya filas aplazadas «memoria»). Con la opción apagada, nada cambia.
+
+## 2026-12-20: al acabar un episodio de reserva, las sesiones retenidas se despiertan de una en una
+
+1. Relee en `modo-reserva.md` «Salir», paso 3, y la fila `FALLBACK_END` de `vigilancia.md`. Motivo: despertar de golpe a
+   todas las sesiones que retuvo la puerta de prompts arranca decenas de procesos a la vez y la presión de memoria mató la
+   app dos veces.
+2. Desde ahora, en vez de enviar a todas las de `held`, ejecuta `$L wake-next --project <dir> --wait 90` y repite hasta
+   `NONE`: `SEND` te da la sesión y el texto, `WAIT` te dice que el presupuesto de arranques en frío de la máquina no deja
+   otra todavía. Con el presupuesto apagado, el comando las da una tras otra.
+3. Tu vigilante también pregunta al presupuesto antes de devolverte `FALLBACK_END`: si hay `WAIT` sigue armado y la señal
+   llega algo más tarde. No hace falta rearmarlo.
+
 ## 2026-12-18: nada se cierra mientras quede algo sin enseñar al desarrollador
 
 1. Relee en `f4b-cierre-de-sesiones.md` «Entregas por enseñar» y la fila `HOLD-UNSHOWN` de `vigilancia.md`. Motivo (orden

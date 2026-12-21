@@ -31,6 +31,11 @@ Memory waits inside a slot: a line where a real `heavy-job run|hold … -- CMD` 
 denied (the wait would hold the slot idle), naming `heavy-job run --need-memory PCT`, which waits in the queue holding
 no slot (`memory_wait_in_slot` of the classifier). A standalone `heavy-job memory --wait` passes. Fails open.
 
+Container starts (`stack_admission`, off by default): with the option on, `ddev start|restart`, `docker compose up` (not
+`--dry-run`) and `docker run` without `--rm` outside `heavy-job run|hold` are denied with the wrapped form `heavy-job run
+--kind stack -- CMD`, which waits for `stack_need_pct` of the RAM before the containers start (`find_stack_start` of the
+classifier). Off, the classifier's answer for those commands is unchanged. Fails open.
+
 What it does not cover: heavy jobs started by project scripts or by processes the agent did not type
 (heavy-job's own `scan` sees those), and anything the classifier considers light. It never scans /proc, so
 it stays fast. It fails open: any error (bad JSON, missing script, import error, classifier crash) is
@@ -212,6 +217,41 @@ def check_memory_wait(classifier, command, payload):
          "espera>. Fuera de un hueco, `heavy-job memory --need <PCT> --wait` sigue valiendo.")
 
 
+def stack_admission_on():
+    """The `stack_admission` option of the `heavy-job` config piece (off by default). Fails closed to «off»."""
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(SCRIPT)), 'lib')
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from toolkit_config import load_checked
+        return load_checked('heavy-job', {'stack_admission': False}).get('stack_admission') is True
+    except Exception:
+        return False
+
+
+def check_stack_start(classifier, command, cwd, payload):
+    """With `stack_admission` on, a container start (`ddev start|restart`, `docker compose up`, `docker run` without
+    `--rm`) outside `heavy-job run|hold` is denied with the wrapped form, which waits for memory before the containers
+    start: they run outside the cgroup the out-of-memory killer watches, so when they start is the only lever. Off (the
+    default) it does nothing. Fails open."""
+    try:
+        if not stack_admission_on():
+            return
+        finder = getattr(classifier, 'find_stack_start', None)   # an older classifier copy has none
+        hit = finder(command, cwd) if finder else None
+        if not hit:
+            return
+    except Exception:
+        fail_open('stack')
+    append('decisions.log', '%s session=%s cwd=%s kind=stack why=%s cmd=%s' % (
+        now_iso(), payload.get('session_id') or '-', payload.get('cwd') or '-', hit[1], command[:200]))
+    deny("Arranque de contenedores sin esperar a la memoria (~/.claude/rules/trabajos-pesados.md): %s. Los contenedores "
+         "corren fuera del cgroup que vigila el matador de memoria del usuario: suben la presión y nunca son su "
+         "víctima, así que lo único que se controla es cuándo arrancan. Lánzalo así, que espera a que haya memoria "
+         "antes de arrancar: ~/.claude/scripts/heavy-job run --kind stack --label '<qué es>' -- <el mismo comando>. "
+         "Si tiene que esperar, va en segundo plano; mientras, haz trabajo ligero." % hit[1])
+
+
 # Tools that run a shell command line in `tool_input.command`: Bash, the Monitor tool and the app terminal tool
 # (`mcp__<server>__run_in_terminal`). Any other tool, or an input of another shape, is let through.
 SHELL_TOOLS = {'Bash', 'Monitor'}
@@ -244,6 +284,7 @@ def main():
         cwd = payload.get('cwd') or None
         check_app_build(classifier, command, cwd, payload)
         check_memory_wait(classifier, command, payload)
+        check_stack_start(classifier, command, cwd, payload)
         result = classifier.classify_outside_semaphore(command, cwd)
         if not result:
             try:

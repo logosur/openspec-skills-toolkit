@@ -134,10 +134,11 @@ def plan_project(path):
         return False
 
 
-def gate_would_hold(sessions, episode, line):
+def gate_would_hold(sessions, episode, line, since=None):
     """Whether `fallback-gate` would hold the watcher signal `line` as a prompt of one of `sessions` (CLI session ids)
-    during `episode`: it admits each signal once per session and episode, and only in the episode it names. A watcher
-    that printed such a line would end and leave its supervisor without one. Any doubt answers False."""
+    during `episode` (the one that started at `since`, when the state says so): it admits each signal once per session
+    and episode, and only in the episode it names. A watcher that printed such a line would end and leave its
+    supervisor without one. Any doubt answers False."""
     if not sessions:
         return False
     try:
@@ -145,7 +146,22 @@ def gate_would_hold(sessions, episode, line):
         if lib not in sys.path:
             sys.path.insert(0, lib)
         from fallback_mode import signals
-        return signals.would_be_held(sessions, episode, line)
+        return signals.would_be_held(sessions, episode, line, since)
+    except Exception:
+        return False
+
+
+def gate_admitted(sessions, episode, marker, since=None):
+    """Whether `fallback-gate` already admitted `marker` for one of `sessions` (CLI session ids) in `episode`, the one
+    that started at `since` when the caller knows it. Any doubt answers False."""
+    if not sessions:
+        return False
+    try:
+        lib = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from fallback_mode import signals
+        return any(signals.admitted(session, episode, marker, since) for session in sessions)
     except Exception:
         return False
 
