@@ -113,21 +113,29 @@ def record_decision(target, decision, batch=None, estimate=None, at=None, cfg=No
         _write_json('approvals.json', approvals)
 
 
-def _burst_sum(account, now, cfg, decision_rows, skip=None):
-    """The cold first-call tokens let out below the threshold in the last `burst_window_min` minutes on `account`
-    (every account when it cannot be told): {tokens, count}. D4b rule 3: a warm wake adds nothing. The rows of `skip`
-    (the target being asked) are left out: a waker's look and the gate's check of one wake are one wake."""
+def _burst_sum(account, now, cfg, decision_rows, skip=None, this_call=()):
+    """The cold first-call tokens of the wakes let out below the threshold in the last `burst_window_min` minutes on
+    `account` (every account when it cannot be told): {tokens, count}. D4b rule 3: a warm wake adds nothing, a target
+    counts once however often it was asked about, and a look adds nothing.
+
+    What counts is what was let out. A row logged by a `peek` is a look: the waker that delivers through a message
+    asks again at the send, and that second ask, which is not a peek, is the wake and writes its own row. The rows of
+    `this_call` (the targets granted so far by the question being answered) do count, peeks included, so one question
+    for ten cheap targets cannot let all ten out. The rows of `skip` (the target being asked) are left out: a waker's
+    look and the gate's check of one wake are one wake."""
     floor = now - float(cfg['burst_window_min']) * 60
-    tokens = count = 0
-    for row in decision_rows:
+    out = {}
+    rows = [(row, False) for row in decision_rows] + [(row, True) for row in this_call]
+    for row, mine in rows:
         if row.get('verdict') != BELOW or not isinstance(row.get('at'), (int, float)) or row['at'] <= floor:
+            continue
+        if row.get('peek') and not mine:
             continue
         if skip is not None and row.get('target') == skip:
             continue
         if account is None or row.get('account') in (None, account):
-            tokens += row.get('cold_tokens') or 0
-            count += 1
-    return {'tokens': tokens, 'count': count}
+            out[row.get('target')] = row.get('cold_tokens') or 0     # the newest row of a target is the one that counts
+    return {'tokens': sum(out.values()), 'count': len(out)}
 
 
 def expensive(est, cfg, pct, burst):
@@ -160,6 +168,11 @@ def admit(source, targets, text=None, now=None, cfg=None, estimator=None, peek=F
     targets = list(dict.fromkeys(t for t in targets if isinstance(t, str) and t))
     if not cfg['enabled']:
         return {'enabled': False, 'results': [{'target': t, 'verdict': GRANT, 'reason': 'off'} for t in targets]}
+    with cost.records_scope():   # the call records are read once for every target and every calibration
+        return _admit(source, targets, text, now, cfg, estimator, peek)
+
+
+def _admit(source, targets, text, now, cfg, estimator, peek):
     stopped = cost.supervisor_module('stopped')
     registry = list(stopped.cold_wake.registry_rows())   # read once; a generator would be empty for the second target
     if estimator is None:
@@ -172,6 +185,7 @@ def admit(source, targets, text=None, now=None, cfg=None, estimator=None, peek=F
         approvals = _read_json('approvals.json', [])
         approvals = approvals if isinstance(approvals, list) else []
         decision_rows = _read_decisions()
+        this_call = []
         for target in targets:
             info = stopped.stopped_info(target, rows=registry, now=now)
             est = estimator.estimate(target, info=info)
@@ -200,7 +214,7 @@ def admit(source, targets, text=None, now=None, cfg=None, estimator=None, peek=F
                         if not peek:
                             approval['spent_at'] = now
                     else:
-                        burst = _burst_sum(account, now, cfg, decision_rows, skip=target)
+                        burst = _burst_sum(account, now, cfg, decision_rows, skip=target, this_call=this_call)
                         rule, why = expensive(est, cfg, pct, burst)
                         if rule is not None:
                             verdict, reason = WAIT, why
@@ -212,13 +226,12 @@ def admit(source, targets, text=None, now=None, cfg=None, estimator=None, peek=F
             if peek:
                 row['peek'] = True
             _log_decision(row)
-            decision_rows.append(row)
+            this_call.append(row)
             if verdict == WAIT:
                 old = pending.get(target) if isinstance(pending.get(target), dict) else {}
-                title = next((r.get('name') for r in stopped.cold_wake.matching(registry, [target])
-                              if isinstance(r.get('name'), str) and r.get('name')), None)
+                title = info.get('title')
                 entry = {'target': target, 'project': est['project'], 'source': source, 'reasons': info['reasons'],
-                         'cwd': info.get('cwd') or est.get('cwd'), 'title': title,
+                         'cwd': est.get('root') or info.get('cwd'), 'title': title,
                          'text': (text.get(target) if isinstance(text, dict) else text) or old.get('text'),
                          'first_asked': old.get('first_asked') or _iso(now), 'last_asked': _iso(now),
                          'event': info.get('event'), 'rule': rule,

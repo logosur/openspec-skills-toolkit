@@ -115,3 +115,18 @@ runs (`fallback-mode run add`), one task group per run, reviewed by the supervis
   `low_cap_plans` unless he says otherwise.
 - [ ] 8.4 One real batch on the machine, answered by him in a questions session; decision log shows WAIT, dialog,
   answer, GRANT, spent.
+
+## 9. Findings after the install
+
+- [x] 9.1 Speed: one reading of the call records per run, an interval index for the calibration, one calibration per
+  window and run. Check: `test_resume_approval_speed` (reads counted, equal answers target by target, interval price
+  equal to a full reading at random cuts) and, on the real records, `admit --peek` for 1, 4 and 10 targets with the same
+  answers as the installed command.
+- [x] 9.2 Timeout: target-by-target retry inside one deadline, a short memory of a target that timed out, no retry in the
+  end-of-turn hook. Check: `TimeoutTests` in `test_resume_approval_speed`.
+- [x] 9.3 Burst: a look adds nothing, a target counts once, targets granted in one question count against each other.
+  Check: `test_resume_approval_burst`.
+- [x] 9.4 A session without a process takes its CLI id, folder, title and project from the app's record; entries
+  without them are completed on the next pass; an unplaced session is named once in the log and the desktop. Check:
+  `test_resume_approval_app_record` (identity, newest copy, registry row kept, estimate by CLI id, worktree and removed
+  worktree, one batch per repository, completion of an old entry, notice once, session placed later).

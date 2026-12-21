@@ -82,9 +82,13 @@ class ClientTests(Harness):
         ids = [self.seed_stopped(f'b{i}', 130000) for i in range(4)]
         first = [resume_admit.admit('revive', [t], peek=True)[t] for t in ids[:3]]
         self.assertEqual([None, None, None], first)
-        # the sender gate asks again for the first one: its own look is not a second wake
+        # a look is not a wake: the fourth would still go out while nothing was delivered
+        self.assertIsNone(resume_admit.admit('revive', [ids[3]], peek=True)[ids[3]])
+        # the sender gate asks again for each one and that ask is the wake; its own look is not a second wake
         self.assertIsNone(resume_admit.admit('gate', [ids[0]])[ids[0]])
-        # the fourth would be the burst
+        self.assertIsNone(resume_admit.admit('gate', [ids[1]])[ids[1]])
+        self.assertIsNone(resume_admit.admit('gate', [ids[2]])[ids[2]])
+        # three went out: the fourth would be the burst
         self.assertEqual('WAIT', resume_admit.admit('revive', [ids[3]], peek=True)[ids[3]][0])
 
     def test_an_approval_of_a_session_woken_since_is_settled_not_listed(self):

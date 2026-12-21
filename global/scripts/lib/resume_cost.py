@@ -16,7 +16,10 @@ modules the estimate needs (`stopped`, `ctxread`, `census`), reusing a copy alre
 """
 from __future__ import annotations
 
+import bisect
+import contextlib
 import hashlib
+import io
 import importlib
 import importlib.util
 import json
@@ -129,6 +132,67 @@ def usage_watch():
     return _USAGE[0]
 
 
+def app_record_of(session):
+    """The desktop app's record of a session, by its app id (`local_…`) or its CLI id: {sessionId, cliSessionId, cwd,
+    title, …} from the newest copy across the account folders (usage-watch's reader, which keeps its own cache), or
+    None. Read once per scope."""
+    def build():
+        cfg = usage_config()
+        if not cfg:
+            return {}
+        try:
+            from usage_watch import attribution
+            records = attribution.app_records(cfg)
+        except Exception:
+            return {}
+        out = {}
+        for rec in records:
+            for key in ('sessionId', 'cliSessionId'):
+                value = rec.get(key)
+                if isinstance(value, str) and value:
+                    out.setdefault(value, rec)
+        return out
+    return scoped('app', 'records', build).get(session)
+
+
+_WORKTREE = re.compile(r'^(?P<repo>.+?)/\.claude/worktrees/[^/]+(?:/.*)?$')
+_SHARED_WORKTREE = re.compile(r'^(?P<base>.+?)/worktrees/(?P<project>[^/]+)/[^/]+(?:/.*)?$')
+
+
+def project_of_cwd(cwd):
+    """(name, root) of the project a folder belongs to, the way the supervision names it (the folder of the git
+    checkout, worktrees included; a workspace folder is its own project), else usage-watch's reading of a folder the
+    supervision does not know (its own name). A folder that is gone is read from where the worktree conventions put it:
+    `<repo>/.claude/worktrees/<name>` belongs to that repository, `<base>/worktrees/<project>/<name>` to `<project>`
+    (its root is `<base>/<project>` when that exists); any other folder that is gone gives its own name, as usage-watch
+    does. (None, None) without a folder; `root` is None when only the name is known."""
+    if not isinstance(cwd, str) or not cwd.startswith('/'):
+        return None, None
+    cwd = cwd.rstrip('/') or '/'
+
+    def supervision(path):
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):   # `resolve` says «NOT A GIT REPOSITORY» before it exits
+                found = supervisor_module('projects').resolve(path)
+        except (SystemExit, Exception):
+            return None
+        return (found['name'], found['checkout']) if found.get('name') else None
+
+    if os.path.isdir(cwd):
+        return supervision(cwd) or (os.path.basename(cwd) or None, cwd)
+    match = _WORKTREE.match(cwd)
+    if match and os.path.isdir(match.group('repo')):
+        found = supervision(match.group('repo'))
+        if found:
+            return found
+    match = _SHARED_WORKTREE.match(cwd)
+    if match:
+        root = os.path.join(match.group('base'), match.group('project'))
+        found = supervision(root) if os.path.isdir(root) else None
+        return found or (match.group('project'), None)
+    return os.path.basename(cwd) or None, None
+
+
 def usage_config():
     """The usage-watch piece as its own module loads it, or None without the library."""
     module = usage_watch()
@@ -159,6 +223,95 @@ def _is_plan_model(model):
     return isinstance(model, str) and model.startswith('claude-')
 
 
+# ---------------------------------------------------------------- one read of the records per run
+#
+# The call records are about a hundred megabytes, and one verdict needs them for the estimate of every target, for the
+# calibration of every window and for the last call of every target. Inside a `records_scope()` they are parsed once
+# per day file (keyed by the file's size and modification time, so a file that grows is read again) and everything
+# derived from them is computed once; outside one, every function reads the files afresh, as it always did. A scope
+# holds the records only while it is open: a long-lived process that never opens one keeps nothing.
+
+_SCOPE = None
+
+
+@contextlib.contextmanager
+def records_scope():
+    """Share one reading of the usage-watch call records between everything the block asks. Re-entrant."""
+    global _SCOPE
+    outer = _SCOPE is None
+    if outer:
+        _SCOPE = {'files': {}, 'data': {}, 'calibration': {}, 'index': None}
+    try:
+        yield
+    finally:
+        if outer:
+            _SCOPE = None
+
+
+def scoped(kind, key, compute):
+    """`compute()` once per scope for (kind, key); without a scope, every time."""
+    if _SCOPE is None:
+        return compute()
+    memo = _SCOPE.setdefault(kind, {})
+    if key not in memo:
+        memo[key] = compute()
+    return memo[key]
+
+
+def _call_files(state_dir):
+    """[(path, records, {session: newest ts})] of the call files in reading order. Needs an open scope."""
+    from usage_watch import data as usage_data
+    out = []
+    for path in usage_data.day_files(state_dir, 'calls'):
+        try:
+            stat = os.stat(path)
+        except OSError:
+            continue
+        ident = (stat.st_size, stat.st_mtime_ns)
+        held = _SCOPE['files'].get(path)
+        if held is None or held[0] != ident:
+            records = list(usage_data._file_records(path))
+            newest = {}
+            for rec in records:
+                session = rec.get('session')
+                if isinstance(session, str) and rec['ts'] > newest.get(session, rec['ts'] - 1):
+                    newest[session] = rec['ts']
+            held = (ident, records, newest)
+            _SCOPE['files'][path] = held
+            _SCOPE['index'] = None
+        out.append((path, held[1], held[2]))
+    return out
+
+
+def call_records(state_dir):
+    """Every valid call record, in the order `usage_data._records` gives them (an open scope reads each file once)."""
+    if _SCOPE is None:
+        from usage_watch import data as usage_data
+        return list(usage_data._records(state_dir, 'calls'))
+    return [rec for _, records, _ in _call_files(state_dir) for rec in records]
+
+
+def usage_data_for(cfg, now):
+    """The usage-watch `Data` of `now`: built once per scope, from the shared records."""
+    from usage_watch import data as usage_data
+    state_dir = usage_watch().path(cfg, 'state_dir')
+    if _SCOPE is None:
+        return usage_data.Data(cfg, now)
+
+    files = _call_files(state_dir)
+    seal = tuple(_SCOPE['files'][path][0] for path, _, _ in files)
+    held = _SCOPE.setdefault('data', {}).get(state_dir)
+    if held is not None and held[1] == seal and (
+            held[0] == now or (now > held[0] and not any(held[0] < rec['ts'] <= now
+                                                         for _, records, _ in files for rec in records))):
+        return held[2]   # the same files, and no call between the two instants: the same `Data`
+    # `Data` stamps derived fields (tokens, units, origin) on the records it keeps; nothing here reads them, and every
+    # other reader of the shared records looks only at the raw fields (id, ts, session, model, token counts)
+    data = usage_data.Data(cfg, now, records=call_records(state_dir))
+    _SCOPE['data'][state_dir] = (now, seal, data)
+    return data
+
+
 def last_call_ts(ids):
     """Epoch of the newest usage-watch call of the sessions `ids`, or None. Reads only what it needs: a light scan of
     the calls files, no pricing, no attribution."""
@@ -170,6 +323,13 @@ def last_call_ts(ids):
     newest = None
     try:
         state_dir_path = module.path(usage_config(), 'state_dir')
+        if _SCOPE is not None:
+            for _, _, last in _call_files(state_dir_path):
+                for session in wanted:
+                    ts = last.get(session)
+                    if ts is not None and (newest is None or ts > newest):
+                        newest = ts
+            return newest
         for rec in usage_data._records(state_dir_path, 'calls'):
             if rec.get('session') in wanted:
                 ts = rec.get('ts')
@@ -178,6 +338,75 @@ def last_call_ts(ids):
     except Exception:
         return None
     return newest
+
+
+def _interval_index(state_dir):
+    """The structure that answers «which call records are the final ones of their id at time T» without reading the
+    day files again: the records in order, the positions ranked by time and, per record, the earliest time of a later
+    record of the same id (a record stands at T when it is at or before T and every later record of its id is after T).
+    A read at T gives the ids in the order of their first record at or before T: for an id whose records never go back
+    in time that is its first record; the few ids that do get their positions listed to be searched."""
+    held = _SCOPE['index'] if _SCOPE is not None else None
+    if held is not None and held[0] == state_dir:
+        return held[1]
+    records = call_records(state_dir)
+    where, latest = {}, {}
+    for pos, rec in enumerate(records):
+        where.setdefault(rec['id'], []).append(pos)
+    first_pos = [0] * len(records)
+    for positions in where.values():
+        for pos in positions:
+            first_pos[pos] = positions[0]
+    later_min = [0.0] * len(records)
+    for pos in range(len(records) - 1, -1, -1):
+        rec = records[pos]
+        later_min[pos] = latest.get(rec['id'], float('inf'))
+        latest[rec['id']] = min(rec['ts'], later_min[pos])
+    unordered = {}
+    for ident, positions in where.items():
+        stamps = [records[pos]['ts'] for pos in positions]
+        if any(b < a for a, b in zip(stamps, stamps[1:])):
+            unordered[ident] = positions
+    by_time = sorted(range(len(records)), key=lambda pos: records[pos]['ts'])
+    index = (records, first_pos, later_min, by_time, [records[pos]['ts'] for pos in by_time], unordered)
+    if _SCOPE is not None:
+        _SCOPE['index'] = (state_dir, index)
+    return index
+
+
+def plan_units_between(start, end):
+    """The list price of the plan's calls recorded in (start, end], each id counted once as the read of the files up to
+    `end` would count it, or None when the interval cannot be priced: no plan call in it, or a plan model with no price
+    entry. The sum runs in the order a read gives the calls, so the figure is the same to the last digit."""
+    module = usage_watch()
+    if not module:
+        return None
+    try:
+        from usage_watch import data as usage_data
+        cfg = usage_config()
+        prices = cfg.get('prices') or {}
+        records, first_pos, later_min, by_time, times, unordered = _interval_index(module.path(cfg, 'state_dir'))
+        lo, hi = bisect.bisect_right(times, start), bisect.bisect_right(times, end)
+
+        def order(pos):
+            positions = unordered.get(records[pos]['id'])
+            if positions is None:
+                return first_pos[pos]
+            return next(p for p in positions if records[p]['ts'] <= end)
+        standing = sorted((pos for pos in by_time[lo:hi] if later_min[pos] > end), key=order)
+        total, seen = 0.0, 0
+        for pos in standing:
+            call = records[pos]
+            if not _is_plan_model(call.get('model')):
+                continue
+            weights = price_of(call.get('model'), prices)
+            if weights is None:
+                return None   # a plan model with no price entry: the interval cannot be priced
+            total += sum(int(call.get(k) or 0) * w for k, w in zip(usage_data.TOKENS, weights)) / 1e6
+            seen += 1
+        return total if seen else None
+    except Exception:
+        return None
 
 
 # ---------------------------------------------------------------- text
@@ -211,10 +440,8 @@ class Estimator:
         self.now = now_of(now)
         self.cfg = cfg if cfg is not None else load()
         self.data = None
-        module = usage_watch()
-        if module:
-            from usage_watch import data as usage_data
-            self.data = usage_data.Data(usage_config(), self.now)
+        if usage_watch():
+            self.data = usage_data_for(usage_config(), self.now)
 
     # -- records ------------------------------------------------------------
 
@@ -359,8 +586,9 @@ class Estimator:
         if not unknown:
             sum_tokens = first_tokens + (typical[0] if typical else 0)
             sum_price = price if price is None else (price + (typical[1] if typical else 0))
+        project, root = self._project(ids, info.get('cwd'))
         return {
-            'session': session, 'ids': ids, 'cwd': info.get('cwd'), 'project': self._project(ids, info.get('cwd')),
+            'session': session, 'ids': ids, 'cwd': info.get('cwd'), 'project': project, 'root': root,
             'role': role, 'model': model_id, 'cache': cache, 'context': context, 'source': source,
             'first_call': {'tokens': first_tokens, 'price': price}, 'cold_tokens': cold_tokens,
             'typical': {'tokens': typical[0], 'price': typical[1]} if typical else None,
@@ -368,15 +596,18 @@ class Estimator:
         }
 
     def _project(self, ids, cwd):
-        """The project name of the session: what usage-watch's attribution resolves, else the folder of its cwd."""
+        """(name, root) of the session's project: the supervision's name for its folder, else what usage-watch's
+        attribution resolves from the app record, else None (never a guess from the last folder name of a path that is
+        gone: a project that cannot be placed has to be reported, not filed under a wrong name)."""
+        name, root = project_of_cwd(cwd)
+        if name:
+            return name, root
         if self.data is not None:
             for sid in ids:
-                name = (self.data.session(sid) or {}).get('project')
-                if name and name != 'unknown':
-                    return name
-        if cwd:
-            return os.path.basename(cwd.rstrip('/')) or None
-        return None
+                found = (self.data.session(sid) or {}).get('project')
+                if found and found != 'unknown':
+                    return found, None
+        return None, None
 
 
 def batch(estimate_rows):

@@ -23,11 +23,14 @@ import json
 import os
 import shlex
 import subprocess
+import time
 
 from . import util
 
 TIMEOUT_S = 30
 ERROR_REASON = 'resume-approval-error'
+BACKOFF_S = 120          # a target that just timed out is not asked again with the same timeout for this long
+BACKOFF_FILE = 'resume-approval-backoff.json'
 
 
 def command():
@@ -50,18 +53,50 @@ def _error(source, targets, why):
     return {t: ('WAIT', ERROR_REASON) for t in targets}
 
 
-def ask(source, targets, peek=False, text=None, timeout=None):
-    """The ledger's full answer for `targets`: the parsed `--json` dict, None when the approval is not in use, or
-    {'error': {target: ('WAIT', ERROR_REASON)}} when it is in use and could not answer."""
-    targets = list(dict.fromkeys(t for t in targets if t))
-    argv = command()
-    if argv is None or not targets:
-        return None
-    if timeout is None:
-        try:
-            timeout = float(os.environ.get('SUPERVISOR_RESUME_APPROVAL_TIMEOUT') or TIMEOUT_S)
-        except ValueError:
-            timeout = TIMEOUT_S
+def _backoff_s():
+    try:
+        return float(os.environ.get('SUPERVISOR_RESUME_APPROVAL_BACKOFF') or BACKOFF_S)
+    except ValueError:
+        return BACKOFF_S
+
+
+def _backoff_path():
+    return os.path.join(util.home(), BACKOFF_FILE)
+
+
+def _backed_off(targets, timeout):
+    """The targets whose question timed out within the last `BACKOFF_S` seconds with a timeout at least as long as this
+    one: asking again would fail the same way and only pile up processes. A caller that can wait longer is not held."""
+    held = util.read_json(_backoff_path(), {})
+    now = time.time()
+    out = set()
+    for target in targets:
+        entry = held.get(target) if isinstance(held, dict) else None
+        if isinstance(entry, dict) and util.num(entry.get('until')) and entry['until'] > now \
+                and (util.num(entry.get('timeout')) or 0) >= timeout:
+            out.add(target)
+    return out
+
+
+def _note_timeouts(targets, timeout):
+    """Remember that these targets timed out (never raises: the backoff is an optimisation, not a gate)."""
+    seconds = _backoff_s()
+    if seconds <= 0 or not targets:
+        return
+    try:
+        held = util.read_json(_backoff_path(), {})
+        held = held if isinstance(held, dict) else {}
+        now = time.time()
+        held = {t: e for t, e in held.items() if isinstance(e, dict) and (util.num(e.get('until')) or 0) > now}
+        for target in targets:
+            held[target] = {'until': now + seconds, 'timeout': timeout}
+        util.write_json_atomic(_backoff_path(), held)
+    except OSError:
+        pass
+
+
+def _call(argv, source, targets, peek, text, timeout):
+    """One run of the command for `targets`: ('ok', data) | ('timeout', None) | ('error', why). Nothing is logged."""
     args = argv + ['admit', '--source', source, '--json']
     if peek:
         args.append('--peek')
@@ -76,9 +111,9 @@ def ask(source, targets, peek=False, text=None, timeout=None):
         out = subprocess.run(args + ['--target', *targets], capture_output=True, text=True, timeout=timeout,
                              stdin=subprocess.DEVNULL)
     except subprocess.TimeoutExpired:
-        return {'error': _error(source, targets, 'timeout')}
+        return 'timeout', None
     except (OSError, subprocess.SubprocessError) as exc:
-        return {'error': _error(source, targets, f'{type(exc).__name__} running it')}
+        return 'error', f'{type(exc).__name__} running it'
     finally:
         if text_file:
             try:
@@ -88,20 +123,81 @@ def ask(source, targets, peek=False, text=None, timeout=None):
     try:
         data = json.loads(out.stdout)
     except ValueError:
-        return {'error': _error(source, targets, f'exit {out.returncode}, an answer that is not JSON')}
+        return 'error', f'exit {out.returncode}, an answer that is not JSON'
     if not isinstance(data, dict) or not isinstance(data.get('enabled'), bool):
-        return {'error': _error(source, targets, 'an unknown answer')}
+        return 'error', 'an unknown answer'
     if data['enabled'] is False:
-        return None
+        return 'ok', None
     if not isinstance(data.get('results'), list):
-        return {'error': _error(source, targets, 'an answer without results')}
+        return 'error', 'an answer without results'
+    return 'ok', data
+
+
+def _text_for(text, target):
+    return {target: text[target]} if isinstance(text, dict) and target in text else (None if isinstance(text, dict) else text)
+
+
+def ask(source, targets, peek=False, text=None, timeout=None, retry_each=True):
+    """The ledger's full answer for `targets`: the parsed `--json` dict, None when the approval is not in use, or
+    {'error': {target: ('WAIT', ERROR_REASON)}} when it is in use and could not answer.
+
+    A question that times out on several targets is asked again target by target, in the same order, inside one more
+    `timeout` (`retry_each`; the end-of-turn hook, which has no time to spare, turns it off): the targets that answer
+    keep their answer, and each one that does not waits (it is missing from `results`). A target that timed out is not
+    asked again with the same timeout for `BACKOFF_S` seconds."""
+    targets = list(dict.fromkeys(t for t in targets if t))
+    argv = command()
+    if argv is None or not targets:
+        return None
+    if timeout is None:
+        try:
+            timeout = float(os.environ.get('SUPERVISOR_RESUME_APPROVAL_TIMEOUT') or TIMEOUT_S)
+        except ValueError:
+            timeout = TIMEOUT_S
+    asked = [t for t in targets if t not in _backed_off(targets, timeout)]
+    if not asked:
+        return {'error': {t: ('WAIT', ERROR_REASON) for t in targets}}
+    kind, data = _call(argv, source, asked, peek, text, timeout)
+    if kind == 'timeout':
+        if len(asked) == 1 or not retry_each:
+            _note_timeouts(asked, timeout)
+            return {'error': _error(source, asked, 'timeout')}
+        return _ask_each(argv, source, asked, peek, text, timeout)
+    if kind == 'error':
+        return {'error': _error(source, asked, data)}
     return data
 
 
-def admit(source, targets, peek=False, text=None, timeout=None):
+def _ask_each(argv, source, targets, peek, text, timeout):
+    """After a timeout on several targets: one question per target, in order, until one deadline; whoever does not
+    answer waits."""
+    deadline = time.monotonic() + timeout
+    rows, failed = [], []
+    for target in targets:
+        left = deadline - time.monotonic()
+        if left <= 0.05:
+            failed.append(target)
+            continue
+        kind, data = _call(argv, source, [target], peek, _text_for(text, target), left)
+        if kind == 'ok' and data is None:
+            return None     # the piece turned out to be off
+        if kind == 'ok':
+            rows += [r for r in data['results'] if isinstance(r, dict) and r.get('target') == target]
+        else:
+            failed.append(target)
+            if kind == 'timeout':
+                _note_timeouts([target], timeout)
+    if not rows:
+        return {'error': _error(source, targets, 'timeout')}
+    if failed:
+        _error(source, failed, 'timeout')
+    return {'enabled': True, 'results': rows}
+
+
+def admit(source, targets, peek=False, text=None, timeout=None, retry_each=True):
     """Ask for `targets`, in order. None: not in use, all granted. Else {target: None (granted) | (verdict, reason)}."""
     targets = list(dict.fromkeys(t for t in targets if t))
-    data = ask(source, targets, peek=peek, text=text, timeout=timeout)
+    data = ask(source, targets, peek=peek, text=text, timeout=timeout, retry_each=retry_each)
     if data is None:
         return None
     if 'error' in data:

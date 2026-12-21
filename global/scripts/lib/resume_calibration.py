@@ -81,6 +81,12 @@ def _account_switch():
 
 
 def current_account():
+    """The reading of `_current_account`, asked once per scope (a run that asks for many projects does not ask the
+    account's usage endpoint again for each)."""
+    return cost.scoped('account', 'current', _current_account)
+
+
+def _current_account():
     """(account id, {window: {utilization, resets_at}}, extra or None) of the app's account, or (None, {}, None) when
     it cannot be told: no account-switch, no registered account, or the CLI logged into another organisation than
     the app (the answer would be another account's)."""
@@ -171,26 +177,7 @@ def _plan_units_between(start, end):
     """The list price of the plan's calls recorded between two epochs (models not billed to the plan are left out),
     or None when the interval cannot be priced: no plan call in it, or one whose model has no price entry (usage-watch
     stores tokens, not prices; the price is computed here from its piece, never guessed)."""
-    module = cost.usage_watch()
-    if not module:
-        return None
-    try:
-        from usage_watch import data as usage_data
-        cfg = cost.usage_config()
-        prices = cfg.get('prices') or {}
-        total, seen = 0.0, 0
-        for call in usage_data.read_calls(module.path(cfg, 'state_dir'), end).values():
-            ts = call.get('ts') or 0
-            if not (start < ts <= end) or not cost._is_plan_model(call.get('model')):
-                continue
-            weights = cost.price_of(call.get('model'), prices)
-            if weights is None:
-                return None   # a plan model with no price entry: the interval cannot be priced
-            total += sum(int(call.get(k) or 0) * w for k, w in zip(usage_data.TOKENS, weights)) / 1e6
-            seen += 1
-        return total if seen else None
-    except Exception:
-        return None
+    return cost.plan_units_between(start, end)
 
 
 def pairs(account, window, now=None, cfg=None):
@@ -225,11 +212,16 @@ def units_per_percent(account, window, now=None, cfg=None):
     last `calibration_samples` pairs (each pair's price over its rise; `samples` is how many the median used) — or
     {units: None, …} when there are not enough pairs (uncalibrated)."""
     cfg = cfg if cfg is not None else cost.load()
-    found = pairs(account, window, now=now, cfg=cfg)
-    if len(found) < int(cfg['calibration_samples']):
-        return {'units': None, 'pairs': len(found), 'samples': 0}
-    picked = found[-int(cfg['calibration_samples']):]
-    return {'units': statistics.median(p['value'] for p in picked), 'pairs': len(found), 'samples': len(picked)}
+    now = cost.now_of(now)
+
+    def compute():
+        found = pairs(account, window, now=now, cfg=cfg)
+        if len(found) < int(cfg['calibration_samples']):
+            return {'units': None, 'pairs': len(found), 'samples': 0}
+        picked = found[-int(cfg['calibration_samples']):]
+        return {'units': statistics.median(p['value'] for p in picked), 'pairs': len(found), 'samples': len(picked)}
+    # one calibration per account, window and clock within a run (a scope); the caller gets its own copy
+    return dict(cost.scoped('calibration', (account, window, now, int(cfg['calibration_samples'])), compute))
 
 
 def calibrate_rows(now=None):

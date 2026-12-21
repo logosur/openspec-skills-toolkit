@@ -532,7 +532,8 @@ def admit(rows, now=None, key=None, hook=False):
         # asks with a short timeout and fails closed: an answer that does not come in time defers the wake to the next
         # pass, so the hook never names a stopped session whose resume he has not approved
         answer = resume_admit.admit('rc', [r['session_id'] for r in granted], peek=True,
-                                    timeout=HOOK_APPROVAL_TIMEOUT_S if hook else None)
+                                    timeout=HOOK_APPROVAL_TIMEOUT_S if hook else None,
+                                    retry_each=not hook)
         waiting = {sid for sid, verdict in (answer or {}).items() if verdict}
         if waiting:
             with state_locked() as data:

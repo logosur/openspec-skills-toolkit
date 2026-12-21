@@ -122,7 +122,9 @@ figure to the supervisor. The supervisor set the figures from the machine's own 
      below the token figure;
   3. the cold first-call tokens of the wakes let out below the threshold in the last `burst_window_min` (15) minutes on
      this account, plus this one, reach `burst_tokens` (500 000): the fourth cheap cold wake in a quarter of an hour
-     asks, so F1 can not happen through many small wakes;
+     asks, so F1 can not happen through many small wakes. Only wakes really let out count: a look (`--peek`) adds
+     nothing, a target counts once however often it was asked, and the targets granted inside one question count
+     against each other;
   4. its estimate is `unknown` (fail safe).
 - A warm wake (D2: cache read) costs a tenth of an input token per token of context: it never reaches 1, and adds 0 to
   the sum of 3.
@@ -256,3 +258,31 @@ after `session-nudge` asks `admit`.
   send → deny; he drives → allow; questions-session `--resume` wake → allow; error → deny (fail-safe).
 - On the machine after install: one real batch in one project's questions session, answered by him; the decision log
   shows `WAIT`, the dialog, `answer`, `GRANT`, `spent`.
+
+## D14 — Findings after the install (2026-12-21)
+
+- **Speed.** One `admit` took 9 s for one target and about 11 s more for each further one, while its client waits 30 s:
+  with four stopped supervisors after a reboot every question timed out and the four waited for ever. The cause was
+  that the call records (about 240 000 lines) were parsed again for the estimator, for each calibration pair of each
+  window and for the last call of each target. Now a run reads each day file once (`resume_cost.records_scope`, keyed
+  by the file's size and modification time, held only while the run lasts), prices an interval from an index of the
+  records instead of a new reading, and computes each calibration once. No cache on disk: one target went from 8.3 s to
+  4.3 s and four from 46 s to 5.6 s on the real records, with the same answers.
+- **Timeout.** The client asks again target by target, within one further timeout, after a timeout on several, and
+  remembers for 120 s that a target timed out (only against callers with the same or a shorter timeout). The end-of-turn
+  hook asks with 1.5 s, cannot retry, and used to repeat the failed question at every turn; now it does not.
+- **Burst.** Rule 3 counted every row of every look, so one session looked at eight times made «8 wakes in 15 min».
+  A look adds nothing; a wake is the ask that is not a look (the sender gate's), counted once per target. Targets
+  granted inside one question still count against each other.
+- **A session without a process.** After a reboot the CLI registry is empty, so a stopped session had no folder, no
+  CLI id and no project: its pending entry was filed under no project, no question reached the developer and its
+  usage was not found by its CLI id (the estimate said `unknown`). `stopped.identity` now takes the CLI id, folder and
+  title from the app's record of the session (the newest copy across the account folders, read through usage-watch's
+  cached reader) whenever the registry has no row or no folder; the project is the supervision's name for that folder
+  (a worktree belongs to its repository, a folder that was removed is read from the worktree conventions), and a pending
+  entry written without them is completed on the next pass. A session that still cannot be placed is named in the
+  supervision's log and in one desktop notice, once.
+- **What changes when the CLI id is resolved.** The context, the typical turn, the role and the last activity are read by
+  CLI id, so a session that used to be `unknown` (and so always asked about) now has a real figure and may be below the
+  threshold, and `event` is dated (a denial holds only for the current stop). The batch of an entry sits in the project's
+  checkout, not in one of its worktrees.

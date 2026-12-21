@@ -73,7 +73,7 @@ def questions_sessions(project, cfg):
     try:
         revival = cost.supervisor_module('revival')
         roles = cost.supervisor_module('session_roles')
-        records = revival.app_sessions()
+        records = cost.scoped('app', 'sessions', revival.app_sessions)   # read once per run, not once per project
     except Exception:
         return []
     for name in (project, cfg.get('fallback_questions_project')):
@@ -111,6 +111,11 @@ def figures(targets, now, cfg, model=None):
     """Fresh estimates of `targets`, most expensive first (an unknown cost first of all), with their totals:
     {rows, total {tokens, price, unknown}, pct, pct_lines, extra}. `pct` is the largest percent of a calibrated window
     the whole batch costs, or None."""
+    with cost.records_scope():
+        return _figures(targets, now, cfg, model)
+
+
+def _figures(targets, now, cfg, model):
     estimator = cost.Estimator(now=now, cfg=cfg)
     rows = sorted((estimator.estimate(t, model=model) for t in targets), key=_sort_key)
     total = cost.batch(rows)
@@ -160,6 +165,68 @@ def _open_for(batches, project):
     return next(((bid, b) for bid, b in open_batches(batches).items() if b.get('project') == project), (None, None))
 
 
+UNRESOLVED_FILE = 'unresolved.json'
+UNRESOLVED_TITLE = 'Reanudaciones sin proyecto'
+
+
+def complete_entries():
+    """Fill the folder, project and title that pending entries lack (a session without a process had none, and an
+    entry written before the app's record was read still has none) from the app record, without touching the rest of
+    the entry. Returns the number of entries completed. Needs no ask-queue."""
+    stopped = cost.supervisor_module('stopped')
+    done = 0
+    with ledger._lock():
+        pending = ledger._read_json('pending.json', {})
+        rows = None
+        for target, entry in pending.items():
+            if not isinstance(entry, dict) or (entry.get('project') and entry.get('cwd')):
+                continue
+            if rows is None:
+                rows = list(stopped.cold_wake.registry_rows())
+            _, cwd, title = stopped.identity(target, stopped.cold_wake.matching(rows, [target]))
+            name, root = cost.project_of_cwd(cwd)
+            fresh = {'project': name or entry.get('project'),
+                     'cwd': entry.get('cwd') or root or cwd,
+                     'title': entry.get('title') or title}
+            if any(fresh[key] != entry.get(key) for key in fresh):
+                entry.update({key: value for key, value in fresh.items() if value})
+                done += 1
+        if done:
+            ledger._write_json('pending.json', pending)
+    return done
+
+
+def _note_unresolved(targets, now, cfg):
+    """Name, once, the sessions that wait for his yes but cannot be asked about (no project or no folder to put the
+    question in): one line in the supervision's log and one desktop notice for the ones not named before. A session
+    that gets placed later leaves the list, and is named again if it falls back in."""
+    util = cost.supervisor_module('util')
+    with ledger._lock():
+        known = ledger._read_json(UNRESOLVED_FILE, {})
+        known = {t: v for t, v in known.items() if t in targets and isinstance(v, dict)}
+        fresh = [t for t in targets if t not in known]
+        for target in fresh:
+            known[target] = {'at': now, 'notified': False}
+        retry = [t for t, v in known.items() if not v.get('notified')]
+        ledger._write_json(UNRESOLVED_FILE, known)
+    if fresh:
+        try:
+            util.hook_log('resume-approval.log', f"no project to ask in for {len(fresh)} session(s) waiting for approval: "
+                                                 + ', '.join(fresh))
+        except OSError:
+            pass
+    if retry and cfg.get('notify', True):
+        text = (f"{_sessions(len(retry))} esperando aprobación de las que no se sabe el proyecto, y no se les puede "
+                f"preguntar: {', '.join(retry)}. `resume-approval list` las muestra.")
+        if notify(UNRESOLVED_TITLE, text):
+            with ledger._lock():
+                known = ledger._read_json(UNRESOLVED_FILE, {})
+                for target in retry:
+                    if isinstance(known.get(target), dict):
+                        known[target]['notified'] = True
+                ledger._write_json(UNRESOLVED_FILE, known)
+
+
 def sync(now=None, cfg=None):
     """Bring the open batches in line with the pending entries (idempotent, safe to call from any tick). Returns
     {'enabled', 'batches': [{id, project, targets, status, new, queued}]}; with the piece off it does nothing."""
@@ -167,7 +234,9 @@ def sync(now=None, cfg=None):
     if not cfg['enabled']:
         return {'enabled': False, 'batches': []}
     now = cost.now_of(now)
+    complete_entries()
     pending = {t: e for t, e in ledger.pending().items() if isinstance(e, dict)}
+    unresolved = []
     by_project = {}
     for target, entry in sorted(pending.items()):
         by_project.setdefault(entry.get('project') or '?', []).append(entry)
@@ -196,7 +265,8 @@ def sync(now=None, cfg=None):
             continue
         view = figures(targets, now, cfg)
         if not cwd:
-            report.append({'id': None, 'project': project, 'targets': targets, 'status': 'unqueued', 'new': False,
+            unresolved.extend(targets)
+            report.append({'id': None, 'project': project, 'targets': targets, 'status': 'unresolved', 'new': False,
                            'queued': False})
             continue
         queued = _ask_queue('add', '--project', cwd, '--question', question_text(project, targets, view),
@@ -230,6 +300,7 @@ def sync(now=None, cfg=None):
         stored = _batches()
         stored.update(batches)
         ledger._write_json('batches.json', stored)
+    _note_unresolved(unresolved, now, cfg)
     for project, item_id, view, has_session in notices:
         if cfg.get('notify', True):
             where = f'en «{cost.supervisor_module("settings").questions_title(project)}»' if has_session \

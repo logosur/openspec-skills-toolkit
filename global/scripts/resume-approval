@@ -397,7 +397,8 @@ def build_parser():
 
 def main(argv=None):
     args = build_parser().parse_args(argv)
-    return args.func(args)
+    with cost.records_scope():   # one reading of the call records for everything the command asks
+        return args.func(args)
 
 
 if __name__ == '__main__':
