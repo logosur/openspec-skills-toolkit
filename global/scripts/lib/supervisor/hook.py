@@ -212,6 +212,13 @@ def _hook_decide(raw):
         picked = recycle_hook.session_start_context(owner, local, payload)
         if picked:
             return recycle_hook.additional_context(head + picked)
+        if payload.get('source') in ('compact', 'resume'):
+            try:
+                summary = brief.resume(owner)
+                if summary:
+                    head += summary + '\n'
+            except (Exception, SystemExit):
+                util.hook_log('hook-errors.log', 'session brief unavailable')
         if payload.get('source') == 'compact':  # the skill core is still whole in the context: do not load it twice
             context = (head + f'El contexto se ha compactado: la vigilancia anterior ya no existe, pero el núcleo de la '
                        f'skill supervisa-sesiones sigue entero en tu contexto, así que no la vuelvas a invocar. Rearma '
@@ -227,11 +234,6 @@ def _hook_decide(raw):
                        f'antes de nada, vuelve a invocar la skill supervisa-sesiones, rearma supervisor-lock wait --owner '
                        f'{local} en segundo plano y haz un tick. Del registro, lee solo las secciones de estado, nunca el '
                        f'fichero entero.')
-        if payload.get('source') in ('compact', 'resume'):
-            try:
-                context += brief.resume(owner)
-            except (Exception, SystemExit):
-                util.hook_log('hook-errors.log', 'session brief unavailable')
         return json.dumps({'hookSpecificOutput': {'hookEventName': 'SessionStart', 'additionalContext': context}})
     if event == 'Stop' and not payload.get('stop_hook_active'):
         # text-only check: only skill files, global rules or config ask for a skill reload; script-only changes are
