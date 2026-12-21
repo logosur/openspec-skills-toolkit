@@ -24,8 +24,8 @@ para que el trabajo pedido llegue hasta donde está autorizado, sin que una duda
    cuentas, borrar, reescribir historia, mensajes a terceros, permisos.
 5. **Las preguntas, juntas al final**, en la sesión de preguntas. Antes solo se adelantan tres cosas: un rumbo radical
    que los tres miembros del panel voten como tal, con su coste (`ask-queue add --radical --cost …`), la **tanda
-   parcial** de las preguntas que bloquean trabajo (`ASKDUE`, `ask-queue list --due`; F5) y el lote de **reanudaciones
-   caras** (`reference/f5-decisiones.md`). Nada espera «su respuesta» si no se le ha preguntado.
+   parcial** de las que bloquean trabajo (`ASKDUE`, `ask-queue list --due`) y las **reanudaciones caras** (F5).
+   Nada espera «su respuesta» si no se le ha preguntado.
 
 ## Nunca parada: el trabajo sale de lo escrito
 
