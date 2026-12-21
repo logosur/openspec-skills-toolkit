@@ -2018,7 +2018,7 @@ def _cgroup_rel(line, root):
 
 
 def _app_proc_table(proc):
-    """{pid: {'cgroup', 'ppid', 'start', 'argv0', 'exe', 'typed'}} of the processes of this uid under the /proc at
+    """{pid: {'cgroup', 'ppid', 'start', 'comm', 'argv0', 'exe', 'typed'}} of the processes of this uid under the /proc at
     `proc` that can be read: one pass, the only /proc scan `app_cgroups` makes."""
     table = {}
     uid = os.getuid()
@@ -2046,6 +2046,7 @@ def _app_proc_table(proc):
             continue
         if rest[0] in (b'Z', b'X'):
             continue
+        comm = stat[stat.index(b'(') + 1:stat.rindex(b')')].decode('utf-8', 'replace')
         argv = [part.decode('utf-8', 'replace') for part in
                 (_read_bytes(os.path.join(base, 'cmdline')) or b'').split(b'\0') if part]
         if len(argv) == 1 and re.search(r'\s', argv[0]):   # a title the process rewrote (Chromium helpers)
@@ -2059,7 +2060,7 @@ def _app_proc_table(proc):
             exe = ''
         table[int(name)] = {
             'cgroup': next((c for c in cgroup.decode('utf-8', 'replace').splitlines() if c.startswith('0::')), ''),
-            'ppid': ppid, 'start': start,
+            'ppid': ppid, 'start': start, 'comm': comm,
             'argv0': os.path.basename(argv[0]) if argv else '',
             'exe': os.path.basename(exe.replace(' (deleted)', '')),
             'typed': any(part.startswith('--type=') for part in argv)}
@@ -3152,6 +3153,314 @@ def cmd_oom_avoid(args):
     print(f'Trabajos en marcha en su scope ahora: {len(data["jobs_running"])}'
           + (f' (y {waiting} unidad(es) esperando turno, que no cuentan)' if waiting > 0 else '') + '.')
     return 0
+
+
+# --------------------------------------------------------------------------------------------------------
+# Session scopes (`session-scope`, config `session_scopes`, default false): each session of the app in a scope of its
+# own, so that systemd-oomd sees one candidate per session instead of the whole app (design D2, D3, D4)
+# --------------------------------------------------------------------------------------------------------
+SESSION_SCOPE_FILE = 'session-scopes.json'
+SESSION_SCOPE_LOCK = 'session-scopes.lock'
+SESSION_SCOPE_LOG = 'session-scope.log'
+SESSION_SCOPE_LOG_MAX = 256 * 1024
+SESSION_SCOPE_PREFIX = 'claude-session-'
+SESSION_SCOPE_RE = re.compile(r'^claude-session-[A-Za-z0-9_.-]+\.scope$')
+SESSION_SCOPE_TIMEOUT_S = 4.0       # the whole move; the hook that calls it has 5 s
+SESSION_SCOPE_LOCK_WAIT_S = 2.0
+SESSION_SCOPE_MAX_PIDS = 2000
+
+
+def busctl_bin():
+    return os.environ.get('HEAVY_JOB_BUSCTL') or shutil.which('busctl') or 'busctl'
+
+
+def session_scope_timeout():
+    """Seconds the whole move may take: 4, or $HEAVY_JOB_SESSION_SCOPE_TIMEOUT (tests)."""
+    try:
+        value = float(os.environ.get('HEAVY_JOB_SESSION_SCOPE_TIMEOUT') or SESSION_SCOPE_TIMEOUT_S)
+    except ValueError:
+        return SESSION_SCOPE_TIMEOUT_S
+    return value if value > 0 else SESSION_SCOPE_TIMEOUT_S
+
+
+def session_scope_log(text):
+    """One line in `session-scope.log` of the state directory (a move, a failure, a stop). Never raises."""
+    try:
+        path = os.path.join(state_dir(), SESSION_SCOPE_LOG)
+        try:
+            if os.path.getsize(path) > SESSION_SCOPE_LOG_MAX:
+                os.replace(path, path + '.1')
+        except OSError:
+            pass
+        with open(path, 'a') as handle:
+            handle.write(f'{time.strftime("%Y-%m-%dT%H:%M:%S%z")} {" ".join(str(text).split())}\n')
+    except OSError:
+        pass
+
+
+class SessionScopeLock:
+    """The lock of `session-scopes.json` (flock on its own file, so a crash never leaves it held). `acquired` is False
+    when another process kept it for longer than `wait` seconds: the caller then does nothing (fail open)."""
+
+    def __init__(self, wait=SESSION_SCOPE_LOCK_WAIT_S):
+        self.wait, self.handle, self.acquired = wait, None, False
+
+    def __enter__(self):
+        try:
+            self.handle = open(os.path.join(state_dir(), SESSION_SCOPE_LOCK), 'a')
+        except OSError:
+            return self
+        deadline = time.monotonic() + self.wait
+        while True:
+            try:
+                fcntl.flock(self.handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                self.acquired = True
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.05)
+        return self
+
+    def __exit__(self, *exc):
+        if self.handle:
+            self.handle.close()
+        return False
+
+
+def session_scope_records():
+    """The recorded scopes, a list of dicts (`session-scopes.json`, {"scopes": [...]}); [] when the file is missing or
+    unreadable: a broken record never stops a move, it is rewritten by the next one."""
+    try:
+        with open(os.path.join(state_dir(), SESSION_SCOPE_FILE)) as handle:
+            data = json.load(handle)
+    except (OSError, ValueError):
+        return []
+    items = data.get('scopes') if isinstance(data, dict) else data
+    return [item for item in items if isinstance(item, dict) and isinstance(item.get('unit'), str)] \
+        if isinstance(items, list) else []
+
+
+def session_scope_save(records):
+    """Write the records atomically; the file is removed when nothing is recorded (off leaves no trace)."""
+    path = os.path.join(state_dir(), SESSION_SCOPE_FILE)
+    if not records:
+        try:
+            os.remove(path)
+        except OSError:
+            pass
+        return
+    tmp = f'{path}.{os.getpid()}.tmp'
+    with open(tmp, 'w') as handle:
+        json.dump({'scopes': records}, handle, indent=1, sort_keys=True)
+    os.replace(tmp, path)
+
+
+def proc_is_named(proc, names):
+    """True when the process' executable, `argv[0]` or kernel name (all base names) is one of `names`."""
+    return proc['exe'] in names or proc['argv0'] in names or proc.get('comm') in names
+
+
+def live_app_main(table, names=None):
+    """(pid, start) of the live app's main process: the newest process named in `app_process_names` without `--type=`
+    (the same rule as `app_cgroups`), or None."""
+    names = set(names or app_process_names())
+    mains = [pid for pid, p in table.items() if proc_is_named(p, names) and not p['typed']]
+    if not mains:
+        return None
+    pid = max(mains, key=lambda item: table[item]['start'])
+    return pid, table[pid]['start']
+
+
+def session_scope_adopt(unit, pids, memory_high=None, timeout=None):
+    """Ask the user manager for the transient scope `unit` in `app.slice` that adopts `pids` (the call of design D2,
+    `busctl --user call … StartTransientUnit`), with `MemoryHigh` (bytes) when given. Returns (True, '') or (False,
+    why). The reply is a job path: the processes arrive in the new cgroup a moment later, and one pid that does not
+    exist fails the whole call and creates nothing."""
+    props = 4 + (1 if memory_high else 0)
+    argv = [busctl_bin(), '--user', 'call', 'org.freedesktop.systemd1', '/org/freedesktop/systemd1',
+            'org.freedesktop.systemd1.Manager', 'StartTransientUnit', 'ssa(sv)a(sa(sv))', unit, 'fail', str(props),
+            'PIDs', 'au', str(len(pids)), *[str(pid) for pid in pids], 'Description', 's', 'claude-session',
+            'Slice', 's', 'app.slice']
+    if memory_high:
+        argv += ['MemoryHigh', 't', str(int(memory_high))]
+    argv += ['CollectMode', 's', 'inactive-or-failed', '0']
+    try:
+        result = subprocess.run(argv, capture_output=True, text=True, timeout=timeout or session_scope_timeout(),
+                                stdin=subprocess.DEVNULL)
+    except subprocess.TimeoutExpired:
+        return False, 'the user manager did not answer in time'
+    except OSError as err:
+        return False, f'busctl: {type(err).__name__}'
+    if result.returncode != 0:
+        why = (result.stderr or result.stdout).strip().splitlines()[-1:]
+        return False, f'refused: {" ".join(why)[:160] or "exit " + str(result.returncode)}'
+    return True, ''
+
+
+def session_scope_pids(table, cli, app_main, counted_rels, root, skip):
+    """The pids of one session to move, in order: its wrapper (the only process between the CLI and the app's main),
+    the CLI and every live descendant that lives in one of the app's counted cgroups. Never the app's own processes,
+    never `skip` (the hook that asks and its shell) and never what already lives in a cgroup of its own."""
+    app_names = set(app_process_names())
+    children = {}
+    for pid, proc in table.items():
+        children.setdefault(proc['ppid'], []).append(pid)
+    chosen = []
+
+    def movable(pid):
+        proc = table.get(pid)
+        return bool(proc) and pid != app_main and pid not in skip and not proc_is_named(proc, app_names) \
+            and _cgroup_rel(proc['cgroup'], root) in counted_rels
+
+    parent = table[cli]['ppid']
+    if parent != app_main and parent in table and table[parent]['ppid'] == app_main and movable(parent):
+        chosen.append(parent)
+    chosen.append(cli)
+    stack, seen = [cli], {cli}
+    while stack:
+        for pid in sorted(children.get(stack.pop(), ())):
+            if pid in seen:
+                continue
+            seen.add(pid)
+            stack.append(pid)
+            if movable(pid) and len(chosen) < SESSION_SCOPE_MAX_PIDS:
+                chosen.append(pid)
+    return chosen
+
+
+def session_scope_ceiling(settings):
+    """`MemoryHigh` in bytes for a new session scope (a share of the RAM, design D4), or None without a ceiling or
+    without a RAM reading."""
+    pct = session_memory_pct(settings['session_memory_high'])
+    total = read_meminfo().get('MemTotal')
+    if pct is None or not total:
+        return None
+    return int(total * 1024 * pct / 100) or None
+
+
+def session_scope_move(pid, session):
+    """Move the session whose process tree contains `pid` into a scope of its own. Returns a short word (`off`,
+    `noop`, `moved`, `failed`) and never raises: a failure leaves the session where it was."""
+    settings = session_settings()
+    if not settings['session_scopes']:
+        return 'off'
+    try:
+        return _session_scope_move(int(pid), session or '', settings)
+    except Exception as err:   # fail open, always
+        session_scope_log(f'failed session {(session or "?")[:12]}: {type(err).__name__}')
+        return 'failed'
+
+
+def _session_scope_move(pid, session, settings):
+    short = (session or 'unknown')[:12]
+    root = user_service_cgroup()
+    if not root:
+        return 'noop'
+    table = _app_proc_table(proc_root())
+    names = set(settings['session_process_names'])
+    cli, hops = pid, 0
+    while cli in table and not proc_is_named(table[cli], names) and hops < 64:
+        cli, hops = table[cli]['ppid'], hops + 1
+    if cli not in table or not proc_is_named(table[cli], names):
+        return 'noop'                      # a hook run by hand, or a process of no session
+    rel = _cgroup_rel(table[cli]['cgroup'], root) or ''
+    base = os.path.basename(rel)
+    if base.startswith(SESSION_SCOPE_PREFIX) and base.endswith('.scope'):
+        return 'noop'                      # resume, clear and compact fire again: already moved
+    counted = {g['rel'] for g in app_cgroups(root, proc_root()) if g['role'] in ('main', 'helpers')}
+    if rel not in counted:
+        return 'noop'                      # a terminal session, the cloud, another tool: not the app's
+    main = live_app_main(table)
+    if main is None:
+        session_scope_log(f'failed session {short}: the app\'s main process was not found')
+        return 'failed'
+    skip, chain = {os.getpid(), pid}, os.getpid()
+    while chain in table and chain != cli and len(skip) < 64:     # this process, the hook and its shell
+        chain = table[chain]['ppid']
+        skip.add(chain)
+    skip.discard(cli)
+    started = time.monotonic()
+    ceiling = session_scope_ceiling(settings)
+    with SessionScopeLock() as lock:
+        if not lock.acquired:
+            session_scope_log(f'failed session {short}: the record is busy')
+            return 'failed'
+        records = session_scope_records()
+        if any(r.get('cli_pid') == cli and r.get('cli_start') == table[cli]['start'] for r in records):
+            return 'noop'                  # the move is asynchronous: /proc still shows the old cgroup for a moment
+        unit = f'{SESSION_SCOPE_PREFIX}{re.sub(r"[^A-Za-z0-9_.-]", "-", short)}-{int(time.time())}.scope'
+        pids = session_scope_pids(table, cli, main[0], counted, root, skip)
+        why = 'the user manager did not answer in time'
+        for attempt in (1, 2):
+            left = session_scope_timeout() - (time.monotonic() - started)
+            if left <= 0:
+                break
+            ok, why = session_scope_adopt(unit, pids, ceiling, timeout=left)
+            if ok:
+                records.append({'unit': unit, 'session': session, 'cli_pid': cli, 'cli_start': table[cli]['start'],
+                                'app_main_pid': main[0], 'app_main_start': main[1], 'created': round(time.time(), 1),
+                                'memory_high': ceiling, 'pids': len(pids)})
+                session_scope_save(records)
+                session_scope_log(f'moved session {short} cli={cli} pids={len(pids)} unit={unit}')
+                return 'moved'
+            # one pid that vanished fails the whole call and creates nothing: retry once with those that still exist
+            table = _app_proc_table(proc_root())
+            if attempt == 2 or cli not in table:
+                break
+            again = session_scope_pids(table, cli, main[0], counted, root, skip)
+            if len(again) >= len(pids):
+                break
+            pids = again
+        session_scope_log(f'failed session {short}: {why}')
+        return 'failed'
+
+
+def session_scope_state(record, table, root):
+    """What `--list` shows for one record: alive (its CLI is the same process), moved (the CLI's cgroup is the unit),
+    size and pressure of the unit's cgroup."""
+    cli = table.get(record.get('cli_pid'))
+    alive = bool(cli) and cli['start'] == record.get('cli_start')
+    rel = _cgroup_rel(cli['cgroup'], root) if alive and root else None
+    path = next(iter(glob.glob(os.path.join(root, '*', record['unit']))), None) if root else None
+    pressure = parse_pressure_file(os.path.join(path, 'memory.pressure')) if path else None
+    return {'unit': record['unit'], 'session': record.get('session'), 'cli_pid': record.get('cli_pid'),
+            'app_main_pid': record.get('app_main_pid'), 'created': record.get('created'), 'alive': alive,
+            'moved': bool(rel) and os.path.basename(rel) == record['unit'], 'memory_high': record.get('memory_high'),
+            'current_kib': (_cgroup_int(path, 'memory.current') or 0) // 1024 if path else None,
+            'pressure_some_avg10': pressure['some']['avg10'] if pressure else None}
+
+
+def cmd_session_scope(args):
+    if sum([bool(args.pid), bool(args.list), bool(args.reap)]) != 1 or (args.pid and not args.session):
+        print('heavy-job: session-scope: una sola acción: --pid P --session ID, --list o --reap', file=sys.stderr)
+        return 2
+    if args.pid:
+        session_scope_move(args.pid, args.session)
+        return 0                                 # always: a session never fails to start because of this
+    if args.reap:
+        return cmd_session_scope_reap(args)
+    root = user_service_cgroup()
+    table = _app_proc_table(proc_root())
+    rows = [session_scope_state(record, table, root) for record in session_scope_records()]
+    enabled = session_settings()['session_scopes']
+    if args.json:
+        print(json.dumps({'enabled': enabled, 'scopes': rows}, indent=2))
+        return 0
+    if not rows:
+        print('No hay scopes de sesión registrados' + ('.' if enabled else ' (session_scopes está desactivado, el valor por defecto).'))
+        return 0
+    for row in rows:
+        size = f', {gib(row["current_kib"])}' if row['current_kib'] is not None else ''
+        pressure = f', presión {row["pressure_some_avg10"]:g} %' if row['pressure_some_avg10'] is not None else ''
+        ceiling = f', tope {gib(row["memory_high"] // 1024)}' if row['memory_high'] else ''
+        print(f'{row["unit"]}: sesión {(row["session"] or "?")[:12]}, {"viva" if row["alive"] else "terminada"}'
+              f'{"" if row["moved"] or not row["alive"] else " (aún no se ve en el scope)"}{size}{pressure}{ceiling}')
+    return 0
+
+
+def cmd_session_scope_reap(args):
+    return 0   # task 2.3
 
 
 def pool_state(spec):
@@ -4752,12 +5061,21 @@ def stack_need_pct():
 SESSION_SETTING_DEFAULTS = {'session_scopes': False, 'session_process_names': ['claude'], 'session_memory_high': None,
                             'oom_avoid_mode': 'jobs'}
 OOM_AVOID_MODES = ('jobs', 'app')
+SESSION_PCT_RE = re.compile(r'^([0-9]{1,3}(?:\.[0-9]+)?)%$')
+
+
+def session_memory_pct(value):
+    """The share of the RAM (0 < pct <= 100) a `session_memory_high` string such as `"25%"` names, else None: a size
+    (`"4G"`), `infinity`, 0 and anything above 100 are not a percentage (design D4)."""
+    match = SESSION_PCT_RE.match(value) if isinstance(value, str) else None
+    pct = float(match.group(1)) if match else 0.0
+    return pct if 0 < pct <= 100 else None
 
 
 def session_settings():
     """The session-scope and oom-preference keys of the `heavy-job` config piece, each checked: `session_scopes`
     (bool, false), `session_process_names` (a list of process names, `["claude"]`), `session_memory_high` (null for no
-    ceiling, else a size or a percentage of the RAM such as `"25%"`) and `oom_avoid_mode` (`jobs` or `app`). A wrong
+    ceiling, else a percentage of the RAM such as `"25%"`) and `oom_avoid_mode` (`jobs` or `app`). A wrong
     value keeps its default with one stderr line per process, so the defaults change nothing."""
     raw = _load_raw_config('heavy-job')
     raw = raw if isinstance(raw, dict) else {}
@@ -4772,7 +5090,7 @@ def session_settings():
         elif key == 'session_process_names':
             ok = isinstance(value, list) and bool(value) and all(isinstance(v, str) and v.strip() for v in value)
         elif key == 'session_memory_high':
-            ok = value is None or (isinstance(value, str) and bool(MEMORY_HIGH_RE.match(value)))
+            ok = value is None or session_memory_pct(value) is not None
         else:
             ok = value in OOM_AVOID_MODES and isinstance(value, str)
         if ok:
@@ -6509,6 +6827,20 @@ def build_parser():
     p.add_argument('action', choices=('status', 'apply', 'reset'), nargs='?', default='status')
     p.add_argument('--dry-run', action='store_true', help='imprimir las órdenes de systemctl sin ejecutarlas')
     p.add_argument('--json', action='store_true')
+    p = sub.add_parser('session-scope', help='cada sesión de la app en un scope propio (session_scopes, desactivado por defecto)',
+                       description='Mueve el wrapper, la CLI y los procesos descendientes de una sesión de la app a un '
+                                   'scope transitorio `claude-session-<id>-<epoch>.scope` en app.slice, para que '
+                                   'systemd-oomd vea un candidato por sesión. Con session_scopes en false (el valor '
+                                   'por defecto) no hace nada. `--pid` sale siempre con 0 y no imprime nada: un '
+                                   'fallo deja la sesión donde estaba y escribe una línea en session-scope.log.')
+    p.add_argument('--pid', type=int, help='un proceso de la sesión (el padre del hook): se sube hasta su CLI')
+    p.add_argument('--session', help='id de la sesión (los 12 primeros caracteres dan nombre al scope)')
+    p.add_argument('--list', action='store_true', help='los scopes registrados, con su tamaño y su presión')
+    p.add_argument('--reap', action='store_true',
+                   help='parar por su nombre exacto los scopes registrados de una instancia muerta de la app y olvidar '
+                        'los de una CLI que ya no existe; solo unidades que esta herramienta registró')
+    p.add_argument('--dry-run', action='store_true', help='con --reap: imprimir lo que pararía, sin pararlo')
+    p.add_argument('--json', action='store_true')
     sub.add_parser('sample', help='anotar una muestra de memoria (lo hace el watchdog en cada pasada); sale con 0')
     p = sub.add_parser('samples', help='resumir las muestras de memoria: presión y tamaño de la app por sesiones')
     p.add_argument('--hours', type=float, default=DEFAULT_SAMPLES_HOURS, help='ventana en horas (0: todas)')
@@ -6559,14 +6891,14 @@ def main(argv=None):
     if args.command == 'run' and args.resumable and not args.detach:
         parser.error('run: --resumable solo vale con --detach (un trabajo atado a una sesión no puede re-encolarse)')
     if args.command in ('status', 'scan', 'memory', 'wait', 'logs', 'stop', 'jobs', 'report', '_detached', 'sample',
-                        'samples', 'oom-avoid', 'wake-admit', 'wakes', GUARD_COMMAND) and args.cmd:
+                        'samples', 'oom-avoid', 'wake-admit', 'wakes', 'session-scope', GUARD_COMMAND) and args.cmd:
         parser.error(f'{args.command}: no admite comando')
     if args.command == 'priority' and args.cmd:
         parser.error('priority: no admite comando')
     handlers = {'run': cmd_run, 'hold': cmd_hold, 'status': cmd_status, 'scan': cmd_scan, 'classify': cmd_classify,
                 'priority': cmd_priority, 'memory': cmd_memory, 'wait': cmd_wait, 'logs': cmd_logs, 'stop': cmd_stop, 'jobs': cmd_jobs,
                 'report': cmd_report,
-                'sample': cmd_sample, 'samples': cmd_samples, 'oom-avoid': cmd_oom_avoid,
+                'sample': cmd_sample, 'samples': cmd_samples, 'oom-avoid': cmd_oom_avoid, 'session-scope': cmd_session_scope,
                 'wake-admit': cmd_wake_admit, 'wakes': cmd_wakes,
                 '_detached': cmd_detached_runner, GUARD_COMMAND: cmd_guard}
     try:

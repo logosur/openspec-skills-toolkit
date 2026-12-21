@@ -11,7 +11,7 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 
 ## 0. Feasibility, before any code
 
-- [ ] 0.1 **H1 — a live session can be moved and still works.** In a turn the developer began, the parent opens one
+- [x] 0.1 **H1 — a live session can be moved and still works.** In a turn the developer began, the parent opens one
   throwaway session titled `scope-probe-1` in a scratch folder outside any project (no lock, no supervision sees it),
   waits for it to answer once, lists its wrapper, CLI and MCP pids, and moves exactly those into a throwaway scope with
   the `StartTransientUnit` call of task 0.3. Then: send it one message that makes it call one MCP tool and one Bash

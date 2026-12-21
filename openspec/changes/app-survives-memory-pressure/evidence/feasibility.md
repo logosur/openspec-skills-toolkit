@@ -51,6 +51,47 @@ The last `0` is the empty `aux` array of the signature. Reply: `o "/org/freedesk
 5. **`fail` as the mode** makes a second call with the same name an error instead of a replacement, so a repeated hook
    cannot move a session twice into two scopes.
 
+## 0.1 — a live session adopted into a scope keeps working (DONE, 2026-12-21)
+
+Done by hand, on 2026-12-21, on one real throwaway session of the app. Nothing of a project, a supervisor or another
+session was touched. As in 0.3, no pid, unit suffix, account, session id or path of the machine is written here.
+
+**Setup.** One throwaway session opened in a scratch folder outside any project (no supervision lock sees it). It
+answered once. It had four processes: the per-session wrapper, the CLI and two MCP servers, all in the app's main scope
+(`app.slice/app-<desktop id>-<pid>.scope`).
+
+**The move.** The four pids were adopted with the call of 0.3 (`StartTransientUnit`, `Slice=app.slice`,
+`MemoryHigh=4294967296`, `CollectMode=inactive-or-failed`): exit 0, the unit `active`, and two seconds later all four
+pids were listed in the new scope.
+
+**Seen.**
+
+| Check | Result |
+|---|---|
+| A message sent about one minute after the move, asking for one Bash command and one MCP tool | the session answered; both calls worked |
+| `/proc/self/cgroup` printed by the Bash command's child | the new scope: a process started after the move inherits it |
+| The four processes and the unit, eleven minutes after the move | all four alive and still in the scope, unit `active` |
+| `memory.current` of the new scope | about 11 MB: only what is charged after the move; what the old cgroup already held stays charged there |
+| The session archived in the app | seconds later the four processes were gone and the scope had disappeared by itself: `ActiveState=inactive`, no cgroup directory, and `systemctl --user stop <unit>` answered «not loaded» (exit 5). Nobody stopped the scope by hand |
+
+**Consequences for D2.**
+
+1. **D2 goes ahead.** The moved session answers, its MCP and Bash tools work, its processes stay in the scope for at
+   least eleven minutes and the app does not move them back. H1 holds for this case.
+2. **The move should happen as early as possible** (the `SessionStart` hook), because memory already charged to the old
+   cgroup is not moved: only new pages are charged to the new one. A ceiling (`MemoryHigh`) therefore does not count
+   what the session allocated before the move, and the size shown for the scope is a lower bound.
+3. **The app's own cleanup works with a moved session** (observed for archive): the app ends the processes, the scope
+   becomes empty and `CollectMode=inactive-or-failed` removes the unit with nobody calling `stop`. Not observed: closing
+   a session without archiving it, and the app dying with a moved session alive.
+4. **`--reap` must treat «not loaded» as already done** (exit 5, or the words «not loaded» in the answer): the record is
+   forgotten without an error, because a scope can vanish before the reaper arrives.
+5. **A record of an archived session outlives its scope**: it is forgotten when its CLI is gone, not when someone stops
+   a unit.
+
+**Not observed.** A session under real memory pressure (none is generated, by rule), and a session moved in the middle of
+a turn (this one was idle). Both stay open and are judged from the samples (D10) once the owner turns the option on.
+
 ## 0.5 — see `design.md` D7, «The claim window of a resume»
 
 ## 0.2 — what lives in a `leftover` cgroup today (read-only; PART 1 of 2 DONE)
