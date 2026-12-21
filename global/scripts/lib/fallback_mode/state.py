@@ -14,11 +14,11 @@ from . import paths
 
 # The per-provider maps of a chain of providers: written only while they hold something, so that a single provider's
 # state file is exactly what it always was.
-CHAIN_FIELDS = ('provider_oks', 'provider_latches', 'provider_streaks')
+CHAIN_FIELDS = ('provider_oks', 'provider_latches', 'provider_streaks', 'engine_versions')
 STATE_FIELDS = ('mode', 'episode', 'since', 'reason', 'entered_key', 'reading_at', 'reading_source', 'reading_summary',
                 'usage', 'extra', 'trusted', 'problem',
                 'provider_ok', 'provider_notified_episode', 'provider_latch', 'run_fail_streak', 'forced',
-                'provider_oks', 'provider_latches', 'provider_streaks', 'written_at')
+                'provider_oks', 'provider_latches', 'provider_streaks', 'engine_versions', 'written_at')
 LATCH_REASONS = ('credit_refused', 'failed_runs')   # why no reserve run starts: the provider refused for credit, or
 # its runs kept failing and it has no health URL to ask
 DEFAULT_PROVIDER = 'default'   # the provider whose latch, failure streak and health live in the original fields

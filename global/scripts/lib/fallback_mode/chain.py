@@ -8,6 +8,8 @@ credential files (read to see whether they resolve, never kept) and from the sta
 A provider's `status`:
     not_configured  no base URL or no model
     no_base_url     `auth.base_url_env` names a variable that gives no usable URL (missing, empty, not a URL): skipped
+    no_engine       the engine cannot serve: an engine or wire the module does not know, `opencode` in the single
+                    `provider` setting, or no opencode binary (`config.engine_problem`): skipped, like not_configured
     no_credential   `auth` names a file that is missing, empty or unreadable (only in a `providers` chain): skipped
     latched         out of credit (or failed runs), waiting for its retry time
     credential_rejected  set by `mark_rejected` only: it rejected the credential of the run in hand, so that run does
@@ -59,6 +61,8 @@ def states(cfg: dict, stored: dict, now: float) -> list[dict]:
             entry['status'], entry['why'] = 'no_base_url', info['problem']
         elif not info['url']:
             entry['status'] = 'not_configured'
+        elif C.engine_problem(provider, explicit):
+            entry['status'], entry['why'] = 'no_engine', C.engine_problem(provider, explicit)
         elif explicit and token_problem(provider):
             entry['status'], entry['why'] = 'no_credential', token_problem(provider)
         elif entry['phase'] == 'waiting':
@@ -93,7 +97,7 @@ def waiting(entries: list[dict]) -> bool:
     """True when the work waits for a provider's credit: every provider is latched, or cannot be used for want of a
     configuration or a credential, and at least one is latched."""
     return (any(entry['status'] == 'latched' for entry in entries)
-            and all(entry['status'] in ('latched', 'no_credential', 'no_base_url', 'not_configured')
+            and all(entry['status'] in ('latched', 'no_credential', 'no_base_url', 'no_engine', 'not_configured')
                     for entry in entries))
 
 
@@ -103,7 +107,7 @@ def credential_blocked(entries: list[dict]) -> bool:
     that is merely out of credit or not answering never makes a run end this way: the work waits for it."""
     refused = ('no_credential', 'credential_rejected')
     return (any(entry['status'] in refused for entry in entries)
-            and all(entry['status'] in refused + ('no_base_url', 'not_configured') for entry in entries))
+            and all(entry['status'] in refused + ('no_base_url', 'no_engine', 'not_configured') for entry in entries))
 
 
 def pick(cfg: dict, stored: dict, now: float, run_id=None, exclude=()):
@@ -113,7 +117,7 @@ def pick(cfg: dict, stored: dict, now: float, run_id=None, exclude=()):
     judges the provider), unless excluded."""
     if not C.explicit(cfg):
         entry = states(cfg, stored, now)[0]
-        return None if entry['name'] in exclude else entry
+        return None if entry['name'] in exclude or entry['status'] == 'no_engine' else entry
     for entry in states(cfg, stored, now):
         if entry['name'] in exclude:
             continue
@@ -126,9 +130,10 @@ def pick(cfg: dict, stored: dict, now: float, run_id=None, exclude=()):
 
 def launchable(cfg: dict, stored: dict, now: float):
     """The provider an interactive session uses when none is named: the first that is configured, has its credential
-    and is not waiting out a latch (its health is the launcher's own business)."""
+    and is not waiting out a latch (its health is the launcher's own business). The Claude CLI is what a session opens,
+    so a provider of another engine (it serves queued runs only) is passed over."""
     for entry in states(cfg, stored, now):
-        if entry['status'] in ('ok', 'unknown', 'probe', 'down'):
+        if entry['status'] in ('ok', 'unknown', 'probe', 'down') and C.engine_of(entry['provider']) == C.DEFAULT_ENGINE:
             return entry
     return None
 
@@ -140,6 +145,8 @@ def describe(entry: dict, stamp) -> str:
         return 'ok' if status == 'ok' else 'ok (not probed yet)'
     if status == 'not_configured':
         return 'not configured'
+    if status == 'no_engine':
+        return 'no engine (skipped)'
     if status == 'no_credential':
         return 'no credential (skipped)'
     if status == 'no_base_url':
@@ -158,7 +165,7 @@ def summary_ok(cfg: dict, oks: dict, previous):
     """The one health value for the chain: True when some provider that can be used answers, False when some was
     probed and none answers, else `previous`."""
     seen = [oks[entry['name']] for entry in states(cfg, {'provider_oks': oks}, 0)
-            if entry['status'] not in ('not_configured', 'no_credential', 'no_base_url')
+            if entry['status'] not in ('not_configured', 'no_credential', 'no_base_url', 'no_engine')
             and isinstance(oks.get(entry['name']), bool)]
     if any(seen):
         return True

@@ -22,8 +22,10 @@ except ImportError:  # no helper, or one older than load_checked: the code's def
     def _load_checked(piece, defaults):
         return dict(defaults)
 
+import json
 import os
 import re
+import shutil
 
 from . import plan
 from . import redact as R
@@ -32,6 +34,12 @@ PIECE = 'fallback-mode'
 DEFAULT_PROVIDER = 'default'   # the name of the provider a config without `providers` has: the `provider` object
 PROVIDER_NAME = re.compile(r'[a-z0-9]+(?:-[a-z0-9]+)*')   # kebab-case, short
 PROVIDER_NAME_MAX = 32
+ENGINES = ('claude', 'opencode')
+DEFAULT_ENGINE = 'claude'
+WIRES = ('openai-compatible',)
+DEFAULT_WIRE = 'openai-compatible'
+OPENCODE_BINARY = 'opencode'
+OPENCODE_INSTALL_DIR = '~/.opencode/bin'   # where the client's own installer puts it
 
 DEFAULTS = {
     'enabled': False,
@@ -64,6 +72,22 @@ DEFAULTS = {
         'model_small': '',   # empty: the main model serves the small tier too
         'auth': {'token_file': '', 'token_env': '', 'base_url_env': ''},
         'start_wait_s': 4,
+        # The engine that serves a run (design D1 of fallback-opencode-engine): `claude` (the Claude CLI, as always) or
+        # `opencode` (a second engine for providers that speak the OpenAI-compatible wire; `providers` entries only).
+        # An engine or `wire` the module does not know is kept as written and the provider is `no_engine` with the
+        # reason (`engine_problem`): it is never served by the Claude CLI. The fields below apply to `opencode` only and
+        # are ignored for `claude`: `wire` (empty means `openai-compatible`, the only one), `limit` (the model's
+        # `context` window and `output` size in tokens, 0 when unknown), `start_s` (no output line at all within this
+        # many seconds stops the run), `stall_s` (no line for this long after the first one stops it), `binary` (the
+        # client's path; empty looks in `PATH` and then in the client's own install directory) and `ripgrep` (the path
+        # of the `rg` the sandbox gets; empty looks in `PATH`).
+        'engine': 'claude',
+        'wire': '',
+        'limit': {'context': 0, 'output': 0},
+        'start_s': 60,
+        'stall_s': 900,
+        'binary': '',
+        'ripgrep': '',
         # How the provider's refusal for lack of credit looks: an HTTP status in `statuses`, and, when
         # `body_regex` is not empty, a body that matches it (the CLI's error type or error text). 402 is provisional
         # (evidence/probes.md, 0.4). A provider that answers a spent quota with HTTP 429 and "usage limit reached":
@@ -156,7 +180,7 @@ DEFAULTS = {
 # Keys whose value must be above zero: a zero would stop the timer, empty every window or cap nothing.
 POSITIVE = ('threshold_pct', 'min_dwell_s', 'tick_interval_s', 'state_max_age_s', 'refusal_lookback_s',
             'refusal_grace_s', 'app_usage_max_age_s', 'handoff_max_calls')
-NESTED_POSITIVE = {'provider': ('start_wait_s',),
+NESTED_POSITIVE = {'provider': ('start_wait_s', 'start_s', 'stall_s'),
                    'runs': ('max_parallel', 'timeout_min', 'fail_streak', 'max_attempts', 'credit_retry_min',
                             'import_max_blob_mib', 'import_max_growth_mib', 'import_max_growth_entries',
                             'checkout_max_mib', 'checkout_max_entries', 'disk_max_mib', 'disk_min_free_mib',
@@ -211,6 +235,21 @@ def _percent_map(value, default: dict) -> dict:
     return out or _copy(default)
 
 
+def _provider_entry(item, default: dict, positive=()) -> dict:
+    """One provider object (the `provider` setting or an entry of `providers`) checked against `default`, with the
+    engine fields handled on their own: `engine` and `wire` that are not strings are kept as text and never replaced by
+    the default (a provider the module cannot serve is `no_engine`, not a Claude one), and the numbers of `limit` are
+    whole (a bad one is 0, unknown)."""
+    entry = _nested(item, default, positive)
+    if isinstance(item, dict):
+        for key in ('engine', 'wire'):
+            if key in item and not isinstance(item[key], str):
+                entry[key] = json.dumps(item[key])[:40]
+    entry['limit'] = {key: (v if isinstance(v, int) and not isinstance(v, bool) else 0)
+                      for key, v in entry['limit'].items()}
+    return entry
+
+
 def _providers(value) -> list[dict]:
     """The `providers` chain entry by entry, in list order: an item that is not an object, or whose `name` is not a
     short kebab-case string, or repeats an earlier name, is dropped; the fields of a kept item are checked like those
@@ -226,7 +265,7 @@ def _providers(value) -> list[dict]:
                 or name in seen:
             continue
         seen.add(name)
-        entry = _nested(item, DEFAULTS['provider'], NESTED_POSITIVE['provider'])
+        entry = _provider_entry(item, DEFAULTS['provider'], NESTED_POSITIVE['provider'])
         out.append(dict(entry, name=name))
     return out
 
@@ -253,6 +292,8 @@ def load() -> dict:
             cfg[key] = _percent_map(nested.get(key), default)
         elif key == 'providers':
             cfg[key] = _providers(nested.get(key))
+        elif key == 'provider':
+            cfg[key] = _provider_entry(nested.get(key), default, NESTED_POSITIVE[key])
         elif isinstance(default, dict):
             cfg[key] = _nested(nested.get(key), default, NESTED_POSITIVE.get(key, ()), NESTED_INTEGER.get(key, ()))
     if cfg['providers']:
@@ -325,15 +366,62 @@ def provider_model_set(provider: dict) -> bool:
     return bool((provider.get('model') or '').strip())
 
 
+def engine_of(provider: dict) -> str:
+    """The engine the entry names, as written: `claude` when it names none. Never a guess: an unknown name comes back
+    unchanged so that `engine_problem` can say what is wrong."""
+    value = provider.get('engine', DEFAULT_ENGINE) if isinstance(provider, dict) else DEFAULT_ENGINE
+    return value if isinstance(value, str) else DEFAULT_ENGINE
+
+
+def opencode_binary(provider: dict) -> tuple:
+    """(path, looked): the executable of the opencode client for `provider` and the places that were looked at. The
+    entry's `binary` is the only place looked at when it is set (a path that is wrong is a problem to report, not one
+    to hide by finding another copy); otherwise `PATH`, then the client's own install directory. Nothing is started."""
+    wanted = (provider.get('binary') or '').strip()
+    if wanted:
+        path = os.path.expanduser(wanted)
+        return (path if _executable(path) else None), [path]
+    found = shutil.which(OPENCODE_BINARY)
+    if found:
+        return found, ['PATH']
+    installed = os.path.join(os.path.expanduser(OPENCODE_INSTALL_DIR), OPENCODE_BINARY)
+    return (installed if _executable(installed) else None), ['PATH', installed]
+
+
+def _executable(path: str) -> bool:
+    return os.path.isfile(path) and os.access(path, os.X_OK)
+
+
+def engine_problem(provider: dict, explicit: bool = True):
+    """Why the engine of `provider` cannot serve a run, or None. `claude` never has one (the launcher judges the CLI).
+    For `opencode`: it belongs in `providers` (`explicit` is False for the single `provider` object), its `wire` is
+    supported, and its binary exists. Any other engine is unknown. The reason never holds a credential."""
+    engine = engine_of(provider)
+    if engine == DEFAULT_ENGINE:
+        return None
+    if engine not in ENGINES:
+        return f'unknown engine {engine!r} (the engines are {", ".join(ENGINES)})'
+    if not explicit:
+        return 'the opencode engine belongs in `providers`, not in the single `provider` setting'
+    wire = (provider.get('wire') or '').strip() or DEFAULT_WIRE
+    if wire not in WIRES:
+        return f'unsupported wire {wire!r} (the only one is {DEFAULT_WIRE})'
+    path, looked = opencode_binary(provider)
+    if path is None:
+        return 'the opencode binary was not found (looked at ' + ', '.join(looked) + ')'
+    return None
+
+
 ENV_NAME = re.compile(r'[A-Za-z_][A-Za-z0-9_]*')
 
 
-def normalize_base_url(url: str) -> tuple[str, bool]:
+def normalize_base_url(url: str, keep_v1: bool = False) -> tuple[str, bool]:
     """(url, trimmed): `url` without surrounding spaces and trailing slashes and, when it ends in `/v1`, without that
     segment (the CLI adds `/v1/messages` to ANTHROPIC_BASE_URL itself, so a base that already ends in `/v1`, the
-    address of an OpenAI-compatible API, would be asked at `/v1/v1/messages`). `trimmed` says the `/v1` was dropped."""
+    address of an OpenAI-compatible API, would be asked at `/v1/v1/messages`). `trimmed` says the `/v1` was dropped.
+    `keep_v1` leaves it: the opencode engine takes the prefix of `/chat/completions` as it is written."""
     url = (url or '').strip().rstrip('/')
-    if url.endswith('/v1'):
+    if url.endswith('/v1') and not keep_v1:
         return url[:-len('/v1')].rstrip('/'), True
     return url, False
 
@@ -362,11 +450,11 @@ def _variable_url(provider: dict, name: str):
     return value, None
 
 
-def base_url_info(provider: dict) -> dict:
+def base_url_info(provider: dict, keep_v1: bool = False) -> dict:
     """Where a provider's base URL comes from and what it is: `url` ('' when there is none), `source` ('variable' when
     `auth.base_url_env` is set, 'config' for `base_url`, '' for none), `variable` (the variable's name), `trimmed`
     (a `/v1` was dropped) and `problem` (why a variable that is named gave no URL, else None). The variable wins over
-    `base_url` and never falls back to it."""
+    `base_url` and never falls back to it. `keep_v1` is for the opencode engine (see `normalize_base_url`)."""
     auth = provider.get('auth') if isinstance(provider.get('auth'), dict) else {}
     name = (auth.get('base_url_env') or '').strip() if isinstance(auth.get('base_url_env'), str) else ''
     if name:
@@ -374,11 +462,17 @@ def base_url_info(provider: dict) -> dict:
         source = 'variable'
     else:
         raw, problem, source = (provider.get('base_url') or ''), None, 'config'
-    url, trimmed = normalize_base_url(raw) if raw else ('', False)
+    url, trimmed = normalize_base_url(raw, keep_v1) if raw else ('', False)
     if name and not url and not problem:
         problem = f'the variable {name} holds no URL'
     return {'url': url, 'source': source if (url or name) else '', 'variable': name, 'trimmed': trimmed,
             'problem': problem}
+
+
+def wire_base_url(provider: dict) -> str:
+    """The base URL of an opencode provider: the prefix of `/chat/completions`, normally ending in `/v1`, from the same
+    two sources as `provider_base_url` but with the `/v1` kept ('' when there is none)."""
+    return base_url_info(provider, keep_v1=True)['url']
 
 
 def provider_base_url(provider: dict) -> str:

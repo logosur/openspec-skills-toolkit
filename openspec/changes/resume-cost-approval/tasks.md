@@ -79,8 +79,8 @@ runs (`fallback-mode run add`), one task group per run, reviewed by the supervis
 ## 8. Verification and install
 
 - [ ] 8.1 Replay of F1 (D13): first-call total within ±15 % of the recorded cache writes, 5-hour percent in 55–95 %.
-- [ ] 8.2 Affected tests and full suite in the cloud; catalog validation.
-- [ ] 8.3 Integrate after `fix/cold-wake-budget`. Install in the order of D12: first the piece enabled in the private
+- [x] 8.2 Affected tests and full suite in the cloud; catalog validation.
+- [x] 8.3 Integrate after `fix/cold-wake-budget`. Install in the order of D12: first the piece enabled in the private
   override and `admit` wired into revive and the gate, then the rule and skill texts. Remove the interim drop-in and
   reload; check the environment and a dry run of `session-nudge` (R «…interim hold…»). Keep `revive_max_per_pass` and
   `low_cap_plans` unless he says otherwise.

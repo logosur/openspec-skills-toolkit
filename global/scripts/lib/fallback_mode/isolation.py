@@ -52,6 +52,10 @@ QUARANTINE_PREFIX = 'refs/fallback'
 # Paths the CLI loads as configuration: a new commit that touches one is never imported (design D17.3).
 CONFIG_DIRECTORIES = ('.claude',)
 CONFIG_NAMES = ('.mcp.json', 'claude.local.md')
+# What another engine loads as configuration, refused for the runs of that engine only (design D9 of
+# `fallback-opencode-engine`). A run of the Claude engine that adds one of these paths is imported as before.
+ENGINE_CONFIG_DIRECTORIES = {'opencode': ('.opencode',)}
+ENGINE_CONFIG_NAMES = {'opencode': ('opencode.json', 'opencode.jsonc')}
 # The project's own rules, read from the reviewed base commit for the run's system prompt (design D17.3).
 INSTRUCTION_MAX_BYTES = 256 * 1024
 INSTRUCTIONS_MAX_BYTES = 1024 * 1024
@@ -166,6 +170,10 @@ def prepare(run_id: str, data: dict, cfg: dict | None = None) -> dict:
     record = {'version': VERSION, 'run': run_id, 'common': common, 'git_dir': git_dir, 'worktree': work,
               'branch': branch, 'base': base, 'identity': list(identity), 'object_format': algorithm, 'root': root,
               'clone': clone, 'attempt': attempt_of(data)}
+    # What the import must know of the run's engine, never a credential: the engine and the provider's name.
+    engine = _engine_of(cfg)
+    if engine != 'claude':
+        record.update(engine=engine, provider=data.get('provider') or '')
     runs.write_json(record_path(run_id), record)
     try:
         # Objects and refs only: no file of the tree is written outside the sandbox (design D17.4).
@@ -185,6 +193,16 @@ def prepare(run_id: str, data: dict, cfg: dict | None = None) -> dict:
         destroy(record)
         raise IsolationError(f'cannot clone the branch of the run: {exc}') from None
     return record
+
+
+def _engine_of(cfg: dict | None) -> str:
+    """The engine of the provider `cfg` stands for (`claude` for a plain configuration or when it cannot be told)."""
+    try:
+        from . import config as C
+        provider = (cfg or {}).get('provider')
+        return C.engine_of(provider) if isinstance(provider, dict) else 'claude'
+    except Exception:
+        return 'claude'
 
 
 def checkout(record: dict, max_file_bytes: int) -> None:
@@ -418,6 +436,29 @@ def _export_git(record: dict, scratch: str, git_args: list[str], timeout: int = 
     return b''.join(out).decode(errors='replace').strip() if stdout is None else ''
 
 
+def drop_leftovers(record: dict) -> list[str]:
+    """Remove from the clone of a run of the opencode engine what a killed launcher left behind: the empty stand-ins it
+    lays over the engine's configuration paths (`.opencode`, `opencode.json`, `opencode.jsonc`) so that the client
+    cannot load the clone's own. Only an empty directory or an empty ordinary file, and only a path that the reviewed
+    base does not track: anything the run itself wrote there stays, and the import refuses it. The names removed."""
+    if record.get('engine') != 'opencode':
+        return []
+    gone = []
+    for name in ('.opencode', 'opencode.json', 'opencode.jsonc'):
+        path = os.path.join(record['clone'], name)
+        try:
+            mode = os.lstat(path).st_mode
+            empty = (not os.listdir(path)) if stat.S_ISDIR(mode) else (stat.S_ISREG(mode) and os.lstat(path).st_size == 0)
+            if not empty or G.git_output(['ls-tree', '--name-only', record['base'], '--', name],
+                                         git_dir=record['common']):
+                continue
+            os.rmdir(path) if stat.S_ISDIR(mode) else os.unlink(path)
+            gone.append(name)
+        except (OSError, G.GuardError):
+            continue
+    return gone
+
+
 def export(record: dict, out_dir: str, cfg: dict | None = None) -> dict:
     """The one commit of the run and a pack of its objects (design D18). The run never commits: inside the export
     sandbox git reads the clone's final work tree into an index of the export's own, starting from the reviewed base,
@@ -577,6 +618,11 @@ def changed_paths(common: str, commits: list[str], extra: dict) -> list[tuple[st
     """(status, new mode, path) of every path each commit of `commits` changes against each of its parents (a merge
     against every parent, so it cannot hide a change; a root commit against nothing), read with hardened git in the
     quarantine view: raw output only, no textconv and no filter."""
+    return [(status, mode, path) for status, mode, path, _blob in _raw_changes(common, commits, extra)]
+
+
+def _raw_changes(common: str, commits: list[str], extra: dict) -> list[tuple[str, str, str, str]]:
+    """`changed_paths` with the new object's name as a fourth field."""
     if not commits:
         return []
     env = dict(G.git_environment(common, common), **extra)
@@ -598,7 +644,7 @@ def changed_paths(common: str, commits: list[str], extra: dict) -> list[tuple[st
         path = fields[index + 1].decode(errors='replace')
         index += 2
         if len(words) >= 5:
-            found.append((words[4][:1], words[1], path))
+            found.append((words[4][:1], words[1], path, words[3]))
     return found
 
 
@@ -611,13 +657,21 @@ def _folded(name: str) -> str:
     return name.casefold().rstrip(' .')
 
 
-def loads_as_config(path: str) -> bool:
+def config_paths(engine: str = 'claude') -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(directories, file names) a run of `engine` has loaded as configuration: the Claude CLI's always, and the
+    engine's own besides."""
+    return (CONFIG_DIRECTORIES + ENGINE_CONFIG_DIRECTORIES.get(engine, ()),
+            CONFIG_NAMES + ENGINE_CONFIG_NAMES.get(engine, ()))
+
+
+def loads_as_config(path: str, engine: str = 'claude') -> bool:
     """Whether the CLI would load `path` of a work tree as configuration (design D17.3): anything under a `.claude`
-    directory at any depth, a `.mcp.json` or a `CLAUDE.local.md`. Names are compared case-insensitively, trailing
+    directory at any depth, a `.mcp.json` or a `CLAUDE.local.md`; for a run of the opencode engine also anything
+    under `.opencode`, an `opencode.json` and an `opencode.jsonc`. Names are compared case-insensitively, trailing
     dots and spaces ignored."""
+    directories, names = config_paths(engine)
     parts = [_folded(part) for part in path.split('/')]
-    return any(part in CONFIG_DIRECTORIES for part in parts[:-1]) or parts[-1] in CONFIG_DIRECTORIES \
-        or parts[-1] in CONFIG_NAMES
+    return any(part in directories for part in parts[:-1]) or parts[-1] in directories or parts[-1] in names
 
 
 def import_checks(record: dict, commits: list[str], extra: dict) -> list[str]:
@@ -625,11 +679,12 @@ def import_checks(record: dict, commits: list[str], extra: dict) -> list[str]:
     IsolationError when a new commit adds or changes a submodule: a gitlink or a `.gitmodules` (design D16.6), or
     adds, changes or deletes a path the CLI loads as configuration (design D17.3)."""
     review, refused, config = [], [], []
+    engine = record.get('engine') or 'claude'
     directories = _review_directories(record['common'], record.get('worktree') or '')
     for status, mode, path in changed_paths(record['common'], commits, extra):
         if status != 'D' and (mode == '160000' or _submodule(path)):
             refused.append(path)
-        if loads_as_config(path):
+        if loads_as_config(path, engine):
             config.append(path)
         if _needs_review(path, directories):
             review.append(path)
@@ -637,8 +692,11 @@ def import_checks(record: dict, commits: list[str], extra: dict) -> list[str]:
         raise IsolationError('the run added or changed a submodule (a gitlink or a .gitmodules), which is never '
                              'imported: ' + ', '.join(sorted(set(refused))[:5]))
     if config:
-        raise IsolationError('the run touched a path the CLI loads as configuration (.claude/, .mcp.json, '
-                             'CLAUDE.local.md), which is never imported: ' + ', '.join(sorted(set(config))[:5]))
+        shown = ('.claude/, .mcp.json, CLAUDE.local.md' if engine == 'claude' else
+                 '.claude/, .mcp.json, CLAUDE.local.md, ' + ', '.join(
+                     [d + '/' for d in ENGINE_CONFIG_DIRECTORIES.get(engine, ())] + list(ENGINE_CONFIG_NAMES.get(engine, ()))))
+        raise IsolationError(f'the run touched a path the CLI loads as configuration ({shown}), which is never '
+                             'imported: ' + ', '.join(sorted(set(config))[:5]))
     return sorted(set(review))
 
 
@@ -707,6 +765,20 @@ class TreeReader:
             raise IsolationError(f'the tree {name[:12]} cannot be read')
         content = self.batch.stdout.read(size + 1)
         return content[:size]
+
+    def content(self, name: str, kind: str) -> bytes:
+        """The whole content of the object `name`, which must be of type `kind` (its size is bounded by the import's
+        own limits, checked before this is called)."""
+        found, size = self.info(name)
+        if found != kind:
+            raise IsolationError(f'{name[:12]} is not a {kind}')
+        self._tick()
+        self.batch.stdin.write(name.encode() + b'\n')
+        self.batch.stdin.flush()
+        header = self.batch.stdout.readline().split()
+        if len(header) != 3 or int(header[2]) != size:
+            raise IsolationError(f'the object {name[:12]} cannot be read')
+        return self.batch.stdout.read(size + 1)[:size]
 
     def expanded(self, name: str, bytes_cap: int, entries_cap: int, depth: int = 0) -> tuple[int, int]:
         """(blob bytes, entries) a checkout of tree `name` writes, counted with multiplicity: a blob or a subtree
@@ -788,6 +860,57 @@ def measure_new_objects(common: str, base: str, tip: str, commits: list[str], ex
         listing.stdout.close()
     if listing.returncode not in (0, -9):
         raise IsolationError('the run\'s new objects cannot be listed')
+
+
+def credential_of(record: dict, cfg: dict | None) -> tuple[str | None, str | None]:
+    """(value, problem) of the credential a run of a non-Claude engine could hold, read afresh from the provider's token
+    file (the record holds only the provider's name, never the value). (None, None) when the run's provider is
+    configured with no credential file: there is nothing to look for. (None, reason) when it names one that cannot be
+    read now: the run cannot be searched, so it is not imported. The reason never holds a value."""
+    from . import config as C
+    from . import redact as R
+    try:
+        cfg = cfg if cfg is not None else C.load()
+        name = record.get('provider') or ''
+        if name and name not in C.names(cfg):   # renamed or removed since the run started: its key is not known here
+            return None, 'the credential of the run\'s provider cannot be read to search the run for it'
+        if name and C.explicit(cfg):
+            cfg = C.for_provider(cfg, name)
+        if R.token_file(cfg) is None:
+            return None, None
+        value = R.secret(cfg)
+    except Exception:
+        return None, 'the credential of the run\'s provider cannot be read to search the run for it'
+    if not value:
+        return None, 'the credential of the run\'s provider cannot be read to search the run for it'
+    return value, None
+
+
+def credential_in_work(common: str, tip: str, base: str, commits: list[str], extra: dict, value: str) -> str | None:
+    """Why a run must not be imported because it holds the credential `value`, or None (OE5): the value in the commit
+    message, in a name of a path the commit changes (a file or a directory) or in the content of an object it adds,
+    text or binary. The reason names the file, never the value; a name that holds the value is not repeated."""
+    needle = value.encode()
+    with TreeReader(common, extra) as reader:
+        for commit in commits:
+            if needle in reader.content(commit, 'commit'):   # the message and the identity lines of the commit
+                return 'the commit message of the run holds the credential'
+        changes = _raw_changes(common, commits, extra)
+        for _status, _mode, path, _blob in changes:
+            if needle in path.encode(errors='replace'):
+                return 'a file name of the run holds the credential'
+        listing = subprocess.run(G.git_argv(['rev-list', '--objects', '--no-object-names', tip, f'^{base}']),
+                                 capture_output=True, env=dict(G.git_environment(common, common), **extra),
+                                 timeout=IMPORT_TIMEOUT_S, preexec_fn=_bounded)
+        if listing.returncode:
+            raise IsolationError('the run\'s new objects cannot be listed')
+        named = {blob: path for _status, mode, path, blob in changes if mode != '160000'}
+        for name in listing.stdout.decode(errors='replace').split():
+            kind, _size = reader.info(name)
+            if kind == 'blob' and needle in reader.content(name, 'blob'):
+                shown = _printable(named.get(name, ''))
+                return f'the file {shown} holds the credential' if shown else 'a file of the run holds the credential'
+    return None
 
 
 def _pack_names(quarantine: str, algorithm: str) -> set[str]:
@@ -907,6 +1030,16 @@ def import_pack(record: dict, exported: dict, cfg: dict | None = None) -> dict:
             raise IsolationError('the run\'s export is not one commit')
         exact_objects(common, record, tip, quarantine, extra)
         measure_new_objects(common, base, tip, found['new_commits'], extra, _caps(cfg))
+        if (record.get('engine') or 'claude') != 'claude':
+            # The engine's process held the credential in its environment, so the work is searched for it before
+            # anything joins the store (OE5, design D3 of `fallback-opencode-engine`).
+            value, problem = credential_of(record, cfg)
+            if problem:
+                raise IsolationError(problem)
+            if value:
+                held = credential_in_work(common, tip, base, found['new_commits'], extra, value)
+                if held:
+                    raise IsolationError(held)
         found['authorship'] = G.authorship_of(None, [tip], [base], tuple(record.get('identity') or ('', '')),
                                               git_dir=common, timeout=IMPORT_TIMEOUT_S, extra=extra)
         if found['authorship']:
@@ -1150,6 +1283,7 @@ def settle(run_id: str, between=None, cfg: dict | None = None, export_work: bool
             if mark is not None:
                 exported = mark['exported']   # exported before its settler died: the clone is not read again
             else:
+                drop_leftovers(record)
                 exported = export(record, runs.run_dir(run_id), cfg)
                 if not exported.get('error'):
                     _mark(run_id, record, 'exported', exported=exported)

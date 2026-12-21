@@ -42,6 +42,8 @@ project_provided:
 files:
   - {src: global/scripts/fallback-mode, dest: scripts/fallback-mode, mode: "0755"}
   - {src: global/scripts/claude-fallback, dest: scripts/claude-fallback, mode: "0755"}
+  - {src: global/scripts/fallback-opencode, dest: scripts/fallback-opencode, mode: "0755"}
+  - {src: global/scripts/fallback-opencode-shell, dest: scripts/fallback-opencode-shell, mode: "0755"}
   - {src: global/scripts/claude-desktop-provider, dest: scripts/claude-desktop-provider, mode: "0755"}
   - {src: global/scripts/lib/fallback_mode/, dest: scripts/lib/fallback_mode/}
   - {src: global/hooks/fallback-gate, dest: hooks/fallback-gate, mode: "0755"}

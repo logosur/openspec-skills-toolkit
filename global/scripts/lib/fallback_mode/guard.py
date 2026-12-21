@@ -363,13 +363,14 @@ def _inside(path: str, root: str) -> bool:
 
 
 def check_command(settings: dict, cwd: str, temporary: str, command: str, bwrap: str | None = None,
-                  tmpfs_size: int = B.SCRATCH_TMPFS_BYTES) -> list[str]:
+                  tmpfs_size: int = B.SCRATCH_TMPFS_BYTES, directory: str | None = None) -> list[str]:
     """The bubblewrap command that runs `command` with the run's own denials: the run's `denyRead` hidden, its
     `allowRead` shown read-only, writes only to the worktree and `temporary`, no network, a private home and private
     `/tmp`, `/var/tmp` and `/dev/shm` of `tmpfs_size` bytes each, a read-only root and `/dev`, and no user namespace
     of its own, so no file system it mounts (design D18.9). The worktree's `.git` stays read-only. Raises GuardError
     without bubblewrap, when bubblewrap cannot forbid user namespaces here, or when the worktree has no `.git` or is
-    reached through a symbolic link: an unsandboxed check is never run."""
+    reached through a symbolic link: an unsandboxed check is never run. `directory` is where the command starts, a
+    directory of the worktree (the worktree itself by default)."""
     bwrap = bwrap or shutil.which('bwrap')
     if not bwrap:
         raise GuardError('bubblewrap is not installed')
@@ -423,5 +424,5 @@ def check_command(settings: dict, cwd: str, temporary: str, command: str, bwrap:
             argv += ['--unsetenv', name]
     # git stops when a system configuration file exists and cannot be read; none is read here (design D17.9).
     argv += ['--setenv', 'HOME', home, '--setenv', 'TMPDIR', temp, '--setenv', 'GIT_CONFIG_NOSYSTEM', '1',
-             '--chdir', work, '--', 'sh', '-c', command]
+             '--chdir', directory or work, '--', 'sh', '-c', command]
     return argv
