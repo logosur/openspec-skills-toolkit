@@ -19,7 +19,7 @@ import tempfile
 import threading
 import time
 import unittest
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 
 from scripts.toolkit.paths import REPO_ROOT
 
@@ -1010,6 +1010,97 @@ class ReportStampHookTest(TitlesBase):
         self.assertEqual(set(data), {'targets', 'notes', 'account_switch'})   # the same shape on every path
         self.assertIsNone(data['account_switch'])
 
+    def test_fallback_pause_sites_revive_still_plans_a_dead_supervisor_of_a_fallback_project(self):
+        # A dead supervisor is woken during an episode too: its wake stands in for the signal of its watcher, which
+        # died with it, and the gate admits that turn once per supervisor and episode (fallback-audit).
+        self.enable_fallback()
+        (name,) = os.listdir(os.path.join(self.home, '.claude', 'supervisor', 'locks'))
+        path = os.path.join(self.home, '.claude', 'supervisor', 'locks', name)
+        with open(path) as fh:
+            owner = json.load(fh)
+        owner['heartbeat'] = (datetime.now().astimezone() - timedelta(seconds=1200)).isoformat(timespec='seconds')
+        with open(path, 'w') as fh:
+            json.dump(owner, fh)
+        r = self.run_cli('revive', '--json')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertEqual([(t['session_id'], t['reason']) for t in data['targets']], [('local_sup', 'dead')], data)
+        self.assertTrue(any('fallback' in note for note in data['notes']), data)
+
+    EPISODE_START = 1_800_000_000
+
+    def enable_episode(self, since=EPISODE_START):
+        """The same fallback state as `enable_fallback`, with the start of the episode the plan records."""
+        import time
+        self.enable_fallback()
+        state = os.path.join(self.home, '.claude', 'state', 'fallback-mode', 'state.json')
+        with open(state, 'w') as fh:
+            json.dump({'mode': 'fallback', 'episode': 4, 'since': since, 'written_at': time.time()}, fh)
+
+    def kill_owner(self):
+        (name,) = os.listdir(os.path.join(self.home, '.claude', 'supervisor', 'locks'))
+        path = os.path.join(self.home, '.claude', 'supervisor', 'locks', name)
+        with open(path) as fh:
+            owner = json.load(fh)
+        owner['heartbeat'] = (datetime.now().astimezone() - timedelta(seconds=1200)).isoformat(timespec='seconds')
+        with open(path, 'w') as fh:
+            json.dump(owner, fh)
+
+    def plan(self):
+        with open(os.path.join(self.home, '.claude', 'supervisor', 'revive.json')) as fh:
+            return json.load(fh)
+
+    def test_fallback_a_planned_wake_records_its_episode_and_the_ids_of_its_target(self):
+        self.enable_episode()
+        self.kill_owner()
+        r = self.run_cli('revive', '--json')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([t['session_id'] for t in json.loads(r.stdout)['targets']], ['local_sup'])
+        (entry,) = self.plan().values()
+        self.assertEqual((entry['episode'], entry['since']), (4, self.EPISODE_START))
+        self.assertEqual((entry['cli'], entry['clis']), ('cli-sup', ['cli-sup']))
+        self.assertTrue(entry['message_sha'])
+
+    def test_fallback_a_wake_planned_outside_an_episode_names_no_episode(self):
+        self.kill_owner()
+        r = self.run_cli('revive', '--json')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual([t['session_id'] for t in json.loads(r.stdout)['targets']], ['local_sup'])
+        (entry,) = self.plan().values()
+        self.assertNotIn('episode', entry)
+        self.assertNotIn('since', entry)
+
+    def admit_wake(self, since):
+        folder = os.path.join(self.home, '.claude', 'state', 'fallback-mode', 'sessions')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'cli-sup.json'), 'w') as fh:
+            json.dump({'episode': 4, 'since': since, 'noticed': True, 'calls': 0, 'markers': ['REVIVE']}, fh)
+
+    def test_fallback_a_supervisor_the_gate_already_woke_this_episode_is_not_planned_again(self):
+        self.enable_episode()
+        self.kill_owner()
+        self.admit_wake(self.EPISODE_START)
+        r = self.run_cli('revive', '--json')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        data = json.loads(r.stdout)
+        self.assertEqual(data['targets'], [], data)
+        self.assertTrue(any(note.startswith('HOLD-EPISODE local_sup') for note in data['notes']), data)
+        # no attempt was spent on a wake the gate would hold
+        self.assertEqual([e.get('attempts', 0) for e in self.plan().values()], [0])
+
+    def test_fallback_a_wake_admitted_in_another_episode_with_the_same_number_does_not_hold_this_one(self):
+        self.enable_episode()
+        self.kill_owner()
+        self.admit_wake(self.EPISODE_START - 3600)   # an older episode that shares the number
+        r = self.run_cli('revive', '--json')
+        self.assertEqual([t['session_id'] for t in json.loads(r.stdout)['targets']], ['local_sup'])
+
+    def test_fallback_a_wake_admitted_before_a_death_outside_an_episode_does_not_hold_the_next_planning(self):
+        self.kill_owner()
+        self.admit_wake(self.EPISODE_START)   # stale marks of an old episode, none is running now
+        r = self.run_cli('revive', '--json')
+        self.assertEqual([t['session_id'] for t in json.loads(r.stdout)['targets']], ['local_sup'])
+
     def test_fallback_pause_sites_watchdog_never_nudges(self):
         self.enable_fallback()
         out = self.python(LOADER + '''
@@ -1043,9 +1134,16 @@ print(json.dumps([guard_report.report_block(owner, 'local_sup', {{}}, 'cli-sup')
         for path in root.glob('*.py'):
             if path.name == 'watch.py':
                 continue
+            function = ''
             for number, line in enumerate(path.read_text(encoding='utf-8').splitlines(), 1):
+                if line.startswith('def '):
+                    function = line.split('(')[0][len('def '):]
                 if 'providers.pause_of(' in line and 'providers.fallback_of(project=' not in line:
-                    missing.append(f'{path.name}:{number}')
+                    # `dead_supervisors` wakes a dead supervisor of a fallback project on purpose (fallback-audit):
+                    # the revival stands in for the signal of the watcher that died with it, and the gate admits that
+                    # turn once per supervisor and episode. Every other pause site still answers the episode.
+                    if (path.name, function) != ('revival.py', 'dead_supervisors'):
+                        missing.append(f'{path.name}:{number}')
         self.assertEqual(missing, [])
 
 
@@ -1930,9 +2028,13 @@ class FallbackWatchTest(Base):
             fh.write('# test double: only its presence matters\n')
         os.makedirs(self.state_dir, exist_ok=True)
         import time
+        if not hasattr(self, 'fallback_at'):
+            self.fallback_at = time.time()
+        # An episode's start never changes while the episode runs: rewriting the state of the same episode keeps it,
+        # exactly as the tick does (a repeated number with another start would read as a new episode).
         with open(os.path.join(self.state_dir, 'state.json'), 'w') as fh:
-            json.dump({'mode': mode, 'episode': episode, 'since': time.time() - 60, 'written_at': time.time(),
-                       **extra}, fh)
+            json.dump({'mode': mode, 'episode': episode, 'since': self.fallback_at - 60 - episode,
+                       'written_at': time.time(), **extra}, fh)
 
     def wait(self, owner=None, env=None):
         return self.run_cli(*self.watch_args(owner), env=env, timeout=20)
@@ -2116,6 +2218,9 @@ print(providers.fallback_of(project={self.repo_dir!r}) is not None, providers.pl
         self.assertEqual(self.wait().stdout.strip(), self.START)   # the same project, not listed: the episode applies
 
     def test_fallback_plan_project_revive_is_not_held_as_a_whole(self):
+        # An episode no longer holds the whole pass whatever the machine list says: the dead supervisors of every
+        # project are woken (a project on the plan as if there were no episode, a project subject to the mode once
+        # per supervisor and episode), and the note says what an episode wakes instead of holding everything.
         self.write_fallback()
         self.list_plan_projects(['proj'])
         r = self.run_cli('revive', '--json')
@@ -2123,7 +2228,9 @@ print(providers.fallback_of(project={self.repo_dir!r}) is not None, providers.pl
         self.assertFalse(any('HOLD fallback' in note for note in json.loads(r.stdout)['notes']), r.stdout)
         self.list_plan_projects([])
         r = self.run_cli('revive', '--json')
-        self.assertTrue(any('HOLD fallback' in note for note in json.loads(r.stdout)['notes']), r.stdout)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(any('HOLD fallback' in note for note in json.loads(r.stdout)['notes']), r.stdout)
+        self.assertTrue(any('fallback' in note for note in json.loads(r.stdout)['notes']), r.stdout)
 
     def test_fallback_plan_project_watchdog_still_runs_the_nudger(self):
         self.write_fallback()
@@ -2160,7 +2267,8 @@ print(len(calls))
         self.list_plan_projects([])
         other = self.repo('another')
 
-        # Declared but not approved: episode still applies (watcher signals FALLBACK, revive holds).
+        # Declared but not approved: episode still applies (the watcher signals FALLBACK), and the revival pass is
+        # no longer held as a whole — a dead supervisor of the project is woken once per supervisor and episode.
         override_path = self.write_stay_on_plan(approve=False)
         out = self.python(LOADER + f'''
 lock = load('supervisor_lock')
@@ -2170,7 +2278,8 @@ print(providers.fallback_of(project={self.repo_dir!r}) is not None, providers.pl
         self.assertEqual(out.split(), ['True', 'False'])
         self.assertEqual(self.wait().stdout.strip(), self.START)
         r = self.run_cli('revive', '--json')
-        self.assertTrue(any('HOLD fallback' in note for note in json.loads(r.stdout)['notes']), r.stdout)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(any('HOLD fallback' in note for note in json.loads(r.stdout)['notes']), r.stdout)
 
         # Clear the watcher marker written while unapproved, then approve the exact file.
         marker_dir = os.path.join(self.home, '.claude', 'supervisor', 'fallback')
@@ -2374,8 +2483,11 @@ print(watch.run_signal('r3', {'status': 'blocked', 'reason': 'blocked'}, {'outco
     def gate_record(self, cli, episode, markers):
         folder = os.path.join(self.state_dir, 'sessions')
         os.makedirs(folder, exist_ok=True)
+        # the record the gate itself writes: the episode's number and its start (a repeated number with another
+        # start is another episode, so the gate stores both)
         with open(os.path.join(folder, cli + '.json'), 'w') as fh:
-            json.dump({'episode': episode, 'noticed': False, 'calls': 0, 'markers': markers}, fh)
+            json.dump({'episode': episode, 'since': self.fallback_at - 60 - episode, 'noticed': False, 'calls': 0,
+                       'markers': markers}, fh)
 
     def supervisor_env(self):
         return {'CLAUDE_CODE_SESSION_ID': 'cli-sup', 'CLAUDE_CODE_HOST_SESSION_ID': 'local_sup'}

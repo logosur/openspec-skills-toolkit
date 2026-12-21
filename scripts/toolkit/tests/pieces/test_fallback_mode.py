@@ -1094,6 +1094,21 @@ class CliTests(CliBase):
         self.assertIn('fallback since', out.stdout)
         self.assertNotIn('synthetic-token', json.dumps(state))
 
+    def test_cli_tick_never_hands_an_episode_number_out_twice(self):
+        # flips.log showed episode 8 on one day and 1 on the next: a lost state file restarted the numbering, and the
+        # per-session marks of an episode read a repeated number as one whose signals were already admitted.
+        self.enable()
+        self.account(usage=usage_answer(five=91))
+        self.run_cli('tick', now=NOW)
+        self.assertEqual(self.state()['episode'], 1)
+        os.unlink(S.state_file())   # the state file is lost: the counter must not start the numbering over
+        self.account(usage=usage_answer(five=91, now=NOW + 3 * H))
+        self.run_cli('tick', now=NOW + 3 * H)
+        state = self.state()
+        self.assertEqual((state['mode'], state['episode']), ('fallback', 2))
+        self.assertEqual(json.loads(slurp(S.episode_seq_file()))['episode'], 2)
+        self.assertIn('enter episode=2', slurp(S.flips_log()))
+
     def test_cli_tick_below_the_threshold_stays_quiet(self):
         self.enable()
         self.account(usage=usage_answer(five=84, seven=84))
@@ -3976,8 +3991,8 @@ class GateBase(Base):
         S.write(dict(fallback_state(), episode=episode, **extra), NOW)
 
     def hook(self, event='UserPromptSubmit', prompt='hello', tool='Read', tool_input=None, session='S', origin='human',
-             env=None, raw=None):
-        payload = {'hook_event_name': event, 'session_id': session, 'cwd': self.cwd}
+             env=None, raw=None, cwd=None):
+        payload = {'hook_event_name': event, 'session_id': session, 'cwd': cwd or self.cwd}
         if event == 'UserPromptSubmit':
             payload.update(prompt=prompt, origin={'kind': origin} if origin else None)
         else:
@@ -4121,9 +4136,11 @@ class GateSwitchTests(GateBase):
         self.assertIsNone(self.task('revive-task'))
         self.assertFalse(self.held())
 
-    def test_gate_switch_the_revive_task_is_held_with_nothing_to_rescue(self):
-        self.assertEqual(self.task('revive-task')['decision'], 'block')
-        self.assertTrue(self.held())
+    def test_gate_switch_the_revive_task_passes_on_its_own_without_a_rescue(self):
+        # Its turn is the one that plans and sends every revival and archives the task's own earlier runs: an episode
+        # no longer holds it, or a dead supervisor stays stopped until the plan comes back (fallback-audit).
+        self.assertIsNone(self.task('revive-task'))
+        self.assertFalse(self.held())
 
     def test_gate_switch_another_scheduled_task_is_held_during_a_switch(self):
         self.install_switch({'event': '1', 'due_in': 0})

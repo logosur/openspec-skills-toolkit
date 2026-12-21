@@ -76,18 +76,42 @@ def live_hosts():
 
 
 def dead_supervisors(dead_after):
-    """(key, owner) of every lock whose owner has no process and no heartbeat for `dead_after` s, paused projects out."""
+    """(key, owner) of every lock whose owner has no process and no heartbeat for `dead_after` s, paused projects out.
+    A project in the fallback mode is not left out of the deaths: its dead supervisor is woken once per supervisor and
+    episode (the gate admits that turn in place of the signal of the watcher, which died with it), and a project that
+    stays on the plan is woken as if there were no episode at all."""
     live = live_hosts()
     store = lock_mod.Store()
     out = []
     for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
         key = os.path.basename(path)[:-5]
         owner = store.read(key)
-        if not owner or not owner.get('session_id') or (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))):
+        if not owner or not owner.get('session_id') or providers.pause_of(owner.get('checkout')):
             continue
         if owner.get('session_id') not in live and util.age_seconds(owner.get('heartbeat')) > dead_after:
             out.append((key, owner))
     return out
+
+
+def cli_ids(session):
+    """The CLI session ids a session answers to (the prompt gate keys its records by them, a plan entry names its
+    target by them too), or [] when none is known. Never raises."""
+    try:
+        return [a for a in census.session_aliases(session) if a != session and not str(a).startswith('local_')]
+    except Exception:
+        return []
+
+
+def revived_this_episode(owner):
+    """Whether `fallback-gate` already let a wake-up through for this supervisor in the machine's current episode,
+    while its project is subject to the mode: the gate admits one wake per supervisor and episode, so another send
+    would only be held, and planning it would spend an attempt on it. A project that stays on the plan is never
+    held. Any doubt answers False."""
+    state = providers.fallback_of(project=owner.get('checkout'))
+    if not state:
+        return False
+    return providers.gate_admitted(cli_ids(owner.get('session_id')), state.get('episode', 0), 'REVIVE',
+                                   state.get('since'))
 
 
 def scope_note(owner):
@@ -352,6 +376,12 @@ def plan_skill(data, now, owners, excluded, lines, targets, after_s=None):
             digests[broad] = lint.reload_digest(include_scripts=broad)
         digest = digests[broad]
         wanted.add(key)
+        if providers.fallback_of(project=owner.get('checkout')):
+            # an episode wakes only a dead supervisor of a project the mode holds: no notice is planned, no attempt is
+            # spent and its entry is kept as it is; the next run after the episode names it as before
+            lines.append(f'HOLD-SKILL {owner["session_id"]} {key}: fallback mode, the reload notice waits for the end of '
+                         'the episode')
+            continue
         sid = owner['session_id']
         entry = data.get(key) or {}
         if entry.get('kind') != 'skill' or entry.get('session') != sid or entry.get('incident') != digest:
@@ -401,6 +431,13 @@ def plan_report(data, now, live, skip, lines, targets):
             if record is None:
                 continue
             key = REPORT_KEY + owner['key']
+            if providers.fallback_of(project=owner.get('checkout')):
+                # an episode wakes only a dead supervisor of a project the mode holds: the slot is not touched (plan_wake
+                # would spend an attempt on it) and its entry is kept as it is; a project on the plan is not held
+                wanted.add(key)
+                lines.append(f'HOLD-REPORT {sid} {owner["key"]}: fallback mode, its report waits for the end of the '
+                             'episode')
+                continue
             plan = reports.plan_wake(owner, clock, (live.get(sid) or {}).get('status') == 'busy')
             if plan is None:
                 continue
@@ -812,16 +849,13 @@ def cmd_revive(args):
             print('\n'.join(lines))
             print('NONE nothing to revive')
         return 0
-    # a project that stays on the plan is still woken: every target below is checked against its own project
-    if providers.fallback_of() and not providers.plan_projects_listed():
-        lines.append('HOLD fallback mode: no supervisor is woken until the episode ends')
-        if args.json:
-            print(json.dumps({'targets': targets, 'notes': lines, 'account_switch': None}, ensure_ascii=False,
-                             indent=1))
-        else:
-            print('\n'.join(lines))
-            print('NONE nothing to revive')
-        return 0
+    # An episode no longer holds the whole pass: the dead supervisors of every project are woken (a project that
+    # stays on the plan as if there were no episode, a project subject to the mode once per supervisor and episode,
+    # which is what the gate admits). Everything else below keeps checking its own project, so an episode still names
+    # no stalled, paused or unattended supervisor of a project the mode holds.
+    if providers.fallback_of():
+        lines.append('NOTE fallback mode: only dead supervisors are woken during the episode, once per supervisor '
+                     'and episode; every other reason keeps waiting for its own project')
     has_usage = providers.account_has_usage()
     # an account switch the app's resume task left unclaimed: this task claims it (account-switch brief --rescue); not
     # held by the memory gate, which spaces wake-ups of supervisors: a switch left every session stopped
@@ -856,7 +890,10 @@ def cmd_revive(args):
                 entry = data.get(key) or {}
                 if entry.get('incident') != owner.get('heartbeat') or entry.get('session') != owner['session_id']:
                     entry = {'session': owner['session_id'], 'incident': owner.get('heartbeat'), 'attempts': 0}
-                if entry['attempts'] >= REVIVE_MAX_ATTEMPTS:
+                if revived_this_episode(owner):
+                    lines.append(f'HOLD-EPISODE {owner["session_id"]} {key}: the gate already let a wake-up through '
+                                 'for it in this episode, and admits one per supervisor and episode; none is planned')
+                elif entry['attempts'] >= REVIVE_MAX_ATTEMPTS:
                     lines.append(f'GIVEUP {owner["session_id"]} {key} attempts={entry["attempts"]}: the watchdog tells '
                                  'the developer')
                 elif now - entry.get('planned_at', 0) < REVIVE_RETRY_S:
@@ -1019,11 +1056,25 @@ def cmd_revive(args):
                     memory_gate._restore(target, data, before, lines,
                                          f'wake budget: {wake_budget.reason_text(granted[target["session_id"]])}')
                 targets = [t for t in targets if not granted.get(t['session_id'])]
+            episode = providers.fallback_of()
             for t in targets:   # one plan, one text: the message gate lets through only this text, and only once
                 entry = data.get(t['key'])
                 if isinstance(entry, dict):
                     entry['message_sha'] = message_sha(t['message'])
                     entry.pop('sent_at', None)
+                    # the episode the plan was made in (its number and its start) and the CLI ids of its target: the
+                    # reserve-mode gate lets the send and the wake-up through only in that episode and only for that
+                    # target, so a plan outlives neither its episode nor its recipient
+                    if episode:
+                        entry['episode'] = episode.get('episode', 0)
+                        entry['since'] = episode.get('since')
+                    else:
+                        entry.pop('episode', None)
+                        entry.pop('since', None)
+                    clis = cli_ids(t.get('session_id'))
+                    if clis:
+                        entry['clis'] = clis
+                        entry.setdefault('cli', clis[0])
             revive_save(data)
     if args.json:
         print(json.dumps({'targets': targets, 'notes': lines, 'account_switch': switch}, ensure_ascii=False, indent=1))
