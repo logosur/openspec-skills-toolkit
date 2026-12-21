@@ -66,9 +66,9 @@ runs (`fallback-mode run add`), one task group per run, reviewed by the supervis
 
 ## 6. Sender gate (D8)
 
-- [ ] 6.1 Approval step before the memory-budget step; deny text with the figure and the batch; allow for his turn and
+- [x] 6.1 Approval step before the memory-budget step; deny text with the figure and the batch; allow for his turn and
   for the questions-session `[reanudación]` wake; fail-safe deny with hourly notification.
-- [ ] 6.2 Contract probes for every scenario of R «The sender gate…».
+- [x] 6.2 Contract probes for every scenario of R «The sender gate…».
 
 ## 7. Rules, skill, config
 

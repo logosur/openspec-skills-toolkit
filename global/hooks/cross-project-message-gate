@@ -461,6 +461,15 @@ def supervisor_revive(to: str, inp: dict, cwd: str, sid: str = ""):
                 return ("ignore", why, "report") if why else ("allow", str(entry.get("project") or to), "report")
         return "ignore", ("`supervisor-lock revive` no ha planificado un informe para esa sesión en la última media "
                           "hora"), "report"
+    # a wake he approved that its waker could not deliver (resume-approval): `revive` names it as kind `approved`, with the
+    # text the waker stored, and the gate lets exactly that text through once; the approval itself is spent at the send
+    for entry in data.values():
+        if isinstance(entry, dict) and entry.get("kind") == "approved" and to in (entry.get("session"), entry.get("cli")) \
+                and fresh(entry):
+            why = spent(entry)
+            if why:
+                return "ignore", why
+            return "allow", str(entry.get("project") or to)
     # a session cut by an API error: its own entry names it by its local_… id and its CLI id
     for entry in data.values():
         if isinstance(entry, dict) and entry.get("kind") == "apierr" and to in (entry.get("session"), entry.get("cli")) \
@@ -1089,18 +1098,19 @@ def cold_wake_alive(rows) -> bool:
         return any(r["_alive"] for r in rows)
 
 
-def cold_recipient(to: str, tool: str, own_sid: str):
+def cold_recipient(to: str, tool: str, own_sid: str, warm_too: bool = False):
     """(ids, label) of a recipient that is a local app session with no live process, else None. `ids` are every id the
     session answers to, local id first: the ledger may hold its grant under any of them. A recipient with a live row in
     the registry, one that is not a local session (a subagent, a teammate, a remote peer: `resolve` calls it not a local
-    peer) and one nothing is known about are never cold."""
+    peer) and one nothing is known about are never cold. With `warm_too` a live row does not exclude it: the resume
+    approval also judges a session that has a process but is stopped (idle, cut by a limit)."""
     if re.match(r"^uds:.*/(\d+)\.sock$", to):
         return None
     rows = registry()
     by_id = [r for r in rows if to in (r.get("sessionId"), r.get("hostSessionId"))]
     name = REF.sub("", to)
     found = by_id or [r for r in rows if r.get("name") == name]
-    if cold_wake_alive(found):
+    if cold_wake_alive(found) and not warm_too:
         return None
     ids = [to]
     for row in found:
@@ -1123,6 +1133,147 @@ def developer_drives(payload: dict, sid: str) -> bool:
         return bool(ask_gate.present_verdict(payload, sid, time.time(), ask_gate.ask_gate_presence_minutes()))
     except Exception:
         return False
+
+
+RESUME_WAKE_PREFIX = "[reanudación]"   # what the resume-approval batch writes to a project's questions session (D8)
+RESUME_NOTIFY_EVERY_S = 3600
+
+
+def resume_approval_enabled() -> bool:
+    """Whether the optional resume-approval piece is switched on (its config: off by default)."""
+    try:
+        from toolkit_config import load as load_piece
+    except ImportError:
+        return False
+    raw = load_piece("resume-approval", {})
+    return bool(isinstance(raw, dict) and raw.get("enabled"))
+
+
+def resume_notify_error(why: str) -> None:
+    """A desktop notification that the approval could not be read, at most once an hour (the stamp is a file)."""
+    try:
+        import resume_batch
+        import resume_cost
+        stamp = os.path.join(resume_cost.state_dir(), "gate-error-notified")
+        try:
+            if time.time() - os.path.getmtime(stamp) < RESUME_NOTIFY_EVERY_S:
+                return
+        except OSError:
+            pass
+        os.makedirs(os.path.dirname(stamp), exist_ok=True)
+        with open(stamp, "w") as fh:
+            fh.write(why)
+        resume_batch.notify("Reanudaciones en espera", "No se puede leer la aprobación de reanudaciones: los avisos "
+                            "caros a sesiones paradas se rechazan hasta que vuelva a funcionar.")
+    except Exception:
+        pass
+
+
+def resume_deny(sid: str, to: str, label: str, reason: str, figures: str, where: str = "") -> bool:
+    log(sid, "deny-resume-approval", to, f"{label}: {reason}")
+    where = where or "la sesión de preguntas de su proyecto"
+    json.dump({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": (
+                f"cross-project-message-gate: «{label}» está parada y reanudarla gastaría muchos tokens"
+                f"{figures}. Esa reanudación está esperando su decisión en {where}: allí se le presenta con su coste y, "
+                "si la aprueba, el aviso sale solo, una vez. No repitas el envío ni preguntes al desarrollador por ello; "
+                "sigue con lo demás."
+            ),
+        },
+        "systemMessage": f"cross-project-message-gate: reanudación en espera de aprobación ({label[:60]})",
+    }, sys.stdout)
+    return True
+
+
+def resume_where(ids, project) -> tuple:
+    """(where, batch text) of a refused wake: the project's questions session, and the open batch it belongs to."""
+    where, batch_text = "", ""
+    try:
+        import resume_batch
+        import resume_cost
+        for bid, batch in sorted(resume_batch.open_batches().items()):
+            if set(ids) & set(batch.get("targets") or []):
+                batch_text = f", en el lote {bid}"
+                project = project or batch.get("project")
+                break
+        if project:
+            where = f"«{resume_cost.supervisor_module('settings').questions_title(project)}»"
+    except Exception:
+        pass
+    return where, batch_text
+
+
+def resume_approval_deny(payload: dict, to: str, sid: str) -> bool:
+    """True when it denied (it wrote the answer). Deny a message that would wake a stopped local session at a cost its owner has not approved
+    (resume-cost-approval). It runs only with the piece on, so every other send is untouched. Passes without asking the
+    ledger when the developer is driving this session, or when it is the batch's own wake of a questions session; any
+    other send asks the ledger as a waker that spends: GRANT lets it go (an approval is used up here), WAIT and DENIED
+    deny. A failure of the approval itself denies and warns the desktop: a send that cannot be priced is not made."""
+    if not resume_approval_enabled():
+        return False
+    try:
+        from supervisor import resume_admit, stopped
+    except ImportError:
+        return False
+    if resume_admit.command() is None:
+        return False
+    found = cold_recipient(to, payload.get("tool_name") or "", payload.get("session_id") or "", warm_too=True)
+    if found is None:
+        return False
+    ids, label = found
+    try:
+        is_stopped, _ = stopped.stopped(ids[0])
+    except Exception as exc:
+        log(sid, "resume-approval-error", to, type(exc).__name__)
+        is_stopped = True   # cannot tell: judge it as stopped, the ledger decides (it fails closed too)
+    if not is_stopped:
+        return False
+    inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
+    text = str(inp.get("message") or inp.get("content") or "")
+    if developer_drives(payload, sid):
+        log(sid, "allow-resume-developer", to, "turno que lleva el desarrollador")
+        return False
+    if text.lstrip().startswith(RESUME_WAKE_PREFIX):
+        try:
+            import resume_batch
+            batch = resume_batch.questions_session_of_open_batch(ids)
+        except Exception:
+            batch = None
+        if batch:
+            log(sid, "allow-resume-questions", to, f"aviso del lote {batch} a su sesión de preguntas")
+            return False
+    try:
+        # the config session's reload notice is a wake like any other: a stopped supervisor waits for the batch
+        source = "skill-reload" if RELOAD_MARKER in text else "gate"
+        data = resume_admit.ask(source, [ids[0]], text=text or None)
+    except Exception as exc:
+        data = {"error": {ids[0]: ("WAIT", resume_admit.ERROR_REASON)}}
+        log(sid, "resume-approval-error", to, type(exc).__name__)
+    if data is None:
+        return False   # not in use after all (the piece is disabled in the ledger's own reading)
+    if "error" in data:
+        resume_notify_error("the approval could not be read")
+        return resume_deny(sid, to, label, resume_admit.ERROR_REASON,
+                           " (y no se ha podido leer la aprobación, así que espera)")
+    row = next((r for r in data["results"] if isinstance(r, dict) and r.get("target") == ids[0]), None)
+    verdict = str((row or {}).get("verdict") or "")
+    if row is not None and verdict.startswith("GRANT"):
+        log(sid, "allow-resume-granted", to, verdict)
+        return False
+    tokens = (row or {}).get("tokens")
+    pct = (row or {}).get("pct")
+    figures = ""
+    if isinstance(tokens, (int, float)):
+        figures = f" (unos {int(tokens):,} tokens".replace(",", ".")
+        figures += f", ≈ {pct:.0f} % del límite)" if isinstance(pct, (int, float)) else ")"
+    where, batch_text = resume_where(ids, (row or {}).get("project"))
+    figures += batch_text
+    if verdict.startswith("DENIED"):
+        return resume_deny(sid, to, label, "denegada", figures + ". El desarrollador ya la rechazó", where)
+    return resume_deny(sid, to, label, str((row or {}).get("reason") or "espera"), figures, where)
 
 
 def cold_wake_deny(payload: dict, to: str, sid: str) -> None:
@@ -1222,6 +1373,17 @@ def _main() -> int:
         sys.stdout.write(answer)
         return code
     if _RUN["to"] and isinstance(_RUN["payload"], dict):
+        try:
+            denied = resume_approval_deny(_RUN["payload"], _RUN["to"], _RUN["sid"])
+        except Exception as exc:  # a send that cannot be priced is not made (the approval fails closed)
+            log(_RUN["sid"], "resume-approval-error", _RUN["to"], type(exc).__name__)
+            denied = False
+            if resume_approval_enabled():
+                resume_notify_error(type(exc).__name__)
+                denied = resume_deny(_RUN["sid"], _RUN["to"], _RUN["to"], "resume-approval-error",
+                                     " (no se ha podido leer la aprobación)")
+        if denied:
+            return code
         try:
             cold_wake_deny(_RUN["payload"], _RUN["to"], _RUN["sid"])
         except Exception as exc:  # the extra rule never breaks a send: it fails open, and says so in the log

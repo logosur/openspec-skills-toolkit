@@ -19,7 +19,8 @@ global/contracts/<piece>.yaml:
                                # that stays inside it); a string is written as is, anything else as JSON. Placeholders
                                # in paths and contents, in `env` values and in `stdin`: {dir} the scratch folder,
                                # {repo} the probe's repository (both real paths), {now} the current time in ISO 8601,
-                               # {uid} the user's numeric id
+                               # {now_utc} the same instant as UTC with a trailing Z (the form of a transcript's
+                               # timestamps), {uid} the user's numeric id
       exit: [0]
       stdout: empty | json | empty-or-json | any
       contains: text           # optional substring of stdout (or a list of them: all must occur)
@@ -38,7 +39,7 @@ import subprocess
 import sys
 import tempfile
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 
 import yaml
@@ -108,7 +109,7 @@ def _repo(parent: Path, name: str) -> Path:
 
 
 def _expand(value, places: dict):
-    """`value` with every `{dir}`, `{repo}`, `{now}` and `{uid}` of its strings replaced, through lists and objects."""
+    """`value` with every `{dir}`, `{repo}`, `{now}`, `{now_utc}` and `{uid}` of its strings replaced, through lists and objects."""
     if isinstance(value, str):
         for name, text in places.items():
             value = value.replace('{' + name + '}', text)
@@ -172,7 +173,8 @@ def run_probes(target: Path, only_sources: set[str] | None = None, manifest: dic
                 if probe.get('repo'):
                     cwd = _repo(repos, probe['repo'])
                 places = {'dir': os.path.realpath(repos), 'repo': os.path.realpath(cwd),
-                          'now': datetime.now().astimezone().isoformat(timespec='seconds'), 'uid': str(os.getuid())}
+                          'now': datetime.now().astimezone().isoformat(timespec='seconds'),
+                          'now_utc': datetime.now(timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z'), 'uid': str(os.getuid())}
                 env = dict(base, **{k: _expand(str(v), places) for k, v in (probe.get('env') or {}).items()})
                 if probe.get('repo'):
                     config = repos / 'config'
