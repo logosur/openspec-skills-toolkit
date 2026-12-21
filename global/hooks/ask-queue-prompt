@@ -10,7 +10,10 @@ the questions at once, through its question mailbox, after the pre-production de
 - Only human prompts. A peer message, a task notification, a continuation summary, an empty prompt or a payload
   whose origin is not human never injects anything.
 - With a live supervisor lock for the project NO session gets anything: the owner is `skip-owner`, the question
-  mailbox `skip-mailbox`, every other session `skip-supervised` (whether or not the lock records a mailbox).
+  mailbox `skip-mailbox`, every other session `skip-supervised` (whether or not the lock records a mailbox). The one
+  exception is the approval of an expensive resume (an item added with `--resume`, `resume-approval batch`): the
+  project's questions session gets those even with a live lock (`inject-resume:<n>`), because they are presentable at
+  once and outside the final batch; nobody else does.
 - Without a live lock, only the items nobody has asked yet (open, or asked longer ago than ASK_QUEUE_REASK_H hours),
   and only where they belong (a session never asks the questions that another session queued):
   - the project's questions session («Sesión de preguntas de <project>» or another configured title, not archived) gets all of them
@@ -120,9 +123,36 @@ def instructions(root, ids, session):
             f'deja las preguntas para después (siguen sin preguntar).')
 
 
+def build_resume_context(root, items, session):
+    """The text for the questions session when the items are resume approvals: show the dialog `resume-approval`
+    prepares (it carries the figures), then record the answer with it."""
+    name = os.path.basename(root)
+    ids = [i['id'] for i in items]
+    lines = [f'Eres la sesión de preguntas de «{name}»: hay {len(items)} tanda(s) de reanudaciones de sesiones paradas '
+             'que decidir ahora. Reanudarlas gasta tokens del plan, así que esperan el visto bueno del desarrollador '
+             '(las baratas salen solas y no están aquí):']
+    for item in items:
+        batch = item.get('key') or item['id']
+        lines.append(f'- [{item["id"]}] {item.get("question")} | Tanda: {batch}')
+    lines.append('Antes de seguir con su petición, para cada tanda ejecuta `~/.claude/scripts/resume-approval show '
+                 '<tanda> --dialog` (da el texto del diálogo, la tabla con tokens y porcentaje del límite, y las '
+                 'opciones) y preséntalo en un AskUserQuestion legible, siguiendo '
+                 f'`{RULE}`. Justo después de su respuesta ejecuta `~/.claude/scripts/resume-approval answer <tanda> '
+                 '--approve <id> ... --deny <id> ... [--sonnet <id> ...]` con lo que elija (eso '
+                 f'también cierra {"el item" if len(ids) == 1 else "los items"} de la cola: {" ".join(ids)}).')
+    return '\n'.join(lines)
+
+
 def build_context(root, items, session, kind='own'):
+    if kind == 'questions' and any(i.get('resume') for i in items):   # resume approvals have their own dialog
+        plain = [i for i in items if not i.get('resume')]
+        parts = [build_context(root, plain, session, kind)] if plain else []
+        parts.append(build_resume_context(root, [i for i in items if i.get('resume')], session))
+        return '\n\n'.join(parts)
     ids = [i['id'] for i in items]
     name = os.path.basename(root)
+    if kind == 'resume':
+        return build_resume_context(root, items, session)
     if kind == 'questions':
         lines = [f'Eres la sesión de preguntas de «{name}»: hay {len(items)} decisión(es) pendiente(s) para el '
                  f'desarrollador en su cola (`~/.claude/scripts/ask-queue list --project "{root}" --unasked`). Las '
@@ -331,23 +361,28 @@ def decide(payload, queue, lock_module):
             role, lock = 'free', None
     if role == 'owner':
         return 'skip-owner', ''
-    if role == 'mailbox' and lock is not None:
-        return 'skip-mailbox', ''
     if role == 'supervised':
         return 'skip-supervised', ''
     root = queue.project_root(cwd)
     items = [i for i in queue.read_items(queue.queue_path(root)) if queue.is_unasked(i)]
+    mailbox_only = role == 'mailbox' and lock is not None   # a live lock: only resume approvals go to the mailbox
+    if mailbox_only:
+        items = [i for i in items if i.get('resume')]
+        if not items:
+            return 'skip-mailbox', ''
     if not items:
         return 'none', ''
     items.sort(key=lambda i: i.get('ts', ''))
     mine, titles, archived = identify(session, lock_module)
-    questions = is_questions_session(titles, archived, root, lock_module)
+    questions = is_questions_session(titles, archived, root, lock_module) or mailbox_only
     scope = session_scope(session, cwd, titles, questions, lock_module)
     if scope is not None:
         items = [i for i in items if queue.in_scope(i, scope)]
         if not items:
             return 'none', ''
-    if questions:
+    if mailbox_only:
+        kind, chosen = 'resume', items
+    elif questions:
         kind, chosen = 'questions', items
     else:
         kind, chosen = 'own', [i for i in items if item_origin(i) & mine]

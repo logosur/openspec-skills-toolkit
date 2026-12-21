@@ -63,6 +63,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -490,6 +491,43 @@ def resume_text(data, sid, order=''):
     return '\n'.join(lines)
 
 
+def resume_estimate_lines(ids):
+    """What waking these sessions would cost (the optional resume-approval piece, `estimate --json`), as lines to print;
+    [] when the piece is absent or off. He ordered this resume in this very session, so the estimate is for him: the
+    session shows it in plain words and asks before it sends anything that would spend many tokens, and his yes is
+    recorded with `resume-approval approve` (the message gate lets an approved wake through, once)."""
+    if not ids:
+        return []
+    command = os.environ.get('SUPERVISOR_RESUME_APPROVAL', '~/.claude/scripts/resume-approval').strip()
+    if not command or command == 'off':
+        return []
+    try:
+        argv = [os.path.expanduser(part) for part in shlex.split(command)]
+        if not argv or not os.access(argv[0], os.X_OK):
+            return []
+        out = subprocess.run(argv + ['estimate', '--json', '--session', *ids], capture_output=True, text=True,
+                             timeout=60, stdin=subprocess.DEVNULL)
+        data = json.loads(out.stdout)
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    if not isinstance(data, dict) or data.get('enabled') is not True or not isinstance(data.get('total'), dict):
+        return []
+    total = data['total']
+    if total.get('unknown') or not isinstance(total.get('tokens'), (int, float)):
+        lines = [f'ESTIMATE waking {len(ids)} session(s): the cost of some of them is unknown']
+    else:
+        price = total.get('price')
+        lines = [f'ESTIMATE waking {len(ids)} session(s): about {int(total["tokens"]):,} tokens'
+                 + (f' ≈ {price:.2f} $ at list price' if isinstance(price, (int, float)) else '')]
+    lines += [f'ESTIMATE {line}' for line in total.get('pct_lines') or []]
+    lines.append('He is present, so ask him before sending: show this estimate in plain words and ask in a dialog whether '
+                 'to resume them all, only some or none. After his yes run `~/.claude/scripts/resume-approval approve '
+                 '--target <ids...> --order \'<his words>\'` for the ones he approved, then send their texts; a wake '
+                 'without his yes that would spend many tokens is refused by the message gate and waits for him in the '
+                 'project\'s questions session.')
+    return lines
+
+
 def cmd_resume(args):
     order = (getattr(args, 'order', None) or '').strip()
     if not order:
@@ -527,6 +565,8 @@ def cmd_resume(args):
         found = supervisor_changes(data, item['session'])
         for day, title in (found[2] if found else []):
             print(f'    SKILL-CHANGE {day}: {title}')
+    for line in resume_estimate_lines([item['session'] for item in event['wake']]):
+        print(line)
     print(f'Send each one its text with SendMessage (the cross-project gate lets {RESUME_MARKER} through for '
           f'{RESUME_WINDOW_S // 60} min), then run `project-pause delivered <session>`. The texts are in '
           f'{os.path.join(home(), "resume-" + data["key"] + ".json")}.')

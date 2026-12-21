@@ -12517,6 +12517,41 @@ class AccountSwitchColdStartGateTests(Base):
         self._age_event(16 * 60)
         self.assertIsNone(self._prompt('cli_b'))
 
+    def test_the_hold_of_a_row_waiting_for_the_resume_approval_outlasts_the_cold_start_window(self):
+        self._switch_event(enabled=True, low_cap=False, approval=True, admitted=['local_a', 'local_c'],
+                           admitted_cli=['cli_a', 'cli_c'], approval_deferred=['local_c', 'cli_c'])
+        for age in (60, 16 * 60, 3 * 3600):              # inside the window, past it, and well inside the ttl
+            self._age_event(age)
+            out = self._prompt('cli_c')
+            self.assertIsNotNone(out, age)
+            self.assertEqual(out.get('decision'), 'block')
+            self.assertIsNone(self._prompt('cli_a'), age)    # not waiting for anything: nothing held
+            self.assertIsNone(self._prompt('cli_other'), age)  # not part of the resume
+
+    def test_a_list_of_approval_rows_without_the_flag_holds_nothing_and_his_answer_releases_the_row(self):
+        self._switch_event(enabled=True, low_cap=False, approval_deferred=['cli_c'])   # a list without the flag
+        self._age_event(16 * 60)
+        self.assertIsNone(self._prompt('cli_c'))
+        self._switch_event(enabled=True, low_cap=False, approval=True, approval_deferred=['local_c', 'cli_c'])
+        self._age_event(40 * 60)
+        self.assertIsNotNone(self._prompt('cli_c'))
+        self._age_event(40 * 60, admission={'enabled': True, 'low_cap': False, 'approval': True, 'approval_deferred': []})
+        self.assertIsNone(self._prompt('cli_c'))         # the next `mine` found it approved: the row left the list
+
+    def test_two_deferral_reasons_in_one_switch_hold_each_their_own_rows_and_end_with_the_switch(self):
+        self._switch_event(enabled=True, low_cap=False, memory=True, approval=True, admitted=['local_b', 'local_c'],
+                           admitted_cli=['cli_b', 'cli_c'], memory_deferred=['local_b', 'cli_b'],
+                           approval_deferred=['local_c', 'cli_c'])
+        self._age_event(40 * 60)
+        self.assertIsNotNone(self._prompt('cli_b'))      # waits for memory
+        self.assertIsNotNone(self._prompt('cli_c'))      # waits for his approval
+        self.assertIsNone(self._prompt('cli_other'))
+        self._age_event(7 * 3600)                        # older than the switch's lifetime: both holds end
+        self.assertIsNone(self._prompt('cli_b'))
+        self.assertIsNone(self._prompt('cli_c'))
+        self._age_event(20 * 60, done=True)
+        self.assertIsNone(self._prompt('cli_c'))
+
 
 if __name__ == '__main__':
     unittest.main()

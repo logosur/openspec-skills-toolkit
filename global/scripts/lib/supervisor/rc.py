@@ -45,7 +45,7 @@ import subprocess
 import sys
 import time
 
-from . import census, cold_wake, lock as lock_mod, providers, settings, subprojects, titles, util, wake_budget
+from . import census, cold_wake, lock as lock_mod, providers, resume_admit, settings, subprojects, titles, util, wake_budget
 
 
 STOP_BLOCKS_MAX = 2                   # Stop blocks naming one session within `rc_block_window_min` minutes
@@ -56,8 +56,10 @@ NO_RC_ENV = 'SUPERVISOR_SELFTEST_NO_RC'   # the self-test switches the Stop gate
 ROLE_ORDER = {'supervisor': 0, 'questions': 1, 'closer': 2}   # wakes are granted in this order, children last
 MEMORY_CACHE_S = RC_POLL_S           # a verdict is reused this long (one watcher poll), so the end-of-turn hook finds it
 MEMORY_TIMEOUT_S = 15                 # outside a hook, `heavy-job memory` slower than this is no verdict (UNKNOWN)
+HOOK_APPROVAL_TIMEOUT_S = 1.5         # the same hook asks the resume approval: no answer in time is a wait, never a grant
 HOOK_MEMORY_TIMEOUT_S = 1             # in the end-of-turn hook (cut at 4 s): no fresh cache and slower than this, UNKNOWN
-DEFERRED_KINDS = {'memory': 'aplazada por memoria', 'cap': 'aplazada: cupo de despertares de esta pasada',
+DEFERRED_KINDS = {'memory': 'aplazada por memoria', 'approval': 'aplazada: espera la aprobación de la reanudación',
+                  'cap': 'aplazada: cupo de despertares de esta pasada',
                   'priority': 'aplazada: antes va la sesión de preguntas de otra supervisión',
                   'settle': 'aplazada: una pasada de espera a que las demás supervisiones apunten sus sesiones de preguntas'}
 TOP_ROLES = ('supervisor', 'questions')   # never held back for another supervision's questions session
@@ -523,7 +525,34 @@ def admit(rows, now=None, key=None, hook=False):
                 entry.pop('deferred_at', None)
     granted = [r for r in wake if decided.get(r['session_id']) is None]
     if granted:
-        # last, the cold-wake budget of the machine (heavy-job wake-admit): a wake it does not grant is deferred as
+        # the resume approval (change resume-cost-approval) comes before the wake budget, so that a wake he has not
+        # approved never spends a grant of the budget: the wake is delivered as a message, which the sender gate checks
+        # again and spends, so this only looks (`--peek`); a wake it does not grant is deferred as `approval` and gives
+        # its place in the pass back, exactly like a refusal of the wake budget. In the end-of-turn hook (cut at 4 s) it
+        # asks with a short timeout and fails closed: an answer that does not come in time defers the wake to the next
+        # pass, so the hook never names a stopped session whose resume he has not approved
+        answer = resume_admit.admit('rc', [r['session_id'] for r in granted], peek=True,
+                                    timeout=HOOK_APPROVAL_TIMEOUT_S if hook else None)
+        waiting = {sid for sid, verdict in (answer or {}).items() if verdict}
+        if waiting:
+            with state_locked() as data:
+                stamp = time.time() if now is None else now
+                for row in granted:
+                    sid = row['session_id']
+                    if sid not in waiting:
+                        continue
+                    data['wakes'].pop(sid, None)
+                    decided[sid] = 'approval'
+                    entry = data['sessions'].get(sid)
+                    if isinstance(entry, dict):
+                        entry.update(deferred='approval', deferred_at=stamp)
+                    if key is not None:
+                        data['pending'].setdefault(key, {})[row['role']] = stamp
+                        data['noted'].setdefault(key, first_noted if util.num(first_noted) is not None else stamp)
+            util.hook_log('rc.log', 'deferred by the resume approval ' + ','.join(sorted(waiting)))
+            granted = [r for r in granted if r['session_id'] not in waiting]
+    if granted:
+        # then the cold-wake budget of the machine (heavy-job wake-admit): a wake it does not grant is deferred as
         # `memory` and gives its place in the pass back, so the next pass asks again and nothing is refused
         # only a cold start spends the budget: a session that got a process since the census asks for nothing
         cold = set(cold_wake.cold_only([r['session_id'] for r in granted]))
@@ -675,7 +704,7 @@ def stop_block(owner, local):
         if not rows:
             return ''
         lines = '\n'.join(f'- {ROLE_WORDS.get(r["role"], r["role"])}, id {r["session_id"]}'
-                          + (' (sin proceso: antes hay que despertarla; ya pasó la admisión de memoria)' if r['needs_wake']
+                          + (' (sin proceso: antes hay que despertarla; ya pasó la admisión de memoria y la aprobación de la reanudación)' if r['needs_wake']
                              else '') for r in rows)
         return (f'Vigilar a las sesiones de tu proyecto es responsabilidad tuya, y estas sesiones de la supervisión de '
                 f'{owner.get("project")} siguen sin Remote Control (más de {settings.RC_OFF_GRACE_MIN:g} minutos, o lo '

@@ -1821,8 +1821,9 @@ def cold_start_stopped_task_decision(payload, now):
     `<task-notification>` with `<status>stopped</status>` for any session not yet admitted by `account-switch`,
     journaling it like fallback mode so it does not open a cold-cache turn. On any plan, while the switch's
     `admission.memory` is set, the same hold applies to a session `account-switch` has deferred for memory
-    (`admission.memory_deferred`): the cold-wake budget has not granted its wake yet. That hold does not end with the
-    cold-start window: it lasts while the row stays in `memory_deferred`, until the switch is done or its
+    (`admission.memory_deferred`): the cold-wake budget has not granted its wake yet; a row the resume approval defers
+    (`admission.approval_deferred`) is held the same way. That hold does not end with the
+    cold-start window: it lasts while the row stays deferred, until the switch is done or its
     `account_switch_ttl_s` (counted from `max(at, not_before)`) has passed."""
     if os.environ.get('CLAUDE_FALLBACK_RUN') == '1':
         return False
@@ -1858,8 +1859,11 @@ def cold_start_stopped_task_decision(payload, now):
     session = payload.get('session_id') or 'unknown'
     # The cold-wake budget (`admission.memory`) holds the rows it has not granted yet on every plan, large ones too.
     waiting = set((adm or {}).get('memory_deferred') or []) if (adm or {}).get('memory') is True else set()
+    # the resume approval holds its rows the same way (change resume-cost-approval): his yes has not come yet
+    if (adm or {}).get('approval') is True:
+        waiting |= set((adm or {}).get('approval_deferred') or [])
     if not in_window and not (session in waiting and memory_hold_open(event, now)):
-        return False   # past the cold-start window only a row the budget still lists as deferred stays held
+        return False   # past the cold-start window only a row the budget or the approval still lists as deferred stays held
     if not low_cap and session not in waiting:
         return False
     admitted = set((adm or {}).get('admitted') or []) | set((adm or {}).get('admitted_cli') or [])
