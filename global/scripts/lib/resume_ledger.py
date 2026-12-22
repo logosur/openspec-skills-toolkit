@@ -185,6 +185,13 @@ def _admit(source, targets, text, now, cfg, estimator, peek):
         approvals = _read_json('approvals.json', [])
         approvals = approvals if isinstance(approvals, list) else []
         decision_rows = _read_decisions()
+        handoff = cost.supervisor_module('handoff')
+        transfers = handoff.read()
+        if cfg.get('fresh_context_tokens', 0) > 0:
+            # Price estimation already read the call logs. A prompt hook must never scan them again.
+            model = getattr(estimator, 'required_sonnet', None)
+            if cost.sonnet_version(model) > cost.sonnet_version(_read_json('sonnet.json', {}).get('model')):
+                _write_json('sonnet.json', {'model': model})
         this_call = []
         for target in targets:
             info = stopped.stopped_info(target, rows=registry, now=now)
@@ -192,10 +199,14 @@ def _admit(source, targets, text, now, cfg, estimator, peek):
             price = est['first_call']['price']
             pct = calibration.max_percent(price, account=account, windows=windows, now=now, cfg=cfg)
             verdict, reason, rule, burst = GRANT, 'not-stopped', None, None
-            if info['stopped']:
+            if handoff.redirected(transfers, info.get('ids') or [target]):
+                verdict, reason = DENIED, 'replaced by fresh session'
+            elif info['stopped']:
                 denial = _newest_entry(approvals, target, 'deny')
                 if denial is not None and (denial.get('at') or 0) > (info.get('event') or 0):
                     verdict, reason = DENIED, 'denied'
+                elif cost.needs_fresh(est['first_call']['tokens'], cfg):
+                    verdict, reason, rule = WAIT, 'fresh Sonnet session required', 'handoff'
                 else:
                     approval = _newest_entry(approvals, target, 'approve')
                     sonnet = _newest_entry(approvals, target, 'sonnet')
@@ -297,8 +308,13 @@ def approved_unspent(now=None, cfg=None):
                 if entry['target'] not in newest or (entry.get('at') or 0) > (newest[entry['target']].get('at') or 0):
                     newest[entry['target']] = entry
         changed = False
+        handoff = cost.supervisor_module('handoff')
+        transfers = handoff.read()
         for target, entry in sorted(newest.items()):
             info = stopped.stopped_info(target, rows=registry, now=now)
+            if handoff.redirected(transfers, info.get('ids') or [target]) or cost.needs_fresh(
+                    (entry.get('estimate') or {}).get('tokens'), cfg):
+                continue
             if not info['stopped'] or (info.get('event') or 0) > (entry.get('at') or 0) + 1:
                 entry['spent_at'] = now      # closed: nothing left to wake, or he woke it himself after saying yes
                 entry['settled'] = True

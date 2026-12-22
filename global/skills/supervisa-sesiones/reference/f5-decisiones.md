@@ -82,7 +82,9 @@ del desarrollador (`~/.claude/rules/despliegue-y-limites-duros.md`). Lo que te t
 - **La sesión de preguntas**, al recibir ese aviso, ejecuta `resume-approval show <lote> --dialog`, abre el diálogo con
   ese texto y esas opciones sin cambiarlas (las cifras llevan tokens y porcentaje del límite), y justo después de la
   respuesta humana ejecuta `resume-approval answer <lote> --approve <ids> --deny <ids>`. Nunca contesta ella ni aprueba
-  una sesión que él no eligió.
+  una sesión que él no eligió. Para las marcadas «Nueva», sigue el relevo de `answer` en ese turno del usuario.
+  Abre una sesión limpia con el Sonnet más reciente y exige que acepte el relevo antes de trabajar. Si Desktop no
+  permite abrirla, queda pendiente. Conserva el original sin cambiar su modelo, despertarlo ni copiar su historial.
 - **Tras su respuesta** las aprobadas salen por el camino de quien las pidió (la reclamación del cambio de cuenta, la
   reanimación, el empuje); tú no las entregas. Una aprobación sirve una vez y caduca. Las rechazadas no se vuelven a
   pedir hasta que cambie algo.

@@ -1199,6 +1199,16 @@ def resume_deny(sid: str, to: str, label: str, reason: str, figures: str, where:
     return True
 
 
+def deny_old_thread(sid, to, label):
+    log(sid, "deny-old-thread", to, label)
+    json.dump({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny",
+        "permissionDecisionReason": "Hilo largo o ya relevado. No reintentes ni despiertes el original. "
+                                    "Comprueba la nueva sesión o deja el relevo pendiente para el turno del usuario."
+    }}, sys.stdout)
+    return True
+
+
 def resume_where(ids, project) -> tuple:
     """(where, batch text) of a refused wake: the project's questions session, and the open batch it belongs to."""
     where, batch_text = "", ""
@@ -1239,6 +1249,9 @@ def resume_approval_deny(payload: dict, to: str, sid: str, peek: bool = False) -
         return False
     ids, label = found
     try:
+        from supervisor import handoff
+        if handoff.redirected(handoff.read(), ids):
+            return deny_old_thread(sid, to, label)
         is_stopped, _ = stopped.stopped(ids[0])
     except Exception as exc:
         log(sid, "resume-approval-error", to, type(exc).__name__)
@@ -1247,10 +1260,20 @@ def resume_approval_deny(payload: dict, to: str, sid: str, peek: bool = False) -
         return False
     inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     text = str(inp.get("message") or inp.get("content") or "")
-    if developer_drives(payload, sid):
+    exempt = developer_drives(payload, sid)
+    notice = wrapped_text(text).startswith(RESUME_WAKE_PREFIX)
+    if exempt or notice:
+        try:
+            if handoff.protected(ids):
+                if notice:
+                    return deny_old_thread(sid, to, label)
+                exempt = False
+        except Exception:
+            exempt = notice = False
+    if exempt:
         log(sid, "allow-resume-developer", to, "turno que lleva el desarrollador")
         return False
-    if wrapped_text(text).startswith(RESUME_WAKE_PREFIX):
+    if notice:
         try:
             import resume_batch
             batch = resume_batch.questions_session_of_open_batch(ids)

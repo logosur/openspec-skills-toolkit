@@ -3,7 +3,7 @@ import argparse
 import sys
 
 from . import (
-    actions, backlog, baton, brief, census, closable, closing, cloud, fairness, hook as hook_mod, integration,
+    actions, backlog, baton, brief, census, closable, closing, cloud, fairness, handoff, hook as hook_mod, integration,
     lint, lock as lock_mod, projects, rc, recycle, reports, revival, settings, subprojects, titles, unshown, usage_role,
     wake_next, watch, waits, watchdog, workmode,
 )
@@ -28,6 +28,8 @@ def build_parser():
         p.set_defaults(func=func)
         return p
 
+    p = add('handoff', handoff.cmd_accept, session=True, directory=False)
+    p.add_argument('--accept', required=True, help='one-use ticket for a fresh Desktop Sonnet session')
     p = add('project', projects.cmd_project, json_out=True, scoped=True)
     p.add_argument('--session', help='resolve the subproject this session belongs to (D3) when none is named')
     p = add('brief', brief.cmd_brief, scoped=True)

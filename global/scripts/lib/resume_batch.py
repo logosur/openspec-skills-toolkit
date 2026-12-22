@@ -128,7 +128,8 @@ def _figures(targets, now, cfg, model):
     for row in rows:
         row['pct'] = calibration.max_percent(row['sum']['price'] if not row['unknown'] else None, account=account,
                                              windows=windows, now=now, cfg=cfg)
-    return {'rows': rows, 'total': total, 'pct': pct, 'pct_lines': lines, 'required_model': estimator.required_sonnet,
+    return {'rows': rows, 'fresh': any(cost.needs_fresh(r['first_call']['tokens'], cfg) for r in rows),
+            'total': total, 'pct': pct, 'pct_lines': lines, 'required_model': estimator.required_sonnet,
             'extra': calibration.extra_usage_line(price, windows or {}, batch_extra, cfg=cfg)}
 
 
@@ -145,6 +146,8 @@ def _sessions(n):
 def question_text(project, targets, view):
     """The one-line question of the ask-queue item: how many sessions, what they would cost, the tightest percent."""
     n = len(targets)
+    if view.get('fresh'):
+        return f'¿Continuamos en {project}? Las sesiones largas pasarán a Sonnet nuevo con resumen y Obsidian.'
     percent = f" (≈ {cost.fmt_pct(view['pct'])} del límite)" if view['pct'] is not None else ''
     return (f"¿Reanudo {_sessions(n)} parada{'s' if n != 1 else ''} de {project}? "
             f"Gastarían {_total_words(view['total'])}{percent}.")
@@ -307,8 +310,8 @@ def sync(now=None, cfg=None):
             where = f'en «{cost.supervisor_module("settings").questions_title(project)}»' if has_session \
                 else 'sin sesión de preguntas del proyecto: `resume-approval list` las muestra'
             percent = f", ≈ {cost.fmt_pct(view['pct'])} del límite" if view['pct'] is not None else ''
-            if notify(NOTIFY_TITLE + f': {project}',
-                      f"{_sessions(len(view['rows']))}, {_total_words(view['total'])}{percent}; {where}."):
+            amount = ('relevo con resumen' if view.get('fresh') else _total_words(view['total']) + percent)
+            if notify(NOTIFY_TITLE + f': {project}', f"{_sessions(len(view['rows']))}, {amount}. {where}."):
                 _stamp_notified(item_id, now)
     return {'enabled': True, 'batches': report}
 
@@ -405,12 +408,17 @@ def dialog(batch_id, now=None, cfg=None):
     view = figures(targets, now, cfg)
     for row in view['rows']:
         row['title'] = titles.get(row['session'])
+    fresh = [r['session'] for r in view['rows'] if cost.needs_fresh(r['first_call']['tokens'], cfg)
+             or cost.needs_fresh((pending[r['session']].get('estimate') or {}).get('tokens'), cfg)]
     n = len(view['rows'])
     lines = [f"Hay {_sessions(n)} de «{batch['project']}» parada{'s' if n != 1 else ''} que se "
              f"reanudar{'ían' if n != 1 else 'ía'} sola{'s' if n != 1 else ''}. "
              'Reanudar una sesión parada hace que vuelva a leer toda su conversación, y eso gasta tokens del plan: por '
              'eso no sale sin tu visto bueno. Las reanudaciones baratas ya salen solas y no están aquí.', '']
-    lines += [_row_line(r) for r in view['rows']]
+    if fresh:
+        lines = ['Las marcadas como nuevas se abrirán en Sonnet desde un resumen y Obsidian, sin reabrir el '
+                 'historial. Las cifras comparan la reanudación anterior. El coste real del relevo aún no se conoce.', '']
+    lines += [('[Nueva] ' if r['session'] in fresh else '') + _row_line(r) for r in view['rows']]
     lines += ['', f"En total: {_total_words(view['total'])}."]
     lines += view['pct_lines']
     if view['extra']:
@@ -422,7 +430,11 @@ def dialog(batch_id, now=None, cfg=None):
                {'label': 'No reanudar ninguna', 'description': 'Quedan paradas; no se vuelve a preguntar por esta '
                                                                'parada.'}]
     sonnet = None
-    if view.get('required_model'):
+    if fresh:
+        choices[0]['description'] = 'Las largas continúan en sesiones nuevas de Sonnet.'
+        lines[-1] = 'Elige todas, solo algunas o ninguna.'
+        lines.append('Las sesiones largas quedan pendientes hasta que la nueva confirme el relevo.')
+    elif view.get('required_model'):
         lines.append(f"Las elegidas se reanudarán con {view['required_model']}. Si la aplicación no confirma el "
                      'modelo quedarán pendientes. Cambiar de modelo requiere volver a escribir la caché.')
     elif cfg.get('sonnet_path'):
@@ -436,7 +448,7 @@ def dialog(batch_id, now=None, cfg=None):
     rows = view['rows']
     groups = [[r['session'] for r in rows[i:i + GROUP_SIZE]] for i in range(0, len(rows), GROUP_SIZE)]
     return {'batch': batch_id, 'project': batch['project'], 'text': '\n'.join(lines), 'choices': choices,
-            'groups': groups, 'sonnet': sonnet, 'required_model': view.get('required_model'),
+            'groups': groups, 'sonnet': sonnet, 'fresh': fresh, 'required_model': view.get('required_model'),
             'sessions': [{'session': r['session'], 'title': r.get('title'), 'model': r['model'], 'cache': r['cache'],
                           'tokens': r['first_call']['tokens'], 'price': r['sum']['price'], 'pct': r['pct']}
                          for r in rows]}
@@ -469,6 +481,15 @@ def answer(batch_id, approve=(), deny=(), sonnet=(), now=None, cfg=None):
     pending = ledger.pending()
     estimator = cost.Estimator(now=now, cfg=cfg)
     required = estimator.required_sonnet
+    fresh = []
+    if cfg.get('fresh_context_tokens', 0) > 0:
+        with cost.records_scope():
+            fresh = [t for t in (*approve, *sonnet)
+                     if cost.needs_fresh(((pending.get(t) or {}).get('estimate') or {}).get('tokens'), cfg)
+                     or cost.needs_fresh(estimator.estimate(t)['first_call']['tokens'], cfg)]
+        approve = [t for t in approve if t not in fresh]
+        sonnet = [t for t in sonnet if t not in fresh]
+        wanted = [t for t in wanted if t not in fresh]
     if required is not None and (approve or sonnet):
         if not required:
             raise AnswerError('invalid required_sonnet model in resume-approval')
@@ -479,6 +500,14 @@ def answer(batch_id, approve=(), deny=(), sonnet=(), now=None, cfg=None):
             raise AnswerError(f'Confirm {required} with set_session_model and get_session before approval: '
                               + ', '.join(missing))
         sonnet, approve = [*approve, *sonnet], []
+    handoffs = []
+    if fresh:
+        handoff = cost.supervisor_module('handoff')
+        for target in fresh:
+            try:
+                handoffs.append(handoff.reserve(target, required, now, batch))
+            except (ValueError, OSError, SystemExit) as exc:
+                handoffs.append(f'Relevo pendiente para {target}. {exc}')
     for target in wanted:
         stored = (pending.get(target) or {}).get('estimate')
         if target in sonnet:
@@ -501,7 +530,26 @@ def answer(batch_id, approve=(), deny=(), sonnet=(), now=None, cfg=None):
     if not left and batch.get('cwd'):
         summary = f'{len(approve)} aprobadas, {len(sonnet)} con Sonnet, {len(deny)} rechazadas'
         _ask_queue('answer', batch.get('item') or batch_id, '--text', summary)
-    return {'approved': list(approve), 'denied': list(deny), 'sonnet': list(sonnet), 'left': left}
+    result = {'approved': list(approve), 'denied': list(deny), 'sonnet': list(sonnet), 'left': left}
+    if handoffs:
+        result['handoffs'] = handoffs
+    return result
+
+
+def settle_handoff(batch_id, target, now):
+    """Retire only this target, closing its question after the last confirmed handoff."""
+    with ledger._lock():
+        stored = _batches()
+        batch = open_batches(stored).get(batch_id)
+        if not batch or target not in batch['targets']:
+            return
+        batch['targets'].remove(target)
+        batch['updated'] = now
+        if not batch['targets']:
+            batch['status'] = 'answered'
+        ledger._write_json('batches.json', stored)
+    if not batch['targets'] and batch.get('cwd'):
+        _ask_queue('answer', batch.get('item') or batch_id, '--text', 'Relevo confirmado en Sonnet.')
 
 
 def listing():
