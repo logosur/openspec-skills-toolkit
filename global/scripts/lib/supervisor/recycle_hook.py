@@ -9,7 +9,7 @@ import os
 import sys
 import time
 
-from . import ask_gate, human_turns, recycle, recycle_apply, session_roles, settings, titles, util
+from . import ask_gate, human_turns, recycle, recycle_apply, recycle_unseen, session_roles, settings, titles, util
 
 FRESH_S = recycle_apply.FRESH_S
 
@@ -99,7 +99,8 @@ def pickup_text(lock, sid):
             f'--picked-up --session {sid}`; 8) haz un tick y di en una línea en tu primer parte que la sesión se recicló y '
             f'desde qué. Si el testigo falta o no pasa `supervisor-lock baton --lint --session {sid}`, sigue el reingreso '
             f'de siempre (skill, registro, tick) y, si necesitas un dato del contexto viejo, búscalo con un grep '
-            f'acotado en {marker.get("transcript_before") or "su transcripción anterior"}, sin leerla entera.')
+            f'acotado en {marker.get("transcript_before") or "su transcripción anterior"}, sin leerla entera.'
+            + recycle_unseen.pickup_note(marker))
 
 
 def session_start_context(lock, sid, payload, now=None):
@@ -146,7 +147,8 @@ def baton_after_clear(lock, sid, now=None):
         return (f' Tu conversación se vació para reciclarse: lo que tenías en la cabeza está en el testigo {path}. En '
                 f'cuanto cargues la skill, léelo antes de seguir con nada y confirma con '
                 f'`~/.claude/scripts/supervisor-lock recycle --picked-up --session {sid}`. Si falta o no pasa '
-                f'`supervisor-lock baton --lint --session {sid}`, sigue el reingreso de siempre.')
+                f'`supervisor-lock baton --lint --session {sid}`, sigue el reingreso de siempre.'
+                + recycle_unseen.pickup_note(marker))
     except Exception:
         util.hook_log('hook-errors.log', 'recycle.baton_after_clear failed: ' + repr(sys.exc_info()[1])[:300])
         return ''

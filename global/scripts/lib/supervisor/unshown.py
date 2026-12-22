@@ -664,7 +664,9 @@ def target_cwd(payload):
 def gate_decide(payload):
     """Deny json for archive_session / clear_session on a session of a project with deliverables nobody has shown, else
     ''. Fails open: a missing folder, a scan over its budget or any error allows the call. A session clearing itself
-    (`clear_session` on `self`, the context renewal of `recycle`) keeps its work and is not a closing: it passes."""
+    (`clear_session` on `self`) passes here: it is not a closing. It is not harmless either, because the clear empties the
+    conversation the developer reads, so a supervisor clearing itself answers to `recycle_unseen.gate_decide`, which runs
+    before this one."""
     try:
         if not wanted():
             return ''

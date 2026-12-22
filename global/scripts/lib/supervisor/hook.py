@@ -10,8 +10,8 @@ from datetime import datetime
 from . import (
     actions, ask_gate, backlog, brief, census, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
-    lock as lock_mod, providers, rc, recycle, recycle_hook, reports_stop, session_roles, subprojects, supervised, titles,
-    unshown, util, waits,
+    lock as lock_mod, providers, rc, recycle, recycle_hook, recycle_unseen, reports_stop, session_roles, subprojects,
+    supervised, titles, unshown, util, waits,
 )
 
 
@@ -110,7 +110,8 @@ def _hook_decide(raw):
         raise ValueError('hook payload is not a json object')
     event = payload.get('hook_event_name')
     if event == 'PreToolUse' and payload.get('tool_name') in unshown.GATED_TOOLS:
-        return unshown.gate_decide(payload)   # closing sessions behind deliverables nobody showed the developer
+        # a supervisor clearing itself over what the developer has not seen; closing sessions behind unshown deliverables
+        return recycle_unseen.gate_decide(payload) or unshown.gate_decide(payload)
     if event == 'PreToolUse' and not ask_gate.asks_developer(payload):
         return ''  # fires on every tool call of every session: only a question needs the lock and gate lookups
     locks = lock_mod.read_locks()
@@ -160,6 +161,7 @@ def _hook_decide(raw):
             reports_stop.note_final_text(owner, language.final_text(payload, session))
         except Exception:
             util.hook_log('hook-errors.log', 'reports-final-text\n' + traceback.format_exc().rstrip())
+        recycle_unseen.note_shown(local, payload, session)
     paused = (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))) \
         if event in ('Stop', 'SessionStart') else None
     fallback = paused if paused and 'mode' in paused and 'episode' in paused else None
@@ -265,6 +267,7 @@ def _hook_decide(raw):
             # raises (a corrupt state file) is logged and skipped, never the end of the chain (review C3)
             reason = first_block((
                 ('developer', lambda: developer.developer_block(owner, local, payload)),
+                ('recycle-unseen', lambda: recycle_unseen.stop_block(owner, local)),
                 ('paused-limit', lambda: paused_limit_block(owner, local)),
                 ('cut', lambda: interrupted.cut_block(owner, local)),
                 ('waits', lambda: waits.stop_block(owner, local)),
