@@ -4640,6 +4640,20 @@ def admission_context(spec, directory, n, held, unwrapped, need_settings):
     return can_start
 
 
+def lazy_admission(spec, directory, n, need_settings, scan=None):
+    """`admission_context` for a waiter that asks whether it may pass: the /proc walk and the readings are taken at the
+    first question, once per poll. A reserved ticket ahead is never passable, whatever could start, so behind one the
+    question is not asked and the poll walks nothing. `scan` gives the processes (a waiter passes the shared scan)."""
+    context = []
+
+    def can_start(t):
+        if not context:
+            scanned = counted_unwrapped(mark_covered((scan or scan_unwrapped)())) if scan_enabled() else []
+            context.append(admission_context(spec, directory, n, held_slots(directory, n), scanned, need_settings))
+        return context[0](t)
+    return can_start
+
+
 def policy_tickets(items, pool):
     return [ticket_of(item['info'], item['ts'], item['info'].get('weight', 1), pool) for item in items]
 
@@ -4736,9 +4750,9 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
             overtaking = True     # every short waiter ahead is held back only by its repository's cap (design D2)
         elif ahead and passes and fair.pass_after_s > 0 and policy.waited(me, now) >= fair.pass_after_s:
             # bounded pass-by: probe when every ticket ahead is passable (it cannot start, or it fills the pool)
-            scanned = counted_unwrapped(mark_covered(shared_scan(scan_age)[0])) if scan_enabled() else []
-            can_start = admission_context(spec, directory, n, held_slots(directory, n), scanned, mem_settings)
-            overtaking = policy.may_probe(me, policy_tickets(ahead, spec['name']), now, fair, can_start, n)
+            overtaking = policy.may_probe(me, policy_tickets(ahead, spec['name']), now, fair,
+                                          lazy_admission(spec, directory, n, mem_settings,
+                                                         lambda: shared_scan(scan_age)[0]), n)
         if lane is not None:
             pass
         elif ahead and not overtaking:

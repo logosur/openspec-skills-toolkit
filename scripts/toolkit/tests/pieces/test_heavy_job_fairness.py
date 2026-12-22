@@ -408,6 +408,49 @@ class ReservationTest(QueueCase):
 
 
 
+class LazyScanTest(unittest.TestCase):
+    """The /proc walk of a waiter that asks whether it may pass is taken only when the answer needs it."""
+
+    def setUp(self):
+        import importlib.machinery
+        import importlib.util
+        loader = importlib.machinery.SourceFileLoader('heavy_job_lazy_scan_under_test', SCRIPT)
+        self.hj = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(self.hj)
+        self.tmp = tempfile.mkdtemp(prefix='heavy-job-lazy-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.walks = 0
+
+        def walk():
+            self.walks += 1
+            return []
+        for name, value in (('scan_unwrapped', walk), ('scan_enabled', lambda: True),
+                            ('resource_block', lambda *args, **kwargs: None)):
+            setattr(self.hj, name, value)
+
+    def may_probe(self, *ages_s, weight=1):
+        """May a job that waited 700 s pass tickets of these ages? One slot, free; pass after 10 min, reserve after 45."""
+        now = time.time()
+        policy = self.hj.policy
+        fair = policy.settings({'pass_after_min': 10, 'reserve_after_min': 45})
+        ahead = [self.hj.ticket_of({}, (now - age) * 1e9, weight, 'cpu') for age in ages_s]
+        me = self.hj.ticket_of({}, (now - 700) * 1e9, 1, 'cpu')
+        can_start = self.hj.lazy_admission(self.hj.pool_spec('cpu'), self.tmp, 1, dict)
+        return policy.may_probe(me, ahead, now, fair, can_start)
+
+    def test_behind_a_reserved_head_nothing_is_walked(self):
+        self.assertFalse(self.may_probe(3000, 900, 800))
+        self.assertEqual(self.walks, 0)
+
+    def test_behind_an_unreserved_head_one_poll_walks_once(self):
+        self.assertTrue(self.may_probe(900, 800, weight=2))     # they need two slots and there is one
+        self.assertEqual(self.walks, 1)
+
+    def test_a_head_that_can_start_is_not_passed(self):
+        self.assertFalse(self.may_probe(900))
+        self.assertEqual(self.walks, 1)
+
+
 class DemotionTest(QueueCase):
     """Design D4: a full-pool run that held every slot for `full_pool_hold_max_min` while somebody waits gives back all
     its slots but one and runs on; once; a hold never."""

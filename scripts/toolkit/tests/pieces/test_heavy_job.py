@@ -1932,6 +1932,7 @@ class PausedProjectPriorityTest(unittest.TestCase):
 # A child that stays put until told: `cd` moves it, `exec` replaces its argv (same pid, same start time).
 SCAN_CACHE_CHILD = r'''
 import os, sys
+print('ready', flush=True)
 for line in sys.stdin:
     if line.strip() == 'cd':
         os.chdir('/')
@@ -1980,14 +1981,13 @@ class ScanCacheTest(unittest.TestCase):
     def child(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith(('HEAVY_JOB_SLOT', 'HEAVY_JOB_LIGHT'))}
         proc = subprocess.Popen([sys.executable, '-c', SCAN_CACHE_CHILD, self.marker], env=env, cwd=self.tmp,
-                                stdin=subprocess.PIPE, text=True)
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
         self.addCleanup(proc.stdin.close)
-        deadline = time.monotonic() + 20
-        while self.marker not in (HJ._argv_of(proc.pid) or []):      # Popen returns just before /proc shows the new argv
-            self.assertLess(time.monotonic(), deadline, 'the child never started')
-            time.sleep(0.02)
+        self.addCleanup(proc.stdout.close)
+        # until its exec ends, /proc shows an empty command line or environment and the scan rightly skips it
+        self.assertEqual(proc.stdout.readline(), 'ready\n')
         self.pids.append(proc.pid)
         return proc
 

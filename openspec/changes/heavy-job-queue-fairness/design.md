@@ -168,6 +168,8 @@ ticket's own rules (its weight against the free slots, `admission_block` with it
   paused project's job, so a paused project's ticket has no bound while active work keeps arriving.
 - **Races:** two waiters may evaluate the predicate a few ms apart; the slot flocks still decide who gets which slot
   (all or nothing), so a race changes order at most, never double-books a slot. INFERENCE from `probe_slots`.
+- **Cost of asking:** the process walk behind "cannot start now" is taken at the first ticket that needs it, once per
+  poll. Behind a reserved ticket the answer is no without it, so those waiters walk nothing.
 - **Old waiters:** a waiter of the previous version keeps strict head-of-line; it is never passed by a reserved rule it
   does not know, and new waiters may pass it under the rules above when it cannot start.
 - The light pool and the short lane keep their FIFO (the short lane only has the per-repository exception of D2).
