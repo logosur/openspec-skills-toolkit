@@ -372,8 +372,9 @@ class GuardTest(ScopeCase):
         wrapper.kill()
         wrapper.wait()
         self.assertTrue(wait_until(lambda: not alive(sleeper), 10), 'the child of the command was stopped')
+        # the command itself dies of its own signal, in no fixed order with its child: both share the 8 s limit below
+        self.assertTrue(wait_until(lambda: not alive(main), 10), 'the command itself was stopped')
         stopped_after = time.monotonic() - began
-        self.assertFalse(alive(main))
         self.assertTrue(wait_until(lambda: self.hj('run', '--no-wait', '--', *self.py('pass')).returncode == 0, 10),
                         'the slot is free again')
         self.assertTrue(wait_until(lambda: not guards_of(job), 10), 'the guard left')
