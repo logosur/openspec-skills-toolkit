@@ -51,6 +51,7 @@ DEFAULTS = {
     'all_idle_backoff_max_min': 120,
     'nowake_min': 20,
     'skill_reload_after_min': 15,
+    'brief_notes_root': '',
     'app_sessions_dir': '~/.config/Claude/claude-code-sessions',
     'questions_session_titles': ['sesión de preguntas', 'preguntas de la supervisión', 'buzón de preguntas'],
     'questions_session_title': 'Sesión de preguntas de {project}',

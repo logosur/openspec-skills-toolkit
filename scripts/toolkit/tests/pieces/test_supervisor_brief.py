@@ -51,6 +51,51 @@ class BriefTest(sl.Base):
         self.registry.symlink_to(note)
         self.assertIn('Sin registro', self.brief.render(self.project, self.owner))
 
+    def test_private_notes_require_the_right_checkout_and_share_the_cached_version(self):
+        root = Path(self.mkdir('vault'))
+        notes = root / self.root.name
+        notes.mkdir()
+        readme = notes / 'README.md'
+        status = notes / 'Estado.md'
+        status.write_text('## 2026-04-04 — latest\nprivate body')
+        with patch.dict(self.brief.settings.CONFIG, brief_notes_root=str(root)):
+            readme.write_text('---\nrepositorio: /different/checkout\n---')
+            self.assertNotIn('latest', self.brief.resume(self.owner))
+            readme.write_text(f'---\nrepositorio: {self.root}\n---')
+            result = self.brief.resume(self.owner)
+            self.assertIn('latest', result)
+            self.assertNotIn('private body', result)
+            with patch.object(self.brief, '_prefix', side_effect=AssertionError('unexpected reread')):
+                same = self.brief.render(self.project, self.owner, since=result.split()[0])
+                self.assertIn('sin cambios', same)
+            status.write_text('## 2026-04-05 — updated')
+            self.assertIn('updated', self.brief.resume(self.owner))
+            readme.unlink()
+            self.assertIn('updated', self.brief.render(self.project, self.owner, notes))
+            self.assertNotIn('updated', self.brief.resume(self.owner))
+
+    def test_migrated_registry_accepts_only_the_same_filename_inside_its_scope(self):
+        scope = self.registry.parent / 'web'
+        scope.mkdir()
+        project = dict(self.project, registry_dir=str(scope), subproject='web', key='project--web')
+        moved = scope / self.registry.name
+        self.registry.rename(moved)
+        self.registry.symlink_to(Path('web') / moved.name)
+        self.assertIn('Objetivo: unit test', self.brief.render(project, self.owner))
+        self.registry.unlink()
+        self.registry.symlink_to(self.root / 'Estado.md')
+        self.assertNotIn('unit test', self.brief.render(project, self.owner))
+
+    def test_legacy_record_only_points_to_work_and_decisions_not_history(self):
+        self.registry.write_text('## Meta (F0b)\nExample goal\n## Trabajo en vuelo (§W)\nprivate work'
+                                 '\n## Cola de decisiones\nprivate decision\n## Log de rondas\nprivate log')
+        result = self.brief.resume(self.owner)
+        self.assertIn('Example goal', result)
+        self.assertIn('Trabajo en vuelo', result)
+        self.assertIn('Cola de decisiones', result)
+        self.assertNotIn('private', result)
+        self.assertLessEqual(len(result.strip()), self.brief.LIMIT)
+
     def test_cli_and_compact_reuse_the_same_version(self):
         self.brief.util.write_json_atomic(self.brief.lock.Store.path(self.project['key']), self.owner)
         result = self.run_cli('brief', '--dir', str(self.root))

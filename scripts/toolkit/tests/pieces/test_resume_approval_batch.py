@@ -328,6 +328,52 @@ class AnswerTests(BatchHarness):
             batches.answer(bid, approve=[t1], deny=[t1], now=NOW)
         self.assertIn(t1, ledger.pending())
 
+    def test_required_sonnet_uses_version_order_and_verifies_before_approval_and_delivery(self):
+        self.set_piece({'required_sonnet': 'claude-sonnet-5-5'})
+        self.calls_file([self.call('earlier', NOW - 90, model='claude-sonnet-5-10'),
+                         self.call('later', NOW - 30, model='claude-sonnet-5-6')])
+        target = self.waiting('proj-a', 'cli-a1')
+        batches.sync(now=NOW)
+        (bid,) = batches.open_batches()
+        latest = 'claude-sonnet-5-10'
+        view = batches.dialog(bid, now=NOW)
+        self.assertEqual(latest, view['required_model'])
+        self.assertEqual(latest, view['sessions'][0]['model'])
+        self.assertEqual(3, len(view['choices']))
+        self.assertIn('set_session_model', self.run_cli('show', bid, '--dialog', '--now', str(NOW)).stdout)
+        with self.assertRaises(batches.AnswerError):
+            batches.answer(bid, approve=[target], now=NOW)
+        self.assertIn(target, ledger.pending())
+
+        def selected(model):
+            directory = os.path.join(self.dirs['app'], 'acct', 'org')
+            os.makedirs(directory, exist_ok=True)
+            with open(os.path.join(directory, target + '.json'), 'w') as stream:
+                json.dump({'sessionId': target, 'cliSessionId': 'cli-a1', 'cwd': self.project('proj-a'),
+                           'model': model}, stream)
+
+        selected(latest)
+        result = batches.answer(bid, approve=[target], now=NOW)
+        self.assertEqual([target], result['sonnet'])
+        selected('claude-opus-5-5')
+        held = self.admit('revive', [target], at=NOW + 20)
+        self.assertEqual('WAIT approval', self.verdict_of(held, target)['verdict'])
+        selected(latest)
+        allowed = self.admit('revive', [target], at=NOW + 30)
+        self.assertEqual('GRANT', self.verdict_of(allowed, target)['verdict'])
+        self.assertAlmostEqual(240000 * 3.85 / 1e6, self.verdict_of(allowed, target)['price'])
+        self.assertEqual('WAIT approval', self.verdict_of(self.admit('revive', [target], at=NOW + 40), target)['verdict'])
+
+    def test_required_sonnet_does_not_change_cheap_wakes_or_require_a_switch_to_deny(self):
+        self.set_piece({'required_sonnet': 'claude-sonnet-5-6'})
+        cheap = self.seed_stopped('cli-b1', 100, model='claude-opus-5-5')
+        self.assertEqual('GRANT below threshold', self.verdict_of(self.admit('revive', [cheap]), cheap)['verdict'])
+        target = self.waiting('proj-a', 'cli-a1')
+        batches.sync(now=NOW)
+        (bid,) = batches.open_batches()
+        batches.answer(bid, deny=[target], now=NOW)
+        self.assertEqual('DENIED', self.verdict_of(self.admit('revive', [target], at=NOW + 1), target)['verdict'])
+
     def test_the_sonnet_choice_records_a_sonnet_decision_priced_on_sonnet(self):
         self.set_piece({'sonnet_path': True})
         t1 = self.waiting('proj-a', 'cli-a1')

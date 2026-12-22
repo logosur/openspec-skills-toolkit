@@ -294,6 +294,10 @@ def cmd_show(args):
         for choice in view['choices']:
             print(f"- {choice['label']}: {choice['description']}")
         print('')
+        if view.get('required_model'):
+            print(f"Instrucción interna. Solo tras su sí y solo para las elegidas, confirma {view['required_model']} "
+                  "con get_session. Si falta, usa set_session_model y verifica con get_session antes de answer. "
+                  "Si no puedes cambiarlo, deja pendiente esa sesión y avisa. No envíes un mensaje de prueba.")
         print('Para responder con `resume-approval answer` (identificadores internos: no se los enseñes tal cual al '
               'desarrollador). «Elegir cuáles» va en grupos de a cuatro, las más caras primero:')
         for n, group in enumerate(view['groups'], 1):

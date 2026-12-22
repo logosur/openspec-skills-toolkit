@@ -137,7 +137,7 @@ def build_resume_context(root, items, session):
     lines.append('Antes de seguir con su petición, para cada tanda ejecuta `~/.claude/scripts/resume-approval show '
                  '<tanda> --dialog` (da el texto del diálogo, la tabla con tokens y porcentaje del límite, y las '
                  'opciones) y preséntalo en un AskUserQuestion legible, siguiendo '
-                 f'`{RULE}`. Justo después de su respuesta ejecuta `~/.claude/scripts/resume-approval answer <tanda> '
+                 f'`{RULE}`. Tras su respuesta sigue la comprobación de modelo que indique --dialog para las elegidas y ejecuta `~/.claude/scripts/resume-approval answer <tanda> '
                  '--approve <id> ... --deny <id> ... [--sonnet <id> ...]` con lo que elija (eso '
                  f'también cierra {"el item" if len(ids) == 1 else "los items"} de la cola: {" ".join(ids)}).')
     return '\n'.join(lines)

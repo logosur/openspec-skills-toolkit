@@ -117,6 +117,7 @@ def figures(targets, now, cfg, model=None):
 
 def _figures(targets, now, cfg, model):
     estimator = cost.Estimator(now=now, cfg=cfg)
+    model = model or estimator.required_sonnet
     rows = sorted((estimator.estimate(t, model=model) for t in targets), key=_sort_key)
     total = cost.batch(rows)
     price = total['price'] if not total['unknown'] else None
@@ -127,7 +128,7 @@ def _figures(targets, now, cfg, model):
     for row in rows:
         row['pct'] = calibration.max_percent(row['sum']['price'] if not row['unknown'] else None, account=account,
                                              windows=windows, now=now, cfg=cfg)
-    return {'rows': rows, 'total': total, 'pct': pct, 'pct_lines': lines,
+    return {'rows': rows, 'total': total, 'pct': pct, 'pct_lines': lines, 'required_model': estimator.required_sonnet,
             'extra': calibration.extra_usage_line(price, windows or {}, batch_extra, cfg=cfg)}
 
 
@@ -421,7 +422,10 @@ def dialog(batch_id, now=None, cfg=None):
                {'label': 'No reanudar ninguna', 'description': 'Quedan paradas; no se vuelve a preguntar por esta '
                                                                'parada.'}]
     sonnet = None
-    if cfg.get('sonnet_path'):
+    if view.get('required_model'):
+        lines.append(f"Las elegidas se reanudarán con {view['required_model']}. Si la aplicación no confirma el "
+                     'modelo quedarán pendientes. Cambiar de modelo requiere volver a escribir la caché.')
+    elif cfg.get('sonnet_path'):
         sview = figures(targets, now, cfg, model='sonnet')
         sonnet = {'total': sview['total'], 'pct': sview['pct']}
         percent = f" (≈ {cost.fmt_pct(sview['pct'])} del límite)" if sview['pct'] is not None else ''
@@ -432,7 +436,7 @@ def dialog(batch_id, now=None, cfg=None):
     rows = view['rows']
     groups = [[r['session'] for r in rows[i:i + GROUP_SIZE]] for i in range(0, len(rows), GROUP_SIZE)]
     return {'batch': batch_id, 'project': batch['project'], 'text': '\n'.join(lines), 'choices': choices,
-            'groups': groups, 'sonnet': sonnet,
+            'groups': groups, 'sonnet': sonnet, 'required_model': view.get('required_model'),
             'sessions': [{'session': r['session'], 'title': r.get('title'), 'model': r['model'], 'cache': r['cache'],
                           'tokens': r['first_call']['tokens'], 'price': r['sum']['price'], 'pct': r['pct']}
                          for r in rows]}
@@ -454,7 +458,7 @@ def answer(batch_id, approve=(), deny=(), sonnet=(), now=None, cfg=None):
     batch = find_batch(batch_id)
     if batch is None or batch.get('status') != 'open':
         raise AnswerError(f'no open batch {batch_id}')
-    if sonnet and not cfg.get('sonnet_path'):
+    if sonnet and not (cfg.get('sonnet_path') or cfg.get('required_sonnet')):
         raise AnswerError('the Sonnet path is off (`sonnet_path` in the resume-approval piece)')
     wanted = list(approve) + list(deny) + list(sonnet)
     if len(set(wanted)) != len(wanted):
@@ -464,10 +468,21 @@ def answer(batch_id, approve=(), deny=(), sonnet=(), now=None, cfg=None):
         raise AnswerError('not in this batch: ' + ', '.join(unknown))
     pending = ledger.pending()
     estimator = cost.Estimator(now=now, cfg=cfg)
+    required = estimator.required_sonnet
+    if required is not None and (approve or sonnet):
+        if not required:
+            raise AnswerError('invalid required_sonnet model in resume-approval')
+        # Preflight the entire selection before recording even one decision.
+        with cost.records_scope():
+            missing = [t for t in (*approve, *sonnet) if not cost.confirmed_model(t, required)]
+        if missing:
+            raise AnswerError(f'Confirm {required} with set_session_model and get_session before approval: '
+                              + ', '.join(missing))
+        sonnet, approve = [*approve, *sonnet], []
     for target in wanted:
         stored = (pending.get(target) or {}).get('estimate')
         if target in sonnet:
-            est = estimator.estimate(target, model='sonnet')
+            est = estimator.estimate(target, model=required or 'sonnet')
             stored = {'tokens': est['first_call']['tokens'], 'price': est['first_call']['price'], 'model': est['model'],
                       'cache': est['cache']}
         decision = 'deny' if target in deny else 'sonnet' if target in sonnet else 'approve'
