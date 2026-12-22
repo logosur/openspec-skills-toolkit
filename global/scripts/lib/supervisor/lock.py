@@ -390,6 +390,8 @@ def cmd_beat(args):
         util.hook_log('hook.log', f'{project["key"]} {args.session} paused beat refused: the account has usage')
         print(pause_refusal(project['key'], owner), file=sys.stderr)  # stdout goes to /dev/null
         return PAUSE_REFUSED
+    from . import coordination
+    coordination.offer(owner)
     hint = no_mailbox_hint(project, owner)
     if hint:
         print(hint, file=sys.stderr)  # supervisors call `beat … >/dev/null`: stdout never reaches them

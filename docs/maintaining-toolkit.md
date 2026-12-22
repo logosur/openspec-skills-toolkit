@@ -28,6 +28,12 @@ En una parada, el sí del usuario autoriza preparar una sesión nueva. La sesió
 
 Solo el destinatario verificado recibe el resumen operativo, la primera entrada fechada del Estado de Obsidian vinculado al repositorio (hasta 900 caracteres) y, para una parada, fragmentos de texto del final de la transcripción (últimos 64 KiB, hasta 800 caracteres por interlocutor). El hilo activo aporta un resumen de hasta 1600 caracteres. Hay que contrastar decisiones y comprobar cualquier laguna concreta antes de seguir. Las instrucciones globales y de proyecto siguen ocupando contexto.
 
+### Coordinación de un IDE local con Claude
+
+Desde el checkout o su worktree, `~/.claude/scripts/supervisor-lock coordinate --send "estado breve"` devuelve una referencia privada para el IDE emisor. Admite `--subproject` y `--session` para precisar el destino. Solo la supervisora que tenía ese ámbito recibe el texto una vez en su siguiente `beat` ordinario, junto con el comando de respuesta. El IDE consulta `coordinate --read <referencia>`. El estado `offered` solo indica que el comando lo imprimió. Una respuesta confirma recepción. Si cambia la responsable, el aviso queda sin entregar a la nueva.
+
+Intercambia solo datos de coordinación sin secretos ni permisos. Las notas no autorizan acciones. El canal usa ficheros privados de la cuenta local, sin red ni turnos de modelo adicionales para sondear. No autentica a personas distintas que compartan la cuenta del sistema. Cada mensaje y su respuesta admiten 480 caracteres. Caducan a las 24 horas y se purgan en la siguiente escritura del ámbito.
+
 ## Export
 
 - `/exporta-spec` | `/exporta-spec <slug> [proyecto…]` | `/exporta-spec all [proyecto…]`.
