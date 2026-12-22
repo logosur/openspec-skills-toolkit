@@ -229,8 +229,12 @@ def cmd_approve(args):
         return 3
     now = cost.now_of(args.now)
     estimator = cost.Estimator(now=now, cfg=cfg)
-    for target in dict.fromkeys(args.target):
-        est = estimator.estimate(target)
+    estimates = {target: estimator.estimate(target) for target in dict.fromkeys(args.target)}
+    if any(cost.needs_fresh(e['first_call']['tokens'], cfg) for e in estimates.values()):
+        print('Relevo necesario. Usa el lote de resume-approval para pasar a una sesión nueva de Sonnet. '
+              'No se ha autorizado reabrir el historial.', file=sys.stderr)
+        return 3
+    for target, est in estimates.items():
         stored = {'tokens': est['first_call']['tokens'], 'price': est['first_call']['price'], 'model': est['model'],
                   'cache': est['cache']}
         ledger.record_decision(target, 'approve', batch='order', estimate=stored, at=now, cfg=cfg, order=order)
@@ -294,8 +298,11 @@ def cmd_show(args):
         for choice in view['choices']:
             print(f"- {choice['label']}: {choice['description']}")
         print('')
-        if view.get('required_model'):
-            print(f"Instrucción interna. Solo tras su sí y solo para las elegidas, confirma {view['required_model']} "
+        if view.get('fresh'):
+            print('Solo tras su sí, usa answer --approve para las nuevas y sigue el relevo que devuelve. '
+                  'Nunca cambies ni despiertes el original de estas sesiones. Nuevas: ' + ', '.join(view['fresh']))
+        if view.get('required_model') and len(view.get('fresh', [])) < len(view['sessions']):
+            print(f"Instrucción interna. Solo tras su sí y solo para las elegidas sin relevo, confirma {view['required_model']} "
                   "con get_session. Si falta, usa set_session_model y verifica con get_session antes de answer. "
                   "Si no puedes cambiarlo, deja pendiente esa sesión y avisa. No envíes un mensaje de prueba.")
         print('Para responder con `resume-approval answer` (identificadores internos: no se los enseñes tal cual al '
@@ -315,6 +322,8 @@ def cmd_answer(args):
     except batches.AnswerError as err:
         print(f'resume-approval: {err}', file=sys.stderr)
         return 2
+    for instruction in done.get('handoffs', []):
+        print(instruction)
     print(f"approved {len(done['approved'])} · sonnet {len(done['sonnet'])} · denied {len(done['denied'])} · "
           f"still waiting {len(done['left'])}")
     return 0

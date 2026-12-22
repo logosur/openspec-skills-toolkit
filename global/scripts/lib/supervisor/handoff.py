@@ -1,0 +1,257 @@
+"""A fresh Desktop session takes over only after proving its identity, scope, parent and model."""
+import json
+import os
+import re
+import secrets
+import sys
+import tempfile
+from pathlib import Path
+
+from . import (census, ctxread, handoff_context, lock, projects, providers, recycle, stopped,
+               subprojects, titles, transcripts, util)
+
+TTL = 600
+MARK = '[relevo-sonnet]'
+
+
+class Refused(ValueError):
+    pass
+
+
+def require(ok, reason):
+    if not ok:
+        raise Refused(reason)
+
+
+def state():
+    import resume_cost as cost
+    return Path(cost.state_dir()) / 'handoffs.json'
+
+
+def read():
+    try:
+        with state().open() as stream:
+            return json.load(stream)
+    except FileNotFoundError:
+        return {}
+
+
+def save(items):
+    path = state()
+    with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as stream:
+        json.dump(items, stream)
+    os.replace(stream.name, path)
+
+
+def redirected(items, ids):
+    return any(t.get('to') and (t['old'] in ids or t['cli'] in ids) for t in items.values())
+
+
+def protected(ids):
+    """Even a normally exempt notification must not wake an old or oversized mailbox."""
+    import resume_cost as cost
+    import resume_ledger as ledger
+    if redirected(read(), ids):
+        return True
+    cfg = cost.load()
+    if not cfg.get('fresh_context_tokens'):
+        return False
+    pending = ledger._read_json('pending.json', {})
+    if any(cost.needs_fresh((pending.get(i, {}).get('estimate') or {}).get('tokens'), cfg) for i in ids):
+        return True
+    for cli in ids:
+        if not re.fullmatch(r'[\w-]+', cli) or cli.startswith('local_'):
+            continue
+        path, _ = transcripts.session_files(cli, None)
+        if path and cost.needs_fresh((ctxread.read(path) or {}).get('ctx_now'), cfg):
+            return True
+    return False
+
+
+def record(session):
+    require(isinstance(session, str) and re.fullmatch(r'[\w-]+', session), 'Identificador inválido.')
+    aliases = [session] if session.startswith('local_') else census.session_aliases(session)
+    matches = [r for r in titles.app_records(aliases).values()
+               if session in (r['sessionId'], r.get('cliSessionId'))]
+    require(len(matches) == 1, 'Desktop no ha confirmado una sesión única.')
+    rec = matches[0]
+    require(rec.get('cwd') and os.path.isdir(rec['cwd']) and re.fullmatch(r'[\w-]+', rec.get('cliSessionId') or ''),
+            'Falta el directorio o la identidad de Desktop.')
+    return rec
+
+
+def background_work(sid, cli, cwd):
+    """Reuse the task-review inventory where installed. It filters out the toolkit's own watchers."""
+    import time
+    process = recycle.cli_record(sid)
+    if not process:
+        return False
+    try:
+        from . import reviews, stalls
+    except ImportError:
+        return bool(recycle.running_subagents(process))
+    tasks = reviews.tasks_of(cli, cwd, time.time(), stalls.Machine(ask=dict), {})
+    return bool(tasks) if tasks is not None else bool(recycle.running_subagents(process))
+
+
+def source(rec):
+    sid, cwd = rec['sessionId'], os.path.realpath(rec['cwd'])
+    require(providers.pause_of(cwd) is None and providers.fallback_of(project=cwd) is None, 'Proyecto en pausa o reserva.')
+    require(not background_work(sid, rec['cliSessionId'], cwd), 'Trabajo en segundo plano en curso.')
+    path, _ = transcripts.session_files(rec['cliSessionId'], cwd)
+    require(not recycle.open_dialog(path), 'Hay una pregunta en curso.')
+    roles = [(owner, field) for owner in lock.all_lock_files() for field, _, _ in titles.ROLES
+             if owner.get(field) == sid]
+    require(len(roles) <= 1, 'Responsabilidad ambigua.')
+    owner, field = roles[0] if roles else ({}, None)
+    require(owner.get('state') != 'paused', 'Supervisión en pausa.')
+    project = projects.resolve_supervision(cwd, (owner.get('subproject') or 'main') if owner else None, sid)
+    require(not owner or owner['key'] == project['key'], 'El ámbito cambió.')
+    return project, owner, dict(old=sid, cli=rec['cliSessionId'], cwd=cwd, key=project['key'],
+                                field=field, owner=owner.get('session_id'), started=owner.get('started'))
+
+
+def reserve(target, model, now, batch=None):
+    """A ticket is not a wake grant. The stopped source stays pending until the child accepts."""
+    import resume_ledger as ledger
+    import resume_cost as cost
+    require(cost.sonnet_version(model), 'Falta configurar required_sonnet.')
+    rec = record(target)
+    project, owner, identity = source(rec)
+    parents = [identity['old']]
+    if batch:
+        candidates = [q['local'] for q in batch['questions_sessions'] if q.get('local')]
+        parents = [sid for sid, parent in titles.app_records(candidates).items() if parent.get('cwd')
+                   and os.path.realpath(parent['cwd']) == project['checkout']]
+        require(parents and projects.resolve(batch['cwd'])['key'] == project.get('base_key', project['key']),
+                'Falta una sesión de preguntas del proyecto.')
+    with ledger._lock():
+        items = {k: v for k, v in read().items() if v.get('to') or v['expires'] > now}
+        require(not redirected(items, [identity['old'], identity['cli']]), 'Sesión ya relevada.')
+        require(not any(t['old'] == identity['old'] for t in items.values()), 'Hay un relevo en curso.')
+        require(not any(t.get('to') == identity['old'] and t['expires'] > now for t in items.values()),
+                'La sesión acaba de recibir un relevo.')
+        waiting = ledger._read_json('pending.json', {}).get(target)
+        require(not batch or waiting, 'Ya no está pendiente.')
+        nonce = secrets.token_hex(16)
+        items[nonce] = dict(identity, model=model, created=now, expires=now + TTL, parents=parents,
+                            batch=batch.get('id') if batch else None, target=target,
+                            event=waiting.get('event') if waiting else None)
+        save(items)
+    extra = ('Incluye un resumen de hasta 1600 caracteres con la petición actual, decisiones, restricciones, '
+             'archivos, pruebas, trabajos en curso, bloqueos y próximo paso. Omite secretos.' if not batch else
+             'No envíes el contexto de la sesión de preguntas.')
+    title = next((title for _, sid, title in titles.expected_titles(owner) if sid == identity['old']), None)
+    label = json.dumps(title, ensure_ascii=False) if title else 'según el objetivo del trabajo'
+    return (f"Para {identity['old']} solo en turno del usuario, abre una sesión limpia con start_session, "
+            f"modelo Sonnet más reciente disponible (mínimo {model}), mismo directorio {json.dumps(identity['cwd'])}, "
+            f"título {label} y permisos sin ampliar. Sin fork, --resume, clear ni mensajes al origen. "
+            f"El prompt debe empezar por «{MARK} Antes de trabajar, identifica tu ID local con get_session self y ejecuta "
+            f"~/.claude/scripts/supervisor-lock handoff --accept {nonce} --session <tu-ID-local>. "
+            "Solo con RELEVO OK continúa desde el resumen y Obsidian. En otro caso detente». "
+            f"{extra} Si no puedes transferir el trabajo de forma segura, avisa y déjalo pendiente. "
+            "No dupliques el trabajo ni cierres el original.")
+
+
+def prompt(payload):
+    import resume_cost as cost
+    cfg = cost.load()
+    sid = payload.get('session_id')
+    path = payload.get('transcript_path')
+    if not (cfg['enabled'] and cfg['fresh_context_tokens'] > 0 and sid and path
+            and Path(path).name == sid + '.jsonl' and not payload.get('agent_id')):
+        return ''
+    if payload['prompt'].lstrip().startswith(('/', MARK)):
+        return ''
+    info = ctxread.read(path)
+    if not cost.needs_fresh((info or {}).get('ctx_now'), cfg):
+        return ''
+    try:
+        import resume_ledger as ledger
+        floor = cfg['required_sonnet']
+        seen = ledger._read_json('sonnet.json', {}).get('model')
+        model = max((floor, seen), key=cost.sonnet_version) if cost.sonnet_version(floor) else None
+        return reserve(sid, model, cost.now_of(None))
+    except Refused as exc:
+        return f'Contexto largo. {exc} Evita duplicar trabajo o releer la conversación.'
+
+
+def accept(nonce, session, now, directory):
+    import resume_cost as cost
+    import resume_ledger as ledger
+    cfg = cost.load()
+    require(cfg['enabled'] and cfg['fresh_context_tokens'] > 0, 'Relevo desactivado.')
+    with ledger._lock(), lock.Store() as store:
+        items = read()
+        ticket = items.get(nonce)
+        require(ticket and not ticket.get('to') and ticket['created'] <= now < ticket['expires'],
+                'Relevo caducado, desconocido o ya aceptado.')
+        rec = record(session)
+        sid, cli = rec['sessionId'], rec['cliSessionId']
+        require(sid != ticket['old'] and cli != ticket['cli'] and titles.opener_of(rec) in ticket['parents']
+                and (util.num(rec.get('createdAt')) or 0) >= ticket['created'] * 1000
+                and not rec.get('isFork') and not rec.get('forkedFrom'), 'No es la nueva sesión esperada.')
+        require(os.environ.get('CLAUDE_CODE_SESSION_ID', cli) == cli
+                and os.environ.get('CLAUDE_CODE_HOST_SESSION_ID', sid) == sid, 'Identidad distinta.')
+        require(os.path.realpath(directory) == os.path.realpath(rec['cwd']) == ticket['cwd'], 'Directorio distinto.')
+        require(cost.sonnet_version(cfg['required_sonnet'])
+                and cost.sonnet_version(rec.get('model')) >= cost.sonnet_version(ticket['model'])
+                and cost.sonnet_version(rec.get('model')) >= cost.sonnet_version(cfg['required_sonnet']),
+                'Desktop no confirma la versión requerida de Sonnet.')
+        project, owner, identity = source(record(ticket['old']))
+        require(all(ticket[k] == v for k, v in identity.items()), 'El origen o la supervisión cambió.')
+        require(not redirected(items, [sid, cli]) and not any(t.get('to') == sid for t in items.values()),
+                'El destino no es nuevo.')
+        require(not any(o.get(k) == sid for o in lock.all_lock_files() for k, _, _ in titles.ROLES),
+                'El destino ya tiene otra responsabilidad.')
+        pending = ledger._read_json('pending.json', {})
+        entry = pending.get(ticket['target'])
+        if ticket['batch']:
+            parent = record(titles.opener_of(rec))
+            require(os.path.realpath(parent['cwd']) == project['checkout'], 'Otro proyecto.')
+            info = stopped.stopped_info(ticket['target'], now=now)
+            require(entry and info['stopped'] and info['event'] == ticket['event'] == entry.get('event'),
+                    'La parada o la aprobación cambió.')
+        packet = handoff_context.render(project, owner, ticket, entry)
+        if 'subproject' in project:
+            scope = project.get('subproject') or 'main'
+            require(all(subprojects.read_assignment(project, i) in (None, scope) for i in (sid, cli)),
+                    'Otro subproyecto ya asignado.')
+            subprojects.write_assignments(project, [sid, cli], scope)
+        field = ticket['field']
+        if field:
+            original = owner.copy()
+            owner[field] = sid
+            if field == 'session_id':
+                for key in list(owner):
+                    if key.startswith(('skill_seen', 'skill_text_', 'alert')):
+                        del owner[key]
+                owner.update(heartbeat=util.now_iso(), reclaimed_from=ticket['old'])
+            store.write(project['key'], owner)
+        ticket['to'] = sid
+        try:
+            save(items)
+        except OSError:
+            if field:
+                store.write(project['key'], original)
+            raise
+        for key in {ticket['old'], ticket['cli']}:
+            pending.pop(key, None)
+        ledger._write_json('pending.json', pending)
+    if ticket['batch']:
+        import resume_batch
+        resume_batch.settle_handoff(ticket['batch'], ticket['target'], now)
+    role = {k: role for k, role, _ in titles.ROLES}.get(field, 'sesión de trabajo')
+    instructions = (' Carga supervisa-sesiones, confirma el beat y rearma la espera para tu ID.'
+                    if field == 'session_id' else '')
+    return f'RELEVO OK · {role} · {project["key"]}.{instructions}\n{packet}'
+
+
+def cmd_accept(args):
+    import resume_cost as cost
+    try:
+        print(accept(args.accept, args.session, cost.now_of(None), os.getcwd()))
+        return 0
+    except (OSError, ValueError) as err:
+        print(f'Relevo pendiente. {err}', file=sys.stderr)
+        return 1

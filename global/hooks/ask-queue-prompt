@@ -127,19 +127,18 @@ def build_resume_context(root, items, session):
     """The text for the questions session when the items are resume approvals: show the dialog `resume-approval`
     prepares (it carries the figures), then record the answer with it."""
     name = os.path.basename(root)
-    ids = [i['id'] for i in items]
     lines = [f'Eres la sesión de preguntas de «{name}»: hay {len(items)} tanda(s) de reanudaciones de sesiones paradas '
              'que decidir ahora. Reanudarlas gasta tokens del plan, así que esperan el visto bueno del desarrollador '
              '(las baratas salen solas y no están aquí):']
     for item in items:
-        batch = item.get('key') or item['id']
+        batch = item['id']  # key is for deduplication, show/answer need the queue id
         lines.append(f'- [{item["id"]}] {item.get("question")} | Tanda: {batch}')
     lines.append('Antes de seguir con su petición, para cada tanda ejecuta `~/.claude/scripts/resume-approval show '
                  '<tanda> --dialog` (da el texto del diálogo, la tabla con tokens y porcentaje del límite, y las '
                  'opciones) y preséntalo en un AskUserQuestion legible, siguiendo '
                  f'`{RULE}`. Tras su respuesta sigue la comprobación de modelo que indique --dialog para las elegidas y ejecuta `~/.claude/scripts/resume-approval answer <tanda> '
-                 '--approve <id> ... --deny <id> ... [--sonnet <id> ...]` con lo que elija (eso '
-                 f'también cierra {"el item" if len(ids) == 1 else "los items"} de la cola: {" ".join(ids)}).')
+                 '--approve <id> ... --deny <id> ... [--sonnet <id> ...]` con lo que elija. '
+                 'Para las nuevas sigue la salida de answer. El relevo queda pendiente hasta su aceptación.')
     return '\n'.join(lines)
 
 
@@ -423,7 +422,12 @@ def main():
             return
         session = payload.get('session_id')
         queue = load_queue()
-        decision, context = decide(payload, queue, load_lock())
+        supervisor = load_lock()
+        decision, context = decide(payload, queue, supervisor)
+        if not context and supervisor and not not_human(payload, supervisor):
+            context = supervisor._module('handoff').prompt(payload)
+            if context:
+                decision = 'long-context'
         if context:
             print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
                                                      'additionalContext': context}}, ensure_ascii=False))

@@ -12,6 +12,8 @@ from . import (
 # ---------------------------------------------------------------- cli
 
 def build_parser():
+    from . import coordination, handoff
+
     parser = argparse.ArgumentParser(prog='supervisor-lock', description='One session supervisor per project.')
     sub = parser.add_subparsers(dest='cmd', required=True)
 
@@ -28,6 +30,15 @@ def build_parser():
         p.set_defaults(func=func)
         return p
 
+    p = add('coordinate', coordination.cmd_coordinate, scoped=True)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--send', metavar='TEXT', help='leave one short note for this scope’s current supervisor')
+    mode.add_argument('--reply', metavar='ID', help='answer a note delivered by beat')
+    mode.add_argument('--read', metavar='ID', help='read delivery status and any answer')
+    p.add_argument('--session', help='expected supervisor local ID, required to reply')
+    p.add_argument('--text', help='plain text reply')
+    p = add('handoff', handoff.cmd_accept, session=True, directory=False)
+    p.add_argument('--accept', required=True, help='one-use ticket for a fresh Desktop Sonnet session')
     p = add('project', projects.cmd_project, json_out=True, scoped=True)
     p.add_argument('--session', help='resolve the subproject this session belongs to (D3) when none is named')
     p = add('brief', brief.cmd_brief, scoped=True)
