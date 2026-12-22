@@ -1296,14 +1296,15 @@ def _judge(argv, batched, via_shell, depth, outside, stages=None):
 
 
 def classify_process(argv, cwd=None):
-    """`classify_argv` for a running process (heavy-job's scan): relative paths resolve against its `cwd`."""
-    global _CWD
-    saved = _CWD
-    _CWD = cwd or _CWD
+    """`classify_argv` for a running process (heavy-job's scan): relative paths resolve against its `cwd`. The variables
+    its command line assigns end with it, so the verdict of one process never depends on those classified before."""
+    global _CWD, _VARS
+    saved = (_CWD, _VARS)
+    _CWD, _VARS = cwd or _CWD, {}
     try:
         return classify_argv(argv)
     finally:
-        _CWD = saved
+        _CWD, _VARS = saved
 
 
 def classify_command(command, _depth=0, _outside=False, cwd=None):
