@@ -101,6 +101,7 @@ DEFAULTS = {
         'max_age_h': 0,
         'declined_wait_min': 120,
         'pickup_deadline_min': 20,
+        'unread_hold_min': 480,
         'max_context_tokens': 200000,
         'stop_blocks_max': 2,
         'baton_path': '',
@@ -397,7 +398,7 @@ def _is_number(value):
 def recycle_config(raw=None):
     """The `recycle` object of the piece with every key checked, never raising: a bad key keeps its default.
 
-    `max_context_tokens` accepts 0 (T7 off), unlike the positive-only keys; a wrong `enabled` means off."""
+    `max_context_tokens` accepts 0 (T7 off), and `unread_hold_min` too (never wait), unlike the positive-only keys; a wrong `enabled` means off."""
     defaults = DEFAULTS['recycle']
     raw = CONFIG.get('recycle') if raw is None else raw
     raw = raw if isinstance(raw, dict) else {}
@@ -419,7 +420,7 @@ def recycle_config(raw=None):
             out[key] = merged
         elif key == 'baton_path':
             out[key] = value if isinstance(value, str) else default
-        elif key in ('max_context_tokens', 'max_age_h', 'rotation_usage_pct'):
+        elif key in ('max_context_tokens', 'max_age_h', 'rotation_usage_pct', 'unread_hold_min'):
             out[key] = value if _is_number(value) and value >= 0 else default
         else:
             out[key] = value if _is_number(value) and value > 0 else default

@@ -28,6 +28,13 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
    tiempo cuenta la cola. El límite va dentro (`heavy-job run … -- timeout <s> <orden>`), en `--max-wait` o en
    `heavy-job wait <id> --timeout <s>`: escríbelo así en los encargos.
 
+## 2026-12-22: no te vacías mientras él tenga algo tuyo por ver
+
+1. Solo con `recycle.enabled` activa. Relee en `f4b-cierre-de-sesiones.md` el párrafo «Tú tampoco te vacías sobre lo que él
+   no ha visto». Motivo: un reciclaje podía borrar tu conversación antes de que el desarrollador leyera lo que hiciste.
+   Ahora `recycle` y el hook de `clear_session` te retienen con `B14` (entregas por enseñar) o `B15` (texto sin ver).
+2. Rearma tu vigilante una vez: el que tienes arrancó con el código anterior y te propondría reciclarte sin mirar esto.
+
 ## 2026-12-21: el asesor se retira; el modelo sigue eligiéndose por la tarea
 
 1. Claude Code retira la herramienta `advisor` (se apaga el 5 de enero). Deja de consultarla: una decisión compleja se

@@ -119,6 +119,7 @@
     "max_age_h": 0,
     "declined_wait_min": 120,
     "pickup_deadline_min": 20,
+    "unread_hold_min": 480,
     "max_context_tokens": 200000,
     "stop_blocks_max": 2,
     "baton_path": "",

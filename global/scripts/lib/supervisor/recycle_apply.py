@@ -6,7 +6,8 @@ what to do next: the app's clear on `"self"`, or the message that asks a helper 
 (`cliSessionId` null or another id than the marker kept), never on the session's word.
 
 Marker fields (epoch seconds): applied_at, queued_at, cleared_at, picked_up_at, declined_at, not_cleared_at, expired_at,
-error, role, trigger, ctx_before, cli_before, transcript_before, baton_path, baton_sha, ctx_after.
+error, role, trigger, ctx_before, cli_before, transcript_before, baton_path, baton_sha, ctx_after. With texts carried over
+for the developer (`recycle_unseen`): unread_path, unread_probes, unread_shown_at, unread_stops.
 
 A recycle with neither a clear nor a pick-up `pickup_deadline_min` after `--apply` fails by itself (`expired_at`, review
 defect 3): its trigger episodes are re-armed, B11 lifts, the Stop hook demands the watcher again, `wait` prints
@@ -22,7 +23,7 @@ import subprocess
 import sys
 import time
 
-from . import baton, developer, lock as lock_mod, projects, recycle, settings, titles, transcripts, util
+from . import baton, developer, lock as lock_mod, projects, recycle, recycle_unseen, settings, titles, transcripts, util
 
 EXIT_REFUSED = 7
 FRESH_S = 24 * 3600
@@ -149,7 +150,8 @@ def target_message(lock, sid, role):
 def self_instructions(sid):
     return (f'CLEAR self: ahora llama a la herramienta de la app clear_session con session_id "self" y, solo si la app lo '
             f'aceptó, `~/.claude/scripts/supervisor-lock recycle --done {sid} --result queued`; no armes ningún vigilante y '
-            f'termina el turno: el vaciado ocurre al terminarlo y la tarea programada despierta el contexto nuevo. Si la app '
+            f'termina el turno sin nada que el desarrollador tenga que leer, porque el vaciado lo borra: ocurre al terminar el '
+            f'turno y la tarea programada despierta el contexto nuevo. Si la app '
             f'lo rechaza, `recycle --done {sid} --result declined --why <motivo>` y sigues como siempre, con tu vigilante. '
             f'Sin ese `queued`, el fin de turno te exigirá el vigilante como cualquier otro.')
 
@@ -208,11 +210,12 @@ def cmd_apply(args):
         return refuse(EXIT_REFUSED, f'held=B12 {target} is not a recyclable session of {lock["key"]}')
     if role == 'supervisor' and target != caller:
         return refuse(EXIT_REFUSED, 'held=B12 only the supervisor itself recycles the supervisor')
-    row = next((r for r in recycle.evaluate(lock, now, caller=caller, project=project) if r['session'] == target), None)
+    rows = recycle.evaluate(lock, now, caller=caller, project=project, look=recycle.COMMAND_LOOK)
+    row = next((r for r in rows if r['session'] == target), None)
     if row is None or not row['due']:
         return refuse(EXIT_REFUSED, f'NOT-DUE {target}')
     if row['held']:
-        return refuse(EXIT_REFUSED, f'held={row["held"]} {target}')
+        return refuse(EXIT_REFUSED, f'held={row["held"]} {target}' + (f': {row["held_why"]}' if row['held_why'] else ''))
     if role == titles.CHILD_ROLE:
         record = titles.app_records([target]).get(target) or {}
         blocked = worktree_blocker(record.get('cwd'))
@@ -234,6 +237,13 @@ def cmd_apply(args):
     marker = {'applied_at': now, 'role': role, 'trigger': row['trigger'], 'ctx_before': row['ctx_now'],
               'cli_before': cli, 'transcript_before': path, 'baton_path': baton_file, 'baton_sha': sha,
               'lock': lock.get('key'), 'target': target, 'episodes': row['episodes']}
+    if role == 'supervisor' and path:
+        try:
+            marker.update(recycle_unseen.keep(lock, target, path))
+        except Exception as err:
+            util.hook_log('hook-errors.log', f'recycle_unseen.keep failed: {err!r}'[:300])
+            return refuse(EXIT_REFUSED, f'held={recycle_unseen.UNREAD} {target}: no se han podido guardar tus mensajes para '
+                                        'el desarrollador; sigue con tu conversación')
     serve(target, marker)
     write_marker(target, marker)
     log_line(lock, f'applied {target} role={role} trigger={row["trigger"]} ctx={row["ctx_now"]}')

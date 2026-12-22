@@ -39,3 +39,6 @@ os.environ.setdefault('HEAVY_JOB_DISK_FAKE', os.path.join(os.sep, 'nonexistent',
 # Nor does `heavy-job sample` read the machine's user journal for oomd kills: the journalctl it runs does not exist
 # unless a test brings a fake one (`HEAVY_JOB_JOURNALCTL`), which leaves the sample's `oomd_kills` out.
 os.environ.setdefault('HEAVY_JOB_JOURNALCTL', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'journalctl'))
+# Nor does `heavy-job session-scope` ask the machine's user manager to adopt a process: the busctl it runs does not exist
+# unless a test brings a fake one (`HEAVY_JOB_BUSCTL`), so no session of the real app can be moved by a test.
+os.environ.setdefault('HEAVY_JOB_BUSCTL', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'busctl'))

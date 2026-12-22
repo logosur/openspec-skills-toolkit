@@ -107,6 +107,9 @@ todas con contenido (si no hay nada, «none»):
 Más grande que `baton_max_bytes`, más viejo que el registro, con un trabajo en vuelo (subagente, hijo de shell) que el
 registro no lista o sin citar una orden reciente suya: el lint lo marca y `recycle --apply` se niega.
 
+El testigo es para ti. Lo que le dijiste al desarrollador y no consta que viera no va en él: `--apply` lo guarda aparte y la
+orden de reingreso te da su ruta, para que se lo enseñes antes que nada (`f4b-cierre-de-sesiones.md`).
+
 ## §8 Convergencia, parada y reanudación
 
 | Situación | Qué hace la supervisora |
