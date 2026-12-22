@@ -20,8 +20,8 @@ import subprocess
 import sys
 import time
 
-from . import (backlog, recycle_apply, recycle_report, census, ctxread, developer, lock as lock_mod, projects, providers, rc, settings,
-               titles, transcripts, util)
+from . import (backlog, recycle_apply, recycle_report, recycle_unseen, census, ctxread, developer, lock as lock_mod, projects,
+               providers, rc, settings, titles, transcripts, util)
 
 TRIGGERS = ('T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7')
 EXIT_RUNNABLE = 1
@@ -468,9 +468,10 @@ def first_blocker(role, sid, lock, facts, record, now, caller, project_dir=None)
 NO_DATA_SHOWN = ('unreadable', 'budget')   # the reasons of «no data» that the text report prints (D15.22)
 
 
-def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=None, only=None):
+def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=None, only=None, look=None):
     """One row per enabled-role session of the lock (of `only`, when given: the Stop hook's own session, with no census
-    and no stored row). Never raises: a session that cannot be read is not due, and its row says why (`no_data`)."""
+    and no stored row). Never raises: a session that cannot be read is not due, and its row says why (`no_data`).
+    `look` is how a command asks `recycle_unseen.hold` to look (the watcher and the hooks take its cheap default)."""
     c = cfg()
     sessions, records = lock_sessions(lock, only)
     census_rows = rows_by_id(project) if project and only is None else {}
@@ -504,12 +505,15 @@ def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=
             # a helper that still owes nothing but its role text is not recycled again: what is read is its old transcript
             due = bool(fired) and saving is not None and saving >= min_saving and not failed and not text_due
             trigger = next((t for t in TRIGGERS if t in fired), None) if due else None
-            held = first_blocker(role, sid, lock, facts, record, now, caller) if due else None
+            held, held_why = first_blocker(role, sid, lock, facts, record, now, caller) if due else None, None
+            if due and held is None and role == 'supervisor':   # B14, B15: what the developer has not seen
+                held, held_why = recycle_unseen.hold(lock, sid, path, marker, now, **(look or {})) or (None, None)
             ceiling = c['max_context_tokens']
             row = {'session': sid, 'role': role, 'ctx_now': ctx, 'max_context_tokens': ceiling,
                    'tokens_to_ceiling': (max(0, ceiling - ctx) if ceiling and ctx is not None else None),
                    'due': due, 'trigger': trigger, 'triggers': sorted(fired), 'episodes': fired if due else {},
-                   'saving': saving, 'min_saving': min_saving, 'held': held, 'runnable': bool(due and not held),
+                   'saving': saving, 'min_saving': min_saving, 'held': held, 'held_why': held_why,
+                   'runnable': bool(due and not held),
                    'pickup_failed': failed, 'role_text_due': text_due, 'no_data': no_data,
                    'ctx_partial': bool(info and info.get('partial'))}
             if only is None:   # what the Stop hook knows of the other sessions (D15.22)
@@ -722,6 +726,9 @@ ROLE_NAMES = {'questions': 'la sesión de preguntas', 'closer': 'la sesión de c
               'supervisor': 'tu propia sesión'}
 
 
+COMMAND_LOOK = {'fresh': True, 'budget_s': 5}   # under the state's lock: a Stop hook waiting for it has 10 s
+
+
 def cmd_recycle(args):
     """`recycle [--session S] [--json] [--usage-pct N] [--wait-timeout SECONDS] [--dir D] [--subproject ID]`."""
     if getattr(args, 'report', False):
@@ -761,7 +768,7 @@ def cmd_recycle(args):
         print(baton.baton_path(lock, role, warn=lambda note: print(note, file=sys.stderr)))
         return 0
     rows = evaluate(lock, time.time(), caller=args.session, usage_pct=args.usage_pct, wait_timeout=args.wait_timeout,
-                    project=project)
+                    project=project, look=COMMAND_LOOK)
     if args.json:
         print(json.dumps({'enabled': True, 'lock': lock.get('key'), 'max_context_tokens': cfg()['max_context_tokens'],
                           'sessions': rows}, indent=2, sort_keys=True))
@@ -773,6 +780,8 @@ def cmd_recycle(args):
                 print(f'PICKUP-FAILED {row["session"]}')
             if row['due']:
                 print(line_of(row))
+                if row['held_why']:
+                    print(f'HELD {row["held"]} {row["held_why"]}')
             if row['role_text_due']:
                 print(f'ROLE-TEXT {row["session"]} {row["role"]}')
     if any(r['role_text_due'] for r in rows):
