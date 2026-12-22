@@ -22,9 +22,10 @@ even when no other heavy job runs.
 - **THEN** its `job.json` holds `need_memory: 20` and its runner applies the rule
 
 ### Requirement: A reserved head waits for its declared need only for a bounded time
-A head that is reserved and whose only failing rule is its declared need SHALL exit 75 after
+A head that is reserved, has a free slot and whose declared need is not met SHALL exit 75 after
 `need_memory_max_wait_min` of that state (0 = no limit), saying so with the memory audit hint, and SHALL leave no
-tombstone.
+tombstone. Another admission rule failing on the same poll (memory pressure, settle, I/O pressure, disk) SHALL NOT
+restart that time; it SHALL restart only when the need is met or the job is not a reserved head with a free slot.
 
 #### Scenario: Bounded need wait
 - **GIVEN** `pass_after_min` 0.005, `reserve_after_min` 0.01, `need_memory_max_wait_min` 0.02 and a need that is never
@@ -32,6 +33,12 @@ tombstone.
 - **WHEN** the job is the head of the cpu queue
 - **THEN** it exits 75 within a few seconds after becoming reserved, the next waiter becomes the head, and no tombstone
   of its key exists
+
+#### Scenario: Another rule in between does not restart the wait
+- **GIVEN** a reserved head with a free slot, a need that is never met and a memory pressure that goes above and below
+  the admission limit every few polls, so the reported reason alternates between `pressure` and `need-memory`
+- **WHEN** `need_memory_max_wait_min` has passed
+- **THEN** it exits 75
 
 ### Requirement: Inside a live job, a memory wait answers once
 `heavy-job memory --wait` run by a process with a live job mark (`HEAVY_JOB_ID` and a live `HEAVY_JOB_OWNER`) SHALL NOT

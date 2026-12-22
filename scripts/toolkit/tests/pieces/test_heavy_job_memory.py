@@ -525,6 +525,63 @@ class NeedMemoryTest(MemoryCase):
             reasons = [json.loads(line).get('reason') for line in handle if '"cancelled"' in line]
         self.assertEqual(reasons, ['need-timeout'])
 
+    def reserved_head_env(self, limit_min, need_free_slot_pressure=0.0):
+        """One cpu slot, a head reserved after 0.6 s and a need wait bounded to `limit_min`. The pressure rule of the
+        admission reads its own file (HEAVY_JOB_USER_PRESSURE), so a test blocks on `pressure` whatever the RAM says."""
+        with open(os.path.join(self.config, 'heavy-job.json'), 'w') as handle:
+            json.dump({'pass_after_min': 0.005, 'reserve_after_min': 0.01, 'need_memory_max_wait_min': limit_min}, handle)
+        self.run_env['HEAVY_JOB_SLOTS'] = '1'
+        self.run_env['HEAVY_JOB_USER_PRESSURE'] = self.write('user-pressure', pressure(need_free_slot_pressure))
+
+    def swap_file(self, name, text):
+        """Replace a synthetic file in one step: a waiter never reads it half written."""
+        os.replace(self.write(name + '.new', text), os.path.join(self.tmp, name))
+
+    def test_another_rule_between_polls_does_not_restart_the_need_clock(self):
+        self.reserved_head_env(0.02)                      # 1.2 s
+        marker, cmd = self.marker_job('never')
+        head = self.spawn('run', '--need-memory', '20', '--label', 'needy', '--', *cmd)
+        self.wait_for(self.queued_with_need, 'the head waiting for its need')
+        deadline = time.monotonic() + 15
+        high = False
+        while head.poll() is None and time.monotonic() < deadline:
+            high = not high                               # the reported reason alternates: pressure, need-memory
+            self.swap_file('user-pressure', pressure(90 if high else 0))
+            time.sleep(0.4)
+        self.assertEqual(head.poll(), 75, 'the head kept its turn while its declared need was never met')
+        err = head.stderr.read()
+        self.assertIn('sin que llegue la memoria que declar', err)
+        self.assertIn('--need-memory 20', err)
+        self.assertIn('WAIT: RAM disponible', err)
+        self.assertNotIn('esperando solo', err)
+        self.assertFalse(os.path.exists(marker))
+
+    def test_a_met_need_restarts_the_need_clock(self):
+        self.reserved_head_env(0.05, need_free_slot_pressure=90)   # 3 s; the pressure rule never lets it in
+        marker, cmd = self.marker_job('never')
+        head = self.spawn('run', '--need-memory', '20', '--label', 'needy', '--', *cmd)
+        self.wait_for(lambda: self.status()['queue'], 'the head in the queue')
+        for _ in range(5):                                # 7 s in all: short for 0.6 s, met for 0.8 s
+            self.swap_file('meminfo', meminfo(32, 6.4))
+            time.sleep(0.6)
+            self.swap_file('meminfo', meminfo(32, 11.2))
+            time.sleep(0.8)
+            self.assertIsNone(head.poll(), 'the need was met in between: the clock starts again')
+        self.swap_file('meminfo', meminfo(32, 6.4))
+        self.assertEqual(head.wait(timeout=30), 75)
+        self.assertFalse(os.path.exists(marker))
+
+    def test_a_head_without_a_declared_need_waits_out_the_pressure(self):
+        self.reserved_head_env(0.02, need_free_slot_pressure=90)
+        marker, cmd = self.marker_job('ran')
+        head = self.spawn('run', '--label', 'plain', '--', *cmd)
+        self.wait_for(lambda: self.status()['queue'], 'the head in the queue')
+        time.sleep(3.0)                                   # reserved and well past the need limit
+        self.assertIsNone(head.poll())
+        self.swap_file('user-pressure', pressure(0))
+        self.assertEqual(head.wait(timeout=30), 0, head.stderr.read())
+        self.assertTrue(os.path.exists(marker))
+
 
 class InSlotWaitTest(MemoryCase):
     """Inside a live job (HEAVY_JOB_ID with a live HEAVY_JOB_OWNER), `memory --wait` answers once."""

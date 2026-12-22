@@ -26,7 +26,9 @@ Heavy jobs started WITHOUT the wrapper are found by `scan` (a walk over /proc of
 the number of slots a waiter may take: effective free = N - held slots - unwrapped heavy jobs. The scan skips
 container processes (cgroup with `docker-` or `containerd`), processes whose environment has HEAVY_JOB_SLOT,
 processes whose command line mentions `heavy-job`, and the ancestors of the process that scans; of a tree of
-matching processes only the top-most counts (it is one job). Besides the classifier it also finds:
+matching processes only the top-most counts (it is one job). A waiter scans on every poll, so inside one process the
+classifier's verdict on an unchanged process (pid, start time, argv, cwd) is reused for 60 s; nothing else is. Besides
+the classifier it also finds:
   - orphaned test workers: a vitest/jest/playwright worker whose parent is no longer its runner (`pkill vitest`
     leaves the fork-pool workers behind, parented to `systemd --user`, spinning for hours). Workers of the same
     runner and directory are one job, flagged `orphan`, with RSS and CPU share; the messages say it can be
@@ -190,8 +192,10 @@ piece `heavy-job`):
     original stamp back, at most `keep_turn_max_restores` (3) times, never ahead of a priority or reserved ticket.
     A cloud stop (76), a need-memory timeout and `--no-wait` leave nothing.
   - `--need-memory PCT`: the job declares the share of the RAM it needs and waits for it in the queue, holding no
-    slot (the verdict of `heavy-job memory --need PCT`); a reserved head waiting only for that leaves with 75 after
-    `need_memory_max_wait_min` (30). `heavy-job memory --wait` inside a job's slot answers once and says so.
+    slot (the verdict of `heavy-job memory --need PCT`). A reserved head with a free slot whose need is not met leaves
+    with 75 after `need_memory_max_wait_min` (30), also when polls in between report another rule (memory pressure,
+    settle, I/O pressure...); the clock restarts only when the need is met or the job is no longer a reserved head with a
+    free slot. `heavy-job memory --wait` inside a job's slot answers once and says so.
   - Short lane: `run --short`, see Usage; exit 80 past `short_max_s`.
   - History: every job appends `queued`, `admitted`, `demoted`, `overstay`, `cancelled`, `ended`, `kept-turn` and
     `turn-lost` to ~/.local/state/heavy-job/history.jsonl ($HEAVY_JOB_HISTORY, `history_max_lines`); `heavy-job
@@ -1216,6 +1220,28 @@ def resident_ml_model(pid):
     return None
 
 
+CLASSIFY_CACHE_TTL_S = 60.0    # the classifier reads scripts from disk: a verdict is read again after this
+_CLASSIFIED = {}               # pid -> ((start time, argv, cwd), when, verdict of classify_process)
+
+
+def classify_cached(pid, argv, cwd):
+    """`classifier.classify_process` of a running process, reused between the scans of one process (a waiter scans on
+    every poll) while `pid` is the same process (start time) with the same argv and cwd, for CLASSIFY_CACHE_TTL_S. Only
+    this verdict is reused, "not heavy" included: what changes while a process lives (orphan, resident model,
+    environment, cgroup, usage) is read on every scan."""
+    start = proc_starttime(pid)
+    if start is None:
+        return classifier.classify_process(argv, cwd)
+    key = (start, tuple(argv), cwd)
+    now = time.monotonic()
+    known = _CLASSIFIED.get(pid)
+    if known and known[0] == key and now - known[1] < CLASSIFY_CACHE_TTL_S:
+        return known[2]
+    result = classifier.classify_process(argv, cwd)
+    _CLASSIFIED[pid] = (key, now, result)
+    return result
+
+
 def scan_unwrapped():
     """Heavy processes of this uid that are not under the semaphore (top-most of each tree), as dicts.
 
@@ -1245,7 +1271,7 @@ def scan_unwrapped():
             proc_cwd = os.readlink(f'/proc/{pid}/cwd')
         except OSError:
             proc_cwd = None
-        result = classifier.classify_process(argv, proc_cwd)
+        result = classify_cached(pid, argv, proc_cwd)
         extra = {}
         if not result:
             result = orphan_test_worker(argv, _argv_of(ppids[pid]) if ppids[pid] else None)
@@ -1271,6 +1297,8 @@ def scan_unwrapped():
             continue
         matches[pid] = dict({'pid': pid, 'ppid': ppids[pid], 'kind': result[0], 'reason': result[1], 'argv': argv},
                             **extra)
+    for pid in _CLASSIFIED.keys() - ppids.keys():    # gone
+        del _CLASSIFIED[pid]
     ancestors = set()
     cursor = os.getpid()
     while cursor and cursor not in ancestors:
@@ -4487,8 +4515,9 @@ def disk_timeout_exit(block, waited_s):
 
 
 def need_timeout_exit(need_pct, block, waited_s):
-    print(f'heavy-job: llevo {int(waited_s)} s el primero de la cola, con turno reservado, esperando solo la memoria que '
-          f'declaré (--need-memory {need_pct:g}); no llega y salgo con {EX_TEMPFAIL} para que pase el siguiente. '
+    print(f'heavy-job: llevo {int(waited_s)} s el primero de la cola, con turno reservado y hueco libre, sin que llegue la '
+          f'memoria que declaré (--need-memory {need_pct:g}), hayan frenado o no otras reglas entretanto; salgo '
+          f'con {EX_TEMPFAIL} para que pase el siguiente. '
           f'{block.get("verdict") or ""}. Quién ocupa la memoria: heavy-job memory --need {need_pct:g} '
           '(el procedimiento de espera y auditoría está en heavy-job memory --help).', file=sys.stderr)
     left_queue('need-timeout')
@@ -4511,7 +4540,7 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
         if not loaded:
             loaded.append(memory_settings())
         return loaded[0]
-    need_only_since = None        # since when the declared need is the only rule that keeps a reserved head out
+    need_unmet_since = None       # since when a reserved head with a free slot has not had its declared need
     disk_since = None             # since when the free disk is what holds this waiter, without a break
     passes = spec['name'] == CPU_POOL and ticket is not None    # only the cpu pool passes (design D3)
     who = _WAITING.get('who') or {}
@@ -4532,6 +4561,7 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
         now = time.time()
         me = ticket_of(ticket['info'], ticket['ts'], weight, spec['name']) if ticket is not None else None
         overtaking = False
+        short_of_need = None        # this poll's need verdict: a slot was free and the declared need was not met
         lane = short_lane_block(directory, n, me, fair, now) if spec['name'] == SHORT_POOL else None
         if lane is not None:
             block, ahead, overtaking = lane, [], True    # held back: no probe this poll
@@ -4582,8 +4612,10 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                         block = resource_block(spec, weight, holders, others, mem, time.time(), cwd, io_gated, ios,
                                                io_escape=True, **readings)
                         escaped = block is None
-                if block is None and need_pct is not None:
-                    block = need_block(need_pct, mem_settings())
+                if need_pct is not None:
+                    # read also when an earlier rule already blocks: the bounded wait below counts an unmet need
+                    short_of_need = need_block(need_pct, mem_settings())
+                    block = block or short_of_need
                 if block is None and passes and n >= 2 and weight >= n and behind:
                     # a full-pool job does not enter over a long-waiting backlog that can start (design D3)
                     can_start = admission_context(spec, directory, n, held, unwrapped, mem_settings)
@@ -4641,12 +4673,13 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
         passable_now = passes and not reserved_now and block['reason'] != 'queue' and fair.pass_after_s > 0 and \
             any(policy.waited(t, now) >= fair.pass_after_s for t in policy_tickets(behind, spec['name']))
         update_ticket(ticket, reason=block['reason'], passable=passable_now or block['reason'] == 'passable')
-        if block['reason'] == 'need-memory' and reserved_now:
-            need_only_since = need_only_since or time.monotonic()
-            if fair.need_memory_max_wait_s > 0 and time.monotonic() - need_only_since >= fair.need_memory_max_wait_s:
-                need_timeout_exit(need_pct, block, time.monotonic() - need_only_since)
+        if short_of_need is not None and reserved_now and not ahead:
+            # whatever rule this poll reports (pressure, settle, I/O...), the clock runs while the need is not met
+            need_unmet_since = need_unmet_since or time.monotonic()
+            if fair.need_memory_max_wait_s > 0 and time.monotonic() - need_unmet_since >= fair.need_memory_max_wait_s:
+                need_timeout_exit(need_pct, short_of_need, time.monotonic() - need_unmet_since)
         else:
-            need_only_since = None
+            need_unmet_since = None
         elapsed = time.monotonic() - started
         limited = bool(max_wait) and max_wait > 0     # 0 or None: wait as long as needed
         out_of_time = no_wait or (limited and elapsed >= max_wait)

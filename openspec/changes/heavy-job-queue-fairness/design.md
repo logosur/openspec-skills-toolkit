@@ -92,8 +92,10 @@ described only as «4 cores, 16 GB, about 8 projects»; the toolkit names no mac
    UNKNOWN (no verdict) counts as WAIT. The ticket carries `need` so other waiters can evaluate it (D3).
    Unlike the built-in memory rule, the declared need applies even with nothing else running: the caller said how much
    it needs, and an idle machine short of it is exactly what ends in an oomd kill (11 of 12 measured kills).
-2. **Bounded:** once the job is reserved (D3) and its declared need is the only rule that fails, it waits at most
-   `need_memory_max_wait_min` (30; 0 = no limit) more; then it exits 75 with the memory audit hint of
+2. **Bounded:** once the job is reserved (D3), has a free slot and its declared need is not met, it waits at most
+   `need_memory_max_wait_min` (30; 0 = no limit) more, whatever other rule a poll reports in between (the reason
+   alternates on a busy machine, so a clock tied to the reported reason never ends); only a met need, or leaving that
+   situation, restarts it; then it exits 75 with the memory audit hint of
    `heavy-job memory --help`, frees the head and leaves **no** tombstone (D5), so a relaunch does not jump back to the
    head and block the queue again.
 3. **Inside a live job, `heavy-job memory --wait` does not wait.** When the caller carries a live job mark of any pool
