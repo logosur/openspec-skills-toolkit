@@ -71,8 +71,15 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   hay prioridad). Lo que ya corre no se para.
 - **Scopes por sesión (desactivado por defecto):** la pieza `heavy-job` trae `session_scopes`, `session_process_names`,
   `session_memory_high` y `oom_avoid_mode` (`jobs`) en su valor neutro: cada sesión en su propio scope, para que un corte
-  por falta de memoria elija una sesión y no la app entera. `heavy-job session-scope` y la preferencia permanente de
-  `oom_avoid_mode: app` aún no están instalados: hoy esas claves no cambian nada.
+  por falta de memoria elija una sesión y no la app entera. Con `session_scopes` en `true`, el hook `session-scope` (al
+  empezar, reanudar o compactar una sesión) llama a `heavy-job session-scope`, que mueve el wrapper, la CLI y sus
+  procesos vivos a `claude-session-<id>-<época>.scope` (con `session_memory_high`, un porcentaje de la RAM, como tope
+  blando): no imprime nada, sale siempre con 0 y ante cualquier fallo la sesión se queda donde estaba (una línea en
+  `session-scope.log`). `session-scope --reap` (lo ejecutan `sample` y `app-relaunch` al volver la app) para por su
+  nombre exacto solo los scopes que él registró y cuya instancia de la app ya no existe; `--list` los muestra. Con
+  `oom_avoid_mode: app`, la app y el escritorio llevan `avoid` también sin trabajos, pero solo mientras ninguna sesión
+  viva dentro del scope de la app (`oom-avoid status` dice `modo app sin efecto` si no); `oom-avoid apply --app-only`
+  lo aplica al volver la app. Con los valores por defecto nada cambia.
 - **Presupuesto de despertares en frío (desactivado por defecto):** con `wake_budget.enabled` en la pieza `heavy-job`,
   despertar una sesión sin proceso necesita antes una concesión (`heavy-job wake-admit --source <quién> --target <id>`;
   `heavy-job wakes` muestra el libro): `per_window` concesiones cada `window_min` minutos, con memoria libre

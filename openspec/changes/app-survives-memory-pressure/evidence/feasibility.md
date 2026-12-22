@@ -51,9 +51,50 @@ The last `0` is the empty `aux` array of the signature. Reply: `o "/org/freedesk
 5. **`fail` as the mode** makes a second call with the same name an error instead of a replacement, so a repeated hook
    cannot move a session twice into two scopes.
 
+## 0.1 — a live session adopted into a scope keeps working (DONE, 2026-12-21)
+
+Done by hand, on 2026-12-21, on one real throwaway session of the app. Nothing of a project, a supervisor or another
+session was touched. As in 0.3, no pid, unit suffix, account, session id or path of the machine is written here.
+
+**Setup.** One throwaway session opened in a scratch folder outside any project (no supervision lock sees it). It
+answered once. It had four processes: the per-session wrapper, the CLI and two MCP servers, all in the app's main scope
+(`app.slice/app-<desktop id>-<pid>.scope`).
+
+**The move.** The four pids were adopted with the call of 0.3 (`StartTransientUnit`, `Slice=app.slice`,
+`MemoryHigh=4294967296`, `CollectMode=inactive-or-failed`): exit 0, the unit `active`, and two seconds later all four
+pids were listed in the new scope.
+
+**Seen.**
+
+| Check | Result |
+|---|---|
+| A message sent about one minute after the move, asking for one Bash command and one MCP tool | the session answered; both calls worked |
+| `/proc/self/cgroup` printed by the Bash command's child | the new scope: a process started after the move inherits it |
+| The four processes and the unit, eleven minutes after the move | all four alive and still in the scope, unit `active` |
+| `memory.current` of the new scope | about 11 MB: only what is charged after the move; what the old cgroup already held stays charged there |
+| The session archived in the app | seconds later the four processes were gone and the scope had disappeared by itself: `ActiveState=inactive`, no cgroup directory, and `systemctl --user stop <unit>` answered «not loaded» (exit 5). Nobody stopped the scope by hand |
+
+**Consequences for D2.**
+
+1. **D2 goes ahead.** The moved session answers, its MCP and Bash tools work, its processes stay in the scope for at
+   least eleven minutes and the app does not move them back. H1 holds for this case.
+2. **The move should happen as early as possible** (the `SessionStart` hook), because memory already charged to the old
+   cgroup is not moved: only new pages are charged to the new one. A ceiling (`MemoryHigh`) therefore does not count
+   what the session allocated before the move, and the size shown for the scope is a lower bound.
+3. **The app's own cleanup works with a moved session** (observed for archive): the app ends the processes, the scope
+   becomes empty and `CollectMode=inactive-or-failed` removes the unit with nobody calling `stop`. Not observed: closing
+   a session without archiving it, and the app dying with a moved session alive.
+4. **`--reap` must treat «not loaded» as already done** (exit 5, or the words «not loaded» in the answer): the record is
+   forgotten without an error, because a scope can vanish before the reaper arrives.
+5. **A record of an archived session outlives its scope**: it is forgotten when its CLI is gone, not when someone stops
+   a unit.
+
+**Not observed.** A session under real memory pressure (none is generated, by rule), and a session moved in the middle of
+a turn (this one was idle). Both stay open and are judged from the samples (D10) once the owner turns the option on.
+
 ## 0.5 — see `design.md` D7, «The claim window of a resume»
 
-## 0.2 — what lives in a `leftover` cgroup today (read-only; PART 1 of 2 DONE)
+## 0.2 — what lives in a `leftover` cgroup today (read-only; both parts DONE)
 
 D1 rule applied by hand with `/proc` (a process named `claude-desktop` by `exe` or `argv[0]`; role `main` for the cgroup
 that holds the process without `--type=`; every other cgroup that holds a descendant of that process is `helpers`).
@@ -85,6 +126,18 @@ named processes would never see it as part of the app.
   See the discrepancy list in the report of this change: D1 and the default of D12 need one sentence each.
 - Orphans after an app instance are therefore common but small: two cgroups, two processes, neither a session CLI.
 
-**Not done: PART 2.** «At the next real app death, before `app-relaunch` reaps anything, list the session CLIs and MCP
-servers whose app main is gone» needs a real death of the app and cannot be produced on purpose (no pressure is
-generated). It stays open until the next one; H2 stays a HYPOTHESIS.
+**PART 2 — after a real death of the app (2026-12-22, read-only).** systemd-oomd killed the app's main scope for memory
+pressure (the first candidate of 69, with the highest pressure and by far the largest scan count), and the app was back
+some three minutes later. The list was taken about forty-five minutes after the death, not in the minutes the app was
+missing; nothing had reaped anything in between, because no session scope was recorded.
+
+| Looked for | Found |
+|---|---|
+| cgroups of the dead instance (`app_cgroups()`: `leftover`) | none |
+| session CLIs whose app main is gone (reparented to the user manager) | none |
+| MCP servers of a session of the dead instance | none |
+
+**Reading.** With the sessions inside the app's scope, the kill takes every CLI and MCP server with it: no orphan was left
+to reap. The two orphans of part 1 came from ends of the app that were not such a kill. H2 is about a session that lives
+in a scope of its own, which did not exist yet, so it stays a HYPOTHESIS until a death with `session_scopes` on. A process
+that ended by itself within those forty-five minutes would not show here.

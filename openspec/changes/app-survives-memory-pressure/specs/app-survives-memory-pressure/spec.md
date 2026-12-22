@@ -148,6 +148,31 @@ Only units this piece recorded SHALL be stopped; no pattern SHALL be used. A rec
 - **WHEN** `--reap` runs
 - **THEN** it is not stopped
 
+### Requirement: Reaping never stops a session of a live app
+
+The recorded app main process SHALL be the one the session's CLI descends from. A scope SHALL NOT be stopped while that
+process cannot be proved gone, nor while the CLI still descends from a live app main process.
+
+**Detector**: the CLI's ancestry and the main process' own `/proc` entry, read again before a stop.
+**Signal**: the corrected record in `session-scope --list --json`.
+**Gate**: none.
+**Test**: `test_heavy_job_session_scope.py` (synthetic `/proc`, fake `systemctl`).
+
+#### Scenario: a second launch of the app is not the session's app
+- **GIVEN** a session under app main pid A and a newer, short-lived main process B of a second launch
+- **WHEN** the session is moved, B exits and `--reap` runs
+- **THEN** the record names A and nothing is stopped
+
+#### Scenario: a main process that cannot be read is not a dead one
+- **GIVEN** a recorded scope whose app main process has a `/proc` entry that cannot be read
+- **WHEN** `--reap` runs
+- **THEN** nothing is stopped and the record is kept
+
+#### Scenario: the record names the wrong process
+- **GIVEN** a recorded main process that is gone and a CLI that descends from a live app main process
+- **WHEN** `--reap` runs
+- **THEN** nothing is stopped and the record names the live main process
+
 ### Requirement: A session can have a memory ceiling
 
 With `session_memory_high` set to a percentage of the RAM, each new session scope SHALL carry `MemoryHigh` with that

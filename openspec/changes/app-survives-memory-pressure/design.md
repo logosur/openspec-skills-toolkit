@@ -122,8 +122,27 @@ and no machine, project, pid or account is named: the toolkit names none.
   so a check polls for about two seconds. A pid that does not exist makes the whole call fail with exit 1 and creates
   nothing. Only the pids listed move (not their parents). Stopping the unit by its exact name kills what is inside and
   removes the unit.
-- It records `{unit, session, cli_pid, app_main_pid, created}` in `$HEAVY_JOB_DIR/session-scopes.json` (under its lock)
-  and one log line; a failure is one log line and the session stays where it was (fail open).
+- It records `{unit, session, cli_pid, cli_start, app_main_pid, app_main_start, created, memory_high, pids}` in
+  `$HEAVY_JOB_DIR/session-scopes.json` (under its lock) and one log line; a failure is one log line and the session
+  stays where it was (fail open). A second call before the move shows in `/proc` finds the record (same CLI pid and
+  start time) and does nothing. A pid that vanished between the read and the call makes the call fail whole. Several
+  `SessionStart` hooks come and go at that very moment, so the list is checked (pid and start time) right before each
+  call, and the call is repeated with what is left, up to four times and always inside the four seconds of the whole
+  move, only while a listed process vanished; a refusal with every process alive is final.
+- **Whose app it is:** `app_main_pid` is the topmost live ancestor of the CLI that is the app's main process, never «the
+  newest main process of the app» (the D1 rule, good enough for a measurement). A second launch (a link, the dock) is a
+  newer main process for the second it lives; recorded as the app, its exit would make D3 stop a live session. Found in
+  review, before the option was ever on.
+- **Known limit:** when the user manager accepts the call but answers after the time limit, the scope exists and has no
+  record: the session works, but `--list` does not show it and `--reap` never stops it. A child that a process forks
+  between the reading and the move also stays in the app's scope; what starts after the move inherits the new one.
+- **As built (task 2.1):** the wrapper is included only when it is the single process between the CLI and the app's main
+  process (a deeper nest moves the CLI and its descendants only); the hook's own chain (the process that called, its
+  shell) is never in the list, because it is short-lived and one missing pid fails the call; only processes that live in
+  the app's `main` or `helpers` cgroups move, and the app's own processes never do.
+- **Observed on 2026-12-21 (`evidence/feasibility.md`, 0.1):** archiving a moved session in the app ended all its
+  processes and the scope disappeared by itself (`CollectMode=inactive-or-failed`): the app's own clean-up works with a
+  moved session. Not observed: closing a session and the death of the app.
 - `heavy-job session-scope --list [--json]` shows each recorded scope: alive, its session, its size, its pressure.
 - Why a hook and not the app: the toolkit cannot change how the app spawns sessions; the hook runs inside each session
   at start, knows its own ancestry and costs one short process.
@@ -137,13 +156,28 @@ and no machine, project, pid or account is named: the toolkit names none.
   recorded session scope whose `app_main_pid` is no longer the live app's main process (dead, or another instance) is
   stopped with `systemctl --user stop <exact unit>`; only units this piece recorded, never by pattern
   (`matar-procesos-solo-propios`). A scope whose CLI is gone is forgotten.
+- **As built (task 2.3):** "the live app" is decided by the recorded main process (pid and start time): the record is
+  stopped when that process is gone, and kept while it lives, whatever the app is called by then. A unit the user manager
+  no longer knows (`systemctl stop` says «not loaded», exit 5: a session archived in the app empties and removes its
+  scope by itself) counts as already stopped and its record is forgotten without an error. A stop that fails otherwise
+  keeps the record for the next pass and makes `--reap` exit 1; a failing reap never fails `sample`. An unreadable or
+  empty `/proc` stops nothing, and a record with a unit name that is not `claude-session-….scope` is dropped without a
+  call.
+- **A stop kills a session, so two checks come before it:** the recorded main process is read again from its own `/proc`
+  entry, and only a missing entry, a zombie or another start time means «gone» (an entry that exists and cannot be read,
+  as happens when memory is short, counts as alive); and a CLI whose own ancestry still reaches a live app is never
+  stopped: its record is corrected instead.
+- **What stops with a scope:** everything the session started without a scope of its own, a server other sessions share
+  included (F12: a browsing server outlived its app instance). Before this change such a server survived the app.
 - INFERENCE: this also frees the memory an oomd kill of the app would leave behind in orphans (F12), which would
   otherwise count against the relaunch's memory check (`app-relaunch` D13) and the wakes after it.
 
 ## D4 — An optional memory ceiling per session (`session_memory_high`, null)
 
 - A percentage of the RAM (string `"25%"`, as `cgroup.memory_high` of memory-guard) set as `MemoryHigh` on each new
-  session scope. `MemoryHigh` throttles and reclaims, it never kills. null: no ceiling.
+  session scope. `MemoryHigh` throttles and reclaims, it never kills. null: no ceiling. Only a percentage is valid (a size such as
+  `"4G"`, `infinity`, 0 and anything above 100 % keep the default and say so once on stderr): the code accepted sizes
+  before task 2.1 and the spec says percentage.
 - Effect: a session that grows fast (the second kill: one descendant of the app nearly doubled in seconds) swaps and
   slows before the whole user cgroup crosses oomd's limit. Cost: that session becomes slow; its pressure rises, so if
   oomd still acts, that session is the likeliest pick (INFERENCE: oomd picks by reclaim activity).
@@ -173,6 +207,14 @@ Options compared (what each costs and what dies in the app's place):
   the session scopes are viable candidates with real memory, and the shell is avoided too. In mode `jobs` D6 stands as
   written.
 - `--json` of `oom-avoid status` gains `mode`, `effective_mode` and `blocked_by` (the sessions still inside).
+- **As built (task 3.1):** `oom-avoid apply --app-only` is the same reconcile a `sample` pass runs, and only that: in mode
+  `jobs` it prints that there is nothing to apply and exits 0; blocked it releases what mode `app` had set and says
+  `modo app sin efecto` (singular `1 sesión`), exit 0; when the preference does not hold, or no unit matched, exit 1.
+  It is valid only with `apply` (exit 2 otherwise) and takes `--dry-run`. Mode `app` applies only where the attribute is
+  missing and records those units in `oom-avoid-app.json`: it releases only what it recorded (an attribute set by a job
+  or by hand is never taken off by it), and not while a job that asked for avoid (`oom_avoid`) runs. A job's end
+  (`oom_set none`) is followed by a re-apply of the mode, so the permanent preference survives it. In mode `jobs`
+  without that marker a `sample` pass does no extra work (no `/proc` scan).
 - Unproven and not provable here: that oomd, under real pressure, picks a session scope rather than a browser or
   another app. The samples (D10) record which units it kills once the owner turns the mode on.
 

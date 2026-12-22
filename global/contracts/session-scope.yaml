@@ -1,0 +1,44 @@
+piece: session-scope
+dest: hooks/session-scope
+kind: hook
+event: SessionStart
+config: heavy-job
+probes:
+  - name: with the shipped config it prints nothing and exits 0
+    stdin: {session_id: probe-session, hook_event_name: SessionStart, source: startup}
+    exit: [0]
+    stdout: empty
+  - name: unparseable stdin fails open
+    stdin_raw: "{not json"
+    exit: [0]
+    stdout: empty
+  - name: a corrupt config keeps the session starting
+    stdin: {session_id: probe-session, hook_event_name: SessionStart, source: resume}
+    corrupt_config: true
+    exit: [0]
+    stdout: empty
+  - name: switched on, a missing heavy-job is ignored
+    repo: demo-repo
+    config_json: {session_scopes: true}
+    env: {SESSION_SCOPE_HEAVY_JOB: "{dir}/no-such-heavy-job"}
+    stdin: {session_id: probe-session, hook_event_name: SessionStart, source: startup}
+    exit: [0]
+    stdout: empty
+  - name: switched on, a command that fails and prints is silenced
+    repo: demo-repo
+    config_json: {session_scopes: true}
+    files: {noisy-heavy-job: "import sys\nprint('noise')\nprint('noise', file=sys.stderr)\nsys.exit(3)\n"}
+    env: {SESSION_SCOPE_HEAVY_JOB: "{dir}/noisy-heavy-job"}
+    stdin: {session_id: probe-session, hook_event_name: SessionStart, source: startup}
+    exit: [0]
+    stdout: empty
+    timeout: 20
+  - name: switched on, a command that never answers is cut within the hook's own limit
+    repo: demo-repo
+    config_json: {session_scopes: true}
+    files: {slow-heavy-job: "import time\ntime.sleep(60)\n"}
+    env: {SESSION_SCOPE_HEAVY_JOB: "{dir}/slow-heavy-job"}
+    stdin: {session_id: probe-session, hook_event_name: SessionStart, source: startup}
+    exit: [0]
+    stdout: empty
+    timeout: 9

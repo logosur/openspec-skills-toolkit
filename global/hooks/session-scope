@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""SessionStart hook: put the session that just started in a scope of its own (heavy-job `session-scope`).
+
+Why: the app starts every session inside its own main scope, so systemd-oomd sees one huge candidate. With the heavy-job
+option `session_scopes` on, this hook asks `heavy-job session-scope --pid <parent> --session <id>` to move the session's
+wrapper, CLI and live descendants into `claude-session-<id>-<epoch>.scope`; the work (the walk up to the CLI, the call to
+the user manager, the record) is that command's. Matcher `startup|resume|clear|compact`: the command does nothing the
+second time (the CLI is already in a session scope).
+
+Contract: it prints nothing (no tokens added to the session), never blocks and always exits 0. With `session_scopes`
+false (the default) it reads one small config file and exits, without starting heavy-job. Anything else that goes wrong
+(no config, no heavy-job, bad input, a command that fails or does not answer within 5 s) is ignored: the session starts
+as it always did. $SESSION_SCOPE_HEAVY_JOB names the heavy-job script (tests).
+"""
+import json
+import os
+import subprocess
+import sys
+
+TIMEOUT_S = 5
+
+
+def main():
+    try:
+        try:
+            payload = json.load(sys.stdin)
+        except ValueError:
+            return 0
+        if not isinstance(payload, dict):
+            return 0
+        here = os.path.dirname(os.path.realpath(__file__))
+        sys.path.insert(0, os.path.join(os.path.dirname(here), 'scripts', 'lib'))
+        from toolkit_config import load
+        if load('heavy-job', {}).get('session_scopes') is not True:
+            return 0
+        binary = os.environ.get('SESSION_SCOPE_HEAVY_JOB') or os.path.join(os.path.dirname(here), 'scripts', 'heavy-job')
+        session = str(payload.get('session_id') or 'unknown')
+        subprocess.run([sys.executable, binary, 'session-scope', '--pid', str(os.getppid()), '--session', session],
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=TIMEOUT_S)
+    except BaseException:   # fail open, whatever it is: a session never fails to start because of this
+        pass
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

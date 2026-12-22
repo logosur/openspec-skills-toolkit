@@ -62,7 +62,7 @@ No borres nada: ni sesiones, ni ramas, ni worktrees, ni stashes. Sin nada que ce
 | `HOLD …` | Aparcada con motivo y caducidad | Nada hasta que caduque |
 | `WORKING …` | Algo suyo corre | Lo vigila §W |
 | `CUT …` | La cortó un límite o un fallo de la API | Se reanuda dentro de su encargo; nunca se cierra |
-| `HOLD-UNSHOWN <carpeta> …` | Hay entregas (vídeos, audios, páginas de revisión, informes, pósteres) hechas en las últimas 72 h que nadie le ha enseñado al desarrollador | Ninguna sesión del proyecto es candidata mientras dure: `$L closable` sale vacío y `archive_session` y `clear_session` se deniegan. Enséñaselas tú (abajo) |
+| `HOLD-UNSHOWN <carpeta> …` | Hay entregas (vídeos, audios, páginas de revisión, informes, pósteres) hechas en las últimas 72 h que nadie le ha enseñado al desarrollador | Ninguna sesión del proyecto es candidata mientras dure: `$L closable` sale vacío y `archive_session` y `clear_session` se deniegan, también el tuyo sobre ti misma. Enséñaselas tú (abajo) |
 
 También es candidata, sin esperar a que salga ahí, la que declaró `READY_TO_CLOSE`, la que terminó su turno dando su
 encargo por hecho o la que abriste y lleva 30 min ociosa sin trabajo asignado. Quién la abrió no cambia la verificación.
@@ -80,6 +80,22 @@ no es para él (una salida intermedia, un render de prueba) se exime con `$L uns
 concreto>"`, que queda listado como `EXENTA`; no se exime lo que él pidió ver. Solo cuentan las carpetas `final/` y `review/` y las páginas de revisión o informe donde estén: las carpetas de trabajo y
 de entrada (`out`, `assets`, `sources`, `work`…) no se recorren. La opción `unshown` de la pieza `supervision` (`enabled`,
 `window_h`, `skip_dirs`) lo apaga, cambia la ventana o la lista de carpetas que se saltan.
+
+**Tú tampoco te vacías sobre lo que él no ha visto.** Vaciar tu conversación para reciclarla borra lo que él lee en ella.
+Con `recycle.enabled` activa, `$L recycle` te da `held=B14` mientras quede una entrega por enseñar, y `held=B15` mientras
+tu conversación tenga un texto para él (la respuesta a un mensaje suyo o el mensaje final de un turno) sin señal de que lo
+viera. El hook deniega también el `clear_session` sobre ti misma, aunque no pases por `recycle`. La línea `HELD` dice el
+motivo y cómo se resuelve:
+
+- `B14`: enséñala o exímela, como arriba. También sale si no dio tiempo a comprobarlo: ejecuta `$L unshown` y repite.
+- `B15`: no hagas nada ni se lo preguntes. Se levanta cuando él abre tu sesión o escribe en ella y, si no,
+  `recycle.unread_hold_min` minutos (480; 0, sin espera) después del más antiguo de esos textos. Entonces `--apply` los
+  guarda enteros en un fichero, y tu conversación nueva empieza por enseñárselos; el hook de fin de turno lo comprueba y,
+  hasta que lo hagas, no puedes volver a reciclarte.
+
+La señal de que lo vio es prudente, no una prueba de lectura: la app solo anota cuándo puso tu sesión en pantalla. Por eso
+lo escrito desde su último mensaje se guarda siempre, también lo que consta como visto. Un vaciado que haga él desde la app
+no se toca, y las sesiones de preguntas y de cierre se reciclan como siempre.
 
 **Aparcar:** `$L hold --session <yo> --target <id> --reason "<hecho comprobado>" --hours <hasta 12>`; `--clear` la
 suelta. Valen: falta una autorización, la app no deja archivarla porque está fijada, un relevo aún no recogió su trabajo
