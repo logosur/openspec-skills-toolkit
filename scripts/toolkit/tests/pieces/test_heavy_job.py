@@ -240,10 +240,11 @@ class SmallTestTargetTest(unittest.TestCase):
         self.populate('e2e', 1, 'a{}.spec.ts')
         for command in ('vendor/bin/phpunit tests/Unit/Assistant', 'bin/phpunit tests/Unit/Assistant/',
                         'pytest py_tests', 'uv run pytest -q py_tests', 'npx vitest run web/__tests__',
-                        'npx jest web', 'npx playwright test e2e',
+                        'npx jest web',
                         'XDEBUG_MODE=off tools/worktree-slot.sh exec vendor/bin/phpunit tests/Unit/Assistant'):
             with self.subTest(command=command):
                 self.assertIsNone(self.kind(command))
+        self.assertEqual(self.kind('npx playwright test e2e'), 'browser')      # one spec starts browsers too
 
     def test_directory_limit_is_five_files(self):
         self.populate('tests/Unit/Five', 5)
