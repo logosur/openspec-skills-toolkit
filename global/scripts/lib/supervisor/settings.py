@@ -51,6 +51,7 @@ DEFAULTS = {
     'all_idle_backoff_max_min': 120,
     'nowake_min': 20,
     'skill_reload_after_min': 15,
+    'brief_notes_root': '',
     'app_sessions_dir': '~/.config/Claude/claude-code-sessions',
     'questions_session_titles': ['sesión de preguntas', 'preguntas de la supervisión', 'buzón de preguntas'],
     'questions_session_title': 'Sesión de preguntas de {project}',
@@ -62,6 +63,7 @@ DEFAULTS = {
     'titles_sync': True,
     'remote_control_always': False,
     'rc_off_grace_min': 30,
+    'status_report_min': 30,
     'rc_wake_need_pct': 3,
     'rc_wakes_per_pass': 2,
     'rc_wake_pass_min': 2,
@@ -299,6 +301,8 @@ TITLES_SYNC = CONFIG['titles_sync']
 # its supervisor is told.
 RC_ALWAYS = CONFIG['remote_control_always']
 RC_OFF_GRACE_MIN = _positive('rc_off_grace_min')
+# Minutes between two status reports a working supervisor writes to the developer (on guard, two hours or this, the longer).
+STATUS_REPORT_MIN = _positive('status_report_min')
 # A session without a process must be woken before Remote Control can be switched on, and a wake starts a local process:
 # `rc_wake_need_pct` is the % of the RAM one woken session is counted at in `heavy-job memory --need`, and at most
 # `rc_wakes_per_pass` wakes are proposed machine-wide in each `rc_wake_pass_min` minutes.

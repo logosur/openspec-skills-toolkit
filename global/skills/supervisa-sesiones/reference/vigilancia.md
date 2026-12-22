@@ -69,7 +69,7 @@ prosa qué pasa y con qué lo comprobó.
 - **Antes, lo que no espera.** Si hay trabajo autorizado que no depende de lo que esperas, lo lanzas en ese turno, y el
   parte dice qué esperas y qué lanzaste mientras.
 - **Cuándo:** en el primer tick de cada espera, cuando cambia lo que se espera y, si nada cambia, en el primer tick
-  pasados 30 min (2 h en guardia). La hora va al historial. El hook de fin de turno te devuelve el turno si toca y no
+  pasados 30 min o los de `status_report_min` (pieza `supervision`; 2 h en guardia). La hora va al historial. El hook de fin de turno te devuelve el turno si toca y no
   lo escribiste; lo reconoce por unos 350 caracteres de prosa y al menos dos pruebas entre comillas invertidas.
 - **Qué dice**, en párrafos cortos y sin códigos internos sin explicar:
   1. qué se espera, de quién, desde cuándo y para qué;

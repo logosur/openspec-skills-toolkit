@@ -1,6 +1,6 @@
 ---
 name: panel-de-decision
-description: Decide por consenso de hasta 3 agentes una duda que iba a acabar en una pregunta al desarrollador, la anota con sus votos y sigue. La usa cualquier sesión desatendida que no pueda decidir con lo documentado. Auto-invoke on panel de decisión, decide con agentes, consensúalo con agentes, iba a preguntar al desarrollador, no sé qué opción elegir, decisión sin precedente, las fuentes se contradicen.
+description: Resuelve y registra una decisión delegada por consenso. Use on panel de decisión o dudas sin precedente en trabajo desatendido.
 ---
 
 # Panel de decisión: hasta 3 agentes deciden lo que iba a ser una pregunta

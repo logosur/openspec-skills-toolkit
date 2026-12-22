@@ -1,13 +1,12 @@
 ---
 name: repasa-spec
-description: "OpenSpec full pipeline — gaps, then hydrate → apply → gaps repeated until no gap is left pending. Auto-invoke on /repasa-spec, repasa la spec, pipeline openspec, full openspec pipeline, ejecuta el ciclo completo del change."
+description: "Review, hydrate, apply and recheck a change sequentially."
 disable-model-invocation: true
 ---
 
 # Repasa spec — OpenSpec sequential pipeline
 
 > **Command:** `.claude/commands/repasa-spec.md`  
-> **Rule (L2):** `.claude/skills/repasa-spec/SKILL.md`  
 > **Orchestration:** `.claude/skills/multiagente/SKILL.md`
 
 You are running **repasa-spec**: execute the **full OpenSpec review-and-apply cycle** for `openspec/changes/<slug>/` in **strict sequential order**. Each phase must **fully complete** (success, documented partial, or documented blocker) before the next phase starts. **Never run phases in parallel.**
@@ -43,10 +42,7 @@ The **main agent** is the pipeline orchestrator:
 - **Does not:** skip ahead; run phases in parallel; implement product code directly (Phase 3 subagents implement).
 - **Overrides (pipeline only):** individual skills say "stop, tell user to run next command" — **ignore those stop boundaries** inside `repasa-spec`; continue to the next phase unless § Stop conditions apply.
 
-Read before Phase 1:
-
-- `.claude/skills/multiagente/SKILL.md`
-- `.claude/skills/multiagente/SKILL.md`
+Read `.claude/skills/multiagente/SKILL.md` once before Phase 1. Reuse unchanged evidence and send only paths, open IDs and deltas between phases.
 
 ## 3. Sequential phases (fixed order)
 
@@ -61,7 +57,7 @@ Phase 1: gaps-spec (pre, ONCE)
 
 **Gate between phases:** do not start phase N+1 until phase N reports `phase_status: done | partial | blocked` with evidence (see per-phase exit criteria).
 
-**The pipeline loops.** Phase 4 is a decision point, not the finish line. Phase 1 runs once; phases
+**The pipeline loops.** Phase 4 is a decision point, not the finish line. Phase 1 runs once (on a run-spec continuation with a current post-review, use that evidence as Phase 1); phases
 2 → 3 → 4 are one **round** and rounds repeat until `gaps_pending` reaches 0 or a loop stop applies
 (§ Loop). Finishing a run with `gaps_pending > 0` and no stop condition is a **failed pipeline**: the
 cycle found defects and left them written down instead of fixed.
@@ -106,13 +102,13 @@ cycle found defects and left them written down instead of fixed.
 3. Update `READY-TO-APPLY.md`
 4. `openspec validate "<slug>"` — fix errors before exit
 
-**Exit criteria (proceed to Phase 3 when):**
+**Exit criteria (all required before Phase 3):**
 
 - `isComplete: true` in status JSON **or** orchestrator documents which artefacts remain and why (partial).
-- `READY-TO-APPLY.md` exists with verdict.
+- `READY-TO-APPLY.md` confirms READY TO APPLY.
 - `openspec validate "<slug>"` exit 0.
 
-**On partial:** if validation fails after fix attempts → `phase_status: partial` — **still attempt Phase 3** only if `tasks.md` exists with actionable items; otherwise `blocked` — stop pipeline.
+**On partial:** if validation fails or READY TO APPLY is unproven, stop before Phase 3 and report the blocker, even when tasks exist.
 
 **Scope:** artefacts only — no product code in this phase (same as mejora-tarea).
 
@@ -138,7 +134,7 @@ cycle found defects and left them written down instead of fixed.
 
 **A gap found mid-apply is fixed mid-apply.** If this phase uncovers a defect **within reach of the
 work in hand** — the fix touches files this round is already changing, or is smaller than writing it up
-— fix it here, in this same phase. Do **not** park it for the Phase 4 report. Deferring what you could
+— fix it here only within the approved scope and acceptance criteria. Do **not** park it for the Phase 4 report. Deferring what you could
 fix is how a cycle ends with pending gaps that were never really pending.
 
 **Exit criteria (proceed to Phase 4 when):**
@@ -166,11 +162,13 @@ fix is how a cycle ends with pending gaps that were never really pending.
 - `## Pending count` filled and `gaps_pending` computed (the same integer the gap-analysis skill
   writes as its mandatory last line).
 
-**Then decide — do not stop here by default:**
+When delegated for one round by run-spec, return the measured counts and unresolved IDs now. The parent owns retries and the shared budget. Never report completion with blocked work.
+
+**Standalone decision:**
 
 | This round ended with | Do |
 |---|---|
-| `gaps_pending` = 0 | **Pipeline complete.** Go to § 6 and report |
+| `gaps_pending` = 0 | Report (§6). Partial if any tasks or gates remain blocked |
 | `gaps_pending` > 0, the round closed ≥ 1 gap, and round < 5 | **Start round N+1 at Phase 2**, hydrating the new FACT gaps exactly as in the first round |
 | `gaps_pending` > 0 and the round closed **no** gap | **Stop.** An identical round would repeat the work. Report, per gap, what resisted |
 | Round 5 reached with `gaps_pending` > 0 | **Stop.** Report the remaining gaps and what each one needs |

@@ -92,8 +92,10 @@ described only as «4 cores, 16 GB, about 8 projects»; the toolkit names no mac
    UNKNOWN (no verdict) counts as WAIT. The ticket carries `need` so other waiters can evaluate it (D3).
    Unlike the built-in memory rule, the declared need applies even with nothing else running: the caller said how much
    it needs, and an idle machine short of it is exactly what ends in an oomd kill (11 of 12 measured kills).
-2. **Bounded:** once the job is reserved (D3) and its declared need is the only rule that fails, it waits at most
-   `need_memory_max_wait_min` (30; 0 = no limit) more; then it exits 75 with the memory audit hint of
+2. **Bounded:** once the job is reserved (D3), has a free slot and its declared need is not met, it waits at most
+   `need_memory_max_wait_min` (30; 0 = no limit) more, whatever other rule a poll reports in between (the reason
+   alternates on a busy machine, so a clock tied to the reported reason never ends); only a met need, or leaving that
+   situation, restarts it; then it exits 75 with the memory audit hint of
    `heavy-job memory --help`, frees the head and leaves **no** tombstone (D5), so a relaunch does not jump back to the
    head and block the queue again.
 3. **Inside a live job, `heavy-job memory --wait` does not wait.** When the caller carries a live job mark of any pool
@@ -166,6 +168,8 @@ ticket's own rules (its weight against the free slots, `admission_block` with it
   paused project's job, so a paused project's ticket has no bound while active work keeps arriving.
 - **Races:** two waiters may evaluate the predicate a few ms apart; the slot flocks still decide who gets which slot
   (all or nothing), so a race changes order at most, never double-books a slot. INFERENCE from `probe_slots`.
+- **Cost of asking:** the process walk behind "cannot start now" is taken at the first ticket that needs it, once per
+  poll. Behind a reserved ticket the answer is no without it, so those waiters walk nothing.
 - **Old waiters:** a waiter of the previous version keeps strict head-of-line; it is never passed by a reserved rule it
   does not know, and new waiters may pass it under the rules above when it cannot start.
 - The light pool and the short lane keep their FIFO (the short lane only has the per-repository exception of D2).

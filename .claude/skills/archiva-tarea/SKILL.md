@@ -1,6 +1,6 @@
 ---
 name: archiva-tarea
-description: Archive an OpenSpec change (same workflow as /opsx:archive)
+description: "Archive a completed OpenSpec change."
 disable-model-invocation: true
 ---
 

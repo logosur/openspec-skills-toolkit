@@ -14,5 +14,6 @@
 
 ## 3. Verification on a machine
 
-- [ ] 3.1 [prod-verify] A real run of more than ten minutes: its `ended_at` is later than its `started_at`, and the state
-      is fresh right after it.
+- [x] 3.1 [prod-verify] A real run of more than ten minutes: its `ended_at` is later than its `started_at`, and the state
+      is fresh right after it. Checked on 2026-12-22 in the run records: 29 runs of 10 to 59 minutes, all with `ended_at`
+      later than `started_at`; in the chained ones the next run started within seconds to minutes of the previous end.

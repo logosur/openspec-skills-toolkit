@@ -1,6 +1,6 @@
 ---
 name: verifica-tarea
-description: OpenSpec change verification — 100% scenario matrix, VERIFY gates, honest evidence. Auto-invoke on /verifica-tarea, verifica la tarea, verify openspec change, verificación honesta openspec, comprueba el change.
+description: "Check all scenarios against VERIFY.md. Use on /verifica-tarea, verifica la tarea or verify OpenSpec change."
 ---
 
 # Verifica tarea — OpenSpec verification skill

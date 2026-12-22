@@ -176,9 +176,9 @@ CLASSIFY_CASES = [
     ('npx vitest run -t "adds a user"', None),
     ('npx jest --testNamePattern foo', None),
     ('npx jest --findRelatedTests src/a.ts', None),
-    ('npx playwright test --grep @smoke', None),
-    ('npx playwright test e2e/login.spec.ts', None),
-    ('npx playwright test e2e/login.spec.ts:42', None),
+    ('npx playwright test --grep @smoke', 'browser'),
+    ('npx playwright test e2e/login.spec.ts', 'browser'),
+    ('npx playwright test e2e/login.spec.ts:42', 'browser'),
     ('npx playwright test --list', None),
     # stays heavy: forwarded arguments prove nothing, a runner with options only is a whole suite
     ('vendor/bin/phpunit "$@"', 'tests'),
@@ -240,10 +240,11 @@ class SmallTestTargetTest(unittest.TestCase):
         self.populate('e2e', 1, 'a{}.spec.ts')
         for command in ('vendor/bin/phpunit tests/Unit/Assistant', 'bin/phpunit tests/Unit/Assistant/',
                         'pytest py_tests', 'uv run pytest -q py_tests', 'npx vitest run web/__tests__',
-                        'npx jest web', 'npx playwright test e2e',
+                        'npx jest web',
                         'XDEBUG_MODE=off tools/worktree-slot.sh exec vendor/bin/phpunit tests/Unit/Assistant'):
             with self.subTest(command=command):
                 self.assertIsNone(self.kind(command))
+        self.assertEqual(self.kind('npx playwright test e2e'), 'browser')      # one spec starts browsers too
 
     def test_directory_limit_is_five_files(self):
         self.populate('tests/Unit/Five', 5)
@@ -1926,6 +1927,135 @@ class PausedProjectPriorityTest(unittest.TestCase):
                          [(1, '/active/a'), (2, '/active/b'), (3, '/paused/a'), (4, '/paused/b')])
         self.assertIn('proyecto en pausa', HJ.queue_line(entries[2]))
         self.assertNotIn('pausa', HJ.queue_line(entries[0]))
+
+
+# A child that stays put until told: `cd` moves it, `exec` replaces its argv (same pid, same start time).
+SCAN_CACHE_CHILD = r'''
+import os, sys
+print('ready', flush=True)
+for line in sys.stdin:
+    if line.strip() == 'cd':
+        os.chdir('/')
+    elif line.strip() == 'exec':
+        os.execv(sys.executable, [sys.executable, '-c', 'import time; time.sleep(60)', sys.argv[1] + '-after'])
+'''
+
+
+class ScanCacheTest(unittest.TestCase):
+    """A waiter scans on every poll: inside one process the classification of an unchanged process is reused, and
+    only that verdict."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='hjcache-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        patcher = mock.patch.dict(os.environ, {'HEAVY_JOB_DIR': self.tmp,
+                                               'HEAVY_JOB_SCAN_SCOPE': os.path.basename(self.tmp)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        getattr(HJ, '_CLASSIFIED', {}).clear()
+        self.pids = []
+        listdir = os.listdir
+
+        def only_the_children(path='.'):
+            # the scan walks only this test's processes: the rest of the machine adds time and nothing else
+            if path != '/proc':
+                return listdir(path)
+            return [str(pid) for pid in self.pids if os.path.exists(f'/proc/{pid}')]
+        walked = mock.patch.object(HJ.os, 'listdir', side_effect=only_the_children)
+        walked.start()
+        self.addCleanup(walked.stop)
+        self.marker = 'scan-cache-probe-' + os.path.basename(self.tmp)
+        self.classified = []
+        self.verdict = None
+        real = HJ.classifier.classify_process
+
+        def counting(argv, cwd=None):
+            if not any(self.marker in word for word in argv):
+                return real(argv, cwd)
+            self.classified.append((argv[-1], cwd))
+            return self.verdict
+        patched = mock.patch.object(HJ.classifier, 'classify_process', side_effect=counting)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def child(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('HEAVY_JOB_SLOT', 'HEAVY_JOB_LIGHT'))}
+        proc = subprocess.Popen([sys.executable, '-c', SCAN_CACHE_CHILD, self.marker], env=env, cwd=self.tmp,
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+        self.addCleanup(proc.wait)
+        self.addCleanup(proc.kill)
+        self.addCleanup(proc.stdin.close)
+        self.addCleanup(proc.stdout.close)
+        # until its exec ends, /proc shows an empty command line or environment and the scan rightly skips it
+        self.assertEqual(proc.stdout.readline(), 'ready\n')
+        self.pids.append(proc.pid)
+        return proc
+
+    def tell(self, proc, command, done):
+        proc.stdin.write(command + '\n')
+        proc.stdin.flush()
+        deadline = time.monotonic() + 20
+        while not done():
+            self.assertLess(time.monotonic(), deadline, f'the child never did {command}')
+            time.sleep(0.05)
+
+    def test_an_unchanged_process_is_classified_once_and_its_memory_is_still_read(self):
+        proc = self.child()
+        with mock.patch.object(HJ, 'resident_ml_model', return_value=None) as resident:
+            HJ.scan_unwrapped()
+            HJ.scan_unwrapped()
+        self.assertEqual(len(self.classified), 1, self.classified)
+        self.assertEqual([c.args[0] for c in resident.call_args_list].count(proc.pid), 2)
+
+    def test_a_reused_heavy_verdict_reports_the_same_job(self):
+        self.verdict = ('tests', 'a fake suite')
+        proc = self.child()
+        first, second = ([i for i in HJ.scan_unwrapped() if i['pid'] == proc.pid] for _ in range(2))
+        self.assertEqual(len(first), 1)
+        self.assertEqual(first, second)
+        self.assertEqual(len(self.classified), 1, self.classified)
+
+    def test_a_new_argv_or_cwd_is_classified_again(self):
+        proc = self.child()
+        HJ.scan_unwrapped()
+        self.tell(proc, 'cd', lambda: os.readlink(f'/proc/{proc.pid}/cwd') == '/')
+        HJ.scan_unwrapped()
+        self.tell(proc, 'exec', lambda: (HJ._argv_of(proc.pid) or [''])[-1].endswith('-after'))
+        HJ.scan_unwrapped()
+        cwd = os.path.realpath(self.tmp)
+        self.assertEqual(self.classified, [(self.marker, cwd), (self.marker, '/'), (self.marker + '-after', '/')])
+
+    def test_a_reused_pid_is_classified_again(self):
+        proc = self.child()
+        HJ.scan_unwrapped()
+        real = HJ.proc_starttime
+        with mock.patch.object(HJ, 'proc_starttime', side_effect=lambda pid: -1 if pid == proc.pid else real(pid)):
+            HJ.scan_unwrapped()
+        self.assertEqual(len(self.classified), 2, self.classified)
+
+    def test_an_old_verdict_is_classified_again(self):
+        self.child()
+        HJ.scan_unwrapped()
+        later = time.monotonic() + HJ.CLASSIFY_CACHE_TTL_S + 1
+        with mock.patch.object(HJ.time, 'monotonic', return_value=later):
+            HJ.scan_unwrapped()
+        self.assertEqual(len(self.classified), 2, self.classified)
+
+    def test_a_gone_process_is_forgotten(self):
+        proc = self.child()
+        HJ.scan_unwrapped()
+        self.assertIn(proc.pid, HJ._CLASSIFIED)
+        proc.kill()
+        proc.wait()
+        HJ.scan_unwrapped()
+        self.assertNotIn(proc.pid, HJ._CLASSIFIED)
+
+
+class ClassifyProcessIsolationTest(unittest.TestCase):
+    def test_the_variables_of_one_command_line_do_not_reach_the_next_process(self):
+        # otherwise the verdict of a process would depend on which others were classified, and reused, before it
+        HJ.classifier.classify_process(['bash', '-c', 'SCAN_PROBE_VAR=/x; true'])
+        self.assertNotIn('SCAN_PROBE_VAR', HJ.classifier._VARS)
 
 
 if __name__ == '__main__':

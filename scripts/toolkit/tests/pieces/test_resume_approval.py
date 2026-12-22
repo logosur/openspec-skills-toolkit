@@ -323,6 +323,16 @@ class EstimateTests(Harness):
         self.assertEqual(400000, est['cold_tokens'])
         self.assertFalse(est['unknown'])
 
+    def test_warm_resume_uses_the_cache_read_weight_and_never_the_output_weight(self):
+        cli = 'cli-warm'
+        self.registry(cli)
+        self.calls_file([self.call(cli, NOW - 60, ctx=400000, model='claude-opus-5-5')])
+        est = cost.Estimator(now=NOW).estimate(f'local_{cli}', info={'ids': [cli], 'reasons': []})
+        self.assertEqual('warm', est['cache'])
+        self.assertEqual(0, est['cold_tokens'])
+        self.assertEqual(400000, est['first_call']['tokens'])
+        self.assertAlmostEqual(400000 * 0.75 / 1e6, est['first_call']['price'])
+
     def test_the_sonnet_variant_prices_a_cold_write_whatever_the_cache_state(self):
         cli = 'cli-sonnetable'
         self.registry(cli)

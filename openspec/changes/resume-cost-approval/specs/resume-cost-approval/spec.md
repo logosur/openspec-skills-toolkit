@@ -253,3 +253,100 @@ a stopped session waits for his approval with its cost. The install SHALL remove
 - **WHEN** this change is installed on the machine
 - **THEN** the drop-in is gone, `systemctl --user show supervisor-watchdog.service -p Environment` has no
   `SUPERVISOR_NUDGE=`, and a dry run of `session-nudge stuck --send` prints `WAIT approval` for a stopped LIMIT target
+
+### Requirement: A question reads the usage records once, however many targets it names
+
+One `admit` (and every other command of `resume-approval`) SHALL read each day file of the usage-watch call records at
+most once per run, whatever the number of targets and of calibrated windows, and SHALL answer exactly what it would
+answer if every target were asked apart in the same order (the same verdicts, tokens, percents and reasons, the same
+accounting of the burst between targets). A run SHALL hold the records only while it runs; a file that grows during the
+run is read again. A cache on disk is not used.
+
+#### Scenario: many targets
+- **GIVEN** six stopped targets and a calibrated window
+- **WHEN** one `admit` is asked for all of them
+- **THEN** each call-records file is opened once, and the answers equal those of six `admit` calls of one target each
+
+#### Scenario: the price of an interval
+- **GIVEN** call records in which a message id appears in several records and in several day files
+- **THEN** the price of the plan's calls between two readings equals the price a full reading of the files up to the
+  later reading gives, to the last digit
+
+### Requirement: A client that times out on several targets asks again target by target
+
+When a question for several targets times out, the client SHALL ask again one target at a time, in the same order,
+inside one further timeout, keep the answers it gets, and make wait only the targets that did not answer (a target
+without an answer is never granted). A target whose question timed out SHALL not be asked again with the same or a
+shorter timeout for a short time, so that a watcher does not repeat at every pass a question that has just failed. The
+end-of-turn hook, which has no time to spare, SHALL not retry.
+
+#### Scenario: one slow target among four
+- **GIVEN** a command that answers each target but never answers a question that includes one particular target
+- **WHEN** the client asks for four targets and times out
+- **THEN** the three other targets get their verdicts and the slow one waits with `resume-approval-error`
+
+#### Scenario: everything is slow
+- **THEN** the retry stops at its deadline: the targets not reached wait, and no more than one further timeout passes
+
+#### Scenario: the same question just failed
+- **GIVEN** a target whose question timed out a moment ago
+- **WHEN** a caller with the same timeout asks again
+- **THEN** it is not asked, it waits; a caller with a longer timeout is asked
+
+### Requirement: The burst counts the wakes that were let out
+
+The 15-minute sum of design D4b rule 3 SHALL count each target once in the window, with the tokens of its newest row,
+and SHALL count only wakes that were let out: a row written by a look (`--peek`) SHALL add nothing to a later question,
+because the waker that delivers through a message asks again at the send and that ask is the wake. Inside one question
+the targets already granted do count against the next ones, looks included, so one question cannot let a crowd of cheap
+wakes out together.
+
+#### Scenario: repeated looks
+- **GIVEN** one stopped session of 193 705 tokens looked at eight times and never woken
+- **WHEN** three cheap sessions are asked for
+- **THEN** each gets `GRANT below threshold`
+
+#### Scenario: one wake, asked twice
+- **GIVEN** the same target let out by three asks in ten minutes and another one once
+- **THEN** the sum is two wakes, not four
+
+#### Scenario: ten cheap targets in one look
+- **WHEN** one look names ten stopped sessions of 130 000 tokens
+- **THEN** three get `GRANT below threshold` and the other seven `WAIT approval` by the burst
+
+#### Scenario: real asks of different targets add up
+- **GIVEN** three cold wakes of 130 000 tokens let out by three asks of the sender gate in the last 10 minutes
+- **THEN** a fourth gets `WAIT approval`
+
+### Requirement: A session without a process is placed by the app's record
+
+A stopped session that has no row in the CLI registry (its process is gone) SHALL take its CLI id, folder and title from
+the desktop app's record of it (the newest copy across the account folders), so that its usage is found by CLI id and its
+project is known. The project SHALL be the name the supervision gives to that folder: the repository of a checkout or
+of a worktree, a workspace folder for itself; for a folder that no longer exists, the repository named by the worktree
+conventions. Pending entries that lack a folder or a project SHALL be completed from the record on the next pass, and
+the sessions of one repository SHALL end in one batch.
+
+#### Scenario: a dead session
+- **GIVEN** a session with no registry row and an app record with its folder and title
+- **THEN** its identity has the folder, the title and both ids, and its estimate has a project and a real context
+
+#### Scenario: several supervisors of one repository
+- **GIVEN** stopped sessions in the repository and in one of its worktrees
+- **THEN** one batch and one question item exist for the project
+
+#### Scenario: an entry written without a project
+- **GIVEN** a pending entry with no folder and no project whose session has an app record
+- **WHEN** the batch is synchronised
+- **THEN** the entry has both and is part of its project's batch
+
+### Requirement: A session that cannot be asked about is named, once
+
+A pending session whose project or folder cannot be resolved SHALL NOT stay silent: the supervision's log SHALL name it
+and one desktop notice SHALL name the sessions not named before. A later pass SHALL NOT repeat either for a session
+already named, and a session that is placed later SHALL leave the list.
+
+#### Scenario: every tick
+- **GIVEN** a waiting session with no app record and no registry row
+- **WHEN** the batch is synchronised three more times
+- **THEN** one log line and one notice exist, and a different unplaced session adds one more notice

@@ -18,9 +18,11 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
 - **Pesado:** emulador Android; e2e (Maestro, Playwright, `ddev e2e`); `npm ci` o instalación completa;
   suite completa de pytest, PHPUnit, Jest o Vitest y las puertas `make ci|test|smoke|…e2e…`; modelos de ML (whisper,
   torch…: `--kind ml`, 2 huecos); render de vídeo (`--kind render`; un fotograma o un audio no lo es).
-- **Ligero:** un test concreto (hasta 5 ficheros o ids explícitos, `-k`, `--filter`, `--group`, `-t`, `--grep`,
+- **Ligero:** un test concreto (hasta 5 ficheros o ids explícitos, `-k`, `--filter`, `--group`, `-t`,
   `--collect-only`, `--list-*`) o un directorio con 5 ficheros de test o menos. En la duda:
   `~/.claude/scripts/heavy-job classify -- '<comando>'`.
+- **Playwright nunca es ligero:** abre navegadores aunque sea un solo spec o lleve `--grep`. Uno concreto de menos de
+  5 min va con `heavy-job run --short`; solo `--list` queda fuera.
 - **Una suite troceada es una suite:** más de 5 ficheros de test en una orden, un runner dentro de un bucle (`for`,
   `while`) o bajo `xargs`, `parallel` o `find -exec`, un script que hace eso (se lee al ejecutarlo, también lanzado con
   `nohup setsid`) y una serie de lotes de la misma sesión en el mismo checkout (más de 10 ficheros distintos en una
@@ -119,6 +121,11 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   `io_escape` en el registro; la del disco tiene tope: a los `admission_disk_max_wait_min` (30) sale con 75 y no deja
   turno. Sin lectura no se bloquea (`status` dice «sin lectura»). `heavy-job samples` y `heavy-job report` (`waits`,
   `io_escapes`, `disk_timeouts`) dan los datos para calibrar los límites.
+- **CPU saturada (apagada por defecto):** con `admission_cpu_some_max_pct` (PSI `some` avg60 de `/proc/pressure/cpu`),
+  compilar y tests esperan mientras la CPU pasa del límite. A los `admission_cpu_escape_after_min` (20) entra uno si no
+  corre ningún otro (`cpu_escape` en el registro). El carril corto y el resto no esperan por ella.
+- **Un solo escaneo para todos:** los que esperan comparten el escaneo de procesos durante `scan_share_s` (15 s; 0:
+  apagado); el que va a empezar siempre vuelve a mirar.
 - **Ningún proceso sobrevive a su trabajo:** todo proceso de un trabajo lleva su marca (`HEAVY_JOB_ID`) y, al terminar
   o al pararlo (`run`, también `--detach`), `heavy-job` para los que queden vivos. Cuentan también los que pierden la
   marca (un navegador de Playwright arranca con su propio entorno): los que cuelgan del trabajo y, con `--detach`, los

@@ -1,6 +1,6 @@
 ---
 name: run-spec
-description: "Top-level OpenSpec run loop — unattended from idea to a published branch (prepara → repasa → gap-closure loop → confirm review → feature tests → regression → commit + push), then a deploy to pre-production with the project's documented command, asking nothing — production is pre-production until the developer says otherwise; in a supervised or excluded project the run ends at READY TO DEPLOY. Auto-invoke on /run-spec, build spec, construye la spec entera, de la idea al deploy, loop openspec completo."
+description: "Run the unattended OpenSpec pipeline through publication and eligible pre-production deploy."
 disable-model-invocation: true
 ---
 
@@ -42,7 +42,7 @@ This skill **orchestrates**. It does not re-implement gap analysis, hydration, a
 | **P3** | Gap-closure loop | `repasa-spec` × ≤ `max_iter` | gate `PASS` (§4) |
 | **P4** | Confirm review | `repasa-spec` (fresh reviewer) | gate still `PASS` |
 | **P5** | Feature tests | `ejecuta-tests-reporte` | exit 0 |
-| **P6** | Regression | project full tests + E2E | exit 0 (or documented `skipped` → downgrade P7) |
+| **P6** | Regression | project full tests + E2E | exit 0 (or documented `skipped` → downgrade P8) |
 | **P7** | Publish | `git commit` + `git push -u origin <branch>` | branch pushed (or nothing to publish) |
 | **P8** | Deploy (pre-production) | the project's deploy command (override `## Deploy`), authorized by the developer's standing order (nothing is asked) | deploy succeeded and verified from outside → `DEPLOYED (pre-production)` |
 
@@ -80,7 +80,7 @@ Phases run **one after another**. A phase starts only when the previous one reac
 `openspec/changes/<slug>/RUN-LOOP.md`, from `docs/openspec/templates/RUN-LOOP-template.md`.
 
 - **New run:** create it with every phase `pending`, `iteration: 0`, verdict `RUNNING`.
-- **Resume:** read it, keep `iteration`, and start at the **first phase whose status is not `done`/`skipped`**. Never re-run a `done` phase.
+- **Resume:** validate saved evidence against current inputs. Resume the first incomplete or invalidated phase. Reconcile remote state before retrying any side effect. Keep the attempt history and reset the budget only for explicit restart after exhaustion.
 - **Crash-safe:** a phase left `running` is **not** trusted — re-read its exit gate from disk first; if the gate holds, mark it `done` and move on; if not, re-run it.
 
 Write the file **after every phase transition** (start, end, blocker, gate reading). It is the loop's only memory: it must survive context compaction, a new session and paced ticks.
@@ -111,11 +111,13 @@ tasks_prod_verify: <int|n/a>
 blocker: <one line|none>
 ```
 
-**Never** accept a subagent's claim as a gate result. The orchestrator always re-reads the gate from disk (§4). On mismatch, **the file wins** and the mismatch is logged in `RUN-LOOP.md`.
+**Never** accept a subagent's claim as a gate result. The orchestrator always re-reads the gate from disk (§4). Resolve mismatches conservatively per §4 before advancing.
 
 ---
 
 ## §2 Phases
+
+Every repasa-spec delegation runs **one round only**. Pass that limit explicitly. P2 bootstraps the review and P3 owns subsequent rounds. Stop on blockers, even with zero actionable gaps. Pass the previous pending IDs and evidence paths for P3, skip unchanged pre-review work. P4 remains independent.
 
 ### P1 — Bootstrap (`prepara-tarea`)
 
@@ -136,10 +138,10 @@ blocker: <one line|none>
 Repeat, at most `max_iter` times:
 
 1. Evaluate the gate (§4). If `PASS` → P3 `done`, go to P4.
-2. Otherwise run one `repasa-spec` iteration in a fresh subagent, `iteration += 1`, persist.
+2. Otherwise check the shared budget, increment and persist it before running one `repasa-spec` round in a fresh subagent.
 3. Compare `(gaps_pending, tasks_unchecked)` with the previous iteration:
    - **identical** → stop, verdict **`NO PROGRESS`** (do not spend the remaining budget);
-   - improved → loop again while budget remains.
+   - changed → loop again only while budget remains.
 4. Budget exhausted with gate still `FAIL` → verdict **`BLOCKED (max-iter reached)`**.
 
 The `max_iter` budget is **shared** with the fix-forward passes of P5 and P6.
@@ -156,154 +158,19 @@ Then re-evaluate the gate from disk:
 - `FAIL` **and** budget remains → back to P3 (log the return in the iteration log).
 - `FAIL` **and** no budget → verdict **`BLOCKED (confirm review found gaps)`**.
 
-### P5 — Feature tests
+P5–P6 require the [test and regression gates](references/tests.md). Read them before delegating P5 or resuming P6. Share the iteration budget, reuse matching evidence and block release on introduced regressions.
 
-- Delegate to `.cursor/commands/ejecuta-tests-reporte.md` — the **narrowest** project test command that covers the change (derived from `tasks.md` + `specs/**`).
-- Exit 0 → `done` (record the exact command and exit code).
-- Non-zero → classify per `.cursor/rules/openspec-e2e-regression-guard.mdc`:
+P7–P8 require the [publication and deployment procedure](references/release.md) before any publication or deployment. Main agent only. Never include unrelated work. Blocked publication, red suites or absent test evidence preclude deployment.
 
-| Classification | Action |
-|----------------|--------|
-| Application regression | Fix forward via `aplica-tarea` (consumes budget), re-run |
-| Outdated test, spec agrees | Update the test to match the spec, re-run |
-| Legitimate behaviour change | Update the **spec first**, then the test, re-run |
-| Ambiguous | Verdict **`BLOCKED (ambiguous test failure)`** — do not guess |
+## §3 State file
 
-- Project documents no test command → `skipped (no project test command)`.
-- Test command documented but the environment cannot run it (container bound to another working tree, service down, runner missing) → **`blocked`** → `BLOCKED (test environment unavailable)`, naming the command and the reason. **Never a skip**: a run with no test signal must not look like a clean one.
-- **Never** relax, skip or delete an assertion to obtain green.
-
-### P6 — Regression
-
-- Run the project's **full** test command and E2E suite as documented in its override or docs.
-- Same classification and fix-forward rules as P5.
-- No full test/E2E command documented → `skipped (no regression signal)` **and** P8 is downgraded: the run still publishes (P7) and ends with **`READY TO DEPLOY`** without deploying.
-- **Classify every P6 failure against the branch's base commit**: a test that also fails at the base, in code this run never touched, is **pre-existing** — record it, report it verbatim, let P7 publish, and do **not** run P8. A failure this run introduced blocks both. Prove the classification (the base's own result, or that the failing test depends on nothing the run changed); never assume it.
-- The loop **never** reaches P7 with P5 red or with a regression it introduced, and **never** reaches P8 with any red suite.
-
-### P7 — Publish (commit + push the current branch, main agent)
-
-Runs when P5 and P6 are `done`. This is the loop's **only** git mutation.
-
-1. Inspect the tree so the message is accurate: `git status -sb`, `git diff --stat`.
-2. **Clean tree already in sync with its upstream** → `skipped (nothing to publish)`.
-3. **Current branch is the project's production branch** (`main` by default, or whatever the project override or docs name) → make **no** git mutation, record `blocked (on production branch)`, and carry that fact into the P8 record as its first line.
-4. **Look at what you are about to stage** (`git status --porcelain`). Files that are not part of this change's declared Impact — unrelated edits, another session's work, build artefacts, caches, generated bundles — MUST NOT be swept in: if the project ignores them, fine; otherwise stage only the change's own paths (`git add <paths>`), and when the split is not obvious **ask** which files belong in the commit before staging anything.
-5. Commit with one English imperative message (first line ≤ 72 chars) naming the change, then `git push -u origin <current-branch>`.
-6. Record the staged file list as P7 evidence, so what was published is visible without re-running git.
-7. Record the commit hash, subject and pushed branch as P7 evidence.
-
-**Authorization:** invoking `/run-spec` authorizes exactly this commit and this push, and nothing else. **Never** merge, rebase, cherry-pick, tag, force-push, or push any branch other than the current one. P7 runs even with `--no-deploy` — publishing is independent of deploying.
-
-### P8 — Deploy to pre-production (main agent)
-
-> A project's "deploy to production" is, by the developer's standing order, a deploy to **pre-production** until he says
-> otherwise in writing, and that order is the approval the old P8 dialog used to ask for: P8 opens **no dialog** and
-> asks nothing. The order belongs to the developer's own global rules or to the project's docs (override `## Deploy`),
-> never to this toolkit; where neither documents it, nothing is deployed and the run ends at `READY TO DEPLOY`.
-
-Decide in this order (first row that matches wins):
-
-| Situation | Action |
-|-----------|--------|
-| `no_deploy = true` | **`READY TO DEPLOY`** (P7 already published) |
-| The session is **supervised** (a supervisor owns the deploy, by a lock in the repo or because the brief says so) | Do **not** deploy: the supervisor does. End with **`READY TO DEPLOY`** |
-| The project is **excluded** from unattended deploys (the project's own docs or override say so, or the developer's rules list it) | No deploy: **`READY TO DEPLOY`**, and the deploy is left to the developer as a decision, with "do not do it" as the default |
-| No project deploy command | **`READY TO DEPLOY (no deploy command)`**: the missing command is reported as data and nothing waits |
-| No standing written order authorizes an unattended deploy of this project | **`READY TO DEPLOY`** + print the exact command to run |
-| Otherwise | Deploy, as below |
-
-**Deploying:**
-
-1. Run the project's documented deploy command (override `## Deploy`, or its docs) in the main agent, exactly as a
-   developer would. Its safeguards run and are **not** asked about: the backup or copy its runbook requires before a
-   migration, the dry run if there is one, any lock that serializes deploys of a shared host, and verification from
-   outside (URL, HTTP code, the function touched).
-2. Deploy succeeded and verified from outside → **`DEPLOYED (pre-production)`**, with the URL and what was verified.
-3. Deploy failed → go back to the last deployed commit (the marker the project keeps, or its documented rollback),
-   quote the decisive log line, and end with **`BLOCKED (deploy failed, reverted)`**.
-
-The loop never runs FTP, SSH or a CI dispatch of its own beyond what the project's deploy command does.
-
-**Prohibited:** deploying a project that is excluded or a supervised session; skipping a safeguard of the project's
-runbook; reaching a nicer verdict by deploying with a red suite.
-
----
-
-## §3 State file schema (`RUN-LOOP.md`)
-
-```markdown
-# RUN LOOP — <slug>
-
-| Key | Value |
-|-----|-------|
-| slug | <slug> |
-| mode | inline \| paced |
-| no_deploy | true \| false |
-| max_iter | <N> |
-| iteration | <n> |
-| started | <ISO8601> |
-| updated | <ISO8601> |
-| verdict | RUNNING \| DEPLOYED (pre-production) \| READY TO DEPLOY \| BLOCKED (<reason>) \| NO PROGRESS |
-
-## Phases
-
-| Phase | Delegate | Status | Evidence | Updated |
-|-------|----------|--------|----------|---------|
-| P0 parse+state | — | done | slug=<slug>, flags=… | … |
-| P1 bootstrap | prepara-tarea | pending | | |
-| P2 review | repasa-spec | pending | | |
-| P3 gap-closure | repasa-spec ×N | pending | | |
-| P4 confirm | repasa-spec (fresh) | pending | | |
-| P5 feature tests | ejecuta-tests-reporte | pending | | |
-| P6 regression | project tests + E2E | pending | | |
-| P7 publish | git commit + push | pending | | |
-| P8 deploy (pre-production) | project deploy command (no dialog) | pending | | |
-
-## Gate (last reading)
-
-| Metric | Value |
-|--------|------:|
-| gaps_pending | <int> |
-| tasks_unchecked | <int> |
-| tasks_prod_verify | <int> |
-| result | PASS \| FAIL \| UNKNOWN |
-
-## Iteration log
-
-| Iter | Phase | gaps_pending | tasks_unchecked | Note |
-|------|-------|-------------:|----------------:|------|
-
-## Deploy (pre-production)
-
-<!-- command run, safeguards, verification from outside, or why P8 was skipped (supervised, excluded, --no-deploy) -->
-
-## Residual (production)
-
-<!-- verbatim [prod-verify] task lines -->
-```
-
-Status values: `pending` · `running` · `done` · `skipped` · `blocked`.
-
----
+Use the P0 template only on creation. Persist phase status (`pending`, `running`, `done`, `skipped`, `blocked`), evidence, budget spent and residuals. Record a fresh attempt separately when explicitly resumed.
 
 ## §4 Gate — computed from files, never from prose
 
-```bash
-C=openspec/changes/<slug>
+Run `python3 <this skill directory>/gate.py "openspec/changes/<slug>"`. Read only its JSON. Exit 0 = PASS, 1 = FAIL, 2 = UNKNOWN. Missing, unreadable or ambiguous inputs and command errors never pass. Repair the input before retrying. Require zero gaps and zero unchecked non-production tasks. A reported blocker also stops advancement.
 
-gaps_pending=$(grep -E '^\*{0,2}Gaps pending \(mejora \+ apply\): [0-9]+\*{0,2}$' "$C/GAPS.md" 2>/dev/null | tail -1 | grep -oE '[0-9]+' | tail -1)
-tasks_unchecked=$(grep -E '^[[:space:]]*- \[ \]' "$C/tasks.md" 2>/dev/null | grep -vc '\[prod-verify\]')
-tasks_prod_verify=$(grep -E '^[[:space:]]*- \[ \]' "$C/tasks.md" 2>/dev/null | grep -c '\[prod-verify\]')
-```
-
-| Condition | Result |
-|-----------|--------|
-| `gaps_pending == 0` **and** `tasks_unchecked == 0` | **PASS** |
-| Either is `> 0` | **FAIL** |
-| `GAPS.md` missing, or the canonical line absent (`gaps_pending` empty) | **UNKNOWN** → treated as **FAIL**; the next `repasa-spec` iteration regenerates the line |
-
-The phase subagent must end its report with the same canonical line. **The more pessimistic value wins:** take `max(file, report)`. A report claiming *fewer* gaps than `GAPS.md` never lowers the count — the file wins. A report claiming *more* (typically the P4 confirm reviewer finding something new) is authoritative: **write those findings into `GAPS.md` first**, then re-read the file, so the gate is never satisfied by discarding a real finding. Either way log `gate mismatch (report <a> / file <b>) → <resolution>` in the iteration log and do not advance until the file and the report agree.
+For gap phases, compare the reported count to the canonical `Gaps pending (mejora + apply): N` on disk. **The more pessimistic value wins:** take `max(file, report)`. A report claiming *fewer* gaps than `GAPS.md` never lowers the count — the file wins. A report claiming *more* (typically the P4 confirm reviewer finding something new) is authoritative: **write those findings into `GAPS.md` first**, then re-read the file, so the gate is never satisfied by discarding a real finding. Either way log `gate mismatch (report <a> / file <b>) → <resolution>` in the iteration log and do not advance until the file and the report agree.
 
 ---
 
@@ -335,38 +202,13 @@ Other commands ignore the marker: for `/finaliza-spec` and `/archiva-tarea` such
 | Convergence guard | `(gaps_pending, tasks_unchecked)` unchanged between two consecutive iterations → **`NO PROGRESS`** |
 | Budget exhausted | **`BLOCKED (max-iter reached)`** with the remaining counts and items listed verbatim |
 
-A stopped loop is **resumable**: running `/run-spec <slug>` again picks up from `RUN-LOOP.md` with a fresh budget.
+Resume from `RUN-LOOP.md` per P0. A crash or paced tick never resets the budget.
 
 ---
 
-## §7 Paced mode (`/loop`)
+## §7 Paced mode
 
-Default is **inline**: all phases in one turn.
-
-**Paced** is the developer running `/loop /run-spec <slug>` (dynamic mode, no interval). Per tick:
-
-1. Read `RUN-LOOP.md`.
-2. Execute **at most one** phase (or one P3 iteration).
-3. Persist state.
-4. Arm the next wake-up with the Cursor `/loop` **monitored shell output** mechanism — a unique sentinel per loop and the prompt in the JSON payload:
-
-```bash
-sleep <seconds>
-echo 'AGENT_LOOP_WAKE_build_spec_<slug> {"prompt":"/run-spec <slug>"}'
-```
-
-| Situation | Sentinel armed? | Delay |
-|-----------|-----------------|-------|
-| A phase advanced the state | yes | short (the next phase can start immediately) |
-| Waiting on an external signal (deploy CI, remote queue) | yes | matched to that wait (e.g. ~480 s for an ~8 min CI) |
-| Terminal verdict reached (`DEPLOYED (pre-production)`, `READY TO DEPLOY`, `BLOCKED`, `NO PROGRESS`) | **no** — stop, kill any watcher PID | — |
-
-- The payload `prompt` is the same `/run-spec <slug>` text, verbatim, every tick.
-- Use a unique sentinel per slug so unrelated loops do not collide; do not create duplicate sleepers.
-- In **Claude Code** the equivalent contract uses `ScheduleWakeup` (`noop`, `stop`, `prompt`, `delaySeconds` clamped 60–3600) instead of a shell sentinel; never schedule short polls for harness-tracked subagents.
-- If no wake-up primitive is available, **say so** and run inline.
-
----
+Only when invoked via `/loop`, follow [paced execution](references/paced.md) before the first tick.
 
 ## §8 Token budget (mandatory)
 
@@ -375,7 +217,7 @@ echo 'AGENT_LOOP_WAKE_build_spec_<slug> {"prompt":"/run-spec <slug>"}'
 | Read this skill **once** per run | do not re-read it per phase |
 | Do **not** read the delegated skills | each subagent reads its own |
 | Orchestrator context = the state table | never the full `GAPS.md`, `spec.md` or `tasks.md` |
-| Gate checks are `grep`/`tail` | never a full-file read |
+| Gate checks use `gate.py` | never a full-file read |
 | Skip a phase whose exit gate already holds | on resume, and on a satisfied precondition |
 | No `.md` outside `openspec/changes/<slug>/` | no analysis reports, no scratch docs |
 | Subagent reports | ≤ 15 lines, the 6 fixed keys of §1, nothing else |
@@ -421,7 +263,7 @@ Run-spec verdict: <VERDICT>
 | Ambiguous test failure (spec/code/test disagree) | `BLOCKED (ambiguous test failure)` |
 | Destructive or high-risk operation needing confirmation | `BLOCKED` — ask, never assume |
 | No deploy command in the project | `READY TO DEPLOY (no deploy command)` |
-| Deploy fails | Revert to the last deployed commit → `BLOCKED (deploy failed, reverted)` |
+| Deploy fails | Follow the release procedure and report the verified rollback status |
 | Explicit user interrupt | Stop, persist state, report progress |
 
 Ordinary fixable failures (a red test, a lint error, a missing import, an unchecked task) are **not** stop conditions — fix forward within the budget.

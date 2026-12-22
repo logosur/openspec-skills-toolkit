@@ -18,26 +18,37 @@ from .state import read_json
 TOKENS = ('in', 'cw5', 'cw1h', 'cr', 'out')
 
 
+def _file_records(path: str):
+    """The valid records of one day file, in file order; an unreadable file gives none."""
+    try:
+        with open(path, encoding='utf-8') as fh:
+            for line in fh:
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict) and isinstance(rec.get('id'), str) and isinstance(rec.get('ts'), (int, float)):
+                    yield rec
+    except OSError:
+        return
+
+
+def day_files(state_dir: str, sub: str):
+    """The day files of one record kind, oldest name first (the order `_records` reads them in)."""
+    return sorted(glob.glob(os.path.join(glob.escape(state_dir), sub, '*.jsonl')))
+
+
 def _records(state_dir: str, sub: str):
-    for path in sorted(glob.glob(os.path.join(glob.escape(state_dir), sub, '*.jsonl'))):
-        try:
-            with open(path, encoding='utf-8') as fh:
-                for line in fh:
-                    try:
-                        rec = json.loads(line)
-                    except ValueError:
-                        continue
-                    if isinstance(rec, dict) and isinstance(rec.get('id'), str) and isinstance(rec.get('ts'), (int, float)):
-                        yield rec
-        except OSError:
-            continue
+    for path in day_files(state_dir, sub):
+        yield from _file_records(path)
 
 
-def read_calls(state_dir: str, until: float | None = None) -> dict:
+def read_calls(state_dir: str, until: float | None = None, records=None) -> dict:
     """id -> call record, deduplicated across all day files: the last record wins, the tool calls of every record of an
-    id are kept, and the last text. With `until`, records after it are ignored."""
+    id are kept, and the last text. With `until`, records after it are ignored. `records` is an already-read stream of
+    the call records, in the order `_records` gives them (a caller that reads the files once for several uses)."""
     calls = {}
-    for rec in _records(state_dir, 'calls'):
+    for rec in (_records(state_dir, 'calls') if records is None else records):
         if until is not None and rec['ts'] > until:
             continue
         old = calls.get(rec['id'])
@@ -57,11 +68,11 @@ def price_of(model: str, prices: dict):
 
 
 class Data:
-    def __init__(self, cfg: dict, now_ts: float):
+    def __init__(self, cfg: dict, now_ts: float, records=None):
         self.cfg = cfg
         self.now = now_ts
         state_dir = C.path(cfg, 'state_dir')
-        calls = read_calls(state_dir, now_ts)
+        calls = read_calls(state_dir, now_ts, records)
         self.turns = {}
         for rec in _records(state_dir, 'turns'):
             if rec['ts'] <= now_ts:

@@ -1,6 +1,6 @@
 ---
 name: mejora-tarea
-description: Hydrate an OpenSpec change until READY TO APPLY (artefacts + status)
+description: "Hydrate a proposal until ready."
 disable-model-invocation: true
 ---
 
@@ -33,6 +33,8 @@ Use the JSON `template`, `instruction`, and `outputPath`. Read completed depende
 Re-run `openspec status --change "<slug>" --json` after each artefact until `isComplete` is true (for schema `spec-driven`, all of `proposal`, `design`, `specs`, `tasks` are `done`).
 
 ## 4. READY TO APPLY
+
+If `GAPS.md` exists, check pending FACT and proposed REQ rows against the actual specs. Hydrate missing requirements in `specs/**/spec.md` before marking READY. Verify HYDRATED claims against those files.
 
 Update or create `openspec/changes/<slug>/READY-TO-APPLY.md` so it matches the project rubric (validate + status gates, verdict). Run:
 

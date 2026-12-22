@@ -1,6 +1,6 @@
 ---
 name: html
-description: Opens the requested document as HTML in system Chrome. Use on /html, abreme en chrome html, abre el html, open html in chrome, muestra el informe en chrome.
+description: "Display an artifact in Chrome. Use on /html or ábreme en HTML."
 ---
 
 # HTML — abrir en Chrome

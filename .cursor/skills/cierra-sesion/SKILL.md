@@ -1,6 +1,6 @@
 ---
 name: cierra-sesion
-description: "Dice en lenguaje natural y en pocas líneas si queda algo pendiente para cerrar la sesión de trabajo. Auto-invoke on /cierra-sesion, queda algo pendiente, puedo cerrar la sesión, está todo terminado, me voy queda algo, cierre de sesión."
+description: "Comprueba qué queda para cerrar la sesión. Use on /cierra-sesion, ¿puedo cerrar ya?"
 ---
 
 # Cierra sesión — veredicto de cierre en lenguaje natural

@@ -8,7 +8,7 @@ import traceback
 from datetime import datetime
 
 from . import (
-    actions, ask_gate, backlog, census, closable, closing, cloud,
+    actions, ask_gate, backlog, brief, census, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
     lock as lock_mod, providers, rc, recycle, recycle_hook, reports_stop, session_roles, subprojects, supervised, titles,
     unshown, util, waits,
@@ -212,6 +212,13 @@ def _hook_decide(raw):
         picked = recycle_hook.session_start_context(owner, local, payload)
         if picked:
             return recycle_hook.additional_context(head + picked)
+        if payload.get('source') in ('compact', 'resume'):
+            try:
+                summary = brief.resume(owner)
+                if summary:
+                    head += summary + '\n'
+            except (Exception, SystemExit):
+                util.hook_log('hook-errors.log', 'session brief unavailable')
         if payload.get('source') == 'compact':  # the skill core is still whole in the context: do not load it twice
             context = (head + f'El contexto se ha compactado: la vigilancia anterior ya no existe, pero el núcleo de la '
                        f'skill supervisa-sesiones sigue entero en tu contexto, así que no la vuelvas a invocar. Rearma '

@@ -1,12 +1,11 @@
 ---
 name: comando-verificar
-description: Deep combinatorial verification with matrix artifact — forms, services, casuistics. Auto-invoke on /comando-verificar, verifica a fondo, verify thoroughly, matriz de verificación, prueba todas las combinaciones.
+description: "Run a combinatorial test matrix. Use on /comando-verificar, verifica a fondo, prueba todas las combinaciones."
 ---
 
 # Comando verificar — deep verification skill
 
 > **Command:** `.claude/commands/comando-verificar.md`  
-> **Rule (L2):** `.claude/skills/comando-verificar/SKILL.md`  
 > **OpenSpec:** `openspec/specs/comando-verificar/spec.md`
 
 When `/comando-verificar` runs, **read this skill in the same turn** and execute Phases 0–5. Complements (does not replace) `/verifica-tarea`, `/gaps-spec` and the project's own close gate, if it has one.
