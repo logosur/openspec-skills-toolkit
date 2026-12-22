@@ -4,4 +4,4 @@
 - [x] 2. The PreToolUse gate on a supervisor clearing itself, with tests.
 - [x] 3. The texts kept in a file, the pick-up order and the Stop check, with tests.
 - [x] 4. Skill references and the reload note.
-- [ ] 5. Full suite in the cloud, together with the other open branch.
+- [x] 5. Full suite in the cloud, together with the other open branch. Run `20261222-182738-0c96`: 6743 tests, 0 failures.

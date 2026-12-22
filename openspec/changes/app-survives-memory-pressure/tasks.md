@@ -180,14 +180,16 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 - [x] 12.1 `openspec validate app-survives-memory-pressure --strict` passes.
 - [x] 12.2 `python3 -m unittest scripts/test_validate_toolkit.py`, `python3 scripts/validate-toolkit.py` and
   `python3 scripts/privacy-check.py --staged --require-private` pass.
-- [ ] 12.3 `cloud-tests request --affected --ref <pushed branch>` green, cited with `cloud-tests result <run>`; the
+- [x] 12.3 `cloud-tests request --affected --ref <pushed branch>` green, cited with `cloud-tests result <run>`; the
   `full` suite too, since `global/` and a new hook are touched (`--suite full --why "new hook and global pieces"`).
+  Full suite `20261222-182738-0c96`, on the merged tree: 6743 tests, 0 failures. It contains every test the affected run would pick.
 - [x] 12.4 `python3 -m scripts.toolkit.behavior_check check --base origin/main` green on the machine.
 
 ## 13. After the owner turns the options on (prod-verify)
 
-- [ ] 13.1 [prod-verify] With `session_scopes` on: every new session appears in `heavy-job session-scope --list` and
+- [x] 13.1 [prod-verify] With `session_scopes` on: every new session appears in `heavy-job session-scope --list` and
   `oom-avoid status` shows mode `app` effective (no session inside the app's cgroups).
+  Seen on 2026-12-22: 11 live sessions, each in its own scope; `heavy-job oom-avoid status` reports app mode effective.
 - [ ] 13.2 [prod-verify] The next account switch: `mine` hands out waves, `heavy-job wakes` shows the grants, and
   `account-switch audit` reports no difference other than «aplazada: memoria» rows that are later sent.
 - [ ] 13.3 [prod-verify] The next end of a fallback episode: the `FALLBACK_END` signals of the projects are spread in
