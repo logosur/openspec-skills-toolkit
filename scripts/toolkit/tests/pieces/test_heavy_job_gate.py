@@ -186,10 +186,14 @@ class GateTest(GateHelpers, unittest.TestCase):
 
     def test_explicit_targets_and_filters_pass_the_gate(self):
         for command in ('vendor/bin/phpunit --group REQ-1', 'for f in a_test.py b_test.py; do pytest $f; done',
-                        'pytest --collect-only -q', 'npx playwright test e2e/a.spec.ts'):
+                        'pytest --collect-only -q', 'npx playwright test --list',
+                        'heavy-job run --short -- npx playwright test e2e/a.spec.ts'):
             with self.subTest(command=command):
                 self.assert_allowed(self.bash(command))
         self.assertEqual(self.read_log('decisions.log'), '')
+
+    def test_one_browser_spec_needs_the_semaphore(self):
+        self.assert_denied(self.bash('npx playwright test e2e/a.spec.ts'))
 
     def test_small_directory_is_judged_against_the_payload_cwd(self):
         project = tempfile.mkdtemp(prefix='heavy-job-gate-proj-')

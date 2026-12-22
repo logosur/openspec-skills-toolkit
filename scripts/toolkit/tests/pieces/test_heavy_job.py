@@ -176,9 +176,9 @@ CLASSIFY_CASES = [
     ('npx vitest run -t "adds a user"', None),
     ('npx jest --testNamePattern foo', None),
     ('npx jest --findRelatedTests src/a.ts', None),
-    ('npx playwright test --grep @smoke', None),
-    ('npx playwright test e2e/login.spec.ts', None),
-    ('npx playwright test e2e/login.spec.ts:42', None),
+    ('npx playwright test --grep @smoke', 'browser'),
+    ('npx playwright test e2e/login.spec.ts', 'browser'),
+    ('npx playwright test e2e/login.spec.ts:42', 'browser'),
     ('npx playwright test --list', None),
     # stays heavy: forwarded arguments prove nothing, a runner with options only is a whole suite
     ('vendor/bin/phpunit "$@"', 'tests'),
@@ -240,10 +240,11 @@ class SmallTestTargetTest(unittest.TestCase):
         self.populate('e2e', 1, 'a{}.spec.ts')
         for command in ('vendor/bin/phpunit tests/Unit/Assistant', 'bin/phpunit tests/Unit/Assistant/',
                         'pytest py_tests', 'uv run pytest -q py_tests', 'npx vitest run web/__tests__',
-                        'npx jest web', 'npx playwright test e2e',
+                        'npx jest web',
                         'XDEBUG_MODE=off tools/worktree-slot.sh exec vendor/bin/phpunit tests/Unit/Assistant'):
             with self.subTest(command=command):
                 self.assertIsNone(self.kind(command))
+        self.assertEqual(self.kind('npx playwright test e2e'), 'browser')      # one spec starts browsers too
 
     def test_directory_limit_is_five_files(self):
         self.populate('tests/Unit/Five', 5)
@@ -2035,7 +2036,7 @@ class ScanCacheTest(unittest.TestCase):
     def test_an_old_verdict_is_classified_again(self):
         self.child()
         HJ.scan_unwrapped()
-        later = time.monotonic() + 61
+        later = time.monotonic() + HJ.CLASSIFY_CACHE_TTL_S + 1
         with mock.patch.object(HJ.time, 'monotonic', return_value=later):
             HJ.scan_unwrapped()
         self.assertEqual(len(self.classified), 2, self.classified)

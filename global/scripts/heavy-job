@@ -27,7 +27,7 @@ the number of slots a waiter may take: effective free = N - held slots - unwrapp
 container processes (cgroup with `docker-` or `containerd`), processes whose environment has HEAVY_JOB_SLOT,
 processes whose command line mentions `heavy-job`, and the ancestors of the process that scans; of a tree of
 matching processes only the top-most counts (it is one job). A waiter scans on every poll, so inside one process the
-classifier's verdict on an unchanged process (pid, start time, argv, cwd) is reused for 60 s; nothing else is. Besides
+classifier's verdict on an unchanged process (pid, start time, argv, cwd) is reused for 300 s; nothing else is. Besides
 the classifier it also finds:
   - orphaned test workers: a vitest/jest/playwright worker whose parent is no longer its runner (`pkill vitest`
     leaves the fork-pool workers behind, parented to `systemd --user`, spinning for hours). Workers of the same
@@ -120,6 +120,11 @@ queue held by one of them keeps short jobs out (reason `reserved`), as for memor
     Memory pressure has no escape.
   - disk has a bound: a waiter held by `disk` for `admission_disk_max_wait_min` (30, above 0) without a break exits 75 naming
     the filesystem, with the cancellation `disk-timeout` and no tombstone ($HEAVY_JOB_DIR/disk-wait.json is for `status`).
+  - CPU: a compile-and-test job waits (`cpu-pressure`) while PSI `some` avg60 of /proc/pressure/cpu is above
+    `admission_cpu_some_max_pct` (0: off). After `admission_cpu_escape_after_min` (20) above it, with no gated `run` in
+    a slot, one job goes in (`cpu_escape` in the ledger) and the clock starts again. Short and rest jobs never wait for it.
+The waiters of a queue share one scan of /proc (`scan.json` in the state dir, reused for `scan_share_s`, 15; 0: off); the
+job that is about to start always looks again.
 `status` prints the I/O reading and the free space with their limits, why a job would wait (`io-pressure` or `disk`), whether
 an install of the rest group would, and for how long the queue has waited (`admission.io_wait`, `admission.disk_wait`;
 `status --json` has `io` and `disk`). The ledger's `admitted` and `cancelled` carry `waits` (seconds per block reason);
@@ -413,7 +418,8 @@ CONFIG = _load_config('heavy-job', {'default_slots': 4, 'reap_grace_s': 10, 'orp
                                     'oom_avoid_globs': OOM_AVOID_GLOBS, 'app_process_names': APP_PROCESS_NAMES,
                                     'admission_io_full_max_pct': 0, 'admission_disk_min_free_gib': 0,
                                     'admission_disk_min_free_pct': 0, 'admission_io_escape_after_min': 20,
-                                    'admission_disk_max_wait_min': 30})
+                                    'admission_disk_max_wait_min': 30, 'scan_share_s': 15,
+                                    'admission_cpu_some_max_pct': 0, 'admission_cpu_escape_after_min': 20})
 SUPERVISION = _load_config('supervision', {'presence_min': 20})
 
 # Task watchdog settings (vitals and the checkpoint yield). A wrong value falls back to its default with one stderr
@@ -1220,7 +1226,7 @@ def resident_ml_model(pid):
     return None
 
 
-CLASSIFY_CACHE_TTL_S = 60.0    # the classifier reads scripts from disk: a verdict is read again after this
+CLASSIFY_CACHE_TTL_S = 300.0   # the classifier reads scripts from disk: a verdict is read again after this
 _CLASSIFIED = {}               # pid -> ((start time, argv, cwd), when, verdict of classify_process)
 
 
@@ -1232,7 +1238,7 @@ def classify_cached(pid, argv, cwd):
     start = proc_starttime(pid)
     if start is None:
         return classifier.classify_process(argv, cwd)
-    key = (start, tuple(argv), cwd)
+    key = (start, hashlib.sha256('\0'.join(argv).encode('utf-8', 'surrogateescape')).hexdigest(), cwd)
     now = time.monotonic()
     known = _CLASSIFIED.get(pid)
     if known and known[0] == key and now - known[1] < CLASSIFY_CACHE_TTL_S:
@@ -1242,13 +1248,130 @@ def classify_cached(pid, argv, cwd):
     return result
 
 
-def scan_unwrapped():
+def own_ancestors():
+    """This process and every process above it."""
+    found, cursor = set(), os.getpid()
+    while cursor and cursor not in found:
+        found.add(cursor)
+        cursor = _parent_pid(cursor)
+    return found
+
+
+SCAN_FILE = 'scan.json'
+SCAN_LOCK_FILE = 'scan.lock'
+SCAN_LOCK_WAIT_S = 60.0        # a scanner that does not finish in this time: scan alone, share nothing
+
+
+def scan_share_s():
+    """How old a scan of another waiter may be to be used (`scan_share_s`, 15; 0: every waiter scans for itself)."""
+    value = CONFIG.get('scan_share_s', 15)
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= 300 else 15.0
+
+
+def scan_context():
+    """What a shared scan depends on besides the processes: another value of any of these is another scan."""
+    def stamp(path):
+        try:
+            return os.stat(path).st_mtime_ns
+        except OSError:
+            return None
+    return [stamp(os.path.abspath(__file__)), stamp(classifier.__file__),
+            CONFIG.get('orphan_min_rss_mib'), CONFIG.get('orphan_min_cpu_pct'), legacy_scan_enabled(),
+            os.environ.get('HEAVY_JOB_SCAN_SCOPE'), os.environ.get('HEAVY_JOB_ML_MIN_RSS_MIB')]
+
+
+def _load_scan(context):
+    try:
+        with open(os.path.join(state_dir(), SCAN_FILE)) as handle:
+            data = json.load(handle)
+        if data['context'] == context and 0 <= time.monotonic() - float(data['started']) and \
+                isinstance(data['items'], list) and isinstance(data['verdicts'], list):
+            return data
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def _own_view(data):
+    """The items of a shared scan as this process sees them: without its ancestors and without what has ended since."""
+    skip = own_ancestors()
+    starts = data.get('starts') or {}
+    found = []
+    for item in data['items']:
+        pids = item.get('pids') or [item['pid']]
+        alive = [p for p in pids if p not in skip and proc_starttime(p) == starts.get(str(p))]
+        if not alive:
+            continue
+        item = dict(item, pid=item['pid'] if item['pid'] in alive else alive[0])
+        if 'pids' in item:
+            item['pids'] = alive
+        found.append(item)
+    return found
+
+
+def shared_scan(max_age_s):
+    """`scan_unwrapped` shared by every process of this state dir: (items, when that scan started, monotonic). A scan that
+    started at most `max_age_s` ago is reused; otherwise one process scans, under `scan.lock`, and the others wait for its
+    result. The verdicts of the classifier travel with it, so a new process does not classify the whole machine again.
+    Without the file or the lock each process scans for itself: sharing never decides what is heavy."""
+    asked = time.monotonic()
+    context = scan_context()
+    def usable(data):
+        return data is not None and float(data['started']) >= asked - max_age_s
+    data = _load_scan(context)
+    if usable(data):
+        return _own_view(data), float(data['started'])
+    lock = None
+    try:
+        lock = os.open(os.path.join(state_dir(), SCAN_LOCK_FILE), os.O_RDWR | os.O_CREAT | os.O_CLOEXEC, 0o600)
+        while True:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except BlockingIOError:
+                if time.monotonic() - asked >= SCAN_LOCK_WAIT_S:
+                    os.close(lock)
+                    lock = None
+                    break
+                time.sleep(0.2)
+    except OSError:
+        if lock is not None:
+            os.close(lock)
+            lock = None
+    try:
+        data = _load_scan(context)
+        if usable(data):
+            return _own_view(data), float(data['started'])
+        now = time.monotonic()
+        for pid, start, digest, cwd, when, verdict in (data or {}).get('verdicts') or []:
+            if 0 <= now - when < CLASSIFY_CACHE_TTL_S and (pid not in _CLASSIFIED or _CLASSIFIED[pid][1] < when):
+                _CLASSIFIED[pid] = ((start, digest, cwd), when, tuple(verdict) if verdict else None)
+        started = time.monotonic()
+        items = scan_unwrapped(exclude_ancestors=False)
+        pids = {p for item in items for p in (item.get('pids') or [item['pid']])}
+        data = {'context': context, 'started': started, 'items': items,
+                'starts': {str(p): proc_starttime(p) for p in pids},
+                'verdicts': [[pid, *key, when, verdict]
+                             for pid, (key, when, verdict) in _CLASSIFIED.items()]}
+        if lock is not None:
+            try:
+                write_json(os.path.join(state_dir(), SCAN_FILE), data)
+            except (OSError, ValueError, TypeError):
+                pass
+        return _own_view(data), started
+    finally:
+        if lock is not None:
+            os.close(lock)
+
+
+def scan_unwrapped(exclude_ancestors=True):
     """Heavy processes of this uid that are not under the semaphore (top-most of each tree), as dicts.
 
     A big process with an ML runtime mapped (`resident_ml_model`) counts as one `ml` job. Orphaned workers of a
     test runner (`orphan_test_worker`) count too, grouped by runner and directory into
     one job marked `orphan`, with the summed RSS and CPU share, because they keep burning CPU and RAM with
-    nobody to collect their result."""
+    nobody to collect their result. `exclude_ancestors` false (a scan shared with other waiters) leaves the ancestors of
+    this process in: each reader drops its own (`shared_scan`)."""
     uid = os.getuid()
     matches = {}
     ppids = {}
@@ -1299,11 +1422,7 @@ def scan_unwrapped():
                             **extra)
     for pid in _CLASSIFIED.keys() - ppids.keys():    # gone
         del _CLASSIFIED[pid]
-    ancestors = set()
-    cursor = os.getpid()
-    while cursor and cursor not in ancestors:
-        ancestors.add(cursor)
-        cursor = ppids.get(cursor) or _parent_pid(cursor)
+    ancestors = own_ancestors() if exclude_ancestors else set()
     found = []
     orphans = {}
     for pid, item in sorted(matches.items()):
@@ -1325,7 +1444,7 @@ def scan_unwrapped():
         group['pids'].append(pid)
         group['rss_kib'] += rss or 0
         group['cpu_pct'] = round(group['cpu_pct'] + (cpu or 0), 1)
-    return found + scan_orphans() + scan_app_leftovers()
+    return found + scan_orphans(ancestors) + scan_app_leftovers()
 
 
 def scan_app_leftovers():
@@ -1740,19 +1859,16 @@ def add_unmarked_descendants(groups, skip):
             stack.extend(children.get(pid, ()))
 
 
-def scan_orphans():
-    """Processes of finished jobs of this state dir, one dict per job (`orphan`, `pids`, RSS, CPU, `counted`)."""
+def scan_orphans(ancestors=None):
+    """Processes of finished jobs of this state dir, one dict per job (`orphan`, `pids`, RSS, CPU, `counted`), without
+    `ancestors` (by default this process and those above it)."""
     specs = all_specs()
     states = {os.path.realpath(sp['dir']): sp for sp in specs}
     live = live_job_ids(specs)
     uid = os.getuid()
     ticks = os.sysconf('SC_CLK_TCK')
     btime = boot_time()
-    ancestors = set()
-    cursor = os.getpid()
-    while cursor and cursor not in ancestors:
-        ancestors.add(cursor)
-        cursor = _parent_pid(cursor)
+    ancestors = own_ancestors() if ancestors is None else ancestors
     owners = {}
     groups = {}
     for name in os.listdir('/proc'):
@@ -2281,6 +2397,7 @@ def wait_fresh_s():
     return value if value > 0 else float(PRESSURE_WAIT_FRESH_S)
 IO_WAIT_FILE = 'io-wait.json'    # since when the queue waits on `io-pressure` (the escape clock)
 DISK_WAIT_FILE = 'disk-wait.json'    # since when the queue waits on `disk` (for `status`)
+CPU_WAIT_FILE = 'cpu-wait.json'    # since when a compile-and-test job waits with the CPU above its limit (escape clock)
 
 
 def pressure_wait_path(name=PRESSURE_WAIT_FILE):
@@ -2342,12 +2459,13 @@ def pressure_wait_info(block, reason='pressure', name=PRESSURE_WAIT_FILE):
 # I/O pressure and free-disk admission (design heavy-job-io-admission)
 # --------------------------------------------------------------------------------------------------------
 
-# The five keys of the config piece, all new. 0 turns a limit off; the two durations must be above 0. Fractions are
+# The seven keys of the config piece, all new. 0 turns a limit off; the two durations must be above 0. Fractions are
 # accepted (a test waits seconds, not minutes); a wrong value falls back to its default with one stderr line.
 IO_DEFAULTS = {'admission_io_full_max_pct': 0, 'admission_disk_min_free_gib': 0, 'admission_disk_min_free_pct': 0,
-               'admission_io_escape_after_min': 20, 'admission_disk_max_wait_min': 30}
-IO_PERCENT_KEYS = ('admission_io_full_max_pct', 'admission_disk_min_free_pct')
-IO_POSITIVE_KEYS = ('admission_io_escape_after_min', 'admission_disk_max_wait_min')
+               'admission_io_escape_after_min': 20, 'admission_disk_max_wait_min': 30,
+               'admission_cpu_some_max_pct': 0, 'admission_cpu_escape_after_min': 20}
+IO_PERCENT_KEYS = ('admission_io_full_max_pct', 'admission_disk_min_free_pct', 'admission_cpu_some_max_pct')
+IO_POSITIVE_KEYS = ('admission_io_escape_after_min', 'admission_disk_max_wait_min', 'admission_cpu_escape_after_min')
 
 
 def io_settings():
@@ -2382,6 +2500,30 @@ def io_reading():
         return None
     return {'some_avg60': found['some'].get('avg60'), 'full_avg60': (found.get('full') or {}).get('avg60'),
             'source': path}
+
+
+def cpu_reading():
+    """PSI `some` avg60 of the system's CPU (the share of time some task waited for a core), or None when it cannot be
+    read ($HEAVY_JOB_CPU_PRESSURE replaces /proc/pressure/cpu: tests)."""
+    found = parse_pressure_file(os.environ.get('HEAVY_JOB_CPU_PRESSURE') or '/proc/pressure/cpu')
+    return found['some'].get('avg60') if found else None
+
+
+def cpu_block(settings, some):
+    """Why a compile-and-test job must wait for the CPU, or None (no limit or no reading never blocks)."""
+    limit = settings['admission_cpu_some_max_pct']
+    if limit <= 0 or some is None or some <= limit:
+        return None
+    return {'reason': 'cpu-pressure', 'wait': None,
+            'text': f'cpu-pressure: CPU saturada {some:g} % > {limit:g} % (PSI some avg60): se espera a que baje'}
+
+
+def cpu_escape_open(spec, directory, held, settings, now):
+    """The CPU can stay busy with work no job started: after `admission_cpu_escape_after_min` above the limit, and with no
+    gated `run` job holding a slot, one job goes in."""
+    since = wait_since(CPU_WAIT_FILE)
+    return since is not None and now - since >= settings['admission_cpu_escape_after_min'] * 60 \
+        and not gated_run_holds_slot(spec, directory, held)
 
 
 def _number(value):
@@ -2486,12 +2628,12 @@ _UNREAD = object()      # `resource_block` argument not given: read it now (None
 
 
 def resource_block(spec, weight, holders, others, mem, now, cwd, io_gated, settings=None, pressure=_UNREAD,
-                   io=_UNREAD, disks=_UNREAD, io_escape=False):
+                   io=_UNREAD, disks=_UNREAD, io_escape=False, cpu=_UNREAD):
     """Why a job of `weight` that found enough free slots must still wait, or None to admit it: the one function that
     `wait_for_turn`, the pass-by callback of `admission_context` and `collect_status` evaluate, so `status` and admission
     never disagree. In order: `admission_block` (memory and settle, only while another heavy job runs), the memory pressure
     (every group but the rest group), the I/O pressure (jobs `io_gated` only; skipped with `io_escape`, the escape of
-    `io_escape_open`) and the free disk of the job's directory and $HOME (every group). The readings are read now unless the
+    `io_escape_open`), the free disk of the job's directory and $HOME (every group) and the CPU (compile-and-test only). The readings are read now unless the
     caller gives them (`pressure` a `pressure_reading()`, `io` an `io_reading()` or None, `disks` a `disk_reading()`)."""
     settings = settings or io_settings()
     block = admission_block(weight, holders, others, mem, spec['threshold'], spec['settle'], now)
@@ -2501,6 +2643,8 @@ def resource_block(spec, weight, holders, others, mem, now, cwd, io_gated, setti
         block = io_block(settings, io_reading() if io is _UNREAD else io)
     if block is None and (settings['admission_disk_min_free_gib'] > 0 or settings['admission_disk_min_free_pct'] > 0):
         block = disk_block(settings, disk_reading(disk_paths(cwd)) if disks is _UNREAD else disks)
+    if block is None and spec['name'] == CPU_POOL and settings['admission_cpu_some_max_pct'] > 0:
+        block = cpu_block(settings, cpu_reading() if cpu is _UNREAD else cpu)     # last: its escape skips nothing else
     return block
 
 
@@ -3435,6 +3579,14 @@ def io_status(settings, reading):
             'limit': settings['admission_io_full_max_pct']}
 
 
+def cpu_status(settings):
+    """The `cpu` section of `status --json`: PSI `some` avg60 (None: no reading), the limit (0: off) and since when a
+    compile-and-test job waits on it."""
+    some = cpu_reading()
+    return {'some_avg60': some, 'limit': settings['admission_cpu_some_max_pct'],
+            'wait': pressure_wait_info(cpu_block(settings, some), 'cpu-pressure', CPU_WAIT_FILE)}
+
+
 def wait_extras(settings, io_now, disk_now):
     """`io_wait` and `disk_wait` of an admission entry: how long the queue has waited on the rule that blocks now."""
     extra = {}
@@ -3451,7 +3603,7 @@ def collect_status():
     fair = fairness_settings()
     specs = all_specs()
     states = [pool_state(spec) for spec in specs]
-    shown = mark_covered(scan_unwrapped()) if scan_enabled() else []
+    shown = mark_covered(shared_scan(0)[0]) if scan_enabled() else []
     unwrapped = counted_unwrapped(shown)
     mem = read_meminfo()
     pressure = pressure_reading(mem.get('MemTotal'))
@@ -3530,7 +3682,7 @@ def collect_status():
                 short=pools.get(SHORT_POOL),
                 mem_available_kib=mem.get('MemAvailable'),
                 pressure=pressure,
-                io=io_status(ios, io),
+                cpu=cpu_status(ios), io=io_status(ios, io),
                 disk=disk_status(ios, [item['info'].get('cwd') for state in states for item in state['queue']], cwd),
                 swap_total_kib=mem.get('SwapTotal'),
                 swap_used_kib=swap_used,
@@ -3721,6 +3873,17 @@ def print_pool(pool, title):
         print(f'Cola de espera{title}: vacía')
 
 
+def cpu_text(cpu):
+    """The CPU rule of `status`: the reading with its limit, «regla desactivada» or «sin lectura»."""
+    if not cpu:
+        return 'Presión de CPU del sistema: sin lectura.'
+    rule = f'límite {cpu["limit"]:g} % para compilar y tests' if cpu['limit'] > 0 else 'regla desactivada'
+    if cpu['some_avg60'] is None:
+        return f'Presión de CPU del sistema: sin lectura; {rule}.'
+    waits = f'; la cola espera por ella desde hace {cpu["wait"]["minutes"]:g} min' if cpu.get('wait') else ''
+    return f'Presión de CPU del sistema (PSI some avg60): {cpu["some_avg60"]:g} %; {rule}{waits}.'
+
+
 def io_text(io):
     """The I/O rule of `status`: the reading with its limit, «regla desactivada» or «sin lectura» (never a made-up 0)."""
     io = io or {}
@@ -3794,6 +3957,7 @@ def print_status(status):
     print(f'Admisión: umbral de memoria {memory_rule}; pausa de arranque {status["settle_s"]:g} s.')
     print(f'  {pressure_text(status.get("pressure"))}')
     print(f'  {io_text(status.get("io"))}')
+    print(f'  {cpu_text(status.get("cpu"))}')
     for line in disk_lines(status.get('disk')):
         print(f'  {line}')
     admission = status['admission']
@@ -3990,7 +4154,7 @@ def memory_orphans():
     fake /proc."""
     if not scan_enabled() or proc_root() != '/proc':
         return []
-    return [item for item in scan_unwrapped() if item.get('orphan')]
+    return [item for item in shared_scan(0)[0] if item.get('orphan')]
 
 
 def memory_holders(top, orphans):
@@ -4435,7 +4599,7 @@ def short_lane_block(directory, n, me, fair, now):
     cpu = pool_spec(CPU_POOL)
     for item in read_queue(cpu['dir'], prune=False):
         info = item['info']
-        if info.get('reason') in ('memory', 'need-memory', 'io-pressure', 'disk') and \
+        if info.get('reason') in ('memory', 'need-memory', 'io-pressure', 'disk', 'cpu-pressure') and \
                 policy.reserved(ticket_of(info, item['ts'], info.get('weight', 1), CPU_POOL), now, fair):
             return {'reason': 'reserved', 'wait': None,
                     'text': 'el primero de la cola de compilar y tests tiene el turno reservado y espera memoria: no '
@@ -4476,15 +4640,15 @@ def admission_context(spec, directory, n, held, unwrapped, need_settings):
     return can_start
 
 
-def lazy_admission(spec, directory, n, need_settings):
+def lazy_admission(spec, directory, n, need_settings, scan=None):
     """`admission_context` for a waiter that asks whether it may pass: the /proc walk and the readings are taken at the
     first question, once per poll. A reserved ticket ahead is never passable, whatever could start, so behind one the
-    question is not asked and the poll walks nothing."""
+    question is not asked and the poll walks nothing. `scan` gives the processes (a waiter passes the shared scan)."""
     context = []
 
     def can_start(t):
         if not context:
-            scanned = counted_unwrapped(mark_covered(scan_unwrapped())) if scan_enabled() else []
+            scanned = counted_unwrapped(mark_covered((scan or scan_unwrapped)())) if scan_enabled() else []
             context.append(admission_context(spec, directory, n, held_slots(directory, n), scanned, need_settings))
         return context[0](t)
     return can_start
@@ -4556,6 +4720,7 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
         return loaded[0]
     need_unmet_since = None       # since when a reserved head with a free slot has not had its declared need
     disk_since = None             # since when the free disk is what holds this waiter, without a break
+    scan_age = scan_share_s()     # how old a scan may be this poll: 0 once a shared one would let the job in
     passes = spec['name'] == CPU_POOL and ticket is not None    # only the cpu pool passes (design D3)
     who = _WAITING.get('who') or {}
     cwd = who.get('cwd') or os.getcwd()
@@ -4573,6 +4738,7 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
         fds, slots, held, unwrapped = [], [], [], []
         io_now = _UNREAD            # this poll's I/O reading, once taken (None: no reading)
         now = time.time()
+        poll_started = scan_started = time.monotonic()
         me = ticket_of(ticket['info'], ticket['ts'], weight, spec['name']) if ticket is not None else None
         overtaking = False
         short_of_need = None        # this poll's need verdict: a slot was free and the declared need was not met
@@ -4585,7 +4751,8 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
         elif ahead and passes and fair.pass_after_s > 0 and policy.waited(me, now) >= fair.pass_after_s:
             # bounded pass-by: probe when every ticket ahead is passable (it cannot start, or it fills the pool)
             overtaking = policy.may_probe(me, policy_tickets(ahead, spec['name']), now, fair,
-                                          lazy_admission(spec, directory, n, mem_settings), n)
+                                          lazy_admission(spec, directory, n, mem_settings,
+                                                         lambda: shared_scan(scan_age)[0]), n)
         if lane is not None:
             pass
         elif ahead and not overtaking:
@@ -4598,7 +4765,8 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
             # by a holder without json. Probe again afterwards, which is quick.
             for handle in fds:
                 os.close(handle)
-            unwrapped = counted_unwrapped(mark_covered(scan_unwrapped()))
+            shown, scan_started = shared_scan(scan_age)
+            unwrapped = counted_unwrapped(mark_covered(shown))
             fds, slots, held = probe_slots(directory, n, weight)
         if fds:
             mine = [u for u in unwrapped if unwrapped_pool(u) == spec['name']]
@@ -4614,7 +4782,7 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                 block = resource_block(spec, weight, holders, others, mem, time.time(), cwd, io_gated, ios,
                                        **readings)
                 if spec['name'] == CPU_POOL and (block is None or block['reason'] in
-                                                 ('pressure', 'app-scope', 'io-pressure', 'disk')):
+                                                 ('pressure', 'app-scope', 'io-pressure', 'disk', 'cpu-pressure')):
                     # the memory pressure rule was evaluated (light jobs never wait for it)
                     pressure_wait_mark(block is not None and block['reason'] in ('pressure', 'app-scope'))
                 escaped = False
@@ -4625,6 +4793,11 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                         block = resource_block(spec, weight, holders, others, mem, time.time(), cwd, io_gated, ios,
                                                io_escape=True, **readings)
                         escaped = block is None
+                cpu_escaped = False
+                if block is not None and block['reason'] == 'cpu-pressure':
+                    pressure_wait_mark(True, CPU_WAIT_FILE)
+                    if cpu_escape_open(spec, directory, held, ios, time.time()):
+                        block, cpu_escaped = None, True
                 if need_pct is not None:
                     # read also when an earlier rule already blocks: the bounded wait below counts an unmet need
                     short_of_need = need_block(need_pct, mem_settings())
@@ -4637,6 +4810,12 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                         block = {'reason': 'passable', 'wait': None,
                                  'text': 'ocupa todos los huecos y detrás espera desde hace rato un trabajo que puede '
                                          'arrancar: lo dejo pasar (entra en cuanto su turno queda reservado)'}
+                if block is None and scan_started < poll_started:
+                    # an older scan of another waiter would let it in: look again now, before taking the slot
+                    for handle in fds:
+                        os.close(handle)
+                    scan_age = 0.0
+                    continue
                 if block is None:
                     if not others and threshold > 0 and mem is not None \
                             and mem < threshold * weight * 1048576:
@@ -4656,11 +4835,17 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                               'esa regla: arranco este por la salida de emergencia (io_escape).', file=sys.stderr)
                     elif io_gated and ios['admission_io_full_max_pct'] > 0:
                         pressure_wait_mark(False, IO_WAIT_FILE)     # only an admission that passed the rule restarts it
+                    if cpu_escaped:
+                        print('heavy-job: la CPU lleva más de '
+                              f'{ios["admission_cpu_escape_after_min"]:g} min saturada y no corre ningún trabajo pesado: '
+                              'arranco este por la salida de emergencia (cpu_escape).', file=sys.stderr)
+                    if spec['name'] == CPU_POOL and ios['admission_cpu_some_max_pct'] > 0:
+                        pressure_wait_mark(False, CPU_WAIT_FILE)      # the next one waits its own time
                     if ios['admission_disk_min_free_gib'] > 0 or ios['admission_disk_min_free_pct'] > 0:
                         pressure_wait_mark(False, DISK_WAIT_FILE)
                     waits_mark(None)
                     ledger('admitted', job_id, slots=[spec['offset'] + i for i in slots], **waits_fields(),
-                           **({'io_escape': True} if escaped else {}))
+                           **({'io_escape': True} if escaped else {}), **({'cpu_escape': True} if cpu_escaped else {}))
                     _WAITING.clear()
                     return fds, slots, directory, weight
             for handle in fds:
@@ -4681,6 +4866,8 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
             io_now = io_reading() if io_now is _UNREAD else io_now
             if io_block(ios, io_now) is not None:
                 pressure_wait_mark(True, IO_WAIT_FILE)
+        if spec['name'] == CPU_POOL and ios['admission_cpu_some_max_pct'] > 0 and cpu_block(ios, cpu_reading()):
+            pressure_wait_mark(True, CPU_WAIT_FILE)     # like the I/O clock: whatever rule this poll reports
         waits_mark(block['reason'])
         reserved_now = me is not None and policy.reserved(me, time.time(), fair)
         passable_now = passes and not reserved_now and block['reason'] != 'queue' and fair.pass_after_s > 0 and \
@@ -4721,6 +4908,7 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
             print(f'heavy-job: {lead}. Ocupan:', file=sys.stderr)
             print('\n'.join(lines), file=sys.stderr)
             announced = block['reason']
+        scan_age = scan_share_s()
         wait = min(poll, max_wait - elapsed) if limited else poll
         if block['wait']:
             wait = min(wait, block['wait'])
@@ -5833,7 +6021,7 @@ def cmd_status(args):
 
 
 def cmd_scan(args):
-    items = mark_covered(scan_unwrapped())
+    items = mark_covered(shared_scan(0)[0])
     if args.json:
         print(json.dumps(items, indent=2))
     elif items:
