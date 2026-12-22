@@ -1,0 +1,34 @@
+#!/bin/bash
+# The review of background work by the session that launched it (lib/supervisor/reviews.py), json on stdin:
+#   task-review watch   PostToolUse(Agent|Task|Bash) and Stop, wired with `asyncRewake`: it runs in the background, costs no
+#                       tokens while it waits and exits 2 when a review is due, which wakes the session with its text;
+#   task-review gate    Stop: holds a turn that ends with a review due, or with live work and no watcher (bounded).
+# Almost every call ends here, before Python starts: a Bash call that launched nothing in the background, and a Stop
+# with no background work. One watcher per session: a second one ends at once. Fails open: no library, no `python3` or
+# an error means exit 0. `task_review_min` 0 in the `supervision` config piece turns it off.
+input=$(cat)
+tool="${TASK_REVIEW_LOCK:-$HOME/.claude/scripts/supervisor-lock}"
+[ -f "$tool" ] || exit 0
+case $input in
+  *'"agent_id"'*) exit 0 ;;                  # inside an agent: the session that launched it reviews it
+  *'"hook_event_name":"Stop"'*|*'"hook_event_name": "Stop"'*)
+    case $input in *'"background_tasks":[]'*|*'"background_tasks": []'*) exit 0 ;; *'"background_tasks"'*) ;; *) exit 0 ;; esac ;;
+  *'"tool_name":"Bash"'*|*'"tool_name": "Bash"'*)
+    case $input in *'"run_in_background":true'*|*'"run_in_background": true'*|*'"backgroundTaskId"'*) ;; *) exit 0 ;; esac ;;
+esac
+if [ "$1" = gate ]; then
+  printf '%s' "$input" | timeout "${TASK_REVIEW_TIMEOUT:-12}" python3 "$tool" review --hook gate 2>/dev/null
+  exit 0
+fi
+[ "$1" = watch ] || exit 0
+mark=
+if [[ $input =~ \"session_id\":\ ?\"([A-Za-z0-9_-]+)\" ]]; then
+  dir="${SUPERVISOR_LOCK_HOME:-$HOME/.claude/supervisor}/reviews"
+  mark="$dir/${BASH_REMATCH[1]}.armed"
+  mkdir -p "$dir" 2>/dev/null && : 2>/dev/null > "$mark"    # the gate of this same Stop must see it at once
+fi
+printf '%s' "$input" | python3 "$tool" review --hook watch
+code=$?
+[ -n "$mark" ] && rm -f "$mark"
+[ "$code" = 42 ] && exit 2          # `WAKE` of reviews.py; any other code is an error, and an error never wakes
+exit 0

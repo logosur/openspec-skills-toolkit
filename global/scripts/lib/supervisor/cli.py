@@ -4,7 +4,7 @@ import sys
 
 from . import (
     actions, backlog, baton, brief, census, closable, closing, cloud, fairness, hook as hook_mod, integration,
-    lint, lock as lock_mod, projects, rc, recycle, reports, revival, settings, subprojects, titles, unshown, usage_role,
+    lint, lock as lock_mod, projects, rc, recycle, reports, reviews, revival, settings, subprojects, titles, unshown, usage_role,
     wake_next, watch, waits, watchdog, workmode,
 )
 
@@ -88,6 +88,8 @@ def build_parser():
                    '(0: read everything; the cache keeps the progress)')
     p = add('waits', waits.cmd_waits, json_out=True, scoped=True)
     p.add_argument('--session', help='only the waits of this session (its local id)')
+    p.add_argument('--agents', action='store_true', help='instead: every live agent (and main thread) of the sessions, with '
+                   'its newest progress and how long it has only waited; look here before saying something is running')
     p.add_argument('--text', metavar='ID', help='print the message to send to this session about its dead waits')
     p.add_argument('--sent', metavar='ID', help='record that the message about a dead wait of this session was sent')
     p.add_argument('--pid', type=int, help='with --sent: the pid of the wait the message named')
@@ -142,6 +144,15 @@ def build_parser():
     p = add('wait-closer', closing.cmd_wait_closer, session=True, scoped=True)
     p.add_argument('--timeout', type=float, default=1800)
     p.add_argument('--interval', type=float, default=closing.CLOSER_POLL_S)
+    p = add('review', reviews.cmd_review, json_out=True)
+    p.add_argument('--session', help='CLI session id (default: the session this runs in)')
+    p.add_argument('--task', metavar='ID', help='record the review of this background task (without it: list them)')
+    p.add_argument('--doing', help='what the task is doing, in words that fit only this task')
+    p.add_argument('--as-ordered', choices=('yes', 'no'), help='whether that is what it was asked to do')
+    p.add_argument('--verdict', choices=reviews.VERDICTS)
+    p.add_argument('--did', help='what you asked or read to know it, and what you did about it')
+    p.add_argument('--watch', action='store_true', help='wait until a review is due and print it (run it in background)')
+    p.add_argument('--hook', choices=('watch', 'gate'), help='for hooks/task-review: the payload comes on stdin')
     p = add('mode', workmode.cmd_mode)
     p.add_argument('--set', choices=workmode.WORK_MODES, help="switch the project work mode (only on the developer's order)")
     p.add_argument('--order', help="the developer's words, quoted, that ask for the mode (required with --set)")

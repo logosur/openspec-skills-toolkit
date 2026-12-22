@@ -155,6 +155,10 @@ WATCHDOG_DEFAULTS = {
     'slot_streak_decision_min': 120,
     'slot_decision_renew_min': 120,
     'streak_gap_s': 120,
+    'stall_window_min': 15,
+    'stall_wait_share': 0.6,
+    'task_review_min': 15,
+    'task_review_grace_min': 10,
 }
 CONFIG = _load_config('supervision', DEFAULTS)
 _RAW_CONFIG = _load_raw('supervision')
@@ -166,6 +170,10 @@ def _watchdog_ok(key, value):
         return isinstance(value, bool)
     if isinstance(default, list):
         return isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
+    if key.endswith('_share') and isinstance(value, (int, float)) and value > 1:
+        return False                        # a share of a window: more than all of it could never be reached
+    if key == 'task_review_min' and value == 0 and not isinstance(value, bool):
+        return True                         # the review is off
     return (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
             and (not isinstance(default, int) or float(value).is_integer()))
 
@@ -198,6 +206,10 @@ QUEUED_EXIT_RENEW_MIN = watchdog_value('queued_exit_renew_min')
 SLOT_STREAK_DECISION_MIN = watchdog_value('slot_streak_decision_min')
 SLOT_DECISION_RENEW_MIN = watchdog_value('slot_decision_renew_min')
 STREAK_GAP_S = watchdog_value('streak_gap_s')
+STALL_WINDOW_MIN = watchdog_value('stall_window_min')
+STALL_WAIT_SHARE = watchdog_value('stall_wait_share')
+TASK_REVIEW_MIN = watchdog_value('task_review_min')
+TASK_REVIEW_GRACE_MIN = watchdog_value('task_review_grace_min')
 
 
 def max_bound_min(cwd=None):
