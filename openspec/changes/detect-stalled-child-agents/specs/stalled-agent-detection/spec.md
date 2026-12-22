@@ -5,8 +5,7 @@
 Each live helper or background command that is not really running a test or a build SHALL become due for review
 `task_review_min` minutes after it started or was last reviewed, whether or not it advanced. The session that launched it
 SHALL be told, with one text for every task due at once: time alive, minutes in waits, newest progress, what it does now,
-and hints of a loop or a dead task. A machine queue and a wait SHALL NOT count as a test or a build. The watchers of the
-toolkit SHALL NOT be tasks; a helper that chains them SHALL be one. `0` SHALL turn it off.
+and hints of a loop or a dead task. `0` SHALL turn it off.
 
 #### Scenario: Helper that chains waits
 
@@ -31,6 +30,17 @@ toolkit SHALL NOT be tasks; a helper that chains them SHALL be one. `0` SHALL tu
 - **GIVEN** a helper that writes files and repeats the same command
 - **WHEN** its review is due
 - **THEN** the text carries the hint of a loop
+
+### Requirement: Waiting is not running a test
+
+A machine queue and a wait SHALL NOT count as a test or a build. The watchers of the toolkit SHALL NOT be tasks; a helper
+that chains them SHALL be one.
+
+#### Scenario: Helper queued for a slot
+
+- **GIVEN** a helper whose test has been waiting in the machine queue for 15 minutes
+- **WHEN** the watcher of its session looks
+- **THEN** its review is due
 
 ### Requirement: A review is recorded with content
 
