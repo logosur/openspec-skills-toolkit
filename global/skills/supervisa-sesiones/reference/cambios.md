@@ -16,6 +16,18 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-22: cada sesión revisa a los 15 min las tareas en segundo plano que lanza
+
+1. Lee en `vigilancia.md` «Revisión de tareas en segundo plano», las filas `TASKREVIEW`, `REVIEWLATE` y `WAITLOOP` y, en
+   «Parte», qué se mira antes de escribir que algo sigue en marcha. Motivo: las señales medían silencio, y un ayudante de
+   una sesión hija que encadena esperas cortas nunca calla; y nadie estaba obligado a preguntarle.
+2. Rearma el vigilante: el que tienes armado no trae las señales nuevas.
+3. Una vez ahora: `supervisor-lock review` con tus propias tareas, y registra las que salgan `DUE`. Las sesiones hijas
+   reciben su aviso solas; añade a tus encargos la frase de F4, punto 1.
+4. `heavy-job-gate` deniega ya un `timeout` puesto por fuera de `heavy-job run`, también a través de un script, porque su
+   tiempo cuenta la cola. El límite va dentro (`heavy-job run … -- timeout <s> <orden>`), en `--max-wait` o en
+   `heavy-job wait <id> --timeout <s>`: escríbelo así en los encargos.
+
 ## 2026-12-21: el asesor se retira; el modelo sigue eligiéndose por la tarea
 
 1. Claude Code retira la herramienta `advisor` (se apaga el 5 de enero). Deja de consultarla: una decisión compleja se

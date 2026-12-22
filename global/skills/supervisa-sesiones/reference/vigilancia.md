@@ -68,6 +68,10 @@ prosa qué pasa y con qué lo comprobó.
 
 - **Antes, lo que no espera.** Si hay trabajo autorizado que no depende de lo que esperas, lo lanzas en ese turno, y el
   parte dice qué esperas y qué lanzaste mientras.
+- **Antes de escribir que algo sigue en marcha**, `$L waits --agents` (con `--session <id>` para una sola): una línea por
+  ayudante vivo y por hilo principal con la hora de su último avance (fichero, commit, orden de trabajo terminada) y lo
+  que espera ahora. «En marcha» solo se dice de `ACTIVE` y `RUNNING`; un `WAITLOOP` espera sin avanzar, y se dice qué
+  espera y desde cuándo. Que su transcripción se mueva no prueba nada: una espera troceada también escribe.
 - **Cuándo:** en el primer tick de cada espera, cuando cambia lo que se espera y, si nada cambia, en el primer tick
   pasados 30 min o los de `status_report_min` (pieza `supervision`; 2 h en guardia). La hora va al historial. El hook de fin de turno te devuelve el turno si toca y no
   lo escribiste; lo reconoce por unos 350 caracteres de prosa y al menos dos pruebas entre comillas invertidas.
@@ -109,7 +113,10 @@ empiezo la escalera.
 | `FALLBACK_RUN <id> <desenlace> [motivo]` | Durante el episodio terminó una ejecución de reserva del proyecto (`done`, `failed`, `blocked`, `stopped`) o volvió a la cola por falta de crédito (`pending credit_refused`); una por vigilante | Desenlace terminado: `modo-reserva.md`, «Ejecuciones»; con `credit_refused` el trabajo espera y no se lanza nada en el plan |
 | `FALLBACK_END <episodio> runs=… held=…` | Terminó el episodio; la señal lleva los desenlaces de las ejecuciones y las sesiones retenidas | Revisar e integrar solo lo verificado, despertar `held` de una en una con `$L wake-next` hasta `NONE` y anotar la duración: `modo-reserva.md`, «Salir» |
 | `GONE` | Murió su proceso con trabajo sin terminar | Mensaje de reanudación; si no vuelve, relevo |
-| `SUBAGENT_SILENT` | Un subagente tuyo calla a mitad de trabajo | Escalera, columna de subagente |
+| `SUBAGENT_SILENT` | Un subagente tuyo calla a mitad de trabajo y no le ha tocado revisión en los últimos 15 min | Escalera, columna de subagente |
+| `TASKREVIEW Revisión de tareas…` | Tareas en segundo plano **tuyas** (ayudantes u órdenes) con `task_review_min` (15 min) o más desde que empezaron o desde su última revisión, y que ahora no ejecutan un test ni una compilación. Trae tiempo total, minutos en esperas, último avance, qué hacen y pistas de bucle o de zombi | «Revisión de tareas en segundo plano», abajo |
+| `REVIEWLATE <sesión> no ha revisado N tarea(s) suya(s)…` | Esa sesión no ha atendido su propia revisión en `task_review_grace_min` (10 min) más. Una vez por vencimiento | Un mensaje a **esa sesión**, no a su ayudante: que revise las tareas que nombra la línea y lo registre. Si no contesta, escalera |
+| `WAITLOOP <sesión> main sin avance desde las HH:MM (…), … esperando [en cola de heavy-job (…)] «orden»` | El hilo principal de esa sesión solo encadena esperas en primer plano, así que ni ella misma puede revisarse: `stall_wait_share` (0,6) o más de los últimos `stall_window_min` (15 min) en esperas, sin escribir ficheros, sin commits y sin terminar una orden de trabajo, y nada de lo que espera se está ejecutando. Una vez por episodio | Mira qué espera. En cola: que adelante lo que no depende de ese trabajo o lo desacople (`heavy-job run --detach`). Un servicio que no arranca: que lea su error. Un solo mensaje a la sesión; si en otro plazo no avanza, escalera |
 | `REF` | Se movió una rama de integración | Verificar lo integrado y seguir con lo autorizado de F7 |
 | `HANDOFF <id>` | Una sesión ociosa acabó devolviendo el trabajo y el desarrollador no le escribe | Como una pregunta al final del turno |
 | `IDLE <id>` (guardia) | Una sesión terminó y nadie le escribe en 20 min | Leer su último mensaje: como `HANDOFF`, dejarla si algo suyo avanza, o F4b |
@@ -186,6 +193,24 @@ declaradas antes de esa orden siguen valiendo sin pedirle nada.
 
 Cada paso va a **Trabajo en vuelo** con su nuevo plazo.
 
+### Revisión de tareas en segundo plano
+
+**Quien lanza una tarea es quien la vigila.** Vale para cualquier sesión, supervisada o no: cada una responde de sus
+ayudantes y de sus órdenes en segundo plano, y tú solo de las tuyas y de que las demás atiendan las suyas.
+
+- **Cuándo.** Pasar de 15 min solo lo justifica un test o una compilación que se esté ejecutando de verdad. La cola de
+  `heavy-job` y las esperas no lo son. En lo demás la revisión se exige a los 15 min y otra vez cada 15, haya avanzado
+  o no. Los vigilantes propios (`supervisor-lock wait`, `wait-closer`, `heavy-job wait`, `cloud-tests wait`) no vencen
+  como tareas; un ayudante que solo los encadena, sí.
+- **Cómo llega.** El hook `task-review` deja un vigilante que no gasta plan y despierta a la sesión cuando algo vence. El
+  fin de turno se retiene, dos veces como mucho, con una revisión sin atender o con tareas vivas y sin vigilante. A ti
+  te llega por tu `wait`, como `TASKREVIEW`.
+- **Qué se hace.** Los datos que trae el aviso ayudan y no son la revisión. Se pregunta al ayudante con SendMessage, o se
+  lee la salida de la orden; se comprueba que hace lo encargado, que no está en un bucle y que no está muerta; se
+  corrige, se para o se relanza; y se registra: `$L review --task <id> --doing … --as-ordered yes|no --verdict
+  correcto|bucle|zombi|atascada --did …`. Un texto vacío, genérico o repetido no se admite.
+- `$L review` sin más lista las tareas vivas de la sesión y sus datos. `task_review_min: 0` lo apaga.
+
 ### Plazos por defecto
 
 | Qué | Plazo | Señal de vida | Detector |
@@ -194,6 +219,8 @@ Cada paso va a **Trabajo en vuelo** con su nuevo plazo.
 | Sesión ocupada sin actividad (`--hung-after`) | 20 min | Inactividad | `HUNG` |
 | Informe de F2 | 15 min | Un turno nuevo | ninguno (solo texto) |
 | Subagente | 20 min | Su informe | `SUBAGENT_SILENT` (solo los tuyos) |
+| Tarea en segundo plano tuya, sin test ni compilación | 15 min, y cada 15 min | Tu revisión registrada | `TASKREVIEW` |
+| La misma, de una sesión hija | 10 min más que a ella | La revisión que registra esa sesión | `REVIEWLATE` |
 | Espera externa (CI, despliegue) | La del runbook o 30 min | La salida del comando | ninguno (solo texto) |
 | Comando en segundo plano | 10 min sin salida nueva | Líneas nuevas | `DEADWAIT` |
 | El cerrojo | 30 min de latido, 2 h en `paused` | Su latido | `supervisor-lock revive` |

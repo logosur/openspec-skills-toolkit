@@ -328,7 +328,7 @@ def hold_while_fallback(project, interval, owner=None):
 # Only what needs it wakes it: a turn ending or a status flip in one of a dozen sessions the developer drives would wake
 # it hundreds of times a day.
 GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE',
-                'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'QUEUESTALL', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
+                'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'WAITLOOP', 'TASKREVIEW', 'REVIEWLATE', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'QUEUESTALL', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
                 'ANSWERED', 'FALLBACK', 'FALLBACK_RUN', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'RECYCLE', 'RECYCLE-EXPIRED',
                 'RECYCLE-ROLE', 'REPORTDUE', 'DEADWAIT', 'HOLD-UNSHOWN')
 REPORTS_ADOPT_EVERY_S = 600   # the watcher tries to adopt a reports session at most this often
@@ -559,7 +559,8 @@ def wait_events(args):
         if owner_row and owner_row.get('cli'):
             for path in transcripts.session_files(owner_row['cli'], owner_row['cwd'])[1]:
                 silent = transcripts.subagent_silent_age(path, now)
-                if silent is not None and silent > args.subagent_silent_after:
+                if silent is not None and silent > args.subagent_silent_after \
+                        and not reviews.covers(owner_row['cli'], os.path.basename(path)[:-len('.jsonl')], now):
                     out[('SUBAGENT_SILENT', path)] = f'SUBAGENT_SILENT {os.path.basename(path)} {silent}s'
         return out
 
@@ -660,6 +661,16 @@ def wait_events(args):
     polled = {'cloud': -1e9, 'heavy': -1e9, 'backlog': -1e9, 'askdue': -1e9, 'actions': -1e9, 'rc': -1e9, 'recycle': -1e9,
               'reports': -1e9, 'waits': -1e9, 'unshown': -1e9}
 
+    heavy = {'at': -1e9, 'state': None}
+
+    def heavy_state():
+        """The state of the machine queue, read at most once every HEAVY_POLL_S: `heavy-job` is a process, and slow on a
+        loaded machine."""
+        if time.monotonic() - heavy['at'] >= machine_queue.HEAVY_POLL_S:
+            heavy['state'] = providers.heavy_job_state()
+            heavy['at'] = time.monotonic()
+        return heavy['state']
+
     def machine_events(rows=None):
         """Cloud sessions of the project and its jobs in the machine queue, polled every few minutes and
         announced once per item (persisted), even when already true at the start of the wait."""
@@ -744,16 +755,27 @@ def wait_events(args):
             # waits that cannot end well in any session of the project (own subtree of each CLI process), once per
             # (wait, step) and again, a step higher, while the wait outlives its announcement
             polled['waits'] = time.monotonic()
+            watched, snap = [r for r in rows.values() if r['id'] not in excluded - {args.owner}], None
             try:
                 if not providers.pause_of(project.get('checkout')):
                     from . import waits   # lazily: the launch gate loads that module on its own
-                    out += waits.poll(project, args.owner, [r for r in rows.values() if r['id'] not in excluded - {args.owner}])
+                    snap = waits.snapshot()
+                    out += waits.poll(project, args.owner, watched, snap=snap)
+            except Exception:
+                util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+            try:
+                # each session reviews its own background work; here only the supervisor's own, what another session
+                # left without review, and a session whose own thread does nothing but wait
+                if snap is not None:
+                    from . import reviews, stalls
+                    out += reviews.poll(project, args.owner, watched, snap=snap, ask=heavy_state)
+                    out += stalls.poll(project, args.owner, watched, snap=snap, ask=heavy_state)
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
         if time.monotonic() - polled['heavy'] >= machine_queue.HEAVY_POLL_S:
             polled['heavy'] = time.monotonic()
             try:
-                out += machine_queue.heavy_events(project, providers.heavy_job_state())
+                out += machine_queue.heavy_events(project, heavy_state())
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
         return out
