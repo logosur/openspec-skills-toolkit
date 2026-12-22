@@ -18,9 +18,13 @@ notes:
     ledger) and `stack_admission` (a container start such as `ddev start` or `docker compose up` must go through `heavy-job run --kind stack`, which waits for `stack_need_pct` % of the RAM in the light pool).
   - >-
     The config piece also carries `session_scopes`, `session_process_names`, `session_memory_high` and `oom_avoid_mode` at
-    neutral values (no session scopes, no memory ceiling, mode `jobs`). The commands that read them
-    (`heavy-job session-scope` and the permanent oomd preference of mode `app`) are not installed yet, so today they
-    change nothing; `app-relaunch` already reads them and skips a step whose command is missing.
+    neutral values (no session scopes, no memory ceiling, mode `jobs`), so with the defaults nothing changes. With
+    `session_scopes` on, the SessionStart hook `session-scope` asks `heavy-job session-scope` to move each session's
+    wrapper, CLI and live descendants into a scope of their own (`session_memory_high`, a percentage of the RAM, sets
+    its soft ceiling); the hook prints nothing, always exits 0 and fails open. `heavy-job session-scope --reap`, run by
+    `sample` and by `app-relaunch` when the app is back, stops only the scopes it recorded whose app instance is gone.
+    With `oom_avoid_mode` `app`, the app and the desktop shell keep the oomd preference without a running job, but only
+    while no session process lives inside the app (`oom-avoid apply --app-only`, also run by `app-relaunch`).
   - >-
     cloud-tests acts only in a project that commits a .claude/cloud-tests.json recipe (its suites, their commands,
     optional preflight checks); everywhere else `check` says LOCAL and nothing changes. It launches cloud sessions
@@ -60,6 +64,7 @@ files:
   - {src: global/scripts/lib/heavy_job_wakes.py, dest: scripts/lib/heavy_job_wakes.py}
   - {src: global/scripts/lib/app_build_policy.py, dest: scripts/lib/app_build_policy.py}
   - {src: global/hooks/heavy-job-gate, dest: hooks/heavy-job-gate, mode: "0755"}
+  - {src: global/hooks/session-scope, dest: hooks/session-scope, mode: "0755"}
   - {src: global/rules/trabajos-pesados.md, dest: rules/trabajos-pesados.md}
   - {src: global/scripts/cloud-tests, dest: scripts/cloud-tests, mode: "0755"}
   - {src: global/scripts/lib/cloud_tests_kit.py, dest: scripts/lib/cloud_tests_kit.py}

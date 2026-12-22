@@ -177,3 +177,11 @@ class FreshTests(BatchHarness):
         self.assertEqual('handoff', verdict['rule'])
         self.assertEqual([], ledger.approved_unspent(now=NOW))
         self.assertTrue(handoff.protected([self.old]))
+
+    def test_in_flight_work_is_checked_again_before_transferring_ownership(self):
+        nonce = self.ticket()
+        self.app()
+        with patch.object(handoff, 'background_work', return_value=True), self.assertRaises(handoff.Refused):
+            handoff.accept(nonce, 'local_child', NOW + 2, self.cwd)
+        self.assertIn(self.old, handoff.lock.read_locks())
+        self.assertNotIn('to', handoff.read()[nonce])

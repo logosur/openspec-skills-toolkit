@@ -80,10 +80,24 @@ def record(session):
     return rec
 
 
+def background_work(sid, cli, cwd):
+    """Reuse the task-review inventory where installed. It filters out the toolkit's own watchers."""
+    import time
+    process = recycle.cli_record(sid)
+    if not process:
+        return False
+    try:
+        from . import reviews, stalls
+    except ImportError:
+        return bool(recycle.running_subagents(process))
+    tasks = reviews.tasks_of(cli, cwd, time.time(), stalls.Machine(ask=dict), {})
+    return bool(tasks) if tasks is not None else bool(recycle.running_subagents(process))
+
+
 def source(rec):
     sid, cwd = rec['sessionId'], os.path.realpath(rec['cwd'])
     require(providers.pause_of(cwd) is None and providers.fallback_of(project=cwd) is None, 'Proyecto en pausa o reserva.')
-    require(not recycle.running_subagents(recycle.cli_record(sid)), 'Subagentes en curso.')
+    require(not background_work(sid, rec['cliSessionId'], cwd), 'Trabajo en segundo plano en curso.')
     path, _ = transcripts.session_files(rec['cliSessionId'], cwd)
     require(not recycle.open_dialog(path), 'Hay una pregunta en curso.')
     roles = [(owner, field) for owner in lock.all_lock_files() for field, _, _ in titles.ROLES

@@ -3,7 +3,7 @@ import argparse
 import sys
 
 from . import (
-    actions, backlog, baton, brief, census, closable, closing, cloud, fairness, handoff, hook as hook_mod, integration,
+    actions, backlog, baton, brief, census, closable, closing, cloud, fairness, hook as hook_mod, integration,
     lint, lock as lock_mod, projects, rc, recycle, reports, revival, settings, subprojects, titles, unshown, usage_role,
     wake_next, watch, waits, watchdog, workmode,
 )
@@ -12,6 +12,8 @@ from . import (
 # ---------------------------------------------------------------- cli
 
 def build_parser():
+    from . import handoff
+
     parser = argparse.ArgumentParser(prog='supervisor-lock', description='One session supervisor per project.')
     sub = parser.add_subparsers(dest='cmd', required=True)
 
