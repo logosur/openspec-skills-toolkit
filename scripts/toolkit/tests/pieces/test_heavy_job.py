@@ -176,9 +176,9 @@ CLASSIFY_CASES = [
     ('npx vitest run -t "adds a user"', None),
     ('npx jest --testNamePattern foo', None),
     ('npx jest --findRelatedTests src/a.ts', None),
-    ('npx playwright test --grep @smoke', None),
-    ('npx playwright test e2e/login.spec.ts', None),
-    ('npx playwright test e2e/login.spec.ts:42', None),
+    ('npx playwright test --grep @smoke', 'browser'),
+    ('npx playwright test e2e/login.spec.ts', 'browser'),
+    ('npx playwright test e2e/login.spec.ts:42', 'browser'),
     ('npx playwright test --list', None),
     # stays heavy: forwarded arguments prove nothing, a runner with options only is a whole suite
     ('vendor/bin/phpunit "$@"', 'tests'),
@@ -1983,6 +1983,10 @@ class ScanCacheTest(unittest.TestCase):
         self.addCleanup(proc.wait)
         self.addCleanup(proc.kill)
         self.addCleanup(proc.stdin.close)
+        deadline = time.monotonic() + 20
+        while self.marker not in (HJ._argv_of(proc.pid) or []):      # Popen returns just before /proc shows the new argv
+            self.assertLess(time.monotonic(), deadline, 'the child never started')
+            time.sleep(0.02)
         self.pids.append(proc.pid)
         return proc
 
@@ -2031,7 +2035,7 @@ class ScanCacheTest(unittest.TestCase):
     def test_an_old_verdict_is_classified_again(self):
         self.child()
         HJ.scan_unwrapped()
-        later = time.monotonic() + 61
+        later = time.monotonic() + HJ.CLASSIFY_CACHE_TTL_S + 1
         with mock.patch.object(HJ.time, 'monotonic', return_value=later):
             HJ.scan_unwrapped()
         self.assertEqual(len(self.classified), 2, self.classified)

@@ -298,3 +298,24 @@ behaviors:
   tests:
   - scripts/toolkit/tests/test_installer.py::LibFirstTest::test_the_library_lands_before_its_script_and_its_hook
   - scripts/toolkit/tests/test_installer.py::LibFirstTest::test_a_library_installed_as_an_executable_is_still_first
+- id: HJ-SCAN-SHARED
+  statement: The waiters share one recent process scan and its verdicts, and each drops its own ancestors and what has ended.
+  since: dd49213b 2026-12-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_scan_share.py::SharedScanTest::test_a_recent_scan_is_reused_and_an_old_one_is_not
+  - scripts/toolkit/tests/pieces/test_heavy_job_scan_share.py::SharedScanTest::test_simultaneous_waiters_scan_once
+  - scripts/toolkit/tests/pieces/test_heavy_job_scan_share.py::SharedScanTest::test_a_reader_drops_its_ancestors_and_what_has_ended
+  - scripts/toolkit/tests/pieces/test_heavy_job_scan_share.py::SharedScanTest::test_verdicts_reach_a_new_process
+- id: HJ-CPU-ADMISSION
+  statement: A compile-and-test job waits while the CPU pressure is above its limit, off by default and with an escape; short jobs never wait for it.
+  since: dd49213b 2026-12-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_scan_share.py::CpuAdmissionTest::test_a_saturated_cpu_holds_a_test_job
+  - scripts/toolkit/tests/pieces/test_heavy_job_scan_share.py::CpuAdmissionTest::test_off_by_default_and_without_a_reading
+  - scripts/toolkit/tests/pieces/test_heavy_job_scan_share.py::CpuAdmissionTest::test_a_short_job_does_not_wait_for_the_cpu
+  - scripts/toolkit/tests/pieces/test_heavy_job_scan_share.py::CpuAdmissionTest::test_the_escape_starts_one_job
+- id: HJ-BROWSER-HEAVY
+  statement: A Playwright run that starts browsers is heavy even with one file, and fits the short lane.
+  since: dd49213b 2026-12-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_scan_share.py::BrowserTest::test_a_targeted_playwright_run_is_heavy_and_fits_the_short_lane

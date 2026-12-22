@@ -510,6 +510,7 @@ _COLLECT = None   # list: light test runs (runner, {path: test files}) found by 
 _FIND_APP = False  # True while `find_app_build` runs: only an app-build verdict stops the walk
 _FIND_STACK = False  # True while `find_stack_start` runs: only a stack verdict stops the walk, and container starts are seen
 _RESOLVE = 0      # depth of the package.json / Makefile resolutions in progress
+_RECIPE_FORMS = {}     # id of a recipe's list -> (the list, its comparable forms)
 _RECIPES = {}     # directory -> its cloud recipe's local commands (argv lists), cached for one process
 
 
@@ -801,6 +802,14 @@ def _comparable(argv):
     return [_base(argv[0])] + [os.path.normpath(a) if '/' in a and not a.startswith('-') else a for a in argv[1:]]
 
 
+def _recipe_forms(declared):
+    """The comparable forms of a recipe's commands, worked out once per recipe: a scan asks for each process."""
+    known = _RECIPE_FORMS.get(id(declared))
+    if known is None or known[0] is not declared:
+        known = _RECIPE_FORMS[id(declared)] = (declared, [_comparable(f) for argv in declared for f in _stages(argv)])
+    return known[1]
+
+
 def _declared_heavy(argv, stages=None):
     """('gate', ...) when this command is one of the local commands the project's cloud recipe declares.
 
@@ -815,8 +824,8 @@ def _declared_heavy(argv, stages=None):
     except OSError:
         return None
     mine = [_comparable(a) for a in (stages or []) + [argv]]
-    for cmd in declared:
-        if any(_comparable(form) in mine for form in _stages(cmd)):
+    for form in _recipe_forms(declared):
+        if form in mine:
             return ('gate', f'{" ".join(argv)} (el proyecto lo declara suite en local_commands de {RECIPE})')
     return None
 
@@ -1132,24 +1141,24 @@ def _check_phpunit(args):
 
 
 def _check_playwright(args):
+    """Every `playwright test` that runs something starts browsers: one spec file, a filter or a few files are `browser`
+    (heavy, but the short lane takes it); without a target, or with too many files, it is the suite (`e2e`)."""
     if any(a in ('--list', '--help', '-h', '--version') for a in args):
         return None
+    one = ('browser', 'playwright test con ficheros o filtro (abre navegadores; si dura menos de 5 min: heavy-job run '
+                      '--short)')
     if any(a in ('--grep', '-g') or a.startswith('--grep=') for a in args):
-        return None
+        return one
     operands = _positionals(args, PLAYWRIGHT_VALUE_OPTS)[1:]   # drop the `test` subcommand
     files = _explicit_files(operands, lambda a: a.endswith(('.ts', '.js', '.mjs', '.tsx')))
     for a in operands:
         spec = a.rsplit(':', 1)[0] if a.rsplit(':', 1)[-1].isdigit() else a    # file.spec.ts:42
         if spec.endswith(('.ts', '.js', '.mjs', '.tsx')):
-            hit = _too_many_files(files, 'playwright')
-            if not hit:
-                _note_light_run('playwright', files)
-            return hit
+            return _too_many_files(files, 'playwright') or one
         if _is_expansion(a):
-            return None
+            return one
     if _small_test_target(operands):
-        _note_light_run('playwright', _target_units(operands))
-        return None
+        return one
     return ('e2e', 'playwright test (suite e2e)')
 
 
