@@ -3504,6 +3504,7 @@ SESSION_SCOPE_RE = re.compile(r'^claude-session-[A-Za-z0-9_.-]+\.scope$')
 SESSION_SCOPE_TIMEOUT_S = 4.0       # the whole move; the hook that calls it has 5 s
 SESSION_SCOPE_LOCK_WAIT_S = 2.0
 SESSION_SCOPE_MAX_PIDS = 2000
+SESSION_SCOPE_ATTEMPTS = 4          # calls of one move: each one more only when a listed process vanished meanwhile
 
 
 def busctl_bin():
@@ -3597,15 +3598,35 @@ def proc_is_named(proc, names):
     return proc['exe'] in names or proc['argv0'] in names or proc.get('comm') in names
 
 
-def live_app_main(table, names=None):
-    """(pid, start) of the live app's main process: the newest process named in `app_process_names` without `--type=`
-    (the same rule as `app_cgroups`), or None."""
-    names = set(names or app_process_names())
-    mains = [pid for pid, p in table.items() if proc_is_named(p, names) and not p['typed']]
-    if not mains:
+def session_app_main(table, cli):
+    """(pid, start) of the app's main process `cli` runs under: its topmost live ancestor named in `app_process_names`
+    without `--type=`, or None. Read from the session's own ancestry and never as «the newest process of the app»: a second
+    launch of the app (a link, the dock) is newer for the second it lives, and a scope recorded under it would be stopped,
+    with its live session, as soon as it exits."""
+    names, found = set(app_process_names()), None
+    pid, seen = table[cli]['ppid'] if cli in table else 0, {cli}
+    while pid in table and pid not in seen:
+        seen.add(pid)
+        if proc_is_named(table[pid], names) and not table[pid]['typed']:
+            found = pid, table[pid]['start']
+        pid = table[pid]['ppid']
+    return found
+
+
+def proc_start_now(pid):
+    """The start time (ticks) of `pid` read now, 0 when that process is gone (no entry, or a zombie), or None when it cannot
+    be told: an entry that exists and cannot be read (no memory, no descriptors) is not a dead process."""
+    if not isinstance(pid, int):
         return None
-    pid = max(mains, key=lambda item: table[item]['start'])
-    return pid, table[pid]['start']
+    try:
+        with open(os.path.join(proc_root(), str(pid), 'stat'), 'rb') as handle:
+            stat = handle.read()
+        rest = stat[stat.rindex(b')') + 2:].split()
+        return 0 if rest[0] in (b'Z', b'X') else int(rest[19])
+    except (FileNotFoundError, ProcessLookupError):
+        return 0
+    except (OSError, ValueError, IndexError):
+        return None
 
 
 def session_scope_adopt(unit, pids, memory_high=None, timeout=None):
@@ -3690,6 +3711,7 @@ def session_scope_move(pid, session):
 
 def _session_scope_move(pid, session, settings):
     short = (session or 'unknown')[:12]
+    started = time.monotonic()
     root = user_service_cgroup()
     if not root:
         return 'noop'
@@ -3704,10 +3726,12 @@ def _session_scope_move(pid, session, settings):
     base = os.path.basename(rel)
     if base.startswith(SESSION_SCOPE_PREFIX) and base.endswith('.scope'):
         return 'noop'                      # resume, clear and compact fire again: already moved
+    main = session_app_main(table, cli)
     counted = {g['rel'] for g in app_cgroups(root, proc_root()) if g['role'] in ('main', 'helpers')}
-    if rel not in counted:
+    if main:                               # its own app's cgroup counts even while a second launch looks like the newest
+        counted.add(_cgroup_rel(table[main[0]]['cgroup'], root))
+    if not rel or rel not in counted:
         return 'noop'                      # a terminal session, the cloud, another tool: not the app's
-    main = live_app_main(table)
     if main is None:
         session_scope_log(f'failed session {short}: the app\'s main process was not found')
         return 'failed'
@@ -3716,7 +3740,6 @@ def _session_scope_move(pid, session, settings):
         chain = table[chain]['ppid']
         skip.add(chain)
     skip.discard(cli)
-    started = time.monotonic()
     ceiling = session_scope_ceiling(settings)
     with SessionScopeLock() as lock:
         if not lock.acquired:
@@ -3726,9 +3749,15 @@ def _session_scope_move(pid, session, settings):
         if any(r.get('cli_pid') == cli and r.get('cli_start') == table[cli]['start'] for r in records):
             return 'noop'                  # the move is asynchronous: /proc still shows the old cgroup for a moment
         unit = f'{SESSION_SCOPE_PREFIX}{re.sub(r"[^A-Za-z0-9_.-]", "-", short)}-{int(time.time())}.scope'
-        pids = session_scope_pids(table, cli, main[0], counted, root, skip)
         why = 'the user manager did not answer in time'
-        for attempt in (1, 2):
+        for _ in range(SESSION_SCOPE_ATTEMPTS):
+            # the same processes as in the table, alive this instant: one that ended fails the call, and a reused pid
+            # would bring a stranger into the scope
+            pids = [p for p in session_scope_pids(table, cli, main[0], counted, root, skip)
+                    if proc_start_now(p) == table[p]['start']]
+            if cli not in pids:
+                why = 'the CLI ended'
+                break
             left = session_scope_timeout() - (time.monotonic() - started)
             if left <= 0:
                 break
@@ -3740,14 +3769,14 @@ def _session_scope_move(pid, session, settings):
                 session_scope_save(records)
                 session_scope_log(f'moved session {short} cli={cli} pids={len(pids)} unit={unit}')
                 return 'moved'
-            # one pid that vanished fails the whole call and creates nothing: retry once with those that still exist
+            # one pid that vanished fails the whole call and creates nothing: the hooks that start with a session come and
+            # go, so it is tried again with those that still exist. With every pid alive the refusal is final.
+            if all(proc_start_now(p) == table[p]['start'] for p in pids):
+                break
             table = _app_proc_table(proc_root())
-            if attempt == 2 or cli not in table:
+            if cli not in table:
+                why = 'the CLI ended'
                 break
-            again = session_scope_pids(table, cli, main[0], counted, root, skip)
-            if len(again) >= len(pids):
-                break
-            pids = again
         session_scope_log(f'failed session {short}: {why}')
         return 'failed'
 
@@ -3817,7 +3846,7 @@ def session_scope_stop(unit, dry_run=False):
 
 def session_scope_reap(dry_run=False):
     """Design D3. Each recorded scope whose app instance is gone (the main process it recorded, by pid and start time, is
-    not alive: dead, or its pid reused) is stopped by its exact unit name; a record whose CLI is gone is forgotten without a stop
+    not alive: dead, or its pid reused) is stopped by its exact unit name, unless its CLI still runs under a live app; a record whose CLI is gone is forgotten without a stop
     (its scope goes away by itself once empty); a record with an odd unit name is dropped without a call. Only units this
     piece recorded are ever named, never a pattern, and an unreadable /proc stops nothing. Returns {'stopped', 'gone',
     'forgotten', 'dropped', 'failed'}, lists of unit names, or None when it could not take the lock."""
@@ -3831,16 +3860,22 @@ def session_scope_reap(dry_run=False):
         table = _app_proc_table(proc_root())
         if not records or not table:             # no /proc to read: «the app is gone» cannot be told from «unreadable»
             return done
-        keep = []
+        keep, changed = [], False
         for record in records:
             unit = record['unit']
             if not SESSION_SCOPE_RE.match(unit):
                 done['dropped'].append(unit)
                 continue
-            cli = table.get(record.get('cli_pid'))
-            cli_alive = bool(cli) and cli['start'] == record.get('cli_start')
-            app = table.get(record.get('app_main_pid'))      # the recorded main, whatever it is called now
-            same_app = bool(app) and app['start'] == record.get('app_main_start')
+            cli_pid = record.get('cli_pid')
+            cli_alive = proc_start_now(cli_pid) in (None, record.get('cli_start'))
+            # the recorded main, whatever it is called now. A stop kills a session, so «gone» is read again from its own
+            # entry, and one that exists but cannot be read (the machine is short of memory) counts as alive
+            app_start = proc_start_now(record.get('app_main_pid'))
+            same_app = app_start is None or app_start == record.get('app_main_start')
+            under = session_app_main(table, cli_pid) if cli_alive and not same_app else None
+            if under:      # the session still runs under a live app: the record named the wrong process, never a reason to stop
+                record = dict(record, app_main_pid=under[0], app_main_start=under[1])
+                same_app = changed = True
             if same_app:
                 if cli_alive:
                     keep.append(record)
@@ -3861,7 +3896,7 @@ def session_scope_reap(dry_run=False):
                                   + (' (the user manager no longer knows it)' if state == 'gone' else ''))
         for unit in done['forgotten'] if not dry_run else ():
             session_scope_log(f'forgot {unit}: its CLI is gone')
-        if not dry_run and len(keep) != len(records):
+        if not dry_run and (changed or len(keep) != len(records)):
             session_scope_save(keep)
     return done
 

@@ -125,8 +125,17 @@ and no machine, project, pid or account is named: the toolkit names none.
 - It records `{unit, session, cli_pid, cli_start, app_main_pid, app_main_start, created, memory_high, pids}` in
   `$HEAVY_JOB_DIR/session-scopes.json` (under its lock) and one log line; a failure is one log line and the session
   stays where it was (fail open). A second call before the move shows in `/proc` finds the record (same CLI pid and
-  start time) and does nothing. A pid that vanished between the read and the call makes the call fail whole, so it is
-  retried once with the processes that are still there.
+  start time) and does nothing. A pid that vanished between the read and the call makes the call fail whole. Several
+  `SessionStart` hooks come and go at that very moment, so the list is checked (pid and start time) right before each
+  call, and the call is repeated with what is left, up to four times and always inside the four seconds of the whole
+  move, only while a listed process vanished; a refusal with every process alive is final.
+- **Whose app it is:** `app_main_pid` is the topmost live ancestor of the CLI that is the app's main process, never «the
+  newest main process of the app» (the D1 rule, good enough for a measurement). A second launch (a link, the dock) is a
+  newer main process for the second it lives; recorded as the app, its exit would make D3 stop a live session. Found in
+  review, before the option was ever on.
+- **Known limit:** when the user manager accepts the call but answers after the time limit, the scope exists and has no
+  record: the session works, but `--list` does not show it and `--reap` never stops it. A child that a process forks
+  between the reading and the move also stays in the app's scope; what starts after the move inherits the new one.
 - **As built (task 2.1):** the wrapper is included only when it is the single process between the CLI and the app's main
   process (a deeper nest moves the CLI and its descendants only); the hook's own chain (the process that called, its
   shell) is never in the list, because it is short-lived and one missing pid fails the call; only processes that live in
@@ -154,6 +163,12 @@ and no machine, project, pid or account is named: the toolkit names none.
   keeps the record for the next pass and makes `--reap` exit 1; a failing reap never fails `sample`. An unreadable or
   empty `/proc` stops nothing, and a record with a unit name that is not `claude-session-….scope` is dropped without a
   call.
+- **A stop kills a session, so two checks come before it:** the recorded main process is read again from its own `/proc`
+  entry, and only a missing entry, a zombie or another start time means «gone» (an entry that exists and cannot be read,
+  as happens when memory is short, counts as alive); and a CLI whose own ancestry still reaches a live app is never
+  stopped: its record is corrected instead.
+- **What stops with a scope:** everything the session started without a scope of its own, a server other sessions share
+  included (F12: a browsing server outlived its app instance). Before this change such a server survived the app.
 - INFERENCE: this also frees the memory an oomd kill of the app would leave behind in orphans (F12), which would
   otherwise count against the relaunch's memory check (`app-relaunch` D13) and the wakes after it.
 

@@ -19,12 +19,12 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
   Archive the session and stop the scope by its exact name. Write what was done and seen to
   `evidence/feasibility.md`. Settles: D2 goes ahead (answers, tools work, processes stay in the scope) or stops here
   (the requirement «A session runs in a scope of its own» is withdrawn and D5 mode `app` with it).
-- [ ] 0.2 **H2 — what survives an app instance (read-only).** List the processes that live in a `leftover` cgroup today
+- [x] 0.2 **H2 — what survives an app instance (read-only).** List the processes that live in a `leftover` cgroup today
   (D1 rule, by hand with `/proc`) and their parents; at the next real app death, before `app-relaunch` reaps anything,
   list the session CLIs and MCP servers whose app main is gone. Write it to `evidence/feasibility.md`. Settles nothing
   blocking (D3 reaps either way); it records whether orphans are common.
-  Part 1 (today, read-only) done on 2026-12-20, in `evidence/feasibility.md`; part 2 waits for the next real death, so
-  the box stays open.
+  Part 1 done on 2026-12-20; part 2 on 2026-12-22, about forty-five minutes after a real oomd kill of the app, with
+  nothing reaped in between: no orphan. H2 itself stays a hypothesis (`evidence/feasibility.md`).
 - [x] 0.3 **The call and its properties on a throwaway tree.** Start `sh -c 'sleep 300 & sleep 300'` from the test,
   adopt both pids into `claude-session-probe-<epoch>.scope` in `app.slice` with `busctl --user call … StartTransientUnit`
   (`PIDs`, `Slice`, `MemoryHigh`, `CollectMode=inactive-or-failed`), read back `memory.high` and `/proc/<pid>/cgroup`,
@@ -55,7 +55,7 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 
 ## 2. Sessions in their own scopes (D2, D3, D4)
 
-- [ ] 2.1 `heavy-job session-scope --pid P --session ID` (walk to the CLI, include the wrapper, collect descendants,
+- [x] 2.1 `heavy-job session-scope --pid P --session ID` (walk to the CLI, include the wrapper, collect descendants,
   `StartTransientUnit` through `$HEAVY_JOB_BUSCTL`, record in `session-scopes.json`, fail open), `--list [--json]`;
   config `session_scopes`, `session_process_names`, `session_memory_high`.
   Check: new `test_heavy_job_session_scope.py` passes (moved with MCP children, idempotent, off, not in the app,
@@ -177,12 +177,12 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
 
 ## 12. Gates before merging
 
-- [ ] 12.1 `openspec validate app-survives-memory-pressure --strict` passes.
-- [ ] 12.2 `python3 -m unittest scripts/test_validate_toolkit.py`, `python3 scripts/validate-toolkit.py` and
+- [x] 12.1 `openspec validate app-survives-memory-pressure --strict` passes.
+- [x] 12.2 `python3 -m unittest scripts/test_validate_toolkit.py`, `python3 scripts/validate-toolkit.py` and
   `python3 scripts/privacy-check.py --staged --require-private` pass.
 - [ ] 12.3 `cloud-tests request --affected --ref <pushed branch>` green, cited with `cloud-tests result <run>`; the
   `full` suite too, since `global/` and a new hook are touched (`--suite full --why "new hook and global pieces"`).
-- [ ] 12.4 `python3 -m scripts.toolkit.behavior_check check --base origin/main` green on the machine.
+- [x] 12.4 `python3 -m scripts.toolkit.behavior_check check --base origin/main` green on the machine.
 
 ## 13. After the owner turns the options on (prod-verify)
 

@@ -43,6 +43,14 @@ if [ -f "$FAKE_DIR/vanish" ] && [ "$n" = 1 ]; then
   echo "Call failed: Failed to set unit properties: No such process" >&2
   exit 1
 fi
+if [ -f "$FAKE_DIR/vanish-each" ]; then
+  gone=$(sed -n "${n}p" "$FAKE_DIR/vanish-each")
+  if [ -n "$gone" ]; then
+    rm -rf "$gone"
+    echo "Call failed: Failed to set unit properties: No such process" >&2
+    exit 1
+  fi
+fi
 if [ -f "$FAKE_DIR/exit" ]; then echo "Call failed: refused" >&2; exit "$(cat "$FAKE_DIR/exit")"; fi
 echo 'o "/org/freedesktop/systemd1/job/1"'
 '''
@@ -278,6 +286,30 @@ class MoveTest(ScopeCase):
         self.assertEqual(self.busctl_calls(), [])
         self.assertEqual(self.records(), [])
 
+    def test_a_second_launch_from_inside_the_app_is_not_taken_for_the_sessions_app(self):
+        self.second_launch(MAIN)
+
+    def test_a_second_launch_in_a_scope_of_its_own_does_not_stop_the_move(self):
+        self.second_launch('app.slice/app-gnome-launch-4900.scope')
+
+    def second_launch(self, other):
+        # a link or the dock starts a second main process that lives a second: newer, but not the one the CLI runs under.
+        # Recorded as the app, its exit would make the next reap stop a live session
+        self.configure(session_scopes=True)
+        self.app_with_session()
+        if other != MAIN:
+            self.cgroup(other)
+        self.process(4900, other, 1, 6900, [BINARY, 'claude://open'], name='claude-desktop')
+        self.move()
+        [call] = self.busctl_calls()
+        self.assertEqual(self.pids_of(call), [5000, 5001, 5002, 5003])
+        [record] = self.records()
+        self.assertEqual((record['app_main_pid'], record['app_main_start']), (4242, 5000))
+        shutil.rmtree(os.path.join(self.proc, '4900'))
+        self.assertEqual(self.hj('session-scope', '--reap').returncode, 0)
+        self.assertEqual(self.systemctl_calls(), [])
+        self.assertEqual(len(self.records()), 1)
+
     def test_the_fakes_are_the_ones_called(self):
         self.configure(session_scopes=True)
         self.app_with_session()
@@ -357,6 +389,20 @@ class FailOpenTest(ScopeCase):
         self.assertEqual(self.pids_of(calls[0]), [5000, 5001, 5002, 5003])
         self.assertEqual(self.pids_of(calls[1]), [5000, 5001, 5002])
         self.assertEqual([r['unit'] for r in self.records()], [calls[1].split()[7]])
+
+    def test_hooks_that_come_and_go_are_retried_until_the_list_holds(self):
+        # several SessionStart hooks run at once: a process ends and another starts between the reading and the call
+        self.configure(session_scopes=True)
+        self.app_with_session()
+        self.process(5100, MAIN, 5001, 6100, ['python3', 'hook-a'], name='python3')
+        self.process(5101, MAIN, 5001, 6101, ['python3', 'hook-b'], name='python3')
+        self.write('fakes/vanish-each', f'{self.proc}/5100\n{self.proc}/5101\n')
+        out = self.move()
+        self.assertEqual((out.returncode, out.stdout), (0, ''), out.stderr)
+        calls = self.busctl_calls()
+        self.assertEqual([self.pids_of(c) for c in calls], [[5000, 5001, 5002, 5003, 5100, 5101],
+                                                            [5000, 5001, 5002, 5003, 5101], [5000, 5001, 5002, 5003]])
+        self.assertEqual(len(self.records()), 1)
 
     def test_a_missing_busctl_fails_open(self):
         self.configure(session_scopes=True)
@@ -490,6 +536,26 @@ class ReapTest(ReapFixtures):
         self.record('claude-session-aaa-1700000001.scope', 5001, LIVE_MAIN, 6500)   # same pid, another start time
         self.reap()
         self.assertEqual(self.systemctl_calls(), ['--user stop claude-session-aaa-1700000001.scope'])
+
+    def test_a_main_process_that_cannot_be_read_is_not_a_dead_one(self):
+        # short of memory or descriptors a read of /proc fails: the entry is there, so nothing is stopped
+        self.live_app()
+        self.record('claude-session-live-1700000100.scope', 5600, LIVE_MAIN, 7000, cli_start=7100)
+        stat = os.path.join(self.proc, str(LIVE_MAIN), 'stat')
+        os.remove(stat)
+        os.mkdir(stat)                                       # opening it fails with an error that is not «no such file»
+        self.assertEqual(self.reap().returncode, 0)
+        self.assertEqual(self.systemctl_calls(), [])
+        self.assertEqual(len(self.records()), 1)
+
+    def test_a_session_that_still_runs_under_a_live_app_is_never_stopped(self):
+        # the record names a main process that is gone, but the CLI's own ancestry reaches a live app: the record is wrong
+        self.live_app()
+        self.record('claude-session-live-1700000100.scope', 5600, OLD_MAIN, 5000, cli_start=7100)
+        self.assertEqual(self.reap().returncode, 0)
+        self.assertEqual(self.systemctl_calls(), [])
+        [record] = self.records()
+        self.assertEqual((record['app_main_pid'], record['app_main_start']), (LIVE_MAIN, 7000))
 
     def test_an_app_whose_binary_is_not_found_by_name_any_more_is_still_alive(self):
         # the recorded main process is there with the same start time: whatever it is called now, it is not gone

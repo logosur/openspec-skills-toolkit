@@ -94,7 +94,7 @@ a turn (this one was idle). Both stay open and are judged from the samples (D10)
 
 ## 0.5 — see `design.md` D7, «The claim window of a resume»
 
-## 0.2 — what lives in a `leftover` cgroup today (read-only; PART 1 of 2 DONE)
+## 0.2 — what lives in a `leftover` cgroup today (read-only; both parts DONE)
 
 D1 rule applied by hand with `/proc` (a process named `claude-desktop` by `exe` or `argv[0]`; role `main` for the cgroup
 that holds the process without `--type=`; every other cgroup that holds a descendant of that process is `helpers`).
@@ -126,6 +126,18 @@ named processes would never see it as part of the app.
   See the discrepancy list in the report of this change: D1 and the default of D12 need one sentence each.
 - Orphans after an app instance are therefore common but small: two cgroups, two processes, neither a session CLI.
 
-**Not done: PART 2.** «At the next real app death, before `app-relaunch` reaps anything, list the session CLIs and MCP
-servers whose app main is gone» needs a real death of the app and cannot be produced on purpose (no pressure is
-generated). It stays open until the next one; H2 stays a HYPOTHESIS.
+**PART 2 — after a real death of the app (2026-12-22, read-only).** systemd-oomd killed the app's main scope for memory
+pressure (the first candidate of 69, with the highest pressure and by far the largest scan count), and the app was back
+some three minutes later. The list was taken about forty-five minutes after the death, not in the minutes the app was
+missing; nothing had reaped anything in between, because no session scope was recorded.
+
+| Looked for | Found |
+|---|---|
+| cgroups of the dead instance (`app_cgroups()`: `leftover`) | none |
+| session CLIs whose app main is gone (reparented to the user manager) | none |
+| MCP servers of a session of the dead instance | none |
+
+**Reading.** With the sessions inside the app's scope, the kill takes every CLI and MCP server with it: no orphan was left
+to reap. The two orphans of part 1 came from ends of the app that were not such a kill. H2 is about a session that lives
+in a scope of its own, which did not exist yet, so it stays a HYPOTHESIS until a death with `session_scopes` on. A process
+that ended by itself within those forty-five minutes would not show here.
