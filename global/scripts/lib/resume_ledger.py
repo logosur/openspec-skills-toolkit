@@ -205,11 +205,20 @@ def _admit(source, targets, text, now, cfg, estimator, peek):
                         and (approval.get('expires') or 0) > now else None
                     approved_tokens = ((usable or {}).get('estimate') or {}).get('tokens') \
                         if isinstance((usable or {}).get('estimate'), dict) else None
-                    if usable is not None and isinstance(approved_tokens, (int, float)) \
+                    required = getattr(estimator, 'required_sonnet', None)
+                    if usable is not None and required is not None and (
+                            (usable.get('estimate') or {}).get('model') != required
+                            or not cost.confirmed_model(target, required)):
+                        verdict, reason, rule = WAIT, 'confirm Sonnet before resuming', 'model'
+                    elif usable is not None and isinstance(approved_tokens, (int, float)) \
                             and est['first_call']['tokens'] is not None \
                             and est['first_call']['tokens'] > cfg['reestimate_factor'] * approved_tokens:
                         verdict, reason, rule = WAIT, 'reestimate', 'reestimate'
                     elif usable is not None:
+                        if required:
+                            est = estimator.estimate(target, model=required, info=info)
+                            price = est['first_call']['price']
+                            pct = calibration.max_percent(price, account=account, windows=windows, now=now, cfg=cfg)
                         verdict, reason = GRANT, 'approval'
                         if not peek:
                             approval['spent_at'] = now

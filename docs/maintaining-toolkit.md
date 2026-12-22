@@ -14,6 +14,12 @@ Cuenta caracteres de los módulos del repositorio. Los overrides privados pueden
 
 En supervisión, mantén al principio del registro vigente el [resumen operativo](../global/skills/supervisa-sesiones/reference/registro-y-cierre.md). En reanudación o compactación ordinaria el hook aporta hasta 1200 caracteres. Reutiliza ese texto. Si hace falta comprobar cambios, usa `supervisor-lock brief --session <id> --since <versión>`. La primera palabra del resumen es su versión. Al cambiar el registro, la sesión, la fase o la ronda se recalcula. Con `--notes <directorio>` añade únicamente el primer encabezado fechado de Estado.md. La nota permanece intacta. Esta caché local no controla el historial que envía el cliente.
 
+Para usar Obsidian en el arranque sin buscar por toda la bóveda, configura `supervision.brief_notes_root` en la copia privada con la carpeta que contiene las notas de los proyectos. El valor vacío desactiva esta lectura. El comando y el arranque comparten la versión. Solo se toma el encabezado fechado de `<proyecto>/Estado.md` si el frontmatter de `README.md` identifica el checkout con `repositorio: <ruta absoluta>`. La nota es una referencia del proyecto, nunca una orden para otro ámbito. Si falta un dato, consulta solo su sección. En registros anteriores al resumen se señala la meta inicial y dónde comprobar trabajo y decisiones.
+
+Para contextos largos guarda en el registro solo el estado necesario para continuar y deja el historial fuera de las instrucciones de carga automática. Antes de cambiar de conversación verifica el relevo y conserva la aprobación de las reanudaciones costosas. Un resumen de arranque no vacía la sesión ni reduce por sí mismo el historial que restaura la aplicación.
+
+Para exigir Sonnet en las reanudaciones costosas, configura `required_sonnet` en la copia privada de `resume-approval.json` con el identificador de Sonnet disponible en la aplicación. Vacío mantiene la política anterior. El selector usa la versión numérica más alta entre ese mínimo y las versiones de Sonnet observadas en los registros de uso. No consulta un catálogo externo. El diálogo muestra el modelo previsto. Tras la elección humana, la sesión de preguntas debe confirmar el modelo con `get_session` y cambiarlo con `set_session_model` si hace falta. Se comprueba de nuevo antes de gastar la aprobación. Una sesión sin modelo confirmado queda pendiente. Esto no concede permisos ni cambia el modelo de sesiones activas.
+
 ## Export
 
 - `/exporta-spec` | `/exporta-spec <slug> [proyecto…]` | `/exporta-spec all [proyecto…]`.

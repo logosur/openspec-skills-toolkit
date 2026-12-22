@@ -7,9 +7,9 @@ import stat
 import tempfile
 from pathlib import Path
 
-from . import lock, projects, util
+from . import lock, projects, settings, util
 
-VERSION = 1
+VERSION = 2
 LIMIT = 1200
 SECTION = '## Resumen operativo'
 FIELDS = ('Objetivo', 'Responsable', 'Resultado', 'Evidencia', 'Pendiente', 'Siguiente')
@@ -36,7 +36,8 @@ def _summary(path):
     """Only explicit fields in the current record. Never excerpt an arbitrary log or a past objective."""
     fields = {}
     active = False
-    for line in _prefix(path, 16384):
+    lines = _prefix(path, 16384)
+    for line in lines:
         if line.startswith('## '):
             if active:
                 break
@@ -45,7 +46,58 @@ def _summary(path):
             name, _, value = line.removeprefix('- ').partition(':')
             if name in FIELDS and value.strip():
                 fields[name] = ' '.join(value.split())[:130]
-    return [f'{name}: {fields[name]}' for name in FIELDS if name in fields]
+    if fields:
+        return [f'{name}: {fields[name]}' for name in FIELDS if name in fields]
+    # Pre-summary records: label the original goal as historical. Never guess a next action from a log.
+    result = []
+    for n, line in enumerate(lines, 1):
+        if line.startswith('## Log de rondas') or len(result) >= 3:
+            break
+        if line == '## Meta (F0b)' and n < len(lines) and not lines[n].startswith('#'):
+            result.append('Meta inicial: ' + ' '.join(lines[n].split())[:130])
+        if line in ('## Trabajo en vuelo (§W)', '## Cola de decisiones'):
+            result.append(f'{line[3:]} · línea {n}')
+    return ['Registro anterior. Verifica el estado actual.', *result] if result else []
+
+
+def _registry(project, owner):
+    directory = Path(project['registry_dir']).resolve()
+    path = Path(owner.get('registry') or '')
+    if not path.is_absolute():
+        path = Path(project['checkout']) / path
+    if path.suffix != '.md':
+        return None
+    if path.parent.resolve() == directory:
+        return path
+    # Subproject migration leaves a link at the previous location in the parent directory.
+    # Only read the canonical regular file in this exact scope, never an arbitrary link target.
+    if project.get('subproject') and path.parent.resolve() == directory.parent and path.is_symlink():
+        target = directory / path.name
+        if path.readlink() in (Path(directory.name) / path.name, target):
+            return target
+    return None
+
+
+def _notes(project, explicit):
+    if explicit:
+        return Path(explicit).expanduser() / 'Estado.md', None
+    root = settings.CONFIG.get('brief_notes_root')
+    if not root:
+        return None, None
+    base = Path(root).expanduser()
+    if not base.is_absolute():
+        return None, None
+    directory = base / Path(project['checkout']).name
+    if directory.is_symlink():
+        return None, None
+    return directory / 'Estado.md', directory / 'README.md'
+
+
+def _matches(readme, checkout):
+    lines = _prefix(readme, 4096)
+    if not lines or lines[0] != '---' or '---' not in lines[1:]:
+        return False
+    return f'repositorio: {checkout}' in lines[1:lines.index('---', 1)]
 
 
 def _digest(value):
@@ -65,16 +117,11 @@ def _store(cache, token, text):
 
 def render(project, owner, notes=None, since=None):
     """Return a versioned summary. No vault discovery, transcript reads or calls to an agent."""
-    directory = Path(project['registry_dir']).resolve()
-    registry = Path(owner.get('registry') or '')
-    if not registry.is_absolute():
-        registry = Path(project['checkout']) / registry
-    if registry.parent.resolve() != directory or registry.suffix != '.md':
-        registry = None
-    status = Path(notes).expanduser() / 'Estado.md' if notes else None
+    registry = _registry(project, owner)
+    status, readme = _notes(project, notes)
     state = [owner.get(k) for k in ('session_id', 'phase', 'round', 'state')]
-    files = [_source(registry), _source(status)]
-    scope = _digest([project['key'], str(status)])
+    files = [_source(registry), _source(status), _source(readme)]
+    scope = _digest([project['key'], str(status), str(readme)])
     token = _digest([VERSION, scope, state, files])
     if since == token:
         return f'{token} sin cambios en el resumen'
@@ -97,14 +144,15 @@ def render(project, owner, notes=None, since=None):
     if files[1]:
         # Only the newest entry title. The body of a private note never enters the cache or the hook.
         try:
-            headings = _prefix(status, 4096)
+            matched = readme is None or (files[2] and _matches(readme, project['checkout']))
+            headings = _prefix(status, 4096) if matched else []
         except OSError:
             return '\n'.join(lines + ['Estado.md no disponible.'])[:LIMIT]
         title = next((line[3:] for line in headings if re.match(r'^## \d{4}-\d\d-\d\d\b', line)), '')
         if title:
-            lines.append('Estado.md · ' + title[:120])
+            lines.append('Estado.md del proyecto · ' + title[:120])
     result = '\n'.join(lines)[:LIMIT]
-    if files != [_source(registry), _source(status)]:
+    if files != [_source(registry), _source(status), _source(readme)]:
         return 'Registro o nota en edición. Vuelve a comprobar el resumen.'
     try:
         _store(cache, token, result)

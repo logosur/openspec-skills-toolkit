@@ -48,6 +48,7 @@ DEFAULTS = {
     # The «Pasarlas a Sonnet» path of the dialog (D5). It stays off until task 0.1 settles how a session that resumes
     # on another model behaves: off, the dialog offers approve and deny only and `answer --sonnet` is refused.
     'sonnet_path': False,
+    'required_sonnet': '',   # optional minimum installed Sonnet id for costly, approved wakes
 }
 # A project name or null: where a batch goes when its project has no questions session (used by the batch, group 4).
 FALLBACK_QUESTIONS_PROJECT = None
@@ -210,11 +211,12 @@ def price_of(model, prices):
     return None
 
 
-def price_tokens(tokens, weights, index):
+def price_tokens(tokens, weights, field):
     """The list price of `tokens` at one weight of a price entry, or None without prices."""
     if not weights or not isinstance(tokens, (int, float)):
         return None
-    return tokens * weights[index] / 1e6
+    from usage_watch.data import TOKENS
+    return tokens * weights[TOKENS.index(field)] / 1e6
 
 
 def _is_plan_model(model):
@@ -433,6 +435,25 @@ def fmt_pct(value):
 
 # ---------------------------------------------------------------- the estimate
 
+def latest_sonnet(floor, data):
+    """Highest numbered first-party Sonnet observed here, never a downgrade to a more recent old-model call."""
+    if not floor:
+        return None
+    def version(model):
+        match = re.fullmatch(r'claude-sonnet-([0-9]{1,3})-([0-9]{1,3})', model or '')
+        return tuple(map(int, match.groups())) if match else ()
+    if not version(floor):
+        return ''  # misconfigured: refuse to wake on an arbitrary model
+    models = {c['model'] for c in data.calls if isinstance(c.get('model'), str)} if data is not None else set()
+    return max(models | {floor}, key=version)
+
+
+def confirmed_model(target, required):
+    """Read the app's selected model, not the model of an old message or a price estimate."""
+    record = app_record_of(target)
+    return bool(required and record and not record.get('isArchived') and record.get('model') == required)
+
+
 class Estimator:
     """The estimates of one run: the usage-watch records are read and priced once, however many sessions are asked."""
 
@@ -442,6 +463,8 @@ class Estimator:
         self.data = None
         if usage_watch():
             self.data = usage_data_for(usage_config(), self.now)
+
+        self.required_sonnet = latest_sonnet(self.cfg.get('required_sonnet'), self.data)
 
     # -- records ------------------------------------------------------------
 
@@ -575,10 +598,10 @@ class Estimator:
             first_tokens, cold_tokens, price = None, None, None
         elif cache == 'cold':
             first_tokens, cold_tokens = context, context
-            price = price_tokens(context, weights, 2)   # a one-hour cache write
+            price = price_tokens(context, weights, 'cw1h')   # a one-hour cache write
         else:
             first_tokens, cold_tokens = context, 0
-            price = price_tokens(context, weights, 4)   # a cache read: a tenth of an input token per token
+            price = price_tokens(context, weights, 'cr')
         role = self._role_of(ids)
         typical = self.typical_turn(ids, role=role)
         unknown = context is None

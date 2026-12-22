@@ -17,6 +17,7 @@
   "dialog_presence_min": 0,
   "prior_approval_min": 0,
   "free_message_projects": [],
+  "brief_notes_root": "",
   "app_sessions_dir": "~/.config/Claude/claude-code-sessions",
   "message_exceptions": [],
   "config_session_dirs": [],
