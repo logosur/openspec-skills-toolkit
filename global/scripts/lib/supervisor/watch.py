@@ -557,6 +557,7 @@ def wait_events(args):
                 out[('NOWAKE', sid)] = line
         owner_row = rows.get(args.owner) if args.owner else None
         if owner_row and owner_row.get('cli'):
+            from . import reviews
             for path in transcripts.session_files(owner_row['cli'], owner_row['cwd'])[1]:
                 silent = transcripts.subagent_silent_age(path, now)
                 if silent is not None and silent > args.subagent_silent_after \
