@@ -41,6 +41,19 @@
       ]
     }
   ],
+  "PostToolUse": [
+    {
+      "matcher": "Agent|Task|Bash",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "~/.claude/hooks/task-review watch",
+          "asyncRewake": true,
+          "timeout": 86400
+        }
+      ]
+    }
+  ],
   "UserPromptSubmit": [
     {
       "hooks": [
@@ -71,6 +84,17 @@
           "type": "command",
           "command": "~/.claude/hooks/supervisor-stop-gate",
           "timeout": 10
+        },
+        {
+          "type": "command",
+          "command": "~/.claude/hooks/task-review gate",
+          "timeout": 15
+        },
+        {
+          "type": "command",
+          "command": "~/.claude/hooks/task-review watch",
+          "asyncRewake": true,
+          "timeout": 86400
         }
       ]
     }

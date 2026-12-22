@@ -715,9 +715,26 @@ def resolve_variable_targets(wait, pid, snap):
     return dict(wait, parts=parts, jobs=wait['jobs'] + found['jobs'], runs=wait['runs'] + found['runs']), unresolved
 
 
+def requesting(pid, snap):
+    """True while a `cloud-tests request` runs under the shell `pid`: the command has not reached its wait yet, and
+    stopping it would lose the run it is asking for."""
+    for child in snap.subtree(pid) - {pid}:
+        argv = (snap.procs.get(child) or {}).get('argv') or []
+        at = next((n for n, arg in enumerate(argv[:3]) if os.path.basename(arg) == 'cloud-tests'), None)
+        if at is not None:
+            rest = argv[at + 1:]
+            while rest and rest[0].startswith('-'):
+                rest = rest[2:] if rest[0] == '--repo' else rest[1:]
+            if rest[:1] == ['request']:
+                return True
+    return False
+
+
 def classify(wait, pid, env):
     """(class, proof) of a wait that runs as process `pid`, by the precedence of design D3."""
     snap, now = env.snap, env.now
+    if requesting(pid, snap):
+        return 'LIVE', 'todavía está pidiendo la ejecución en la nube: aún no ha empezado a esperar'
     wait, unresolved = resolve_variable_targets(wait, pid, snap)
     start = (snap.procs.get(pid) or {}).get('start')
     age = None if start is None else max(0, now - start)
@@ -1489,6 +1506,12 @@ def cmd_waits(args):
     if args.sent:
         return record_sent(key, args)
     rows = census.collect_sessions(project, False, {}, activity=True)
+    if args.agents:
+        from . import stalls
+        found = stalls.progress_lines([r for r in rows if not args.session or r['id'] == args.session], key, now)
+        print(json.dumps({'key': key, 'agents': found}, indent=2) if args.json else '\n'.join(
+            [a['line'] for a in found] + [f'agents: {len(found)} live in {key}']))
+        return 0
     records = compute(rows, now)
     for rec in records:
         if rec['dead']:

@@ -1,0 +1,16 @@
+piece: task-review
+dest: hooks/task-review
+kind: hook
+event: Stop
+config: supervision
+probes:
+  - name: a turn without background work ends silently
+    args: [gate]
+    stdin: {hook_event_name: Stop, session_id: probe-session, background_tasks: []}
+    exit: [0]
+    stdout: empty
+  - name: a call that launched nothing in the background arms no watcher
+    args: [watch]
+    stdin: {hook_event_name: PostToolUse, session_id: probe-session, tool_name: Bash, tool_input: {command: ls}}
+    exit: [0]
+    stdout: empty

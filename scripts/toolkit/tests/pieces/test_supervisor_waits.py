@@ -641,6 +641,16 @@ class ClassTest(WaitsBase):
         self.add_wait(101, 100, cmd, age=1500)
         self.assertEqual(self.classify(cmd)[0], 'JOB_DONE')
 
+    def test_a_live_request_before_the_wait_is_not_a_dead_wait(self):
+        cmd = (f'cloud-tests request --suite full --why "the only failure of {RUN_ID} was a race" | tee f; '
+               'R=$(grep -o "[0-9-]*" f | head -1); cloud-tests wait "$R" --timeout 4200')
+        self.set_cloud({RUN_ID: 'done'})
+        self.add_session(100)
+        self.add_wait(101, 100, cmd, age=1500)
+        self.assertEqual(self.classify(cmd)[0], 'JOB_DONE')          # nothing is being requested any more
+        self.add_proc(102, 101, ['python3', '/opt/scripts/cloud-tests', 'request', '--suite', 'full'], age=1500)
+        self.assertEqual(self.classify(cmd)[0], 'LIVE')
+
     def test_cloud_run_state_is_read_without_starting_cloud_tests(self):
         # review C1: `cloud-tests result` takes the ledger lock exclusively and may wait for a pump that holds it
         cmd = 'cloud-tests wait %s --timeout 900' % RUN_ID

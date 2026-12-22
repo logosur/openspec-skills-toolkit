@@ -1,0 +1,62 @@
+# What the supervision has to notice by itself. See README.md here.
+contract: supervision-signals
+summary: Background work is reviewed by the session that launched it, and the supervisor is only the backup.
+paths:
+- global/scripts/lib/supervisor/stalls.py
+- global/scripts/lib/supervisor/reviews.py
+- global/hooks/task-review
+behaviors:
+- id: SV-REVIEW-OWNER
+  statement: The session that launched a helper or a background command has to review it at 15 minutes and every 15 after,
+    whether or not it advanced; the supervisor is told nothing while that session attends.
+  since: eeb2b7c8 2026-12-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_the_review_reaches_the_session_at_fifteen_minutes_and_not_the_supervisor
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_an_agent_that_advances_is_reviewed_too_every_fifteen_minutes
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_an_attended_review_never_reaches_the_supervisor_and_is_due_again
+- id: SV-REVIEW-BACKUP
+  statement: A review left unattended for the grace reaches the supervisor once, addressed to that session.
+  since: eeb2b7c8 2026-12-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_an_unattended_review_reaches_the_supervisor_after_the_grace_once
+- id: SV-REVIEW-EXEMPT
+  statement: Only a test or a build that really runs is exempt; a queue is not, and a test repeated in a loop is not.
+  since: eeb2b7c8 2026-12-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_a_real_test_of_forty_minutes_asks_nothing_of_anybody
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_a_queue_is_not_a_test
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::HintTest::test_a_test_repeated_over_and_over_is_a_loop_not_a_long_test
+- id: SV-REVIEW-RECORD
+  statement: A review is recorded with what the task does, whether it was ordered, a verdict and what was done; empty,
+    generic or repeated text is refused.
+  since: eeb2b7c8 2026-12-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::RecordTest::test_a_record_needs_content
+- id: SV-REVIEW-HOOKS
+  statement: A background hook wakes the session, and a turn that ends with a review due or with live work and no watcher
+    is held a bounded number of times.
+  since: eeb2b7c8 2026-12-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::HookTest::test_the_watcher_wakes_the_session_and_there_is_only_one
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::HookTest::test_a_turn_with_a_review_due_is_held_and_bounded
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::HookTest::test_live_work_without_a_watcher_is_held_and_bounded
+- id: SV-WAITLOOP
+  statement: A session whose own thread only chains waits without progress is signalled once per episode, and a wait in the
+    heavy-job queue is named as such.
+  since: eeb2b7c8 2026-12-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_stalls.py::WatcherTest::test_a_session_that_only_waits_wakes_the_supervisor_once
+  - scripts/toolkit/tests/pieces/test_supervisor_stalls.py::StalledTest::test_a_queue_is_a_wait_and_is_named
+  - scripts/toolkit/tests/pieces/test_supervisor_stalls.py::StalledTest::test_a_new_episode_is_told_again
+- id: SV-WAITLOOP-QUIET
+  statement: A long test that really runs, a session that writes and one in a dialog are not signalled.
+  since: eeb2b7c8 2026-12-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_stalls.py::NoAlarmTest::test_a_long_test_that_really_runs
+  - scripts/toolkit/tests/pieces/test_supervisor_stalls.py::NoAlarmTest::test_a_session_that_writes_between_its_waits
+  - scripts/toolkit/tests/pieces/test_supervisor_stalls.py::NoAlarmTest::test_a_session_in_a_dialog
+- id: SV-AGENTS-PROGRESS
+  statement: "`waits --agents` gives the newest progress of every live helper."
+  since: eeb2b7c8 2026-12-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_stalls.py::WatcherTest::test_the_agents_listing_gives_the_last_progress

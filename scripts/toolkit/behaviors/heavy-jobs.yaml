@@ -319,3 +319,11 @@ behaviors:
   since: dd49213b 2026-12-22
   tests:
   - scripts/toolkit/tests/pieces/test_heavy_job_scan_share.py::BrowserTest::test_a_targeted_playwright_run_is_heavy_and_fits_the_short_lane
+- id: HJ-TIMEOUT-NOT-QUEUE
+  statement: A timeout around `heavy-job run`, also through a script, is denied because it counts the queue; a limit inside
+    the job, or a run with `--max-wait`, `--no-wait` or `--detach`, passes.
+  since: eeb2b7c8 2026-12-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_gate.py::TimedRunTest::test_a_timeout_around_the_run_is_denied_naming_where_it_goes
+  - scripts/toolkit/tests/pieces/test_heavy_job_gate.py::TimedRunTest::test_a_script_that_asks_for_the_slot_is_read
+  - scripts/toolkit/tests/pieces/test_heavy_job_gate.py::TimedRunTest::test_legitimate_timeouts_are_allowed
