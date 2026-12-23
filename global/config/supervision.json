@@ -45,6 +45,7 @@
   "task_review_min": 15,
   "task_review_grace_min": 10,
   "skill_reload_after_min": 15,
+  "skill_quiet_min": 0,
   "ask_due_after_h": 24,
   "ask_partial_batch_window_h": 12,
   "questions_session_titles": [

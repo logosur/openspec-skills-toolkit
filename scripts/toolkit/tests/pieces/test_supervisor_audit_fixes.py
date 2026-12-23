@@ -310,6 +310,18 @@ class ScriptOnlyReloadSplitTest(sl.TitlesBase):
         self.assertIsNone(proc.poll(), 'watcher exited before baseline was ready')
         return proc
 
+    def test_a_change_waits_until_the_text_has_been_quiet(self):
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            json.dump({'skill_quiet_min': 12}, fh)
+        with open(self.rule, 'w') as fh:
+            fh.write('# rule v2\n')
+        self.assertTrue(self.wait_once().startswith('TIMEOUT'), 'a text still being edited asked for a reload')
+        self.assertNotIn('en disco', self.stop_hook())
+        quiet = time.time() - 13 * 60
+        os.utime(self.rule, (quiet, quiet))
+        self.assertTrue(self.wait_once().startswith('SKILL_CHANGED'))
+        self.assertIn('en disco', self.stop_hook())
+
     def test_script_only_change_does_not_trigger_skill_changed_or_stop_reload_block(self):
         with open(self.watch_py, 'w') as fh:
             fh.write('# watch v2\n')
