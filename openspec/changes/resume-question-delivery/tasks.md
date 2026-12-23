@@ -7,4 +7,4 @@
 - [x] 4. End to end with the real command, planner and gate.
 - [x] 5. The prompt of the app task and the supervision reference.
 - [x] 6. A question lost when the app was closed is asked again, once per lost process, with tests.
-- [ ] 7. Full suite in the cloud.
+- [x] 7. Full suite in the cloud.

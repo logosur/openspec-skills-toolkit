@@ -7,4 +7,4 @@
 - [x] 5. `app_close_grace_min`, off by default, with tests.
 - [x] 6. Maintenance guide and contract probe.
 - [x] 7. Row of the optional pieces in the supervision skill's reference.
-- [ ] 8. Full suite in the cloud.
+- [x] 8. Full suite in the cloud.
