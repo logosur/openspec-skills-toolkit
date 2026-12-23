@@ -68,7 +68,7 @@ def price_of(model: str, prices: dict):
 
 
 class Data:
-    def __init__(self, cfg: dict, now_ts: float, records=None):
+    def __init__(self, cfg: dict, now_ts: float, records=None, app_records=None):
         self.cfg = cfg
         self.now = now_ts
         state_dir = C.path(cfg, 'state_dir')
@@ -78,7 +78,7 @@ class Data:
             if rec['ts'] <= now_ts:
                 self.turns[rec['id']] = rec
         self.sessions_meta = read_json(os.path.join(state_dir, 'sessions.json'), {})
-        self.info = attribution.sessions_info(cfg, self.sessions_meta)
+        self.info = attribution.sessions_info(cfg, self.sessions_meta, app_records)
         for turn in self.turns.values():
             if turn.get('origin') == 'human' and self.info.get(turn['session'], {}).get('routine'):
                 turn['origin'] = 'routine'

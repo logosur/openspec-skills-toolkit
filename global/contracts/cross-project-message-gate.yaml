@@ -22,6 +22,11 @@
 # the batch and the questions session where he decides); a grant is allow-resume-granted, a turn he drives
 # allow-resume-developer, the batch's own `[reanudación]` wake of a questions session allow-resume-questions. A ledger
 # that cannot be read refuses (action resume-approval-error). Every message while the piece is off is untouched.
+#
+# That `[reanudación]` wake crosses projects only as a plan (change resume-question-delivery): the exception
+# supervisor_revive lets it through for a `resume-question` entry of `supervisor-lock revive`, from a configuration session,
+# to that questions session, with the planned text and once per plan. Any other `[reanudación]` text keeps the
+# cross-project rule. The sender gate's own tests cover the planned send, whose digest and time a probe cannot write.
 piece: cross-project-message-gate
 dest: hooks/cross-project-message-gate
 kind: hook
@@ -44,6 +49,11 @@ probes:
     contains: '"ask"'
   - name: a marker alone opens nothing
     stdin: {tool_name: mcp__ccd_session_mgmt__send_message, session_id: probe, permission_mode: bypassPermissions, tool_input: {session_id: "eeeeeeee-3333-4333-8333-333333333333", message: "[recarga de skill] go"}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: a [reanudación] text nobody planned opens nothing
+    stdin: {tool_name: mcp__ccd_session_mgmt__send_message, session_id: probe, permission_mode: bypassPermissions, tool_input: {session_id: "eeeeeeee-3333-4333-8333-333333333333", message: "[reanudación] go"}}
     exit: [0]
     stdout: json
     contains: '"deny"'

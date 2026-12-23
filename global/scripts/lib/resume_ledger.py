@@ -12,8 +12,9 @@ approval younger than `approval_valid_min` whose estimate still holds (the estim
 when the wake is expensive by D4b — its cold first call writes `ask_from_tokens` tokens or more (0 asks for every
 stopped target, his first answer), its percent of a calibrated window reaches `ask_from_pct`, the cold first-call
 tokens let out below the threshold in the last `burst_window_min` minutes plus this one reach `burst_tokens`, or its
-cost is unknown — and `GRANT below threshold`, logged with its figure, otherwise. Exit 0 when every target was
-granted, 75 when any waits or was denied. There is no time-out that resumes anything.
+cost is unknown — and `GRANT below threshold`, logged with its figure, otherwise. With `app_close_grace_min` above 0 an
+expensive wake of what the app's own closing stopped is a `GRANT` too, once per closure (`_app_closure`). Exit 0 when
+every target was granted, 75 when any waits or was denied. There is no time-out that resumes anything.
 """
 from __future__ import annotations
 
@@ -116,7 +117,8 @@ def record_decision(target, decision, batch=None, estimate=None, at=None, cfg=No
 def _burst_sum(account, now, cfg, decision_rows, skip=None, this_call=()):
     """The cold first-call tokens of the wakes let out below the threshold in the last `burst_window_min` minutes on
     `account` (every account when it cannot be told): {tokens, count}. D4b rule 3: a warm wake adds nothing, a target
-    counts once however often it was asked about, and a look adds nothing.
+    counts once however often it was asked about, and a look adds nothing. A wake let out because the app's closing
+    stopped it counts as well: nobody was asked about it either.
 
     What counts is what was let out. A row logged by a `peek` is a look: the waker that delivers through a message
     asks again at the send, and that second ask, which is not a peek, is the wake and writes its own row. The rows of
@@ -127,7 +129,9 @@ def _burst_sum(account, now, cfg, decision_rows, skip=None, this_call=()):
     out = {}
     rows = [(row, False) for row in decision_rows] + [(row, True) for row in this_call]
     for row, mine in rows:
-        if row.get('verdict') != BELOW or not isinstance(row.get('at'), (int, float)) or row['at'] <= floor:
+        if row.get('verdict') != BELOW and not row.get('app_closed'):
+            continue
+        if not isinstance(row.get('at'), (int, float)) or row['at'] <= floor:
             continue
         if row.get('peek') and not mine:
             continue
@@ -154,6 +158,38 @@ def expensive(est, cfg, pct, burst):
         return 'burst', (f"varias reanudaciones seguidas: {burst['count']} en {int(cfg['burst_window_min'])} min, "
                          f"{cost.fmt_tokens(burst['tokens'])} en total")
     return None, ''
+
+
+def _last_run(info):
+    """Epoch of the last time the session did something: its newest recorded call or the newest message of its
+    transcript, or None. Not `last_activity`: the app writes to the transcript of a session that does nothing."""
+    stamps = [cost.last_call_ts(info['ids'])]
+    transcripts = cost.supervisor_module('transcripts')
+    for cli in (one for one in info['ids'] if not one.startswith('local_')):
+        path, _ = transcripts.session_files(cli, info.get('cwd'))
+        if path:
+            stamps += [rec['_ts'] for rec in transcripts.conv_records(path)[-1:]]
+    return max((ts for ts in stamps if ts), default=None)
+
+
+def _app_closure(target, info, now, cfg, decision_rows):
+    """When the app closed (epoch), if that is what stopped this session and `app_close_grace_min` lets it resume without
+    asking: it was in use within that many minutes before the app closed, it has not run since the app came back, and no
+    wake went out for that closing yet. None in any other case, and when the closing or the last use is not known."""
+    grace = float(cfg['app_close_grace_min']) * 60
+    if grace <= 0:
+        return None
+    try:
+        last = _last_run(info)
+        closures = cost.scoped('app', ('closures', now), lambda: cost.supervisor_module('app_death').closures(now))
+    except Exception:
+        return None
+    for closed, back in reversed(closures if last is not None else []):
+        if closed - grace <= last < back:
+            spent = any(row.get('target') == target and row.get('app_closed') and not row.get('peek')
+                        and row.get('at', 0) >= closed for row in decision_rows)
+            return None if spent else closed
+    return None
 
 
 def admit(source, targets, text=None, now=None, cfg=None, estimator=None, peek=False):
@@ -191,7 +227,7 @@ def _admit(source, targets, text, now, cfg, estimator, peek):
             est = estimator.estimate(target, info=info)
             price = est['first_call']['price']
             pct = calibration.max_percent(price, account=account, windows=windows, now=now, cfg=cfg)
-            verdict, reason, rule, burst = GRANT, 'not-stopped', None, None
+            verdict, reason, rule, burst, app_closed = GRANT, 'not-stopped', None, None, None
             if info['stopped']:
                 denial = _newest_entry(approvals, target, 'deny')
                 if denial is not None and (denial.get('at') or 0) > (info.get('event') or 0):
@@ -225,13 +261,19 @@ def _admit(source, targets, text, now, cfg, estimator, peek):
                     else:
                         burst = _burst_sum(account, now, cfg, decision_rows, skip=target, this_call=this_call)
                         rule, why = expensive(est, cfg, pct, burst)
-                        if rule is not None:
+                        if rule not in (None, 'unknown'):
+                            app_closed = _app_closure(target, info, now, cfg, decision_rows)
+                        if app_closed is not None:
+                            verdict, reason, rule = GRANT, 'the app closed while it was in use', None
+                        elif rule is not None:
                             verdict, reason = WAIT, why
                         else:
                             verdict, reason = BELOW, 'below threshold'
             row = {'at': now, 'target': target, 'verdict': verdict, 'reason': reason, 'source': source,
                    'tokens': est['first_call']['tokens'], 'cold_tokens': est['cold_tokens'], 'price': price,
-                   'pct': pct, 'account': account, 'project': est['project']}
+                   'pct': pct, 'account': account, 'project': est['project'], 'figure_from': est['source']}
+            if app_closed is not None:
+                row['app_closed'] = app_closed
             if peek:
                 row['peek'] = True
             _log_decision(row)
@@ -254,7 +296,7 @@ def _admit(source, targets, text, now, cfg, estimator, peek):
                 pending.pop(target, None)
             results.append({'target': target, 'verdict': verdict, 'reason': reason, 'rule': rule,
                             'tokens': est['first_call']['tokens'], 'cold_tokens': est['cold_tokens'],
-                            'price': price, 'pct': pct, 'project': est['project']})
+                            'price': price, 'pct': pct, 'project': est['project'], 'figure_from': est['source']})
         _write_json('pending.json', pending)
         _write_json('approvals.json', approvals)
     return {'enabled': True, 'results': results}

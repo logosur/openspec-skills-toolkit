@@ -19,6 +19,13 @@ probes:
     exit: [0]
     stdout: json
     contains: '"verdict": "GRANT"'
+  - name: with the piece and the app-closing option on, a session nobody knows still waits
+    args: [admit, --source, probe, --peek, --target, local_probe, --json]
+    config_json: {enabled: true, app_close_grace_min: 30, notify: false}
+    env: {RESUME_APPROVAL_STATE: "{dir}/state"}
+    exit: [75]
+    stdout: json
+    contains: ['"rule": "unknown"', '"figure_from": null']
   - name: calibrate --show without readings says so
     args: [calibrate, --show]
     exit: [0]

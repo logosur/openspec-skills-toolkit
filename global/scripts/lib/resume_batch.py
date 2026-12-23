@@ -11,6 +11,11 @@ The questions session of the project is found among the app records (a questions
 project without one uses `fallback_questions_project` (a project name, machine configuration); without either, nothing
 is lost: the batch stays in `resume-approval list` and the desktop notification says so.
 
+The wake owed to a questions session is delivered by the app task that revives supervisors: `supervisor-lock revive`
+reads `refreshed_wakes` (the owed wakes that still have something to decide, after asking the ledger again) and names
+the session; the supervisor of the project cannot be the only messenger, because it is often one of the sessions that
+wait for the answer. A project has one open batch: any other one left open is merged into it, and its id keeps working.
+
 `dialog` builds the readable text of the developer's dialog from fresh estimates, and `answer` records his choice per
 session (`resume_ledger.record_decision`) and takes the answered sessions off the pending list. The «Pasarlas a
 Sonnet» path is behind the `sonnet_path` switch of the piece (off): until it is on the dialog does not offer it and
@@ -36,9 +41,14 @@ NOTIFY_TITLE = 'Reanudaciones esperando tu visto bueno'
 
 # ---------------------------------------------------------------- the ask-queue
 
+CALLER_ENV = ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CLAUDE_CODE_HOST_SESSION_ID')
+
+
 def _ask_queue(*args):
     """(returncode, stdout) of one `ask-queue` command, or None when it is not installed or disabled
-    ($ASK_QUEUE_BIN, empty: off). The queue is the piece's only way to reach the developer."""
+    ($ASK_QUEUE_BIN, empty: off). The queue is the piece's only way to reach the developer. The command does not see
+    which session runs it: the queue files an item under its caller's subproject, and a batch belongs to the whole
+    project, so with the caller in sight each subproject's session would open a batch of its own."""
     path = os.environ.get('ASK_QUEUE_BIN')
     if path is not None and not path.strip():
         return None
@@ -47,7 +57,8 @@ def _ask_queue(*args):
         return None
     try:
         done = subprocess.run([sys.executable, path, *args], capture_output=True, text=True, timeout=30,
-                              stdin=subprocess.DEVNULL)
+                              stdin=subprocess.DEVNULL,
+                              env={k: v for k, v in os.environ.items() if k not in CALLER_ENV})
     except (OSError, subprocess.SubprocessError):
         return None
     return done.returncode, done.stdout.strip()
@@ -163,7 +174,58 @@ def open_batches(batches=None):
 
 
 def _open_for(batches, project):
-    return next(((bid, b) for bid, b in open_batches(batches).items() if b.get('project') == project), (None, None))
+    """{id: batch} of the open batches of one project, the oldest first: one, or several left by an older version."""
+    return dict(sorted(((bid, b) for bid, b in open_batches(batches).items() if b.get('project') == project),
+                       key=lambda pair: (pair[1].get('created') or 0, pair[0])))
+
+
+def _askers(batch):
+    """The ids of the questions sessions of a batch. One of them may be a stopped session of the batch itself: it asks
+    the question, so it is never news and never the thing left to decide."""
+    return {i for s in batch.get('questions_sessions') or [] for i in (s.get('local'), s.get('cli')) if i}
+
+
+def _delivered(batch):
+    return (batch.get('wake') or {}).get('delivered_at')
+
+
+def _wake(project, batch, now):
+    """The wake owed to the questions session of a batch, or None when it has none."""
+    if not batch.get('questions_sessions'):
+        return None
+    return {'session': batch['questions_sessions'][0]['local'],
+            'text': f"{WAKE_PREFIX} hay una tanda de reanudaciones de {project} que decidir: "
+                    f"`~/.claude/scripts/resume-approval show {batch['id']} --dialog`.",
+            'requested_at': now, 'delivered_at': None}
+
+
+def _readdress(project, batch, sessions, now):
+    """Owe the wake to a questions session that still exists: the one a batch was opened for may have been archived and
+    replaced since, and a batch opened without any may have one now. Without a readable answer nothing changes."""
+    current = {s['local'] for s in sessions}
+    if not sessions or (batch.get('wake') or {}).get('session') in current:
+        return
+    batch['questions_sessions'] = sessions
+    batch['wake'] = _wake(project, batch, now)
+
+
+def _merge(batches, mine, keep, now):
+    """Close every open batch of a project except `keep`: its sessions are in that one, and must be asked about once."""
+    for bid, batch in mine.items():
+        if bid != keep:
+            if batch.get('cwd'):
+                _ask_queue('close', bid, '--note', f'merged into {keep}')
+            batch.update(status='closed', merged_into=keep, updated=now)
+
+
+def current_id(batch_id):
+    """The batch that stands for `batch_id` now: itself, or the one it was merged into (a message already sent names
+    the old id)."""
+    batches, seen = _batches(), set()
+    while batch_id not in seen and isinstance(batches.get(batch_id), dict) and batches[batch_id].get('merged_into'):
+        seen.add(batch_id)
+        batch_id = batches[batch_id]['merged_into']
+    return batch_id
 
 
 UNRESOLVED_FILE = 'unresolved.json'
@@ -247,16 +309,14 @@ def sync(now=None, cfg=None):
     for project in sorted(set(by_project) | {b.get('project') for b in open_batches(batches).values()}):
         entries = by_project.get(project, [])
         targets = sorted(e['target'] for e in entries)
-        bid, batch = _open_for(batches, project)
-        cwd = (entries[0].get('cwd') if entries else None) or (batch or {}).get('cwd')
-        if batch is not None and cwd:
-            item = _item(cwd, bid)
+        mine = _open_for(batches, project)
+        cwd = (entries[0].get('cwd') if entries else None) or next((b['cwd'] for b in mine.values() if b.get('cwd')), None)
+        for bid in list(mine):
+            item = _item(cwd, bid) if cwd else None
             if item is not None and item.get('status') not in ('open', 'asked'):
-                batch['status'] = 'answered'
-                batch['updated'] = now
-                bid, batch = None, None
+                mine.pop(bid).update(status='answered', updated=now)
         if not entries:
-            if batch is not None:
+            for bid, batch in mine.items():
                 if cwd:
                     _ask_queue('close', bid, '--note', 'nothing is waiting for approval any more')
                 batch['status'] = 'closed'
@@ -280,25 +340,35 @@ def sync(now=None, cfg=None):
             report.append({'id': None, 'project': project, 'targets': targets, 'status': 'unqueued', 'new': False,
                            'queued': False})
             continue
-        grown = batch is None or bool(set(targets) - set(batch.get('targets') or []))
-        if batch is None or item_id != bid:
-            sessions = questions_sessions(project, cfg)
+        sessions = questions_sessions(project, cfg)
+        known = {t for b in mine.values() for t in b.get('targets') or []}
+        told = {t for b in mine.values() if _delivered(b) for t in b.get('targets') or []}
+        batch = mine.get(item_id)
+        if batch is None:
             batch = {'id': item_id, 'project': project, 'cwd': cwd, 'item': item_id, 'status': 'open',
                      'created': now, 'questions_sessions': sessions, 'notified_at': None, 'wake': None}
             batches[item_id] = batch
-            bid = item_id
+        news = set(targets) - _askers(batch)
+        grown = not mine or bool(news - known)
+        if grown or item_id not in mine or (_delivered(batch) and news - told):
+            batch['wake'] = _wake(project, batch, now)
+        if batch['wake'] and not _delivered(batch) and news and not news - told:
+            # it already knows them all, by the id of a batch that is merged here
+            batch['wake']['delivered_at'] = max(_delivered(b) or 0 for b in mine.values())
+        _readdress(project, batch, sessions, now)
+        _merge(batches, mine, item_id, now)
         batch.update(targets=targets, updated=now)
         if grown:
-            batch['wake'] = ({'session': batch['questions_sessions'][0]['local'],
-                              'text': f"{WAKE_PREFIX} hay una tanda de reanudaciones de {project} que decidir: "
-                                      f"`~/.claude/scripts/resume-approval show {item_id} --dialog`.",
-                              'requested_at': now, 'delivered_at': None}
-                             if batch.get('questions_sessions') else None)
             notices.append((project, item_id, view, bool(batch.get('questions_sessions'))))
-        report.append({'id': bid, 'project': project, 'targets': targets, 'status': 'open', 'new': grown,
+        report.append({'id': item_id, 'project': project, 'targets': targets, 'status': 'open', 'new': grown,
                        'queued': True})
     with ledger._lock():
         stored = _batches()
+        for bid, batch in batches.items():   # a wake recorded as delivered while this pass was counting stays delivered
+            wake, now_stored = batch.get('wake'), (stored.get(bid) or {}).get('wake')
+            if wake and now_stored and now_stored.get('delivered_at') \
+                    and (now_stored['session'], now_stored['requested_at']) == (wake['session'], wake['requested_at']):
+                wake['delivered_at'] = now_stored['delivered_at']
         stored.update(batches)
         ledger._write_json('batches.json', stored)
     _note_unresolved(unresolved, now, cfg)
@@ -336,21 +406,43 @@ def tick_lines(now=None, cfg=None):
     result = sync_quiet(now=now, cfg=cfg)
     if not result or not result['enabled']:
         return []
-    lines = []
-    for bid, batch in sorted(open_batches().items()):
-        wake = batch.get('wake')
-        if isinstance(wake, dict) and not wake.get('delivered_at'):
-            lines.append(f"RESUME-WAKE {bid} {wake['session']} | {wake['text']}")
-    return lines
+    return [f"RESUME-WAKE {w['batch']} {w['session']} | {w['text']}" for w in pending_wakes()]
 
 
-def pending_wakes():
-    return [dict(b['wake'], batch=bid) for bid, b in sorted(open_batches().items())
-            if isinstance(b.get('wake'), dict) and not b['wake'].get('delivered_at')]
+def pending_wakes(delivered=False):
+    """The wakes owed: [{session, text, requested_at, delivered_at, batch, project, cwd}]. A batch whose only stopped
+    session is the one that would ask has nothing to decide, and owes none. With `delivered`, also those already
+    delivered whose batch is still open: `revive` looks whether their dialog was lost with its process."""
+    return [dict(b['wake'], batch=bid, project=b.get('project'), cwd=b.get('cwd'))
+            for bid, b in sorted(open_batches().items())
+            if isinstance(b.get('wake'), dict) and (delivered or not _delivered(b)) and set(b.get('targets') or []) - _askers(b)]
+
+
+def refreshed_wakes(batch_ids, now=None, cfg=None, delivered=False):
+    """The wakes still owed for `batch_ids` once the ledger has judged their sessions again, each as the waker that
+    asked for it: a session that is back at work, or that no longer costs enough to need his yes, leaves its batch, and
+    `sync` closes a batch that is left empty. Only looks: no approval is spent, and the stored texts are kept.
+    `delivered` as in `pending_wakes`."""
+    cfg = cfg if cfg is not None else cost.load()
+    if not cfg['enabled']:
+        return []
+    now = cost.now_of(now)
+    wanted = {current_id(b) for b in batch_ids}
+    targets = {t for bid, b in open_batches().items() if bid in wanted for t in b.get('targets') or []}
+    by_source = {}
+    for target, entry in sorted(ledger.pending().items()):
+        if target in targets and isinstance(entry, dict):
+            by_source.setdefault(entry.get('source') or 'revive', []).append(target)
+    for source, ids in sorted(by_source.items()):
+        ledger.admit(source, ids, now=now, cfg=cfg, peek=True)
+    sync(now=now, cfg=cfg)
+    wanted = {current_id(b) for b in wanted}
+    return [w for w in pending_wakes(delivered) if w['batch'] in wanted]
 
 
 def wake_done(batch_id, now=None):
     now = cost.now_of(now)
+    batch_id = current_id(batch_id)
     with ledger._lock():
         stored = _batches()
         batch = stored.get(batch_id)
@@ -385,9 +477,29 @@ def _row_line(row):
             f"{cost.fmt_tokens(row['first_call']['tokens'])}{typical}, ≈ {cost.fmt_price(row['sum']['price'])}{pct}")
 
 
+NOTHING_LEFT = 'Ya no hay nada que decidir sobre las sesiones paradas de «{project}»: no le preguntes nada.'
+
+
 def find_batch(batch_id):
     batch = _batches().get(batch_id)
     return batch if isinstance(batch, dict) else None
+
+
+def _leave_awake(targets, now):
+    """The pending ones of `targets` that are still stopped. One that runs again leaves the pending list for good: above
+    all the questions session itself, which was on it while it slept and is now the one that asks."""
+    stopped = cost.supervisor_module('stopped')
+    caller = {os.environ.get(name) for name in CALLER_ENV} - {None, ''}
+    rows = list(stopped.cold_wake.registry_rows())
+    pending = ledger.pending()
+    awake = []
+    for target in [t for t in targets if t in pending]:
+        info = stopped.stopped_info(target, rows=rows, now=now)
+        if not info['stopped'] or caller & {target, *info['ids']}:
+            awake.append(target)
+    if awake:
+        ledger.forget_pending(awake)
+    return [t for t in targets if t in pending and t not in awake]
 
 
 def dialog(batch_id, now=None, cfg=None):
@@ -396,11 +508,15 @@ def dialog(batch_id, now=None, cfg=None):
     question; `groups` the sessions of «Elegir cuáles», at most four per question, most expensive first."""
     cfg = cfg if cfg is not None else cost.load()
     now = cost.now_of(now)
+    batch_id = current_id(batch_id)
     batch = find_batch(batch_id)
     if batch is None:
         raise KeyError(batch_id)
+    targets = _leave_awake(batch.get('targets') or [], now)
+    if not targets:
+        return {'batch': batch_id, 'project': batch['project'], 'text': NOTHING_LEFT.format(project=batch['project']),
+                'choices': [], 'groups': [], 'sonnet': None, 'required_model': None, 'sessions': []}
     pending = ledger.pending()
-    targets = [t for t in batch.get('targets') or [] if t in pending]
     titles = {t: (pending[t] or {}).get('title') for t in targets}
     view = figures(targets, now, cfg)
     for row in view['rows']:
@@ -455,6 +571,7 @@ def answer(batch_id, approve=(), deny=(), sonnet=(), now=None, cfg=None):
     left. Returns {'approved', 'denied', 'sonnet', 'left'}."""
     cfg = cfg if cfg is not None else cost.load()
     now = cost.now_of(now)
+    batch_id = current_id(batch_id)
     batch = find_batch(batch_id)
     if batch is None or batch.get('status') != 'open':
         raise AnswerError(f'no open batch {batch_id}')

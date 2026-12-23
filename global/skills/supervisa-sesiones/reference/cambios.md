@@ -16,6 +16,15 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-23: al reabrir la app, la pregunta de reanudación llega sola
+
+1. Solo con la pieza `resume-approval` encendida. Relee en `f5-decisiones.md` «Reanudaciones caras: el lote de un
+   proyecto». Motivo: tras cerrarse la app, las supervisoras esperaban una aprobación que nadie llegaba a preguntar,
+   porque el aviso lo tenía que entregar la propia supervisora parada.
+2. Ya no envías tú el texto `[reanudación]` de una línea `RESUME-WAKE` ni ejecutas `resume-approval wake --done`: lo
+   entrega la tarea `reanimar-supervisoras`. Si lo envías también tú, la pregunta sale dos veces. Esto sustituye al punto 2
+   de la entrada del 2026-12-21 sobre reanudar una sesión parada cara.
+
 ## 2026-12-22: cada sesión revisa a los 15 min las tareas en segundo plano que lanza
 
 1. Lee en `vigilancia.md` «Revisión de tareas en segundo plano», las filas `TASKREVIEW`, `REVIEWLATE` y `WAITLOOP` y, en
@@ -48,8 +57,8 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
 1. Relee en `f5-decisiones.md` la sección «Reanudaciones caras: el lote de un proyecto» y en `piezas-opcionales.md` la
    fila «Aprobación de reanudaciones caras». Motivo: despertar de golpe muchas sesiones paradas gastó una parte grande del
    límite de uso de una cuenta; ahora lo que cuesta mucho espera su aprobación y lo barato sale solo.
-2. Solo con la pieza `resume-approval` encendida: no despiertes a mano una sesión parada que espere, entrega a la sesión
-   de preguntas el texto `[reanudación]` de una línea `RESUME-WAKE` y después `resume-approval wake --done <lote>`. Con la
+2. Solo con la pieza `resume-approval` encendida: no despiertes a mano una sesión parada que espere ni busques
+   otro camino: la pregunta la entrega la tarea `reanimar-supervisoras`. Con la
    pieza apagada, nada cambia.
 
 ## 2026-12-21: arrancar un stack de contenedores y saber por qué murió la app
