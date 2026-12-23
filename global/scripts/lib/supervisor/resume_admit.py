@@ -31,6 +31,7 @@ TIMEOUT_S = 30
 ERROR_REASON = 'resume-approval-error'
 BACKOFF_S = 120          # a target that just timed out is not asked again with the same timeout for this long
 BACKOFF_FILE = 'resume-approval-backoff.json'
+SLOW_KEEP_S = 24 * 3600  # a target that timed out within the last day is asked after the others, one by one
 
 
 def command():
@@ -78,6 +79,19 @@ def _backed_off(targets, timeout):
     return out
 
 
+def _slow_last(targets):
+    """`targets` with the ones that timed out on their own within the last day at the end, the latest to fail last:
+    whoever is slow spends the deadline of nobody but itself, so the others get their answer on the next pass."""
+    held = util.read_json(_backoff_path(), {})
+    floor = time.time() - SLOW_KEEP_S
+
+    def failed_at(target):
+        entry = held.get(target) if isinstance(held, dict) else None
+        at = util.num(entry.get('alone_at')) if isinstance(entry, dict) else None
+        return at if at and at > floor else 0
+    return sorted(targets, key=failed_at)
+
+
 def _note_timeouts(targets, timeout):
     """Remember that these targets timed out (never raises: the backoff is an optimisation, not a gate)."""
     seconds = _backoff_s()
@@ -87,16 +101,20 @@ def _note_timeouts(targets, timeout):
         held = util.read_json(_backoff_path(), {})
         held = held if isinstance(held, dict) else {}
         now = time.time()
-        held = {t: e for t, e in held.items() if isinstance(e, dict) and (util.num(e.get('until')) or 0) > now}
+        held = {t: e for t, e in held.items() if isinstance(e, dict) and (
+            (util.num(e.get('until')) or 0) > now or (util.num(e.get('alone_at')) or 0) > now - SLOW_KEEP_S)}
         for target in targets:
-            held[target] = {'until': now + seconds, 'timeout': timeout}
+            alone = now if len(targets) == 1 else util.num((held.get(target) or {}).get('alone_at'))
+            held[target] = {'until': now + seconds, 'timeout': timeout, **({'alone_at': alone} if alone else {})}
         util.write_json_atomic(_backoff_path(), held)
     except OSError:
         pass
 
 
 def _call(argv, source, targets, peek, text, timeout):
-    """One run of the command for `targets`: ('ok', data) | ('timeout', None) | ('error', why). Nothing is logged."""
+    """One run of the command for `targets`: ('ok', data) | ('timeout', None) | ('error', why). Nothing is logged. A
+    command that is stopped at the timeout after it wrote its whole answer (it was filing the waiting targets) has
+    answered: an approval it spent is not lost."""
     args = argv + ['admit', '--source', source, '--json']
     if peek:
         args.append('--peek')
@@ -110,8 +128,9 @@ def _call(argv, source, targets, peek, text, timeout):
             args += ['--texts-file' if isinstance(text, dict) else '--text-file', text_file]
         out = subprocess.run(args + ['--target', *targets], capture_output=True, text=True, timeout=timeout,
                              stdin=subprocess.DEVNULL)
-    except subprocess.TimeoutExpired:
-        return 'timeout', None
+    except subprocess.TimeoutExpired as exc:
+        kind, data = _parse(exc.stdout, None)
+        return ('timeout', None) if kind == 'error' else (kind, data)
     except (OSError, subprocess.SubprocessError) as exc:
         return 'error', f'{type(exc).__name__} running it'
     finally:
@@ -120,10 +139,15 @@ def _call(argv, source, targets, peek, text, timeout):
                 os.unlink(text_file)
             except OSError:
                 pass
+    return _parse(out.stdout, out.returncode)
+
+
+def _parse(text, code):
+    """('ok', data) of the command's `--json` output, None as data when the piece is off, or ('error', why)."""
     try:
-        data = json.loads(out.stdout)
+        data = json.loads(text or '')
     except ValueError:
-        return 'error', f'exit {out.returncode}, an answer that is not JSON'
+        return 'error', f'exit {code}, an answer that is not JSON'
     if not isinstance(data, dict) or not isinstance(data.get('enabled'), bool):
         return 'error', 'an unknown answer'
     if data['enabled'] is False:
@@ -144,7 +168,8 @@ def ask(source, targets, peek=False, text=None, timeout=None, retry_each=True):
     A question that times out on several targets is asked again target by target, in the same order, inside one more
     `timeout` (`retry_each`; the end-of-turn hook, which has no time to spare, turns it off): the targets that answer
     keep their answer, and each one that does not waits (it is missing from `results`). A target that timed out is not
-    asked again with the same timeout for `BACKOFF_S` seconds."""
+    asked again with the same timeout for `BACKOFF_S` seconds, and for a day it is the last one asked that way: a slow
+    target cannot keep the others without an answer pass after pass."""
     targets = list(dict.fromkeys(t for t in targets if t))
     argv = command()
     if argv is None or not targets:
@@ -173,7 +198,7 @@ def _ask_each(argv, source, targets, peek, text, timeout):
     answer waits."""
     deadline = time.monotonic() + timeout
     rows, failed = [], []
-    for target in targets:
+    for target in _slow_last(targets):
         left = deadline - time.monotonic()
         if left <= 0.05:
             failed.append(target)

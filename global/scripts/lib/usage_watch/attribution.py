@@ -95,9 +95,10 @@ def project_of(cwd, cache: dict) -> tuple[str, str]:
     return result
 
 
-def sessions_info(cfg: dict, sessions_meta: dict) -> dict[str, dict]:
-    """CLI session id -> {project, project_root, role, app_id, title, cwd, routine, open}; `open` means an app record that is not archived."""
-    records = app_records(cfg)
+def sessions_info(cfg: dict, sessions_meta: dict, records: list[dict] | None = None) -> dict[str, dict]:
+    """CLI session id -> {project, project_root, role, app_id, title, cwd, routine, open}; `open` means an app record that is not archived.
+    `records` are the app's records when the caller has just read them."""
+    records = app_records(cfg) if records is None else records
     by_cli = {}
     for rec in records:
         cli = rec.get('cliSessionId')

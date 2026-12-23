@@ -10,26 +10,42 @@ history takes the median of its role on the machine. Prices and records come fro
 copied, and without that library there are no records and no prices, so the estimate is unknown or unpriced and the
 wake asks (fail safe).
 
+A session that is known to have been cleared has no context to read: it starts a new conversation. Its first call is
+estimated as a fresh start, the size the first calls recorded on this machine had (change resume-cost-after-restart).
+
 This module is also where the piece's configuration lives (D10): `load()` reads the `resume-approval` piece for
 every module of the change, and `supervisor_module()` loads the supervision package next to this library for the
 modules the estimate needs (`stopped`, `ctxread`, `census`), reusing a copy already in the process.
 """
 from __future__ import annotations
 
-import bisect
 import contextlib
 import hashlib
+import glob
 import io
 import importlib
 import importlib.util
 import json
+import math
 import os
 import re
 import statistics
 import sys
 import time
 
+_LIB = os.path.dirname(os.path.realpath(__file__))
+if _LIB not in sys.path:
+    sys.path.insert(0, _LIB)
+import resume_digest   # noqa: E402
+
 PIECE = 'resume-approval'
+
+# A fresh start is priced on the newest first calls of the session's own earlier conversations (the largest of them),
+# else on this percentile of the first calls of the main sessions of the last days, when there are enough to have one.
+FRESH_OWN = 3
+FRESH_PERCENTILE = 0.9
+FRESH_DAYS = 7
+FRESH_MIN_SAMPLES = 5
 
 # D10: every value is the design's default; the machine's real values live in its private override.
 DEFAULTS = {
@@ -49,6 +65,8 @@ DEFAULTS = {
     # on another model behaves: off, the dialog offers approve and deny only and `answer --sonnet` is refused.
     'sonnet_path': False,
     'required_sonnet': '',   # optional minimum installed Sonnet id for costly, approved wakes
+    # What the app's own closing stopped resumes without his answer when it was in use this many minutes before (0: off)
+    'app_close_grace_min': 0,
 }
 # A project name or null: where a batch goes when its project has no questions session (used by the batch, group 4).
 FALLBACK_QUESTIONS_PROJECT = None
@@ -133,6 +151,13 @@ def usage_watch():
     return _USAGE[0]
 
 
+def _app_records(cfg):
+    """The app's records as usage-watch reads them (`attribution.app_records`), once per scope: listing them takes a
+    visit to every account folder."""
+    from usage_watch import attribution
+    return scoped('app', 'raw', lambda: attribution.app_records(cfg))
+
+
 def app_record_of(session):
     """The desktop app's record of a session, by its app id (`local_…`) or its CLI id: {sessionId, cliSessionId, cwd,
     title, …} from the newest copy across the account folders (usage-watch's reader, which keeps its own cache), or
@@ -142,8 +167,7 @@ def app_record_of(session):
         if not cfg:
             return {}
         try:
-            from usage_watch import attribution
-            records = attribution.app_records(cfg)
+            records = _app_records(cfg)
         except Exception:
             return {}
         out = {}
@@ -154,6 +178,65 @@ def app_record_of(session):
                     out.setdefault(value, rec)
         return out
     return scoped('app', 'records', build).get(session)
+
+
+def _whole_app_record(local):
+    """The newest copy of one app record with every field (`app_record_of` keeps a few), or {}."""
+    cfg = usage_config()
+    base = usage_watch().path(cfg, 'app_sessions_dir') if cfg else None
+    copies = []
+    for path in glob.glob(os.path.join(glob.escape(base), '*', '*', glob.escape(local) + '.json')) if base else ():
+        try:
+            copies.append((os.stat(path).st_mtime_ns, path))
+        except OSError:
+            continue
+    for _, path in sorted(copies, reverse=True):
+        try:
+            with open(path, encoding='utf-8') as fh:
+                record = json.load(fh)
+        except (OSError, ValueError):
+            continue
+        if isinstance(record, dict):
+            return record
+    return {}
+
+
+def _stamp(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def cleared_of(session):
+    """{at, model, before} when `session` is known to have been cleared and has no conversation since: the app has a
+    record of it, the record names no conversation, and either the recycling marker or the record's own history dates
+    the clear. `before` are its earlier conversations, the newest last. None otherwise: a conversation that cannot be
+    found or read is not a cleared one."""
+    known = app_record_of(session)
+    if not known or known.get('cliSessionId') or not isinstance(known.get('sessionId'), str):
+        return None
+    record = _whole_app_record(known['sessionId'])
+    if not record or record.get('cliSessionId'):
+        return None
+    at, before = [], []
+    history = record.get('clearHistory') if isinstance(record.get('clearHistory'), dict) else {}
+    current = history.get('current') if isinstance(history.get('current'), dict) else {}
+    if _stamp(current.get('clearedAt')):
+        at.append(current['clearedAt'] / 1000)      # the app writes milliseconds
+    prior = record.get('priorCliSessionIds')
+    before += prior if isinstance(prior, list) else []
+    left = history.get('left')
+    before += [entry.get('cliSessionId') for entry in (left if isinstance(left, list) else []) if isinstance(entry, dict)]
+    try:
+        marker = supervisor_module('recycle').read_marker(known['sessionId'])
+    except Exception:
+        marker = {}
+    before.append(marker.get('cli_before'))
+    if _stamp(marker.get('cleared_at')) and not _stamp(marker.get('picked_up_at')) \
+            and marker.get('declined_at') is None and not marker.get('error'):
+        at.append(marker['cleared_at'])
+    if not at:
+        return None
+    return {'at': max(at), 'model': record.get('model') if isinstance(record.get('model'), str) else None,
+            'before': list(dict.fromkeys(one for one in before if isinstance(one, str) and one))}
 
 
 _WORKTREE = re.compile(r'^(?P<repo>.+?)/\.claude/worktrees/[^/]+(?:/.*)?$')
@@ -227,11 +310,11 @@ def _is_plan_model(model):
 
 # ---------------------------------------------------------------- one read of the records per run
 #
-# The call records are about a hundred megabytes, and one verdict needs them for the estimate of every target, for the
-# calibration of every window and for the last call of every target. Inside a `records_scope()` they are parsed once
-# per day file (keyed by the file's size and modification time, so a file that grows is read again) and everything
-# derived from them is computed once; outside one, every function reads the files afresh, as it always did. A scope
-# holds the records only while it is open: a long-lived process that never opens one keeps nothing.
+# One verdict needs the call records for the estimate of every target, for the calibration of every window and for the
+# last call of every target. `resume_digest` keeps them on disk in a compact form, so a run parses only the day file that
+# grew; inside a `records_scope()` that form is loaded once (a file that changes is looked at again) and everything
+# derived from it is computed once; outside one, every function loads it afresh. A scope holds the records only while it
+# is open: a long-lived process that never opens one keeps nothing.
 
 _SCOPE = None
 
@@ -242,7 +325,7 @@ def records_scope():
     global _SCOPE
     outer = _SCOPE is None
     if outer:
-        _SCOPE = {'files': {}, 'data': {}, 'calibration': {}, 'index': None}
+        _SCOPE = {}
     try:
         yield
     finally:
@@ -260,120 +343,72 @@ def scoped(kind, key, compute):
     return memo[key]
 
 
-def _call_files(state_dir):
-    """[(path, records, {session: newest ts})] of the call files in reading order. Needs an open scope."""
+def _digest_folder():
+    """Where the digests of the call records live (None: nowhere, every file is parsed)."""
+    return os.path.join(state_dir(), resume_digest.FOLDER)
+
+
+def call_store(state_dir_path):
+    """The call records of usage-watch's `state_dir` as a `resume_digest.Store`: loaded once per scope, and again only
+    the day files that changed since."""
     from usage_watch import data as usage_data
-    out = []
-    for path in usage_data.day_files(state_dir, 'calls'):
+    held = _SCOPE.setdefault('store', {}).get(state_dir_path) if _SCOPE is not None else None
+    days, seal = {}, []
+    paths = usage_data.day_files(state_dir_path, 'calls')
+    for path in paths:
         try:
-            stat = os.stat(path)
+            ident = resume_digest.ident_of(os.stat(path))
         except OSError:
             continue
-        ident = (stat.st_size, stat.st_mtime_ns)
-        held = _SCOPE['files'].get(path)
-        if held is None or held[0] != ident:
-            records = list(usage_data._file_records(path))
-            newest = {}
-            for rec in records:
-                session = rec.get('session')
-                if isinstance(session, str) and rec['ts'] > newest.get(session, rec['ts'] - 1):
-                    newest[session] = rec['ts']
-            held = (ident, records, newest)
-            _SCOPE['files'][path] = held
-            _SCOPE['index'] = None
-        out.append((path, held[1], held[2]))
-    return out
+        day = held[1].get(path) if held else None
+        if day is None or day.ident != ident:
+            day = resume_digest.load_day(path, _digest_folder())
+        if day is not None:
+            days[path] = day
+            seal.append(day)
+    if held and len(seal) == len(held[2].days) and all(a is b for a, b in zip(seal, held[2].days)):
+        return held[2]
+    if held is None and _digest_folder():
+        resume_digest.prune(_digest_folder(), paths)
+    store = resume_digest.Store(seal)
+    if _SCOPE is not None:
+        _SCOPE['store'][state_dir_path] = (state_dir_path, days, store)
+    return store
 
 
 def call_records(state_dir):
-    """Every valid call record, in the order `usage_data._records` gives them (an open scope reads each file once)."""
-    if _SCOPE is None:
-        from usage_watch import data as usage_data
-        return list(usage_data._records(state_dir, 'calls'))
-    return [rec for _, records, _ in _call_files(state_dir) for rec in records]
+    """Every valid call record, in the order `usage_data._records` gives them, with the fields the digest keeps."""
+    return call_store(state_dir).records()
 
 
 def usage_data_for(cfg, now):
-    """The usage-watch `Data` of `now`: built once per scope, from the shared records."""
+    """The usage-watch `Data` of `now` for its turns, sessions and roles, built once per scope. The calls are not in it:
+    `store` answers for them."""
     from usage_watch import data as usage_data
     state_dir = usage_watch().path(cfg, 'state_dir')
-    if _SCOPE is None:
-        return usage_data.Data(cfg, now)
-
-    files = _call_files(state_dir)
-    seal = tuple(_SCOPE['files'][path][0] for path, _, _ in files)
-    held = _SCOPE.setdefault('data', {}).get(state_dir)
-    if held is not None and held[1] == seal and (
-            held[0] == now or (now > held[0] and not any(held[0] < rec['ts'] <= now
-                                                         for _, records, _ in files for rec in records))):
+    store = call_store(state_dir)
+    held = _SCOPE.setdefault('data', {}).get(state_dir) if _SCOPE is not None else None
+    if held is not None and held[1] is store and (
+            held[0] == now or (now > held[0] and not store.any_between(held[0], now))):
         return held[2]   # the same files, and no call between the two instants: the same `Data`
-    # `Data` stamps derived fields (tokens, units, origin) on the records it keeps; nothing here reads them, and every
-    # other reader of the shared records looks only at the raw fields (id, ts, session, model, token counts)
-    data = usage_data.Data(cfg, now, records=call_records(state_dir))
-    _SCOPE['data'][state_dir] = (now, seal, data)
+    data = usage_data.Data(cfg, now, records=(), app_records=_app_records(cfg))
+    data.calls = data.last_call = None     # not «no calls»: whoever reads them here must ask the store
+    data.store, data.derived = store, {}   # `derived`: what the estimators worked out of it, once for all of them
+    if _SCOPE is not None:
+        _SCOPE['data'][state_dir] = (now, store, data)
     return data
 
 
 def last_call_ts(ids):
-    """Epoch of the newest usage-watch call of the sessions `ids`, or None. Reads only what it needs: a light scan of
-    the calls files, no pricing, no attribution."""
+    """Epoch of the newest usage-watch call of the sessions `ids`, or None: no pricing, no attribution."""
     module = usage_watch()
     if not module or not ids:
         return None
-    from usage_watch import data as usage_data
-    wanted = {i for i in ids if isinstance(i, str) and i}
-    newest = None
     try:
-        state_dir_path = module.path(usage_config(), 'state_dir')
-        if _SCOPE is not None:
-            for _, _, last in _call_files(state_dir_path):
-                for session in wanted:
-                    ts = last.get(session)
-                    if ts is not None and (newest is None or ts > newest):
-                        newest = ts
-            return newest
-        for rec in usage_data._records(state_dir_path, 'calls'):
-            if rec.get('session') in wanted:
-                ts = rec.get('ts')
-                if isinstance(ts, (int, float)) and (newest is None or ts > newest):
-                    newest = ts
+        store = call_store(module.path(usage_config(), 'state_dir'))
+        return store.last_ts({i for i in ids if isinstance(i, str) and i})
     except Exception:
         return None
-    return newest
-
-
-def _interval_index(state_dir):
-    """The structure that answers «which call records are the final ones of their id at time T» without reading the
-    day files again: the records in order, the positions ranked by time and, per record, the earliest time of a later
-    record of the same id (a record stands at T when it is at or before T and every later record of its id is after T).
-    A read at T gives the ids in the order of their first record at or before T: for an id whose records never go back
-    in time that is its first record; the few ids that do get their positions listed to be searched."""
-    held = _SCOPE['index'] if _SCOPE is not None else None
-    if held is not None and held[0] == state_dir:
-        return held[1]
-    records = call_records(state_dir)
-    where, latest = {}, {}
-    for pos, rec in enumerate(records):
-        where.setdefault(rec['id'], []).append(pos)
-    first_pos = [0] * len(records)
-    for positions in where.values():
-        for pos in positions:
-            first_pos[pos] = positions[0]
-    later_min = [0.0] * len(records)
-    for pos in range(len(records) - 1, -1, -1):
-        rec = records[pos]
-        later_min[pos] = latest.get(rec['id'], float('inf'))
-        latest[rec['id']] = min(rec['ts'], later_min[pos])
-    unordered = {}
-    for ident, positions in where.items():
-        stamps = [records[pos]['ts'] for pos in positions]
-        if any(b < a for a, b in zip(stamps, stamps[1:])):
-            unordered[ident] = positions
-    by_time = sorted(range(len(records)), key=lambda pos: records[pos]['ts'])
-    index = (records, first_pos, later_min, by_time, [records[pos]['ts'] for pos in by_time], unordered)
-    if _SCOPE is not None:
-        _SCOPE['index'] = (state_dir, index)
-    return index
 
 
 def plan_units_between(start, end):
@@ -384,29 +419,10 @@ def plan_units_between(start, end):
     if not module:
         return None
     try:
-        from usage_watch import data as usage_data
         cfg = usage_config()
         prices = cfg.get('prices') or {}
-        records, first_pos, later_min, by_time, times, unordered = _interval_index(module.path(cfg, 'state_dir'))
-        lo, hi = bisect.bisect_right(times, start), bisect.bisect_right(times, end)
-
-        def order(pos):
-            positions = unordered.get(records[pos]['id'])
-            if positions is None:
-                return first_pos[pos]
-            return next(p for p in positions if records[p]['ts'] <= end)
-        standing = sorted((pos for pos in by_time[lo:hi] if later_min[pos] > end), key=order)
-        total, seen = 0.0, 0
-        for pos in standing:
-            call = records[pos]
-            if not _is_plan_model(call.get('model')):
-                continue
-            weights = price_of(call.get('model'), prices)
-            if weights is None:
-                return None   # a plan model with no price entry: the interval cannot be priced
-            total += sum(int(call.get(k) or 0) * w for k, w in zip(usage_data.TOKENS, weights)) / 1e6
-            seen += 1
-        return total if seen else None
+        return call_store(module.path(cfg, 'state_dir')).units(
+            start, end, lambda model: price_of(model, prices) if _is_plan_model(model) else False)
     except Exception:
         return None
 
@@ -435,7 +451,7 @@ def fmt_pct(value):
 
 # ---------------------------------------------------------------- the estimate
 
-def latest_sonnet(floor, data):
+def latest_sonnet(floor, observed):
     """Highest numbered first-party Sonnet observed here, never a downgrade to a more recent old-model call."""
     if not floor:
         return None
@@ -444,8 +460,7 @@ def latest_sonnet(floor, data):
         return tuple(map(int, match.groups())) if match else ()
     if not version(floor):
         return ''  # misconfigured: refuse to wake on an arbitrary model
-    models = {c['model'] for c in data.calls if isinstance(c.get('model'), str)} if data is not None else set()
-    return max(models | {floor}, key=version)
+    return max({*observed(), floor}, key=version)
 
 
 def confirmed_model(target, required):
@@ -460,18 +475,36 @@ class Estimator:
     def __init__(self, now=None, cfg=None):
         self.now = now_of(now)
         self.cfg = cfg if cfg is not None else load()
-        self.data = None
+        self.data, self.prices = None, {}
         if usage_watch():
-            self.data = usage_data_for(usage_config(), self.now)
+            cfg = usage_config()
+            self.data, self.prices = usage_data_for(cfg, self.now), cfg.get('prices') or {}
 
-        self.required_sonnet = latest_sonnet(self.cfg.get('required_sonnet'), self.data)
+        self.required_sonnet = latest_sonnet(self.cfg.get('required_sonnet'), self._observed_models)
 
     # -- records ------------------------------------------------------------
 
+    def _derived(self, key, compute):
+        """`compute(store, now)` once per reading of the records: a run builds several estimators on the same one."""
+        if key not in self.data.derived:
+            self.data.derived[key] = compute(self.data.store, self.now)
+        return self.data.derived[key]
+
+    def _observed_models(self):
+        """{model: its newest call} of the calls recorded, the model that appears first, first."""
+        return self._derived('models', lambda store, now: store.models(now)) if self.data is not None else {}
+
     def _main_calls(self, ids):
+        """The main calls of the sessions `ids` by time and id, each with its `tokens` and its list price `units`."""
         if self.data is None:
             return []
-        return [c for c in self.data.calls if c.get('session') in ids and c.get('kind') == 'main']
+        from usage_watch import data as usage_data
+        calls = self.data.store.main_calls(ids, self.now)
+        for call in calls:
+            weights = usage_data.price_of(call['model'] or '', self.prices)
+            call['tokens'] = sum(call[k] for k in usage_data.TOKENS)
+            call['units'] = 0.0 if weights is None else sum(call[k] * w for k, w in zip(usage_data.TOKENS, weights)) / 1e6
+        return calls
 
     def _transcripts(self, session):
         """The main transcripts of `session` (its app `local_…` id or a CLI id), without duplicates."""
@@ -493,12 +526,7 @@ class Estimator:
             return current
         if '-' in asked:
             return asked
-        models = {}
-        if self.data is not None:
-            for call in self.data.calls:
-                model = call.get('model')
-                if isinstance(model, str) and re.search(asked, model):
-                    models[model] = max(models.get(model, 0), call.get('ts') or 0)
+        models = {model: ts for model, ts in self._observed_models().items() if re.search(asked, model)}
         if models:
             return max(models, key=models.get)
         return asked
@@ -506,7 +534,7 @@ class Estimator:
     def _context(self, ids):
         """(tokens, model, source) of the session's context: its last main call in the records (`ctx`), else the last
         assistant usage of its transcript, else (None, None, None)."""
-        calls = sorted(self._main_calls(ids), key=lambda c: (c.get('ts') or 0, c.get('id') or ''))
+        calls = self._main_calls(ids)
         if calls:
             last = calls[-1]
             tokens = last.get('ctx') if isinstance(last.get('ctx'), int) else None
@@ -524,6 +552,30 @@ class Estimator:
                         break
                 return info['ctx_now'], model, 'transcript'
         return None, None, None
+
+    def _fresh_start(self, session, ids):
+        """What a cleared session's first call is expected to weigh: {tokens, model, source, samples, before}, or None
+        for a session that is not known to have been cleared, or that has run since. `tokens` is None when the records
+        hold nothing to take the size from."""
+        cleared = cleared_of(session)
+        if cleared is None:
+            return None
+        found = {'tokens': None, 'model': cleared['model'], 'source': None, 'samples': 0, 'before': cleared['before']}
+        if self.data is None:
+            return found
+        store = self.data.store
+        if (store.last_ts(ids) or 0) > cleared['at']:
+            return None
+        first = self._derived('first calls', lambda store, now: store.first_calls(now))
+        own = sorted((first[one] for one in cleared['before'] if one in first), reverse=True)[:FRESH_OWN]
+        if own:
+            return dict(found, tokens=max(call[2] for call in own), source='fresh-start:own', samples=len(own))
+        since = self.now - FRESH_DAYS * 86400
+        others = sorted({call[1]: call[2] for call in first.values() if call[0] > since}.values())
+        if len(others) >= FRESH_MIN_SAMPLES:
+            return dict(found, tokens=others[math.ceil(FRESH_PERCENTILE * len(others)) - 1],
+                        source='fresh-start:sessions', samples=len(others))
+        return found
 
     def _turn_figures(self, calls):
         """[(tokens, price, ended_at)] of the turns of `calls`, each without its first call (the first call of a wake
@@ -556,16 +608,7 @@ class Estimator:
         history, the median of the turns of its role on this machine; None when neither has a figure."""
         figures = self._turn_figures(self._main_calls(ids))
         if not figures and role:
-            figures = []
-            if self.data is not None:
-                by_role = {}
-                for call in self.data.calls:
-                    if call.get('kind') == 'main' and call.get('turn'):
-                        by_role.setdefault(call.get('session'), set()).add(call['turn'])
-                for sid in by_role:
-                    if (self.data.session(sid) or {}).get('role') == role:
-                        figures += self._turn_figures([c for c in self.data.calls
-                                                       if c.get('session') == sid and c.get('kind') == 'main'])
+            figures = self._role_figures(role)
         if not figures:
             return None
         picked = figures[-int(self.cfg['turn_sample']):]
@@ -573,23 +616,46 @@ class Estimator:
         price = [t[1] for t in picked]
         return (statistics.median(tokens), statistics.median(price))
 
+    def _role_figures(self, role):
+        """The turn figures of the sessions of `role`, one session after the other in the order of their first turn: as
+        many of the last ones as the median takes, computed once per role."""
+        if self.data is None:
+            return []
+        wanted = int(self.cfg['turn_sample'])
+
+        def compute(store, now):
+            picked = []
+            for sid in reversed(store.sessions_with_turns(now)):
+                if (self.data.session(sid) or {}).get('role') == role:
+                    picked = self._turn_figures(self._main_calls([sid])) + picked
+                    if 0 < wanted <= len(picked):
+                        break
+            return picked
+        return self._derived(('role', role, wanted), compute)
+
     # -- the estimate --------------------------------------------------------
 
     def estimate(self, session, model=None, info=None, rows=None):
         """One session's estimate (D2): {session, ids, cwd, project, role, model, cache, context, source,
         first_call {tokens, price}, cold_tokens, typical {tokens, price} or None, sum {tokens, price}, unknown}.
+        A session known to have been cleared is estimated as a fresh start: `source` is `fresh-start:own` (its own earlier
+        conversations) or `fresh-start:sessions` (the machine's), `samples` how many first calls it was taken from.
         `info` is a `stopped_info` result, computed here when the caller has none; `model` names the model the wake
         will run on (a family word or a full id, the Sonnet variant of the dialog)."""
         cfg = self.cfg
         if info is None:
             info = self._supervisor('stopped').stopped_info(session, rows=rows, now=self.now)
         ids = info.get('ids') or [session]
-        context, current_model, source = self._context(ids)
+        fresh = self._fresh_start(session, ids)
+        if fresh:
+            context, current_model, source = fresh['tokens'], fresh['model'], fresh['source']
+        else:
+            context, current_model, source = self._context(ids)
         model_id = self.resolve_model(model, current_model)
         stopped_mod = self._supervisor('stopped')
         cold_stop = bool(set(info.get('reasons') or []) & set(stopped_mod.COLD_REASONS))
-        if model and model_id != current_model:
-            cache = 'cold'   # a model change always writes the cache cold
+        if fresh or (model and model_id != current_model):
+            cache = 'cold'   # a new conversation and a model change always write the cache cold
         else:
             cache = 'cold' if cold_stop else 'warm'
         prices = (usage_config() or {}).get('prices')
@@ -603,7 +669,7 @@ class Estimator:
             first_tokens, cold_tokens = context, 0
             price = price_tokens(context, weights, 'cr')
         role = self._role_of(ids)
-        typical = self.typical_turn(ids, role=role)
+        typical = self.typical_turn(fresh['before'] if fresh else ids, role=role)
         unknown = context is None
         sum_tokens = sum_price = None
         if not unknown:
@@ -613,6 +679,7 @@ class Estimator:
         return {
             'session': session, 'ids': ids, 'cwd': info.get('cwd'), 'project': project, 'root': root,
             'role': role, 'model': model_id, 'cache': cache, 'context': context, 'source': source,
+            'samples': fresh['samples'] if fresh else None,
             'first_call': {'tokens': first_tokens, 'price': price}, 'cold_tokens': cold_tokens,
             'typical': {'tokens': typical[0], 'price': typical[1]} if typical else None,
             'sum': {'tokens': sum_tokens, 'price': sum_price}, 'unknown': unknown,

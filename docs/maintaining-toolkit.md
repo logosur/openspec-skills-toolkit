@@ -20,6 +20,8 @@ Para contextos largos guarda en el registro solo el estado necesario para contin
 
 Para exigir Sonnet en las reanudaciones costosas, configura `required_sonnet` en la copia privada de `resume-approval.json` con el identificador de Sonnet disponible en la aplicación. Vacío mantiene la política anterior. El selector usa la versión numérica más alta entre ese mínimo y las versiones de Sonnet observadas en los registros de uso. No consulta un catálogo externo. El diálogo muestra el modelo previsto. Tras la elección humana, la sesión de preguntas debe confirmar el modelo con `get_session` y cambiarlo con `set_session_model` si hace falta. Se comprueba de nuevo antes de gastar la aprobación. Una sesión sin modelo confirmado queda pendiente. Esto no concede permisos ni cambia el modelo de sesiones activas.
 
+Para que las sesiones que paró el propio cierre de la aplicación se reanuden sin preguntar aunque sean caras, configura `app_close_grace_min` en la copia privada de `resume-approval.json` con unos minutos. El valor 0 lo apaga y es el del toolkit. Solo vale para una sesión que trabajó dentro de esos minutos antes del cierre y no ha vuelto a trabajar desde que la aplicación se abrió. Vale una vez por cierre y queda anotado con su coste. Una negativa anterior sigue negando, un coste desconocido sigue preguntando y, si no se puede saber cuándo se cerró la aplicación o cuándo trabajó la sesión, se pregunta como siempre.
+
 ## Export
 
 - `/exporta-spec` | `/exporta-spec <slug> [proyecto…]` | `/exporta-spec all [proyecto…]`.
