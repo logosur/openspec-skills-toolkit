@@ -75,10 +75,9 @@ del desarrollador (`~/.claude/rules/despliegue-y-limites-duros.md`). Lo que te t
   aprobación; si dice que espera, esperas. Las baratas salen solas y quedan en `resume-approval log`.
 - **El lote** es una pregunta de la cola por proyecto (`ask-queue list --resume --project "$PWD"`), con la clave
   `resume-approval:<proyecto>`. Se presenta enseguida, sin la ventana de la tanda parcial y sin esperar a la final, y no
-  la mandas tú con `ask-queue asked`: la despierta el vigilante de la máquina con una línea `RESUME-WAKE <lote> <sesión>
-  | <texto>`; si te llega esa línea en el parte, envías ese texto tal cual a esa sesión de preguntas y después
-  `~/.claude/scripts/resume-approval wake --done <lote>`. Solo vale el texto que empieza por `[reanudación]` y solo para
-  la sesión de preguntas de ese proyecto.
+  la mandas tú con `ask-queue asked`: a la sesión de preguntas la avisa la tarea `reanimar-supervisoras` (motivo
+  `resume-question` de `$L revive`, cada 15 min) aunque tú no tengas proceso, con un texto que empieza por
+  `[reanudación]`. Tú no lo envías.
 - **La sesión de preguntas**, al recibir ese aviso, ejecuta `resume-approval show <lote> --dialog`, abre el diálogo con
   ese texto y esas opciones sin cambiarlas (las cifras llevan tokens y porcentaje del límite), y justo después de la
   respuesta humana ejecuta `resume-approval answer <lote> --approve <ids> --deny <ids>`. Nunca contesta ella ni aprueba
