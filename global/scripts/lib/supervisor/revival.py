@@ -941,10 +941,9 @@ def question_hold(sid, wakes, app, live, now):
     if record is None or archived_anywhere(sid):
         return 'GONE', 'the questions session does not exist or is archived'
     for cwd in [record.get('cwd')] + [w.get('cwd') for w in wakes]:
-        if providers.pause_of(cwd):
-            return 'HOLD', 'paused project'
-        if providers.fallback_of(project=cwd):
-            return 'HOLD', 'fallback mode, the question waits for the end of the episode'
+        paused, fallback = providers.pause_of(cwd), providers.fallback_of(project=cwd)
+        if paused or fallback:
+            return 'HOLD', 'paused project' if paused else 'fallback mode, the question waits for the end of the episode'
     rec = live.get(sid)
     if rec is not None:
         if rec.get('status') == 'busy':

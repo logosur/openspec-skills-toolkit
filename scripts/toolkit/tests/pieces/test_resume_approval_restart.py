@@ -32,6 +32,14 @@ import resume_ledger as ledger                   # noqa: E402
 MODELS = ['claude-opus-5-5', 'claude-sonnet-5-5', 'claude-sonnet-5-4', 'glm-5.4']
 
 
+def set_env(case, **values):
+    """Variables of one test, put back by the harness's own `tearDown`. A `mock.patch.dict` stopped by a cleanup would run
+    after it and bring back the harness's HOME and config folder for the tests that follow in the same process."""
+    for key, value in values.items():
+        case.saved.setdefault(key, os.environ.get(key))
+        os.environ[key] = value
+
+
 # ------------------------------------------------------------------ the digest answers what the files answer
 
 class DigestTests(Harness):
@@ -382,9 +390,7 @@ class AppCloseTests(Harness):
         self.proc = os.path.join(self.tmp, 'proc')
         os.makedirs(self.relaunch)
         os.makedirs(self.proc)
-        patch = mock.patch.dict(os.environ, {'APP_RELAUNCH_HOME': self.relaunch, 'APP_RELAUNCH_PROC_ROOT': self.proc})
-        patch.start()
-        self.addCleanup(patch.stop)
+        set_env(self, APP_RELAUNCH_HOME=self.relaunch, APP_RELAUNCH_PROC_ROOT=self.proc)
         self.death(self.CLOSED, self.BACK)
         self.set_piece({'app_close_grace_min': 30})
 
@@ -504,10 +510,8 @@ class SlowTargetTests(Harness):
         with open(path, 'w') as fh:
             fh.write(text)
         os.chmod(path, 0o755)
-        patch = mock.patch.dict(os.environ, {'SUPERVISOR_RESUME_APPROVAL': path, 'SUPERVISOR_RESUME_APPROVAL_TIMEOUT': timeout,
-                                             'SUPERVISOR_RESUME_APPROVAL_BACKOFF': '0.01'})
-        patch.start()
-        self.addCleanup(patch.stop)
+        set_env(self, SUPERVISOR_RESUME_APPROVAL=path, SUPERVISOR_RESUME_APPROVAL_TIMEOUT=timeout,
+                SUPERVISOR_RESUME_APPROVAL_BACKOFF='0.01')
 
     def test_a_slow_target_does_not_keep_the_ones_behind_it_waiting_for_ever(self):
         targets = ['slow-1', 'good-1', 'good-2']
