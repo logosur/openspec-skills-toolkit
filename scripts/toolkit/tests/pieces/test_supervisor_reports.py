@@ -7,6 +7,7 @@ file of the machine or tool of the app is read or called.
 import datetime
 import json
 import os
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -441,6 +442,15 @@ reports._heavy_items = boom
         self.assertIsNone(snap['queue']['heavy'])
         self.assertEqual(snap['integration']['last_commit']['subject'], 'i')   # the git source still answered
         self.assertTrue(os.path.isfile(os.path.join(self.home, '.claude', 'supervisor', 'report-errors.log')))
+
+    def test_the_last_integrated_commit_is_the_main_branch_s_not_the_checked_out_one(self):
+        repo = self.repo('proj')
+        git = ['git', '-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test']
+        subprocess.run([*git, 'branch', '-M', 'main'], check=True)
+        subprocess.run([*git, 'checkout', '-q', '-b', 'side'], check=True)
+        subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'only on the side branch'], check=True)
+        self.write_lock(checkout=repo)
+        self.assertEqual(self.collect()['integration']['last_commit']['subject'], 'i')
 
     def test_an_earlier_slot_nobody_generated_leaves_no_missed_note(self):
         self.write_lock(started='2026-12-04T00:00:00+00:00')
