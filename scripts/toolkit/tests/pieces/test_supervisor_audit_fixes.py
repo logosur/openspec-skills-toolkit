@@ -316,11 +316,11 @@ class ScriptOnlyReloadSplitTest(sl.TitlesBase):
         with open(self.rule, 'w') as fh:
             fh.write('# rule v2\n')
         self.assertTrue(self.wait_once().startswith('TIMEOUT'), 'a text still being edited asked for a reload')
-        self.assertNotIn('cambió en disco', self.stop_hook())
+        self.assertNotIn('en disco', self.stop_hook())
         quiet = time.time() - 13 * 60
         os.utime(self.rule, (quiet, quiet))
         self.assertTrue(self.wait_once().startswith('SKILL_CHANGED'))
-        self.assertIn('cambió en disco', self.stop_hook())
+        self.assertIn('en disco', self.stop_hook())
 
     def test_script_only_change_does_not_trigger_skill_changed_or_stop_reload_block(self):
         with open(self.watch_py, 'w') as fh:
