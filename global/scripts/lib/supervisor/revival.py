@@ -839,16 +839,17 @@ def approval_gate(targets, data, before, lines):
 
 QUESTION_KEY = 'resume-question:'     # revive.json key prefix: one entry per questions session (its app `local_…` id)
 QUESTION_PREFIX = '[reanudación]'      # what the sender gate and the questions session know the text by
+QUESTION_CHOICE = 'Reanudar todas'     # the first option of its dialog (`resume_batch.dialog`)
 
 
 def approval_wakes(refresh=None):
-    """The `[reanudación]` wakes owed to questions sessions (`resume-approval wake`), or None when the approval is not in
-    use or cannot answer. `refresh` names batches: the ledger judges their sessions again first, and one with nothing
+    """The `[reanudación]` wakes of the open batches, delivered or not (`resume-approval wake`), or None when the approval
+    is not in use or cannot answer. `refresh` names batches: the ledger judges their sessions again first, and one with nothing
     left to decide is not in the answer."""
     argv = resume_admit.command()
     if argv is None:
         return None
-    args = argv + ['wake', '--json'] + (['--refresh', *refresh] if refresh else [])
+    args = argv + ['wake', '--json', '--delivered'] + (['--refresh', *refresh] if refresh else [])
     try:
         out = subprocess.run(args, capture_output=True, text=True, timeout=resume_admit.TIMEOUT_S * 2,
                              stdin=subprocess.DEVNULL)
@@ -869,9 +870,73 @@ def question_text(wakes):
     return f'{QUESTION_PREFIX} hay {len(wakes)} tandas de reanudaciones que decidir, una detrás de otra:\n{rows}'
 
 
+def process_start(rec):
+    """When the process of a CLI record started (epoch s), or None when the record does not say."""
+    started = util.num(rec.get('startedAt'))
+    return started / 1000 if started else None
+
+
+def question_shown_since(recs, since):
+    """Whether this question reached the conversation after `since`: its message, or its dialog (another notice may have
+    made the session present it again)."""
+    for rec in recs:
+        if rec['_ts'] < since:
+            continue
+        if rec['type'] == 'user' and QUESTION_PREFIX in json.dumps((rec.get('message') or {}).get('content'),
+                                                                   ensure_ascii=False):
+            return True
+        if any(it.get('type') == 'tool_use' and it.get('name') == 'AskUserQuestion'
+               and QUESTION_CHOICE in json.dumps(it.get('input'), ensure_ascii=False)
+               for it in transcripts.content_items(rec)):
+            return True
+    return False
+
+
+def question_lost(wake, app, live):
+    """('LOST', which) when the question of a delivered wake can no longer be on screen, because the process that got it is
+    gone (the app was closed, and maybe opened again); ('UNKNOWN', why) when that cannot be told; else None.
+
+    `which` names the loss, so that it is asked about again once: the start of the process that never got the question,
+    or, without a process, the last thing the session wrote. In the process that got it a dialog he dismissed stays
+    dismissed."""
+    sid, delivered = wake['session'], wake['delivered_at']
+    rec = live.get(sid)
+    record = rec or app.get(sid) or {}
+    path, _ = transcripts.session_files(record.get('sessionId') if rec else record.get('cliSessionId'), record.get('cwd'))
+    recs = transcripts.conv_records(path) if path else []
+    if rec is None:
+        return 'LOST', f'gone:{int(recs[-1]["_ts"]) if recs else 0}'
+    started = process_start(rec)
+    if started is None:
+        return 'UNKNOWN', 'its process does not say when it started, so the question is not asked again'
+    if started <= delivered or question_shown_since(recs, started):
+        return None
+    return 'LOST', f'process:{int(started)}'
+
+
+def questions_due(rows, app, live, lines=None):
+    """The wakes to deliver among `rows`: the owed ones, and the delivered ones whose question was lost (`lost`)."""
+    due = []
+    for wake in rows:
+        if not wake.get('delivered_at'):
+            due.append(wake)
+            continue
+        found = question_lost(wake, app, live)
+        if found and found[0] == 'LOST':
+            due.append(dict(wake, lost=found[1]))
+        elif found and lines is not None:
+            lines.append(f'UNKNOWN-QUESTION {wake["session"]} batch={wake["batch"]}: {found[1]}')
+    return due
+
+
+def question_incident(wakes):
+    """What a message is about: each batch, when its wake was asked for and, for a lost question, which loss."""
+    return sorted(' '.join(str(p) for p in (w['batch'], w.get('requested_at'), w.get('lost')) if p is not None) for w in wakes)
+
+
 def question_hold(sid, wakes, app, live, now):
     """(tag, why) when a questions session must not be told now, else None. A dialog that is open in a live process would
-    be answered by the message, so it is left alone; one whose process died lost its dialog."""
+    be answered by the message, so it is left alone; one asked before that process started was lost with an older one."""
     record = app.get(sid)
     if record is None or archived_anywhere(sid):
         return 'GONE', 'the questions session does not exist or is archived'
@@ -886,7 +951,7 @@ def question_hold(sid, wakes, app, live, now):
             return 'BUSY', 'working now, not told'
         path, _ = transcripts.session_files(rec.get('sessionId'), rec.get('cwd'))
         waiting = transcripts.waiting_on_human(transcripts.conv_records(path), now) if path else None
-        if waiting:
+        if waiting and now - waiting[1] >= (process_start(rec) or 0):
             return 'HUMAN', f'its dialog is open ({waiting[0]}), not told'
     return None
 
@@ -896,20 +961,22 @@ def plan_resume_questions(data, now, live, targets, lines):
     `resume-question` per session, naming every batch it has to ask about. This task delivers them because the
     supervisor of the project cannot be relied on: it is often one of the sessions that wait for the answer. The
     question asks for no approval itself, and goes first in the plan: it is what lets the expensive ones out.
+    One already delivered is due again when the app was closed with it unanswered (`question_lost`). The batch keeps its
+    `delivered_at` meanwhile: what the store knows as told does not change until the new message is delivered.
     Returns `targets` with the questions in front."""
-    owed = approval_wakes()
-    if owed is None:
+    rows = approval_wakes()
+    if rows is None:
         return targets   # not in use, or no answer: nothing is planned and nothing is forgotten
+    planned, app = {t['session_id'] for t in targets}, app_sessions() if rows else {}
     by_session = {}
-    for wake in owed:
+    for wake in questions_due(rows, app, live, lines):
         by_session.setdefault(wake['session'], []).append(wake)
-    planned, app = {t['session_id'] for t in targets}, app_sessions() if by_session else {}
     due = {}
     for sid, wakes in sorted(by_session.items()):
         key = QUESTION_KEY + sid
         entry = data.get(key) or {}
-        # a wake asked for again (its batch grew) is a new incident, but the spacing between two messages stays
-        incident = sorted(f'{w["batch"]} {w.get("requested_at")}' for w in wakes)
+        # a wake asked for again (its batch grew, its dialog was lost) is a new incident; the spacing between two messages stays
+        incident = question_incident(wakes)
         if set(incident) - set(entry.get('incident') or []):
             entry = {'session': sid, 'kind': 'resume-question', 'attempts': 0, 'planned_at': entry.get('planned_at', 0)}
         entry['incident'] = incident
@@ -927,15 +994,16 @@ def plan_resume_questions(data, now, live, targets, lines):
             lines.append(f'WAIT-QUESTION {sid} {key} last_attempt_min={int((now - entry["planned_at"]) / 60)}')
         else:
             due[sid] = {w['batch'] for w in free}
-    for key in [k for k, e in data.items() if (e or {}).get('kind') == 'resume-question' and e.get('session') not in by_session]:
-        del data[key]   # told, answered or closed: the next question is a new incident
+    waiting = {w['session'] for w in rows}
+    for key in [k for k, e in data.items() if (e or {}).get('kind') == 'resume-question' and e.get('session') not in waiting]:
+        del data[key]   # answered or closed: the next question is a new incident
     if not due:
         return targets
     fresh = approval_wakes(refresh=sorted(set().union(*due.values())))
     if fresh is None:
         lines.append('HOLD-QUESTION the approval did not answer: its questions wait for the next run')
         return targets
-    questions = []
+    fresh, questions = questions_due(fresh, app, live), []
     for sid in sorted(due):
         key, entry = QUESTION_KEY + sid, data[QUESTION_KEY + sid]
         wakes = [w for w in fresh if w['session'] == sid]
@@ -944,7 +1012,7 @@ def plan_resume_questions(data, now, live, targets, lines):
             continue
         message = question_text(wakes)
         entry.update(attempts=entry['attempts'] + 1, planned_at=now, batches=[w['batch'] for w in wakes],
-                     incident=sorted(f'{w["batch"]} {w.get("requested_at")}' for w in wakes),
+                     incident=question_incident(wakes),
                      project=', '.join(sorted({w.get('project') or '' for w in wakes})),
                      # the message gate looks at their pause and their reserve mode again when it sends
                      checkouts=sorted({c for c in [app[sid].get('cwd')] + [w.get('cwd') for w in wakes] if c}))

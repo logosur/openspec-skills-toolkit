@@ -168,6 +168,15 @@ class BatchStoreTests(Base):
         self.assertEqual([], batches.answer(ids[2], deny=targets, now=NOW)['left'])
         self.assertEqual({}, batches.open_batches())
 
+    def test_a_delivered_wake_is_listed_only_on_request_and_a_merge_keeps_it_delivered(self):
+        self.duplicated(delivered=(NOW - 7, None, NOW - 5))
+        batches.sync(now=NOW)
+        bid, _ = self.open_one()
+        self.assertEqual([], batches.pending_wakes())
+        self.assertEqual([(bid, NOW - 7)], [(w['batch'], w['delivered_at']) for w in batches.pending_wakes(delivered=True)])
+        out = self.run_cli('wake', '--refresh', bid, '--delivered', '--json', '--now', str(NOW))
+        self.assertEqual([bid], [w['batch'] for w in json.loads(out.stdout)])
+
     def test_merging_does_not_ask_again_about_sessions_the_questions_session_was_told_of(self):
         self.duplicated(delivered=(None, None, NOW - 5))
         batches.sync(now=NOW)
@@ -349,10 +358,128 @@ class ReviveQuestionTests(ApiErrorBase):
         self.plan()
         sent = self.run_cli('revive', '--sent', 'local_q', '--delivery', 'delivered')
         self.assertEqual(0, sent.returncode, sent.stderr)
-        self.assertEqual([], self.fake.wakes())
+        self.assertTrue(all(w['delivered_at'] for w in self.fake.wakes()))
+        self.process(started_ago=30)
         self.age_plans(3600)
         self.assertEqual([], self.questions(self.plan()))
+        self.fake.wakes([])   # answered
+        self.plan()
         self.assertNotIn('resume-question:local_q', self.revive_state())
+
+    # -- the app was closed with the question unanswered -------------------------------------------------------------
+
+    def process(self, started_ago=None, *records, status='idle'):
+        """The questions session with a live process that started `started_ago` seconds ago (None: its record does not
+        say) and a transcript with `records`."""
+        self.session('local_q', 'cli-q', self.cwd, 'Preguntas de la supervisión de proj-a', records or [self.said(9000)],
+                     status=status)
+        if started_ago is not None:
+            path = os.path.join(self.cli, 'cli-q.json')
+            with open(path) as fh:
+                record = json.load(fh)
+            with open(path, 'w') as fh:
+                json.dump(dict(record, startedAt=int((time.time() - started_ago) * 1000)), fh)
+
+    def dialog(self, ago, choice='Reanudar todas'):
+        return {'type': 'assistant', 'timestamp': self.stamp(ago), 'message': {'role': 'assistant', 'content': [
+            {'type': 'tool_use', 'id': 't1', 'name': 'AskUserQuestion',
+             'input': {'questions': [{'question': '¿?', 'options': [{'label': choice}]}]}}]}}
+
+    def dismissed(self, ago):
+        return {'type': 'user', 'timestamp': self.stamp(ago), 'message': {'role': 'user', 'content': [
+            {'type': 'tool_result', 'tool_use_id': 't1', 'is_error': True, 'content': 'dismissed'}]}}
+
+    def told(self, ago=1000):
+        """The question of batch b1 was delivered `ago` seconds ago."""
+        self.fake.wakes([dict(w, delivered_at=time.time() - ago) for w in self.owe('b1')])
+
+    def assertAskedOnce(self):
+        """Planned now, and not again in the same process once it is delivered."""
+        (target,) = self.questions(self.plan())
+        self.assertEqual((['b1'], 1), (target['batches'], target['attempt']))
+        self.run_cli('revive', '--sent', 'local_q', '--delivery', 'delivered')
+        self.age_plans(3600)
+        self.assertEqual([], self.questions(self.plan()))
+
+    def test_a_question_lost_when_the_app_was_reopened_is_asked_again_once(self):
+        self.told()
+        self.process(500, self.dialog(900))   # the dialog of the process that died is still the last thing written
+        self.assertAskedOnce()
+
+    def test_a_question_lost_with_a_process_that_is_not_back_is_asked_again(self):
+        self.told()
+        self.session('local_q', 'cli-q', self.cwd, 'Preguntas de la supervisión de proj-a', [self.dialog(900)], live=False)
+        (target,) = self.questions(self.plan())
+        self.assertEqual(1, target['attempt'])
+        self.run_cli('revive', '--sent', 'local_q', '--delivery', 'delivered')
+        self.assertEqual([], self.questions(self.plan()), 'the spacing holds')
+        self.process(5, self.dialog(3), self.dismissed(2))   # the message started it, and he dismissed the dialog
+        self.age_plans(3600)
+        self.assertEqual([], self.questions(self.plan()))
+
+    def test_a_session_that_never_starts_is_given_up_after_the_usual_attempts(self):
+        self.told()
+        for attempt in (1, 2, 3):
+            self.assertEqual(attempt, self.questions(self.plan())[0]['attempt'])
+            self.run_cli('revive', '--sent', 'local_q', '--delivery', 'delivered')
+            self.age_plans(3600)
+        out = self.plan()
+        self.assertEqual([], self.questions(out))
+        self.note(out, 'GIVEUP-QUESTION local_q')
+
+    def test_each_reopening_of_the_app_loses_the_question_again(self):
+        self.told()
+        self.process(500)
+        self.assertAskedOnce()
+        self.fake.wakes([dict(w, delivered_at=time.time() - 400) for w in self.owe('b1')])
+        self.process(200)
+        self.assertAskedOnce()
+
+    def test_a_dialog_dismissed_in_the_process_that_got_it_is_not_asked_again(self):
+        self.told()
+        self.process(5000, self.dialog(900), self.dismissed(800))
+        self.assertEqual([], self.questions(self.plan()))
+
+    def test_a_process_the_message_itself_started_late_or_that_asked_already_is_not_asked_again(self):
+        self.told()
+        got = {'type': 'user', 'timestamp': self.stamp(980), 'message': {'role': 'user', 'content':
+               '<cross-session-message from="x">\n[reanudación] hay una tanda\n</cross-session-message>'}}
+        self.process(990, got, self.dialog(970), self.dismissed(960))
+        self.assertEqual([], self.questions(self.plan()))
+        self.process(500, self.dialog(300), self.dismissed(200))   # presented again there for another notice
+        self.assertEqual([], self.questions(self.plan()))
+
+    def test_another_dialog_open_in_the_new_process_holds_the_question(self):
+        self.told()
+        self.process(500, self.dialog(300, choice='Otra cosa'))
+        out = self.plan()
+        self.assertEqual([], self.questions(out))
+        self.note(out, 'HUMAN-QUESTION local_q')
+
+    def test_an_unknown_process_start_asks_nothing_and_says_so(self):
+        self.told()
+        self.process(None)
+        out = self.plan()
+        self.assertEqual([], self.questions(out))
+        self.note(out, 'UNKNOWN-QUESTION local_q')
+
+    def test_a_lost_question_with_nothing_left_to_decide_is_not_asked_again(self):
+        self.told()
+        self.process(500)
+        self.fake.config(nothing_left=['b1'])
+        self.assertHeld('NONE-QUESTION local_q')
+        self.fake.config()
+        self.fake.wakes([])   # answered: its batch is not open any more
+        self.age_plans(3600)
+        self.assertEqual([], self.questions(self.plan()))
+
+    def test_a_lost_question_is_held_like_any_other(self):
+        self.told()
+        self.process(500, status='busy')
+        self.assertHeld('BUSY-QUESTION local_q')
+        self.process(500)
+        self.record('local_q', 'Preguntas de la supervisión de proj-a', cwd=self.cwd, cliSessionId='cli-q', isArchived=True)
+        self.assertHeld('GONE-QUESTION local_q')
 
     def test_a_send_that_failed_leaves_the_question_owed_for_the_next_pass(self):
         self.fake.wakes(self.owe('b1'))
@@ -420,7 +547,8 @@ class DeliveryEndToEnd(Base):
         self.assertEqual(0, out.returncode, out.stderr)
         return json.loads(out.stdout)['hookSpecificOutput']['permissionDecision'] if out.stdout.strip() else 'allow'
 
-    def test_the_question_reaches_a_questions_session_that_is_itself_stopped_and_expensive_exactly_once(self):
+    def deliver_once(self):
+        """The question goes to a questions session that is itself stopped and expensive, exactly once."""
         self.questions_session('local_q', 'proj-a')
         self.waiting('proj-a', 'cli-a1')
         asker = self.seed_stopped('cli-local_q', 300000, model='claude-opus-5-5', at=NOW - 3 * HOUR, host='local_q',
@@ -435,3 +563,32 @@ class DeliveryEndToEnd(Base):
         self.assertEqual([], batches.pending_wakes())
         self.assertEqual('deny', self.send('local_q', target['message']), 'one plan, one send')
         self.assertEqual([], json.loads(self.revive('--json'))['targets'])
+        return target
+
+    def test_the_question_reaches_a_questions_session_that_is_itself_stopped_and_expensive_exactly_once(self):
+        self.deliver_once()
+
+    def test_a_question_lost_with_the_app_passes_the_gate_again_as_a_new_plan_and_the_batch_stays_one(self):
+        first = self.deliver_once()
+        path = self.env['CROSS_PROJECT_GATE_REVIVE']
+        with open(path) as fh:
+            plans = json.load(fh)
+        for entry in plans.values():   # past the spacing
+            entry.update(planned_at=entry['planned_at'] - 3600, sent_at=entry['sent_at'] - 3600)
+        with open(path, 'w') as fh:
+            json.dump(plans, fh)
+        bid, _ = self.open_one()
+        batches.wake_done(bid, now=NOW - 3600)   # the ledger's clock stands still in this harness
+        bid, before = self.open_one()
+        record = self.registry('cli-local_q', host='local_q', cwd=self.project('proj-a'))
+        with open(os.path.join(self.dirs['sessions'], 'cli-local_q.json'), 'w') as fh:   # the app was opened again
+            json.dump(dict(record, startedAt=int((before['wake']['delivered_at'] + 0.001) * 1000) + 1), fh)
+        out = json.loads(self.revive('--json'))
+        self.assertEqual(1, len(out['targets']), out)
+        (again,) = out['targets']
+        self.assertEqual((first['message'], [bid]), (again['message'], again['batches']))
+        self.assertEqual(before['wake'], batches.open_batches()[bid]['wake'], 'the store still knows it was told')
+        self.assertEqual('allow', self.send('local_q', again['message']))
+        self.revive('--sent', 'local_q', '--delivery', 'delivered')
+        self.assertGreater(self.open_one()[1]['wake']['delivered_at'], before['wake']['delivered_at'])
+        self.assertEqual('deny', self.send('local_q', again['message']))

@@ -15,7 +15,7 @@ import os
 import sys
 
 SCRIPT = """#!{python}
-import json, sys
+import json, sys, time
 args = sys.argv[1:]
 state = {dir!r}
 def load(name, default):
@@ -59,13 +59,16 @@ if args[0] == 'approved':
 if args[0] == 'wake':
     owed = load('wakes.json', [])
     if '--done' in args:
-        json.dump([w for w in owed if w['batch'] != args[args.index('--done') + 1]], open(state + '/wakes.json', 'w'))
+        for wake in owed:
+            if wake['batch'] == args[args.index('--done') + 1]:
+                wake['delivered_at'] = time.time()
+        json.dump(owed, open(state + '/wakes.json', 'w'))
         sys.exit(0)
     if '--refresh' in args:
         named = args[args.index('--refresh') + 1:]
         decided = config.get('nothing_left', [])
         owed = [w for w in owed if w['batch'] in named and w['batch'] not in decided]
-    print(json.dumps(owed))
+    print(json.dumps([w for w in owed if '--delivered' in args or not w.get('delivered_at')]))
     sys.exit(0)
 sys.exit(2)
 """
@@ -91,7 +94,7 @@ class FakeApproval:
         self._write('approved.json', rows)
 
     def wakes(self, rows=None):
-        """Set the questions owed (`wake --json`), or read the ones that are left."""
+        """Set the wakes of the open batches (`wake`), or read them back: `--done` stamps their `delivered_at`."""
         if rows is None:
             with open(os.path.join(self.dir, 'wakes.json')) as fh:
                 return json.load(fh)

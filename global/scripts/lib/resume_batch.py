@@ -409,18 +409,20 @@ def tick_lines(now=None, cfg=None):
     return [f"RESUME-WAKE {w['batch']} {w['session']} | {w['text']}" for w in pending_wakes()]
 
 
-def pending_wakes():
+def pending_wakes(delivered=False):
     """The wakes owed: [{session, text, requested_at, delivered_at, batch, project, cwd}]. A batch whose only stopped
-    session is the one that would ask has nothing to decide, and owes none."""
+    session is the one that would ask has nothing to decide, and owes none. With `delivered`, also those already
+    delivered whose batch is still open: `revive` looks whether their dialog was lost with its process."""
     return [dict(b['wake'], batch=bid, project=b.get('project'), cwd=b.get('cwd'))
             for bid, b in sorted(open_batches().items())
-            if isinstance(b.get('wake'), dict) and not _delivered(b) and set(b.get('targets') or []) - _askers(b)]
+            if isinstance(b.get('wake'), dict) and (delivered or not _delivered(b)) and set(b.get('targets') or []) - _askers(b)]
 
 
-def refreshed_wakes(batch_ids, now=None, cfg=None):
+def refreshed_wakes(batch_ids, now=None, cfg=None, delivered=False):
     """The wakes still owed for `batch_ids` once the ledger has judged their sessions again, each as the waker that
     asked for it: a session that is back at work, or that no longer costs enough to need his yes, leaves its batch, and
-    `sync` closes a batch that is left empty. Only looks: no approval is spent, and the stored texts are kept."""
+    `sync` closes a batch that is left empty. Only looks: no approval is spent, and the stored texts are kept.
+    `delivered` as in `pending_wakes`."""
     cfg = cfg if cfg is not None else cost.load()
     if not cfg['enabled']:
         return []
@@ -435,7 +437,7 @@ def refreshed_wakes(batch_ids, now=None, cfg=None):
         ledger.admit(source, ids, now=now, cfg=cfg, peek=True)
     sync(now=now, cfg=cfg)
     wanted = {current_id(b) for b in wanted}
-    return [w for w in pending_wakes() if w['batch'] in wanted]
+    return [w for w in pending_wakes(delivered) if w['batch'] in wanted]
 
 
 def wake_done(batch_id, now=None):

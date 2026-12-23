@@ -35,11 +35,12 @@
                                             figure, a denial, or (`sonnet_path` on) an approval priced on Sonnet.
                                             The answered sessions stop waiting; the batch is answered when none is
                                             left
-  resume-approval wake [--done BATCH] [--refresh BATCH...] [--json]
+  resume-approval wake [--done BATCH] [--refresh BATCH...] [--delivered] [--json]
                                             the `[reanudación]` wakes owed to questions sessions; --done marks one
                                             as sent (the sender gate lets exactly that text through); --refresh
                                             asks the ledger again first, and leaves out a batch with nothing left
-                                            to decide (`supervisor-lock revive` does it before it names a session)
+                                            to decide (`supervisor-lock revive` does it before it names a session);
+                                            --delivered adds the ones already sent whose batch is still open
 
 Settings come from the `resume-approval` config piece (~/.claude/toolkit/config/resume-approval.json); a missing or
 corrupt piece gives the design's defaults, and `enabled: false` (the toolkit default) grants every target and writes
@@ -330,7 +331,8 @@ def cmd_wake(args):
             print(f'resume-approval: no wake owed for {args.done}', file=sys.stderr)
             return 2
         return 0
-    wakes = batches.pending_wakes() if args.refresh is None else batches.refreshed_wakes(args.refresh, now=args.now)
+    wakes = batches.pending_wakes(args.delivered) if args.refresh is None \
+        else batches.refreshed_wakes(args.refresh, now=args.now, delivered=args.delivered)
     if args.json:
         print(json.dumps(wakes, ensure_ascii=False, indent=1))
     for wake in ([] if args.json else wakes):
@@ -401,6 +403,8 @@ def build_parser():
     p.add_argument('--refresh', nargs='+', metavar='BATCH',
                    help='only these batches, after asking the ledger again about their sessions: a batch with nothing '
                         'left to decide owes no wake')
+    p.add_argument('--delivered', action='store_true',
+                   help='also the wakes already sent whose batch is still open')
     p.add_argument('--json', action='store_true')
     p.set_defaults(func=cmd_wake)
     return parser

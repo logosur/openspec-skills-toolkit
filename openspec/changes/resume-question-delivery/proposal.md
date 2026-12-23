@@ -16,11 +16,14 @@ reached him and the sessions stayed stopped.
 - The sender gate lets that text cross projects, only as planned. `revive --sent` marks the batches as told.
 - A project has one open batch. Several could be left open, because the queue files an item under the subproject of the
   session that adds it; they are merged, and the old ids keep working.
+- A question already delivered is asked again when the app was closed with it unanswered: the process that got it is gone, or
+  the one that runs now started later and never got it. Once per lost process, with the usual spacing and attempts. A dialog
+  dismissed in a process that is still alive stays dismissed, and a process that does not say when it started is left alone.
 - The questions session is never asked about itself, although its own resume was one of the expensive ones.
 
 ## Impact
 
-`resume_batch.py`, the `resume-approval` command (`wake --refresh`), `revival.py`, `cross-project-message-gate`, the prompt of
+`resume_batch.py`, the `resume-approval` command (`wake --refresh`, `--delivered`), `revival.py`, `cross-project-message-gate`, the prompt of
 the app task and the supervision skill. The watchdog still writes its `RESUME-WAKE` line. Nothing changes with the
 `resume-approval` piece off. A questions session without a process is started without an approval, at the cost of its own
 first call: that is the price of asking.

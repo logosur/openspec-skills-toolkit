@@ -37,6 +37,28 @@ other result SHALL leave it owed.
 - **WHEN** the send is recorded as `error`
 - **THEN** the next pass after the spacing names the session again
 
+### Requirement: A question lost with its process is asked again
+A delivered question of a batch that is still open SHALL be planned again when the questions session has no process, or when its
+process started after the delivery and neither the message nor its dialog appears in the conversation since that start. It SHALL
+be one incident per lost process, under the same holds, spacing and attempts. It SHALL NOT be planned again in the process that
+got it, whatever became of its dialog, nor when the start of the process is not known, which a note SHALL say. A dialog asked
+before the current process started SHALL NOT count as open. The batch SHALL stay recorded as told until the new delivery.
+
+#### Scenario: The app was reopened
+- **GIVEN** a delivered question whose dialog nobody answered, and a questions session whose process started later
+- **WHEN** `revive` runs
+- **THEN** the question is planned again, and once delivered it is not planned again in that process
+
+#### Scenario: The dialog was dismissed
+- **GIVEN** a questions session whose process is the one that got the question, and whose dialog was dismissed
+- **WHEN** `revive` runs
+- **THEN** nothing is planned
+
+#### Scenario: The start is not known
+- **GIVEN** a delivered question and a live process whose record does not say when it started
+- **WHEN** `revive` runs
+- **THEN** nothing is planned and a note says why
+
 ### Requirement: The sender gate lets only the planned question cross projects
 A `[reanudación]` text to a session of another project SHALL pass only from a configuration session, to the questions session of
 a fresh `resume-question` plan, with the planned text, once per plan, and while its projects are neither paused nor held by the
