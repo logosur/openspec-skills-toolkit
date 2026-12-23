@@ -251,7 +251,7 @@ def _hook_decide(raw):
                       f'supervisor-lock beat --session {local} --skill-seen. Si no vas a supervisar, libera el cerrojo '
                       f'con supervisor-lock release.')
             return json.dumps({'decision': 'block', 'reason': reason + recycle_hook.baton_after_clear(owner, local)})
-        if mtime is not None:
+        if mtime is not None and not lint.settling(owner, mtime):
             reason = (f'La skill supervisa-sesiones cambió en disco ({datetime.fromtimestamp(mtime).strftime("%H:%M")}) '
                       f'después de que la cargaras. Antes de terminar el turno: vuelve a invocarla, vuelve a leer las '
                       f'referencias que estés usando, aplica lo nuevo a tu supervisión y confirma con '

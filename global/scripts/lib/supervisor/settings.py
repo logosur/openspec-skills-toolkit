@@ -51,6 +51,7 @@ DEFAULTS = {
     'all_idle_backoff_max_min': 120,
     'nowake_min': 20,
     'skill_reload_after_min': 15,
+    'skill_quiet_min': 0,
     'brief_notes_root': '',
     'app_sessions_dir': '~/.config/Claude/claude-code-sessions',
     'questions_session_titles': ['sesión de preguntas', 'preguntas de la supervisión', 'buzón de preguntas'],
@@ -261,6 +262,9 @@ NOWAKE_MIN = _positive('nowake_min')
 # minutes a supervisor may go on without reloading the skill after a change before `revive` names it (`skill` reason),
 # paused projects included
 SKILL_RELOAD_AFTER_MIN = _positive('skill_reload_after_min')
+# minutes a change must stay without a newer one before a live supervisor is asked to reload the skill, so a file edited
+# several times in a row costs one reload; 0 (the default) asks at once. Keep it below `skill_reload_after_min`.
+SKILL_QUIET_MIN = max(0, CONFIG['skill_quiet_min']) if math.isfinite(CONFIG['skill_quiet_min']) else 0
 # the sessions a transient API error cut: at most this many are woken per `revive` run (the newest cuts first, the
 # rest in the next run), and only cuts younger than this many hours (an older entry of revive.json is forgotten)
 APIERR_MAX_WAKES_PER_RUN = max(1, int(_positive('apierr_max_wakes_per_run')))

@@ -2,6 +2,7 @@
 import glob
 import os
 import re
+import time
 from datetime import datetime
 
 from . import census, lock as lock_mod, providers, reloaddigest, settings, transcripts, util
@@ -349,13 +350,22 @@ def skill_newer(lock, include_scripts=False):
     return None
 
 
+def settling(lock, changed_at, now=None):
+    """Whether a change of `changed_at` is too recent to ask for a reload (`skill_quiet_min`): the file may still be
+    being edited. Never for an owner that has not read the skill at all, nor for a time in the future."""
+    if util.num(lock.get('skill_seen')) is None:
+        return False
+    age = (time.time() if now is None else now) - changed_at
+    return 0 <= age < settings.SKILL_QUIET_MIN * 60
+
+
 def skill_changed_line(project, owner_id):
     """SKILL_CHANGED line when `owner_id` holds the project lock and the skill file is newer than what it has read."""
     lock = lock_mod.Store().read(project['key'])
     if lock is None or lock.get('session_id') != owner_id:
         return None
     mtime = skill_newer(lock)
-    if mtime is None:
+    if mtime is None or settling(lock, mtime):
         return None
     stamp = datetime.fromtimestamp(mtime).astimezone().isoformat(timespec='seconds')
     if util.num(lock.get('skill_seen')) is None:
