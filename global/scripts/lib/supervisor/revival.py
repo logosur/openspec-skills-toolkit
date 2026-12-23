@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import socket
+import subprocess
 import sys
 import threading
 import time
@@ -836,6 +837,136 @@ def approval_gate(targets, data, before, lines):
     return kept
 
 
+QUESTION_KEY = 'resume-question:'     # revive.json key prefix: one entry per questions session (its app `local_…` id)
+QUESTION_PREFIX = '[reanudación]'      # what the sender gate and the questions session know the text by
+
+
+def approval_wakes(refresh=None):
+    """The `[reanudación]` wakes owed to questions sessions (`resume-approval wake`), or None when the approval is not in
+    use or cannot answer. `refresh` names batches: the ledger judges their sessions again first, and one with nothing
+    left to decide is not in the answer."""
+    argv = resume_admit.command()
+    if argv is None:
+        return None
+    args = argv + ['wake', '--json'] + (['--refresh', *refresh] if refresh else [])
+    try:
+        out = subprocess.run(args, capture_output=True, text=True, timeout=resume_admit.TIMEOUT_S * 2,
+                             stdin=subprocess.DEVNULL)
+        rows = json.loads(out.stdout) if out.returncode == 0 else None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        rows = None
+    if not isinstance(rows, list):
+        util.hook_log('resume-approval.log', 'resume-approval-error: the owed questions could not be read')
+        return None
+    return [r for r in rows if isinstance(r, dict) and r.get('batch') and r.get('session') and r.get('text')]
+
+
+def question_text(wakes):
+    """The text for one questions session: the stored one for a single batch, else one message that names them all."""
+    if len(wakes) == 1:
+        return wakes[0]['text']
+    rows = '\n'.join(f"- {w.get('project')}: `~/.claude/scripts/resume-approval show {w['batch']} --dialog`" for w in wakes)
+    return f'{QUESTION_PREFIX} hay {len(wakes)} tandas de reanudaciones que decidir, una detrás de otra:\n{rows}'
+
+
+def question_hold(sid, wakes, app, live, now):
+    """(tag, why) when a questions session must not be told now, else None. A dialog that is open in a live process would
+    be answered by the message, so it is left alone; one whose process died lost its dialog."""
+    record = app.get(sid)
+    if record is None or archived_anywhere(sid):
+        return 'GONE', 'the questions session does not exist or is archived'
+    for cwd in [record.get('cwd')] + [w.get('cwd') for w in wakes]:
+        if providers.pause_of(cwd):
+            return 'HOLD', 'paused project'
+        if providers.fallback_of(project=cwd):
+            return 'HOLD', 'fallback mode, the question waits for the end of the episode'
+    rec = live.get(sid)
+    if rec is not None:
+        if rec.get('status') == 'busy':
+            return 'BUSY', 'working now, not told'
+        path, _ = transcripts.session_files(rec.get('sessionId'), rec.get('cwd'))
+        waiting = transcripts.waiting_on_human(transcripts.conv_records(path), now) if path else None
+        if waiting:
+            return 'HUMAN', f'its dialog is open ({waiting[0]}), not told'
+    return None
+
+
+def plan_resume_questions(data, now, live, targets, lines):
+    """The questions the approval of expensive resumes owes to the questions sessions: one target of kind
+    `resume-question` per session, naming every batch it has to ask about. This task delivers them because the
+    supervisor of the project cannot be relied on: it is often one of the sessions that wait for the answer. The
+    question asks for no approval itself, and goes first in the plan: it is what lets the expensive ones out.
+    Returns `targets` with the questions in front."""
+    owed = approval_wakes()
+    if owed is None:
+        return targets   # not in use, or no answer: nothing is planned and nothing is forgotten
+    by_session = {}
+    for wake in owed:
+        by_session.setdefault(wake['session'], []).append(wake)
+    planned, app = {t['session_id'] for t in targets}, app_sessions() if by_session else {}
+    due = {}
+    for sid, wakes in sorted(by_session.items()):
+        key = QUESTION_KEY + sid
+        entry = data.get(key) or {}
+        # a wake asked for again (its batch grew) is a new incident, but the spacing between two messages stays
+        incident = sorted(f'{w["batch"]} {w.get("requested_at")}' for w in wakes)
+        if set(incident) - set(entry.get('incident') or []):
+            entry = {'session': sid, 'kind': 'resume-question', 'attempts': 0, 'planned_at': entry.get('planned_at', 0)}
+        entry['incident'] = incident
+        data[key] = entry
+        # one batch of a paused project does not hold back the ones of another project (a shared questions session)
+        free = [w for w in wakes if question_hold(sid, [w], app, live, now) is None]
+        hold = None if free else question_hold(sid, wakes, app, live, now)
+        if sid in planned:
+            lines.append(f'WAIT-QUESTION {sid} {key}: woken for another reason in this run')
+        elif hold:
+            lines.append(f'{hold[0]}-QUESTION {sid} {key}: {hold[1]}')
+        elif entry['attempts'] >= REVIVE_MAX_ATTEMPTS:
+            lines.append(f'GIVEUP-QUESTION {sid} {key} attempts={entry["attempts"]}: the desktop notice named the batch')
+        elif now - entry.get('planned_at', 0) < REVIVE_RETRY_S:
+            lines.append(f'WAIT-QUESTION {sid} {key} last_attempt_min={int((now - entry["planned_at"]) / 60)}')
+        else:
+            due[sid] = {w['batch'] for w in free}
+    for key in [k for k, e in data.items() if (e or {}).get('kind') == 'resume-question' and e.get('session') not in by_session]:
+        del data[key]   # told, answered or closed: the next question is a new incident
+    if not due:
+        return targets
+    fresh = approval_wakes(refresh=sorted(set().union(*due.values())))
+    if fresh is None:
+        lines.append('HOLD-QUESTION the approval did not answer: its questions wait for the next run')
+        return targets
+    questions = []
+    for sid in sorted(due):
+        key, entry = QUESTION_KEY + sid, data[QUESTION_KEY + sid]
+        wakes = [w for w in fresh if w['session'] == sid]
+        if not wakes:
+            lines.append(f'NONE-QUESTION {sid} {key}: nothing is left to decide')
+            continue
+        message = question_text(wakes)
+        entry.update(attempts=entry['attempts'] + 1, planned_at=now, batches=[w['batch'] for w in wakes],
+                     incident=sorted(f'{w["batch"]} {w.get("requested_at")}' for w in wakes),
+                     project=', '.join(sorted({w.get('project') or '' for w in wakes})),
+                     # the message gate looks at their pause and their reserve mode again when it sends
+                     checkouts=sorted({c for c in [app[sid].get('cwd')] + [w.get('cwd') for w in wakes] if c}))
+        entry.pop('delivery', None)
+        questions.append({'session_id': sid, 'project': entry['project'], 'key': key, 'reason': 'resume-question',
+                          'batches': entry['batches'], 'attempt': entry['attempts'], 'message': message})
+        util.hook_log('revive.log', f'PLAN-QUESTION {key} {sid} batches={",".join(entry["batches"])} '
+                                    f'attempt={entry["attempts"]}')
+    return questions + targets
+
+
+def questions_told(entry):
+    """The question reached its session: every batch its message named owes no wake any more."""
+    argv = resume_admit.command()
+    for batch in (entry.get('batches') or []) if argv else []:
+        try:
+            subprocess.run(argv + ['wake', '--done', batch], capture_output=True, text=True,
+                           timeout=resume_admit.TIMEOUT_S, stdin=subprocess.DEVNULL)
+        except (OSError, subprocess.SubprocessError) as exc:
+            util.hook_log('resume-approval.log', f'resume-approval-error: wake --done {batch}: {type(exc).__name__}')
+
+
 def plan_approved(data, now, targets, lines):
     """The wakes he approved and that nobody has delivered (D6): one target of kind `approved` each, with the text the
     waker that asked stored, so that this task delivers it when the waker's own window has closed. The attempts and the
@@ -896,6 +1027,8 @@ def cmd_revive(args):
                 entry['delivery'] = args.delivery or 'unknown'
                 entry['sent_at'] = now
                 revive_save(data)
+                if entry.get('kind') == 'resume-question' and entry['delivery'] in ('delivered', 'queued'):
+                    questions_told(entry)
                 util.hook_log('revive.log', f'SENT {key} {args.sent} delivery={entry["delivery"]} '
                                        f'attempt={entry.get("attempts")}')
                 print(f'recorded {key} delivery={entry["delivery"]}')
@@ -947,7 +1080,8 @@ def cmd_revive(args):
             dead_keys = {k for k, _ in dead}
             for key in [k for k in data if k not in dead_keys
                         and (data[k] or {}).get('kind') not in ('unattended', 'stalled', 'paused-limit', 'apierr', 'skill',
-                                                                'recycled', 'report', 'approved')]:
+                                                                'recycled', 'report', 'approved',
+                                                                'resume-question')]:
                 del data[key]  # alive again (or released): the next death is a new incident
             for key, owner in dead:
                 entry = data.get(key) or {}
@@ -1104,6 +1238,7 @@ def cmd_revive(args):
             # resume-approval (change resume-cost-approval, D7): what was planned asks first, before the caps, so that every
             # expensive wake reaches his batch in one pass; then the wakes he already approved are added (D6)
             targets = approval_gate(targets, data, before, lines)
+            targets = plan_resume_questions(data, now, live, targets, lines)   # after it: the batches of this pass count
             plan_approved(data, now, targets, lines)
             targets = memory_gate.trim(targets, data, before, lines, memory_held[1])   # at most revive_max_per_pass, the rest kept
             switch_cap, switch_note = account_switch_admission_cap(now)
@@ -1174,6 +1309,10 @@ def cmd_revive(args):
         if t.get('reason') == 'report':
             print(f'REPORT {t["session_id"]} {t["lock_key"]} {t["slot"]} attempt={t["attempt"]}/'
                   f'{settings.REPORTS["max_attempts"]}')
+            continue
+        if t.get('reason') == 'resume-question':
+            print(f'QUESTION {t["session_id"]} batches={",".join(t["batches"])} attempt={t["attempt"]}/'
+                  f'{REVIVE_MAX_ATTEMPTS}')
             continue
         if t.get('reason') == 'approved':
             print(f'APPROVED {t["session_id"]} {t["key"]} batch={t.get("batch")} attempt={t["attempt"]}/'

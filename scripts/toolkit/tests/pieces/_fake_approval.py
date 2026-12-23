@@ -5,6 +5,8 @@ behaviour on WAIT, DENIED and GRANT is tested without the ledger, the estimates 
     fake = FakeApproval(directory)
     fake.verdicts({'local_a': ['WAIT', 'tokens', {'tokens': 400000, 'pct': 8, 'project': 'p'}], 'local_b': ['DENIED', 'denied']})   # others: GRANT
     fake.approved([{'target': 'local_a', 'text': '...', 'batch': 'b1', 'project': 'proj'}])
+    fake.wakes([{'session': 'local_q', 'batch': 'b1', 'project': 'proj', 'cwd': '/p', 'text': '...', 'requested_at': 1.0}])
+    fake.config(nothing_left=['b1'])   # `wake --refresh` finds nothing to decide in these batches
     os.environ['SUPERVISOR_RESUME_APPROVAL'] = fake.path
     fake.calls()   # [{'args': [...], 'texts': {...}}]
 """
@@ -54,6 +56,17 @@ if args[0] == 'admit':
 if args[0] == 'approved':
     print(json.dumps({{'enabled': config.get('enabled', True), 'approved': load('approved.json', [])}}))
     sys.exit(0)
+if args[0] == 'wake':
+    owed = load('wakes.json', [])
+    if '--done' in args:
+        json.dump([w for w in owed if w['batch'] != args[args.index('--done') + 1]], open(state + '/wakes.json', 'w'))
+        sys.exit(0)
+    if '--refresh' in args:
+        named = args[args.index('--refresh') + 1:]
+        decided = config.get('nothing_left', [])
+        owed = [w for w in owed if w['batch'] in named and w['batch'] not in decided]
+    print(json.dumps(owed))
+    sys.exit(0)
 sys.exit(2)
 """
 
@@ -76,6 +89,13 @@ class FakeApproval:
 
     def approved(self, rows):
         self._write('approved.json', rows)
+
+    def wakes(self, rows=None):
+        """Set the questions owed (`wake --json`), or read the ones that are left."""
+        if rows is None:
+            with open(os.path.join(self.dir, 'wakes.json')) as fh:
+                return json.load(fh)
+        return self._write('wakes.json', rows)
 
     def config(self, **values):
         self._write('config.json', values)
