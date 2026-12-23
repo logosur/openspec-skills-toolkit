@@ -6,5 +6,5 @@
 - [x] 4. The answer written before the queue is filed, and slow targets asked about last, with tests.
 - [x] 5. `app_close_grace_min`, off by default, with tests.
 - [x] 6. Maintenance guide and contract probe.
-- [ ] 7. Row of the optional pieces in the supervision skill's reference.
+- [x] 7. Row of the optional pieces in the supervision skill's reference.
 - [ ] 8. Full suite in the cloud.
