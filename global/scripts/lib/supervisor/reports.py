@@ -27,7 +27,8 @@ except ImportError:   # Python without zoneinfo: only the machine's zone
     ZoneInfo = None
 
 from . import (
-    app_death, census, lock as lock_mod, projects, providers, report_render, session_roles, settings, subprojects, titles, unshown, util,
+    app_death, backlog, census, lock as lock_mod, projects, providers, report_render, session_roles, settings,
+    subprojects, titles, unshown, util,
 )
 
 RAISE_ENV = 'SUPERVISOR_REPORTS_RAISE'   # tests only: makes the collector raise, to prove no caller breaks
@@ -619,11 +620,13 @@ def _asks(owner, project):
 
 
 def _last_commit(owner):
+    """Newest commit of the branch the project integrates into: the checkout may sit on another, older branch."""
     checkout = owner.get('checkout')
     if not checkout or not os.path.isdir(checkout):
         return None
-    out = subprocess.run(['git', '-C', checkout, 'log', '-1', '--format=%s%x1f%cI'], capture_output=True, text=True,
-                         timeout=20).stdout.strip()
+    ref = backlog.integration_ref(checkout) or 'HEAD'
+    out = subprocess.run(['git', '-C', checkout, 'log', '-1', '--format=%s%x1f%cI', ref, '--'], capture_output=True,
+                         text=True, timeout=20).stdout.strip()
     if '\x1f' not in out:
         return None
     subject, stamp = out.split('\x1f', 1)
