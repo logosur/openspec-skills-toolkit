@@ -1868,6 +1868,44 @@ class ReportsReviveTest(ReportsDeliveryBase):
         self.assertEqual(self.state()[f'{self.DAY}T10:00']['attempts'], 1)
 
 
+    def deferred_passes(self, deferral, **env):
+        """Four passes `retry_min` apart that each plan the report and then hold it back with `deferral`."""
+        for hhmm in ('10:05', '10:20', '10:35', '10:50'):
+            out = self.revive(hhmm, **env)
+            self.assertEqual(out['reports'], [])
+            self.assertTrue(any(n.startswith('DEFER local_r ') and deferral in n for n in out['notes']), out['notes'])
+        entry = self.state()[f'{self.DAY}T10:00']
+        self.assertEqual((entry['status'], entry['attempts']), ('generated', 0))
+        self.assertNotIn('planned_at', entry)
+
+    def test_a_wake_deferred_for_approval_spends_no_attempt_and_goes_out_once_approved(self):
+        from scripts.toolkit.tests.pieces._fake_approval import FakeApproval
+        approval = FakeApproval(self.tmp)
+        approval.verdicts({'local_r': ['WAIT approval', '400 000 tokens']})
+        self.ensure('10:02')
+        self.deferred_passes('approval', SUPERVISOR_RESUME_APPROVAL=approval.path)
+        approval.verdicts({})
+        self.assertEqual([t['attempt'] for t in self.revive('10:51', SUPERVISOR_RESUME_APPROVAL=approval.path)
+                          ['reports']], [1])
+        self.assertEqual(self.state()[f'{self.DAY}T10:00']['attempts'], 1)
+
+    def test_a_wake_deferred_by_the_cap_per_pass_spends_no_attempt(self):
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            json.dump({'revive_max_per_pass': 1}, fh)
+        other = self.write_lock('other', session_id='local_dead', heartbeat='2026-12-01T10:00:00+00:00')
+        self.assertEqual(other['session_id'], 'local_dead')
+        self.ensure('10:02')
+        first = self.revive('10:05')
+        self.assertEqual(first['reports'], [])
+        self.assertTrue(any(n.startswith('DEFER local_r ') and 'revive_max_per_pass' in n for n in first['notes']),
+                        first['notes'])
+        entry = self.state()[f'{self.DAY}T10:00']
+        self.assertEqual((entry['status'], entry['attempts']), ('generated', 0))
+        self.assertNotIn('planned_at', entry)
+        # eligible at once: the other supervisor now waits, and no retry spacing holds the report back
+        self.assertEqual([t['attempt'] for t in self.revive('10:06')['reports']], [1])
+
+
 class ReportsDeliveryTest(ReportsDeliveryBase):
     """The Stop of the reports session: its answer to a waking message must be the stored report."""
 
