@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""project-pause: pause every Claude session of a project until the developer says otherwise, then wake them again.
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+__doc__ = """project-pause: pause every Claude session of a project until the developer says otherwise, then wake them again.
 
 Pausing a project means: its local sessions stay still, with no automated wake-up, until the developer orders a resume
 (see the rule proyectos-en-pausa). Cloud sessions are never touched.

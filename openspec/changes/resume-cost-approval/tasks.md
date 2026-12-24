@@ -113,8 +113,9 @@ runs (`fallback-mode run add`), one task group per run, reviewed by the supervis
   override and `admit` wired into revive and the gate, then the rule and skill texts. Remove the interim drop-in and
   reload; check the environment and a dry run of `session-nudge` (R «…interim hold…»). Keep `revive_max_per_pass` and
   `low_cap_plans` unless he says otherwise.
-- [ ] 8.4 One real batch on the machine, answered by him in a questions session; decision log shows WAIT, dialog,
+- [x] 8.4 One real batch on the machine, answered by him in a questions session; decision log shows WAIT, dialog,
   answer, GRANT, spent.
+  Checked on 2026-12-24 against the machine's decision log.
 
 ## 9. Findings after the install
 

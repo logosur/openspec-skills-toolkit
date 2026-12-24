@@ -36,7 +36,10 @@ def entry_with_heading(text, pattern):
 
 
 def docstring(path):
-    return ast.get_docstring(ast.parse(path.read_text(encoding='utf-8'))) or ''
+    """The text a script assigns to `__doc__`: its first statement is the line a shell runs, not its docstring."""
+    body = ast.parse(path.read_text(encoding='utf-8')).body
+    return next(node.value.value for node in body
+                if isinstance(node, ast.Assign) and getattr(node.targets[0], 'id', None) == '__doc__')
 
 
 class NoActionsOutsideIosTest(unittest.TestCase):

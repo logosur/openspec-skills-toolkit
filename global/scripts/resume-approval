@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""resume-approval: the cost of waking a stopped session, and his approval before it goes out (module supervision).
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+__doc__ = """resume-approval: the cost of waking a stopped session, and his approval before it goes out (module supervision).
 
   resume-approval estimate --session ID... [--model M] [--json]
                                             what waking these sessions would cost: the context of each one's last

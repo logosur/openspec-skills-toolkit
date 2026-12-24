@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Global scheduled routines, independent of the Claude account logged into any app or IDE.
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+__doc__ = """Global scheduled routines, independent of the Claude account logged into any app or IDE.
 
 The desktop app keeps its schedule per account (~/.config/Claude/claude-code-sessions/<account>/<org>/),
 so a routine registered under one account silently stops when another account is active. This tool keeps
