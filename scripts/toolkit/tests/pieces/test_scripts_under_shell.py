@@ -100,7 +100,10 @@ class EveryScriptHasTheExecLine(unittest.TestCase):
                                  f'{path.name}: the exec line took the docstring\'s place; write __doc__ = """..."""')
 
 
-class UnderAShell(unittest.TestCase):
+class HeavyJobUnderBash(unittest.TestCase):
+    """Every script, heavy-job included; named after the first one protected, because the suite ratchet follows a moved
+    test by its class and method."""
+
     def run_with(self, program, script, home):
         bin_dir = Path(home, 'bin')
         marker = Path(home, 'executed')
