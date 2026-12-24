@@ -58,6 +58,10 @@ method the cloud full suite runs with its state at the merge-base.
   - compared with the merge-base, a behaviour or contract disappeared, a behaviour lost a test, or a test lost more
     than half of its assertions;
   - compared with the merge-base, a test of the suite is gone, newly skipped or hollowed (the ratchet above).
+
+  With `--cloud` it first fetches a base that is a remote-tracking ref (`origin/main`), because a reused cloud runner
+  only fetches the commit under test, and exits 2 if it cannot. The summary line names the commit compared with
+  (`base_sha=`).
 - **`run --base origin/main`** (every affected cloud run) runs every test of each contract the change touches: its
   `paths`, its test files or its registry file. A skipped test counts as a failure. `run --all` is in the full suite.
   It is heavy: in the cloud, or locally with `heavy-job`.

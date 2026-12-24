@@ -39,7 +39,10 @@ machine, refuses an unapproved one.
 `run` executes the tests of the contracts a change touches (every test of each, not a selection) and fails on a skip or
 an expected failure too, since a skipped test proves nothing.
 
-Exit codes: 0 green, 1 red, 2 usage or an unreadable base.
+`check --cloud` first fetches a base that is a remote-tracking ref (origin/main): a cloud runner is reused and fetches
+only the commit under test, and a stale base hides what the change removed. Without --cloud nothing uses the network.
+
+Exit codes: 0 green, 1 red, 2 usage, an unreadable base or one that could not be refreshed.
 """
 from __future__ import annotations
 
@@ -65,6 +68,7 @@ REGISTRY_REL = 'scripts/toolkit/behaviors'
 WAIVERS_NAME = 'waivers.yaml'
 SNAPSHOT_REL = 'toolkit/behavior-contracts.json'   # under the install target: what the last install was checked against
 PRESENCE_MIN = 20
+FETCH_TIMEOUT_S = 120
 TEST_ID = re.compile(r'^(?P<path>[\w./-]+\.py)::(?P<cls>[A-Za-z_]\w*)::(?P<method>test\w*)$')
 ID_RE = re.compile(r'^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$')
 CONTRACT_KEYS = {'contract', 'summary', 'paths', 'behaviors'}
@@ -151,6 +155,29 @@ class Tree:
 def git(root: Path, *args: str) -> str | None:
     r = subprocess.run(['git', '-C', str(root), *args], capture_output=True, text=True)
     return r.stdout.strip() if r.returncode == 0 else None
+
+
+def refresh_base(root: Path, base: str) -> str:
+    """Fetch `base` again when it is a remote-tracking ref. Returns '' when there was nothing to fetch or it worked,
+    else why it failed."""
+    ref = git(root, 'rev-parse', '--symbolic-full-name', base) or ''
+    if not ref.startswith('refs/remotes/'):
+        return ''
+    name = ref.removeprefix('refs/remotes/')
+    remotes = sorted((git(root, 'remote') or '').split(), key=len, reverse=True)   # a remote name may hold a `/`
+    remote = next((r for r in remotes if name.startswith(r + '/')), None)
+    if remote is None:
+        return f'no configured remote for {ref}'
+    try:
+        r = subprocess.run(['git', '-C', str(root), 'fetch', '--quiet', '--no-tags', remote,
+                            f'+refs/heads/{name.removeprefix(remote + "/")}:{ref}'], capture_output=True, text=True,
+                           stdin=subprocess.DEVNULL, env=dict(os.environ, GIT_TERMINAL_PROMPT='0'),
+                           timeout=FETCH_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        return f'git fetch took more than {FETCH_TIMEOUT_S} s'
+    if r.returncode == 0:
+        return ''
+    return next(iter(r.stderr.strip().splitlines()), f'git fetch exited {r.returncode}')
 
 
 def merge_base(root: Path, base: str) -> str | None:
@@ -941,6 +968,11 @@ def main(argv=None, root: Path | None = None, presence=None) -> int:
     if args.cmd == 'check':
         base_tree = None
         if args.base:
+            why = refresh_base(root, args.base) if args.cloud else ''
+            if why:
+                print(f'behavior-check: base {args.base} could not be refreshed, and a stale one would hide what the '
+                      f'change removed: {why}', file=sys.stderr)
+                return 2
             since = merge_base(root, args.base)
             if since is None:
                 print(f'behavior-check: base {args.base} not found here (fetch it first)', file=sys.stderr)
@@ -955,7 +987,7 @@ def main(argv=None, root: Path | None = None, presence=None) -> int:
         verdict = 'RED' if red(findings) else 'GREEN'
         legacy = f' legacy_skips={stats["legacy_skips"]}' if stats['legacy_skips'] else ''
         print(f'behavior-check: {verdict} contracts={len(reg.contracts)} behaviors={n} suite_tests={stats["suite_tests"]}'
-              f'{legacy} findings={sum(f.level == "RED" for f in findings)}' + (f' base={args.base}' if args.base else ''))
+              f'{legacy} findings={sum(f.level == "RED" for f in findings)}' + (f' base={args.base} base_sha={since[:12]}' if args.base else ''))
         return 1 if red(findings) else 0
 
     reg = load_registry(Tree(root))

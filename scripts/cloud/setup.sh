@@ -63,9 +63,9 @@ else
   echo "cloud setup: claude absent (the real-CLI canary tests of the fallback launcher are skipped)"
 fi
 
-# The behaviour contracts compare a change with the base branch (`behavior_check check --base origin/main`). Best
-# effort and never fatal here: a single-branch or shallow clone may lack it, and then the check itself fails loudly
-# ("base not found"), it never passes without comparing.
+# The behaviour contracts compare a change with the base branch (`behavior_check check --base origin/main`). This only
+# creates origin/main when a single-branch clone lacks it, best effort and never fatal: it can be stale in a reused
+# runner, so `check --cloud` fetches it again itself and exits 2 when it cannot.
 if ! git rev-parse -q --verify origin/main >/dev/null 2>&1; then
   git fetch -q origin main:refs/remotes/origin/main 2>/dev/null ||
     echo "cloud setup: warning: origin/main could not be fetched; the behaviour-contract check will fail" >&2
