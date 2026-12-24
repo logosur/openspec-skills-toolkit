@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""heavy-job: a machine-wide semaphore for heavy development jobs.
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# The line above is a no-op string for Python. Under `bash heavy-job ...` it re-executes this file with Python: without
+# it, bash runs the backquoted words of the text below as commands (one of them starts a second systemd user manager).
+__doc__ = """heavy-job: a machine-wide semaphore for heavy development jobs.
 
 Why: several Claude sessions in several projects share one machine. A project can gate its own heavy jobs
 (make ci, e2e, emulators...), but nothing coordinates across projects, so emulators, e2e suites, `npm ci`,
