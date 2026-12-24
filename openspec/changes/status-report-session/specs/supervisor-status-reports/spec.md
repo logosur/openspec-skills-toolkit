@@ -427,8 +427,10 @@ and its sha SHALL be stored in `revive.json`. Nothing SHALL run in the backgroun
 
 ### Requirement: Wakes are spaced, bounded and only for the newest slot
 
-A slot SHALL NOT be planned again before `retry_min` minutes since its last attempt; after `max_attempts` attempts
-`revive` SHALL mark it `giveup` and print `GIVEUP-REPORT <key> <slot>`. When a newer slot is generated, older unpublished
+An attempt SHALL be counted only for a planned wake that `revive` hands to its sender: one it defers in the same pass
+(approval, cap per pass, account-switch quota, wake budget, memory) SHALL leave the slot's attempts, last attempt and
+status as they were. A slot SHALL NOT be planned again before `retry_min` minutes since its last attempt; after
+`max_attempts` attempts `revive` SHALL mark it `giveup` and print `GIVEUP-REPORT <key> <slot>`. When a newer slot is generated, older unpublished
 slots SHALL become `superseded`, and the newer report's section 6 SHALL name them and why.
 
 **Detector**: the attempt counter and timestamps in `state.json`.
@@ -441,6 +443,11 @@ slots SHALL become `superseded`, and the newer report's section 6 SHALL name the
 - **WHEN** `revive` runs at 10:12, then at 10:20, 10:35 and 10:50
 - **THEN** 10:12 plans nothing for it, 10:20 and 10:35 plan attempts 2 and 3, and 10:50 prints `GIVEUP-REPORT` and marks
   the slot `giveup`
+
+#### Scenario: A deferred wake spends nothing
+- **GIVEN** a slot whose wake every pass defers for approval
+- **WHEN** `revive` runs four times, `retry_min` apart, and then with the approval given
+- **THEN** the slot stays `generated` with no attempt, and the last pass plans attempt 1
 
 #### Scenario: Only the newest slot
 - **GIVEN** the 02:00 slot unpublished and the 10:00 slot just generated

@@ -2338,6 +2338,58 @@ class AccountSwitchTest(unittest.TestCase):
         self.notified, self.late_audit = notified, late
         return code, buf.getvalue(), mod
 
+    def resumed_check(self, rows, **event):
+        """The `resumed` check of a finished switch made 600 s ago and claimed again 60 s ago."""
+        data = dict({'id': 't', 'at': time.time() - 600, 'to': ['c', 'd'], 'done': True,
+                     'claimed_at': time.time() - 60,
+                     'sessions': [{'sessionId': f'local_{c}', 'cliSessionId': c, 'title': c, 'kind': 'soft'}
+                                  for c in rows]}, **event)
+        mod = self.module()
+        with mock.patch.object(mod, 'APP_SESSIONS', self.app), mock.patch.object(mod, 'PROJECTS', self.projects):
+            return mod.audit_resumed(data)
+
+    def test_audit_counts_work_done_after_the_switch_and_before_a_later_claim(self):
+        self.record('s1', lastActivityAt=(time.time() - 500) * 1000)
+        self.transcript('s1', [user('x'), self.stamped(answer('Sigo.'), 500)])
+        check = self.resumed_check(['s1'])
+        self.assertEqual(check['status'], 'ok', check)
+
+    def test_audit_counts_activity_since_the_first_claim_without_a_transcript(self):
+        self.record('s1', lastActivityAt=(time.time() - 300) * 1000)
+        check = self.resumed_check(['s1'], first_claimed_at=time.time() - 400)
+        self.assertEqual(check['status'], 'ok', check)
+
+    def test_audit_still_reports_a_session_that_did_nothing_since_the_switch(self):
+        # s1 last worked before the switch; s2 only got the refusal of the usage limit after it
+        self.record('s1', lastActivityAt=(time.time() - 900) * 1000)
+        self.idle('s1', ago=900)
+        self.record('s2', lastActivityAt=(time.time() - 500) * 1000)
+        self.transcript('s2', [user('x'), self.stamped(answer(LIMIT, error=True), 500)])
+        check = self.resumed_check(['s1', 's2'])
+        self.assertEqual(check['status'], 'difference', check)
+        self.assertEqual([d.split(' (')[0] for d in check['details']], ['no reanudada: s1', 'no reanudada: s2'])
+
+    def test_audit_lists_a_deferred_remote_row_as_deferred_with_its_reason(self):
+        self.record('s1', lastActivityAt=(time.time() - 900) * 1000)
+        row = {'sessionId': 'local_s1', 'cliSessionId': 's1', 'title': 's1', 'kind': 'remote', 'wake': 'deferred',
+               'why': 'supervisor'}
+        check = self.resumed_check([], sessions=[row])
+        self.assertEqual(check['status'], 'ok', check)
+        self.assertIn('aplazada (su supervisora le devuelve el Remote Control, con su propia admisión): s1 (remote)',
+                      check['details'])
+
+    def test_a_later_claim_keeps_the_instant_of_the_first_one(self):
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.event([('hard1', 'hard')])
+        self.hook(sid='first', mode='bypassPermissions')
+        first = self.saved_event()['claimed_at']
+        self.assertEqual(self.run_rc('release', sid='first')[0], 0)
+        self.hook(sid='second', mode='bypassPermissions')
+        saved = self.saved_event()
+        self.assertEqual(saved['claimed_by'], 'second')
+        self.assertGreater(saved['claimed_at'], first)
+        self.assertEqual(saved['first_claimed_at'], first)
+
     def test_audit_says_equal_when_everything_is_as_before_and_status_shows_it(self):
         items = self.audit_scene()
         code, out, _ = self.audit(items, '--json')

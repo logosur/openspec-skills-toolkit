@@ -491,7 +491,7 @@ def holds_claim(event, sid):
 
 def claim_start(event):
     """When the claim's window starts: the later of `claimed_at` and `claim_renewed_at`. `mine` renews while sessions
-    wait for memory (D7); it never rewrites `claimed_at`, which the audit and the Remote Control loop read as it was."""
+    wait for memory (D7); it never rewrites `claimed_at`, which the Remote Control loop reads as it was."""
     renewed = event.get("claim_renewed_at")
     if not isinstance(renewed, (int, float)) or isinstance(renewed, bool) or renewed > now():
         renewed = 0   # a value that is not a past time renews nothing
@@ -2314,6 +2314,7 @@ def claim(sid, mode=None, force=False, rescue=False):
             return None
         admit_resume(event)
         event.update(claimed_by=sid, claimed_at=now())
+        event.setdefault("first_claimed_at", event["claimed_at"])   # for the audit: no later claim moves it
         event.pop("claim_renewed_at", None)
         save(EVENT, event)
     return event
@@ -3158,15 +3159,20 @@ def audit_app_init(event, lines):
 
 
 def audit_resumed(event):
-    """(c) Every session listed in the event has activity after the claim."""
+    """(c) Every session listed in the event ran a turn since the switch, or its record shows activity since the first
+    claim (before it, a touched record proves no turn). Rows deferred on purpose are not differences."""
     title = "las sesiones de la lista se reanudaron"
     if not event.get("done") and not event_expired(event):
         return _check("resumed", title, "unknown", ["el cambio aún no ha terminado de reanudarlas"])
-    since = event.get("claimed_at") or event["at"]
+    since = event.get("first_claimed_at") or event.get("claimed_at") or event["at"]
     details, unknown, deferred = [], [], []
     for s in event.get("sessions") or []:
         if s.get("resume_deferred"):
             deferred.append(f"aplazada ({s.get('resume_why') or 'cupo'}): {s.get('title')} ({s['kind']})")
+            continue
+        if s.get("kind") == "remote" and s.get("wake") == "deferred":
+            deferred.append(f"aplazada ({REMOTE_REASONS.get(s.get('why'), s.get('why') or '?')}): {s.get('title')} "
+                            f"({s['kind']})")
             continue
         rec = load(os.path.join(APP_SESSIONS, *event["to"], s["sessionId"] + ".json"), None)
         if not isinstance(rec, dict):
@@ -3174,7 +3180,7 @@ def audit_resumed(event):
             continue
         if rec.get("isArchived"):
             continue
-        if (rec.get("lastActivityAt") or 0) / 1000 < since:
+        if (rec.get("lastActivityAt") or 0) / 1000 < since and not ran_turn_since(s.get("cliSessionId"), event["at"]):
             details.append(f"no reanudada: {s.get('title')} ({s['kind']}), sin actividad desde el cambio, hace "
                            f"{int((now() - event['at']) // 60)} min")
     if details:

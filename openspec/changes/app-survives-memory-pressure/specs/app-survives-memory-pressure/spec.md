@@ -336,7 +336,10 @@ or S passes. `remote-next` SHALL ask the budget instead of its own memory check.
 
 While resume rows wait for memory, `account-switch mine` SHALL renew the claim of the claimant that runs it by writing
 `claim_renewed_at`, never by rewriting `claimed_at`. The window checks and the liveness of a claim SHALL start from
-`max(claimed_at, claim_renewed_at or 0)`, and the audit SHALL keep reading `claimed_at`. The message gate SHALL accept
+`max(claimed_at, claim_renewed_at or 0)`. A claim SHALL also write `first_claimed_at` once, which no later claim moves.
+The audit SHALL count a listed session as resumed when it ran a turn since the switch (a refused limit error is not a
+turn) or its record shows activity since `first_claimed_at`; a `remote` row deferred on purpose SHALL be listed with
+its reason, not as a difference. The message gate SHALL accept
 the resume text of a granted row inside the renewed window, never past `account_switch_ttl_s`.
 
 **Detector**: the claim fields of the switch event.
@@ -353,13 +356,19 @@ the resume text of a granted row inside the renewed window, never past `account_
 - **GIVEN** a claim renewed twice while rows waited for memory
 - **WHEN** `claimed_at` and `claim_renewed_at` are read, and `audit` runs
 - **THEN** `claimed_at` is the original instant, `claim_renewed_at` the last renewal, and the audit counts activity
-  since `claimed_at`
+  since `first_claimed_at`
+
+#### Scenario: a later claim does not move the audit
+- **GIVEN** a switch claimed, released and claimed again, and a session that ran a turn between the two claims
+- **WHEN** `audit` runs
+- **THEN** that session is not a difference, one with no turn and no activity since the switch is, and a deferred
+  `remote` row is listed as deferred with its reason
 
 #### Scenario: which checks read which field
 - **GIVEN** a claim renewed while rows waited
 - **WHEN** `claim_problem()`, `account_switch_resume()`, `live_claim()` and the `CLAIM_TTL` test in `claim()` run
-- **THEN** they start from `max(claimed_at, claim_renewed_at or 0)`, while `audit_resumed()` and the Remote Control
-  deadline read `claimed_at`
+- **THEN** they start from `max(claimed_at, claim_renewed_at or 0)`, while the Remote Control deadline reads
+  `claimed_at` and `audit_resumed()` reads `first_claimed_at`
 
 #### Scenario: never past the switch's lifetime
 - **GIVEN** a switch older than `account_switch_ttl_s`
