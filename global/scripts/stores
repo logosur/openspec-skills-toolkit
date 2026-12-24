@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""stores: an app's state in Google Play and App Store Connect, and fastlane limited to testing tracks.
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+__doc__ = """stores: an app's state in Google Play and App Store Connect, and fastlane limited to testing tracks.
 
 Apps are named in the config piece `stores` (apps: alias -> provider, id, console_id, name); the provider of an
 alias decides which reads exist for it. Everything only reads, with one exception: `stores fastlane` can upload and

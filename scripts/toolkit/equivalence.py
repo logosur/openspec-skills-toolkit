@@ -49,12 +49,19 @@ def historical_blobs(rel: str) -> set[str]:
     return blobs
 
 
-def _strip_docstrings(tree: ast.AST) -> ast.AST:
+def _is_doc_assignment(node: ast.stmt) -> bool:
+    """`__doc__ = "..."`: the docstring of a script whose first statement is the line a shell runs."""
+    return isinstance(node, ast.Assign) and [getattr(t, 'id', None) for t in node.targets] == ['__doc__'] \
+        and isinstance(node.value, ast.Constant) and isinstance(node.value.value, str)
+
+
+def _strip_docstrings(tree: ast.Module) -> ast.Module:
     for node in ast.walk(tree):
         body = getattr(node, 'body', None)
         if isinstance(body, list) and body and isinstance(body[0], ast.Expr) \
                 and isinstance(getattr(body[0], 'value', None), ast.Constant) and isinstance(body[0].value.value, str):
             node.body = body[1:] or [ast.Pass()]
+    tree.body = [node for node in tree.body if not _is_doc_assignment(node)]
     return tree
 
 

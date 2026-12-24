@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""session-nudge: wake a desktop-app Claude session that stopped, from outside the app.
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+__doc__ = """session-nudge: wake a desktop-app Claude session that stopped, from outside the app.
 
 Why: a session stops when it waits on a question nobody answers or when a usage limit kills its turn, and nothing
 restarts it. The in-session SendMessage tool can only be used by another session. This script does the same thing

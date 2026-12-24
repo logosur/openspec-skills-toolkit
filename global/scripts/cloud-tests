@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""cloud-tests: run a project's test suites in a Claude Code cloud session instead of the laptop's heavy-job slots.
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+__doc__ = """cloud-tests: run a project's test suites in a Claude Code cloud session instead of the laptop's heavy-job slots.
 
 Supervisors send the test suites to cloud sessions, unattended, so the machine's heavy-job slots stay free; each
 project keeps its cloud setup in the repository so a new cloud session starts fast; no redundant test sessions or runs.

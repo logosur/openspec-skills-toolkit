@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Run the Claude Code CLI on the configured fallback provider.
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+from __future__ import annotations
+__doc__ = """Run the Claude Code CLI on the configured fallback provider.
 
 The child starts from the config `env_keep` allow-list, not from the caller's environment. Provider base URL, models
 and limits come from the `fallback-mode` config piece; the credential comes from `provider.auth.token_file` (in an env
@@ -21,7 +25,6 @@ process; the inherited entrypoint is deliberately discarded. `FALLBACK_CLAUDE_BI
 fallback mode. Otherwise it uses this launcher. Mandatory settings contain both Bash and the file tools; a failed
 sandbox preflight refuses the launch.
 """
-from __future__ import annotations
 
 import fnmatch
 import json

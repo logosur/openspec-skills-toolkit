@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""machine-role: say which of two machines runs the automation that acts outside the machine.
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+from __future__ import annotations
+__doc__ = """machine-role: say which of two machines runs the automation that acts outside the machine.
 
   machine-role status [--json]          the role of this host, why, and the actors a standby machine holds
   machine-role set active|standby       record this host's role in the private override AND in the installed piece
@@ -13,7 +17,6 @@ the next install. Everything that only reads keeps working on standby.
 
 Exit codes: 0 ok · 2 usage error or refused change · 127 exec-if-active could not start its command.
 """
-from __future__ import annotations
 
 import argparse
 import json
