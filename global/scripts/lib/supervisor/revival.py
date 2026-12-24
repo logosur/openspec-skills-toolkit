@@ -1344,6 +1344,9 @@ def cmd_revive(args):
                     if clis:
                         entry['clis'] = clis
                         entry.setdefault('cli', clis[0])
+            for t in targets:   # only now is a report attempt spent: a wake any hold above took back cost nothing
+                if t['reason'] == 'report':
+                    reports.count_attempt(t['lock_key'], t['slot'], reports.clock())
             revive_save(data)
     if args.json:
         print(json.dumps({'targets': targets, 'notes': lines, 'account_switch': switch}, ensure_ascii=False, indent=1))

@@ -904,8 +904,8 @@ def wake_body(message):
 
 def plan_wake(owner, now, busy):
     """What `revive` does for the newest slot of one lock: ('plan', slot, attempt, message), ('giveup', slot),
-    ('wait', slot, minutes), ('busy', slot) or None (nothing to deliver). Counts the attempt in the state; the caller
-    holds the revive lock. Never raises."""
+    ('wait', slot, minutes), ('busy', slot) or None (nothing to deliver). A plan counts nothing: `count_attempt` does,
+    once the wake has passed every hold. The caller holds the revive lock. Never raises."""
     try:
         key, cfg = owner['key'], settings.REPORTS
         slot, entry = newest_generated(state_read(key))
@@ -923,11 +923,21 @@ def plan_wake(owner, now, busy):
         message = wake_message(owner, slot)
         if message is None:
             return None
-        state_update(key, lambda state: state['slots'][slot].update(attempts=attempts + 1, planned_at=now))
         return ('plan', slot, attempts + 1, message)
     except Exception:
         log_error('plan_wake\n' + traceback.format_exc())
         return None
+
+
+def count_attempt(key, slot, now):
+    """One attempt on the slot, for a planned wake that no hold took back and is handed to the sender. Never raises."""
+    def change(state):
+        entry = state['slots'][slot]
+        entry.update(attempts=int(entry.get('attempts') or 0) + 1, planned_at=now)
+    try:
+        state_update(key, change)
+    except Exception:
+        log_error('count_attempt\n' + traceback.format_exc())
 
 
 def prune(key, now):
