@@ -681,6 +681,94 @@ class SuiteWaivers(SuiteRepo):
         self.assertEqual(code, 1, out)
 
 
+class CloudBaseRefresh(SuiteRepo):
+    """A cloud runner keeps its checkout between requests and fetches only the commit under test: origin/main there can
+    be older than the change. `check --cloud` fetches the base first. `self.root` is the runner: origin's main gained a
+    test that its origin/main has not seen, and the change it checks out deletes that test."""
+
+    def setUp(self):
+        super().setUp()
+        patcher = mock.patch.object(bc, 'SUITE_ROOTS', self.roots)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        self.origin, author = self.tmp / 'origin.git', self.tmp / 'author'
+        self.git('init', '-q', '--bare', '-b', 'main', str(self.origin), cwd=self.tmp)
+        self.git('remote', 'add', 'origin', str(self.origin))
+        self.git('push', '-q', 'origin', 'main')
+        self.stale = self.rev('origin/main')
+        self.git('clone', '-q', str(self.origin), str(author), cwd=self.tmp)
+        (author / self.other_rel).write_text(OTHER + textwrap.dedent('''
+
+            class Late(unittest.TestCase):
+                def test_late(self):
+                    self.assertTrue(True)
+            '''))
+        self.git('commit', '-q', '-a', '-m', 'a new test on main', cwd=author)
+        self.git('push', '-q', 'origin', 'main', cwd=author)
+        self.fresh = self.git('rev-parse', 'HEAD', cwd=author).strip()
+        self.git('checkout', '-q', '-b', 'change', cwd=author)
+        (author / self.other_rel).write_text(OTHER)
+        self.git('commit', '-q', '-a', '-m', 'drop the new test', cwd=author)
+        self.git('push', '-q', 'origin', 'change', cwd=author)
+        self.git('fetch', '-q', 'origin', 'change')
+        self.git('checkout', '-q', '--detach', 'FETCH_HEAD')
+        self.assertEqual(self.rev('origin/main'), self.stale)
+
+    def rev(self, ref):
+        return self.git('rev-parse', ref).strip()
+
+    def spied_cli(self, *argv, fetch=None):
+        """(code, output, the `git fetch` calls as (command, keyword arguments)); `fetch` replaces what one does."""
+        calls, real = [], bc.subprocess.run
+
+        def spy(cmd, *a, **kw):
+            if 'fetch' not in cmd:
+                return real(cmd, *a, **kw)
+            calls.append((cmd, kw))
+            return fetch(cmd, **kw) if fetch else real(cmd, *a, **kw)
+
+        with mock.patch.object(bc.subprocess, 'run', spy):
+            code, out = self.cli(*argv)
+        return code, out, calls
+
+    def test_a_stale_base_is_fetched_so_the_lost_test_is_red(self):
+        code, out, calls = self.spied_cli('check', '--base', 'origin/main', '--cloud')
+        self.assertEqual(code, 1, out)
+        self.assertIn(f'{self.other_rel}::Late::test_late: the test is gone', out)
+        self.assertIn(f'findings=1 base=origin/main base_sha={self.fresh[:12]}', out)
+        self.assertEqual(self.rev('origin/main'), self.fresh)
+        self.assertEqual(len(calls), 1, calls)
+        self.assertGreater(calls[0][1].get('timeout') or 0, 0)
+
+    def test_a_refresh_that_fails_does_not_compare_with_the_stale_base(self):
+        self.origin.rename(self.tmp / 'unreachable.git')
+        code, out = self.cli('check', '--base', 'origin/main', '--cloud')
+        self.assertEqual(code, 2, out)
+        self.assertIn('base origin/main could not be refreshed', out)
+        self.assertNotIn('GREEN', out)
+
+    def test_a_refresh_that_times_out_does_not_pass(self):
+        def hang(cmd, **kw):
+            raise subprocess.TimeoutExpired(cmd, kw['timeout'])
+
+        code, out, _ = self.spied_cli('check', '--base', 'origin/main', '--cloud', fetch=hang)
+        self.assertEqual(code, 2, out)
+        self.assertIn('could not be refreshed', out)
+        self.assertNotIn('GREEN', out)
+
+    def test_without_cloud_nothing_is_fetched(self):
+        code, out, calls = self.spied_cli('check', '--base', 'origin/main')
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'base=origin/main base_sha={self.stale[:12]}', out)
+        self.assertEqual(calls, [])
+        self.assertEqual(self.rev('origin/main'), self.stale)
+
+    def test_a_local_base_is_not_fetched(self):
+        code, out, calls = self.spied_cli('check', '--base', 'main', '--cloud')
+        self.assertEqual(code, 0, out)
+        self.assertEqual(calls, [])
+
+
 class ShippedRegistry(unittest.TestCase):
     def test_the_registry_of_this_repository_is_green(self):
         findings = bc.check(bc.Tree(), None, strict=True)
