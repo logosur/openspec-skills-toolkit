@@ -279,15 +279,18 @@ def _needed(role, skills):
 
 def _row(session, cwd):
     """What the records say of a CLI session, as a census row plus its folder and its app record. The folder is the one
-    the session was opened in: the `cwd` of a payload follows every `cd`."""
+    the session was opened in: the `cwd` of a payload follows every `cd`. A folder that is gone (a removed worktree) has
+    no role, so the first one that still exists counts, down to the checkout the session started from (`originCwd`)."""
     from . import census, session_roles
     app = session_roles.app_record_of_cli(session) or {}
     cli = {}
     for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json')):
         if rec.get('sessionId') == session and (util.num(rec.get('updatedAt')) or 0) >= (util.num(cli.get('updatedAt')) or 0):
             cli = rec
+    folders = (cli.get('cwd'), app.get('cwd'), cwd, app.get('originCwd'))
+    folder = next((f for f in folders if isinstance(f, str) and os.path.isdir(f)), cwd)
     return {'id': cli.get('hostSessionId') or app.get('sessionId'), 'cli': session,
-            'title': app.get('title') or cli.get('name') or '', 'cwd': cli.get('cwd') or app.get('cwd') or cwd,
+            'title': app.get('title') or cli.get('name') or '', 'cwd': folder,
             'entrypoint': str(cli.get('entrypoint') or ''), 'record': app}
 
 

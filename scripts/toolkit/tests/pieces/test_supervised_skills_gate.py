@@ -203,6 +203,11 @@ class WorkSessionTest(SkillsBase):
         self.session('cli-o', 'local_o', self.elsewhere)
         self.assertIsNone(self.tool(session='cli-o', cwd=self.repo))
 
+    def test_a_session_whose_worktree_was_removed_is_still_held(self):
+        gone = os.path.join(self.tmp, 'gone')                        # neither record nor payload names a folder now
+        self.session('cli-g', 'local_g', gone, app={'worktreePath': gone, 'originCwd': self.repo})
+        self.assertIn('Supervisora de demo', self.tool(session='cli-g', cwd=gone) or '')
+
     def test_a_child_of_the_supervisor_in_another_folder_is_held(self):
         self.session('cli-c', 'local_c', self.elsewhere, app={'spawnedFrom': {'sessionId': 'local_sup'}})
         self.assertIn('Supervisora de demo', self.tool(session='cli-c', cwd=self.elsewhere))
