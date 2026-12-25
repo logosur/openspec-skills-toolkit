@@ -62,6 +62,8 @@ Motivos de `REPORTDUE`: `no-session`, `archived`, `declined`, `giveup`, `wrong-t
   con el prefijo «<proyecto> · » que pone el renombrado de sesiones hijas), el vigía, `beat`, el vigilante o tu turno
   la adoptan solos (`REPORTS-ADOPTED`, `reports.auto_adopt`); con varias, la de actividad más reciente, y las demás salen
   en `REPORTS-OTHERS` sin tocarlas.
+- **Carga `supervisa-sesiones` una vez**, como toda sesión del proyecto (`sesion-supervisada.md`). Si el hook se lo pide en
+  el turno de un informe, la carga y su mensaje final sigue siendo el informe exacto.
 - **Es de la casa:** la sesión de informes **actual** nunca se cierra ni se archiva mientras esté registrada, no cuenta
   como trabajo del proyecto y no genera `TURN`, `STATUS`, `IDLE`, `HUNG`, `HANDOFF`, `CLOSABLE` ni `NOWAKE`. Las
   antiguas (`reports_previous`) se archivan al rotar, sin preguntar (ver «Cuando la sesión de informes se llena»).

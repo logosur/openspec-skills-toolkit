@@ -138,6 +138,8 @@ DEFAULTS = {
         'section_max_chars': 4000,
         'keep_days': 14,
     },
+    # what a session under a supervisor has to load before it works (child_skills); an empty list turns it off
+    'supervised_session_skills': ['supervisa-sesiones', 'multiagente'],
 }
 # The task watchdog (specs session-wait-watchdog and machine-queue-fairness). Kept apart from DEFAULTS because a wrong
 # value of these is reported on stderr (`_checked`), where load_checked drops it without a word.
@@ -232,6 +234,8 @@ def max_canonical_bound_min(cwd=None):
     own = value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else WAIT_MAX_CANONICAL_BOUND_MIN
     return max(own, max_bound_min(cwd))
 
+
+SUPERVISED_SESSION_SKILLS = tuple(CONFIG['supervised_session_skills'])   # see child_skills
 # markers of automatic messages (the first one also tells an automatic turn from the developer's)
 ACCOUNT_SWITCH_MARKER = CONFIG['account_switch_marker']
 REVIVE_MARKER = CONFIG['supervisor_revive_marker']

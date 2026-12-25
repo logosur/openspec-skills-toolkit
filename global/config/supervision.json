@@ -44,6 +44,7 @@
   "stall_wait_share": 0.6,
   "task_review_min": 15,
   "task_review_grace_min": 10,
+  "supervised_session_skills": ["supervisa-sesiones", "multiagente"],
   "skill_reload_after_min": 15,
   "skill_quiet_min": 0,
   "ask_due_after_h": 24,

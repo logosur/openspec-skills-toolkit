@@ -1,9 +1,12 @@
 ---
 name: supervisa-sesiones
-description: "Coordina las sesiones y worktrees de un proyecto. Use on /supervisa-sesiones o supervisión desatendida."
+description: "Coordina las sesiones y worktrees de un proyecto. Use on /supervisa-sesiones o supervisión desatendida, y en toda sesión de un proyecto que ya tiene supervisora (papel de sesión supervisada)."
 ---
 
 # Supervisa sesiones: una supervisora por proyecto
+
+> **¿La supervisora es otra sesión?** Eres una sesión supervisada: lee `reference/sesion-supervisada.md` y para ahí. Las
+> de preguntas, cierre e informes, la referencia de su papel. El resto es para la supervisora.
 
 > **Núcleo:** este fichero. **Detalle por fase:** `reference/`. **Argumentos:** `[alcance] [--no-deploy] [--max-rondas N]`.
 > **Cerrojo, censo y controles:** `L=~/.claude/scripts/supervisor-lock` (`--help`, `self-test`, `skill-lint`).
@@ -101,6 +104,7 @@ lee al entrar en cada fase. `$L skill-lint` lo comprueba.
 
 | Fase o asunto | Referencia |
 |---------------|------------|
+| Papel de sesión supervisada (la supervisora es otra) | `reference/sesion-supervisada.md` |
 | Alcance, permisos, §0, F0b registro, F0c encaje | `reference/arranque.md` |
 | F1 censo · F2 informes · F3 turnos · F4 convergencia | `reference/f1-f4.md` |
 | F4b verificación, cierre y archivado | `reference/f4b-cierre-de-sesiones.md` |

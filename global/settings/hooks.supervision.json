@@ -39,6 +39,16 @@
           "timeout": 10
         }
       ]
+    },
+    {
+      "matcher": "^(Skill|Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit|Agent|Task|Workflow|SendMessage|mcp__ccd_session__start_session|mcp__ccd_session__hand_off_to_session|mcp__ccd_session_mgmt__send_message|mcp__ccd_turn__wrap_up|mcp__.+__run_in_terminal)$",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "python3 ~/.claude/hooks/supervised-skills-gate",
+          "timeout": 10
+        }
+      ]
     }
   ],
   "PostToolUse": [
@@ -60,6 +70,11 @@
         {
           "type": "command",
           "command": "~/.claude/hooks/ask-queue-prompt",
+          "timeout": 10
+        },
+        {
+          "type": "command",
+          "command": "python3 ~/.claude/hooks/supervised-skills-gate",
           "timeout": 10
         }
       ]

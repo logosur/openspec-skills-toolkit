@@ -1,0 +1,94 @@
+# The probes build a project `demo` with a live supervisor lock (session `cli-sup`) through `files`; `cli-child` has no
+# record of its own, so its folder makes it a supervised session, and `cli-q` is the registered questions session. The
+# entrypoint is fixed because the gate lets headless runs through, and a probe may run inside one. The required skills
+# are the installed ones, so a deny only asks here for the skill this module ships. A session that is let through is
+# remembered for some minutes, so the probe with the control off uses a session of its own. The hook fails open;
+# markers, roles and the other events are covered by test_supervised_skills_gate.
+piece: supervised-skills-gate
+dest: hooks/supervised-skills-gate
+kind: hook
+event: PreToolUse
+config: supervision
+probes:
+  - name: nobody supervises anything and the call passes silently
+    env: {SUPERVISOR_LOCK_HOME: "{dir}/none"}
+    stdin: {hook_event_name: PreToolUse, session_id: cli-child, cwd: "{repo}", tool_name: Bash, tool_input: {command: ls}}
+    repo: demo
+    exit: [0]
+    stdout: empty
+  - name: a supervised session without the skills cannot work
+    repo: demo
+    env: &supervised {CLAUDE_CODE_ENTRYPOINT: claude-desktop, CLAUDE_PID: "", SUPERVISOR_LOCK_HOME: "{dir}/sup", SUPERVISOR_SESSIONS_DIR: "{dir}/cli", SUPERVISOR_APP_SESSIONS_GLOB: "{dir}/app/*/*/local_*.json"}
+    files: &project
+      sup/locks/demo.json: {key: demo, project: demo, checkout: "{repo}", common_dir: "{repo}/.git", session_id: local_sup, mailbox: local_q, state: running, phase: "", round: 0, started: "{now}", heartbeat: "{now}"}
+      cli/sup.json: {sessionId: cli-sup, hostSessionId: local_sup}
+      cli/q.json: {sessionId: cli-q, hostSessionId: local_q}
+    stdin: {hook_event_name: PreToolUse, session_id: cli-child, cwd: "{repo}", tool_name: Bash, tool_input: {command: ls}}
+    exit: [0]
+    stdout: json
+    contains: ['"deny"', 'supervisa-sesiones', 'sesion-supervisada.md', 'local_sup']
+  - name: the questions session needs the skill in its own role
+    repo: demo
+    env: *supervised
+    files: *project
+    stdin: {hook_event_name: PreToolUse, session_id: cli-q, cwd: "{repo}", tool_name: Bash, tool_input: {command: ls}}
+    exit: [0]
+    stdout: json
+    contains: ['"deny"', 'supervisa-sesiones', 'f5-decisiones.md']
+  - name: the questions session can always open its dialog
+    repo: demo
+    env: *supervised
+    files: *project
+    stdin: {hook_event_name: PreToolUse, session_id: cli-q, cwd: "{repo}", tool_name: AskUserQuestion, tool_input: {questions: []}}
+    exit: [0]
+    stdout: empty
+  - name: loading a skill is never held
+    repo: demo
+    env: *supervised
+    files: *project
+    stdin: {hook_event_name: PreToolUse, session_id: cli-child, cwd: "{repo}", tool_name: Skill, tool_input: {skill: supervisa-sesiones}}
+    exit: [0]
+    stdout: empty
+  - name: a message to a supervised session carries the instruction
+    repo: demo
+    env: *supervised
+    files: *project
+    stdin: {hook_event_name: UserPromptSubmit, session_id: cli-child, cwd: "{repo}", prompt: hola}
+    exit: [0]
+    stdout: json
+    contains: ['additionalContext', 'supervisa-sesiones']
+  - name: the supervisor itself is never held
+    repo: demo
+    env: *supervised
+    files: *project
+    stdin: {hook_event_name: PreToolUse, session_id: cli-sup, cwd: "{repo}", tool_name: Bash, tool_input: {command: ls}}
+    exit: [0]
+    stdout: empty
+  - name: a subagent of a supervised session is never held
+    repo: demo
+    env: *supervised
+    files: *project
+    stdin: {hook_event_name: PreToolUse, session_id: cli-child, agent_id: a1, cwd: "{repo}", tool_name: Bash, tool_input: {command: ls}}
+    exit: [0]
+    stdout: empty
+  - name: an empty list turns the control off
+    repo: demo
+    config_json: {supervised_session_skills: []}
+    env: *supervised
+    files: *project
+    stdin: {hook_event_name: PreToolUse, session_id: cli-other, cwd: "{repo}", tool_name: Bash, tool_input: {command: ls}}
+    exit: [0]
+    stdout: empty
+  - name: a corrupt config keeps the default list
+    repo: demo
+    corrupt_config: true
+    env: *supervised
+    files: *project
+    stdin: {hook_event_name: PreToolUse, session_id: cli-child, cwd: "{repo}", tool_name: Bash, tool_input: {command: ls}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: unparseable stdin fails open
+    stdin_raw: "{not json"
+    exit: [0]
+    stdout: empty

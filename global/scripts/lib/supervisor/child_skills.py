@@ -1,0 +1,484 @@
+"""The skills every session of a supervised project has to load, and the control that makes it load them.
+
+Why: a session under a supervisor is governed by the supervision skill, whoever opened it. A rule that only says so
+reaches nobody: the session does not know that it has a supervisor. So this module detects it, tells it, and holds its
+work tools until the skills of its role are loaded.
+
+Who is held, and for what:
+  a work session     the role `supervised` of session_roles, or an app record that hangs from the owner of a supervising
+                     lock, whatever its folder: every skill of the list
+  a helper session   questions, closing and reports: only the supervision skill, with the reference of its own role
+Never held: the lock owner; the usage role, which only gets one line at its start; a session nobody supervises; a
+subagent's call (the payload has `agent_id`); a headless run (`headless`); a project in provider-fallback mode.
+
+The list is config `supervision.supervised_session_skills`, minus the skills that are not installed or that only a
+person can start. An empty list turns the control off. The question dialog is not a work tool: a questions session can
+always open one, and an open one is never touched.
+
+Evidence: <supervisor home>/child-skills/<CLI session id>/
+  skill.<name>   that skill was started here (the Skill tool, or `/<name>` typed). One file per skill: two calls of the
+                 same message run two hooks at once, and a shared file would lose one of them.
+  scanned        epoch of the last look at the transcript for loads older than this control (`_seed`)
+  pass.json      the last verdict that let the session through, so most calls end after reading one small file
+`/clear` empties it; a compaction keeps it.
+
+Callers: hooks/supervised-skills-gate (PreToolUse, UserPromptSubmit), hook.py (SessionStart, Stop) and census.py (the
+SINSKILL mark). The hook runs before the tools of every session of the machine: nothing but the standard library and
+`util` is imported until a session has to be judged, and every entry point fails open.
+"""
+import functools
+import json
+import os
+import re
+import shutil
+import time
+import traceback
+from collections import namedtuple
+
+from . import util
+
+WORK_TOOLS = frozenset({
+    'Bash', 'Monitor', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Agent', 'Task', 'Workflow', 'SendMessage',
+    'mcp__ccd_session__start_session', 'mcp__ccd_session__hand_off_to_session', 'mcp__ccd_session_mgmt__send_message',
+    'mcp__ccd_turn__wrap_up'})
+TERMINAL_TOOL = re.compile(r'mcp__.+__run_in_terminal')
+NO_SKILLS_ENV = 'SUPERVISOR_SELFTEST_NO_SKILLS'   # the self-test switches this control off, as with the titles gate
+MARK = 'SINSKILL'
+SUPERVISION_SKILL = 'supervisa-sesiones'
+LOADED_TTL_S = 3600        # a session that loaded them is judged again after this (the config may ask for another one)
+ROLE_TTL_S = 300           # one let through because of its role may change it: shorter, and only for the same locks
+KEEP_S = 90 * 86400        # evidence of a session untouched for this long is removed
+SEED_BUDGET_S = 2.0        # reading a transcript inside a hook
+CENSUS_BUDGET_S = 5.0      # reading the transcripts of a whole project for the census
+_SESSION_ID = re.compile(r'[A-Za-z0-9][\w.-]{0,127}')
+_SKILL_NAME = re.compile(r'[A-Za-z0-9][\w.-]{0,79}')
+_TYPED = re.compile(r'\s*/([\w.-]+(?::[\w.-]+)*)(?=\s|$)')
+_PERSON_ONLY = re.compile(r'^disable-model-invocation:\s*["\']?true\b', re.M | re.I)
+
+# the helper sessions of a supervision: how each one is named to itself, the reference of the skill that governs it, and
+# what loading the skill must not disturb
+HELPERS = {
+    'questions': ('la sesión de preguntas', 'f5-decisiones.md',
+                  'No cierres ni repitas por esto un diálogo abierto, y si el desarrollador ya ha contestado, anota su '
+                  'respuesta en cuanto la hayas cargado.'),
+    'closer': ('la sesión de cierre', 'f4b-cierre-de-sesiones.md', 'Tu encargo no cambia.'),
+    'reports': ('la sesión de informes', 'informes.md',
+                'Si este turno es de un informe, tu mensaje final sigue siendo exactamente su texto: escríbelo entero, o '
+                'repítelo si ya lo habías escrito, después de cargarla.'),
+    'usage': ('la subsupervisión de consumo', 'subsupervision-consumo.md', '')}
+HELD_HELPERS = ('questions', 'closer', 'reports')
+
+Verdict = namedtuple('Verdict', 'role lock')      # role: 'work', a key of HELPERS, or None for a session not concerned
+EXEMPT = Verdict(None, None)
+
+
+def _fails_open(default):
+    """An entry point that never raises: the error goes to hook-errors.log and the caller gets `default`."""
+    def wrap(fn):
+        @functools.wraps(fn)
+        def run(*args, **kwargs):
+            try:
+                return fn(*args, **kwargs)
+            except Exception:
+                try:
+                    util.hook_log('hook-errors.log', f'child-skills {fn.__name__}\n' + traceback.format_exc().rstrip())
+                except Exception:
+                    pass
+                return default
+        return run
+    return wrap
+
+
+# ---------------------------------------------------------------- the evidence of a session
+
+def _root():
+    return os.path.join(util.home(), 'child-skills')
+
+
+def _folder(session):
+    """The evidence folder of a CLI session id, or None for an id that is not safe as a folder name."""
+    ok = isinstance(session, str) and _SESSION_ID.fullmatch(session)
+    return os.path.join(_root(), session) if ok else None
+
+
+def short_name(name):
+    """The bare name of a skill (`plugin:name` and `/name` too), or None when it is not a skill name."""
+    if not isinstance(name, str):
+        return None
+    bare = name.strip().lstrip('/').rsplit(':', 1)[-1]
+    return bare if _SKILL_NAME.fullmatch(bare) else None
+
+
+def typed_skill(prompt):
+    """The skill a typed prompt starts (`/name …`), or None."""
+    found = _TYPED.match(prompt) if isinstance(prompt, str) else None
+    return short_name(found.group(1)) if found else None
+
+
+def _open_folder(session):
+    """The evidence folder, created when missing (and then the old ones of other sessions go)."""
+    folder = _folder(session)
+    if folder and not os.path.isdir(folder):
+        os.makedirs(folder, exist_ok=True)
+        _prune()
+    return folder
+
+
+def _prune():
+    limit = time.time() - KEEP_S
+    for entry in os.scandir(_root()):
+        try:
+            if entry.is_dir(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < limit:
+                shutil.rmtree(entry.path, ignore_errors=True)
+        except OSError:
+            continue
+
+
+def record(session, name):
+    """Note that `session` started the skill `name`."""
+    bare, folder = short_name(name), _open_folder(session)
+    if bare and folder:
+        with open(os.path.join(folder, 'skill.' + bare), 'w') as fh:
+            fh.write(util.now_iso() + '\n')
+
+
+def loaded(session):
+    """The names of the skills `session` is known to have started."""
+    folder = _folder(session)
+    try:
+        return {name[len('skill.'):] for name in os.listdir(folder) if name.startswith('skill.')} if folder else set()
+    except OSError:
+        return set()
+
+
+@_fails_open(None)
+def reset(session):
+    """A cleared session starts from nothing: no skill loaded, and what its transcript says from before does not count."""
+    folder = _open_folder(session)
+    if not folder:
+        return
+    for name in os.listdir(folder):
+        if name.startswith('skill.') or name == 'pass.json':
+            os.unlink(os.path.join(folder, name))
+    _stamp(folder, time.time())
+
+
+def _stamp(folder, when):
+    with open(os.path.join(folder, 'scanned'), 'w') as fh:
+        fh.write(f'{when}\n')
+
+
+def _scanned(folder):
+    try:
+        with open(os.path.join(folder, 'scanned')) as fh:
+            return float(fh.read())
+    except (OSError, ValueError):
+        return None
+
+
+def _seed(session, path, names, budget_s, again=False):
+    """Look in the transcript for loads this control did not see (the session is older than it). A hook looks once, and
+    notes it before reading, so a slow transcript is not read on every call; the census (`again`) reads what was written
+    since the last look. True when the transcript was read whole."""
+    folder = _open_folder(session)
+    if not folder or not isinstance(path, str) or not path:
+        return False
+    before = _scanned(folder)
+    if before is not None and not again:
+        return True
+    from . import transcripts
+    now = time.time()
+    if not again:
+        _stamp(folder, now)
+    try:
+        found = transcripts.skill_loads_after(path, names, before or 0, budget_s)
+    except (OSError, TimeoutError):
+        return False
+    for name in found:
+        record(session, name)
+    _stamp(folder, now)
+    return True
+
+
+# ---------------------------------------------------------------- the fast path
+
+def lock_names():
+    """The lock files there are now (their names only: nothing is opened)."""
+    try:
+        return sorted(n for n in os.listdir(os.path.join(util.home(), 'locks')) if n.endswith('.json'))
+    except OSError:
+        return []
+
+
+def _passes(session, names):
+    """True while the last verdict that let `session` through still stands."""
+    seen = util.read_json(os.path.join(_folder(session), 'pass.json'))
+    if not isinstance(seen, dict) or (util.num(seen.get('until')) or 0) <= time.time():
+        return False
+    return seen.get('kind') == 'loaded' or seen.get('locks') == names
+
+
+def _remember(session, kind, names):
+    """`loaded`: it has every skill of the list. `role`: what it is asks for nothing more."""
+    folder = _open_folder(session)
+    ttl = LOADED_TTL_S if kind == 'loaded' else ROLE_TTL_S
+    util.write_json_atomic(os.path.join(folder, 'pass.json'), {'kind': kind, 'until': time.time() + ttl, 'locks': names})
+
+
+def headless():
+    """True in a run nobody talks to (`claude -p`, a routine, a reserve run). The entrypoint says so, except in a run
+    started from the shell of another session, which inherits that session's entrypoint: its own arguments do."""
+    if (os.environ.get('CLAUDE_CODE_ENTRYPOINT') or '').startswith('sdk'):
+        return True
+    pid = os.environ.get('CLAUDE_PID') or ''
+    if not pid.isdigit():
+        return False
+    try:
+        with open(f'/proc/{pid}/cmdline', 'rb') as fh:
+            return not {b'-p', b'--print'}.isdisjoint(fh.read().split(b'\0'))
+    except OSError:
+        return False
+
+
+# ---------------------------------------------------------------- who is held, and for what
+
+def required():
+    """The skills of the list that a session can load here."""
+    from . import settings
+    if os.environ.get(NO_SKILLS_ENV):
+        return []
+    names = []
+    for name in map(short_name, settings.SUPERVISED_SESSION_SKILLS):
+        if name and name not in names and _loadable(name):
+            names.append(name)
+    return names
+
+
+def _loadable(name):
+    """True when the skill is installed and a session may start it by itself (one that only a person can start would
+    hold the session for ever)."""
+    try:
+        with open(os.path.expanduser(f'~/.claude/skills/{name}/SKILL.md'), encoding='utf-8', errors='replace') as fh:
+            text = fh.read(8192)
+    except OSError:
+        return False
+    head = text.split('\n---', 1)[0] if text.startswith('---') else ''
+    return not _PERSON_ONLY.search(head)
+
+
+def _needed(role, skills):
+    """Those of `skills` that a session of this role has to load."""
+    if role == 'work':
+        return list(skills)
+    return [name for name in skills if name == SUPERVISION_SKILL] if role in HELD_HELPERS else []
+
+
+def _row(session, cwd):
+    """What the records say of a CLI session, as a census row plus its folder and its app record. The folder is the one
+    the session was opened in: the `cwd` of a payload follows every `cd`."""
+    from . import census, session_roles
+    app = session_roles.app_record_of_cli(session) or {}
+    cli = {}
+    for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json')):
+        if rec.get('sessionId') == session and (util.num(rec.get('updatedAt')) or 0) >= (util.num(cli.get('updatedAt')) or 0):
+            cli = rec
+    return {'id': cli.get('hostSessionId') or app.get('sessionId'), 'cli': session,
+            'title': app.get('title') or cli.get('name') or '', 'cwd': cli.get('cwd') or app.get('cwd') or cwd,
+            'entrypoint': str(cli.get('entrypoint') or ''), 'record': app}
+
+
+def _helper(row, locks):
+    """(role, lock) when the row is a helper session of one of `locks`, else (None, None). The registered ids first; then
+    a title that starts as the helper's does and names the lock's project, for a helper not registered yet."""
+    from . import closing, session_roles, settings, usage_role
+    ids = {row['id'], row['cli']} - {None}
+    if usage_role.is_usage_row(row):
+        return 'usage', locks[0]
+    for lock in locks:
+        for role, known in (('questions', [lock.get('mailbox')]), ('closer', [lock.get('closer')]),
+                            ('reports', util.reports_ids(lock))):
+            if ids & set(known):
+                return role, lock
+    title = util.fold_text(row['title'] or '').strip()
+    for lock in locks:
+        if closing.is_reports_row(row, lock):
+            return 'reports', lock
+        for role, phrases in (('questions', settings.QUESTIONS_TITLES), ('closer', settings.CLOSER_TITLES)):
+            if title.startswith(tuple(util.fold_text(p) for p in phrases)) \
+                    and session_roles.title_names_lock_scope(row['title'] or '', lock):
+                return role, lock
+    return None, None
+
+
+def judge(session, cwd):
+    """The Verdict of a CLI session: what it is in which supervision."""
+    from . import census, lock as lock_mod, providers, session_roles
+    if census.local_owner_of(session, lock_mod.read_locks()) is not None:
+        return EXEMPT                      # the owner of a lock, a stale one too: it is the one that takes it up again
+    locks = [lock for lock in lock_mod.all_lock_files() if lock_mod.lock_still_supervises(lock)]
+    if not locks:
+        return EXEMPT
+    row = _row(session, cwd)
+    if row['entrypoint'].startswith('sdk'):
+        return EXEMPT
+    role, lock = session_roles.session_role(session, row['cwd'])
+    helper, helped = _helper(row, sorted(locks, key=lambda lk: lock is None or lk.get('key') != lock.get('key')))
+    if helper is None and role == 'mailbox':
+        if lock is None:
+            return EXEMPT                  # the questions session of a supervision that was released
+        helper, helped = 'questions', lock
+    if helper is None and role != 'supervised':
+        parent = session_roles.hangs_from(row['record'])
+        lock = next((lk for lk in locks if parent and lk.get('session_id') == parent), None)
+        if lock is None:
+            return EXEMPT
+    verdict = Verdict(helper, helped) if helper else Verdict('work', lock)
+    return EXEMPT if providers.fallback_of(project=verdict.lock.get('checkout')) else verdict
+
+
+def pending(payload):
+    """([skills], verdict) the session of a payload still has to load; ([], None) when nothing holds it."""
+    session, names = payload.get('session_id'), lock_names()
+    if payload.get('agent_id') or not names or not _folder(session) or _passes(session, names) or headless():
+        return [], None
+    listed, known = required(), loaded(session)
+    if listed and known.issuperset(listed):
+        _remember(session, 'loaded', names)
+        return [], None
+    verdict = judge(session, payload.get('cwd')) if listed else EXEMPT
+    missing = [name for name in _needed(verdict.role, listed) if name not in known]
+    if missing:
+        _seed(session, payload.get('transcript_path'), listed, SEED_BUDGET_S)   # the whole list: it looks only once
+        known = loaded(session)
+        missing = [name for name in missing if name not in known]
+    if missing:
+        return missing, verdict
+    _remember(session, 'role', names)
+    return [], None
+
+
+# ---------------------------------------------------------------- what the session is told
+
+def _reference(name):
+    return f'`~/.claude/skills/{SUPERVISION_SKILL}/reference/{name}`'
+
+
+def _helper_name(verdict):
+    what = HELPERS[verdict.role][0]
+    return what if verdict.role == 'usage' else f'{what} de la supervisión de {verdict.lock.get("project")}'
+
+
+def _instruction(missing, verdict):
+    skills = ' y '.join(f'`{name}`' for name in missing)
+    if verdict.role != 'work':
+        _, reference, undisturbed = HELPERS[verdict.role]
+        return (f'Esta sesión es {_helper_name(verdict)}, y la rige la skill de supervisión en ese papel. Carga ahora, con '
+                f'la herramienta Skill, {skills}. Después sigue {_reference(reference)}. No tomes el cerrojo de '
+                f'supervisión. {undisturbed}')
+    lock = verdict.lock
+    return (f'Esta sesión trabaja bajo supervisión: la supervisora de {lock.get("project")} es otra sesión, '
+            f'«{lock.get("title") or lock.get("session_id")}» ({lock.get("session_id")}). Carga ahora, con la herramienta '
+            f'Skill, {skills}. Después lee {_reference("sesion-supervisada.md")}: tu papel es el de sesión supervisada. '
+            f'Cargarlas no cambia tu encargo ni te da el del proyecto. No tomes el cerrojo de supervisión; solo se releva '
+            f'a la supervisora si el desarrollador lo ha ordenado en esta sesión.')
+
+
+def _context(event, text):
+    return json.dumps({'hookSpecificOutput': {'hookEventName': event, 'additionalContext': text}})
+
+
+@_fails_open('')
+def gate(payload):
+    """What hooks/supervised-skills-gate prints for a PreToolUse or a UserPromptSubmit payload."""
+    if payload.get('agent_id'):
+        return ''                          # a subagent: neither held nor counted as its session
+    event, session = payload.get('hook_event_name'), payload.get('session_id')
+    if event == 'UserPromptSubmit':
+        name = typed_skill(payload.get('prompt'))
+        if name and lock_names():
+            record(session, name)
+        missing, verdict = pending(payload)
+        return _context(event, _instruction(missing, verdict)) if missing else ''
+    if event != 'PreToolUse':
+        return ''
+    tool = payload.get('tool_name')
+    if tool == 'Skill':
+        if lock_names():
+            record(session, (payload.get('tool_input') or {}).get('skill'))
+        return ''
+    if not isinstance(tool, str) or not (tool in WORK_TOOLS or TERMINAL_TOOL.fullmatch(tool)):
+        return ''
+    missing, verdict = pending(payload)
+    if not missing:
+        return ''
+    util.hook_log('hook.log', f'child-skills deny {session} ({verdict.role}) {tool} missing={",".join(missing)} '
+                              f'lock={verdict.lock.get("key")}')
+    return json.dumps({'hookSpecificOutput': {
+        'hookEventName': event, 'permissionDecision': 'deny',
+        'permissionDecisionReason': _instruction(missing, verdict) + ' Luego repite esta llamada.'}})
+
+
+@_fails_open('')
+def start_context(payload, helper_told=False):
+    """The SessionStart text of a session that owns no lock: what it has to load or, for a helper session with nothing
+    to load, which role of the skill governs it (not when the recycling text already told it)."""
+    missing, verdict = pending(payload)
+    if missing:
+        return _instruction(missing, verdict)
+    session = payload.get('session_id')
+    if helper_told or payload.get('agent_id') or not lock_names() or not _folder(session) or headless() or not required():
+        return ''
+    verdict = judge(session, payload.get('cwd'))
+    if verdict.role not in HELPERS:
+        return ''
+    return (f'Esta sesión es {_helper_name(verdict)}: la rige la skill `{SUPERVISION_SKILL}` en ese papel. Sigue '
+            f'{_reference(HELPERS[verdict.role][1])} y no tomes el cerrojo de supervisión.')
+
+
+@_fails_open('')
+def stop_reason(payload):
+    """Why a session may not end its turn yet, once per turn, else ''."""
+    if payload.get('stop_hook_active'):
+        return ''
+    missing, verdict = pending(payload)
+    return _instruction(missing, verdict) + ' Hazlo antes de terminar el turno.' if missing else ''
+
+
+def with_reason(decision, reason):
+    """A Stop decision (its json, or '') that also carries `reason`: a turn gets one block, with everything in it."""
+    if not reason:
+        return decision
+    if decision:
+        reason = f'{reason}\n\n{json.loads(decision).get("reason") or ""}'.rstrip()
+    return json.dumps({'decision': 'block', 'reason': reason})
+
+
+# ---------------------------------------------------------------- the census
+
+@_fails_open(frozenset())
+def unloaded(project, rows):
+    """The ids of the census rows of `project` whose session lacks a skill of its role. One whose transcript could not be
+    read in time is left out: a doubt is not a finding."""
+    from . import closing, lock as lock_mod, providers
+    listed = required()
+    locks = {lock.get('subproject'): lock for lock in lock_mod.all_lock_files()
+             if lock_mod.lock_still_supervises(lock) and lock_mod.base_key_of(lock) == project.get('base_key', project['key'])}
+    if not listed or not locks:
+        return frozenset()
+    owners, others = {lock.get('session_id') for lock in locks.values()}, closing.other_supervision(project)
+    deadline, found = time.monotonic() + CENSUS_BUDGET_S, set()
+    for row in rows:
+        lock = locks.get(row.get('subproject'))
+        if lock is None or not row.get('app') or not _folder(row.get('cli')) or row['id'] in owners \
+                or closing.is_other_supervision_row(row, others) \
+                or providers.fallback_of(project=lock.get('checkout')):
+            continue
+        role = _helper(row, [lock])[0] or ('questions' if closing.is_mailbox_row(row, lock) else 'work')
+        missing = set(_needed(role, listed)) - loaded(row['cli'])
+        if missing and row.get('transcript'):
+            if not _seed(row['cli'], row['transcript'], listed, deadline - time.monotonic(), again=True):
+                continue
+            missing -= loaded(row['cli'])
+        if missing:
+            found.add(row['id'])
+    return frozenset(found)

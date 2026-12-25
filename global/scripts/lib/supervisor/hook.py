@@ -8,7 +8,7 @@ import traceback
 from datetime import datetime
 
 from . import (
-    actions, ask_gate, backlog, brief, census, closable, closing, cloud,
+    actions, ask_gate, backlog, brief, census, child_skills, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
     lock as lock_mod, providers, rc, recycle, recycle_hook, recycle_unseen, reports_stop, session_roles, subprojects,
     supervised, titles, unshown, util, waits,
@@ -114,6 +114,8 @@ def _hook_decide(raw):
         return recycle_unseen.gate_decide(payload) or unshown.gate_decide(payload)
     if event == 'PreToolUse' and not ask_gate.asks_developer(payload):
         return ''  # fires on every tool call of every session: only a question needs the lock and gate lookups
+    if event == 'SessionStart' and payload.get('source') == 'clear':
+        child_skills.reset(payload.get('session_id'))   # an empty context has no skill loaded, supervised or not
     locks = lock_mod.read_locks()
     if not locks:
         # nobody supervises anything: Stop / SessionStart have nothing to do; a developer question meets the ask gate
@@ -123,6 +125,7 @@ def _hook_decide(raw):
     if local is None:
         if event == 'SessionStart':
             text = recycle_hook.helper_session_start(payload, locks)
+            text = '\n'.join(filter(None, (text, child_skills.start_context(payload, helper_told=bool(text)))))
             return recycle_hook.additional_context(text) if text else ''
         if event == 'Stop':
             # the reports session's answer is compared with the stored report on every Stop, retries included
@@ -142,10 +145,12 @@ def _hook_decide(raw):
                 except Exception:
                     util.hook_log('hook-errors.log', traceback.format_exc().rstrip())
                     reason = ''
-                return json.dumps({'decision': 'block', 'reason': reason}) if reason else ''
-            # a supervised session may not end its turn on a question, nor in English
-            return (supervised.stop_supervised_question(payload) or supervised.stop_supervised_english(payload)
-                    or waits.stop_supervised(payload))
+                return child_skills.with_reason(json.dumps({'decision': 'block', 'reason': reason}) if reason else '',
+                                                child_skills.stop_reason(payload))
+            # a supervised session may not end its turn on a question, nor in English, nor without its skills
+            return child_skills.with_reason(
+                supervised.stop_supervised_question(payload) or supervised.stop_supervised_english(payload)
+                or waits.stop_supervised(payload), child_skills.stop_reason(payload))
         return ask_gate.ask_gate_decide(payload, locks) if event == 'PreToolUse' else ''
     owner = locks[local]
     if event == 'Stop':

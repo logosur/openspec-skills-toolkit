@@ -27,6 +27,7 @@ Es una sesión auxiliar del proyecto, para que verificar no distraiga a la super
 Su encargo, que se le da entero al abrirla:
 
 ```text
+Antes de nada, carga con la herramienta Skill `supervisa-sesiones` y sigue reference/f4b-cierre-de-sesiones.md.
 Eres la sesión de cierre de <proyecto>. Verificas las sesiones del proyecto que parecen terminadas para que la
 supervisora (<id>) no se distraiga. No implementas, no integras, no despliegas, no decides alcance, no subes permisos y
 no preguntas al desarrollador. Lo que lea el desarrollador va en su idioma.

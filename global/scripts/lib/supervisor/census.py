@@ -286,8 +286,11 @@ def cmd_sessions(args):
     if args.json:
         print(json.dumps(rows, indent=2))
         return 0
+    from . import child_skills   # lazily: only this listing needs it
+    unloaded = child_skills.unloaded(project, rows)
     for r in rows:
-        print(session_line(r, with_scope=everything and 'subproject' in r))
+        print(session_line(r, with_scope=everything and 'subproject' in r)
+              + (f' | {child_skills.MARK}' if r['id'] in unloaded else ''))
     return 0
 
 
