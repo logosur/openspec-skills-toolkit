@@ -38,7 +38,9 @@ class FloorTest(at.ApplyBase):
                 self.prompt('Stop hook feedback: more', isMeta=True), self.turn(155000, 'end_turn')]
 
     def apply_on_the_box(self):
-        self.set_context(182000, who='box', idle_min=61)
+        # idle longer than the reloaded conversation: an idle episode is named by the second of the last activity, so two
+        # transcripts written in the same second with the same idle time would be one episode, already served
+        self.set_context(182000, who='box', idle_min=90)
         r = self.apply('local_box')
         self.assertEqual(r.returncode, 0, r.stderr)
 
