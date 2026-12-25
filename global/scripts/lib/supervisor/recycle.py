@@ -239,9 +239,12 @@ def fired_triggers(role, facts, entry, sess, lock, now, usage_pct=None, wait_tim
     return {t: k for t, k in out.items() if served.get(t) != k or k == 'wait'}
 
 
-def saving_of(role, ctx):
+def saving_of(role, ctx, reloaded=None):
+    """Tokens a fresh context would spare: against what this session held once reloaded after its last recycle, the floor
+    it cannot go below; without that measurement, against the configured estimate of a fresh one."""
     c = cfg()
-    fresh = c['fresh_base_tokens'] + c['pickup_tokens'].get(role, c['pickup_tokens']['child'])
+    fresh = reloaded if reloaded is not None else \
+        c['fresh_base_tokens'] + c['pickup_tokens'].get(role, c['pickup_tokens']['child'])
     return ctx - fresh
 
 
@@ -500,7 +503,7 @@ def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=
                      'born': (util.num(record.get('createdAt')) or 0) / 1000 or None}
             fired = fired_triggers(role, facts, entry, sess, lock, now, usage_pct,
                                    wait_timeout if sid == caller else None) if ctx is not None else {}
-            saving = saving_of(role, ctx) if ctx is not None else None
+            saving = saving_of(role, ctx, recycle_apply.reloaded_ctx(sid, role, marker, record)) if ctx is not None else None
             min_saving = c['min_saving_tokens'].get(role, c['min_saving_tokens']['child'])
             # a helper that still owes nothing but its role text is not recycled again: what is read is its old transcript
             due = bool(fired) and saving is not None and saving >= min_saving and not failed and not text_due

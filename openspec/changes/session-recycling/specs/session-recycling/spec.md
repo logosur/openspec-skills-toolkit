@@ -74,8 +74,15 @@ transcript but its own session's.
 
 ### Requirement: A recycle is due only when a trigger fired and the saving reaches the role's minimum
 A session SHALL be reported due when at least one enabled trigger of T1–T7 fired in its current episode **and**
-`ctx_now − (fresh_base_tokens + pickup_tokens[role]) ≥ min_saving_tokens[role]`. A role not listed in `recycle.roles`
-SHALL never be due.
+`ctx_now − fresh ≥ min_saving_tokens[role]`. `fresh` is the context the session held once it had reloaded after its last
+recycle (a supervisor: at `--picked-up`; a helper: at the end of the first turn of the conversation that replaced the
+cleared one), and `fresh_base_tokens + pickup_tokens[role]` while there is no such measurement. A role not listed in
+`recycle.roles` SHALL never be due.
+
+#### Scenario: A helper back at its reloaded context
+- **GIVEN** the defaults and a questions session that was recycled at 182 000 tokens and held 155 000 once reloaded
+- **WHEN** it is idle for 61 minutes at 155 000 tokens
+- **THEN** it is not due (saving 0), and at 190 000 it is (saving 35 000 ≥ 30 000)
 
 #### Scenario: Guard entry of a large supervisor (T1)
 - **GIVEN** the defaults, a supervisor at 170 000 tokens, nothing in flight, and `beat --phase guardia` just accepted
