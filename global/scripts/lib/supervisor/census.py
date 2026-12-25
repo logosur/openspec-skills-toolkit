@@ -158,8 +158,22 @@ def process_alive(rec):
     return proc_start(pid) == str(want).strip()
 
 
-def collect_sessions(project, include_all, cache, all_scopes=False, activity=False):
+def removed_folder_sessions(same_project):
+    """{local id: originCwd} of the open app sessions whose folder is gone (a removed worktree) and that started from a
+    checkout of the project: the folder `child_skills` judges them in."""
+    found = {}
+    for rec in read_json_files(app_glob(), live_only=True):
+        sid, cwd, origin = rec.get('sessionId'), rec.get('cwd'), rec.get('originCwd')
+        if sid and isinstance(cwd, str) and not os.path.isdir(cwd) and same_project(origin):
+            found[sid] = origin
+    return found
+
+
+def collect_sessions(project, include_all, cache, all_scopes=False, activity=False, removed_folders=False):
     """Rows for the Claude sessions of a project. `cache` maps cwd -> git common dir across calls.
+
+    `removed_folders` adds the open app sessions whose folder no longer exists, placed by the checkout they started from.
+    Only the printed census asks for them: what closes, releases, assigns, recycles or wakes sessions does not see them.
 
     `activity` adds `last_activity` (epoch s of the newest write, a key that does not move with the clock) for the
     watcher; the printed census keeps its shape without it.
@@ -186,10 +200,13 @@ def collect_sessions(project, include_all, cache, all_scopes=False, activity=Fal
             cache[cwd] = projects.common_dir_of(cwd)
         return cache[cwd] == project['common_dir']
 
+    gone = removed_folder_sessions(same_project) if removed_folders else {}
+
     # CLI files: a restarted process leaves its old pid file behind, so several can share one id.
     groups = {}
     for rec in read_json_files(os.path.join(cli_dir(), '*.json')):
-        if not same_project(rec.get('cwd')):
+        cwd = rec.get('cwd')
+        if not same_project(cwd) and not (rec.get('hostSessionId') in gone and not os.path.isdir(str(cwd))):
             continue
         pid = rec.get('pid')
         sid = rec.get('hostSessionId') or rec.get('sessionId') or f'pid-{pid}'
@@ -205,10 +222,8 @@ def collect_sessions(project, include_all, cache, all_scopes=False, activity=Fal
                       'awaiting': False, 'crashes': 0, 'turns': None, 'app': False,
                       'stamp': max(util.num(rec.get(k)) or 0 for k in ('updatedAt', 'statusUpdatedAt'))}
     for rec in read_json_files(app_glob(), live_only=True):
-        if rec.get('isArchived') or not same_project(rec.get('cwd')):
-            continue
         sid = rec.get('sessionId')
-        if not sid:
+        if rec.get('isArchived') or not sid or not (sid in gone or same_project(rec.get('cwd'))):
             continue
         entry = found.setdefault(sid, {'id': sid, 'live': False, 'status': None, 'cwd': rec.get('cwd'),
                                        'title': None, 'cli': None, 'stamp': 0})
@@ -234,7 +249,8 @@ def collect_sessions(project, include_all, cache, all_scopes=False, activity=Fal
         if not include_all and not entry['app'] and not entry['live']:
             continue  # stale pid file of a dead process with no app record
         if scoped:
-            entry['subproject'] = scope_of(entry)
+            origin = gone.get(entry['id'])
+            entry['subproject'] = scope_of(dict(entry, cwd=origin) if origin else entry)
             if not all_scopes and entry['subproject'] != project['subproject']:
                 continue
         newest = entry.pop('stamp') / 1000
@@ -280,7 +296,7 @@ def cmd_sessions(args):
     if everything and getattr(args, 'subproject', None) is not None:
         util.die('--all-subprojects lists every scope: do not combine it with --subproject', 2)
     project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None))
-    rows = collect_sessions(project, args.all, {}, all_scopes=everything)
+    rows = collect_sessions(project, args.all, {}, all_scopes=everything, removed_folders=True)
     if everything:
         rows = one_row_per_session(rows)
     if args.json:

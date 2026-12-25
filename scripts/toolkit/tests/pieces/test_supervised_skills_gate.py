@@ -578,6 +578,18 @@ class CensusTest(SkillsBase):
                          {'local_a', 'local_q'})
         self.assertEqual(sum('SINSKILL' in line for line in rows.values()), 2)
 
+    def test_a_session_whose_worktree_was_removed_is_listed_and_marked(self):
+        gone = os.path.join(self.tmp, 'gone')
+        # its process is alive: the listing says so although no record of it names a folder that exists
+        self.session('cli-g', 'local_g', gone, app={'originCwd': self.repo}, pid=os.getpid())
+        self.session('cli-e', 'local_e', gone, app={'originCwd': self.elsewhere})      # it started in another project
+        rows = self.rows()
+        self.assertIn(' | live=yes | ', rows['local_g'])
+        self.assertIn(f' | {gone} | trabajo | SINSKILL', rows['local_g'])
+        self.assertNotIn('local_e', rows)
+        # only the listing changes: what releases, closes or wakes sessions does not see it
+        self.assertNotIn('local_g', self.lock_cli('open', '--dir', self.repo).stdout)
+
     def test_the_json_rows_do_not_change(self):
         done = self.lock_cli('sessions', '--dir', self.repo, '--json')
         self.assertNotIn('SINSKILL', done.stdout)

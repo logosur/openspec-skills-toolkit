@@ -40,7 +40,14 @@ NOT.
 
 ### Requirement: The supervisor sees who has not loaded them
 `supervisor-lock sessions` SHALL end the row of a session that lacks a skill of its role with `SINSKILL`. The other columns
-and the JSON output SHALL NOT change.
+and the JSON output SHALL NOT change. It SHALL also list an open app session whose folder no longer exists (a removed
+worktree) when the checkout it started from (`originCwd`) belongs to the project; the commands that close, release or wake
+sessions SHALL NOT see it through this.
+
+#### Scenario: A session whose worktree was removed
+- **GIVEN** an open session of the project whose recorded folder no longer exists and that has not loaded the skills
+- **WHEN** the census runs
+- **THEN** it has a row ending in `SINSKILL`, and `supervisor-lock open` does not list it
 
 #### Scenario: Loaded before the control existed
 - **GIVEN** a session whose transcript shows both skills loaded
