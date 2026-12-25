@@ -39,6 +39,7 @@ print(json.dumps({'cfg': s.REPORTS, 'on': s.REPORTS_ON, 'marker': s.REPORTS_MARK
                          (60, 15, 45, 120))
         self.assertEqual((cfg['retry_min'], cfg['max_attempts'], cfg['full_tokens'], cfg['max_chars'], cfg['max_items'],
                           cfg['objective_max_chars']), (15, 3, 130000, 6000, 8, 240))
+        self.assertEqual(cfg['full_growth_tokens'], 40000)
         # nobody wakes a resting supervisor only to paste a report: that is opt-in
         self.assertIs(cfg['wake_supervisor_without_session'], False)
         self.assertEqual(got['title'], 'Informes de la supervisión de p')
@@ -62,6 +63,8 @@ print(json.dumps({'cfg': s.REPORTS, 'on': s.REPORTS_ON, 'marker': s.REPORTS_MARK
         # the object replaces the shipped one as a whole: the keys it leaves out keep their defaults one by one
         self.assertEqual(cfg['poll_s'], 60)
         self.assertEqual(cfg['full_tokens'], 130000)
+        self.assertEqual(cfg['full_growth_tokens'], 40000)
+        self.assertEqual(self.reports({'reports': {'full_growth_tokens': 25000}})['cfg']['full_growth_tokens'], 25000)
 
     def test_invalid_slot_lists_give_the_default_three(self):
         for bad in (['25:00', '10:00', '10:00'], ['10:00', '10:00'], [], ['9:00'], ['10:60'], ['ab:cd'], 'x', None,
@@ -75,7 +78,7 @@ print(json.dumps({'cfg': s.REPORTS, 'on': s.REPORTS_ON, 'marker': s.REPORTS_MARK
 
     def test_numbers_out_of_range_keep_their_default(self):
         bad = {'poll_s': 0, 'generate_grace_min': -3, 'deliver_grace_min': 'x', 'retry_min': True, 'max_attempts': 0,
-               'full_tokens': 5, 'max_chars': 10, 'max_items': 0, 'objective_max_chars': 1.5, 'keep_days': 0,
+               'full_tokens': 5, 'full_growth_tokens': 5, 'max_chars': 10, 'max_items': 0, 'objective_max_chars': 1.5, 'keep_days': 0,
                'section_timeout_s': None, 'section_max_chars': [3]}
         cfg = self.reports({'reports': bad})['cfg']
         default = self.reports('{}')['cfg']
@@ -2437,13 +2440,28 @@ class ReportsFullTest(ReportsDeliveryBase):
         os.makedirs(folder, exist_ok=True)
         return os.path.join(folder, cli + '.jsonl')
 
-    def usage(self, input_tokens=0, cache_read=0, cache_creation=0, cli='cli-r', sidechain=False):
+    def usage(self, input_tokens=0, cache_read=0, cache_creation=0, cli='cli-r', sidechain=False, stop_reason=None):
         record = {'type': 'assistant', 'timestamp': self.stamp(), 'isSidechain': sidechain,
                   'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'ok'}],
                               'usage': {'input_tokens': input_tokens, 'cache_read_input_tokens': cache_read,
                                         'cache_creation_input_tokens': cache_creation, 'output_tokens': 40}}}
+        if stop_reason:
+            record['message']['stop_reason'] = stop_reason
         with open(self.reports_transcript(cli), 'a') as fh:
             fh.write(json.dumps(record) + '\n')
+
+    def next_turn(self, tokens, cli='cli-r'):
+        """A later turn of the reports session (a report delivered to it) that ends holding `tokens`."""
+        opener = {'type': 'user', 'timestamp': self.stamp(), 'origin': {'kind': 'peer'},
+                  'message': {'role': 'user', 'content': '[informe de supervisión]'}}
+        with open(self.reports_transcript(cli), 'a') as fh:
+            fh.write(json.dumps(opener) + '\n')
+        self.usage(0, tokens, 0, cli=cli, stop_reason='end_turn')
+
+    def born(self, first_call=131000, after_first_turn=145000, cli='cli-r'):
+        """A new session that is already over `full_tokens` once it has loaded what it needs."""
+        self.usage(0, first_call, 0, cli=cli, stop_reason='tool_use')
+        self.usage(0, after_first_turn, 0, cli=cli, stop_reason='end_turn')
 
     def status(self):
         r = self.run_cli('report', '--status', '--session', 'local_sup', '--now', self.at('10:10'),
@@ -2533,6 +2551,53 @@ class ReportsFullTest(ReportsDeliveryBase):
         self.config_reports(full_tokens=50000)
         self.usage(0, 60000, 0)
         self.assertEqual(self.full_lines(), [f'FULL {self.key} local_r ctx=60000'])
+
+    def test_a_session_born_over_the_limit_is_not_full(self):
+        self.born()
+        self.developer()
+        self.assertEqual(self.full_lines(), [])
+        self.assertEqual(self.hint(), [])
+        self.assertNotIn('tokens de contexto', self.stop())
+
+    def test_a_first_turn_still_running_is_not_full(self):
+        self.usage(0, 131000, 0, stop_reason='tool_use')
+        self.assertEqual(self.full_lines(), [])
+        self.assertEqual(self.hint(), [])
+
+    def test_it_is_full_once_it_has_grown_by_the_margin_over_its_first_turn(self):
+        self.born()
+        self.next_turn(184999)
+        self.assertEqual(self.full_lines(), [])
+        self.next_turn(185000)
+        self.assertEqual(self.full_lines(), [f'FULL {self.key} local_r ctx=185000'])
+        self.assertEqual(self.hint(), [f'REPORTFULL {self.key} local_r ctx=185000'])
+
+    def test_after_a_small_first_turn_the_limit_still_rules(self):
+        self.born(first_call=30000, after_first_turn=40000)
+        self.next_turn(129999)    # already far past the first turn plus the margin
+        self.assertEqual(self.full_lines(), [])
+        self.next_turn(130000)
+        self.assertEqual(self.full_lines(), [f'FULL {self.key} local_r ctx=130000'])
+
+    def test_without_a_readable_first_turn_the_limit_alone_decides(self):
+        self.usage(0, 131000, 0)    # no record says how its turn ended
+        self.assertEqual(self.full_lines(), [f'FULL {self.key} local_r ctx=131000'])
+
+    def test_the_growth_margin_of_the_config_is_honoured(self):
+        self.config_reports(full_growth_tokens=5000)
+        self.born()
+        self.next_turn(149999)
+        self.assertEqual(self.full_lines(), [])
+        self.next_turn(150000)
+        self.assertEqual(self.full_lines(), [f'FULL {self.key} local_r ctx=150000'])
+
+    def test_a_replacement_born_over_the_limit_is_not_rotated_again(self):
+        self.usage(0, 150000, 0)
+        self.app_record('local_n', cwd=self.repo_dir, cliSessionId='cli-n')
+        self.born(cli='cli-n')
+        self.assertEqual(self.beat('--reports', 'local_n').returncode, 0)
+        self.assertEqual(self.hint(), [])
+        self.assertEqual(self.full_lines(), [])
 
     def test_after_the_rotation_the_new_session_is_judged_not_the_old_one(self):
         self.usage(0, 150000, 0)

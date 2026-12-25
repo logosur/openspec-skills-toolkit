@@ -80,7 +80,10 @@ Motivos de `REPORTDUE`: `no-session`, `archived`, `declined`, `giveup`, `wrong-t
 ## Cuando la sesión de informes se llena
 
 Cada informe suma unos 4 000 o 5 000 tokens a su contexto, así que se llena en unos tres días. Se mide con el último
-registro de uso de la sesión (`reports.full_tokens`, 130 000 por defecto).
+registro de uso de la sesión y está llena cuando cumple las dos cosas: llega a `reports.full_tokens` (130 000 por
+defecto) y ha crecido `reports.full_growth_tokens` (40 000 por defecto) sobre lo que tenía al terminar su primer turno.
+Una sesión recién abierta puede pasar del primer límite solo con cargar lo que necesita, y rotarla abriría otra igual de
+llena. Mientras dura su primer turno no está llena; si ese primer turno no se puede leer, decide solo `full_tokens`.
 
 - **`session-recycling` no limpia esta sesión:** `reports` no es uno de sus roles, así que, esté activo o no, la sesión de
   informes rota siempre por su propio camino, el siguiente.

@@ -138,6 +138,10 @@ session or send a message to a real session while implementing. `T=scripts.toolk
 - [x] 9.2 `reports.py`: context reading from the reports session's latest assistant usage record; `FULL` in `--status`,
   `REPORTFULL` in `beat`; rotation bookkeeping in `beat --reports`; the `ask-queue` item `reports-previous:<key>` when
   archiving is not authorised. Check: unit test class `ReportsFullTest` with the SR scenarios.
+- [x] 9.3 A reports session born over `full_tokens` is not full: it must also have grown `full_growth_tokens` over its
+  first turn (`ctxread.first_turn_state`; `full_tokens` alone when that turn cannot be read). Check: `ReportsFullTest`
+  (born over the limit, first turn running, margin reached, small first turn, unreadable first turn, configured margin,
+  replacement) and `ReportsSettingsTest`.
 
 ## 10. Project sections, pauses and text (SR: project sections; paused projects; skill text; D12, D13, D15, D16)
 

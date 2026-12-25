@@ -233,13 +233,20 @@ def first_turn(path, max_bytes=TAIL_BYTES):
     """The context at the end of the first turn of a transcript (what a fresh conversation held once it had loaded what it
     needs), else None while that turn is not over or the file cannot be read. At most `max_bytes` are read from the start:
     a longer first turn counts with what it held there."""
-    ctx, ended, read_bytes = None, False, 0
+    return first_turn_state(path, max_bytes)[0]
+
+
+def first_turn_state(path, max_bytes=TAIL_BYTES):
+    """(`first_turn`, running). `running` is True while that turn is visibly still going: no turn has ended and the
+    newest main-chain assistant record asks for a tool. It tells a measure that does not exist yet from one that cannot
+    be taken (an unreadable file, records that do not say how their turn ended), which gives (None, False)."""
+    ctx, ended, asks_tool, read_bytes = None, False, False, 0
     try:
         with open(path, 'rb') as fh:
             for line in fh:
                 read_bytes += len(line)
                 if read_bytes > max_bytes:
-                    return ctx
+                    return ctx, False
                 try:
                     rec = json.loads(line)
                 except ValueError:
@@ -250,11 +257,12 @@ def first_turn(path, max_bytes=TAIL_BYTES):
                 if rec.get('type') == 'assistant' and message.get('model') != '<synthetic>':
                     ctx = _usage_tokens(rec) or ctx
                     ended = message.get('stop_reason') in ('end_turn', 'stop_sequence')
+                    asks_tool = message.get('stop_reason') == 'tool_use'
                 elif ended and ctx is not None and _opens_a_turn(rec):
-                    return ctx
+                    return ctx, False
     except (OSError, TypeError):
-        return None
-    return ctx if ended else None
+        return None, False
+    return (ctx, False) if ended else (None, asks_tool)
 
 
 def compactions_since(info, since):

@@ -325,15 +325,21 @@ def hint_text(owner):
 
 # ---------------------------------------------------------------- a full reports session (D11)
 
+def reports_transcript(owner):
+    """The main transcript of the current conversation of the reports session, else None."""
+    from . import transcripts   # lazily: transcripts imports modules that import this one
+    record = reports_record(owner)
+    if not record or not record.get('cliSessionId'):
+        return None
+    return transcripts.session_files(record['cliSessionId'], record.get('cwd'))[0] or None
+
+
 def context_tokens(owner):
     """Prompt tokens (input, cache read and cache creation) of the newest assistant record of the reports session, as
     the usage of that record says; None when the session, its transcript or its usage cannot be read. Never raises."""
     try:
         from . import transcripts   # lazily: transcripts imports modules that import this one
-        record = reports_record(owner)
-        if not record or not record.get('cliSessionId'):
-            return None
-        main = transcripts.session_files(record['cliSessionId'], record.get('cwd'))[0]
+        main = reports_transcript(owner)
         if not main:
             return None
         for rec in reversed(transcripts.conv_records(main)):
@@ -352,14 +358,23 @@ def context_tokens(owner):
 
 
 def full_session(owner):
-    """(local id, prompt tokens) when the reports session has reached `full_tokens` and nobody else will clear it; None
-    otherwise, also for a paused project, a standby machine and the option off. Never raises."""
+    """(local id, prompt tokens) when the reports session is full and nobody else will clear it; None otherwise, also
+    for a paused project, a standby machine and the option off. Never raises.
+
+    Full: it has reached `full_tokens` and has also grown by `full_growth_tokens` over what it held after its first
+    turn. A fresh session can be over the limit once it has loaded what it needs, and rotating that one would only open
+    another just as big; so it is not full while its first turn runs either. When the first turn cannot be read the
+    limit alone decides."""
     # session-recycling has no `reports` role, so a full reports session always rotates here (REPORTFULL), never there.
     try:
         if not generating(owner) or not owner.get('reports'):
             return None
         tokens = context_tokens(owner)
         if tokens is None or tokens < settings.REPORTS['full_tokens']:
+            return None
+        from . import ctxread   # lazily, for the same reason as transcripts
+        first, running = ctxread.first_turn_state(reports_transcript(owner))
+        if running or (first is not None and tokens < first + settings.REPORTS['full_growth_tokens']):
             return None
         return owner['reports'], tokens
     except Exception:

@@ -580,23 +580,46 @@ handling off because recycling is on.
 
 #### Scenario: Recycling on
 - **GIVEN** recycling enabled with any valid roles
-- **WHEN** the reports session is at 140 000 tokens and the owner ends a developer turn
+- **WHEN** the reports session is at 140 000 tokens, its first turn ended at 90 000, and the owner ends a developer turn
 - **THEN** the rotation block of this change is returned all the same
+
+### Requirement: A reports session is full only after it has grown past its first turn
+
+The reports session SHALL be full when its context (prompt tokens of its latest assistant record) reaches `full_tokens`
+and is at least `full_growth_tokens` over what it held at the end of its first turn. It SHALL NOT be full while that
+first turn runs. When the first turn cannot be read, `full_tokens` alone SHALL decide.
+
+**Detector**: the context reading of `reports.py` and the first-turn reading of `ctxread.py`.
+**Signal**: `FULL` and `REPORTFULL`, below.
+**Gate**: the developer-turn Stop block, below.
+**Test**: synthetic transcripts with usage records and stop reasons.
+
+#### Scenario: Born over the limit
+- **GIVEN** `full_tokens` 130 000, `full_growth_tokens` 40 000 and a new reports session whose first call holds 131 000
+  tokens and whose first turn ends at 145 000
+- **WHEN** `report --status` or `beat` reads it, during that turn or after it
+- **THEN** it is not full, and it becomes full when its context reaches 185 000
+
+#### Scenario: First turn that cannot be read
+- **GIVEN** a reports session at 131 000 tokens whose records do not say how any turn ended
+- **WHEN** `report --status` reads it
+- **THEN** it prints `FULL`, as `full_tokens` alone decides
 
 ### Requirement: A full reports session is rotated in a developer turn
 
-When the reports session's context (prompt tokens of its latest assistant record) reaches `full_tokens`, the
-owner's Stop hook SHALL block once in a developer turn asking to open a new session with the same title and register
-it. `beat --reports <new>` SHALL move the old id to `reports_previous`; `titles` SHALL rename it with `previous_suffix`;
-it SHALL be archived only under the archive authorisation of F4b, else one `ask-queue` item `reports-previous:<key>`.
+When the reports session is full, the owner's Stop hook SHALL block once in a developer turn asking to open a new
+session with the same title and register it. `beat --reports <new>` SHALL move the old id to `reports_previous`;
+`titles` SHALL rename it with `previous_suffix`; it SHALL be archived only under the archive authorisation of F4b, else
+one `ask-queue` item `reports-previous:<key>`.
 
-**Detector**: the context reading of `reports.py`.
+**Detector**: the requirement above.
 **Signal**: `FULL <key> <id> ctx=<n>` in `report --status`; `REPORTFULL` in `beat`.
 **Gate**: the developer-turn Stop block; nothing is forced outside a developer turn.
 **Test**: synthetic transcripts with usage records; `beat --reports` twice; `titles`.
 
 #### Scenario: Full, developer turn
-- **GIVEN** the reports session's latest assistant record at 140 000 prompt tokens, and a developer turn
+- **GIVEN** the reports session's latest assistant record at 140 000 prompt tokens, its first turn ended at 90 000, and a
+  developer turn
 - **WHEN** the owner's Stop hook runs
 - **THEN** it blocks once asking for a new reports session with the same title
 

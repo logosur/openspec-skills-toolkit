@@ -131,6 +131,7 @@ DEFAULTS = {
         'auto_adopt': True,
         'wake_supervisor_without_session': False,
         'full_tokens': 130000,
+        'full_growth_tokens': 40000,
         'max_chars': 6000,
         'max_items': 8,
         'objective_max_chars': 240,
@@ -475,7 +476,8 @@ def _valid_reports(raw):
     bounds = {'poll_s': (5, 3600), 'generate_grace_min': (1, 720), 'deliver_grace_min': (1, 1440),
               'notify_after_min': (1, 2880), 'retry_min': (1, 1440), 'max_attempts': (1, 20),
               'no_reports_grace_min': (0, 1440), 'declined_wait_min': (0, 10080), 'full_tokens': (1000, 10 ** 7),
-              'max_chars': (500, 100000), 'max_items': (1, 100), 'objective_max_chars': (20, 5000),
+              'full_growth_tokens': (1000, 10 ** 7), 'max_chars': (500, 100000), 'max_items': (1, 100),
+              'objective_max_chars': (20, 5000),
               'section_timeout_s': (1, 3600), 'section_max_chars': (100, 100000), 'keep_days': (1, 3650)}
     for key, (low, high) in bounds.items():
         value = raw.get(key)
