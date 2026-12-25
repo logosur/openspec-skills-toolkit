@@ -1,0 +1,69 @@
+# The skills a session of a supervised project has to load, and what holds it until then. See README.md here.
+contract: supervised-skills
+summary: Every session of a project with a supervisor loads the skills of its role before it works.
+paths:
+- global/scripts/lib/supervisor/child_skills.py
+- global/hooks/supervised-skills-gate
+- global/contracts/supervised-skills-gate.yaml
+behaviors:
+- id: SK-WORK
+  statement: A session of a project with a live supervisor cannot use a work tool until it has loaded every configured
+    skill that is installed, whoever opened it and also from a worktree; reading and loading skills are never
+    held.
+  since: d02ffb29 2026-12-25
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::WorkSessionTest::test_a_session_of_the_project_is_held_until_both_skills_are_loaded
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::WorkSessionTest::test_every_work_tool_is_held_and_every_other_one_is_not
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::WorkSessionTest::test_the_registered_matcher_is_the_list_of_the_code
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::WorkSessionTest::test_a_worktree_of_the_project_counts
+- id: SK-OTHER-FOLDER
+  statement: A child of the supervisor that works in another folder is held like the others.
+  since: d02ffb29 2026-12-25
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::WorkSessionTest::test_a_child_of_the_supervisor_in_another_folder_is_held
+- id: SK-HELPERS
+  statement: The questions, closing and reports sessions are held only for the supervision skill, with the reference
+    of their own role; the question dialog is never held and a delivered report does not count as failed.
+  since: d02ffb29 2026-12-25
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::HelperSessionTest::test_each_helper_is_held_until_it_loads_the_supervision_skill
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::HelperSessionTest::test_a_helper_can_always_do_what_loading_needs_and_open_its_dialog
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::HelperSessionTest::test_a_delivered_report_survives_the_block
+- id: SK-EXEMPT
+  statement: The supervisor, a subagent, a headless run, a session nobody supervises and a project in fallback mode
+    are never held.
+  since: d02ffb29 2026-12-25
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::ExemptTest::test_the_supervisor
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::ExemptTest::test_a_subagent_is_neither_held_nor_counted
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::ExemptTest::test_a_headless_run
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::ExemptTest::test_a_headless_run_that_inherited_the_entrypoint
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::ExemptTest::test_a_session_nobody_supervises
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::ExemptTest::test_a_project_in_fallback_mode
+- id: SK-SIGNAL
+  statement: A session that lacks a skill is told at its start and with every message, and the end of its turn is held
+    once.
+  since: d02ffb29 2026-12-25
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::SignalTest::test_every_start_says_what_is_missing
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::SignalTest::test_every_prompt_says_what_is_missing
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::SignalTest::test_a_turn_is_held_once
+- id: SK-EVIDENCE
+  statement: A clear forgets the loaded skills and a compaction keeps them; a session that loaded them before this
+    control is not held.
+  since: d02ffb29 2026-12-25
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::EvidenceTest::test_clear_forgets_and_compaction_keeps
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::EvidenceTest::test_a_session_that_loaded_them_before_this_control_is_not_held
+- id: SK-FAIL-OPEN
+  statement: A broken or missing library, or a bad payload, never holds a session.
+  since: d02ffb29 2026-12-25
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::FailOpenTest::test_a_broken_library_lets_the_call_through
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::FailOpenTest::test_a_missing_library_and_a_bad_payload
+- id: SK-CENSUS
+  statement: "`sessions` marks every row that lacks a skill of its role, and its JSON does not change."
+  since: d02ffb29 2026-12-25
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::CensusTest::test_the_mark_is_on_every_session_that_lacks_a_skill_of_its_role
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::CensusTest::test_the_json_rows_do_not_change
