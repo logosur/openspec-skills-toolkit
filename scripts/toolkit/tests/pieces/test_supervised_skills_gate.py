@@ -429,6 +429,30 @@ class EvidenceTest(SkillsBase):
         reason = self.tool(session='cli-b', transcript_path=self.transcript('multiagente'))
         self.assertIn('Skill, `supervisa-sesiones`.', reason)
 
+    def test_a_load_older_than_the_supervised_role_does_not_count(self):
+        """It loaded the skill when the skill had no such role, so it never got it. Only that skill, and only what the
+        transcript says: a load the gate saw stays."""
+        role = os.path.join(self.home, '.claude/skills/supervisa-sesiones/reference/sesion-supervisada.md')
+        self.write(role, 'x')
+        half_hour_ago = time.time() - 1800
+        os.utime(role, (half_hour_ago, half_hour_ago))
+        reason = self.tool(transcript_path=self.transcript(*BOTH, ago_s=3600))
+        self.assertIn('Skill, `supervisa-sesiones`.', reason)
+        self.load('supervisa-sesiones')
+        self.assertIsNone(self.tool())
+        self.session('cli-b', 'local_b', self.repo)
+        self.assertIsNone(self.tool(session='cli-b', transcript_path=self.transcript(*BOTH, ago_s=600)))
+        os.utime(role)                                               # installed again: what the gate saw still counts
+        os.unlink(os.path.join(self.sup, 'child-skills', 'cli-a', 'pass.json'))
+        self.assertIsNone(self.tool(transcript_path=self.transcript(*BOTH, ago_s=3600)))
+
+    def test_the_census_marks_a_load_older_than_the_supervised_role(self):
+        self.write(os.path.join(self.home, '.claude/skills/supervisa-sesiones/reference/sesion-supervisada.md'), 'x')
+        slug = re.sub(r'[^A-Za-z0-9-]', '-', self.repo)
+        shutil.move(self.transcript(*BOTH), os.path.join(self.mkdir(f'projects/{slug}'), 'cli-a.jsonl'))
+        row, = [line for line in self.lock_cli('sessions', '--dir', self.repo).stdout.splitlines() if 'local_a' in line]
+        self.assertTrue(row.endswith('SINSKILL'), row)
+
     def test_old_evidence_goes(self):
         old = self.mkdir('sup/child-skills/cli-old')
         os.utime(old, (1, 1))

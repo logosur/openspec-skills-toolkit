@@ -45,6 +45,8 @@ TERMINAL_TOOL = re.compile(r'mcp__.+__run_in_terminal')
 NO_SKILLS_ENV = 'SUPERVISOR_SELFTEST_NO_SKILLS'   # the self-test switches this control off, as with the titles gate
 MARK = 'SINSKILL'
 SUPERVISION_SKILL = 'supervisa-sesiones'
+REFERENCES = f'~/.claude/skills/{SUPERVISION_SKILL}/reference'
+ROLE_REFERENCE = 'sesion-supervisada.md'
 LOADED_TTL_S = 3600        # a session that loaded them is judged again after this (the config may ask for another one)
 ROLE_TTL_S = 300           # one let through because of its role may change it: shorter, and only for the same locks
 KEEP_S = 90 * 86400        # evidence of a session untouched for this long is removed
@@ -179,7 +181,8 @@ def _scanned(folder):
 def _seed(session, path, names, budget_s, again=False):
     """Look in the transcript for loads this control did not see (the session is older than it). A hook looks once, and
     notes it before reading, so a slow transcript is not read on every call; the census (`again`) reads what was written
-    since the last look. True when the transcript was read whole."""
+    since the last look. A load of the supervision skill older than its supervised role does not count: that session
+    never got the role. True when the transcript was read whole."""
     folder = _open_folder(session)
     if not folder or not isinstance(path, str) or not path:
         return False
@@ -194,8 +197,9 @@ def _seed(session, path, names, budget_s, again=False):
         found = transcripts.skill_loads_after(path, names, before or 0, budget_s)
     except (OSError, TimeoutError):
         return False
-    for name in found:
-        record(session, name)
+    for name, when in found.items():
+        if name != SUPERVISION_SKILL or when > util.file_mtime(os.path.expanduser(f'{REFERENCES}/{ROLE_REFERENCE}')):
+            record(session, name)
     _stamp(folder, now)
     return True
 
@@ -360,7 +364,7 @@ def pending(payload):
 # ---------------------------------------------------------------- what the session is told
 
 def _reference(name):
-    return f'`~/.claude/skills/{SUPERVISION_SKILL}/reference/{name}`'
+    return f'`{REFERENCES}/{name}`'
 
 
 def _helper_name(verdict):
@@ -378,7 +382,7 @@ def _instruction(missing, verdict):
     lock = verdict.lock
     return (f'Esta sesión trabaja bajo supervisión: la supervisora de {lock.get("project")} es otra sesión, '
             f'«{lock.get("title") or lock.get("session_id")}» ({lock.get("session_id")}). Carga ahora, con la herramienta '
-            f'Skill, {skills}. Después lee {_reference("sesion-supervisada.md")}: tu papel es el de sesión supervisada. '
+            f'Skill, {skills}. Después lee {_reference(ROLE_REFERENCE)}: tu papel es el de sesión supervisada. '
             f'Cargarlas no cambia tu encargo ni te da el del proyecto. No tomes el cerrojo de supervisión; solo se releva '
             f'a la supervisora si el desarrollador lo ha ordenado en esta sesión.')
 

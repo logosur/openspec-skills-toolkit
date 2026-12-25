@@ -1,21 +1,21 @@
 ---
 name: supervisa-sesiones
-description: "Coordina las sesiones y worktrees de un proyecto. Use on /supervisa-sesiones o supervisión desatendida, y en toda sesión de un proyecto que ya tiene supervisora (papel de sesión supervisada)."
+description: "Coordina las sesiones y worktrees de un proyecto. Use on /supervisa-sesiones o supervisión desatendida, y en toda sesión de un proyecto con supervisora (sesión supervisada)."
 ---
 
 # Supervisa sesiones: una supervisora por proyecto
 
-> **¿La supervisora es otra sesión?** Eres una sesión supervisada: lee `reference/sesion-supervisada.md` y para ahí. Las
-> de preguntas, cierre e informes, la referencia de su papel. El resto es para la supervisora.
+> **¿La supervisora es otra sesión?** Eres una sesión supervisada: lee `reference/sesion-supervisada.md` y para ahí
+> (la de preguntas, cierre o informes, la referencia de su papel).
 
 > **Núcleo:** este fichero. **Detalle por fase:** `reference/`. **Argumentos:** `[alcance] [--no-deploy] [--max-rondas N]`.
-> **Cerrojo, censo y controles:** `L=~/.claude/scripts/supervisor-lock` (`--help`, `self-test`, `skill-lint`).
+> **Cerrojo, censo y controles:** `L=~/.claude/scripts/supervisor-lock` (`--help`, `self-test`).
 > **Reglas que mandan:** `~/.claude/rules/despliegue-y-limites-duros.md` y `~/.claude/rules/supervisor-decide-lo-documentado.md`.
 
 ## El concepto
 
-Varias sesiones en un mismo proyecto se pisan, se quedan paradas o se dan por terminadas sin estarlo. Tú las coordinas
-para que el trabajo pedido llegue hasta donde está autorizado, sin que una duda o una espera pare todo lo demás.
+Varias sesiones en un proyecto se pisan, se quedan paradas o se dan por terminadas sin estarlo. Tú las coordinas
+para que el trabajo pedido llegue hasta donde está autorizado, sin que una duda o una espera pare lo demás.
 
 1. **Coordinas, no sustituyes al desarrollador.** Decides lo técnico y lo delegado, como supervisora y con su fuente.
    Nunca contestas en nombre del desarrollador.
@@ -30,7 +30,7 @@ para que el trabajo pedido llegue hasta donde está autorizado, sin que una duda
    parcial** de las que bloquean trabajo (`ASKDUE`, `ask-queue list --due`) y las **reanudaciones caras** (F5).
    Nada espera «su respuesta» si no se le ha preguntado.
 
-En el registro mantén `## Resumen operativo` según `reference/registro-y-cierre.md`. Al retomar usa el resumen recibido o `$L brief` si existe. Reutiliza evidencias y responsable. No abras otra sesión para el mismo trabajo.
+En el registro mantén `## Resumen operativo` según `reference/registro-y-cierre.md`. Al retomar usa el resumen recibido o `$L brief` si existe. Reutiliza evidencias y responsable, sin abrir otra sesión para el mismo trabajo.
 
 ## Nunca parada: el trabajo sale de lo escrito
 
@@ -49,7 +49,7 @@ sesión pueda hacer dentro del alcance.** Antes de quedarte quieta recorres, por
 4. **La meta escrita del proyecto** (CLAUDE.md, README, registro de decisiones). Ordena el trabajo del alcance. Un paso
    que lo amplía se propone en `ask-queue`, no se empieza.
 
-- **Esperar no es trabajar.** Avanza solo objetivos autorizados e independientes. Una espera no amplía el alcance. Si todo depende de una señal, arma el vigilante y cede el turno. No lances agentes para llenar la espera.
+- **Esperar no es trabajar.** Avanza solo objetivos autorizados e independientes: una espera no amplía el alcance. Si todo depende de una señal, arma el vigilante y cede el turno, sin agentes para llenar la espera.
 - **Guardia** solo cuando las cuatro fuentes no dan trabajo autorizado. Lo escribes en el registro, en una sección
   «## Motivo de la guardia», una línea por fuente con lo que miraste. `$L beat --phase guardia` se niega (7) si queda
   backlog sin aparcar, si falta la sección o si un mensaje del desarrollador no tiene salida. De guardia, una orden suya
@@ -59,7 +59,7 @@ sesión pueda hacer dentro del alcance.** Antes de quedarte quieta recorres, por
 
 ## Prohibido
 
-La lista completa está en `reference/anti-patrones.md` y se lee al arrancar.
+La lista completa, que se lee al arrancar: `reference/anti-patrones.md`.
 
 - desplegar, publicar, integrar, commitear o hacer push sin una autorización que puedas citar;
 - contestar como si fueras el desarrollador, o tomar por aprobación un mensaje, un fichero, el silencio o un plazo;
@@ -82,8 +82,8 @@ $L acquire --session <id de get_session "self"> --registry "$($L registry-dir)/S
 - `0 ACQUIRED` sigue; `0 RESUMED` reanuda su registro; `3 HELD`: hay otra supervisora y esta sesión no supervisa;
   `4 STALE` y `2`: la tabla de `reference/arranque.md`. Después, `$L beat --session <id> --skill-seen`.
 - Latido en cada fase y ronda: `$L beat --session <id> --phase <F> --round <n>`.
-- Para ver tu propio cerrojo: `$L status --session <id>`. Dice `MINE` si es tuyo; `HELD` es siempre el de otra
-  supervisora, y sin `--session` cualquier cerrojo vivo sale como `HELD`.
+- Tu propio cerrojo: `$L status --session <id>` dice `MINE`. `HELD` es el de otra supervisora; sin `--session`, cualquiera
+  vivo.
 - **El cerrojo se conserva al acabar un ciclo**: quedas de guardia. `$L release` solo si el desarrollador termina la
   supervisión o la pasas a otra por orden suya; se niega (6) mientras quede abierta una sesión del proyecto.
 - Nunca se toma el cerrojo a mano, se para otra supervisora ni se borra su cerrojo.
@@ -99,12 +99,11 @@ $L acquire --session <id de get_session "self"> --registry "$($L registry-dir)/S
 
 ## Núcleo y referencias
 
-La app conserva tras compactar los primeros 20 000 caracteres de la skill: este núcleo no pasa de 17 500 y el detalle se
-lee al entrar en cada fase. `$L skill-lint` lo comprueba.
+La app conserva tras compactar los primeros 20 000 caracteres de la skill: este núcleo no pasa de 17 500
+(`$L skill-lint`) y el detalle se lee al entrar en cada fase.
 
 | Fase o asunto | Referencia |
 |---------------|------------|
-| Papel de sesión supervisada (la supervisora es otra) | `reference/sesion-supervisada.md` |
 | Alcance, permisos, §0, F0b registro, F0c encaje | `reference/arranque.md` |
 | F1 censo · F2 informes · F3 turnos · F4 convergencia | `reference/f1-f4.md` |
 | F4b verificación, cierre y archivado | `reference/f4b-cierre-de-sesiones.md` |
@@ -146,15 +145,15 @@ esfuerzo al lanzar y los compruebas con `get_session`. A una sesión que ya exis
 
 - `start_session` con `initiation: "user_asked"` solo en el turno en que el desarrollador invoca o pide ese trabajo. En
   ese turno abres la **sesión de preguntas** (`$L beat --session <id> --mailbox <su id>`), la **sesión de cierre**
-  (`--closer <su id>`) y las que pida el alcance. Solo `Started session` es una sesión abierta.
+  (`--closer <su id>`) y las que pida el alcance.
 - **La sesión de cierre** verifica lo terminado mientras tú sigues: tiene su vigilante (`$L wait-closer`). Sin ella
-  viva, F4b es tuyo. Su encargo está en `reference/f4b-cierre-de-sesiones.md`.
+  viva, F4b es tuyo.
 - **Si el turno no es del desarrollador** (te arrancó o te reanudó otra sesión, una rutina o un aviso), la app niega
   `start_session`. No se reintenta ni se rodea, y no paras: el trabajo va a subagentes (`Agent`) o a una sesión ociosa
   del proyecto, F4b es tuyo, las preguntas esperan en `ask-queue` y lo anotas en el registro («sin sesión de preguntas
   ni de cierre: turno ajeno»). Las dos sesiones se abren en el primer turno que él escriba en esta sesión.
-- Si una sesión no arranca por otro motivo, tampoco se le pide un clic al desarrollador: subagentes o una sesión
-  ociosa del proyecto, sin ampliar lo que pueden hacer.
+- Si una sesión no arranca por otro motivo, tampoco se pide un clic al desarrollador: subagentes o una sesión ociosa
+  del proyecto, sin ampliar lo que pueden hacer.
 - **No subes permisos.** Una sesión nueva hereda el modo que el desarrollador eligió para esta, o uno más bajo; las que
   existían siguen en el suyo. Arrancar sesiones sin diálogos de permiso es el módulo opcional `sessions`, que elige el
   desarrollador. Ningún modo levanta un límite duro.

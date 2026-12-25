@@ -55,6 +55,12 @@ behaviors:
   tests:
   - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::EvidenceTest::test_clear_forgets_and_compaction_keeps
   - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::EvidenceTest::test_a_session_that_loaded_them_before_this_control_is_not_held
+- id: SK-ROLE-FLOOR
+  statement: A transcript load of the supervision skill older than its installed supervised-role reference does not count.
+  since: d02ffb29 2026-12-25
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::EvidenceTest::test_a_load_older_than_the_supervised_role_does_not_count
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::EvidenceTest::test_the_census_marks_a_load_older_than_the_supervised_role
 - id: SK-FAIL-OPEN
   statement: A broken or missing library, or a bad payload, never holds a session.
   since: d02ffb29 2026-12-25

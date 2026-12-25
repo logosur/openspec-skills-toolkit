@@ -47,6 +47,11 @@ and the JSON output SHALL NOT change.
 - **WHEN** the census runs
 - **THEN** its row carries no mark
 
+#### Scenario: Loaded before the supervised role existed
+- **GIVEN** a transcript whose load of `supervisa-sesiones` is older than the installed `reference/sesion-supervisada.md`
+- **WHEN** the census runs or the session calls a work tool
+- **THEN** that load does not count, and the session is asked to load the skill again
+
 ### Requirement: The control never breaks a session
 Any error SHALL let the call through and be logged. An empty `supervised_session_skills` SHALL turn the control off.
 

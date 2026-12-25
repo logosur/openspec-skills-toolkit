@@ -20,7 +20,8 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
 
 1. Lee `sesion-supervisada.md`. Con una supervisora en el proyecto, cada sesión suya carga las skills de su papel: las de
    trabajo, `supervisa-sesiones` y `multiagente`; las de preguntas, cierre e informes, solo `supervisa-sesiones`. Motivo:
-   una sesión hija no sabía que tenía supervisora, porque nada se lo decía ni la obligaba.
+   una sesión hija no sabía que tenía supervisora, porque nada se lo decía ni la obligaba. Una carga de
+   `supervisa-sesiones` anterior a `sesion-supervisada.md` no cuenta: esa sesión la vuelve a cargar.
 2. Una vez ahora: `$L sessions`, y un mensaje corto a cada fila viva con `SINSKILL` para que las cargue. A las dormidas no
    se las despierta por esto: va en su siguiente mensaje. El hook `supervised-skills-gate` se lo exige también solo, así
    que un mensaje sin contestar no se repite.
