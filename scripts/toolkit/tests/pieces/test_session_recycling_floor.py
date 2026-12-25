@@ -1,6 +1,7 @@
 """Session recycling, the floor: after a recycle the saving is measured against what the session held once it had
 reloaded, so one that is back at that level is not recycled again."""
 import json
+import time
 
 from scripts.toolkit.tests.pieces import test_session_recycling_apply as at
 from scripts.toolkit.tests.pieces.test_session_recycling_detector import STAMP
@@ -73,6 +74,45 @@ class FloorTest(at.ApplyBase):
         r = self.recycle('--done', 'local_box', '--result', 'declined')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.box()['saving'], 35000)
+
+    def cleared_then_declined(self):
+        """The recycle happens (cleared, role text delivered) before anything measures it, and the supervisor then turns
+        down the next signal with `--done … declined`, which is written on the same marker."""
+        self.apply_on_the_box()
+        self.assertEqual(self.recycle('--done', 'local_box', '--result', 'queued').returncode, 0)
+        self.reloaded_box(*self.first_turn_of_the_reload())
+        r = self.recycle('--done', 'local_box', '--result', 'declined')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        marker = self.marker('local_box')
+        for stamp in ('applied_at', 'queued_at', 'cleared_at', 'picked_up_at', 'declined_at'):
+            self.assertIsNotNone(marker.get(stamp), stamp)
+        self.assertEqual((marker['cli_before'], marker.get('ctx_after'), marker.get('ctx_floor')), ('cli-box', None, None))
+
+    def test_a_recycle_that_happened_counts_after_a_later_decline(self):
+        self.cleared_then_declined()
+        self.assertEqual(self.box()['saving'], 0)
+        self.assertEqual(self.marker('local_box')['ctx_after'], 155000)
+
+    def test_the_floor_outlives_repeated_declines_and_the_next_recycle(self):
+        self.cleared_then_declined()
+        for _ in range(2):
+            self.assertEqual(self.recycle('--done', 'local_box', '--result', 'declined').returncode, 0)
+        # two hours later the decline no longer holds, and the session has grown: recycled again
+        self.put_marker('local_box', **dict(self.marker('local_box'), declined_at=time.time() - 3 * 3600))
+        self.transcript('cli-box2', *self.first_turn_of_the_reload(), self.prompt('next'), self.turn(190000, 'end_turn'),
+                        idle_min=65)
+        r = self.apply('local_box')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.marker('local_box')['ctx_floor'], 155000)
+
+    def test_a_declined_recycle_that_never_cleared_measures_nothing(self):
+        self.apply_on_the_box()
+        self.assertEqual(self.recycle('--done', 'local_box', '--result', 'declined').returncode, 0)
+        # a new conversation later on is not the reload of that recycle
+        self.record('local_box', 'Sesión de preguntas de demo', titleSource='tool', cliSessionId='cli-box2')
+        self.transcript('cli-box2', *self.first_turn_of_the_reload(), idle_min=61)
+        self.assertEqual(self.box()['saving'], 55000)   # the estimate: 155000 - 100000
+        self.assertNotIn('ctx_after', self.marker('local_box'))
 
     def test_a_supervisor_is_measured_by_what_it_held_at_its_pick_up(self):
         self.put_marker(applied_at=1, picked_up_at=2, ctx_after=170000, cli_before='cli-old')

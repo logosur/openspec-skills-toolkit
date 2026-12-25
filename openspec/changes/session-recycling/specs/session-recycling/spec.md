@@ -76,8 +76,15 @@ transcript but its own session's.
 A session SHALL be reported due when at least one enabled trigger of T1–T7 fired in its current episode **and**
 `ctx_now − fresh ≥ min_saving_tokens[role]`. `fresh` is the context the session held once it had reloaded after its last
 recycle (a supervisor: at `--picked-up`; a helper: at the end of the first turn of the conversation that replaced the
-cleared one), and `fresh_base_tokens + pickup_tokens[role]` while there is no such measurement. A role not listed in
-`recycle.roles` SHALL never be due.
+cleared one), and `fresh_base_tokens + pickup_tokens[role]` while there is no such measurement. A recycle whose clear is on
+record (`cleared_at` or `picked_up_at`) SHALL be measured even when its marker is later marked `declined` or `error`; one
+with no clear on record that was declined, errored, dropped or expired SHALL NOT. A role not listed in `recycle.roles`
+SHALL never be due.
+
+#### Scenario: A later signal is declined on the marker of a recycle that happened
+- **GIVEN** a helper that was cleared and given its role text, and whose marker was then marked `declined`
+- **WHEN** the detector runs
+- **THEN** its saving is measured against what it held once reloaded
 
 #### Scenario: A helper back at its reloaded context
 - **GIVEN** the defaults and a questions session that was recycled at 182 000 tokens and held 155 000 once reloaded

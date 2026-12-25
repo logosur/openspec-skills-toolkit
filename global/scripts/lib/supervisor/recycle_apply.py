@@ -95,15 +95,24 @@ def observe(sid, record, now, data=None):
     return marker
 
 
+def clear_on_record(marker):
+    """True when this recycle happened: its clear was observed (`cleared_at`) or its role text reached the fresh context
+    (`picked_up_at`). A `declined_at` or `error` written on the marker afterwards answers a later signal and undoes
+    neither."""
+    return util.num(marker.get('cleared_at')) is not None or util.num(marker.get('picked_up_at')) is not None
+
+
 def reloaded_ctx(sid, role, marker, record):
     """The context the session held once it had reloaded after its last recycle, else None (never measured).
 
     A supervisor's is `ctx_after`, read at its `--picked-up`. A helper confirms nothing: its is what the first turn of the
     conversation that replaced the cleared one ended with, read once and kept as `ctx_after`. While the newest recycle has
-    no measurement of its own (not cleared yet, refused, expired) the one of the recycle before still holds (`ctx_floor`)."""
+    no measurement of its own (not cleared yet; refused or expired without a clear) the one of the recycle before still
+    holds (`ctx_floor`)."""
     measured = util.num(marker.get('ctx_after'))
     cli, before = (record or {}).get('cliSessionId'), marker.get('cli_before')
-    failed = any(marker.get(key) for key in ('declined_at', 'error', 'not_cleared_at', 'expired_at'))
+    failed = not clear_on_record(marker) \
+        and any(marker.get(key) for key in ('declined_at', 'error', 'not_cleared_at', 'expired_at'))
     if measured is None and role in HELPER_ROLES and not failed and before and isinstance(cli, str) and cli \
             and cli != before:
         path = transcripts.session_files(cli, record.get('cwd'))[0]

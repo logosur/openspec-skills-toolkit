@@ -118,7 +118,9 @@ idle 7 h).
 ### D4 — The saving formula and the per-role minimum (calibration: `evidence/diagnosis.md`)
 - `fresh` = what the session held once reloaded after its last recycle (marker `ctx_after`; `ctx_floor` keeps it while the
   next recycle is not measured), else the estimate `fresh_base_tokens + pickup_tokens[role]`. The estimate alone missed
-  the floor a session cannot go below: one measured at 155k after reloading was due again for a supposed 55k.
+  the floor a session cannot go below: one measured at 155k after reloading was due again for a supposed 55k. A
+  `declined` or `error` written later on the marker of a recycle whose clear is on record (the next signal turned down
+  with `--done`) does not discard its measurement.
 - `saving = ctx_now − fresh`, where `ctx_now` is the context of the session's newest main-chain assistant call
   (`input + cache_creation + cache_read` of its `usage`), read from its transcript tail. Supervision does not import
   usage-watch (F13), so it does this small read itself.
