@@ -1,6 +1,7 @@
-"""Closing sessions are off on a low-performance machine unless the developer asks for them (lib/closer_policy.py,
-lib/supervisor/closer_switch.py): what decides it, the command that changes it, and that while they are off nothing
-registers, opens, waits for, renames or wakes one, and the supervisor closes the sessions itself.
+"""Closing and reports sessions are off on a low-performance machine unless the developer asks for them
+(lib/helper_policy.py, lib/supervisor/helper_switch.py): what decides it, the commands that change it, and that while they
+are off nothing registers, opens, waits for, renames or wakes one, and the supervisor closes the sessions itself. What a
+supervision without a reports session does with its reports is in test_supervisor_reports.py (ReportsSwitchedOffTest).
 
 Everything runs in the synthetic home of the child-skills tests; the machine measures come from the environment."""
 import importlib.util
@@ -18,13 +19,14 @@ from scripts.toolkit.tests.pieces.test_supervised_skills_gate import ENTRY, LIB,
 WEAK = {'TOOLKIT_MACHINE_RAM_GIB': '15.3', 'TOOLKIT_MACHINE_THREADS': '8'}
 STRONG = {'TOOLKIT_MACHINE_RAM_GIB': '64', 'TOOLKIT_MACHINE_THREADS': '32'}
 TITLE = 'Cierre de sesiones de demo'
+REPORTS_TITLE = 'Informes de la supervisión de demo'
 START = 'mcp__ccd_session__start_session'
 
 
 def policy(config=None):
     """The module, with `config` as the supervision config."""
     with mock.patch.object(sys, 'path', [LIB, *sys.path]):
-        spec = importlib.util.spec_from_file_location('closer_policy_test', os.path.join(LIB, 'closer_policy.py'))
+        spec = importlib.util.spec_from_file_location('helper_policy_test', os.path.join(LIB, 'helper_policy.py'))
         mod = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(mod)
     mod.load_checked = lambda piece, defaults: dict(defaults, **(config or {}))
@@ -32,23 +34,34 @@ def policy(config=None):
 
 
 class PolicyTest(unittest.TestCase):
-    def on(self, ram, threads, config=None, key=None):
+    def on(self, ram, threads, config=None, role='closer'):
         with mock.patch.dict(os.environ, {'TOOLKIT_MACHINE_RAM_GIB': ram, 'TOOLKIT_MACHINE_THREADS': threads}):
-            return policy(config).decide(key).on
+            return policy(config).decide(None, role).on
 
     def test_either_measure_at_its_threshold_turns_them_off_and_an_unknown_one_does_not_count(self):
         for ram, threads, expected in (('64', '32', True), ('16', '32', False), ('16.5', '9', True), ('64', '8', False),
                                        ('15.3', 'unknown', False), ('unknown', '8', False), ('unknown', '32', True),
                                        ('64', 'unknown', True), ('unknown', 'unknown', True)):
-            self.assertEqual(self.on(ram, threads), expected, (ram, threads))
+            for role in ('closer', 'reports'):
+                self.assertEqual(self.on(ram, threads, role=role), expected, (ram, threads, role))
 
     def test_the_config_settles_it_or_moves_the_thresholds(self):
-        self.assertTrue(self.on('8', '4', {'closer_sessions': 'on'}))
-        self.assertFalse(self.on('64', '32', {'closer_sessions': 'off'}))
-        self.assertFalse(self.on('8', '4', {'closer_sessions': 'perhaps'}))      # any other word is `auto`
-        self.assertTrue(self.on('15.3', '8', {'closer_weak_ram_gib': 8, 'closer_weak_threads': 4}))
-        self.assertFalse(self.on('64', '16', {'closer_weak_threads': 16}))
-        self.assertTrue(self.on('8', '4', {'closer_weak_ram_gib': 0, 'closer_weak_threads': 0}))
+        for role, other in (('closer', 'reports'), ('reports', 'closer')):
+            self.assertTrue(self.on('8', '4', {f'{role}_sessions': 'on'}, role))
+            self.assertFalse(self.on('8', '4', {f'{role}_sessions': 'on'}, other))      # each role on its own
+            self.assertFalse(self.on('64', '32', {f'{role}_sessions': 'off'}, role))
+            self.assertTrue(self.on('64', '32', {f'{role}_sessions': 'off'}, other))
+            self.assertFalse(self.on('8', '4', {f'{role}_sessions': 'perhaps'}, role))      # any other word is `auto`
+            self.assertTrue(self.on('15.3', '8', {'weak_machine_ram_gib': 8, 'weak_machine_threads': 4}, role))
+            self.assertFalse(self.on('64', '16', {'weak_machine_threads': 16}, role))
+            self.assertTrue(self.on('8', '4', {'weak_machine_ram_gib': 0, 'weak_machine_threads': 0}, role))
+
+    def test_the_leftover_helpers_are_those_of_the_roles_that_are_off(self):
+        lock = {'key': 'demo', 'closer': 'local_c', 'reports': 'local_r', 'reports_previous': ['local_old']}
+        for config, expected in (({}, set()), ({'closer_sessions': 'off'}, {'local_c'}),
+                                 ({'reports_sessions': 'off'}, {'local_r', 'local_old'})):
+            with mock.patch.dict(os.environ, STRONG):
+                self.assertEqual(policy(config).retired_ids([lock]), expected)
 
     def test_the_real_machine_is_measured(self):
         env = {k: v for k, v in os.environ.items() if not k.startswith('TOOLKIT_MACHINE_')}
@@ -100,12 +113,12 @@ class CloserBase(SkillsBase):
         self.write(os.path.join(self.tmp, 'projects', 'slug', 'cli-sup.jsonl'), json.dumps(record) + '\n')
         self.env['CLAUDE_CODE_SESSION_ID'] = 'cli-sup'
 
-    def closer(self, *args):
-        return self.lock_cli('closer', *args, '--dir', self.repo, '--session', 'local_sup')
+    def closer(self, *args, command='closer'):
+        return self.lock_cli(command, *args, '--dir', self.repo, '--session', 'local_sup')
 
-    def order(self, what):
+    def order(self, what, command='closer'):
         self.typed()
-        done = self.closer(what, '--order', 'su orden')
+        done = self.closer(what, '--order', 'su orden', command=command)
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout
 
@@ -159,8 +172,24 @@ class CommandTest(CloserBase):
         other = self.lock_cli('closer', '--dir', self.elsewhere, '--session', 'local_sup').stdout
         self.assertIn('by=config', other)
         self.assertIn('CLOSER OFF', other)
-        self.write(os.path.join(self.sup, 'closers', self.key + '.json'), 'not json')
+        self.write(os.path.join(self.sup, 'helpers', self.key + '.closer.json'), 'not json')
         self.assertIn('by=config', self.closer().stdout)     # an unreadable order is no order
+
+    def test_the_reports_session_has_its_own_command_and_its_own_order(self):
+        self.weak()
+        self.assertIn(f'REPORTS OFF {self.key} by=machine', self.closer(command='reports-session').stdout)
+        refused = self.closer('on', '--order', 'x', command='reports-session')
+        self.assertEqual((refused.returncode, 'nothing was changed' in refused.stderr), (3, True), refused.stderr)
+        out = self.order('on', 'reports-session')
+        self.assertIn(f'REPORTS ON {self.key} by=order', out)
+        self.assertIn(REPORTS_TITLE, out)
+        self.assertIn('--reports <its id>', out)
+        self.assertIn('CLOSER OFF', self.closer().stdout)    # the other helper stays as it was
+        self.lock(reports='local_r')
+        out = self.order('off', 'reports-session')
+        self.assertIn(f'REPORTS OFF {self.key} by=order', out)
+        self.assertIn('local_r', out)
+        self.assertIn('--reports none', out)
 
 
 class OffTest(CloserBase):
@@ -246,6 +275,37 @@ class OffTest(CloserBase):
         self.assertNotIn('local_closer', self.ask(covered))
 
 
+class ReportsLeftoverTest(CloserBase):
+    """A reports session that is still there where they are off. (The rest of the off state: test_supervisor_reports.py.)"""
+
+    def setUp(self):
+        super().setUp()
+        self.old = {'lastActivityAt': int((time.time() - 7200) * 1000)}
+        self.session('cli-r', 'local_r', self.repo, title=REPORTS_TITLE, app=self.old, pid=os.getpid(), status='idle')
+        self.lock(reports='local_r')
+
+    def test_it_is_a_finished_session_of_the_supervisor_and_nothing_renames_or_restores_it(self):
+        report = "{e['id']: e['reason'] for e in closable.closable_report(project, lock)[0]}"
+        opened = "[r['id'] for r in census.open_sessions(project, lock)]"
+        roles = '[role for role, _, _ in titles.expected_titles(lock)]'
+        covered = 'str(rc.sessions_of(lock, titles.app_records()))'
+        self.assertNotIn('local_r', self.ask(report))
+        self.assertNotIn('local_r', self.ask(opened))
+        self.assertIn('reports', self.ask(roles))
+        self.assertIn('local_r', self.ask(covered))
+        self.weak()
+        self.assertEqual(self.ask(report).get('local_r'), 'informes desactivados')
+        self.assertIn('local_r', self.ask(opened))
+        self.assertNotIn('reports', self.ask(roles))
+        self.assertNotIn('local_r', self.ask(covered))
+
+    def test_its_start_says_that_no_report_comes_any_more(self):
+        self.load('supervisa-sesiones', session='cli-r')
+        self.assertNotIn('desactivadas', self.start(session='cli-r') or '')
+        self.weak()
+        self.assertIn('Las sesiones de informes están desactivadas en demo', self.start(session='cli-r'))
+
+
 class OpenGateTest(CloserBase):
     def setUp(self):
         super().setUp()
@@ -261,11 +321,18 @@ class OpenGateTest(CloserBase):
             reason = self.opens(session=session)
             self.assertIn('Las sesiones de cierre están desactivadas en demo', reason)
             self.assertIn('supervisor-lock closer on --order', reason)
+        reason = self.opens(REPORTS_TITLE)
+        self.assertIn('Las sesiones de informes están desactivadas en demo', reason)
+        self.assertIn('supervisor-lock reports-session on --order', reason)
+        self.assertIsNone(self.opens('Informes de ventas de demo'))
         self.assertIsNone(self.opens('Preguntas de la supervisión de demo'))
         self.assertIsNone(self.opens('Arregla el cierre de la caja'))
         self.assertIsNone(self.opens(cwd=self.elsewhere, session='cli-elsewhere'))    # no supervision there
         self.order('on')
         self.assertIsNone(self.opens())
+        self.assertIsNotNone(self.opens(REPORTS_TITLE))
+        self.order('on', 'reports-session')
+        self.assertIsNone(self.opens(REPORTS_TITLE))
 
 
 if __name__ == '__main__':

@@ -16,7 +16,7 @@ from . import (
     app_death, census, cold_wake, lint, lock as lock_mod, memory_gate, projects, providers, reports, settings, subprojects, transcripts,
     resume_admit, unattended, util, wake_budget,
 )
-from closer_policy import retired_ids   # scripts/lib: settings puts it on the path
+from helper_policy import REPORTS, enabled as helper_on, retired_ids   # scripts/lib: settings puts it on the path
 
 
 # ---------------------------------------------------------------- revive
@@ -427,7 +427,7 @@ def plan_report(data, now, live, skip, lines, targets):
         clock = reports.clock()
         for _, owner in reports.locks_for(every=True):
             sid = owner.get('reports')
-            if not reports.generating(owner) or not sid or sid in skip:
+            if not reports.generating(owner) or not sid or sid in skip or not helper_on(owner, REPORTS):
                 continue
             record = reports.reports_record(owner)
             if record is None:

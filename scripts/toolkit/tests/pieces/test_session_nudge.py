@@ -372,15 +372,16 @@ class TestStuckDetection(NudgeTestCase):
         self.session(records=self.ask_records(60), name='Preguntas de la supervisión de demo')
         self.assertEqual(self.kinds(), [])
 
-    def test_a_leftover_closing_session_is_skipped_where_they_are_off(self):
+    def test_a_leftover_helper_is_skipped_where_its_role_is_off(self):
         s = self.session(records=self.ask_records(60))
         locks = os.path.join(os.environ['SUPERVISOR_LOCK_HOME'], 'locks')
         os.makedirs(locks)
-        with open(os.path.join(locks, 'demo.json'), 'w') as fh:
-            json.dump({'key': 'demo', 'project': 'demo', 'session_id': 'local_sup', 'closer': s['local']}, fh)
-        self.assertEqual(len(self.kinds()), 1)
-        with mock.patch.dict(os.environ, TOOLKIT_MACHINE_RAM_GIB='15.3', TOOLKIT_MACHINE_THREADS='8'):
-            self.assertEqual(self.kinds(), [])
+        for role in ('closer', 'reports'):
+            with open(os.path.join(locks, 'demo.json'), 'w') as fh:
+                json.dump({'key': 'demo', 'project': 'demo', 'session_id': 'local_sup', role: s['local']}, fh)
+            self.assertEqual(len(self.kinds()), 1)
+            with mock.patch.dict(os.environ, TOOLKIT_MACHINE_RAM_GIB='15.3', TOOLKIT_MACHINE_THREADS='8'):
+                self.assertEqual(self.kinds(), [])
 
     def test_archived_session_is_skipped(self):
         self.session(records=self.ask_records(60), archived=True)

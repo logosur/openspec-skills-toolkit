@@ -19,7 +19,7 @@ import os
 import time
 
 from . import census, projects, resume_admit, subprojects, util, wake_budget, watch
-from closer_policy import retired_ids   # scripts/lib: settings puts it on the path
+from helper_policy import retired_ids   # scripts/lib: settings puts it on the path
 
 WAIT_MAX_S = 100   # one call waits at most this inside: under a Bash call's 2 minutes
 POLL_S = 15
@@ -81,7 +81,7 @@ def plan(project, episode):
             if i:
                 by_id[i] = row
     out = {'next': None, 'sent': 0, 'live': 0, 'gone': 0}
-    seen, retired = set(), retired_ids()   # a leftover closing session (they are off) is archived, not woken
+    seen, retired = set(), retired_ids()   # a leftover helper (its role is off) is archived, not woken
     for session, count in held_sessions(project, episode):
         row = by_id.get(session)
         if row is None or row['id'] in seen or row['id'] in retired:

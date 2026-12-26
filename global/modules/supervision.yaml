@@ -79,12 +79,14 @@ notes:
     reports sessions only need supervisa-sesiones. An empty list turns it off. The supervisor, subagents, headless runs
     and a project in fallback mode are never held.
   - >-
-    A closing session (verifies, closes and archives the finished sessions) is optional: `closer_sessions` in the
-    supervision config is `auto` by default, which keeps it off on a low-performance machine (16 GiB of RAM or less, or
-    8 CPU threads or less: `closer_weak_ram_gib`, `closer_weak_threads`) and on elsewhere; `on` and `off` settle it for
-    every project. `supervisor-lock closer` says which one holds and why, and `supervisor-lock closer on|off --order
-    '<his words>'` changes it for one supervision, only on the developer's order typed in that session. While off,
-    nothing registers, opens, waits for, renames, recycles or wakes one, and the supervisor closes the sessions itself.
+    A closing session (verifies, closes and archives the finished sessions) and a reports session (shows the periodic
+    status report) are optional: `closer_sessions` and `reports_sessions` in the supervision config are `auto` by
+    default, which keeps them off on a low-performance machine (16 GiB of RAM or less, or 8 CPU threads or less:
+    `weak_machine_ram_gib`, `weak_machine_threads`) and on elsewhere; `on` and `off` settle it for every project.
+    `supervisor-lock closer` and `supervisor-lock reports-session` say which one holds and why, and with `on|off --order
+    '<his words>'` they change it for one supervision, only on the developer's order typed in that session. While off,
+    nothing registers, opens, waits for, renames, recycles or wakes one; the supervisor closes the sessions and shows the
+    reports itself.
   - "Deploys are never pre-authorised by default: only deploy_preauthorised in the supervision config says so."
   - >-
     Only with the provider-fallback module installed, handoff-guard, session-nudge and the supervisor library read fresh
@@ -120,7 +122,7 @@ files:
   - {src: global/hooks/task-review, dest: hooks/task-review, mode: "0755"}
   - {src: global/hooks/supervised-skills-gate, dest: hooks/supervised-skills-gate, mode: "0755"}
   - {src: global/scripts/lib/workflow_triggers.py, dest: scripts/lib/workflow_triggers.py, mode: "0755"}
-  - {src: global/scripts/lib/closer_policy.py, dest: scripts/lib/closer_policy.py, mode: "0755"}
+  - {src: global/scripts/lib/helper_policy.py, dest: scripts/lib/helper_policy.py, mode: "0755"}
   - {src: global/scripts/project-pause, dest: scripts/project-pause, mode: "0755"}
   - {src: global/scripts/session-nudge, dest: scripts/session-nudge, mode: "0755"}
   - {src: global/scripts/resume-approval, dest: scripts/resume-approval, mode: "0755"}

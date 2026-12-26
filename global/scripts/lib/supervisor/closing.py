@@ -6,7 +6,7 @@ import time
 import traceback
 
 from . import census, closable, cloud, lock as lock_mod, projects, providers, session_roles, settings, subprojects, usage_role, util
-from closer_policy import closer_of, enabled as closers_on, off_note   # scripts/lib: settings puts it on the path
+from helper_policy import CLOSER, CONFIG_KEYS, REPORTS, active_of, enabled, off_note   # scripts/lib: settings puts it on the path
 
 
 def is_mailbox_row(row, owner):
@@ -23,7 +23,7 @@ def is_mailbox_row(row, owner):
 # recorded in the lock (`beat --closer`), that verifies, closes and archives them. It has its own watcher
 # (`wait-closer`); while it is alive the Stop hook gives it the finished sessions instead of the supervisor, and it may
 # hold sessions and archive cloud sessions like the owner. It never asks the developer and never decides scope.
-# Where closing sessions are off (closer_policy: a low-performance machine, the config or the developer's order) none is
+# Where closing sessions are off (helper_policy: a low-performance machine, the config or the developer's order) none is
 # registered, waited for or counted on, F4b is the supervisor's, and a leftover one is a finished session to archive.
 CLOSER_TITLES = settings.CLOSER_TITLES
 CLOSER_POLL_S = 60
@@ -43,24 +43,43 @@ def _reads_as_closer(row, owner):
 
 def is_closer_row(row, owner):
     """The closing session of a lock that uses one (by id or by title), a helper of the supervision."""
-    return _reads_as_closer(row, owner) and closers_on(owner)
+    return _reads_as_closer(row, owner) and enabled(owner, CLOSER)
 
 
-def is_retired_closer_row(row, owner):
-    """A closing session left over where closing sessions are off: no helper any more, but never work to resume either."""
-    return _reads_as_closer(row, owner) and not closers_on(owner)
-
-
-def is_reports_row(row, owner):
-    """The lock's reports session (or a previous one): by the ids the lock registered first, then by a title that is
-    the configured one or the one the child rename leaves (`titles.is_reports_title`, the recogniser adoption uses),
-    never by a phrase inside a longer title: a child that only mentions the reports session stays in the census."""
-    if not settings.REPORTS_ON:
-        return False
+def _reads_as_reports(row, owner):
     if set(util.reports_ids(owner)) & {row['id'], row.get('cli')}:
         return True
     from . import titles   # lazily: titles imports modules that import this one
     return titles.is_reports_title(row.get('title') or '', owner or {})
+
+
+def _was_reports(row, owner):
+    """An earlier reports session (`reports_previous`): a helper until it is archived, which REPORTARCHIVE asks for."""
+    previous = (owner or {}).get('reports_previous')
+    return isinstance(previous, list) and bool({row['id'], row.get('cli')} & {i for i in previous if isinstance(i, str)})
+
+
+def is_reports_row(row, owner):
+    """The reports session (or a previous one) of a lock that uses one: by the ids the lock registered first, then by a
+    title that is the configured one or the one the child rename leaves (`titles.is_reports_title`, the recogniser
+    adoption uses), never by a phrase inside a longer title: a child that only mentions the reports session stays in the
+    census."""
+    if not settings.REPORTS_ON or not _reads_as_reports(row, owner):
+        return False
+    return _was_reports(row, owner) or enabled(owner, REPORTS)
+
+
+RETIRED_WORDS = {CLOSER: 'cierre desactivado', REPORTS: 'informes desactivados'}
+
+
+def retired_role(row, owner):
+    """The role of a helper left over where that role is off (helper_policy): no helper any more, but never work to
+    resume either. '' for any other row."""
+    if _reads_as_closer(row, owner) and not enabled(owner, CLOSER):
+        return CLOSER
+    if settings.REPORTS_ON and _reads_as_reports(row, owner) and not _was_reports(row, owner) and not enabled(owner, REPORTS):
+        return REPORTS
+    return ''
 
 
 def is_helper_row(row, owner):
@@ -103,7 +122,7 @@ def acts_for(owner, session):
 
 def closer_attending(owner):
     """True when the lock has a closing session with a live process: the finished sessions are hers, not the owner's."""
-    closer = closer_of(owner)
+    closer = active_of(owner, CLOSER)
     if not closer:
         return False
     try:
@@ -150,8 +169,8 @@ def cmd_wait_closer(args):
         if owner is None:
             print('NO LOCK: nadie supervisa el proyecto; no hay nada que cerrar por encargo')
             return 0
-        if not closers_on(owner):
-            print(f'CLOSER OFF {project["key"]}: {off_note(owner)}')
+        if not enabled(owner, CLOSER):
+            print(f'CLOSER OFF {project["key"]}: {off_note(owner, CLOSER)}')
             return 0
         if owner.get('closer') != args.session:
             print(f'NOT CLOSER {project["key"]}', file=sys.stderr)
@@ -175,7 +194,7 @@ def closer_stop(closer, owner, payload):
     """Stop-hook reason for the closing session of a live lock, or ''."""
     if providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout')) or lock_mod.is_stale(owner):
         return ''
-    if not closers_on(owner):
+    if not enabled(owner, CLOSER):
         return ''   # off here: it ends without a watcher, and the finished sessions are the supervisor's
     tasks = payload.get('background_tasks')
     armed = not isinstance(tasks, list)
@@ -210,31 +229,45 @@ def closer_stop(closer, owner, payload):
 
 # ---------------------------------------------------------------- on and off
 START_SESSION = 'mcp__ccd_session__start_session'
+OFF_WORDS = {
+    CLOSER: ('Las sesiones de cierre', 'closer', 'El cierre de las sesiones terminadas lo hace la supervisora (F4b), con '
+             'subagentes si son muchas.'),
+    REPORTS: ('Las sesiones de informes', 'reports-session', 'El informe de estado sale igual a sus horas y lo enseña la '
+              'supervisora en su propia sesión, cuando el hook de fin de turno se lo pide.')}
 
 
 def open_refusal(payload):
-    """PreToolUse reason that stops `start_session` from opening a closing session where they are off, else ''. Only a
+    """PreToolUse reason that stops `start_session` from opening a helper session where its role is off, else ''. Only a
     title that reads as one, in the project of a lock (the caller's own first), is looked at."""
     title = (payload.get('tool_input') or {}).get('title')
-    if payload.get('tool_name') != START_SESSION or not isinstance(title, str) \
-            or not any(m in util.fold_text(title) for m in CLOSER_TITLES):
+    if payload.get('tool_name') != START_SESSION or not isinstance(title, str) or not title.strip():
         return ''
     locks = lock_mod.read_locks()
     owner = (locks.get(census.local_owner_of(payload.get('session_id'), locks))
              or lock_mod.lock_containing(payload.get('cwd'), list(locks.values()), payload.get('session_id')))
-    if not owner or not is_retired_closer_row({'id': None, 'title': title}, owner):
+    role = retired_role({'id': None, 'title': title}, owner) if owner else ''
+    if not role:
         return ''
-    return (f'Las sesiones de cierre están desactivadas en {owner.get("project")} '
-            f'(`~/.claude/scripts/supervisor-lock closer` dice por qué): no se abre ninguna. El cierre de las sesiones '
-            f'terminadas lo hace la supervisora (F4b), con subagentes si son muchas. Solo se activan por orden del '
-            f'desarrollador escrita en esta sesión: `supervisor-lock closer on --order "<sus palabras>"`.')
+    name, command, instead = OFF_WORDS[role]
+    return (f'{name} están desactivadas en {owner.get("project")} (`~/.claude/scripts/supervisor-lock {command}` dice por '
+            f'qué): no se abre ninguna. {instead} Solo se activan por orden del desarrollador escrita en esta sesión: '
+            f'`supervisor-lock {command} on --order "<sus palabras>"`.')
 
 
 def leftover_hint(owner):
-    """The line `beat` prints while a lock whose closing sessions are off still has one registered, else ''."""
-    closer = (owner or {}).get('closer')
-    if not closer or closers_on(owner):
-        return ''
-    return (f'CLOSER OFF {owner.get("key")}: la sesión de cierre {closer} sigue registrada y aquí están desactivadas. Deja '
-            f'que acabe lo que esté cerrando, ciérrala y archívala como a cualquier sesión terminada, y quítala con '
-            f'`supervisor-lock beat --session {owner.get("session_id")} --closer none`. F4b es tuyo.')
+    """The lines `beat` prints while a lock still has a helper registered whose role is off, else ''."""
+    lines = []
+    for role in CONFIG_KEYS:
+        sid = (owner or {}).get(role)
+        if not sid or enabled(owner, role) or (role == REPORTS and not settings.REPORTS_ON):
+            continue
+        none = f'`supervisor-lock beat --session {owner.get("session_id")} --{role} none`'
+        if role == CLOSER:
+            lines.append(f'CLOSER OFF {owner.get("key")}: la sesión de cierre {sid} sigue registrada y aquí están '
+                         f'desactivadas. Deja que acabe lo que esté cerrando, ciérrala y archívala como a cualquier sesión '
+                         f'terminada, y quítala con {none}. F4b es tuyo.')
+        else:
+            lines.append(f'REPORTS OFF {owner.get("key")}: la sesión de informes {sid} sigue registrada y aquí están '
+                         f'desactivadas. Quítala con {none} y archívala. El informe lo enseñas tú cuando el hook de fin de '
+                         f'turno te lo pida.')
+    return '\n'.join(lines)

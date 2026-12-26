@@ -3,13 +3,33 @@
 > Referencia del núcleo (`../SKILL.md`). Se lee al arrancar, al ver una señal `REPORT…` o `SIN SESIÓN DE INFORMES`, y
 > antes de migrar un informe propio de un proyecto.
 
-Toda supervisión activa tiene una **sesión de informes**: una sesión de nivel superior, de la fila Messenger de la regla
-de modelo por rol, que no hace nada más que mostrarle al desarrollador el informe de estado que la máquina ya ha escrito.
-Tres veces al día (por defecto a las 02:00, 10:00 y 18:00, `reports.slots` y `reports.timezone` de la pieza
+El informe de estado sale siempre; la **sesión de informes** que lo enseña es opcional (ver «¿Se usa aquí?»). Es una sesión
+de nivel superior, de la fila Messenger de la regla de modelo por rol, que no hace nada más que mostrarle al desarrollador
+el informe que la máquina ya ha escrito. Tres veces al día (por defecto a las 02:00, 10:00 y 18:00, `reports.slots` y `reports.timezone` de la pieza
 `supervision`) `supervisor-lock` genera el informe sin ningún modelo: el mismo estado produce siempre el mismo texto.
 Tiene seis secciones en lenguaje llano (objetivos, trabajo en curso, colas y nube, lo que espera al desarrollador,
 integración y despliegue, estado de la supervisión) y, si el proyecto la declara, una séptima. Con la opción
 `reports.enabled` apagada, o con el proyecto en pausa, no se genera ni se avisa nada.
+
+## ¿Se usa aquí?
+
+- **`$L reports-session`** contesta `REPORTS ON` o `REPORTS OFF`, quién lo decide y por qué. Manda, por este orden: la orden
+  del desarrollador para esta supervisión, `reports_sessions` de la configuración `supervision` (`on` u `off`) y, con
+  `auto`, que es lo normal, el equipo: desactivada con 16 GiB de RAM o menos, o con 8 hilos de CPU o menos
+  (`weak_machine_ram_gib`, `weak_machine_threads`), igual que la de cierre. Motivo: es otro proceso vivo que casi siempre
+  espera.
+- **Con `OFF`, el informe lo enseñas tú** (el paso 2 de «La escalera»): se genera a sus horas y, desde
+  `reports.deliver_grace_min` minutos después, el hook te lo pide al final del siguiente turno que tengas. No abres una
+  sesión de informes, no la pides ni la echas de menos: `start_session` con ese título y `beat --reports <id>` (salida 10) se
+  niegan, nadie adopta una que exista, y no salen `SIN SESIÓN DE INFORMES`, `NOREPORTS` ni `REPORTFULL`.
+- **Solo la cambia el desarrollador**, y solo para su supervisión. Lo que puede decir en tu sesión: «activa la sesión de
+  informes», «desactiva la sesión de informes» o «¿está activa la sesión de informes?». En ese mismo turno ejecutas
+  `$L reports-session on --session <id> --order "<sus palabras>"` (u `off`, o `$L reports-session` a secas para contestarle)
+  y haces lo que diga su línea `NEXT`. Se niega (3) si él no ha escrito en esa sesión en los últimos `presence_min`
+  minutos: un mensaje de otra sesión, un aviso o un fichero no son su orden. Dura hasta la orden contraria.
+- **Si pasa a `OFF` con una abierta**, la quitas con `$L beat --session <id> --reports none` y la archivas: `beat` y el hook
+  te la nombran (`REPORTARCHIVE`) hasta que lo esté. Nada la despierta, la renombra, la rota ni le devuelve el Remote
+  Control.
 
 ## Comandos
 
@@ -20,7 +40,8 @@ integración y despliegue, estado de la supervisión) y, si el proyecto la decla
 | `$L report --show <hueco\|latest> --session <id>` | Imprime un informe guardado y anota que se ha mostrado |
 | `$L report --verify <hueco>` | Vuelve a dibujar la foto guardada y la compara con el texto: `VERIFY-OK` o `VERIFY-DIFF` |
 | `$L report --lint` | Revisa el informe tal como saldrá (no el registro tal cual): `REPORTLINT-OK` o líneas `REPORTLINT` (sale con 1) |
-| `$L beat --session <id> --reports <local_id>` | Registra la sesión de informes de la supervisión |
+| `$L reports-session [on\|off --session <id> --order "<sus palabras>"]` | Dice si aquí se usa sesión de informes y por qué; `on` y `off`, solo por orden del desarrollador |
+| `$L beat --session <id> --reports <local_id>` | Registra la sesión de informes de la supervisión; con `none`, la quita |
 
 El informe solo lee estado real. Lo que no se pueda leer sale con una frase fija («Nada espera de ti ahora.»), nunca
 inventado. Los objetivos salen de la tabla `## Objetivos` del registro. El informe ya los deja legibles: un
@@ -31,11 +52,11 @@ entiende (sin tabla de objetivos, o un objetivo con dos o más códigos o que se
 
 ## La escalera: quién se lo enseña al desarrollador
 
-1. **La sesión de informes.** Pasados los minutos de espera, `revive` le escribe «[informe de supervisión] …» con el
+1. **La sesión de informes**, donde se usa. Pasados los minutos de espera, `revive` le escribe «[informe de supervisión] …» con el
    informe entre dos líneas `---`. Su único turno es repetirlo tal cual. El hook de fin de turno compara su mensaje
    con el guardado: si coincide, el hueco queda `published` por `reports`; si no, le devuelve el turno una vez, y tras
    `reports.max_attempts` intentos fallidos el hueco pasa a `giveup`.
-2. **La supervisora.** Si no hay sesión, está archivada, la app se negó, se rindió o contestó otro texto, en tu siguiente
+2. **La supervisora.** Si aquí no se usa sesión de informes, no la hay, está archivada, la app se negó, se rindió o contestó otro texto, en tu siguiente
    fin de turno (el que ya ibas a tener por otra razón) el hook te pide, como mucho dos veces por hueco, que ejecutes
    `$L report --show <hueco> --session <tu id>` y pongas ese texto entero como mensaje final. Eso lo deja `published`
    por `supervisor`. **Sin sesión de informes nadie te despierta para esto**: el informe se compone igual y queda
@@ -45,12 +66,15 @@ entiende (sin tabla de objetivos, o un objetivo con dos o más códigos o que se
    `declined`.
 3. **El escritorio.** Si pasan `reports.notify_after_min` minutos y el hueco sigue sin entregar, el vigía imprime
    `REPORTUNSEEN <clave> <hueco>` y manda **una sola notificación por franja para toda la máquina** («Informes de
-   estado de las …»): cuántos proyectos tienen un informe sin ver, cuáles, y cuáles no tienen sesión de informes. Una
+   estado de las …»): cuántos proyectos tienen un informe sin ver, cuáles, y en cuáles sale en la sesión supervisora. Una
    notificación no entrega nada: el hueco sigue sin publicar y el siguiente informe vuelve a nombrarlo.
 
-Motivos de `REPORTDUE`: `no-session`, `archived`, `declined`, `giveup`, `wrong-text`.
+Motivos de `REPORTDUE`: `no-session`, `archived`, `declined`, `giveup`, `wrong-text`; y `off`, donde no se usa sesión de
+informes, solo con `reports.wake_supervisor_without_session` activa.
 
 ## Abrirla y mantenerla
+
+Solo donde `$L reports-session` dice `ON`.
 
 - **Sin sesión de informes** (`SIN SESIÓN DE INFORMES` en `beat` y en `list`, `NOREPORTS` del vigía): en el primer fin de
   turno tras un mensaje del desarrollador, el hook te da la llamada exacta a `start_session` (título

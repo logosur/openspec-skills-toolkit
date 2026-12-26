@@ -127,14 +127,16 @@ class WakeNextTest(WakeNextBase):
         self.assertIn('sent=3 alive=1', last)
         self.assertEqual(self.log().count('wake-admit --source wake-next --target local_a --json'), 1)
 
-    def test_a_leftover_closing_session_is_not_handed_out_where_they_are_off(self):
+    def test_a_leftover_helper_is_not_handed_out_where_its_role_is_off(self):
         self.cold('local_closer')
+        self.cold('local_reports')
         self.cold('local_a')
-        self.held('local_closer', 'local_a')
+        self.held('local_closer', 'local_reports', 'local_a')
         locks = os.path.join(self.home, '.claude', 'supervisor', 'locks')
         os.makedirs(locks, exist_ok=True)
         with open(os.path.join(locks, 'demo.json'), 'w') as fh:
-            json.dump({'key': 'demo', 'project': 'demo', 'session_id': 'local_sup', 'closer': 'local_closer'}, fh)
+            json.dump({'key': 'demo', 'project': 'demo', 'session_id': 'local_sup', 'closer': 'local_closer',
+                       'reports': 'local_reports'}, fh)
         self.env.update(TOOLKIT_MACHINE_RAM_GIB='15.3', TOOLKIT_MACHINE_THREADS='8')
         self.assertTrue(self.wake_next().startswith('SEND local_a | '))
         self.assertTrue(self.wake_next().startswith('NONE'))

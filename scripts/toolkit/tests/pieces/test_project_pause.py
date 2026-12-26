@@ -517,15 +517,17 @@ class SubprojectPauseTest(Sandbox):
         self.assertTrue(all(w['text'].startswith('[reanudar proyecto]') for w in event['wake']))
         self.assertNotIn('local_other', done.stdout)
 
-    def test_a_leftover_closing_session_is_not_woken_where_they_are_off(self):
+    def test_a_leftover_helper_is_not_woken_where_its_role_is_off(self):
         mod = self.module()
         locks = os.path.join(self.home, '.claude', 'supervisor', 'locks')
         os.makedirs(locks, exist_ok=True)
         with open(os.path.join(locks, 'demo.json'), 'w') as fh:
-            json.dump({'key': 'demo', 'project': 'demo', 'session_id': 'local_main', 'closer': 'local_closer'}, fh)
+            json.dump({'key': 'demo', 'project': 'demo', 'session_id': 'local_main', 'closer': 'local_closer',
+                       'reports': 'local_reports'}, fh)
         data = {'sessions': [{'id': 'local_closer', 'live': True, 'status': 'busy'},
+                             {'id': 'local_reports', 'live': True, 'status': 'busy'},
                              {'id': 'local_work', 'live': True, 'status': 'busy'}], 'supervisor': {'session': 'local_main'}}
-        self.assertEqual(sorted(mod.to_wake(data)), ['local_closer', 'local_main', 'local_work'])
+        self.assertEqual(sorted(mod.to_wake(data)), ['local_closer', 'local_main', 'local_reports', 'local_work'])
         with mock.patch.dict(os.environ, TOOLKIT_MACHINE_RAM_GIB='15.3', TOOLKIT_MACHINE_THREADS='8'):
             self.assertEqual(sorted(mod.to_wake(data)), ['local_main', 'local_work'])
 

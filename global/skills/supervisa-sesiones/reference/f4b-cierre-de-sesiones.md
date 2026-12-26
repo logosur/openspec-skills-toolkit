@@ -17,7 +17,7 @@ primero es saber si aquí se usa:
 - **`$L closer`** contesta `CLOSER ON` o `CLOSER OFF`, quién lo decide y por qué. Manda, por este orden: la orden del
   desarrollador para esta supervisión, `closer_sessions` de la configuración `supervision` (`on` u `off`) y, con `auto`,
   que es lo normal, el equipo: desactivada con 16 GiB de RAM o menos, o con 8 hilos de CPU o menos
-  (`closer_weak_ram_gib`, `closer_weak_threads`). Motivo: es otro proceso vivo que casi siempre espera, y ahí esa memoria
+  (`weak_machine_ram_gib`, `weak_machine_threads`). Motivo: es otro proceso vivo que casi siempre espera, y ahí esa memoria
   hace falta para trabajar.
 - **Con `OFF`, F4b entero es tuyo**, en cada tick, con `$L closable`; si son muchas, reparte las comprobaciones de disco
   entre subagentes. No abres una sesión de cierre, no la pides, no la esperas ni la echas de menos: `start_session` con
@@ -43,7 +43,8 @@ Con `CLOSER ON`:
   orden escrita en tu sesión. Sin ella, todo F4b vuelve a ti.
 - No se cierra ni se archiva: `$L open` y `$L closable` no la cuentan.
 - Las sesiones de informes antiguas (`reports_previous`) no pasan por F4b: se archivan al rotar, sin verificar ni
-  preguntar (`informes.md`, «Cuando la sesión de informes se llena»). Solo la actual es de la casa.
+  preguntar (`informes.md`, «Cuando la sesión de informes se llena»). Solo la actual es de la casa, y mientras
+  `$L reports-session` diga `ON`.
 
 Su encargo, que se le da entero al abrirla:
 
@@ -57,8 +58,8 @@ En tu primer turno manda a la supervisora tu id (get_session "self") para que te
 wait-closer sale con NOT CLOSER: no lo reintentes en bucle. Después arma siempre en segundo plano
 ~/.claude/scripts/supervisor-lock wait-closer --session <tu id> --timeout 14400
 
-Si sale con CLOSER OFF, el desarrollador no quiere sesión de cierre: termina la que estés cerrando, díselo a la
-supervisora en una línea y acaba el turno sin rearmar nada.
+Si sale con CLOSER OFF, aquí ya no se usa sesión de cierre: termina la que estés cerrando, díselo a la supervisora en
+una línea y acaba el turno sin rearmar nada.
 
 Con cada línea CLOSABLE, una sesión cada vez:
 1. Quién es: nunca la supervisora, la de preguntas, tú, una que lleva el desarrollador ni una cortada (CUT).

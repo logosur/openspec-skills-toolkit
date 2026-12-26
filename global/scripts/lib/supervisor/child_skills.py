@@ -375,18 +375,19 @@ def _helper_name(verdict):
     return what if verdict.role == 'usage' else f'{what} de la supervisión de {verdict.lock.get("project")}'
 
 
-def _closer_off(verdict):
-    """What a leftover closing session is told instead of going on, where closing sessions are off; else ''."""
+def _helper_off(verdict):
+    """What a leftover helper is told instead of going on, where its role is off (helper_policy); else ''."""
     from . import settings   # lazily, and first: it puts scripts/lib on the path
-    from closer_policy import enabled, off_note
-    return off_note(verdict.lock) if verdict.role == 'closer' and not enabled(verdict.lock) else ''
+    from helper_policy import CONFIG_KEYS, enabled, off_note
+    off = verdict.role in CONFIG_KEYS and not enabled(verdict.lock, verdict.role)
+    return off_note(verdict.lock, verdict.role) if off else ''
 
 
 def _instruction(missing, verdict):
     skills = ' y '.join(f'`{name}`' for name in missing)
     if verdict.role != 'work':
         _, reference, undisturbed = HELPERS[verdict.role]
-        undisturbed = _closer_off(verdict) or undisturbed
+        undisturbed = _helper_off(verdict) or undisturbed
         return (f'Esta sesión es {_helper_name(verdict)}, y la rige la skill de supervisión en ese papel. Carga ahora, con '
                 f'la herramienta Skill, {skills}. Después sigue {_reference(reference)}. No tomes el cerrojo de '
                 f'supervisión. {undisturbed}')
@@ -399,7 +400,7 @@ def _instruction(missing, verdict):
 
 
 @_fails_open('')
-def _closer_refused(payload):
+def _helper_refused(payload):
     from . import closing
     return closing.open_refusal(payload)
 
@@ -429,9 +430,9 @@ def gate(payload):
         return ''
     tool = payload.get('tool_name')
     if isinstance(tool, str) and tool.endswith('__start_session'):
-        refused = _closer_refused(payload)
+        refused = _helper_refused(payload)
         if refused:
-            util.hook_log('hook.log', f'child-skills deny {session} closing sessions are off')
+            util.hook_log('hook.log', f'child-skills deny {session} opening a helper whose role is off')
             return _deny(refused)
     if tool == 'Skill':
         if lock_names():
@@ -461,7 +462,7 @@ def start_context(payload, helper_told=False):
     if verdict.role not in HELPERS:
         return ''
     return (f'Esta sesión es {_helper_name(verdict)}: la rige la skill `{SUPERVISION_SKILL}` en ese papel. Sigue '
-            f'{_reference(HELPERS[verdict.role][1])} y no tomes el cerrojo de supervisión. {_closer_off(verdict)}'.rstrip())
+            f'{_reference(HELPERS[verdict.role][1])} y no tomes el cerrojo de supervisión. {_helper_off(verdict)}'.rstrip())
 
 
 @_fails_open('')

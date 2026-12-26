@@ -16,10 +16,12 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
-## 2026-12-26: en un equipo de poco rendimiento no hay sesión de cierre, salvo que él la pida
+## 2026-12-26: en un equipo de poco rendimiento no hay sesión de cierre ni de informes, salvo que él las pida
 
-1. Lee «La sesión de cierre» en `f4b-cierre-de-sesiones.md` y ejecuta `$L closer`. Motivo: es otro proceso vivo que casi
-   siempre espera, y en un equipo justo de memoria cuesta más de lo que ahorra. Con `CLOSER ON` no cambia nada y no sigues.
+Motivo: cada una es otro proceso vivo que casi siempre espera, y en un equipo justo de memoria cuesta más de lo que ahorra.
+
+1. Lee «La sesión de cierre» en `f4b-cierre-de-sesiones.md` y «¿Se usa aquí?» en `informes.md`, y ejecuta `$L closer` y
+   `$L reports-session`. La que salga `ON` sigue como estaba.
 2. Con `CLOSER OFF` y sin sesión de cierre registrada: F4b es tuyo desde este tick (`$L closable`), y borras del registro
    lo que diga que falta o que hay que abrirla.
 3. Con `CLOSER OFF` y una registrada (lo dice `$L closer`, en `session=`):
@@ -28,9 +30,13 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
    - cuando conteste o esté quieta, `$L beat --session <id> --closer none`. El vigilante que tuviera armado de antes sale
      solo en su siguiente vuelta;
    - la archivas como a una auxiliar tuya. Si la abrió el desarrollador, se lo dices en una línea y decide él.
-4. Rearma tu vigilante sin el `--exclude` de esa sesión.
-5. No la actives por tu cuenta ni se lo propongas. Si él escribe en tu sesión «activa la sesión de cierre», en ese turno:
-   `$L closer on --session <id> --order "<sus palabras>"`, y la abres.
+4. Con `REPORTS OFF` y una registrada (`session=`): `$L beat --session <id> --reports none` y la archivas, sin preguntar y
+   sin escribirle nada. Si no hay ninguna registrada, o ya está archivada, basta con el `--reports none`. El informe sigue
+   saliendo a sus horas y lo enseñas tú cuando el hook de fin de turno te lo pida.
+5. Rearma tu vigilante sin el `--exclude` de esas sesiones.
+6. No las actives por tu cuenta ni se lo propongas. Si él escribe en tu sesión «activa la sesión de cierre» o «activa la
+   sesión de informes», en ese turno: `$L closer on --session <id> --order "<sus palabras>"` (o `$L reports-session on …`),
+   y la abres.
 
 ## 2026-12-25: todas las sesiones del proyecto cargan la skill de supervisión
 

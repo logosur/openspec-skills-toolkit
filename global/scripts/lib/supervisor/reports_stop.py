@@ -9,6 +9,7 @@ import time
 import traceback
 
 from . import ask_gate, census, human_turns, language, lock as lock_mod, reports, report_render, settings, util
+from helper_policy import REPORTS, enabled as helper_on   # scripts/lib: settings puts it on the path
 
 TAIL_BYTES = 4 * 1024 * 1024
 DUE_BLOCKS_MAX = 2
@@ -426,6 +427,8 @@ def session_stop(owner, payload, session, now=None):
         if reports.normalised(final) == reports.normalised(stored):
             reports.mark_published(key, slot, 'reports', now)
             return ''
+        if not helper_on(owner, REPORTS):
+            return ''   # a leftover one, woken before they went off: the supervisor shows this report
         if payload.get('stop_hook_active'):
             count_failure(key, slot, now)
             util.hook_log('hook.log', f'{key} reports session answered {slot} with another text twice; not blocked again')

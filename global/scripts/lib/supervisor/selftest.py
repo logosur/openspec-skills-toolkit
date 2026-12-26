@@ -67,7 +67,7 @@ def enter_sandbox():
                 'XDG_CONFIG_HOME': os.path.join(home, '.config'), 'XDG_STATE_HOME': os.path.join(home, '.local', 'state'),
                 'XDG_CACHE_HOME': os.path.join(home, '.cache'), 'XDG_DATA_HOME': os.path.join(home, '.local', 'share'),
                 'XDG_RUNTIME_DIR': os.path.join(root, 'run'), SANDBOX_ENV: root,
-                # a machine with room for closing sessions, whatever this one is (closer_policy); the checks of the
+                # a machine with room for closing sessions, whatever this one is (helper_policy); the checks of the
                 # switch itself are in the toolkit tests
                 'TOOLKIT_MACHINE_RAM_GIB': '64', 'TOOLKIT_MACHINE_THREADS': '32'})
     if os.path.isdir(installed_copy):

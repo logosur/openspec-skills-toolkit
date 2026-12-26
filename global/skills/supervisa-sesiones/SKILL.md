@@ -145,8 +145,8 @@ esfuerzo al lanzar y los compruebas con `get_session`. A una sesión que ya exis
 
 - `start_session` con `initiation: "user_asked"` solo en el turno en que el desarrollador invoca o pide ese trabajo. En
   ese turno abres la **sesión de preguntas** (`$L beat --session <id> --mailbox <su id>`) y las que pida el alcance.
-- **La sesión de cierre** (`--closer <su id>`, `$L wait-closer`) solo se abre si `$L closer` dice `ON`. En un equipo de
-  poco rendimiento la activa solo él: «activa la sesión de cierre» (`f4b-cierre-de-sesiones.md`). Sin ella, F4b es tuyo.
+- **Las de cierre** (`$L wait-closer`) **e informes** solo se abren si `$L closer` y `$L reports-session` dicen `ON`. En
+  un equipo de poco rendimiento las activa solo él (`f4b-cierre-de-sesiones.md`, `informes.md`). Sin ellas, lo haces tú.
 - **Si el turno no es del desarrollador** (te arrancó o te reanudó otra sesión, una rutina o un aviso), la app niega
   `start_session`. No se reintenta ni se rodea, y no paras: el trabajo va a subagentes (`Agent`) o a una sesión ociosa
   del proyecto, las preguntas esperan en `ask-queue` y anotas en el registro «sin sesión de preguntas: turno ajeno».

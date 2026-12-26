@@ -30,6 +30,7 @@ from . import (
     app_death, backlog, census, lock as lock_mod, projects, providers, report_render, session_roles, settings,
     subprojects, titles, unshown, util,
 )
+from helper_policy import REPORTS, active_of, enabled as helper_on   # scripts/lib: settings puts it on the path
 
 RAISE_ENV = 'SUPERVISOR_REPORTS_RAISE'   # tests only: makes the collector raise, to prove no caller breaks
 NOW_ENV = 'SUPERVISOR_REPORTS_NOW'       # tests only: an ISO time that replaces the clock of every generator
@@ -264,8 +265,10 @@ def unarchived_previous(owner):
 def lacks_reports(owner, now=None):
     """True for a supervision that should have a reports session and has none: option on, lock running (any phase,
     the guard included), project not paused, no provider-fallback episode, started more than `no_reports_grace_min`
-    ago, and no `reports` field or its record archived or missing."""
-    if not (settings.REPORTS_ON and isinstance(owner, dict) and owner.get('state') == 'running'):
+    ago, and no `reports` field or its record archived or missing. Never where the reports session is off (helper_policy):
+    there nothing is missing, the supervisor shows the report."""
+    if not (settings.REPORTS_ON and isinstance(owner, dict) and owner.get('state') == 'running') \
+            or not helper_on(owner, REPORTS):
         return False
     paused, fallback = hold_state(owner)
     if paused or fallback:
@@ -359,7 +362,7 @@ def context_tokens(owner):
 
 def full_session(owner):
     """(local id, prompt tokens) when the reports session is full and nobody else will clear it; None otherwise, also
-    for a paused project, a standby machine and the option off. Never raises.
+    for a paused project, a standby machine, the option off and a supervision that uses no reports session. Never raises.
 
     Full: it has reached `full_tokens` and has also grown by `full_growth_tokens` over what it held after its first
     turn. A fresh session can be over the limit once it has loaded what it needs, and rotating that one would only open
@@ -367,7 +370,7 @@ def full_session(owner):
     limit alone decides."""
     # session-recycling has no `reports` role, so a full reports session always rotates here (REPORTFULL), never there.
     try:
-        if not generating(owner) or not owner.get('reports'):
+        if not generating(owner) or not active_of(owner, REPORTS):
             return None
         tokens = context_tokens(owner)
         if tokens is None or tokens < settings.REPORTS['full_tokens']:
@@ -668,7 +671,8 @@ def _supervision(owner, now):
              else 'guard' if str(owner.get('phase') or '').lower().startswith('guardia') else 'working')
     beat = util.parse_ts(owner.get('heartbeat'))
     return {'state': state, 'heartbeat': wall(beat, zone()).strftime('%H:%M') if beat else None,
-            'reports_session': reports_record(owner) is not None}
+            'reports_session': reports_record(owner) is not None,
+            **({} if helper_on(owner, REPORTS) else {'reports_off': True})}   # off: having none is not a fault to tell
 
 
 def _notes(owner, key, slot_epoch, tz):
@@ -774,8 +778,10 @@ def collect(owner, due, now, cloud_enabled=True):
 # ---------------------------------------------------------------- generating
 
 def undelivered_reason(owner, entry):
-    """Why a slot is not in the developer's hands: no-session, archived, declined, giveup, wrong-text, or None when it
+    """Why a slot is not in the developer's hands: off, no-session, archived, declined, giveup, wrong-text, or None when it
     only waits for its turn (or for the account's usage)."""
+    if not helper_on(owner, REPORTS):
+        return 'off'
     if not owner.get('reports'):
         return 'declined' if owner.get('reports_declined_at') else 'no-session'
     if reports_record(owner) is None:
@@ -808,7 +814,7 @@ def due_slots(owner, now):
         return []
 
 
-NO_SESSION_REASONS = ('no-session', 'archived', 'declined')   # no usable reports session: only the supervisor is left
+NO_SESSION_REASONS = ('off', 'no-session', 'archived', 'declined')   # no usable reports session: only the supervisor is left
 
 
 def waking_slots(due):
@@ -820,6 +826,7 @@ def waking_slots(due):
 
 
 REASON_WORDS = {
+    'off': 'aquí no se usa sesión de informes, lo enseñas tú',
     'no-session': 'la supervisión no tiene sesión de informes',
     'archived': 'la sesión de informes está archivada o ya no existe',
     'declined': 'la app se negó a abrir la sesión de informes',
@@ -860,16 +867,22 @@ def record_noticed(turn, now):
 
 def turn_notice(turn, items):
     """(title, text) of the one desktop notice of a report turn for the whole machine: how many projects have a report
-    he has not seen, which ones, and which of them have no reports session (their report waits in the supervisor)."""
+    he has not seen, which ones, and which of them have no reports session (their report waits in the supervisor; where
+    the reports session is off nothing says that one is missing)."""
     hour = turn[11:16]
     names = sorted({project_name(owner) for owner, _, _ in items})
     lonely = sorted({project_name(owner) for owner, _, why in items if why in NO_SESSION_REASONS})
     many = len(names) != 1
     text = (f'{len(names)} {"proyectos tienen" if many else "proyecto tiene"} un informe que aún no has visto: '
             f'{", ".join(names)}.')
-    if lonely:
-        text += (f' Sin sesión de informes: {", ".join(lonely)}. Su informe sale en la sesión supervisora en cuanto '
-                 f'vuelva a trabajar; para verlo ya, escribe en ella «enséñame el informe de las {hour}».')
+    off = sorted({project_name(owner) for owner, _, why in items if why == 'off'})
+    missing = [name for name in lonely if name not in off]
+    where = (f'en la sesión supervisora en cuanto vuelva a trabajar; para verlo ya, escribe en ella «enséñame el informe de '
+             f'las {hour}».')
+    if missing:
+        text += f' Sin sesión de informes: {", ".join(missing)}. Su informe sale {where}'
+    if off:
+        text += f' El informe de {", ".join(off)} sale {"también " if missing else ""}{where}'
     if len(lonely) < len(names):
         text += ' Los demás están en la sesión de informes de cada proyecto.'
     return f'Informes de estado de las {hour}', text

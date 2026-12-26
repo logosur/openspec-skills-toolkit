@@ -2779,5 +2779,120 @@ class ReportsArchivePreviousTest(ReportsDeliveryBase):
         self.assertEqual([l for l in self.beat().stderr.splitlines() if l.startswith('REPORTARCHIVE')], [])
 
 
+
+class ReportsSwitchedOffTest(ReportsDeliveryBase):
+    """Where the reports session is off (lib/helper_policy.py: here, a low-performance machine) nothing asks for one,
+    adopts, wakes or rotates one, and the report still reaches the developer through the supervisor."""
+    stamp, write, developer, automatic, stop = (ReportsStopTest.stamp, ReportsStopTest.write, ReportsStopTest.developer,
+                                                ReportsStopTest.automatic, ReportsStopTest.stop)
+    PARTE, TITLE, slot_in_the_past = ReportsStopTest.PARTE, ReportsStopTest.TITLE, ReportsStopTest.slot_in_the_past
+    reports_transcript, usage = ReportsFullTest.reports_transcript, ReportsFullTest.usage
+    WEAK = {'TOOLKIT_MACHINE_RAM_GIB': '15.3', 'TOOLKIT_MACHINE_THREADS': '8'}
+    STRONG = {'TOOLKIT_MACHINE_RAM_GIB': '64', 'TOOLKIT_MACHINE_THREADS': '32'}
+
+    def setUp(self):
+        super().setUp()
+        self.app_record('local_sup', title='Supervisión de demo', cwd=self.repo_dir, cliSessionId='cli-sup')
+        self.transcript = os.path.join(self.tmp, 'sup.jsonl')
+        open(self.transcript, 'w').close()
+        self.clock = 0.0
+        self.projects = self.mkdir('projects')
+        self.env['SUPERVISOR_PROJECTS_DIR'] = self.projects
+        self.env.update(self.WEAK)
+
+    def none_registered(self):
+        data = self.lock()
+        data.pop('reports', None)
+        with open(self.lock_path, 'w') as fh:
+            json.dump(data, fh)
+
+    def test_nothing_says_that_one_is_missing_nor_asks_to_open_or_adopts_one(self):
+        self.none_registered()      # `local_r` is still there with the reports title: a candidate to adopt
+        def nags():
+            self.developer()
+            out = [self.beat().stderr, self.run_cli('list').stdout, self.run_cli('watchdog').stdout, self.stop(),
+                   self.run_cli('report', '--status', '--session', 'local_sup').stdout]
+            words = ('SIN SESIÓN DE INFORMES', 'NOREPORTS', 'REPORTS-ADOPTED', 'start_session')
+            return [w for w in words if any(w in text for text in out)]
+        self.assertEqual(nags(), [])
+        self.assertNotIn('reports', self.lock())
+        self.env.update(self.STRONG)
+        self.assertIn('REPORTS-ADOPTED', nags())
+
+    def test_the_report_is_still_written_and_the_supervisor_shows_it(self):
+        self.none_registered()
+        slot = self.slot_in_the_past()
+        for _ in range(2):
+            reason = self.stop()
+            self.assertIn(f'report --show {slot} --session local_sup', reason)
+            self.assertIn('aquí no se usa sesión de informes, lo enseñas tú', reason)
+        self.assertEqual(self.stop(), '')                       # as before: at most twice per report
+        stored = self.run_cli('report', '--show', slot, '--session', 'local_sup').stdout
+        self.assertIn('Informe', stored)
+        self.assertNotIn('sesión de informes', stored)            # the report does not call its absence a fault either
+        self.assertEqual(self.stop(self.PARTE + '\n\n' + stored), '')
+        entry = self.state()[slot]
+        self.assertEqual((entry['status'], entry['published_by']), ('published', 'supervisor'))
+
+    def test_a_leftover_one_does_not_keep_the_report_from_the_supervisor(self):
+        slot = self.slot_in_the_past()      # `local_r` is registered and alive, and nobody wakes it
+        self.assertIn(f'report --show {slot} --session local_sup', self.stop())
+
+    def test_the_watcher_leaves_a_resting_supervisor_alone_and_the_notice_does_not_call_it_missing(self):
+        notified = os.path.join(self.tmp, 'notified.log')
+        notify = os.path.join(self.tmp, 'notify.sh')
+        with open(notify, 'w') as fh:
+            fh.write(f'#!/bin/sh\necho "$@" >> {notified}\nexit 0\n')
+        os.chmod(notify, 0o755)
+        self.env['SUPERVISOR_NOTIFY'] = notify
+        self.none_registered()
+        self.ensure('10:02')
+        waited = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--guard', '--interval', '0.1',
+                              '--timeout', '2', env=clock_env(self.at('10:46')))
+        self.assertNotIn('REPORT', waited.stdout)
+        self.run_cli('watchdog', '--notify', env=clock_env(self.at('12:01')))
+        with open(notified, encoding='utf-8') as fh:
+            (notice,) = [line for line in fh if 'Informes de estado de las' in line]
+        self.assertIn('El informe de demo sale en la sesión supervisora', notice)
+        self.assertNotIn('Sin sesión de informes', notice)
+
+    def test_a_leftover_one_is_not_woken_rotated_nor_held_at_its_turn_end(self):
+        self.ensure('10:02')
+        self.usage(0, 150000, 0)
+        self.developer()
+        self.env.update(self.STRONG)
+        self.assertEqual(len(self.revive('10:05')['reports']), 1)
+        self.assertIn('REPORTFULL', self.beat().stderr)
+        self.env.update(self.WEAK)
+        self.assertEqual(self.revive('10:25')['reports'], [])
+        self.assertNotIn('REPORTFULL', self.beat().stderr)
+        self.assertNotIn('tokens de contexto', self.stop())
+        status = self.run_cli('report', '--status', '--session', 'local_sup', '--now', self.at('10:10'))
+        self.assertNotIn('FULL', status.stdout)
+        own = os.path.join(self.tmp, 'own.jsonl')
+        message = f'{self.MARKER}\n---\n{self.stored(f"{self.DAY}T10:00")}\n---'
+        with open(own, 'w') as fh:
+            fh.write(json.dumps({'type': 'user', 'timestamp': self.stamp(), 'message': {'role': 'user', 'content': message}}))
+        payload = json.dumps({'hook_event_name': 'Stop', 'session_id': 'cli-r', 'cwd': self.repo_dir, 'stop_hook_active': False,
+                              'last_assistant_message': 'Un resumen.', 'transcript_path': own})
+        self.assertEqual(self.run_cli('hook', stdin=payload).stdout.strip(), '')
+        self.env.update(self.STRONG)
+        self.assertIn('exactamente el informe', self.run_cli('hook', stdin=payload).stdout)
+
+    def test_registering_one_is_refused_and_unregistering_it_leaves_only_its_archiving(self):
+        self.assertIn('local_r sigue registrada', self.beat().stderr)
+        done = self.beat('--reports', 'none')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn('sigue registrada', done.stderr)
+        self.assertIn(f'REPORTARCHIVE {self.key} local_r', done.stderr)
+        self.assertEqual((self.lock().get('reports'), self.lock()['reports_previous']), (None, ['local_r']))
+        done = self.beat('--reports', 'local_new', '--round', '7')
+        self.assertEqual(done.returncode, 10)
+        self.assertIn(f'REPORTS OFF {self.key}', done.stderr)
+        self.assertEqual((self.lock().get('reports'), self.lock()['round']), (None, 7))
+        self.app_record('local_r', archived=True, cwd=self.repo_dir, cliSessionId='cli-r')
+        self.assertNotIn('REPORT', self.beat().stderr)
+
+
 if __name__ == '__main__':
     unittest.main()

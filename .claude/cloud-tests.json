@@ -173,7 +173,7 @@
       },
       {
         "paths": [
-          "global/scripts/lib/closer_policy.py"
+          "global/scripts/lib/helper_policy.py"
         ],
         "as": [
           "global/scripts/supervisor-lock",
