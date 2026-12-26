@@ -92,6 +92,19 @@ A waiter allowed to probe and blocked only by I/O pressure SHALL be admitted whe
 `io-pressure` without a break for `admission_io_escape_after_min` (default 20) and no slot is held by a `run` job that
 the I/O rule gates (R1.1, R1.2; a held slot without a json counts as one; a `hold` does not). It SHALL print one stderr
 line, its ledger admission SHALL say `io_escape: true`, and every other rule SHALL still apply.
+A short job or an install SHALL NOT be admitted through the escape while the first waiter of the cpu pool is reserved
+and the slots it needs are free, whatever reason its last poll recorded.
+
+#### Scenario: A reserved head takes the escape before a short job or an install
+- **GIVEN** a reserved cpu head, the escape time passed, a short job (or an install) waiting, and a `run` job holding the
+  only cpu slot
+- **WHEN** that job ends and the short job or the install polls before the head does
+- **THEN** it keeps waiting, the head is admitted through the escape first
+
+#### Scenario: A reserved head without a free slot keeps nobody from the escape
+- **GIVEN** the escape time passed, a `hold` job holding the only cpu slot and a reserved cpu head waiting for it
+- **WHEN** a short job polls
+- **THEN** it is admitted through the escape
 
 #### Scenario: The escape admits one job when nothing of the semaphore runs
 - **GIVEN** the I/O limit 30, `full avg60=80.00` that never falls, `admission_io_escape_after_min` 0.02 and no job holding

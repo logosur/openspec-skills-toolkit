@@ -661,6 +661,55 @@ class IoEscapeTest(IoCase):
         self.assertEqual(self.tickets()[waiter.pid]['reason'], 'slots')
         self.assertIsNone(running.poll())
 
+    def reserved_head_and_latecomer(self, *latecomer, pool):
+        """The one cpu slot is taken by a running job, a head behind it gets its turn reserved and a job of another group
+        waits too, past the escape time. The head polls slowly, so when the slot frees its ticket still says `slots` while
+        the latecomer already looks. Returns the start times (head, latecomer)."""
+        self.config_piece(admission_io_full_max_pct=30, admission_io_escape_after_min=self.ESCAPE_MIN,
+                          pass_after_min=0.002, reserve_after_min=0.004, short_slots=1)
+        self.set_io(10)
+        go = os.path.join(self.tmp, 'go')
+        running = self.spawn('run', '--', self.script('long.sh', f'while [ ! -e {go} ]; do sleep 0.05; done'))
+        self.slot_json(self.state)
+        self.set_io(80)
+        head_job, head_marker = self.marker_job('head', sleep=1)
+        head = self.spawn('run', '--max-wait', '60', '--', head_job, env=dict(self.env, HEAVY_JOB_POLL='3'))
+        self.wait_for(lambda: (self.tickets().get(head.pid) or {}).get('reason') == 'slots', 'the head without a slot')
+        late_job, late_marker = self.marker_job('late')
+        late = self.spawn('run', *latecomer, '--max-wait', '60', '--', late_job)
+        self.wait_for(lambda: late.pid in self.tickets(pool), 'the latecomer in its queue')
+        time.sleep(self.ESCAPE_MIN * 60 + 0.5)
+        with open(go, 'w'):
+            pass
+        running.communicate(timeout=30)
+        for proc in (head, late):
+            out, err = proc.communicate(timeout=40)
+            self.assertEqual(proc.returncode, 0, err)
+        return self.number(head_marker), self.number(late_marker)
+
+    def test_a_short_job_does_not_take_the_escape_ahead_of_a_reserved_head(self):
+        head, short = self.reserved_head_and_latecomer('--short', pool='short')
+        self.assertLess(head, short, 'the reserved head takes the freed slot through the escape first')
+
+    def test_an_install_does_not_take_the_escape_ahead_of_a_reserved_head(self):
+        head, install = self.reserved_head_and_latecomer('--kind', 'install', pool='light')
+        self.assertLess(head, install, 'the reserved head takes the freed slot through the escape first')
+
+    def test_a_reserved_head_without_a_free_slot_does_not_keep_the_escape_from_others(self):
+        self.config_piece(admission_io_full_max_pct=30, admission_io_escape_after_min=self.ESCAPE_MIN,
+                          pass_after_min=0.002, reserve_after_min=0.004, short_slots=1)
+        self.set_io(10)
+        self.spawn('hold', '--kind', 'emulator', '--', self.script('emu.sh', 'sleep 60'))
+        self.slot_json(self.state, kind='emulator')
+        self.set_io(80)
+        head = self.spawn('run', '--max-wait', '60', '--', self.script('head.sh'))
+        self.wait_for(lambda: (self.tickets().get(head.pid) or {}).get('reason') == 'slots', 'the head without a slot')
+        short = self.spawn('run', '--short', '--max-wait', '60', '--', 'echo', 'escapado')
+        out, err = short.communicate(timeout=40)
+        self.assertEqual(short.returncode, 0, err)
+        self.assertIn('escapado', out)
+        self.assertIsNone(head.poll(), 'the head still has no slot')
+
     def test_a_held_slot_without_a_json_counts_as_a_gated_run(self):
         hj = self.module()
         directory = os.path.join(self.tmp, 'pool')
