@@ -5,6 +5,7 @@ could point at real state removed. None of the optional pieces (account-switch, 
 session-nudge, handoff-guard, routines) is present, so these tests also prove that the tool degrades without them.
 """
 import contextlib
+import fcntl
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -2145,8 +2146,7 @@ print(lock._module('providers').fallback_of())
     def fake_budget(self, allowed):
         """A heavy-job whose `wake-admit` grants `allowed` targets in all (the count lives in a file), and the env that names it."""
         counter = os.path.join(self.tmp, 'wake-grants-left')
-        with open(counter, 'w') as fh:
-            fh.write(str(allowed))
+        self.set_grants(counter, allowed)
         fake = os.path.join(self.tmp, 'fake-wake-heavy-job')
         with open(fake, 'w') as fh:
             fh.write('#!/usr/bin/env python3\n'
@@ -2168,6 +2168,15 @@ print(lock._module('providers').fallback_of())
         os.chmod(fake, 0o755)
         return counter, {'SUPERVISOR_WAKE_BUDGET': fake}
 
+    def set_grants(self, counter, grants):
+        """Write the fake budget's count under the lock the fake takes. Watchers poll while a test changes it: an
+        unlocked write leaves the file empty for a moment, the fake crashes on it, and a crashed heavy-job counts as
+        «budget not in use», so that watcher is granted on top of the count."""
+        with open(counter + '.lock', 'w') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            with open(counter, 'w') as fh:
+                fh.write(str(grants))
+
     def test_the_end_of_the_episode_wakes_the_watchers_in_turns_when_the_budget_is_on(self):
         self.write_fallback()
         projects = [self.repo_dir, self.repo('proj-two'), self.repo('proj-three')]
@@ -2181,8 +2190,7 @@ print(lock._module('providers').fallback_of())
         self.write_fallback(mode='anthropic')
         for watcher in watchers:
             self.still_holding(watcher, 0.4)   # the budget says WAIT: no signal, every watcher stays armed
-        with open(counter, 'w') as fh:
-            fh.write('1')   # one grant in this window
+        self.set_grants(counter, 1)   # one grant in this window
         deadline = time.time() + 15
         done = []
         while time.time() < deadline and not done:
@@ -2192,8 +2200,7 @@ print(lock._module('providers').fallback_of())
         self.assertEqual(self.finish(done[0]), 'FALLBACK_END 4 runs=none held=none')
         time.sleep(0.5)
         self.assertEqual(len([w for w in watchers if w.poll() is None]), 2, 'the others stay armed')
-        with open(counter, 'w') as fh:
-            fh.write('2')   # the next window
+        self.set_grants(counter, 2)   # the next window
         for watcher in watchers:
             if watcher is not done[0]:
                 self.assertEqual(self.finish(watcher), 'FALLBACK_END 4 runs=none held=none')
@@ -2206,8 +2213,7 @@ print(lock._module('providers').fallback_of())
         self.still_holding(watcher, 0.4)
         self.list_plan_projects(['proj'])   # the project stays on the plan: for it the episode is over at once
         self.still_holding(watcher, 0.5)    # but the budget says WAIT: no signal yet, the watcher stays armed
-        with open(counter, 'w') as fh:
-            fh.write('1')
+        self.set_grants(counter, 1)
         self.assertEqual(self.finish(watcher), 'FALLBACK_END 4 runs=none held=none')
 
     def test_fallback_run_signal_carries_the_honest_reason_tokens(self):
