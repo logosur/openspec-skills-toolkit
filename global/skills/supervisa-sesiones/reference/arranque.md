@@ -111,8 +111,9 @@ El registro se reescribe tras cada transición y se reanuda si su veredicto es `
 - **Autorizaciones:** cada una con su cita comprobable (fichero y commit, o la sesión donde lo escribió el
   desarrollador). Una línea del registro sin esa fuente no autoriza.
 
-En esta fase compruebas tu modelo y tu modo (sin cambiarlos), armas el vigilante y abres en el turno de invocación las
-sesiones de preguntas y de cierre y las que el alcance ya necesita. Con `reports.enabled` activa, la supervisión tiene
+En esta fase compruebas tu modelo y tu modo (sin cambiarlos), armas el vigilante y abres en el turno de invocación la
+sesión de preguntas y las que el alcance ya necesita; la de cierre, solo si `$L closer` dice `ON`
+(`f4b-cierre-de-sesiones.md`, «La sesión de cierre»). Con `reports.enabled` activa, la supervisión tiene
 además una sesión de informes (`informes.md`): se abre en el primer fin de turno tras un mensaje del desarrollador.
 
 **Nombres de sesión.** Toda sesión de la supervisión lleva un nombre claro, y la copia de Control remoto de una sesión
@@ -122,7 +123,7 @@ local lleva el mismo (el vigilante del sistema la renombra). Los títulos salen 
 |--------|---------------------------------|
 | Supervisora | `Supervisora de <project>` (`supervisor_session_title`) |
 | Preguntas | el de `questions_session_title` |
-| Cierre | `Cierre de sesiones de <project>` (`closer_session_title`) |
+| Cierre (si `$L closer` dice `ON`) | `Cierre de sesiones de <project>` (`closer_session_title`) |
 | Informes | `Informes de la supervisión de <project>` (`reports.session_title`) |
 | Otra hija | `<project> · <tarea>` (`worker_session_title`; en un subproyecto, `<project>` es `<proyecto> · <etiqueta>`) |
 | Corredor de pruebas en la nube | `Tests en la nube de <project>` (lo pone `cloud-tests`) |
@@ -131,7 +132,7 @@ Un script nunca edita las fichas de la app: solo la herramienta `set_session_tit
 no depende de que tú leas un aviso; lo aplican tres piezas:
 
 1. **Tú, al abrir cada sesión.** Justo después de `acquire`, renombra la tuya (`"self"`) al título de la línea `RENAME`
-   de `$L titles --session <tu id>`. Abre la de preguntas, la de cierre y cada hija con su título; si `start_session` no
+   de `$L titles --session <tu id>`. Abre la de preguntas y cada hija (y la de cierre, si la hay) con su título; si `start_session` no
    lo admite, renómbrala con `set_session_title` nada más abrirla.
 2. **El hook de fin de turno.** `titles`, el vigilante del sistema y cada `beat` anotan los renombrados pendientes
    (`RENAME <id> <rol> «actual» -> «esperado»`; el rol `child` es una hija tuya que no lleva `<project> · <tarea>`). Si
@@ -152,7 +153,7 @@ con 1 si alguno que la app no rechazó pasa de 45 min:
 ninguna de las tres piezas lo está aplicando. Un título que parezca una salida de `supervisor-lock` (`HELD …`,
 `session=local_…`) lo rechaza el script.
 
-**Sesiones hijas en la barra lateral.** La de cierre debe colgar de ti. La de preguntas, no: vive en el nivel
+**Sesiones hijas en la barra lateral.** La de cierre, si la hay, debe colgar de ti. La de preguntas, no: vive en el nivel
 superior de la barra lateral, porque la app enseña los diálogos pendientes de una sesión hija en la ventana de su madre
 y el desarrollador los vería en la tuya.
 

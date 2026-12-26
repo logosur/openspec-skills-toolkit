@@ -159,6 +159,19 @@ def fold_text(text):
     return ''.join(c for c in decomposed if not unicodedata.combining(c)).lower()
 
 
+def retired_closers():
+    """The closing sessions left over where closing sessions are off (lib/closer_policy.py); empty when it cannot be
+    told."""
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from closer_policy import retired_ids
+        return retired_ids()
+    except Exception:
+        return set()
+
+
 def is_questions_session(name):
     """True when a session title names a supervisor's question mailbox (config `questions_session_titles`): it waits
     for the developer by design, so waking it up does nothing useful."""
@@ -778,8 +791,11 @@ def find_stuck(min_minutes, now=None, state=None, unclassified=None):
     state = state or {}
     live = live_sessions()
     apps = app_records([reg.get('hostSessionId') for reg in live])
+    retired = retired_closers()
     out = []
     for reg in live:
+        if reg.get('hostSessionId') in retired:
+            continue  # closing sessions are off there: its supervisor archives it, nobody makes it go on
         rec = apps.get(reg.get('hostSessionId')) or {}
         if rec.get('isArchived') or reg.get('entrypoint') != 'claude-desktop':
             continue

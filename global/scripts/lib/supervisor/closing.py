@@ -6,6 +6,7 @@ import time
 import traceback
 
 from . import census, closable, cloud, lock as lock_mod, projects, providers, session_roles, settings, subprojects, usage_role, util
+from closer_policy import closer_of, enabled as closers_on, off_note   # scripts/lib: settings puts it on the path
 
 
 def is_mailbox_row(row, owner):
@@ -22,6 +23,8 @@ def is_mailbox_row(row, owner):
 # recorded in the lock (`beat --closer`), that verifies, closes and archives them. It has its own watcher
 # (`wait-closer`); while it is alive the Stop hook gives it the finished sessions instead of the supervisor, and it may
 # hold sessions and archive cloud sessions like the owner. It never asks the developer and never decides scope.
+# Where closing sessions are off (closer_policy: a low-performance machine, the config or the developer's order) none is
+# registered, waited for or counted on, F4b is the supervisor's, and a leftover one is a finished session to archive.
 CLOSER_TITLES = settings.CLOSER_TITLES
 CLOSER_POLL_S = 60
 CLOSER_REANNOUNCE_S = 30 * 60
@@ -29,13 +32,23 @@ CLOSER_BLOCK_EVERY_S = 300
 CLOSER_ALIVE_S = 45 * 60    # a closer whose record moved this recently, or with a live process, is attending
 
 
-def is_closer_row(row, owner):
+def _reads_as_closer(row, owner):
     box = (owner or {}).get('closer')
     if box and box in (row['id'], row.get('cli')):
         return True
     title = util.fold_text(row.get('title') or '')
     return (any(m in title for m in CLOSER_TITLES)
             and session_roles.title_in_lock_scope(row.get('title') or '', owner or {}))
+
+
+def is_closer_row(row, owner):
+    """The closing session of a lock that uses one (by id or by title), a helper of the supervision."""
+    return _reads_as_closer(row, owner) and closers_on(owner)
+
+
+def is_retired_closer_row(row, owner):
+    """A closing session left over where closing sessions are off: no helper any more, but never work to resume either."""
+    return _reads_as_closer(row, owner) and not closers_on(owner)
 
 
 def is_reports_row(row, owner):
@@ -90,7 +103,7 @@ def acts_for(owner, session):
 
 def closer_attending(owner):
     """True when the lock has a closing session with a live process: the finished sessions are hers, not the owner's."""
-    closer = (owner or {}).get('closer')
+    closer = closer_of(owner)
     if not closer:
         return False
     try:
@@ -127,7 +140,8 @@ def closer_pending(project, owner, budget_s=None):
 
 def cmd_wait_closer(args):
     """The closing session's watcher: exits with the finished sessions of the project (each announced once every
-    CLOSER_REANNOUNCE_S while still open), or TIMEOUT. Sleeps while the project is paused."""
+    CLOSER_REANNOUNCE_S while still open), or TIMEOUT. Sleeps while the project is paused. It ends at once, and says so,
+    where closing sessions are off, also when they are turned off while it waits."""
     project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     deadline = time.monotonic() + args.timeout
     while True:
@@ -135,6 +149,9 @@ def cmd_wait_closer(args):
             owner = store.read(project['key'])
         if owner is None:
             print('NO LOCK: nadie supervisa el proyecto; no hay nada que cerrar por encargo')
+            return 0
+        if not closers_on(owner):
+            print(f'CLOSER OFF {project["key"]}: {off_note(owner)}')
             return 0
         if owner.get('closer') != args.session:
             print(f'NOT CLOSER {project["key"]}', file=sys.stderr)
@@ -158,6 +175,8 @@ def closer_stop(closer, owner, payload):
     """Stop-hook reason for the closing session of a live lock, or ''."""
     if providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout')) or lock_mod.is_stale(owner):
         return ''
+    if not closers_on(owner):
+        return ''   # off here: it ends without a watcher, and the finished sessions are the supervisor's
     tasks = payload.get('background_tasks')
     armed = not isinstance(tasks, list)
     for task in tasks if isinstance(tasks, list) else []:
@@ -187,3 +206,35 @@ def closer_stop(closer, owner, payload):
             f'comprobación de después y {archive}, como dice «La sesión de cierre» de '
             f'~/.claude/skills/supervisa-sesiones/reference/f4b-cierre-de-sesiones.md. La que no pase la verificación no '
             f'se archiva: le dices a la supervisora en una línea qué le queda. Una por una, sin ráfagas.')
+
+
+# ---------------------------------------------------------------- on and off
+START_SESSION = 'mcp__ccd_session__start_session'
+
+
+def open_refusal(payload):
+    """PreToolUse reason that stops `start_session` from opening a closing session where they are off, else ''. Only a
+    title that reads as one, in the project of a lock (the caller's own first), is looked at."""
+    title = (payload.get('tool_input') or {}).get('title')
+    if payload.get('tool_name') != START_SESSION or not isinstance(title, str) \
+            or not any(m in util.fold_text(title) for m in CLOSER_TITLES):
+        return ''
+    locks = lock_mod.read_locks()
+    owner = (locks.get(census.local_owner_of(payload.get('session_id'), locks))
+             or lock_mod.lock_containing(payload.get('cwd'), list(locks.values()), payload.get('session_id')))
+    if not owner or not is_retired_closer_row({'id': None, 'title': title}, owner):
+        return ''
+    return (f'Las sesiones de cierre están desactivadas en {owner.get("project")} '
+            f'(`~/.claude/scripts/supervisor-lock closer` dice por qué): no se abre ninguna. El cierre de las sesiones '
+            f'terminadas lo hace la supervisora (F4b), con subagentes si son muchas. Solo se activan por orden del '
+            f'desarrollador escrita en esta sesión: `supervisor-lock closer on --order "<sus palabras>"`.')
+
+
+def leftover_hint(owner):
+    """The line `beat` prints while a lock whose closing sessions are off still has one registered, else ''."""
+    closer = (owner or {}).get('closer')
+    if not closer or closers_on(owner):
+        return ''
+    return (f'CLOSER OFF {owner.get("key")}: la sesión de cierre {closer} sigue registrada y aquí están desactivadas. Deja '
+            f'que acabe lo que esté cerrando, ciérrala y archívala como a cualquier sesión terminada, y quítala con '
+            f'`supervisor-lock beat --session {owner.get("session_id")} --closer none`. F4b es tuyo.')

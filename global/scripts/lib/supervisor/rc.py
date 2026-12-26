@@ -46,6 +46,7 @@ import sys
 import time
 
 from . import census, cold_wake, lock as lock_mod, providers, resume_admit, settings, subprojects, titles, util, wake_budget
+from closer_policy import retired_of   # scripts/lib: settings puts it on the path
 
 
 STOP_BLOCKS_MAX = 2                   # Stop blocks naming one session within `rc_block_window_min` minutes
@@ -109,7 +110,7 @@ def eligible(lock):
 def sessions_of(lock, records):
     """[(role, local id)] of the supervision of `lock` that have a live app record: its supervisor, questions and closing
     session, and the children the supervisor opened (a scheduled run and an archived session are not)."""
-    out, seen = [], set()
+    out, seen = [], {retired_of(lock)}   # a leftover closing session is no child either: nothing wakes it
     for role, sid, _ in titles.expected_titles(lock):
         if sid in records and sid not in seen:
             seen.add(sid)

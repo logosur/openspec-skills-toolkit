@@ -43,7 +43,7 @@ Cada despertar es un tick. No cuenta como ronda de F4.
 2. `$L beat`.
 3. Miras la salida del vigilante, `$L sessions` y **Trabajo en vuelo**: qué cambió y qué venció.
 4. Actúas según la tabla de señales.
-5. `$L closable`: cada `CLOSABLE` entra en F4b (la de cierre, si vive) y cada `CUT` se reanuda.
+5. `$L closable`: cada `CLOSABLE` entra en F4b (lo hace la sesión de cierre si `$L closer` dice `ON` y vive; si no, tú) y cada `CUT` se reanuda.
 6. Miras cómo terminó su último turno cada sesión que quedó ociosa (`get_session`). Si acaba en una pregunta al
    desarrollador o le devuelve trabajo que ella misma puede hacer dentro de su encargo, «Permisos y preguntas».
 7. Rearmas el vigilante y guardas el registro.

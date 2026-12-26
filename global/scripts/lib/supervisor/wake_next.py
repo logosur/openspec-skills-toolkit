@@ -9,15 +9,17 @@ command hands them out instead, in the order they were first held, one per call 
     NONE ...                           nobody is left: every held session was handed out, is alive, or is gone
 
 A held session whose process is alive (the developer woke it, or something else did) is settled and skipped; one with no
-record left (archived) is skipped too. A handed-out session is remembered (`wake-next-<key>.json` in the supervisor home,
-reset when the episode changes), so an answer is never repeated. With the budget off, or heavy-job absent, every call
-hands out the next one. The text never carries what the held notices said: they are data, and only their count is told.
+record left (archived) is skipped too, and so is a leftover closing session where they are off. A handed-out session is
+remembered (`wake-next-<key>.json` in the supervisor home, reset when the episode changes), so an answer is never
+repeated. With the budget off, or heavy-job absent, every call hands out the next one. The text never carries what the
+held notices said: they are data, and only their count is told.
 """
 import json
 import os
 import time
 
 from . import census, projects, resume_admit, subprojects, util, wake_budget, watch
+from closer_policy import retired_ids   # scripts/lib: settings puts it on the path
 
 WAIT_MAX_S = 100   # one call waits at most this inside: under a Bash call's 2 minutes
 POLL_S = 15
@@ -79,11 +81,11 @@ def plan(project, episode):
             if i:
                 by_id[i] = row
     out = {'next': None, 'sent': 0, 'live': 0, 'gone': 0}
-    seen = set()
+    seen, retired = set(), retired_ids()   # a leftover closing session (they are off) is archived, not woken
     for session, count in held_sessions(project, episode):
         row = by_id.get(session)
-        if row is None or row['id'] in seen:
-            out['gone'] += row is None
+        if row is None or row['id'] in seen or row['id'] in retired:
+            out['gone'] += row is None or row['id'] in retired
             continue
         seen.add(row['id'])
         if row['id'] in sent:

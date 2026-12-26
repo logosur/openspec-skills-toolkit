@@ -15,6 +15,8 @@ tener que reanudarlas una a una.
   entre turnos esperando a un vigilante en segundo plano, y el cambio de cuenta lo mata sin dejar rastro de corte en su
   transcripción. `account-switch` la anota como «vigilante» si el latido de su cerrojo es reciente, y le envía el aviso
   de reanudación con una frase más: rearmar su vigilante (`supervisor-lock wait`, o `wait-closer` la sesión de cierre).
+  Donde las sesiones de cierre están desactivadas (`supervisor-lock closer`), una que quede registrada no se reanuda ni
+  recupera el Remote Control: la archiva su supervisora.
   Deja de estar pendiente en cuanto recibe el aviso o ejecuta un turno después del cambio.
 - La sesión de preguntas de una supervisión (el `mailbox` de su cerrojo) pierde con el cambio el diálogo que tuviera
   abierto. Si `ask-queue` tiene alguna pregunta en `asked` dirigida a ella, `account-switch` la anota como «questions»,

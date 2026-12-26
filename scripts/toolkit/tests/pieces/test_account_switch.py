@@ -935,6 +935,20 @@ class AccountSwitchTest(unittest.TestCase):
         self.lock(session_id='local_boss', closer='local_closer')
         self.assertEqual(self.selected(folder), {'local_boss': 'watcher', 'local_closer': 'watcher'})
 
+    def test_a_leftover_closing_session_is_not_resumed_in_any_kind_where_they_are_off(self):
+        weak = mock.patch.dict(os.environ, TOOLKIT_MACHINE_RAM_GIB='15.3', TOOLKIT_MACHINE_THREADS='8')
+        self.idle('boss')
+        self.idle('closer')
+        self.record('boss')
+        folder = self.record('closer')
+        self.lock(session_id='local_boss', closer='local_closer')
+        with weak:
+            self.assertEqual(self.selected(folder), {'local_boss': 'watcher'})
+        self.transcript('closer', [user('x'), answer(LIMIT, error=True)])
+        self.assertEqual(self.selected(folder), {'local_boss': 'watcher', 'local_closer': 'hard'})
+        with weak:
+            self.assertEqual(self.selected(folder), {'local_boss': 'watcher'})
+
     def test_a_watcher_quiet_for_hours_is_still_selected_while_its_heartbeat_is_fresh(self):
         self.idle('boss', ago=9 * 3600)
         folder = self.record('boss', lastActivityAt=(time.time() - 9 * 3600) * 1000)
@@ -2183,6 +2197,17 @@ class AccountSwitchTest(unittest.TestCase):
         mod = self.module()
         with mock.patch.object(mod, 'supervised_rc_ids', lambda: None):
             self.assertEqual(len(self.next_remote(mod, [time.time()])[1]['rows']), 1)
+
+    def test_remote_control_of_a_leftover_closing_session_is_left_off_and_is_no_difference(self):
+        self.many_remote([1, 2])
+        self.lock(session_id='local_boss', closer='local_r0')
+        mod = self.module()
+        with mock.patch.dict(os.environ, TOOLKIT_MACHINE_RAM_GIB='15.3', TOOLKIT_MACHINE_THREADS='8',
+                             SUPERVISOR_LOCK_HOME=self.locks_home):
+            code, out = self.next_remote(mod, [time.time()])
+        self.assertEqual([r['sessionId'] for r in out['rows']], ['local_r1'])
+        self.assertEqual(self.wakes()['local_r0'], ('deferred', 'closer'))
+        self.assertIn('las sesiones de cierre están desactivadas', self.run_cmd('status'))
 
     def supervised_scene(self):
         """A real supervision in a throwaway HOME (the scene of test_remote_control_always: its lock, its four sessions,

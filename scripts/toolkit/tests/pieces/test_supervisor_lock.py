@@ -1472,6 +1472,17 @@ class ReviveApiErrorTest(ApiErrorBase):
     of the app, supervisor or worker, whose newest record is a transient API error at least 2 min old, once the API
     server's name resolves, at most 3 times in a row without progress."""
 
+    def test_a_leftover_closing_session_is_not_named_where_they_are_off(self):
+        self.worker([self.error(300)])
+        locks = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        os.makedirs(locks, exist_ok=True)
+        with open(os.path.join(locks, 'other.json'), 'w') as fh:
+            json.dump({'key': 'other', 'project': 'other-project', 'session_id': 'local_boss', 'closer': 'local_worker',
+                       'state': 'paused', 'heartbeat': self.stamp(60)}, fh)
+        off = {'TOOLKIT_MACHINE_RAM_GIB': '15.3', 'TOOLKIT_MACHINE_THREADS': '8'}
+        self.assertNotIn('local_worker', json.dumps(self.plan(**off)))
+        self.assertIn('local_worker', json.dumps(self.plan()))
+
     def test_a_worker_of_any_project_cut_by_eai_again_is_named_with_the_marker(self):
         self.worker([self.error(300)])
         out = self.plan()

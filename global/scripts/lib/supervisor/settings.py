@@ -57,6 +57,9 @@ DEFAULTS = {
     'questions_session_titles': ['sesión de preguntas', 'preguntas de la supervisión', 'buzón de preguntas'],
     'questions_session_title': 'Sesión de preguntas de {project}',
     'closer_session_titles': ['cierre de sesiones de'],
+    'closer_sessions': 'auto',      # read by lib/closer_policy.py, with the next two
+    'closer_weak_ram_gib': 16,
+    'closer_weak_threads': 8,
     'supervisor_session_title': 'Supervisora de {project}',
     'closer_session_title': 'Cierre de sesiones de {project}',
     'worker_session_title': '{project} · {task}',

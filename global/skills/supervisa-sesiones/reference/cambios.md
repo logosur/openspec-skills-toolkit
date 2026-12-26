@@ -16,6 +16,22 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-26: en un equipo de poco rendimiento no hay sesión de cierre, salvo que él la pida
+
+1. Lee «La sesión de cierre» en `f4b-cierre-de-sesiones.md` y ejecuta `$L closer`. Motivo: es otro proceso vivo que casi
+   siempre espera, y en un equipo justo de memoria cuesta más de lo que ahorra. Con `CLOSER ON` no cambia nada y no sigues.
+2. Con `CLOSER OFF` y sin sesión de cierre registrada: F4b es tuyo desde este tick (`$L closable`), y borras del registro
+   lo que diga que falta o que hay que abrirla.
+3. Con `CLOSER OFF` y una registrada (lo dice `$L closer`, en `session=`):
+   - le escribes una línea: que termine la sesión que esté cerrando, que no empiece otra, que no rearme su vigilante y que
+     te diga qué queda a medias. Si no tiene proceso, no la despiertas: compruebas tú en disco lo que dejó;
+   - cuando conteste o esté quieta, `$L beat --session <id> --closer none`. El vigilante que tuviera armado de antes sale
+     solo en su siguiente vuelta;
+   - la archivas como a una auxiliar tuya. Si la abrió el desarrollador, se lo dices en una línea y decide él.
+4. Rearma tu vigilante sin el `--exclude` de esa sesión.
+5. No la actives por tu cuenta ni se lo propongas. Si él escribe en tu sesión «activa la sesión de cierre», en ese turno:
+   `$L closer on --session <id> --order "<sus palabras>"`, y la abres.
+
 ## 2026-12-25: todas las sesiones del proyecto cargan la skill de supervisión
 
 1. Lee `sesion-supervisada.md`. Con una supervisora en el proyecto, cada sesión suya carga las skills de su papel: las de

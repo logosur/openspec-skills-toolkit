@@ -22,6 +22,7 @@ import time
 
 from . import (backlog, recycle_apply, recycle_report, recycle_unseen, census, ctxread, developer, lock as lock_mod, projects,
                providers, rc, settings, titles, transcripts, util)
+from closer_policy import retired_of   # scripts/lib: settings puts it on the path
 
 TRIGGERS = ('T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7')
 EXIT_RUNNABLE = 1
@@ -618,7 +619,7 @@ def expired_items(lock, now):
     return [(f'{sid}@expired@{int(util.num(m.get("applied_at")) or 0)}',
              f'RECYCLE-EXPIRED {sid} {m.get("role")} applied='
              f'{time.strftime("%H:%M", time.localtime(util.num(m.get("applied_at")) or 0))}')
-            for sid, m in lock_markers(lock) if recycle_apply.expired_unseen(m, now)]
+            for sid, m in lock_markers(lock) if sid != retired_of(lock) and recycle_apply.expired_unseen(m, now)]
 
 
 def stop_block(owner, local):

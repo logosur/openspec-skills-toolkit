@@ -3,7 +3,7 @@ import argparse
 import sys
 
 from . import (
-    actions, backlog, baton, brief, census, closable, closing, cloud, fairness, hook as hook_mod, integration,
+    actions, backlog, baton, brief, census, closable, closer_switch, closing, cloud, fairness, hook as hook_mod, integration,
     lint, lock as lock_mod, projects, rc, recycle, reports, reviews, revival, settings, subprojects, titles, unshown, usage_role,
     wake_next, watch, waits, watchdog, workmode,
 )
@@ -51,7 +51,8 @@ def build_parser():
     p.add_argument('--mailbox', metavar='LOCAL_ID', help='local id of the question mailbox session')
     p.add_argument('--skill-seen', action='store_true', help='record that the current skill file has been read; refused (exit 8) unless the session\'s own '
                    'transcript shows a load of the skill (Skill tool or slash command) after the newest update')
-    p.add_argument('--closer', metavar='LOCAL_ID', help='local id of the closing session (verifies, closes and archives)')
+    p.add_argument('--closer', metavar='LOCAL_ID', help='local id of the closing session (verifies, closes and archives), or '
+                   '`none` to unregister it; an id is refused (exit 10) where closing sessions are off (see `closer`)')
     p.add_argument('--reports', metavar='LOCAL_ID', help='local id of the reports session (it replaces the one registered, '
                    'which moves to reports_previous)')
     p.add_argument('--reports-declined', metavar='WHY', help='what the app answered when the reports session could not be '
@@ -133,6 +134,12 @@ def build_parser():
     p = add('wait-closer', closing.cmd_wait_closer, session=True, scoped=True)
     p.add_argument('--timeout', type=float, default=1800)
     p.add_argument('--interval', type=float, default=closing.CLOSER_POLL_S)
+    p = add('closer', closer_switch.cmd_closer, scoped=True)
+    p.add_argument('what', nargs='?', choices=('status', 'on', 'off'), default='status',
+                   help='does this supervision use a closing session, and why; `on` and `off` only on the developer\'s order')
+    p.add_argument('--order', help="the developer's words, quoted, that ask for it (required with on and off; refused, "
+                   'exit 3, unless he typed in the calling session within `presence_min` minutes)')
+    p.add_argument('--session', help='local id of the session that records it')
     p = add('review', reviews.cmd_review, json_out=True)
     p.add_argument('--session', help='CLI session id (default: the session this runs in)')
     p.add_argument('--task', metavar='ID', help='record the review of this background task (without it: list them)')

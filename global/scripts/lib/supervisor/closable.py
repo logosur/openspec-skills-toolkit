@@ -103,12 +103,15 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
         if r['live'] and (r.get('status') not in (None, 'idle') or r.get('awaiting')):
             continue
         idle = r.get('idle_s')
-        stop = interrupted.cut_info(r)
+        retired = closing.is_retired_closer_row(r, owner)   # closing sessions are off: close it, never resume it
+        stop = None if retired else interrupted.cut_info(r)
         verdict = None if stop else verdicts.close_verdict(r)
         if not stop and not verdict and r['live'] and (idle is None or idle < CLOSE_IDLE_S):
             continue
         entry = {'id': r['id'], 'title': r.get('title') or '-', 'idle_s': idle,
                  'reason': 'dijo «Sí, puedes cerrar»' if verdict else ('ociosa' if r['live'] else 'sin proceso')}
+        if retired:
+            entry['reason'] = 'cierre desactivado'
         if verdict:
             entry['verdict'] = verdict['since']
         pid = pids.get(r.get('cli'))

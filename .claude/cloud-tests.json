@@ -173,6 +173,17 @@
       },
       {
         "paths": [
+          "global/scripts/lib/closer_policy.py"
+        ],
+        "as": [
+          "global/scripts/supervisor-lock",
+          "global/scripts/account-switch",
+          "global/scripts/project-pause",
+          "global/scripts/session-nudge"
+        ]
+      },
+      {
+        "paths": [
           "global/scripts/lib/workflow_triggers.py"
         ],
         "as": [

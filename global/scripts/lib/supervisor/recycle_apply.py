@@ -26,6 +26,7 @@ import time
 
 from . import (baton, ctxread, developer, lock as lock_mod, projects, recycle, recycle_unseen, settings, titles, transcripts,
                util)
+from closer_policy import enabled as closers_on, off_note   # scripts/lib: settings puts it on the path
 
 EXIT_REFUSED = 7
 FRESH_S = 24 * 3600
@@ -350,6 +351,8 @@ def helper_text(lock, sid, role):
                 f'Tu estado vive en la cola de preguntas (`~/.claude/scripts/ask-queue`), no en tu conversación. Tu '
                 f'encargo está en la skill de supervisión, reference/f5-decisiones.md, sección «La sesión de preguntas»: '
                 f'léela primero.{rc_note}')
+    if role == 'closer' and not closers_on(lock):
+        return f'[rol tras reciclar] Eras la sesión de cierre de la supervisión de {project}. {off_note(lock)}'
     if role == 'closer':
         return (f'[rol tras reciclar] Eres la sesión de cierre de la supervisión de {project} (cerrojo {lock.get("key")}). '
                 f'Tu encargo está en la skill de supervisión, reference/f4b-cierre-de-sesiones.md: léela primero. El vaciado '

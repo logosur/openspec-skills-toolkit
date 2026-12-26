@@ -99,7 +99,7 @@ class NudgeTestCase(unittest.TestCase):
             'SESSION_NUDGE_HOME', 'SESSION_NUDGE_SESSIONS_DIR', 'SESSION_NUDGE_APP_GLOB', 'SESSION_NUDGE_PROJECTS_DIR',
             'SESSION_NUDGE_HANDOFF_GUARD', 'SESSION_NUDGE_ASK_QUEUE', 'SESSION_NUDGE_VERIFY_S',
             'SESSION_NUDGE_ACCOUNT_SWITCH', 'SESSION_NUDGE_FALLBACK_MODE', 'FALLBACK_MODE_HOME',
-            'PROJECT_PAUSE_BIN', 'CLAUDE_TOOLKIT_CONFIG_DIR')}
+            'PROJECT_PAUSE_BIN', 'CLAUDE_TOOLKIT_CONFIG_DIR', 'SUPERVISOR_LOCK_HOME')}
         os.environ['SESSION_NUDGE_HOME'] = self.dirs['home']
         os.environ['SESSION_NUDGE_SESSIONS_DIR'] = self.dirs['sessions']
         os.environ['SESSION_NUDGE_APP_GLOB'] = os.path.join(self.dirs['app'], '*', '*', 'local_*.json')
@@ -113,6 +113,7 @@ class NudgeTestCase(unittest.TestCase):
         os.environ['FALLBACK_MODE_HOME'] = os.path.join(self.tmp, 'fallback-state')
         # hermetic: neither the machine's paused projects nor its toolkit config count (a test writes its own config)
         os.environ['PROJECT_PAUSE_BIN'] = os.path.join(self.tmp, 'no-project-pause')
+        os.environ['SUPERVISOR_LOCK_HOME'] = os.path.join(self.tmp, 'supervisor')   # no supervision unless a test adds one
         self.config = os.path.join(self.tmp, 'toolkit-config')
         os.makedirs(self.config)
         os.environ['CLAUDE_TOOLKIT_CONFIG_DIR'] = self.config
@@ -370,6 +371,16 @@ class TestStuckDetection(NudgeTestCase):
     def test_question_mailbox_is_skipped(self):
         self.session(records=self.ask_records(60), name='Preguntas de la supervisión de demo')
         self.assertEqual(self.kinds(), [])
+
+    def test_a_leftover_closing_session_is_skipped_where_they_are_off(self):
+        s = self.session(records=self.ask_records(60))
+        locks = os.path.join(os.environ['SUPERVISOR_LOCK_HOME'], 'locks')
+        os.makedirs(locks)
+        with open(os.path.join(locks, 'demo.json'), 'w') as fh:
+            json.dump({'key': 'demo', 'project': 'demo', 'session_id': 'local_sup', 'closer': s['local']}, fh)
+        self.assertEqual(len(self.kinds()), 1)
+        with mock.patch.dict(os.environ, TOOLKIT_MACHINE_RAM_GIB='15.3', TOOLKIT_MACHINE_THREADS='8'):
+            self.assertEqual(self.kinds(), [])
 
     def test_archived_session_is_skipped(self):
         self.session(records=self.ask_records(60), archived=True)

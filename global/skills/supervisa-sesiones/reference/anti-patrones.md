@@ -45,7 +45,8 @@
     proyecto.
 22. Mandar `/cierra-sesion` sin turno de escritura, a dos sesiones de la misma rama, o sin decir que el mensaje no
     autoriza nada.
-23. Hacer el cierre tú mientras vive la sesión de cierre, o dejar la supervisión sin ella pudiendo abrirla.
+23. Hacer el cierre tú mientras vive la sesión de cierre; o, con `CLOSER OFF`, abrirla, pedirla, esperarla o activarla
+    sin una orden del desarrollador escrita en tu sesión, y dejar F4b sin hacer porque «no hay sesión de cierre».
 
 ## Preguntas y decisiones
 

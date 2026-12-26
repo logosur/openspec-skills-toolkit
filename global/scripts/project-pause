@@ -378,9 +378,22 @@ def cmd_free(args):
     return 0
 
 
+def retired_closers():
+    """The closing sessions left over where closing sessions are off (lib/closer_policy.py); empty when it cannot be
+    told. Their supervisor archives them: a resume does not wake them."""
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from closer_policy import retired_ids
+        return retired_ids()
+    except Exception:
+        return set()
+
+
 def to_wake(data):
     """Session ids to wake on resume: busy at pause time, every supervisor lock owner, and every session a blocked
-    prompt hit."""
+    prompt hit, except a leftover closing session."""
     wanted = []
     for s in data.get('sessions', []):
         if s.get('live') and s.get('status') == 'busy':
@@ -388,7 +401,7 @@ def to_wake(data):
     wanted.extend(row.get('session') for row in supervisors_of(data) if row.get('session'))
     for hit in data.get('blocked', []):
         wanted.append(hit.get('session'))
-    seen, out = set(), []
+    seen, out = retired_closers(), []
     for sid in wanted:
         if sid and sid not in seen:
             seen.add(sid)

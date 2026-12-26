@@ -448,6 +448,7 @@ def idle_block(owner, local, payload, now=None):
         other = closing.other_supervision(project)
         for row in census.collect_sessions(project, False, {}):
             if (row['id'] in mine or row.get('cli') in mine or closing.is_helper_row(row, owner)
+                    or closing.is_retired_closer_row(row, owner)
                     or closing.is_other_supervision_row(row, other)):
                 continue
             if row.get('live') and row.get('status') == 'busy':

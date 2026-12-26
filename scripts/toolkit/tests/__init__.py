@@ -10,6 +10,10 @@ os.environ.setdefault('HEAVY_JOB_SCOPE_LAUNCHER', 'none')
 # (the rule does not hold anything back) unless a test points these at its own synthetic files.
 os.environ.setdefault('HEAVY_JOB_USER_PRESSURE', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'memory.pressure'))
 os.environ.setdefault('HEAVY_JOB_CGROUP_ROOT', os.path.join(os.sep, 'nonexistent', 'heavy-job-tests', 'cgroup'))
+# Nor does what a test sees depend on the machine that runs it: closing sessions are off on a low-performance machine
+# (lib/closer_policy.py), so the measures are those of a big one unless a test sets others.
+os.environ.setdefault('TOOLKIT_MACHINE_RAM_GIB', '64')
+os.environ.setdefault('TOOLKIT_MACHINE_THREADS', '32')
 # Nor does `supervisor-lock revive` ask the machine's heavy-job for its memory verdict: the gate is off unless a test
 # points SUPERVISOR_MEMORY_GATE at a fake heavy-job.
 os.environ.setdefault('SUPERVISOR_MEMORY_GATE', 'off')

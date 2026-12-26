@@ -9,6 +9,7 @@ import time
 from datetime import datetime
 
 from . import backlog, census, lint, projects, providers, session_roles, settings, subprojects, util, workmode
+from closer_policy import enabled as closers_on   # scripts/lib: settings puts it on the path
 
 
 TTL = {'running': 1800, 'paused': 7200}
@@ -229,6 +230,7 @@ def not_owner(key):
 
 SKILL_NOT_LOADED = 8   # `beat --skill-seen` without a load of the skill in the session's transcript
 PAUSE_REFUSED = 9      # `beat --state paused` without --third-party while the account has usage
+CLOSER_REFUSED = 10    # `beat --closer <id>` where closing sessions are off (closer_policy)
 
 
 # ---------------------------------------------------------------- why a lock is paused
@@ -307,7 +309,8 @@ def cmd_beat(args):
               else lint.skill_load_proof(args.session)) if seen_mtime is not None else None)
     # also before the flock: the usage answer may come from the network (cached for a couple of minutes)
     has_usage = providers.account_has_usage() if args.state == 'paused' and not third_party else None
-    refused_pause = False
+    refused_pause = closer_refused = False
+    closer = getattr(args, 'closer', None)
     with Store() as store:
         owner = store.read(project['key'])
         if owner is None or owner.get('session_id') != args.session:
@@ -345,8 +348,15 @@ def cmd_beat(args):
             owner['round'] = args.round
         if args.mailbox:
             owner['mailbox'] = args.mailbox
-        if getattr(args, 'closer', None):
-            owner['closer'] = args.closer
+        if closer == 'none':
+            owner.pop('closer', None)
+        elif closer and closers_on(owner):
+            owner['closer'] = closer
+        elif closer:
+            closer_refused = True   # the heartbeat and the other fields of this beat still count
+            print(f'CLOSER OFF {project["key"]}: aquí las sesiones de cierre están desactivadas y {closer} no se registra '
+                  f'(`supervisor-lock closer` dice por qué). F4b es tuyo. Solo se activan con la orden del desarrollador.',
+                  file=sys.stderr)
         if getattr(args, 'reports', None):
             register_reports(owner, args.reports)
         if getattr(args, 'reports_declined', None):
@@ -381,15 +391,21 @@ def cmd_beat(args):
         store.write(project['key'], owner)
         print(f'BEAT {project["key"]}')
     generate_reports(owner)   # outside the flock; silent, and a failure changes nothing of this command
-    if 'subproject' in project and (args.mailbox or getattr(args, 'closer', None) or getattr(args, 'reports', None)):
+    closer = None if closer == 'none' or closer_refused else closer
+    if 'subproject' in project and (args.mailbox or closer or getattr(args, 'reports', None)):
         # registering a helper is the owner's deliberate act: the helper belongs to this lock's scope
-        subprojects.write_assignments(project, [args.mailbox, getattr(args, 'closer', None),
-                                                getattr(args, 'reports', None)],
+        subprojects.write_assignments(project, [args.mailbox, closer, getattr(args, 'reports', None)],
                                       project['subproject'] or 'main')
     if refused_pause:
         util.hook_log('hook.log', f'{project["key"]} {args.session} paused beat refused: the account has usage')
         print(pause_refusal(project['key'], owner), file=sys.stderr)  # stdout goes to /dev/null
         return PAUSE_REFUSED
+    if closer_refused:
+        return CLOSER_REFUSED
+    from . import closing   # lazily: closing imports this module
+    hint = closing.leftover_hint(owner)
+    if hint:
+        print(hint, file=sys.stderr)
     hint = no_mailbox_hint(project, owner)
     if hint:
         print(hint, file=sys.stderr)  # supervisors call `beat … >/dev/null`: stdout never reaches them

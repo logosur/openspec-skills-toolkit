@@ -517,6 +517,18 @@ class SubprojectPauseTest(Sandbox):
         self.assertTrue(all(w['text'].startswith('[reanudar proyecto]') for w in event['wake']))
         self.assertNotIn('local_other', done.stdout)
 
+    def test_a_leftover_closing_session_is_not_woken_where_they_are_off(self):
+        mod = self.module()
+        locks = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        os.makedirs(locks, exist_ok=True)
+        with open(os.path.join(locks, 'demo.json'), 'w') as fh:
+            json.dump({'key': 'demo', 'project': 'demo', 'session_id': 'local_main', 'closer': 'local_closer'}, fh)
+        data = {'sessions': [{'id': 'local_closer', 'live': True, 'status': 'busy'},
+                             {'id': 'local_work', 'live': True, 'status': 'busy'}], 'supervisor': {'session': 'local_main'}}
+        self.assertEqual(sorted(mod.to_wake(data)), ['local_closer', 'local_main', 'local_work'])
+        with mock.patch.dict(os.environ, TOOLKIT_MACHINE_RAM_GIB='15.3', TOOLKIT_MACHINE_THREADS='8'):
+            self.assertEqual(sorted(mod.to_wake(data)), ['local_main', 'local_work'])
+
     def test_free_keeps_the_owner_and_questions_session_of_every_lock(self):
         repo = self.repo('demo-repo')
         self.three_locks(repo)

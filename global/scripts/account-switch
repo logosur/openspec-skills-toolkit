@@ -601,6 +601,20 @@ def mailbox_ids():
             if isinstance(lock.get("mailbox"), str) and lock["mailbox"] and beat_within(lock, MAILBOX_LOOKBACK)}
 
 
+def retired_closers():
+    """The closing sessions left over where closing sessions are off (lib/closer_policy.py: a low-performance machine, the
+    config or the developer's order). Nothing resumes them after a switch, in any kind: their supervisor archives them.
+    Empty without the supervision module."""
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from closer_policy import retired_ids
+        return retired_ids(supervisor_locks())
+    except Exception:
+        return set()
+
+
 ANY_SCOPE = object()   # a session of a lock with no scope field (a repository without subprojects): nothing to filter by
 
 
@@ -678,6 +692,7 @@ def stopped_sessions(folder, own_session=None):
     roles = lock_roles()
     mailboxes = mailbox_ids()
     scopes = lock_scopes()
+    retired = retired_closers()
     queue = None
     for path in glob.glob(os.path.join(folder, "local_*.json")):
         rec = load(path, {})
@@ -685,6 +700,8 @@ def stopped_sessions(folder, own_session=None):
             continue
         if is_scheduled_run(rec):
             continue  # a run of an app scheduled task cut by the limit is not work; its timer recreates it
+        if rec.get("sessionId") in retired:
+            continue
         role = roles.get(rec.get("sessionId"))
         asked = []   # unanswered questions of a questions session; an owner or closer keeps its own handling
         if not role and rec.get("sessionId") in mailboxes:
@@ -751,7 +768,7 @@ def refresh_tasks(event, own_cli=None):
     torn = torn_down_sessions()
     if not torn:
         return False
-    known = {s.get("sessionId") for s in event["sessions"]}
+    known = {s.get("sessionId") for s in event["sessions"]} | retired_closers()
     added = False
     for sid, at in torn.items():
         if sid in known or not event["at"] - TASKS_BEFORE <= at <= event["at"] + TASKS_AFTER:
@@ -912,6 +929,7 @@ def rc_wanted(rec):
 REMOTE_REASONS = {
     "supervisor": "su supervisora le devuelve el Remote Control, con su propia admisión",
     "old": "llevaba días sin actividad: lo recupera sola en su próximo turno",
+    "closer": "las sesiones de cierre están desactivadas: su supervisora la archiva",
     "cap": "fuera del cupo de avisos de este cambio",
     "memory": "aplazada por memoria (heavy-job)",
     "approval": "espera la aprobación de la reanudación en Preguntas de su proyecto",
@@ -921,7 +939,7 @@ REMOTE_REASONS = {
     "time": "se acabó el tiempo de la tanda de avisos",
 }
 QUEUED_DEFERRALS = ("memory", "approval")   # deferred rows that stay in the queue: the next pass asks again
-FINAL_REASONS = ("supervisor", "old", "time", "denied")   # never queued again; the others can be, when the cause goes away
+FINAL_REASONS = ("supervisor", "old", "time", "denied", "closer")   # never queued again; the others can be, when the cause goes away
 SUPERVISOR_LIB = os.environ.get("ACCOUNT_SWITCH_SUPERVISOR_LIB") or os.path.join(
     os.path.dirname(os.path.realpath(__file__)), "lib")
 HEAVY_JOB = os.environ.get("ACCOUNT_SWITCH_HEAVY_JOB", os.path.join(HOME, ".claude", "scripts", "heavy-job"))
@@ -1028,7 +1046,8 @@ def refresh_remote(event, own_cli=None):
     the event lock and saves. A row qualifies like a "tasks" one (not archived, not a run of a scheduled task, not
     `own_cli`, no resume yet, no turn since the switch), and also only while the app would re-enable it (rc_wanted). A
     paused project's session is marked `paused`. A session its supervisor restores itself (supervised_rc_ids), or idle
-    for more than `remote.recent_h` hours before the switch, is recorded as deferred and never woken from here."""
+    for more than `remote.recent_h` hours before the switch, or a leftover closing session (retired_closers), is recorded
+    as deferred and never woken from here."""
     if not event or not event.get("to") or len(event["to"]) < 2:
         return False
     lines = app_log_since(event["at"] - LOGOUT_BEFORE)
@@ -1058,9 +1077,12 @@ def refresh_remote(event, own_cli=None):
         added.append(row)
     if added:
         supervised = supervised_rc_ids() or set()   # unknown: no supervisor is assumed, as before this check
+        retired = retired_closers()
         for row in added:
             if row["sessionId"] in supervised:
                 _defer(row, "supervisor")
+            elif row["sessionId"] in retired:
+                _defer(row, "closer")
         event["sessions"] += added
         event["sessions"].sort(key=lambda s: (s["kind"], s["title"]))
     changed = admit_remote(event)

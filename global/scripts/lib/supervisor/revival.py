@@ -16,6 +16,7 @@ from . import (
     app_death, census, cold_wake, lint, lock as lock_mod, memory_gate, projects, providers, reports, settings, subprojects, transcripts,
     resume_admit, unattended, util, wake_budget,
 )
+from closer_policy import retired_ids   # scripts/lib: settings puts it on the path
 
 
 # ---------------------------------------------------------------- revive
@@ -596,6 +597,8 @@ def apierr_candidate(sid, rec, now, live):
     title = rec.get('title') or ''
     if is_questions_title(title):
         return None  # a questions session waits for the developer by design
+    if sid in retired_ids():
+        return None  # closing sessions are off here: its supervisor archives it, nobody makes it go on
     main, _ = transcripts.session_files(cli, cwd)
     if not main or now - util.file_mtime(main) > APIERR_MAX_AGE_S:
         return None

@@ -11,7 +11,7 @@ proyecto.
 | Implementador | Escribe código en micro-tareas, cada una con su comprobación | Más barato; más capaz para una pieza compleja | Medio o alto |
 | Panel | Hasta tres agentes de solo lectura que votan | Más capaz | Alto |
 | Mensajero | Sesión de preguntas (abre los diálogos) y sesión de informes (repite el informe guardado, tal cual); nada más | Más barato | Bajo |
-| Cierre | Comprueba en disco lo terminado; no escribe código | Más barato | Medio o alto |
+| Cierre | Solo donde se usa (`supervisor-lock closer`; desactivada en un equipo de poco rendimiento salvo orden del desarrollador; sin ella, lo hace la supervisora). Comprueba en disco lo terminado; no escribe código | Más barato | Medio o alto |
 | Consumo | Una sesión por máquina: confirma hallazgos de consumo, pregunta y aplica solo lo autorizado | Más barato | Medio |
 
 - Quien lanza una sesión o un subagente le da el modelo y el esfuerzo de su rol, y después lo comprueba.

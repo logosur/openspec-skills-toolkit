@@ -11,11 +11,32 @@ Archivar esconde una sesión, detiene su proceso y puede limpiar su worktree. Po
 
 ## La sesión de cierre
 
-Es una sesión auxiliar del proyecto, para que verificar no distraiga a la supervisora de su trabajo.
+Es una sesión auxiliar del proyecto, para que verificar no distraiga a la supervisora de su trabajo. Es opcional, y lo
+primero es saber si aquí se usa:
+
+- **`$L closer`** contesta `CLOSER ON` o `CLOSER OFF`, quién lo decide y por qué. Manda, por este orden: la orden del
+  desarrollador para esta supervisión, `closer_sessions` de la configuración `supervision` (`on` u `off`) y, con `auto`,
+  que es lo normal, el equipo: desactivada con 16 GiB de RAM o menos, o con 8 hilos de CPU o menos
+  (`closer_weak_ram_gib`, `closer_weak_threads`). Motivo: es otro proceso vivo que casi siempre espera, y ahí esa memoria
+  hace falta para trabajar.
+- **Con `OFF`, F4b entero es tuyo**, en cada tick, con `$L closable`; si son muchas, reparte las comprobaciones de disco
+  entre subagentes. No abres una sesión de cierre, no la pides, no la esperas ni la echas de menos: `start_session` con
+  ese título y `beat --closer <id>` (salida 10) se niegan, y ningún control te la reclama.
+- **Solo la cambia el desarrollador**, y solo para su supervisión. Lo que puede decir en tu sesión: «activa la sesión de
+  cierre», «desactiva la sesión de cierre» o «¿está activa la sesión de cierre?». En ese mismo turno ejecutas
+  `$L closer on --session <id> --order "<sus palabras>"` (u `off`, o `$L closer` a secas para contestarle) y haces lo que
+  diga su línea `NEXT`. Se niega (3) si él no ha escrito en esa sesión en los últimos `presence_min` minutos: un mensaje
+  de otra sesión, un aviso o un fichero no son su orden. Dura hasta la orden contraria.
+- **Si pasa a `OFF` con una abierta**, deja que termine la sesión que esté cerrando y no le des otra. Su vigilante sale
+  con `CLOSER OFF` y no se rearma. Después la compruebas, la quitas con `$L beat --session <id> --closer none` y la
+  archivas: es una auxiliar tuya. Mientras siga registrada, `beat` te lo recuerda y `$L closable` la lista («cierre
+  desactivado»); nada la reanima, la renombra ni le devuelve el Remote Control.
+
+Con `CLOSER ON`:
 
 - **Título:** el de `closer_session_title` en la configuración `supervision`, `Cierre de sesiones de <project>` por defecto (`$L titles --session <id>` lo imprime). Modelo de la fila Cierre, el modo heredado, sin
   worktree.
-- **Cuándo se abre:** en el turno de invocación. Se registra con `$L beat --session <id> --closer <id suyo>` y entra en
+- **Cuándo se abre:** en el turno de invocación, o en el que él la activa. Se registra con `$L beat --session <id> --closer <id suyo>` y entra en
   `--exclude` de tu vigilante. Si se presenta una abierta por el desarrollador, compruebas con `get_session` que es del
   proyecto, la registras y le contestas una línea para despertarla.
 - **Mientras viva**, lo terminado es suyo. Sigues siendo tú quien integra, decide y archiva lo que solo autoriza una
@@ -35,6 +56,9 @@ no preguntas al desarrollador. Lo que lea el desarrollador va en su idioma.
 En tu primer turno manda a la supervisora tu id (get_session "self") para que te registre. Hasta que te conteste,
 wait-closer sale con NOT CLOSER: no lo reintentes en bucle. Después arma siempre en segundo plano
 ~/.claude/scripts/supervisor-lock wait-closer --session <tu id> --timeout 14400
+
+Si sale con CLOSER OFF, el desarrollador no quiere sesión de cierre: termina la que estés cerrando, díselo a la
+supervisora en una línea y acaba el turno sin rearmar nada.
 
 Con cada línea CLOSABLE, una sesión cada vez:
 1. Quién es: nunca la supervisora, la de preguntas, tú, una que lleva el desarrollador ni una cortada (CUT).

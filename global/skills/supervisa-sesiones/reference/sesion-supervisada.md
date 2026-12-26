@@ -38,5 +38,5 @@ ordenado en tu sesión.
 
 ## Sesiones auxiliares de la supervisión
 
-La de preguntas, la de cierre y la de informes cargan solo `supervisa-sesiones` y siguen la referencia de su papel:
+La de preguntas, la de cierre (donde se usa) y la de informes cargan solo `supervisa-sesiones` y siguen la referencia de su papel:
 `f5-decisiones.md`, `f4b-cierre-de-sesiones.md` e `informes.md`. No escriben código y no necesitan `multiagente`.
