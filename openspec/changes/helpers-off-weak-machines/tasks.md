@@ -11,4 +11,4 @@
   tests.
 - [x] 7. Tests and self-test pinned to a machine above the thresholds; behaviour contract; cloud test map.
 - [x] 8. Skill, references, rules, module note and reload note.
-- [ ] 9. Full suite in the cloud.
+- [x] 9. Full suite in the cloud: run 20261226-034942-e7b8 on 6858a770, 6996 tests, 0 failures.
