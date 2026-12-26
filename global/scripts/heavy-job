@@ -115,7 +115,7 @@ queue held by one of them keeps short jobs out (reason `reserved`), as for memor
   - I/O has an escape: once the queue has waited on `io-pressure` for `admission_io_escape_after_min` (20, above 0;
     $HEAVY_JOB_DIR/io-wait.json) a waiter allowed to probe is admitted when no `run` job that the I/O rule gates holds a
     slot (a held slot without a json counts as one; a `hold` and an ungated rest-group job do not). A short job or an
-    install is not let in that way while the first compile-and-test waiter is reserved and its slots are free: that one
+    install is not let in that way while an earlier compile-and-test head is reserved and its slots are free: that one
     goes first. It prints one stderr line, the ledger says `io_escape: true` and the other rules still apply. The clock
     is how long the reading has been above the limit with a job under the rule waiting: each poll of such a job that did
     not pass the rule renews it, also one with no free slot, so it does not expire while the escaped job runs. Only an
@@ -2673,31 +2673,34 @@ def gated_run_holds_slot(spec, directory, held):
     return False
 
 
-def reserved_cpu_head_fits(unwrapped, now):
-    """Does the compile-and-test queue have a first waiter (paused projects go last) whose turn is reserved and whose
-    slots are free right now? Its ticket's `reason` is not asked: it is the one of its last poll (`slots` just after a job
-    ended, `pressure`, `settle`...)."""
+def reserved_cpu_head_fits(unwrapped, now, arrived):
+    """Does the compile-and-test queue have a first waiter (paused projects go last) that arrived before `arrived` (a
+    ticket stamp in ns; None: any), whose turn is reserved and whose slots are free right now? Its ticket's `reason` is
+    not asked: it is the one of its last poll (`slots` just after a job ended, `pressure`, `settle`...)."""
     cpu = pool_spec(CPU_POOL)
     queue = read_queue(cpu['dir'], prune=False)
     if not queue:
         return False
     head = min(queue, key=lambda item: paused_cwd(item['info'].get('cwd')))     # min keeps arrival order within a group
     weight = int(head['info'].get('weight') or 1)
+    if arrived is not None and head['ts'] > arrived:
+        return False
     if not policy.reserved(ticket_of(head['info'], head['ts'], weight, CPU_POOL), now, fairness_settings()):
         return False
     taken = slots_taken([u for u in unwrapped if unwrapped_pool(u) == CPU_POOL])
     return cpu['n'] - len(held_slots(cpu['dir'], cpu['n'])) - taken >= weight
 
 
-def io_escape_open(spec, directory, held, settings, now, unwrapped=()):
+def io_escape_open(spec, directory, held, settings, now, unwrapped=(), arrived=None):
     """Is the I/O escape open (design D5)? The queue has waited on `io-pressure` for `admission_io_escape_after_min` (the
     record `io-wait.json`) and no gated `run` job holds a slot. The job it lets in keeps it shut for everybody else, so
-    outside the compile-and-test pool it is also closed while a reserved head of that pool has its slots free: otherwise
-    a stream of short jobs and installs takes it first, one after another, and that head never starts."""
+    outside the compile-and-test pool it is also closed while a reserved head of that pool that arrived earlier has its
+    slots free: otherwise a stream of short jobs and installs takes it first, one after another, and that head never
+    starts."""
     since = wait_since(IO_WAIT_FILE)
     return since is not None and now - since >= settings['admission_io_escape_after_min'] * 60 \
         and not gated_run_holds_slot(spec, directory, held) \
-        and not (spec['name'] != CPU_POOL and reserved_cpu_head_fits(unwrapped, now))
+        and not (spec['name'] != CPU_POOL and reserved_cpu_head_fits(unwrapped, now, arrived))
 
 
 # --------------------------------------------------------------------------------------------------------
@@ -5401,7 +5404,7 @@ def wait_for_turn(directory, n, weight, max_wait, no_wait, ticket, spec=None, jo
                 escaped = False
                 if block is not None and block['reason'] == 'io-pressure':
                     pressure_wait_mark(True, IO_WAIT_FILE)
-                    if io_escape_open(spec, directory, held, ios, time.time(), unwrapped):
+                    if io_escape_open(spec, directory, held, ios, time.time(), unwrapped, ticket and ticket['ts']):
                         # the pressure may come from outside the semaphore: let one job through, the other rules still apply
                         block = resource_block(spec, weight, holders, others, mem, time.time(), cwd, io_gated, ios,
                                                io_escape=True, **readings)

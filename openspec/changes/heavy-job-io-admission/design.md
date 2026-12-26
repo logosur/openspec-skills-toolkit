@@ -148,8 +148,9 @@ would starve the queue for hours. So:
 - **FACT (added 2026-12-26, seen on a machine):** short jobs and installs keep (b) false too, and they could take the
   escape before the cpu head: the short lane reads the head's last-poll reason, which is `slots` just after a job ends and
   `pressure` or `settle` at other times. With one cpu slot the head stayed out while the slot was free. So outside the
-  cpu pool the escape is also closed while the first cpu waiter is reserved and fits in the free slots
-  (`reserved_cpu_head_fits`). Cost: under lasting I/O pressure short jobs and installs wait behind a reserved cpu queue.
+  cpu pool the escape is also closed while the first cpu waiter arrived earlier, is reserved and fits in the free slots
+  (`reserved_cpu_head_fits`). Cost: under lasting I/O pressure short jobs and installs wait behind the reserved cpu jobs
+  that arrived before them.
 
 ## D6 — The disk bound
 

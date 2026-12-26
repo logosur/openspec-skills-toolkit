@@ -257,6 +257,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_a_short_job_does_not_take_the_escape_ahead_of_a_reserved_head
   - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_an_install_does_not_take_the_escape_ahead_of_a_reserved_head
   - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_a_reserved_head_without_a_free_slot_does_not_keep_the_escape_from_others
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_an_install_queued_before_the_reserved_head_is_not_held_by_it
   - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_the_next_waiter_escapes_as_soon_as_a_long_escaped_job_ends
 - id: HJ-DISK-TIMEOUT
   statement: A wait for free disk ends with exit 75 after a bounded time, leaves the queue as disk-timeout and keeps no turn.

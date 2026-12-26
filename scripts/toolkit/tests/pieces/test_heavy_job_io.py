@@ -661,10 +661,11 @@ class IoEscapeTest(IoCase):
         self.assertEqual(self.tickets()[waiter.pid]['reason'], 'slots')
         self.assertIsNone(running.poll())
 
-    def reserved_head_and_latecomer(self, *latecomer, pool):
+    def reserved_head_and_latecomer(self, *latecomer, pool, latecomer_first=False):
         """The one cpu slot is taken by a running job, a head behind it gets its turn reserved and a job of another group
-        waits too, past the escape time. The head polls slowly, so when the slot frees its ticket still says `slots` while
-        the latecomer already looks. Returns the start times (head, latecomer)."""
+        waits too (queued after the head, or before it with `latecomer_first`), past the escape time. The head polls slowly,
+        so when the slot frees its ticket still says `slots` while the other job already looks. Returns the start times
+        (head, other)."""
         self.config_piece(admission_io_full_max_pct=30, admission_io_escape_after_min=self.ESCAPE_MIN,
                           pass_after_min=0.002, reserve_after_min=0.004, short_slots=1)
         self.set_io(10)
@@ -673,11 +674,17 @@ class IoEscapeTest(IoCase):
         self.slot_json(self.state)
         self.set_io(80)
         head_job, head_marker = self.marker_job('head', sleep=1)
+        late_job, late_marker = self.marker_job('late')
+
+        def queue_latecomer():
+            proc = self.spawn('run', *latecomer, '--max-wait', '60', '--', late_job)
+            self.wait_for(lambda: proc.pid in self.tickets(pool), 'the other job in its queue')
+            return proc
+
+        late = queue_latecomer() if latecomer_first else None
         head = self.spawn('run', '--max-wait', '60', '--', head_job, env=dict(self.env, HEAVY_JOB_POLL='3'))
         self.wait_for(lambda: (self.tickets().get(head.pid) or {}).get('reason') == 'slots', 'the head without a slot')
-        late_job, late_marker = self.marker_job('late')
-        late = self.spawn('run', *latecomer, '--max-wait', '60', '--', late_job)
-        self.wait_for(lambda: late.pid in self.tickets(pool), 'the latecomer in its queue')
+        late = late or queue_latecomer()
         time.sleep(self.ESCAPE_MIN * 60 + 0.5)
         with open(go, 'w'):
             pass
@@ -694,6 +701,10 @@ class IoEscapeTest(IoCase):
     def test_an_install_does_not_take_the_escape_ahead_of_a_reserved_head(self):
         head, install = self.reserved_head_and_latecomer('--kind', 'install', pool='light')
         self.assertLess(head, install, 'the reserved head takes the freed slot through the escape first')
+
+    def test_an_install_queued_before_the_reserved_head_is_not_held_by_it(self):
+        head, install = self.reserved_head_and_latecomer('--kind', 'install', pool='light', latecomer_first=True)
+        self.assertLess(install, head, 'first come, first served: it does not wait for a head that arrived after it')
 
     def test_a_reserved_head_without_a_free_slot_does_not_keep_the_escape_from_others(self):
         self.config_piece(admission_io_full_max_pct=30, admission_io_escape_after_min=self.ESCAPE_MIN,
