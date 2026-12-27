@@ -409,6 +409,21 @@ reports._sessions = lambda owner, project, now: [{'title': 'Pagos', 'working': T
                        'Último cambio integrado: «i»'):
             self.assertIn(needle, text)
 
+    def test_only_a_cloud_session_that_is_working_is_reported_as_working(self):
+        def row(title, verdict, worker='idle', bucket='completed', busy=False):
+            return {'title': title, 'verdict': verdict, 'worker': worker, 'bucket': bucket, 'busy': busy}
+        rows = [row('Resting runner', 'RUNNER'), row('Runner with a run', 'RUNNER', busy=True),
+                row('Runner in a turn', 'RUNNER', worker='running', bucket='working'),
+                row('Builder', 'WORKING', worker='running', bucket='working'), row('Just stopped', 'RECENT'),
+                row('Old one', 'CHECK')]
+        items = self.call(f"""
+lock._module('cloud').cloud_rows = lambda project: ({rows!r}, None)
+print(json.dumps(reports._cloud_items({{}})))
+""")
+        self.assertEqual({i['title']: i['state'] for i in items},
+                         {'Runner with a run': 'trabajando', 'Runner in a turn': 'trabajando', 'Builder': 'trabajando',
+                          'Just stopped': 'con actividad reciente', 'Old one': 'parada'})
+
     def test_the_registry_gives_goal_objectives_work_and_last_step(self):
         registry = os.path.join(self.tmp, 'SUPERVISOR-demo.md')
         with open(registry, 'w') as fh:

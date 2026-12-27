@@ -611,8 +611,14 @@ def _heavy_items(project):
     return out
 
 
-CLOUD_WORDS = {'RUNNER': 'trabajando', 'WORKING': 'trabajando', 'RECENT': 'trabajando', 'HUNG': 'sin dar señales',
-               'WAITING': 'esperando una respuesta', 'CHECK': 'parada', 'HOLD': 'parada'}
+CLOUD_WORDS = {'RUNNER': 'trabajando', 'WORKING': 'trabajando', 'RECENT': 'con actividad reciente',
+               'HUNG': 'sin dar señales', 'WAITING': 'esperando una respuesta', 'CHECK': 'parada', 'HOLD': 'parada'}
+
+
+def _resting_runner(row):
+    """A cloud-tests runner with no run sent to it and no turn running: nothing of the queue, so not listed."""
+    return row.get('verdict') == 'RUNNER' and not (row.get('busy') or row.get('worker') == 'running'
+                                                   or row.get('bucket') == 'working')
 
 
 def _cloud_items(project):
@@ -621,7 +627,8 @@ def _cloud_items(project):
     if rows is None:
         return None
     return [{'state': CLOUD_WORDS.get(r.get('verdict'), 'parada'),
-             'title': report_render.plain(r.get('title') or 'sesión sin nombre')} for r in rows]
+             'title': report_render.plain(r.get('title') or 'sesión sin nombre')}
+            for r in rows if not _resting_runner(r)]
 
 
 def _asks(owner, project):
