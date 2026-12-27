@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from datetime import datetime, timedelta, timezone
 
 from scripts.toolkit.paths import REPO_ROOT
 
@@ -124,11 +125,11 @@ class Base(unittest.TestCase):
     def declare(self, **data):
         self.commit({'.claude/toolkit-override/actions-launch.json': json.dumps(data)})
 
-    def runs(self, *rows):
+    def runs(self, *rows, ended='2025-01-01T00:00:00Z'):
         """Finished runs, newest first: (conclusion, commit) or (conclusion, commit, status)."""
         self.write('runs.json', json.dumps([
             {'databaseId': 100 - i, 'conclusion': row[0], 'headSha': row[1], 'status': (row[2:] or ('completed',))[0],
-             'createdAt': '2025-01-01T00:00:00Z', 'url': f'https://example.invalid/{100 - i}', 'event': 'workflow_dispatch'}
+             'createdAt': '2025-01-01T00:00:00Z', 'updatedAt': ended, 'url': f'https://example.invalid/{100 - i}', 'event': 'workflow_dispatch'}
             for i, row in enumerate(rows)]))
 
     def launch(self, *args, env=None, base=('--workflow', 'app.yml', '--ref', 'main', '--mode', 'test')):
@@ -418,10 +419,65 @@ class RetryTest(Base):
                 self.refused(self.launch(*self.CHECK, '--diagnosis', self.diagnosis(**change)), next(iter(change)))
         self.launched(self.launch(*self.CHECK, '--diagnosis', self.diagnosis()))
 
-    def test_three_failures_are_reported_and_not_launched(self):
-        self.runs(*[('failure', self.OLD)] * 3)
+    def three(self, hours_ago, commit=None, rows=3):
+        ended = datetime.now(timezone.utc) - timedelta(hours=hours_ago)
+        self.runs(('failure', commit or self.OLD), *[('failure', self.OLDER)] * (rows - 1), ended=ended.strftime('%Y-%m-%dT%H:%M:%SZ'))
         self.write('log-100.txt', self.ASSERTION)
-        self.refused(self.launch(*self.CHECK, '--diagnosis', self.diagnosis()), '3')
+
+    def supervised(self, checkout=None, session='sup', heartbeat=None):
+        """The app session `local_sup`, whose CLI session is `session`, holds the lock of the project of `checkout`."""
+        checkout = checkout or self.repo
+        self.write(f'.claude/supervisor/locks/{os.path.basename(checkout)}.json', json.dumps({
+            'key': os.path.basename(checkout), 'project': 'p', 'checkout': checkout, 'common_dir': f'{checkout}/.git',
+            'session_id': 'local_sup', 'state': 'running', 'heartbeat': heartbeat or datetime.now().astimezone().isoformat()}))
+        self.write('.claude/sessions/1.json', json.dumps({'sessionId': session, 'hostSessionId': 'local_sup'}))
+
+    def attempt(self, *extra, session='sup'):
+        return self.launch(*self.CHECK, *extra, env={'CLAUDE_CODE_SESSION_ID': session})
+
+    def test_three_failures_are_reported_and_not_launched(self):
+        self.three(1)
+        self.supervised()
+        self.refused(self.attempt('--diagnosis', self.diagnosis(), session='child'), '3', 'supervisora')
+
+    def test_after_three_failures_the_supervisor_tries_again_with_a_diagnosis_and_a_new_commit(self):
+        self.supervised()
+        self.three(1, commit=self.sha)
+        self.refused(self.attempt('--diagnosis', self.diagnosis()), 'commit')
+        self.three(1, rows=5)
+        self.refused(self.attempt(), '--diagnosis')
+        self.refused(self.attempt('--diagnosis', self.diagnosis(Run='99')), 'Run')
+        self.launched(self.attempt('--diagnosis', self.diagnosis()))
+        with open(os.path.join(self.home, '.claude/state/actions-launch/launches.log')) as handle:
+            line = handle.read().splitlines()[-1]
+        for text in ('LAUNCHED', '5', self.ASSERTION, 'the seed creates three rows', 'the fourth row again'):
+            self.assertIn(text, line)
+
+    def test_the_diagnosis_of_an_attempt_somebody_else_dispatches_is_logged_too(self):
+        self.supervised()
+        self.three(1)
+        self.ready(self.attempt('--diagnosis', self.diagnosis(), '--dry-run'))
+        with open(os.path.join(self.home, '.claude/state/actions-launch/launches.log')) as handle:
+            self.assertIn(self.ASSERTION, handle.read().splitlines()[-1])
+
+    def test_the_supervisor_of_another_project_does_not_count(self):
+        other = os.path.join(self.home, 'other')
+        self.git('init', '-q', other, cwd=self.home)
+        self.supervised(checkout=other)
+        self.three(1)
+        self.refused(self.attempt('--diagnosis', self.diagnosis()), '3')
+
+    def test_with_no_supervisor_any_session_tries_again_after_twelve_hours(self):
+        self.three(11)
+        self.refused(self.attempt('--diagnosis', self.diagnosis()), '12')
+        self.three(13)
+        self.refused(self.attempt(), '--diagnosis')
+        self.launched(self.attempt('--diagnosis', self.diagnosis()))
+
+    def test_twelve_hours_are_not_enough_where_somebody_supervises(self):
+        self.supervised()
+        self.three(13)
+        self.refused(self.attempt('--diagnosis', self.diagnosis(), session='child'), 'supervisora')
 
     def test_what_counts_as_a_failure(self):
         for conclusion in ('failure', 'timed_out', 'startup_failure'):
@@ -467,6 +523,7 @@ class DoctorTest(Base):
 
     def test_a_complete_install_passes(self):
         self.write(f'.claude/skills/{SKILL}/SKILL.md', 'x')
+        self.write('.claude/toolkit/config/actions-launch.json', '{"enabled": true}')
         os.makedirs(os.path.join(self.home, '.claude/hooks'))
         os.symlink(REPO_ROOT / 'global/hooks/actions-launch-gate', os.path.join(self.home, '.claude/hooks/actions-launch-gate'))
         self.write('.claude/settings.json', json.dumps({'hooks': {'PreToolUse': [

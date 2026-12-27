@@ -60,7 +60,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_actions_launch.py::RunnerOnlyTest::test_an_approved_entry_launches_with_no_command
   - scripts/toolkit/tests/pieces/test_project_override.py::RunnerOnly::test_an_entry_counts_only_once_approved_even_in_an_old_file
 - id: AL-RETRY-STOP
-  statement: One failure stops the same commit, two ask for a proven diagnosis and three stop every launch.
+  statement: One failure stops the same commit, two ask for a proven diagnosis and three stop every session but the supervisor.
   since: 09c65f5c 2026-12-27
   tests:
   - scripts/toolkit/tests/pieces/test_actions_launch.py::RetryTest::test_one_failure_stops_the_same_commit_and_not_a_new_one
@@ -68,6 +68,20 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_actions_launch.py::RetryTest::test_two_failures_need_a_new_commit_and_a_proven_diagnosis
   - scripts/toolkit/tests/pieces/test_actions_launch.py::RetryTest::test_three_failures_are_reported_and_not_launched
   - scripts/toolkit/tests/pieces/test_actions_launch.py::RetryTest::test_an_unreadable_history_stops_it
+- id: AL-THIRD-FAILURE
+  statement: After three failures only the project's supervisor, or anybody after 12 h without one, tries again, with a logged diagnosis.
+  since: 09c65f5c 2026-12-27
+  tests:
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::RetryTest::test_after_three_failures_the_supervisor_tries_again_with_a_diagnosis_and_a_new_commit
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::RetryTest::test_the_supervisor_of_another_project_does_not_count
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::RetryTest::test_with_no_supervisor_any_session_tries_again_after_twelve_hours
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::RetryTest::test_twelve_hours_are_not_enough_where_somebody_supervises
+- id: AL-OFF-BY-DEFAULT
+  statement: The gate is silent until the machine turns it on and has the preflight tool.
+  since: 09c65f5c 2026-12-27
+  tests:
+  - scripts/toolkit/tests/pieces/test_actions_launch_gate.py::LaunchTest::test_it_is_off_until_the_machine_turns_it_on
+  - scripts/toolkit/tests/pieces/test_actions_launch_gate.py::LaunchTest::test_it_is_silent_where_the_preflight_tool_is_not_installed
 - id: AL-IOS
   statement: An iOS build of cloud-tests starts only when the launcher clears it.
   since: 09c65f5c 2026-12-27

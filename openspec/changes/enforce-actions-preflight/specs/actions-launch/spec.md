@@ -61,10 +61,31 @@ The launcher SHALL count the failed runs in a row of the workflow on the branch 
 - **WHEN** the last two runs failed
 - **THEN** it needs a commit that has not failed and a diagnosis whose evidence is literally in the log
 
-#### Scenario: Three failures
+#### Scenario: Three failures or more in a supervised project
 
-- **WHEN** the last three runs failed
-- **THEN** it is refused and the session is told to report it to the person
+- **WHEN** the last three runs or more failed and somebody holds the project's supervisor lock
+- **THEN** only that session launches again, with a commit that has not failed and a diagnosis of the last failure, which is
+  logged with the attempt; any other session is told to report it to the supervisor
+
+#### Scenario: Three failures or more with no supervisor
+
+- **WHEN** nobody supervises the project
+- **THEN** any session may do the same once 12 hours have passed since the last failure, and none before
+
+#### Scenario: Who supervises cannot be known
+
+- **WHEN** the locks or the time of the last failure cannot be read
+- **THEN** it is refused
+
+### Requirement: Off until the machine turns it on
+
+The gate, and the check before an iOS build, SHALL do nothing unless the config piece says `enabled: true` and the preflight
+tool is installed.
+
+#### Scenario: A fresh install
+
+- **WHEN** the toolkit is installed with no override, or the preflight tool is missing
+- **THEN** a direct launch passes without a message
 
 ### Requirement: Refusals are visible
 

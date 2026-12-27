@@ -30,6 +30,9 @@ class GateCase(unittest.TestCase):
         self.transcript = os.path.join(self.home, 'projects', 'sess-1.jsonl')
         self.launcher = self.write('.claude/scripts/actions-launch', '#!/usr/bin/env python3\n')
         self.write(f'.claude/skills/{SKILL}/SKILL.md', '---\nname: x\n---\n')
+        self.write('.claude/toolkit/config/actions-launch.json', '{"enabled": true}')
+        self.preflight = self.write('.claude/scripts/github-actions-preflight', '#!/bin/sh\n')
+        os.chmod(self.preflight, 0o755)
         self.records([])
 
     def write(self, name, text):
@@ -112,11 +115,22 @@ class LaunchTest(GateCase):
                 self.allowed(self.run_hook(stdin))
         self.allowed(self.call('gh workflow run "unterminated'))
 
-    def test_the_machine_can_turn_it_off(self):
-        self.write('.claude/toolkit/config/actions-launch.json', '{"enabled": false}')
+    def test_it_is_off_until_the_machine_turns_it_on(self):
+        for text in ('{"enabled": false}', '{"enabled": "yes"}', '{}', '{broken'):
+            with self.subTest(config=text):
+                self.write('.claude/toolkit/config/actions-launch.json', text)
+                self.allowed(self.call('gh workflow run a.yml'))
+        os.unlink(os.path.join(self.home, '.claude/toolkit/config/actions-launch.json'))
         self.allowed(self.call('gh workflow run a.yml'))
-        self.write('.claude/toolkit/config/actions-launch.json', '{"enabled": "no"}')
-        self.denied(self.call('gh workflow run a.yml'))
+        with open(REPO_ROOT / 'global/config/actions-launch.json') as handle:
+            self.assertIs(json.load(handle)['enabled'], False)
+
+    def test_it_is_silent_where_the_preflight_tool_is_not_installed(self):
+        os.chmod(self.preflight, 0o644)
+        self.allowed(self.call('gh workflow run a.yml'))
+        os.unlink(self.preflight)
+        self.allowed(self.call('gh workflow run a.yml'))
+        self.allowed(self.call(f'{self.launcher} --workflow a.yml --ref main --mode test'))
 
 
 class SkillTest(GateCase):

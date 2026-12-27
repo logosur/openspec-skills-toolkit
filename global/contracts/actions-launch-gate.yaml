@@ -10,31 +10,37 @@ probes:
     stdin: {tool_name: Bash, session_id: probe, tool_input: {command: gh run list}}
     exit: [0]
     stdout: empty
+  - name: as shipped it is off
+    stdin: {tool_name: Bash, session_id: probe, tool_input: {command: gh workflow run app.yml}}
+    exit: [0]
+    stdout: empty
+  - name: turned on but with no preflight tool it stays silent
+    config_json: {enabled: true, preflight: /nonexistent/preflight}
+    stdin: {tool_name: Bash, session_id: probe, tool_input: {command: gh workflow run app.yml}}
+    exit: [0]
+    stdout: empty
   - name: a launch is denied with a JSON decision that names the launcher
+    config_json: {enabled: true, preflight: /bin/sh}
     stdin: {tool_name: Bash, session_id: probe, tool_input: {command: timeout 9 gh workflow run app.yml}}
     exit: [0]
     stdout: json
     contains: ['"deny"', 'actions-launch']
   - name: a launch in the terminal of the app is denied
+    config_json: {enabled: true, preflight: /bin/sh}
     stdin: {tool_name: mcp__terminal__run_in_terminal, session_id: probe, tool_input: {command: gh run rerun 1}}
     exit: [0]
     stdout: json
     contains: '"deny"'
   - name: a text that mentions a launch passes
+    config_json: {enabled: true, preflight: /bin/sh}
     stdin: {tool_name: Bash, session_id: probe, tool_input: {command: "cat > doc.md <<'EOF'\ngh workflow run app.yml\nEOF"}}
     exit: [0]
     stdout: empty
-  - name: turned off by the config it lets everything pass
-    config_json: {enabled: false}
-    stdin: {tool_name: Bash, session_id: probe, tool_input: {command: gh workflow run app.yml}}
-    exit: [0]
-    stdout: empty
-  - name: a corrupt config keeps the gate on
+  - name: a corrupt config leaves it off
     stdin: {tool_name: Bash, session_id: probe, tool_input: {command: gh workflow run app.yml}}
     corrupt_config: true
     exit: [0]
-    stdout: json
-    contains: '"deny"'
+    stdout: empty
   - name: unparseable stdin fails open
     stdin_raw: "{not json"
     exit: [0]

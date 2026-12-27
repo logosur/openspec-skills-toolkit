@@ -10,7 +10,9 @@ and otherwise says why not (stderr, and state/actions-launch/launches.log):
   retries    no run of the workflow on that branch is still going, and of its last runs in a row that failed:
                1  another commit; or the same one, with `--transient '<line of the failed log>'` of a network or runner error
                2  a commit that has not failed yet, and `--diagnosis FILE` (below)
-               3  nothing: tell the person. Only a run started by hand by a person that passes clears it.
+               3+ the same as after 2, for one attempt at a time: to the session that holds the project's supervisor lock (a
+                  subagent of it included), or to any session where nobody supervises the project and 12 h have gone by
+                  since the last failure. The rest report it to the supervisor. The log keeps each diagnosis.
              A cancelled run counts when it ran out of time or one of its jobs had failed.
   scripts    the shell, Python and .mjs/.cjs files the workflow reaches parse.
   preflight  the program in config `preflight` passes: called with --repo --workflow --ref --mode --online --json --inputs JSON
@@ -51,6 +53,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from datetime import datetime, timedelta, timezone
 
 sys.dont_write_bytecode = True
 HERE = os.path.dirname(os.path.realpath(__file__))
@@ -64,6 +67,7 @@ PIECE = 'actions-launch'
 SCRIPTS = os.path.expanduser('~/.claude/scripts')
 FAILED = {'failure', 'timed_out', 'startup_failure'}
 PASSED = {'success', 'neutral'}
+UNSUPERVISED_WAIT_H = 12
 OUT_OF_TIME = 'exceeded the maximum execution time'
 MODES = ('static', 'build', 'test', 'emulator', 'release')
 READERS = classifier.TRIVIAL_PROGS | {'ls', 'git', 'gh', 'stat', 'file', 'find', 'which', 'id', 'whoami', 'hostname', 'uname',
@@ -99,6 +103,19 @@ def cloud_tests():
     return module
 
 
+def supervision(session, folder):
+    """Who supervises the project of `folder`, by the locks of supervisor-lock: 'nobody', the calling session ('self') or
+    'other'. A lock whose supervisor went quiet still counts for a day. Raises when the library cannot answer."""
+    if not os.path.isdir(os.path.join(HERE, 'lib', 'supervisor')):
+        return 'nobody'     # the supervision module is not installed
+    from supervisor import lock as locks, session_roles
+    lock = locks.lock_containing(folder, [row for row in locks.all_lock_files() if locks.lock_still_supervises(row)], session)
+    if lock is None:
+        return 'nobody'
+    role, own = session_roles.session_role(session, folder)
+    return 'self' if session and role == 'owner' and own.get('key') == lock.get('key') else 'other'
+
+
 class Launch:
     def __init__(self, args, settings):
         self.args, self.settings, self.ref = args, settings, args.ref
@@ -110,7 +127,7 @@ class Launch:
         if not slug:
             raise Refused('El repositorio no tiene un remoto `origin` del que lanzar.')
         self.slug, self.workflow = slug.group(1), os.path.basename(args.workflow)
-        self.sha = self.published()
+        self.sha, self.note = self.published(), ''
 
     def git(self, *args):
         return run(['git', *args], self.top).stdout.strip()
@@ -156,7 +173,7 @@ class Launch:
 
     def history(self):
         rows = json.loads(self.gh('run', 'list', '--workflow', self.workflow, '--branch', self.ref, '-L', '30', '--json',
-                                  'databaseId,status,conclusion,headSha,url,event'))
+                                  'databaseId,status,conclusion,headSha,url,event,updatedAt'))
         return [dict(row, id=str(row['databaseId'])) for row in rows]
 
     def failed(self, row):
@@ -171,6 +188,25 @@ class Launch:
         text = (log.stdout if log.returncode == 0 else '') + self.gh('run', 'view', row['id'])
         return len(flat(line)) >= 15 and flat(line) in flat(text)
 
+    def third_failure(self, streak):
+        """Who may try again after three failures in a row or more: the supervisor, or anybody after a wait where there is none."""
+        story = (f'{self.workflow} ha fallado {len(streak)} veces seguidas en `{self.ref}` (la última, {streak[0]["url"]}). No lo '
+                 f'relances')
+        try:
+            who = supervision(os.environ.get('CLAUDE_CODE_SESSION_ID', ''), self.top)
+            ended = datetime.fromisoformat(streak[0]['updatedAt'].replace('Z', '+00:00'))
+            ready = ended + timedelta(hours=UNSUPERVISED_WAIT_H)
+            waiting = datetime.now(timezone.utc) < ready
+        except Exception as error:
+            raise Refused(f'{story}: no se puede saber quién supervisa el proyecto o cuándo falló ({error}).') from None
+        if who == 'other':
+            raise Refused(f'{story}: informa a la supervisora del proyecto de qué falla, qué has probado y qué hace falta, y sigue con '
+                          f'otra cosa. Solo ella puede intentarlo otra vez, con un commit nuevo y --diagnosis.')
+        if who == 'nobody' and waiting:
+            raise Refused(f'{story} todavía: el proyecto no tiene supervisora, así que hasta {ready.astimezone():%d-%m %H:%M} '
+                          f'({UNSUPERVISED_WAIT_H} h después del último fallo) no se intenta otra vez, y entonces con un commit nuevo y '
+                          f'--diagnosis. Informa de qué falla y sigue con otra cosa.')
+
     def retries(self):
         rows = self.history()
         going = [row for row in rows if row['status'] != 'completed']
@@ -183,9 +219,6 @@ class Launch:
                 break
             if self.failed(row):
                 streak.append(row)
-            if len(streak) == 3:
-                raise Refused(f'{self.workflow} ha fallado 3 veces seguidas en `{self.ref}` ({", ".join(r["url"] for r in streak)}). No '
-                              f'se lanza más: informa a la persona de qué falla, qué has probado y qué hace falta, y sigue con otra cosa.')
         if not streak:
             return
         last, same = streak[0], self.sha in {row['headSha'] for row in streak}
@@ -198,15 +231,18 @@ class Launch:
                 raise Refused('Esa línea no es un error pasajero conocido de red o del runner: trátalo como un fallo real.')
             if not self.in_log(last, line):
                 raise Refused(f'Esa línea no está en el registro de {last["url"]}.')
-        if len(streak) == 2:
+        if len(streak) >= 3:
+            self.third_failure(streak)
+        if len(streak) >= 2:
             if same:
-                raise Refused(f'Dos fallos seguidos ({", ".join(r["url"] for r in streak)}) y este commit es uno de ellos: hace falta '
-                              f'otro commit con el arreglo, y --diagnosis.')
+                raise Refused(f'{len(streak)} fallos seguidos ({", ".join(r["url"] for r in streak)}) y este commit es uno de ellos: '
+                              f'hace falta otro commit con el arreglo, y --diagnosis.')
             self.diagnosis(last)
+            self.note = f' | after {len(streak)} failures, {self.note}'
 
     def diagnosis(self, last):
         if not self.args.diagnosis:
-            raise Refused(f'Dos fallos seguidos. Escribe el diagnóstico de {last["url"]} en un fichero con cuatro líneas (`Run:`, '
+            raise Refused(f'Varios fallos seguidos. Escribe el diagnóstico de {last["url"]} en un fichero con cuatro líneas (`Run:`, '
                           f'`Evidence:` una línea literal de su registro, `Cause:`, `Fix:`) y pásalo con --diagnosis.')
         try:
             with open(self.args.diagnosis, encoding='utf-8') as handle:
@@ -220,6 +256,7 @@ class Launch:
                 raise Refused(f'Al diagnóstico le falta `{name}:` con una explicación de verdad.')
         if not self.in_log(last, fields.get('Evidence', '')):
             raise Refused(f'`Evidence:` tiene que ser una línea literal del registro de {last["url"]}.')
+        self.note = 'diagnosis: ' + '; '.join(f'{name}: {fields[name]}' for name in ('Run', 'Evidence', 'Cause', 'Fix'))
 
     # -------------------------------------------------------------------------------------------------- static checks
 
@@ -402,7 +439,8 @@ class Launch:
         if self.published() != self.sha:
             raise Refused(f'`{self.ref}` ha cambiado en origin mientras se comprobaba {self.sha[:12]}: repite con el commit nuevo.')
         where = f'{self.workflow} {self.ref} {self.sha[:12]}'
-        if self.args.dry_run:
+        if self.args.dry_run:       # logged: `cloud-tests build` starts an iOS run itself after this
+            common.append('launches.log', f'{common.now_iso()} READY {self.slug} {where}: {how}{self.note}')
             print(f'READY {where}: {how}')
             return
         before = {row['id'] for row in self.history()}
@@ -410,7 +448,7 @@ class Launch:
         result = run(['gh', 'workflow', 'run', self.workflow, '-R', self.slug, '--ref', self.ref, *fields], self.top)
         if result.returncode:
             raise Refused(f'GitHub no ha aceptado el lanzamiento: {said(result)}')
-        common.append('launches.log', f'{common.now_iso()} LAUNCHED {self.slug} {where}: {how}')
+        common.append('launches.log', f'{common.now_iso()} LAUNCHED {self.slug} {where}: {how}{self.note}')
         deadline = time.time() + self.settings['find_run_s']
         new = []
         while not new and time.time() <= deadline:
@@ -447,7 +485,7 @@ def doctor(settings):
             ('gate actions-launch-gate registered in the settings', registered),
             (f'gate turned on (config {PIECE}, `enabled`)', settings['enabled']),
             (f'skill {settings["skill"]} installed', common.skill_installed(settings['skill'])),
-            (f'preflight {settings["preflight"]} installed', os.access(os.path.expanduser(settings['preflight']), os.X_OK)),
+            (f'preflight {settings["preflight"]} installed', common.preflight_installed(settings)),
             *((f'{name} installed', os.access(f'{SCRIPTS}/{name}', os.X_OK)) for name in ('heavy-job', 'cloud-tests')),
             ('gh installed', bool(shutil.which('gh')))]
     for name, fine in rows:

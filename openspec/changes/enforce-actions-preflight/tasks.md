@@ -6,5 +6,6 @@
 - [x] 4. Project override keys `checks` and `runner_only`, with tests.
 - [x] 5. `cloud-tests build` of an iOS target asks the launcher first, with tests.
 - [x] 6. Module, settings, config piece, contracts, behaviours, cloud test map, rule and README.
-- [ ] 7. Full suite in the cloud.
-- [ ] 8. The machine owner's own rule and skill about GitHub Actions say that the gate exists and how to launch.
+- [x] 7. Off by default, silent without the preflight tool, and the supervisor's attempts after three failures, with tests.
+- [ ] 8. Full suite in the cloud.
+- [ ] 9. The machine owner's own rule and skill about GitHub Actions say that the gate exists and how to launch.

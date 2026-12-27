@@ -15,7 +15,7 @@ TRANSIENT = [
     r'temporary failure in name resolution', r'TLS handshake timeout', r'(?:HTTP|status|error)[^\n]{0,20}\b(?:429|50[0234])\b',
     r'\b50[234] (?:bad gateway|service unavailable|gateway time-?out)', r'rate limit exceeded', r'no space left on device']
 DEFAULTS = {
-    'enabled': True,
+    'enabled': False,
     'skill': 'expert-ci-cd-github-actions',
     'preflight': '~/.claude/scripts/github-actions-preflight',
     'check_timeout_min': 90,
@@ -27,6 +27,15 @@ DEFAULTS = {
 
 def config():
     return load_checked('actions-launch', DEFAULTS)
+
+
+def preflight_installed(settings):
+    return os.access(os.path.expanduser(settings['preflight']), os.X_OK)
+
+
+def in_force(settings):
+    """Launches are controlled: the machine turned it on and has the preflight tool, without which nothing could be launched."""
+    return settings['enabled'] and preflight_installed(settings)
 
 
 def state_dir():

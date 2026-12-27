@@ -201,6 +201,8 @@ class LauncherTest(unittest.TestCase):
                         f'env -i {self.launcher} --workflow a.yml'):
             with self.subTest(command=command):
                 self.assertTrue(self.scan(command).launchers[0].changed, command)
+        self.assertEqual(self.scan(f'SUPERVISOR_LOCK_HOME=/tmp/x {self.launcher} --workflow a.yml').launchers[0].changed,
+                         ['SUPERVISOR_LOCK_HOME'])
         self.assertEqual(self.scan(f'FOO=1 {self.launcher} --workflow a.yml').launchers[0].changed, [])
 
     def test_another_file_with_its_name_is_judged_by_what_it_runs(self):

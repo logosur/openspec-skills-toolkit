@@ -1,5 +1,5 @@
 {
-  "enabled": true,
+  "enabled": false,
   "skill": "expert-ci-cd-github-actions",
   "preflight": "~/.claude/scripts/github-actions-preflight",
   "check_timeout_min": 90,

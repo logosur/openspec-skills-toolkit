@@ -47,11 +47,12 @@ notes:
     GitHub Actions workflow, only to publish a version, and needs `gh`. Without a declared target the refusal tells
     the session to park the step and tell the project's supervisor.
   - >-
-    A session starts a GitHub Actions run only with `actions-launch`, which first checks the commit on the machine or takes a
+    Off by default: with `enabled: true` in the config piece `actions-launch` and a preflight tool installed, a session starts
+    a GitHub Actions run only with `actions-launch`, which first checks the commit on the machine or takes a
     passed cloud-tests run of it; `actions-launch-gate` denies `gh workflow run`, `gh run rerun` and the API calls that do
-    the same. It needs a preflight tool, a program of yours (config piece `actions-launch`, key `preflight`; its options and
-    exit codes are in the docstring of `actions-launch`), and asks for the skill named in `skill` where it is installed.
-    Without the tool nothing is launched: `actions-launch doctor` says what is missing, and `enabled: false` turns the gate off.
+    the same. The preflight is a program of yours (key `preflight`; its options and exit codes are in the docstring of
+    `actions-launch`): without it the gate stays silent, and `actions-launch doctor` says what is missing. The skill named in
+    `skill` is asked for where it is installed. After three failures in a row only the project's supervisor tries again.
   - "`install` writes no timer: `cloud-tests sweep` (stops this machine's idle cloud runners) runs from the supervisor watchdog unit that `./install.sh services` writes when the supervision module is installed too."
   - >-
     Only with the provider-fallback module installed, cloud-tests reads fresh machine-wide fallback state and answers

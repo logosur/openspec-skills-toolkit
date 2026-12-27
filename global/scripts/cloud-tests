@@ -3020,10 +3020,11 @@ def parse_iso(text):
 
 def checked_before_launch(proj, args, workflow, branch, fields):
     """This is a launch no gate sees, so it answers to the same checks as the others: `actions-launch --dry-run` has to say
-    READY. The skill, the retry stop, the preflight and the check of the commit are its own (`--launch-args`)."""
-    launcher = os.path.expanduser('~/.claude/scripts/actions-launch')
-    if not os.path.isfile(launcher):
+    READY, on a machine that turned that control on. The skill, the retry stop, the preflight and the check of the commit are its own (`--launch-args`)."""
+    import actions_launch_common as launches
+    if not launches.in_force(launches.config()):
         return
+    launcher = os.path.expanduser('~/.claude/scripts/actions-launch')
     try:
         extra = shlex.split(args.launch_args or '')
     except ValueError as e:

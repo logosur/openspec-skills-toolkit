@@ -10,9 +10,11 @@ tools of a GitHub MCP server that run or rerun a workflow. Also a call to the la
 loaded the GitHub Actions skill (config `skill`; not asked where it is not installed), or with a changed environment
 (HOME, PATH, CLAUDE_*...), which could point it at other checks.
 
+Off until the machine's config piece `actions-launch` says `enabled: true`, and silent where its preflight tool (`preflight`)
+is not installed: the launcher refuses everything without it, so there would be no way through.
+
 Everything else passes, and so does what cannot be parsed or any error here (state/actions-launch/errors.log): it fails
-closed only for a command it has identified. Denies go to state/actions-launch/gate.log. Config piece `actions-launch`,
-`enabled: false` turns it off. Self-test: `actions-launch-gate --self-test`.
+closed only for a command it has identified. Denies go to state/actions-launch/gate.log. Self-test: `actions-launch-gate --self-test`.
 """
 import json
 import os
@@ -34,7 +36,7 @@ def verdict(payload, common, detect):
     if not isinstance(tool, str) or not isinstance(tool_input, dict):
         return None
     settings = common.config()
-    if not settings['enabled']:
+    if not common.in_force(settings):
         return None
     skill, launch, launchers = settings['skill'], None, []
     if MCP_LAUNCH.match(tool):

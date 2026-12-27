@@ -43,7 +43,7 @@ HIDDEN = re.compile(r'workflow\s+run|run\s+rerun|/dispatches|/rerun')
 SAID = re.compile(r'\bworkflow\s+run\b|\brun\s+rerun\b')
 QUOTED = re.compile(r"'[^']*'" + r'|"[^"]*"')
 # What decides which files, programs and session the launcher reads: it is never called with these changed.
-GUARDED = re.compile(r'^(?:HOME|PATH|BASH_ENV|ENV|PYTHON\w*|LD_\w+|CLAUDE_\w+|GIT_\w+)$')
+GUARDED = re.compile(r'^(?:HOME|PATH|BASH_ENV|ENV|PYTHON\w*|LD_\w+|CLAUDE_\w+|SUPERVISOR_\w+|GIT_\w+)$')
 VARIABLE = re.compile(r'\$(?:\{([A-Za-z_]\w*)(?::?-([^}]*))?\}|([A-Za-z_]\w*))')
 HEREDOC = re.compile(r'(?<!<)<<(?!<)-?\s*(?:\'([^\']+)\'|"([^"]+)"|(\\?)([A-Za-z_]\w*))')
 WRITES_TO = re.compile(r'(?:>\|?|\btee\s+(?:-a\s+)?)\s*(["\']?)([^\s"\'<>|&;]+)\1')

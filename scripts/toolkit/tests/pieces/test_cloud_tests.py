@@ -2378,13 +2378,16 @@ class TestIosBuilds(Base):
         self.assertFalse(self.claude_calls(), 'claude was called')
 
     # ---- the launcher that checks the commit first
-    def launcher(self, line, code=0):
+    def launcher(self, line, code=0, on=True):
         folder = os.path.join(self.tmp, 'launcher-home', '.claude', 'scripts')
         os.makedirs(folder, exist_ok=True)
         path = os.path.join(folder, 'actions-launch')
         with open(path, 'w') as f:
             f.write(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.tmp}/launcher.log"\necho "{line}"\nexit {code}\n')
         os.chmod(path, 0o755)
+        shutil.copy2(path, os.path.join(folder, 'github-actions-preflight'))
+        with open(os.path.join(self.config, 'actions-launch.json'), 'w') as f:
+            json.dump({'enabled': on}, f)
         env = dict(self.env, HOME=os.path.join(self.tmp, 'launcher-home'))
         return lambda *args: self.cli('build', 'ios', *args, cwd=self.proj, env=env)
 
@@ -2397,6 +2400,11 @@ class TestIosBuilds(Base):
         self.assertEqual(asked[:2], ['--check', 'make lint'])
         for word in ('--dry-run', 'ios.yml', 'main', 'configuration=release'):
             self.assertIn(word, asked)
+
+    def test_an_ios_build_asks_nobody_while_the_launch_control_is_off(self):
+        self.listing((70, '__NOW__', 'workflow_dispatch'))
+        r = self.launcher('NO SE LANZA', 1, on=False)()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
     def test_an_ios_build_the_launcher_does_not_clear_is_not_started(self):
         for line, code in (('NO SE LANZA', 1), ('usage: actions-launch', 0)):
