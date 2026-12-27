@@ -3,7 +3,7 @@ summary: >-
   One semaphore for the heavy development jobs of every project on the machine (suites, builds,
   installs, emulators, models) with the gate that sends those commands through it, and cloud-tests,
   which runs a project's declared test suites in a Claude Code cloud session instead of the local slots. Also
-  actions-launch, the only way a session starts a GitHub Actions run, and the gate that denies the others.
+  actions-launch, the only way a session starts a workflow run on GitHub, and the gate that denies the others.
 depends: [core]
 requires:
   python: "3.10"
@@ -48,7 +48,7 @@ notes:
     the session to park the step and tell the project's supervisor.
   - >-
     Off by default: with `enabled: true` in the config piece `actions-launch` and a preflight tool installed, a session starts
-    a GitHub Actions run only with `actions-launch`, which first checks the commit on the machine or takes a
+    a workflow run on GitHub only with `actions-launch`, which first checks the commit on the machine or takes a
     passed cloud-tests run of it; `actions-launch-gate` denies `gh workflow run`, `gh run rerun` and the API calls that do
     the same. The preflight is a program of yours (key `preflight`; its options and exit codes are in the docstring of
     `actions-launch`): without it the gate stays silent, and `actions-launch doctor` says what is missing. The skill named in

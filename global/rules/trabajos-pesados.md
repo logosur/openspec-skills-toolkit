@@ -153,7 +153,7 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
 - **Un run en verde de la nube es la evidencia:** para el mismo commit se cita (`cloud-tests result <run>`, y por test
   `result <run> --tests --grep <patrón>`) en lugar de repetir la suite en local. Ningún encargo prohíbe `cloud-tests` a
   una sesión o a un subagente.
-- **GitHub Actions solo se lanza con `~/.claude/scripts/actions-launch`** (con la pieza `actions-launch` encendida): comprueba antes el commit en esta máquina
+- **Los workflows de GitHub se lanzan solo con `~/.claude/scripts/actions-launch`** (con la pieza `actions-launch` encendida): comprueba antes el commit en esta máquina
   (`--check '<orden>'`, o la que declare el proyecto) o acepta un run de la nube en verde (`--cloud-run <run>`), y para los
   reintentos; tras tres fallos seguidos solo lo intenta la supervisora del proyecto. `~/.claude/hooks/actions-launch-gate` deniega lo demás (`gh workflow run`, `gh run rerun`, la API), también
   dentro de un guion: el guion de un proyecto que lance llama al lanzador. Uso: `actions-launch --help`.

@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Start a GitHub Actions run, once everything that can be checked before spending it has been checked here.
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+__doc__ = """Start a GitHub Actions run, once everything that can be checked before spending it has been checked here.
 
 The only way a session has to start a run: hooks/actions-launch-gate denies the others. It launches when all of this holds,
 and otherwise says why not (stderr, and state/actions-launch/launches.log):

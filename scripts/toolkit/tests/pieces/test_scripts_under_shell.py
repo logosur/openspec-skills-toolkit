@@ -20,6 +20,7 @@ HELP = ['--help']
 PROBES = {
     'access-setup': (HELP, 0, 'access-setup'),
     'account-switch': (HELP, 0, 'usage: account-switch'),
+    'actions-launch': (HELP, 0, 'usage: actions-launch'),
     'app-relaunch': (HELP, 0, 'usage: app-relaunch'),
     'ask-queue': (HELP, 0, 'usage: ask-queue'),
     'claude-desktop-provider': (HELP, 2, 'Usage: claude-desktop-provider'),
