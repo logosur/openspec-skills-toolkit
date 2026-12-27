@@ -159,7 +159,17 @@
         ],
         "as": [
           "global/scripts/heavy-job",
-          "global/hooks/heavy-job-gate"
+          "global/hooks/heavy-job-gate",
+          "global/scripts/actions-launch"
+        ]
+      },
+      {
+        "paths": [
+          "global/scripts/lib/actions_launch_*.py"
+        ],
+        "as": [
+          "global/scripts/actions-launch",
+          "global/hooks/actions-launch-gate"
         ]
       },
       {

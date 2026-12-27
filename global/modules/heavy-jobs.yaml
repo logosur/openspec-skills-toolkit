@@ -2,7 +2,8 @@ name: heavy-jobs
 summary: >-
   One semaphore for the heavy development jobs of every project on the machine (suites, builds,
   installs, emulators, models) with the gate that sends those commands through it, and cloud-tests,
-  which runs a project's declared test suites in a Claude Code cloud session instead of the local slots.
+  which runs a project's declared test suites in a Claude Code cloud session instead of the local slots. Also
+  actions-launch, the only way a session starts a GitHub Actions run, and the gate that denies the others.
 depends: [core]
 requires:
   python: "3.10"
@@ -45,6 +46,12 @@ notes:
     The one exception is iOS, which only macOS can compile: a target with `platform: ios` starts the project's manual
     GitHub Actions workflow, only to publish a version, and needs `gh`. Without a declared target the refusal tells
     the session to park the step and tell the project's supervisor.
+  - >-
+    A session starts a GitHub Actions run only with `actions-launch`, which first checks the commit on the machine or takes a
+    passed cloud-tests run of it; `actions-launch-gate` denies `gh workflow run`, `gh run rerun` and the API calls that do
+    the same. It needs a preflight tool, a program of yours (config piece `actions-launch`, key `preflight`; its options and
+    exit codes are in the docstring of `actions-launch`), and asks for the skill named in `skill` where it is installed.
+    Without the tool nothing is launched: `actions-launch doctor` says what is missing, and `enabled: false` turns the gate off.
   - "`install` writes no timer: `cloud-tests sweep` (stops this machine's idle cloud runners) runs from the supervisor watchdog unit that `./install.sh services` writes when the supervision module is installed too."
   - >-
     Only with the provider-fallback module installed, cloud-tests reads fresh machine-wide fallback state and answers
@@ -56,6 +63,8 @@ project_provided:
   - scripts/project-pause
   - scripts/supervisor-lock
   - scripts/account-switch
+  # The preflight is the machine owner's own tool (config key `preflight` of actions-launch).
+  - scripts/github-actions-preflight
 files:
   - {src: global/scripts/heavy-job, dest: scripts/heavy-job, mode: "0755"}
   - {src: global/scripts/lib/heavy_job_classifier.py, dest: scripts/lib/heavy_job_classifier.py}
@@ -68,6 +77,10 @@ files:
   - {src: global/rules/trabajos-pesados.md, dest: rules/trabajos-pesados.md}
   - {src: global/scripts/cloud-tests, dest: scripts/cloud-tests, mode: "0755"}
   - {src: global/scripts/lib/cloud_tests_kit.py, dest: scripts/lib/cloud_tests_kit.py}
+  - {src: global/scripts/actions-launch, dest: scripts/actions-launch, mode: "0755"}
+  - {src: global/scripts/lib/actions_launch_common.py, dest: scripts/lib/actions_launch_common.py}
+  - {src: global/scripts/lib/actions_launch_detect.py, dest: scripts/lib/actions_launch_detect.py}
+  - {src: global/hooks/actions-launch-gate, dest: hooks/actions-launch-gate, mode: "0755"}
 hooks:
   - global/settings/hooks.heavy-jobs.json
-config: [heavy-job, cloud-tests]
+config: [heavy-job, cloud-tests, actions-launch]

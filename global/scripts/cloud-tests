@@ -3018,6 +3018,25 @@ def parse_iso(text):
     return calendar.timegm(time.strptime(text.replace('Z', '').split('.')[0], '%Y-%m-%dT%H:%M:%S'))
 
 
+def checked_before_launch(proj, args, workflow, branch, fields):
+    """This is a launch no gate sees, so it answers to the same checks as the others: `actions-launch --dry-run` has to say
+    READY. The skill, the retry stop, the preflight and the check of the commit are its own (`--launch-args`)."""
+    launcher = os.path.expanduser('~/.claude/scripts/actions-launch')
+    if not os.path.isfile(launcher):
+        return
+    try:
+        extra = shlex.split(args.launch_args or '')
+    except ValueError as e:
+        die(2, f'BUILD_USAGE --launch-args: {e}')
+    if extra and not extra[0].startswith('-'):
+        die(2, 'BUILD_USAGE --launch-args takes options of actions-launch, such as --check')
+    p = subprocess.run([launcher, *extra, '--repo', proj.top, '--workflow', workflow, '--ref', branch, '--mode', 'build', *fields,
+                        '--dry-run'], cwd=proj.top, stdout=subprocess.PIPE, text=True)
+    if p.returncode != 0 or not (p.stdout.strip().splitlines() or [''])[-1].startswith('READY '):
+        die(6, f'BUILD_NOT_CHECKED {workflow} on {branch}: actions-launch does not let it go (its reason is above). Its options '
+               f'go in --launch-args "..."')
+
+
 def ios_build(proj, args, spec, branch, sha):
     """Dispatches the manual workflow of an iOS target and prints `BUILD_RUN <GitHub run number>`."""
     target = args.target
@@ -3039,9 +3058,9 @@ def ios_build(proj, args, spec, branch, sha):
         die(2, f'BUILD_WORKFLOW_NOT_MANUAL {path}: {found}, and the only trigger an iOS workflow may have is '
                f'workflow_dispatch (by hand), because {IOS_ONLY_PUBLISH} (it spends GitHub\'s macOS minutes). Fix the '
                f'workflow, push it and build again')
-    cmd = ['workflow', 'run', spec['workflow'], '--ref', branch]
-    for k, v in spec['inputs'].items():
-        cmd += ['-f', f'{k}={v}']
+    fields = [word for k, v in spec['inputs'].items() for word in ('-f', f'{k}={v}')]
+    checked_before_launch(proj, args, spec['workflow'], branch, fields)
+    cmd = ['workflow', 'run', spec['workflow'], '--ref', branch, *fields]
     started = time.time()
     p = gh(cmd, proj.top)
     if p.returncode != 0:
@@ -4301,6 +4320,8 @@ def main():
     p = sub.add_parser('build')
     p.add_argument('target')
     p.add_argument('--ref', help='pushed branch to build (default: the recipe\'s ref, else the current branch)')
+    p.add_argument('--launch-args', metavar='ARGS', help='iOS: options for actions-launch, which checks the commit before the '
+                                                         'workflow starts, such as "--check \'npm run typecheck\'"')
     p = sub.add_parser('build-wait')
     p.add_argument('run')
     p.add_argument('--timeout-min', type=int, help='default: the target\'s timeout_min, else 60')

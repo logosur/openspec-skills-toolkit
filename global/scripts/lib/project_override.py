@@ -48,10 +48,19 @@ DIR = os.path.join('.claude', 'toolkit-override')
 RESTRICT, DECLARE, DECIDE, GRANT, GRANT_EACH = 'restrict', 'declare', 'decide', 'grant', 'grant-each'
 # Classes left out of the file-level approval digest: changing such a key never withdraws an approved grant.
 UNBOUND = (DECIDE, GRANT_EACH)
+# The `grant-each` keys that are older than approving entry by entry: only their first entries are kept as a baseline.
+BASELINE_KEYS = ('actions_auto_allowed',)
 MAX_BYTES = 262144
 
 # piece -> project key -> (shape, class, what it means). The one table of what a project may say about itself.
 KEYS = {
+    'actions-launch': {
+        'checks': (dict, DECLARE, 'how each workflow is checked before `actions-launch` starts it: {"<file name>": '
+                                  '{"command": "<runs here>"}} or {"<file name>": {"cloud_suite": "<suite of the recipe>"}}'),
+        'runner_only': (list, GRANT_EACH, 'workflows nothing here can check, launched after the static checks alone once '
+                                          "the machine's owner approved that entry: "
+                                          '[{"workflow": "<file name>", "why": "<reason>"}]'),
+    },
     'agent-model-gate': {
         'exempt': (bool, GRANT, 'the gate does not apply to sessions of this project'),
     },
@@ -263,7 +272,7 @@ def _section_problem(value) -> str:
 
 
 def _entry_problem(entry) -> str:
-    """'' when one entry of `actions_auto_allowed` is well formed, else what is wrong with it (it names the workflow)."""
+    """'' when one entry of a `grant-each` key is well formed, else what is wrong with it (it names the workflow)."""
     if not (isinstance(entry, dict) and isinstance(entry.get('workflow'), str) and entry['workflow'].strip()):
         return 'each entry needs a non-empty "workflow" (a file name) and a "why" that gives the reason'
     for field in ('workflow', 'why'):
@@ -279,7 +288,7 @@ def _entry_problem(entry) -> str:
 
 def _entries(key: str, value):
     """(the well formed entries of a list key, one problem per bad entry). A bad entry voids only itself."""
-    if key != 'actions_auto_allowed':
+    if key not in ('actions_auto_allowed', 'runner_only'):
         return list(value), []
     good, bad = [], []
     for entry in value:
@@ -630,7 +639,8 @@ def entry_split(main: str, piece: str, key: str, path: str, raw: bytes, entries)
     whole = approval.get('sha256') == digest(raw)
     listed = approval.get('entries') if isinstance(approval.get('entries'), dict) else {}
     listed = set(listed.get(key) or []) if isinstance(listed.get(key), list) else set()
-    baseline = _baseline_digests(main, piece, key, path, entries) if entries else set()
+    kept = entries and key in BASELINE_KEYS
+    baseline = _baseline_digests(main, piece, key, path, entries) if kept else set()
     in_force, pending = [], []
     for item in entries:
         mark = entry_digest(item)

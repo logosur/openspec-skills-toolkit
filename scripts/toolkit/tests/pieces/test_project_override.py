@@ -605,6 +605,23 @@ class ApprovalRobustness(Base):
         self.assertEqual([n for n in os.listdir(os.path.dirname(self.approvals_path())) if n.endswith('.tmp')], [])
 
 
+class RunnerOnly(Base):
+    """The workflows a project says only a runner can check: always approved one by one, however old the file looks."""
+
+    def test_an_entry_counts_only_once_approved_even_in_an_old_file(self):
+        path = self.write('actions-launch', {'runner_only': [ENTRY], 'checks': {'a.yml': {'command': 'make a'}}})
+        os.utime(path, (1000, 1000))
+        self.assertEqual(po.get('actions-launch', 'runner_only', self.repo, []), [])
+        self.assertEqual(po.get('actions-launch', 'checks', self.repo), {'a.yml': {'command': 'make a'}})
+        self.assertEqual(po.entries_state('actions-launch', 'runner_only', self.repo)['pending'], [ENTRY])
+        self.assertEqual(self.cli('approve', '--entry', ENTRY['workflow'], '--note', 'test').returncode, 0)
+        self.assertEqual(po.get('actions-launch', 'runner_only', self.repo, []), [ENTRY])
+
+    def test_an_entry_without_a_reason_is_not_an_entry(self):
+        self.write('actions-launch', {'runner_only': [{'workflow': 'a.yml', 'why': 'needed'}, ENTRY]})
+        self.assertEqual(po.entries_state('actions-launch', 'runner_only', self.repo)['pending'], [ENTRY])
+
+
 class Table(unittest.TestCase):
     def test_every_key_has_a_shape_a_class_and_a_meaning(self):
         for piece, keys in po.KEYS.items():

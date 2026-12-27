@@ -1,0 +1,101 @@
+#!/usr/bin/env python3
+"""PreToolUse gate: a GitHub Actions run is started only through ~/.claude/scripts/actions-launch.
+
+Why: a written rule asked every session to check a workflow before launching it, and sessions went on launching what could
+have been checked on the machine. This denies the direct routes; the launcher does the checks itself.
+
+Denied: every launch lib/actions_launch_detect.py identifies in a command line of Bash, Monitor or the app's terminal tool
+(`gh workflow run`, `gh run rerun`, the `/dispatches` and `/rerun` endpoints, also wrapped or inside a script), and the
+tools of a GitHub MCP server that run or rerun a workflow. Also a call to the launcher from a session, or a subagent, that has not
+loaded the GitHub Actions skill (config `skill`; not asked where it is not installed), or with a changed environment
+(HOME, PATH, CLAUDE_*...), which could point it at other checks.
+
+Everything else passes, and so does what cannot be parsed or any error here (state/actions-launch/errors.log): it fails
+closed only for a command it has identified. Denies go to state/actions-launch/gate.log. Config piece `actions-launch`,
+`enabled: false` turns it off. Self-test: `actions-launch-gate --self-test`.
+"""
+import json
+import os
+import re
+import sys
+import traceback
+
+LIB = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'scripts', 'lib')
+MCP_LAUNCH = re.compile(r'^mcp__.+__(?:run_workflow|rerun_\w+|actions_run_trigger)$')
+SHELL_TOOL = re.compile(r'^(?:Bash|Monitor|mcp__.+__run_in_terminal)$')
+FREE = ('doctor', 'log')
+HOW = ('~/.claude/scripts/actions-launch --workflow <fichero> --ref <rama> --mode <build|test|emulator|release|static> '
+       "[-f clave=valor] --check '<comando que lo prueba en esta máquina>'")
+
+
+def verdict(payload, common, detect):
+    """The reason to deny a tool call, or None."""
+    tool, tool_input = payload.get('tool_name'), payload.get('tool_input')
+    if not isinstance(tool, str) or not isinstance(tool_input, dict):
+        return None
+    settings = common.config()
+    if not settings['enabled']:
+        return None
+    skill, launch, launchers = settings['skill'], None, []
+    if MCP_LAUNCH.match(tool):
+        if tool.endswith('actions_run_trigger') and not str(tool_input.get('method')).startswith(('run', 'rerun')):
+            return None
+        launch = tool
+    elif SHELL_TOOL.match(tool) and isinstance(tool_input.get('command'), str):
+        launch, launchers = detect.scan(tool_input['command'], payload.get('cwd'))
+    if launch:
+        load = f'Carga la skill `{skill}` y lánzala' if common.skill_installed(skill) else 'Lánzala'
+        return (f'Lanzamiento directo de GitHub Actions ({launch}): aquí solo se lanza con el lanzador, que antes comprueba el '
+                f'commit en esta máquina. {load} con {HOW}. Si la prueba ya corrió en la nube, `--cloud-run <run>` en lugar de '
+                f'`--check`. `--dry-run` hace todo menos lanzar y `--help` explica el resto.')
+    for call in launchers:
+        if '--help' in call.args or '-h' in call.args or call.args[:1] and call.args[0] in FREE:
+            continue
+        if call.changed:
+            return f'`actions-launch` se llama sin cambiar su entorno, y esta orden cambia {", ".join(call.changed)}. Quítalo y repite.'
+        if common.skill_installed(skill) and not common.loads_skill(common.caller_transcript(payload), skill):
+            return (f'Antes de lanzar GitHub Actions, carga aquí la skill `{skill}` con la herramienta Skill (un subagente carga la '
+                    f'suya), sigue su camino y repite esta orden.')
+    return None
+
+
+def load():
+    sys.path.insert(0, LIB)
+    import actions_launch_common
+    import actions_launch_detect
+    return actions_launch_common, actions_launch_detect
+
+
+def self_test():
+    _common, detect = load()
+    cases = [('gh workflow run a.yml', True), ("bash -c 'gh run rerun 1'", True), ('gh api repos/o/r/dispatches -f a=b', True),
+             ('for i in 1 2; do gh workflow run a.yml; done', True), ('gh run list', False), ('echo gh workflow run a.yml', False),
+             ("cat > d.md <<'E'\ngh workflow run a.yml\nE", False), ('gh workflow run "open', False)]
+    failed = [command for command, launches in cases if bool(detect.find_launch(command, '/')) != launches]
+    for command in failed:
+        print(f'FAIL {command!r}')
+    print(f'actions-launch-gate self-test: {len(cases) - len(failed)} passed, {len(failed)} failed')
+    return 1 if failed else 0
+
+
+def main():
+    common = None
+    try:
+        payload = json.load(sys.stdin)
+        if not isinstance(payload, dict):
+            return
+        common, detect = load()
+        reason = verdict(payload, common, detect)
+        if reason:
+            shown = (payload.get('tool_input') or {}).get('command') or payload.get('tool_name')
+            common.append('gate.log', f'{common.now_iso()} session={payload.get("session_id") or "-"} '
+                                      f'cwd={payload.get("cwd") or "-"} deny={reason[:90]!r} cmd={shown[:200]!r}')
+            print(json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                                     'permissionDecisionReason': reason}}))
+    except Exception:
+        if common:
+            common.append('errors.log', f'{common.now_iso()} {traceback.format_exc().strip().splitlines()[-1]}')
+
+
+if __name__ == '__main__':
+    sys.exit(self_test() if sys.argv[1:] == ['--self-test'] else main())

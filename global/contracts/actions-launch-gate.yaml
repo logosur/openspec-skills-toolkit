@@ -1,0 +1,41 @@
+# The self-made launcher path of a probe's HOME is not known here, so what the gate asks of a call to the launcher is in
+# scripts/toolkit/tests/pieces/test_actions_launch_gate.py.
+piece: actions-launch-gate
+dest: hooks/actions-launch-gate
+kind: hook
+event: PreToolUse
+config: actions-launch
+probes:
+  - name: an unrelated command passes silently
+    stdin: {tool_name: Bash, session_id: probe, tool_input: {command: gh run list}}
+    exit: [0]
+    stdout: empty
+  - name: a launch is denied with a JSON decision that names the launcher
+    stdin: {tool_name: Bash, session_id: probe, tool_input: {command: timeout 9 gh workflow run app.yml}}
+    exit: [0]
+    stdout: json
+    contains: ['"deny"', 'actions-launch']
+  - name: a launch in the terminal of the app is denied
+    stdin: {tool_name: mcp__terminal__run_in_terminal, session_id: probe, tool_input: {command: gh run rerun 1}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: a text that mentions a launch passes
+    stdin: {tool_name: Bash, session_id: probe, tool_input: {command: "cat > doc.md <<'EOF'\ngh workflow run app.yml\nEOF"}}
+    exit: [0]
+    stdout: empty
+  - name: turned off by the config it lets everything pass
+    config_json: {enabled: false}
+    stdin: {tool_name: Bash, session_id: probe, tool_input: {command: gh workflow run app.yml}}
+    exit: [0]
+    stdout: empty
+  - name: a corrupt config keeps the gate on
+    stdin: {tool_name: Bash, session_id: probe, tool_input: {command: gh workflow run app.yml}}
+    corrupt_config: true
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: unparseable stdin fails open
+    stdin_raw: "{not json"
+    exit: [0]
+    stdout: empty
