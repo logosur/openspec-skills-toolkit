@@ -2377,6 +2377,44 @@ class TestIosBuilds(Base):
                          if os.path.isdir(self.state) else [], 'the ledger or a lock was written')
         self.assertFalse(self.claude_calls(), 'claude was called')
 
+    # ---- the launcher that checks the commit first
+    def launcher(self, line, code=0, on=True):
+        folder = os.path.join(self.tmp, 'launcher-home', '.claude', 'scripts')
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, 'actions-launch')
+        with open(path, 'w') as f:
+            f.write(f'#!/bin/sh\nprintf "%s\\n" "$@" > "{self.tmp}/launcher.log"\necho "{line}"\nexit {code}\n')
+        os.chmod(path, 0o755)
+        shutil.copy2(path, os.path.join(folder, 'github-actions-preflight'))
+        with open(os.path.join(self.config, 'actions-launch.json'), 'w') as f:
+            json.dump({'enabled': on}, f)
+        env = dict(self.env, HOME=os.path.join(self.tmp, 'launcher-home'))
+        return lambda *args: self.cli('build', 'ios', *args, cwd=self.proj, env=env)
+
+    def test_an_ios_build_is_checked_by_the_launcher_first(self):
+        self.listing((70, '__NOW__', 'workflow_dispatch'))
+        r = self.launcher('READY ios.yml')('--launch-args', "--check 'make lint'")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        with open(os.path.join(self.tmp, 'launcher.log')) as f:
+            asked = f.read().splitlines()
+        self.assertEqual(asked[:2], ['--check', 'make lint'])
+        for word in ('--dry-run', 'ios.yml', 'main', 'configuration=release'):
+            self.assertIn(word, asked)
+
+    def test_an_ios_build_asks_nobody_while_the_launch_control_is_off(self):
+        self.listing((70, '__NOW__', 'workflow_dispatch'))
+        r = self.launcher('NO SE LANZA', 1, on=False)()
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+    def test_an_ios_build_the_launcher_does_not_clear_is_not_started(self):
+        for line, code in (('NO SE LANZA', 1), ('usage: actions-launch', 0)):
+            with self.subTest(line=line):
+                r = self.launcher(line, code)()
+                self.assertEqual(r.returncode, 6, r.stdout + r.stderr)
+                self.assertIn('BUILD_NOT_CHECKED', r.stdout)
+                self.assertEqual([c for c in self.gh_calls() if c[:2] == ['workflow', 'run']], [])
+        self.assertEqual(self.launcher('READY')('--launch-args', 'doctor').returncode, 2)
+
     # ---- the manual-only reading of a workflow
     def test_the_triggers_of_every_manual_shape_are_workflow_dispatch_alone(self):
         m = self.module()

@@ -207,14 +207,22 @@ def _command_names(rec, name):
 
 def skill_load_after(path, name, floor):
     """Epoch of the newest load of skill `name` in a main transcript later than `floor`, else None.
+    See `skill_loads_after`."""
+    return skill_loads_after(path, [name], floor).get(name)
+
+
+def skill_loads_after(path, names, floor, budget_s=None):
+    """{name: epoch of its newest load} of the skills `names` a main transcript loads later than `floor`.
 
     A load is a `Skill` tool call for `name` whose result came back without error, or the `/name` slash command that
     started or resumed the session. Records of subagents (sidechain) do not count: they do not load the skill into the
     session. The file is read backwards and the scan stops once it is past the floor (with slack), so it costs only
     what was written since the newest update. Records a compaction stamps out of order (its summary) do not end it:
-    see `human_turns.Horizon`. Raises OSError when the file cannot be read and TimeoutError past the budget."""
-    deadline = time.monotonic() + LOAD_SCAN_BUDGET_S
+    see `human_turns.Horizon`. Raises OSError when the file cannot be read and TimeoutError past the budget
+    (`budget_s`, LOAD_SCAN_BUDGET_S by default)."""
+    deadline = time.monotonic() + (LOAD_SCAN_BUDGET_S if budget_s is None else budget_s)
     results = {}   # tool_use_id -> is_error, from the records after the call (read first, backwards)
+    found = {}
     horizon = human_turns.Horizon(floor - LOAD_SCAN_SLACK_S)
     for line in human_turns.iter_lines_reverse(path):
         if time.monotonic() > deadline:
@@ -239,12 +247,16 @@ def skill_load_after(path, name, floor):
             if rec['type'] == 'user' and it.get('type') == 'tool_result' and isinstance(it.get('tool_use_id'), str):
                 results.setdefault(it['tool_use_id'], bool(it.get('is_error')))
             elif (rec['type'] == 'assistant' and it.get('type') == 'tool_use' and it.get('name') == 'Skill'
-                  and isinstance(it.get('input'), dict) and str(it['input'].get('skill') or '').lstrip('/') == name
+                  and isinstance(it.get('input'), dict) and str(it['input'].get('skill') or '').lstrip('/') in names
                   and results.get(it.get('id')) is False and ts is not None and ts > floor):
-                return ts
-        if rec['type'] == 'user' and not rec.get('isMeta') and ts is not None and ts > floor and _command_names(rec, name):
-            return ts
-    return None
+                found.setdefault(str(it['input']['skill']).lstrip('/'), ts)
+        if rec['type'] == 'user' and not rec.get('isMeta') and ts is not None and ts > floor:
+            for name in names:
+                if name not in found and _command_names(rec, name):
+                    found[name] = ts
+        if len(found) == len(set(names)):
+            break
+    return found
 
 
 def transient_cut(recs):

@@ -24,7 +24,7 @@ import json
 import os
 import time
 
-from . import util
+from . import transcripts, util
 
 TAIL_BYTES = 4 << 20       # the most a read takes from a transcript (a cold read, or a gap since the cached one)
 SCAN_BUDGET_S = 2          # a 4 MB window parses in tens of milliseconds; past this the reading is «no data»
@@ -219,6 +219,50 @@ def read(path, budget_s=SCAN_BUDGET_S, max_bytes=TAIL_BYTES):
 
     `ctx_now` is None while the transcript (or the window read of it) has no usable assistant record."""
     return read_info(path, budget_s, max_bytes)[0]
+
+
+def _opens_a_turn(rec):
+    """True for a user record that somebody or something sent: not a tool result, a summary or what the app injects into
+    a turn that goes on (a skill's text, a Stop hook's feedback: meta records with no `origin`)."""
+    if rec.get('type') != 'user' or rec.get('isCompactSummary') is True or (rec.get('isMeta') and not rec.get('origin')):
+        return False
+    return not any(item.get('type') == 'tool_result' for item in transcripts.content_items(rec))
+
+
+def first_turn(path, max_bytes=TAIL_BYTES):
+    """The context at the end of the first turn of a transcript (what a fresh conversation held once it had loaded what it
+    needs), else None while that turn is not over or the file cannot be read. At most `max_bytes` are read from the start:
+    a longer first turn counts with what it held there."""
+    return first_turn_state(path, max_bytes)[0]
+
+
+def first_turn_state(path, max_bytes=TAIL_BYTES):
+    """(`first_turn`, running). `running` is True while that turn is visibly still going: no turn has ended and the
+    newest main-chain assistant record asks for a tool. It tells a measure that does not exist yet from one that cannot
+    be taken (an unreadable file, records that do not say how their turn ended), which gives (None, False)."""
+    ctx, ended, asks_tool, read_bytes = None, False, False, 0
+    try:
+        with open(path, 'rb') as fh:
+            for line in fh:
+                read_bytes += len(line)
+                if read_bytes > max_bytes:
+                    return ctx, False
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict) or rec.get('isSidechain') is True:
+                    continue
+                message = rec.get('message') or {}
+                if rec.get('type') == 'assistant' and message.get('model') != '<synthetic>':
+                    ctx = _usage_tokens(rec) or ctx
+                    ended = message.get('stop_reason') in ('end_turn', 'stop_sequence')
+                    asks_tool = message.get('stop_reason') == 'tool_use'
+                elif ended and ctx is not None and _opens_a_turn(rec):
+                    return ctx, False
+    except (OSError, TypeError):
+        return None, False
+    return (ctx, False) if ended else (None, asks_tool)
 
 
 def compactions_since(info, since):

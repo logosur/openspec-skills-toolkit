@@ -6,7 +6,8 @@ what to do next: the app's clear on `"self"`, or the message that asks a helper 
 (`cliSessionId` null or another id than the marker kept), never on the session's word.
 
 Marker fields (epoch seconds): applied_at, queued_at, cleared_at, picked_up_at, declined_at, not_cleared_at, expired_at,
-error, role, trigger, ctx_before, cli_before, transcript_before, baton_path, baton_sha, ctx_after. With texts carried over
+error, role, trigger, ctx_before, cli_before, transcript_before, baton_path, baton_sha, ctx_after (the context once
+reloaded), ctx_floor (the `ctx_after` of the recycle before). With texts carried over
 for the developer (`recycle_unseen`): unread_path, unread_probes, unread_shown_at, unread_stops.
 
 A recycle with neither a clear nor a pick-up `pickup_deadline_min` after `--apply` fails by itself (`expired_at`, review
@@ -23,7 +24,9 @@ import subprocess
 import sys
 import time
 
-from . import baton, developer, lock as lock_mod, projects, recycle, recycle_unseen, settings, titles, transcripts, util
+from . import (baton, ctxread, developer, lock as lock_mod, projects, recycle, recycle_unseen, settings, titles, transcripts,
+               util)
+from helper_policy import CLOSER, enabled, off_note   # scripts/lib: settings puts it on the path
 
 EXIT_REFUSED = 7
 FRESH_S = 24 * 3600
@@ -91,6 +94,34 @@ def observe(sid, record, now, data=None):
     if changed:
         write_marker(sid, marker)
     return marker
+
+
+def clear_on_record(marker):
+    """True when this recycle happened: its clear was observed (`cleared_at`) or its role text reached the fresh context
+    (`picked_up_at`). A `declined_at` or `error` written on the marker afterwards answers a later signal and undoes
+    neither."""
+    return util.num(marker.get('cleared_at')) is not None or util.num(marker.get('picked_up_at')) is not None
+
+
+def reloaded_ctx(sid, role, marker, record):
+    """The context the session held once it had reloaded after its last recycle, else None (never measured).
+
+    A supervisor's is `ctx_after`, read at its `--picked-up`. A helper confirms nothing: its is what the first turn of the
+    conversation that replaced the cleared one ended with, read once and kept as `ctx_after`. While the newest recycle has
+    no measurement of its own (not cleared yet; refused or expired without a clear) the one of the recycle before still
+    holds (`ctx_floor`)."""
+    measured = util.num(marker.get('ctx_after'))
+    cli, before = (record or {}).get('cliSessionId'), marker.get('cli_before')
+    failed = not clear_on_record(marker) \
+        and any(marker.get(key) for key in ('declined_at', 'error', 'not_cleared_at', 'expired_at'))
+    if measured is None and role in HELPER_ROLES and not failed and before and isinstance(cli, str) and cli \
+            and cli != before:
+        path = transcripts.session_files(cli, record.get('cwd'))[0]
+        measured = ctxread.first_turn(path) if path else None
+        if measured is not None:
+            marker['ctx_after'] = measured
+            write_marker(sid, marker)
+    return measured if measured is not None else util.num(marker.get('ctx_floor'))
 
 
 def expired_unseen(marker, now):
@@ -234,7 +265,8 @@ def cmd_apply(args):
     record = titles.app_records([target]).get(target) or {}
     cli = record.get('cliSessionId') if isinstance(record.get('cliSessionId'), str) else None
     path = transcripts.session_files(cli, record.get('cwd'))[0] if cli else None
-    marker = {'applied_at': now, 'role': role, 'trigger': row['trigger'], 'ctx_before': row['ctx_now'],
+    floor = reloaded_ctx(target, role, recycle.read_marker(target), record)   # before this marker replaces the last one
+    marker = {'applied_at': now, 'role': role, 'trigger': row['trigger'], 'ctx_before': row['ctx_now'], 'ctx_floor': floor,
               'cli_before': cli, 'transcript_before': path, 'baton_path': baton_file, 'baton_sha': sha,
               'lock': lock.get('key'), 'target': target, 'episodes': row['episodes']}
     if role == 'supervisor' and path:
@@ -319,6 +351,8 @@ def helper_text(lock, sid, role):
                 f'Tu estado vive en la cola de preguntas (`~/.claude/scripts/ask-queue`), no en tu conversación. Tu '
                 f'encargo está en la skill de supervisión, reference/f5-decisiones.md, sección «La sesión de preguntas»: '
                 f'léela primero.{rc_note}')
+    if role == CLOSER and not enabled(lock, CLOSER):
+        return f'[rol tras reciclar] Eras la sesión de cierre de la supervisión de {project}. {off_note(lock, CLOSER)}'
     if role == 'closer':
         return (f'[rol tras reciclar] Eres la sesión de cierre de la supervisión de {project} (cerrojo {lock.get("key")}). '
                 f'Tu encargo está en la skill de supervisión, reference/f4b-cierre-de-sesiones.md: léela primero. El vaciado '

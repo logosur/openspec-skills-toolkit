@@ -53,8 +53,9 @@ notes:
     after the API answers again; the task is the net when no watcher runs. session-nudge leaves those API cuts of
     app sessions to them (its own socket message is held by a session in bypass) and only nudges a session without
     an app record, which they cannot see. The same task also names every supervisor that has not reloaded the skill 15 minutes after a change (a paused
-    project's too: the text only reloads, it never resumes) and, with remote_control_always on in the supervision piece
-    (off by default), records which sessions of a supervision have Remote Control with `supervisor-lock rc --report`.
+    project's too: the text only reloads, it never resumes), tells a questions session that expensive resumes wait for the
+    developer's answer (resume-approval; the text names the batches, and the task itself asks nothing) and, with
+    remote_control_always on in the supervision piece (off by default), records which sessions of a supervision have Remote Control with `supervisor-lock rc --report`.
     It never switches Remote Control on, and no scheduled task calls a tool that asks the developer for approval (rule
     scheduled-task-approval of the catalog validator): the supervisor switches it on, told by RCOFF. The installer only writes its prompt: create the
     task in the desktop app every 15 minutes with that prompt, in each account (account-switch arm copies it to the
@@ -70,6 +71,22 @@ notes:
   - >-
     supervisor-lock works without its optional pieces (cloud-tests, routines notify): cloud actions say the provider
     is unavailable and alerts do nothing.
+  - >-
+    While a project has a supervisor, every session of it (whoever opened it, and the supervisor's children in other
+    folders) has to load the skills of `supervised_session_skills` (supervision config piece; by default
+    supervisa-sesiones and multiagente, each only where it is installed) before it works: `supervised-skills-gate` holds
+    its work tools and `supervisor-stop-gate` tells it at its start and at the end of a turn. The questions, closing and
+    reports sessions only need supervisa-sesiones. An empty list turns it off. The supervisor, subagents, headless runs
+    and a project in fallback mode are never held.
+  - >-
+    A closing session (verifies, closes and archives the finished sessions) and a reports session (shows the periodic
+    status report) are optional: `closer_sessions` and `reports_sessions` in the supervision config are `auto` by
+    default, which keeps them off on a low-performance machine (16 GiB of RAM or less, or 8 CPU threads or less:
+    `weak_machine_ram_gib`, `weak_machine_threads`) and on elsewhere; `on` and `off` settle it for every project.
+    `supervisor-lock closer` and `supervisor-lock reports-session` say which one holds and why, and with `on|off --order
+    '<his words>'` they change it for one supervision, only on the developer's order typed in that session. While off,
+    nothing registers, opens, waits for, renames, recycles or wakes one; the supervisor closes the sessions and shows the
+    reports itself.
   - "Deploys are never pre-authorised by default: only deploy_preauthorised in the supervision config says so."
   - >-
     Only with the provider-fallback module installed, handoff-guard, session-nudge and the supervisor library read fresh
@@ -102,11 +119,15 @@ files:
   - {src: global/hooks/cross-project-message-gate, dest: hooks/cross-project-message-gate, mode: "0755"}
   - {src: global/hooks/actions-trigger-gate, dest: hooks/actions-trigger-gate, mode: "0755"}
   - {src: global/hooks/wait-gate, dest: hooks/wait-gate, mode: "0755"}
+  - {src: global/hooks/task-review, dest: hooks/task-review, mode: "0755"}
+  - {src: global/hooks/supervised-skills-gate, dest: hooks/supervised-skills-gate, mode: "0755"}
   - {src: global/scripts/lib/workflow_triggers.py, dest: scripts/lib/workflow_triggers.py, mode: "0755"}
+  - {src: global/scripts/lib/helper_policy.py, dest: scripts/lib/helper_policy.py, mode: "0755"}
   - {src: global/scripts/project-pause, dest: scripts/project-pause, mode: "0755"}
   - {src: global/scripts/session-nudge, dest: scripts/session-nudge, mode: "0755"}
   - {src: global/scripts/resume-approval, dest: scripts/resume-approval, mode: "0755"}
   - {src: global/scripts/lib/resume_cost.py, dest: scripts/lib/resume_cost.py, mode: "0755"}
+  - {src: global/scripts/lib/resume_digest.py, dest: scripts/lib/resume_digest.py, mode: "0755"}
   - {src: global/scripts/lib/resume_calibration.py, dest: scripts/lib/resume_calibration.py, mode: "0755"}
   - {src: global/scripts/lib/resume_ledger.py, dest: scripts/lib/resume_ledger.py, mode: "0755"}
   - {src: global/scripts/lib/resume_batch.py, dest: scripts/lib/resume_batch.py, mode: "0755"}
@@ -128,6 +149,7 @@ files:
   - {src: global/skills/supervisa-sesiones/reference/informes.md, dest: skills/supervisa-sesiones/reference/informes.md}
   - {src: global/skills/supervisa-sesiones/reference/modo-publicar-primero.md, dest: skills/supervisa-sesiones/reference/modo-publicar-primero.md}
   - {src: global/skills/supervisa-sesiones/reference/piezas-opcionales.md, dest: skills/supervisa-sesiones/reference/piezas-opcionales.md}
+  - {src: global/skills/supervisa-sesiones/reference/sesion-supervisada.md, dest: skills/supervisa-sesiones/reference/sesion-supervisada.md}
   - {src: global/skills/supervisa-sesiones/reference/subproyectos.md, dest: skills/supervisa-sesiones/reference/subproyectos.md}
   - {src: global/skills/supervisa-sesiones/reference/subsupervision-consumo.md, dest: skills/supervisa-sesiones/reference/subsupervision-consumo.md}
   - {src: global/skills/supervisa-sesiones/reference/registro-y-cierre.md, dest: skills/supervisa-sesiones/reference/registro-y-cierre.md}

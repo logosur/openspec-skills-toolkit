@@ -159,7 +159,17 @@
         ],
         "as": [
           "global/scripts/heavy-job",
-          "global/hooks/heavy-job-gate"
+          "global/hooks/heavy-job-gate",
+          "global/scripts/actions-launch"
+        ]
+      },
+      {
+        "paths": [
+          "global/scripts/lib/actions_launch_*.py"
+        ],
+        "as": [
+          "global/scripts/actions-launch",
+          "global/hooks/actions-launch-gate"
         ]
       },
       {
@@ -169,6 +179,17 @@
         "as": [
           "global/scripts/heavy-job",
           "global/scripts/project-pause"
+        ]
+      },
+      {
+        "paths": [
+          "global/scripts/lib/helper_policy.py"
+        ],
+        "as": [
+          "global/scripts/supervisor-lock",
+          "global/scripts/account-switch",
+          "global/scripts/project-pause",
+          "global/scripts/session-nudge"
         ]
       },
       {

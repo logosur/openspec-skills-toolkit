@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+"""PreToolUse and UserPromptSubmit gate: a session of a supervised project loads its skills before it works.
+
+Why: a session under a supervisor is governed by the supervision skill, in its own role in it, whoever
+opened it. Nothing told it so, and a rule nobody enforces is not followed. The logic, who is held and who is not, and
+the evidence it keeps are in lib/supervisor/child_skills.py; the Stop and SessionStart sides are in hook.py, behind
+supervisor-stop-gate. Never both for the same event.
+
+PreToolUse: notes a `Skill` call, and denies a work tool while a required skill is missing.
+UserPromptSubmit: notes a typed `/skill`, and adds what is missing to the prompt.
+
+It runs before the tools of every session of the machine, so a session that already passed costs one small file. It
+fails open: any error is logged to hook-errors.log in the supervisor home and the call goes ahead. The config key
+`supervised_session_skills` of the `supervision` piece names the skills; an empty list turns the control off.
+
+Env: SUPERVISED_SKILLS_LIB overrides the path of the supervision package directory (tests).
+"""
+import importlib
+import importlib.util
+import json
+import os
+import sys
+import traceback
+from datetime import datetime
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+LIB = os.environ.get('SUPERVISED_SKILLS_LIB') or os.path.join(os.path.dirname(HERE), 'scripts', 'lib', 'supervisor')
+PACKAGE = '_supervised_skills_gate'
+
+
+def load():
+    """The child_skills module of the supervision package installed next to this hook."""
+    spec = importlib.util.spec_from_file_location(PACKAGE, os.path.join(LIB, '__init__.py'),
+                                                  submodule_search_locations=[LIB])
+    package = importlib.util.module_from_spec(spec)
+    sys.modules[PACKAGE] = package
+    spec.loader.exec_module(package)
+    return importlib.import_module(PACKAGE + '.child_skills')
+
+
+def log_error():
+    """The library may be what failed, so this does not use it."""
+    try:
+        home = os.path.expanduser(os.environ.get('SUPERVISOR_LOCK_HOME', '~/.claude/supervisor'))
+        os.makedirs(home, exist_ok=True)
+        with open(os.path.join(home, 'hook-errors.log'), 'a') as fh:
+            fh.write(f'{datetime.now().astimezone().isoformat(timespec="seconds")} supervised-skills-gate\n'
+                     f'{traceback.format_exc().rstrip()}\n')
+    except OSError:
+        pass
+
+
+def main():
+    try:
+        payload = json.load(sys.stdin)
+        out = load().gate(payload) if isinstance(payload, dict) else ''
+    except Exception:
+        log_error()
+        return
+    if out:
+        print(out)
+
+
+if __name__ == '__main__':
+    main()

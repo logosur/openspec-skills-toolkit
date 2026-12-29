@@ -13,9 +13,11 @@ Every test runs on throwaway sessions:
 Each test writes its observation to `evidence/feasibility.md`: what was done, what the app answered, and the transcript
 and CLI ids before and after. Each ends with the branch it selects. No test touches a real supervisor.
 
-- [ ] 0.1 **Remote Control without a client (H4, B13).** *Partly observed (`evidence/feasibility.md`): a clear with Remote
-  Control on and no client was accepted, and Remote Control reads off afterwards. With a client connected: not observed,
-  not run. Settles: B13 is «client connected» only.*
+- [x] 0.1 **Remote Control without a client (H4, B13).** *Observed (`evidence/feasibility.md`): a clear with Remote
+  Control on is accepted (the probe with no client; production self-clears, whose client state the logs do not keep).
+  Remote Control is off while the cleared session has no process and the app switches it on again when the next one
+  starts. With a client connected: not observed. Settles: B13 is «client connected» only. The record field B13 reads
+  does not mean that (same file, «The flag behind B13»).*
   - Steps: probe P1 (idle) gets Remote Control on, with no client connected. The parent calls clear on P1. Then the
     same with a client connected (the developer's phone or a browser).
   - Then, if the first clear is refused: Remote Control off on P1, clear, Remote Control on. Note the bridge copy's
@@ -32,8 +34,12 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
     - whether its exit starts a turn in the fresh context, and what that turn receives;
     - whether anything else starts a turn.
   - Settles: branch A of D9 (survives and wakes) or branch B (killed, or survives without waking). Record which.
-- [ ] 0.3 **SessionStart on a clear; owner mapping (H1, H2).** *Not observed: no trace of the hook in the probe (a session
-  that owns no lock writes nothing). Settles nothing; the pick-up does not depend on the hook.*
+- [x] 0.3 **SessionStart on a clear; owner mapping (H1, H2).** *Observed (`evidence/feasibility.md`): the hook does not run
+  at the clear but when the next message starts a process, with `source: "startup"`, never `clear`; the CLI session id
+  changes and the app session id stays. Inferred from log order: the app record still held the old `cliSessionId` when
+  the hook ran. Settles: H2 «another value», which the hook branches already match (D15.25, D15.27); H1 «lagging»: the
+  first wake's message carries the pick-up or role text. The 2 s retry was not added: every supervisor start the hook left a
+  trace for resolved its owner without it.*
   - Steps: the probe folder's `.claude/settings.local.json` (never the user-level settings) declares a SessionStart hook
     that appends its stdin payload to a scratch file. The parent clears P3.
   - Record:
@@ -45,8 +51,10 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
     - H2 (source `clear`: the two SR «SessionStart hook gives a recycled …» requirements hold as written; another value: the hook branch matches that value);
     - H1 (records already updated: no change; lagging: the pick-up text also goes in the first wake's message, and
       `local_owner_of` retries once after 2 s for `clear`).
-- [ ] 0.4 **Lock, titles and the skill proof across a clear.** *Not observed beyond the title sync (`titles` proposed no
-  rename after the clears); the probe held no lock.*
+- [x] 0.4 **Lock, titles and the skill proof across a clear.** *Observed on production clears instead of P4
+  (`evidence/feasibility.md`): the lock keeps its owner and mailbox, `status` says `MINE`, recorded titles are unchanged
+  and the fresh context records the skill proof again. The Stop block for a missing proof was never triggered (every
+  supervisor loaded the skill first); only the unit tests cover it. Settles: D1 holds as written.*
   - Steps: in a scratch `SUPERVISOR_HOME`, P4 acquires a test lock (`supervisor-lock acquire`), sets `--skill-seen`, has
     a title. The parent clears P4.
   - Check:
@@ -56,8 +64,10 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
     - the Stop gate, with `skill_seen` set before the clear and the clear recorded as `cleared_at`, blocks P4's next
       turn end until it invokes the skill (D7, «The skill proof»).
   - Settles: D1 holds as written, or the lookups that break are added to task 3.
-- [ ] 0.5 **What a fresh context carries (H5).** *Partly observed: base about 96 800, first turn 112 769. Two skills invoked
-  and one again: not run. Defaults set to 97 000 (D4).*
+- [x] 0.5 **What a fresh context carries (H5).** *Observed on production clears instead of P5 (`evidence/diagnosis.md`,
+  M3): median first call 133 968 tokens over 64 recycles, no skill re-attached, and loading the supervision skill adds a
+  median 7 867. The sequence «two skills, then one again» was not run as written. Settles: base only, then base plus
+  what is invoked; `fresh_base_tokens` and `pickup_tokens` stay as D16 calibrated them.*
   - Steps: P5 invokes two skills, then clears itself. In the fresh context it invokes one of them again. Record the
     context breakdown (the app's context view, or the first assistant record's `usage`) right after the clear and after
     the second invocation.
@@ -207,6 +217,20 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
   - the number of helper wakes that rewrote more than 100 000 tokens.
 
   Accept when the median cold write per helper wake falls below 120 000.
+
+  **Measured 2026-12-29 — not met.** Wake = first response of a questions or closing session after more than 60 min
+  idle; cold write = its cache-write tokens (local usage records).
+
+  | window | wakes | median cold write | over 100 000 |
+  |---|---:|---:|---:|
+  | 48 h before (12-20 to 12-22, recycling off) | 50 | 181 474 | 49 |
+  | 48 h after (12-22 to 12-24) | 71 | 148 504 | 71 |
+  | 12-22 to 12-29 | 142 | 149 809 | 140 |
+
+  In the 48 h after, the median is 157 229 for questions sessions and 126 831 for closing ones; per helper it is below
+  120 000 in 2 of 15 (1 of 16 before). The helpers-only stage lasted a few hours, not 48: `supervisor` was added the
+  same evening. Missing: a median below 120 000. From 12-22 evening on, 12 of 19 helper recycles were declined (mostly:
+  Remote Control on, instructions still pending for the developer, or a cold wake that cost more than it saved).
 - [ ] 9.2 [prod-verify] **Supervisors.** Add `supervisor`. Over the next account rotation and 48 hours, compare against
   `evidence/diagnosis.md` M2:
   - the cold-write tokens in the 40 minutes after the rotation;
@@ -215,9 +239,15 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
   - every `PICKUP-FAILED`.
 
   Accept when no pick-up failed, and the mean supervisor context per call is at least 25 % below the 48 hours before.
-- [ ] 9.3 [prod-verify] **Calibration.** If 9.2 shows the fresh context after pick-up more than 20 % above
+- [x] 9.3 [prod-verify] **Calibration.** If 9.2 shows the fresh context after pick-up more than 20 % above
   `fresh_base_tokens + pickup_tokens`, or 0.7 found a cache lifetime other than 60 minutes, update the defaults and
   record the decision in `design.md` (new D-entry with the numbers).
+
+  **Done on 2026-12-29.** The 15 confirmed supervisor pick-ups report a context of 167 136 to 281 942 (median 194 240),
+  all more than 20 % above `fresh_base_tokens + pickup_tokens` = 117 000; the first call alone, before the pick-up, has a
+  median of 134 728 (15 % above). Questions sessions once reloaded have a median of 156 364 against 100 000 (4 samples;
+  their first call, 136 655). New defaults and their derivation in `design.md` D16. Task 0.7's cache lifetime (1 hour)
+  asks for no change.
 - [ ] 9.4 Archive the change (`/archiva-tarea session-recycling`).
 
 ## 10. Review fixes (independent review of 2026-12-05, verdict «not fit»)

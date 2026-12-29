@@ -51,11 +51,16 @@ DEFAULTS = {
     'all_idle_backoff_max_min': 120,
     'nowake_min': 20,
     'skill_reload_after_min': 15,
+    'skill_quiet_min': 0,
     'brief_notes_root': '',
     'app_sessions_dir': '~/.config/Claude/claude-code-sessions',
     'questions_session_titles': ['sesión de preguntas', 'preguntas de la supervisión', 'buzón de preguntas'],
     'questions_session_title': 'Sesión de preguntas de {project}',
     'closer_session_titles': ['cierre de sesiones de'],
+    'closer_sessions': 'auto',      # read by lib/helper_policy.py, with the next three
+    'reports_sessions': 'auto',
+    'weak_machine_ram_gib': 16,
+    'weak_machine_threads': 8,
     'supervisor_session_title': 'Supervisora de {project}',
     'closer_session_title': 'Cierre de sesiones de {project}',
     'worker_session_title': '{project} · {task}',
@@ -89,8 +94,8 @@ DEFAULTS = {
     'recycle': {
         'enabled': False,
         'roles': ['questions', 'closer', 'supervisor'],
-        'fresh_base_tokens': 97000,
-        'pickup_tokens': {'supervisor': 20000, 'questions': 3000, 'closer': 3000, 'child': 10000},
+        'fresh_base_tokens': 135000,
+        'pickup_tokens': {'supervisor': 60000, 'questions': 20000, 'closer': 3000, 'child': 10000},
         'min_saving_tokens': {'supervisor': 40000, 'questions': 30000, 'closer': 30000, 'child': 40000},
         'cache_ttl_min': 60,
         'helper_idle_min': 60,
@@ -130,6 +135,7 @@ DEFAULTS = {
         'auto_adopt': True,
         'wake_supervisor_without_session': False,
         'full_tokens': 130000,
+        'full_growth_tokens': 40000,
         'max_chars': 6000,
         'max_items': 8,
         'objective_max_chars': 240,
@@ -137,6 +143,8 @@ DEFAULTS = {
         'section_max_chars': 4000,
         'keep_days': 14,
     },
+    # what a session under a supervisor has to load before it works (child_skills); an empty list turns it off
+    'supervised_session_skills': ['supervisa-sesiones', 'multiagente'],
 }
 # The task watchdog (specs session-wait-watchdog and machine-queue-fairness). Kept apart from DEFAULTS because a wrong
 # value of these is reported on stderr (`_checked`), where load_checked drops it without a word.
@@ -155,6 +163,10 @@ WATCHDOG_DEFAULTS = {
     'slot_streak_decision_min': 120,
     'slot_decision_renew_min': 120,
     'streak_gap_s': 120,
+    'stall_window_min': 15,
+    'stall_wait_share': 0.6,
+    'task_review_min': 15,
+    'task_review_grace_min': 10,
 }
 CONFIG = _load_config('supervision', DEFAULTS)
 _RAW_CONFIG = _load_raw('supervision')
@@ -166,6 +178,10 @@ def _watchdog_ok(key, value):
         return isinstance(value, bool)
     if isinstance(default, list):
         return isinstance(value, list) and all(isinstance(v, str) and v.strip() for v in value)
+    if key.endswith('_share') and isinstance(value, (int, float)) and value > 1:
+        return False                        # a share of a window: more than all of it could never be reached
+    if key == 'task_review_min' and value == 0 and not isinstance(value, bool):
+        return True                         # the review is off
     return (isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value > 0
             and (not isinstance(default, int) or float(value).is_integer()))
 
@@ -198,6 +214,10 @@ QUEUED_EXIT_RENEW_MIN = watchdog_value('queued_exit_renew_min')
 SLOT_STREAK_DECISION_MIN = watchdog_value('slot_streak_decision_min')
 SLOT_DECISION_RENEW_MIN = watchdog_value('slot_decision_renew_min')
 STREAK_GAP_S = watchdog_value('streak_gap_s')
+STALL_WINDOW_MIN = watchdog_value('stall_window_min')
+STALL_WAIT_SHARE = watchdog_value('stall_wait_share')
+TASK_REVIEW_MIN = watchdog_value('task_review_min')
+TASK_REVIEW_GRACE_MIN = watchdog_value('task_review_grace_min')
 
 
 def max_bound_min(cwd=None):
@@ -219,6 +239,8 @@ def max_canonical_bound_min(cwd=None):
     own = value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else WAIT_MAX_CANONICAL_BOUND_MIN
     return max(own, max_bound_min(cwd))
 
+
+SUPERVISED_SESSION_SKILLS = tuple(CONFIG['supervised_session_skills'])   # see child_skills
 # markers of automatic messages (the first one also tells an automatic turn from the developer's)
 ACCOUNT_SWITCH_MARKER = CONFIG['account_switch_marker']
 REVIVE_MARKER = CONFIG['supervisor_revive_marker']
@@ -249,6 +271,9 @@ NOWAKE_MIN = _positive('nowake_min')
 # minutes a supervisor may go on without reloading the skill after a change before `revive` names it (`skill` reason),
 # paused projects included
 SKILL_RELOAD_AFTER_MIN = _positive('skill_reload_after_min')
+# minutes a change must stay without a newer one before a live supervisor is asked to reload the skill, so a file edited
+# several times in a row costs one reload; 0 (the default) asks at once. Keep it below `skill_reload_after_min`.
+SKILL_QUIET_MIN = max(0, CONFIG['skill_quiet_min']) if math.isfinite(CONFIG['skill_quiet_min']) else 0
 # the sessions a transient API error cut: at most this many are woken per `revive` run (the newest cuts first, the
 # rest in the next run), and only cuts younger than this many hours (an older entry of revive.json is forgotten)
 APIERR_MAX_WAKES_PER_RUN = max(1, int(_positive('apierr_max_wakes_per_run')))
@@ -455,7 +480,8 @@ def _valid_reports(raw):
     bounds = {'poll_s': (5, 3600), 'generate_grace_min': (1, 720), 'deliver_grace_min': (1, 1440),
               'notify_after_min': (1, 2880), 'retry_min': (1, 1440), 'max_attempts': (1, 20),
               'no_reports_grace_min': (0, 1440), 'declined_wait_min': (0, 10080), 'full_tokens': (1000, 10 ** 7),
-              'max_chars': (500, 100000), 'max_items': (1, 100), 'objective_max_chars': (20, 5000),
+              'full_growth_tokens': (1000, 10 ** 7), 'max_chars': (500, 100000), 'max_items': (1, 100),
+              'objective_max_chars': (20, 5000),
               'section_timeout_s': (1, 3600), 'section_max_chars': (100, 100000), 'keep_days': (1, 3650)}
     for key, (low, high) in bounds.items():
         value = raw.get(key)

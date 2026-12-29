@@ -1,0 +1,22 @@
+{
+  "enabled": false,
+  "skill": "expert-ci-cd-github-actions",
+  "preflight": "~/.claude/scripts/github-actions-preflight",
+  "check_timeout_min": 90,
+  "check_valid_h": 24,
+  "find_run_s": 60,
+  "transient_patterns": [
+    "runner has received a shutdown signal",
+    "lost communication with the server",
+    "runner .*(?:went offline|not acquired)",
+    "ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENOTFOUND",
+    "connection (?:reset|refused|timed out)",
+    "could not resolve host",
+    "temporary failure in name resolution",
+    "TLS handshake timeout",
+    "(?:HTTP|status|error)[^\\n]{0,20}\\b(?:429|50[0234])\\b",
+    "\\b50[234] (?:bad gateway|service unavailable|gateway time-?out)",
+    "rate limit exceeded",
+    "no space left on device"
+  ]
+}

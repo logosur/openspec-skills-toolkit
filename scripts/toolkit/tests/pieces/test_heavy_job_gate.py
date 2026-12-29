@@ -230,6 +230,51 @@ class MemoryWaitInSlotTest(GateHelpers, unittest.TestCase):
                                       'python serve.py'))
 
 
+class TimedRunTest(GateHelpers, unittest.TestCase):
+    """`timeout N` around `heavy-job run` counts the queue too, so the job can die before it starts: denied, also when
+    a script asks for the slot, unless the run says what it does with the queue."""
+
+    SCRIPT = ('#!/usr/bin/env bash\ncase "${1:-}" in\n  capture)\n    if [ -z "${HEAVY_JOB_SLOT:-}" ]; then\n'
+              '      exec "$HOME/.claude/scripts/heavy-job" run --kind e2e --label demo -- bash "$0" capture "$2"\n'
+              '    fi\n    ;;\n  list|show)\n    ls out\n    ;;\nesac\n')
+
+    def script(self, text=None):
+        path = os.path.join(self.state, 'capture.sh')
+        with open(path, 'w') as handle:
+            handle.write(text or self.SCRIPT)
+        return path
+
+    def test_a_timeout_around_the_run_is_denied_naming_where_it_goes(self):
+        for command in ('timeout 900 heavy-job run --kind e2e -- make e2e',
+                        'cd /x && nohup timeout -k 5 15m ~/.claude/scripts/heavy-job run --kind tests -- pytest &',
+                        "timeout 900 bash -c 'cd /x; heavy-job run --kind tests -- pytest'"):
+            with self.subTest(command=command):
+                reason = self.assert_denied(self.bash(command))
+                for word in ('-- timeout <s>', '--max-wait', '--detach', 'heavy-job wait <id> --timeout'):
+                    self.assertIn(word, reason)
+        self.assertIn('kind=timed-run', self.read_log('decisions.log'))
+
+    def test_a_script_that_asks_for_the_slot_is_read(self):
+        path = self.script()
+        self.assertIn('capture.sh', self.assert_denied(self.bash(f'A=1 timeout 900 bash {path} capture x 2>&1 | tail -3')))
+        self.assertIn('timeout 60', self.assert_denied(self.bash(
+            'bash ' + self.script('timeout 60 heavy-job run --kind e2e -- make e2e\n'))))
+
+    def test_legitimate_timeouts_are_allowed(self):
+        path = self.script()
+        for command in ('heavy-job run --kind e2e -- timeout 900 make e2e',
+                        'timeout 900 heavy-job run --max-wait 300 --kind e2e -- make e2e',
+                        'timeout 900 heavy-job run --max-wait=300 --kind e2e -- make e2e',
+                        'timeout 900 heavy-job run --no-wait --kind e2e -- make e2e',
+                        'timeout 60 heavy-job run --detach --kind e2e -- make e2e',
+                        'timeout 600 heavy-job wait 20261201-101500-a1b2c3 --timeout 590',
+                        'timeout 60 heavy-job status', f'bash {path} capture x', f'timeout 60 bash {path} list',
+                        f'timeout 60 bash {path} "$MODE"', f'heavy-job run --kind e2e -- timeout 900 bash {path} capture x',
+                        'timeout 60 grep -n "heavy-job run" notes.txt'):
+            with self.subTest(command=command):
+                self.assert_allowed(self.bash(command))
+
+
 class StackStartTest(GateHelpers, unittest.TestCase):
     """With `stack_admission` on a bare container start is denied with the wrapped form; off it is not touched."""
 

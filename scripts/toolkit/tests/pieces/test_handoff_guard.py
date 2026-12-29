@@ -382,6 +382,14 @@ class RulesChangedTests(Sandbox):
         self.touch_rule('desatencion-sin-preguntas.md', time.time() - 50)
         self.assertEqual(self.stop(mod, self.session(mod), 'Todo hecho.'), '')
 
+    def test_a_subagent_compaction_does_not_count_as_the_session_reading_the_rules(self):
+        mod = self.module()
+        sid = self.session(mod)
+        self.touch_rule('custom-rule.md', time.time() + 5)
+        mod.hook_decide(json.dumps({'hook_event_name': 'SessionStart', 'session_id': sid, 'source': 'compact',
+                                    'agent_id': 'a0123456789abcdef', 'agent_type': 'general-purpose'}))
+        self.assertTrue(self.blocked(self.stop(mod, sid, 'Todo hecho.')))
+
     def test_a_session_unknown_to_the_guard_is_not_blocked(self):
         mod = self.module()
         sid = self.session()  # no SessionStart, no transcript: the start is unknown, so nothing can have changed since

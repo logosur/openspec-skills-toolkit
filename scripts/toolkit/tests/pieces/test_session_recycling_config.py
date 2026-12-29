@@ -26,6 +26,12 @@ class ConfigTest(unittest.TestCase):
             shipped = json.load(handle)['recycle']
         self.assertEqual(shipped, settings.DEFAULTS['recycle'])
 
+    def test_the_estimate_of_a_fresh_context_is_the_measured_one(self):
+        # design D16: supervisors reloaded at 194 240 and questions sessions at 156 364 (medians)
+        c = settings.recycle_config({})
+        fresh = {role: c['fresh_base_tokens'] + extra for role, extra in c['pickup_tokens'].items()}
+        self.assertEqual(fresh, {'supervisor': 195000, 'questions': 155000, 'closer': 138000, 'child': 145000})
+
     def test_a_wrong_enabled_is_off(self):
         for bad in ('yes', 1, None, [], {}, 'true'):
             self.assertIs(settings.recycle_config({'enabled': bad})['enabled'], False, bad)

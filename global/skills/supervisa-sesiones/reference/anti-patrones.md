@@ -45,7 +45,8 @@
     proyecto.
 22. Mandar `/cierra-sesion` sin turno de escritura, a dos sesiones de la misma rama, o sin decir que el mensaje no
     autoriza nada.
-23. Hacer el cierre tú mientras vive la sesión de cierre, o dejar la supervisión sin ella pudiendo abrirla.
+23. Hacer el cierre tú mientras vive la sesión de cierre; o, con `CLOSER OFF`, abrirla, pedirla, esperarla o activarla
+    sin una orden del desarrollador escrita en tu sesión, y dejar F4b sin hacer porque «no hay sesión de cierre».
 
 ## Preguntas y decisiones
 
@@ -86,7 +87,9 @@
 44. Lanzar trabajo sin plazo en **Trabajo en vuelo**, o esperar sin límite a una sesión, un subagente o una CI.
 45. Dar un cuelgue por perdido sin recorrer la escalera, o enterrar un `STALLED` en el informe.
 46. Informar de una espera con trabajo autorizado que no depende de ella, o pasar mucho rato sin un parte con pruebas.
-47. Llamar «en marcha» a un trabajo que está en una cola.
+47. Llamar «en marcha» a un trabajo que está en una cola, o a un ayudante sin mirar cuándo avanzó por última vez
+    (`supervisor-lock waits --agents`). Dar por revisada una tarea en segundo plano porque hay actividad o ficheros
+    nuevos, o revisar tú el ayudante de otra sesión en lugar de pedírselo a ella.
 48. Quedarse de guardia con trabajo autorizado del alcance, o soltar el cerrojo al acabar un ciclo sin que el
     desarrollador lo pida.
 49. Tratar un mensaje del desarrollador como una nota cuando pide trabajo.

@@ -9,6 +9,16 @@
           "timeout": 10
         }
       ]
+    },
+    {
+      "matcher": "Bash|Monitor|mcp__.*__(run_in_terminal|run_workflow|rerun_.*|actions_run_trigger)",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "python3 ~/.claude/hooks/actions-launch-gate",
+          "timeout": 10
+        }
+      ]
     }
   ],
   "SessionStart": [

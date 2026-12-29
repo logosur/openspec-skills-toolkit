@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""port-lease: fixed, machine-wide local dev ports, one lease per project.
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+__doc__ = """port-lease: fixed, machine-wide local dev ports, one lease per project.
 
 Why: every Compose/dev-server project used to publish the usual ports (3000, 3001, 3306, 6379, 8080...).
 Two projects, or a project and a worktree of itself, then fight for them, and the gate of a project

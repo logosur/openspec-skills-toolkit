@@ -119,6 +119,18 @@ class SessionStartTest(HookBase):
         self.put_marker(applied_at=time.time() - 120, role='supervisor', trigger='T7', cli_before='cli-sup',
                         baton_path=os.path.join(self.folder, 'BATON-supervisor.md'), **extra)
 
+    def test_a_subagent_of_the_supervisor_gets_no_instructions(self):
+        # what the CLI sends when it compacts a subagent: the parent's session id plus agent_id and agent_type
+        subagent = {'agent_id': 'a0123456789abcdef', 'agent_type': 'general-purpose'}
+        for source in ('compact', 'resume', 'startup', 'clear'):
+            self.assertEqual(self.hook('SessionStart', source=source, **subagent), {}, source)
+        self.fresh_marker()
+        self.assertEqual(self.hook('SessionStart', source='clear', **subagent), {})
+        self.assertIn('BATON-supervisor.md', self.start('clear'))             # the main session still gets it
+        # a main session started with `--agent` carries agent_type alone
+        self.assertIn('BATON-supervisor.md',
+                      json.dumps(self.hook('SessionStart', source='clear', agent_type='general-purpose')))
+
     def test_a_clear_with_a_fresh_marker_gets_the_pickup_order(self):
         self.fresh_marker()
         text = self.start('clear')

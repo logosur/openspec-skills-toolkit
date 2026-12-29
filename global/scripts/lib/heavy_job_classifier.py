@@ -509,6 +509,8 @@ _LOOPS = []       # one flag per open loop: True when it counts (see `_loop_coun
 _COLLECT = None   # list: light test runs (runner, {path: test files}) found by `light_test_files`
 _FIND_APP = False  # True while `find_app_build` runs: only an app-build verdict stops the walk
 _FIND_STACK = False  # True while `find_stack_start` runs: only a stack verdict stops the walk, and container starts are seen
+_FIND_TIMED = False  # True while `find_timed_run` runs: only a `timeout` around `heavy-job run|hold` is looked for
+_TIMED = None     # the duration of the `timeout` around the text being walked by `find_timed_run`
 _RESOLVE = 0      # depth of the package.json / Makefile resolutions in progress
 _RECIPE_FORMS = {}     # id of a recipe's list -> (the list, its comparable forms)
 _RECIPES = {}     # directory -> its cloud recipe's local commands (argv lists), cached for one process
@@ -710,12 +712,10 @@ def _runs_heavy_job(text, depth=0):
     return False
 
 
-def _script_check(path_arg, via_shell, depth, outside):
-    """The verdict on a shell script the command executes, judged by its own commands, or None. Read only when it is
-    a regular file of at most SCRIPT_MAX_BYTES, text, and a shell runs it (`bash x`, or a shell shebang, or no
-    shebang at all); a script that really runs `heavy-job run|hold` gates itself and is not judged."""
-    global _VARS
-    if depth >= MAX_DEPTH or not path_arg:
+def _read_script(path_arg, via_shell):
+    """(path, text) of a shell script the command executes, or None. Read only when it is a regular file of at most
+    SCRIPT_MAX_BYTES, text, and a shell runs it (`bash x`, or a shell shebang, or no shebang at all)."""
+    if not path_arg:
         return None
     if not via_shell and '/' not in path_arg:
         return None             # a program found in PATH, not a script named by the command
@@ -734,7 +734,17 @@ def _script_check(path_arg, via_shell, depth, outside):
         return None
     if data.startswith(b'#!') and not SHELL_SHEBANG_RE.match(data) and not via_shell:
         return None
-    text = data.decode('utf-8', 'replace')
+    return path, data.decode('utf-8', 'replace')
+
+
+def _script_check(path_arg, via_shell, depth, outside):
+    """The verdict on a shell script the command executes, judged by its own commands, or None (see `_read_script`); a
+    script that really runs `heavy-job run|hold` gates itself and is not judged."""
+    global _VARS
+    script = _read_script(path_arg, via_shell) if depth < MAX_DEPTH else None
+    if not script:
+        return None
+    path, text = script
     if _runs_heavy_job(text) and not _FIND_APP:
         return None
     saved = _VARS
@@ -746,6 +756,104 @@ def _script_check(path_arg, via_shell, depth, outside):
     if hit:
         return (hit[0], f'el script {_base(path)} corre {hit[1]}')
     return None
+
+
+CASE_ONE_RE = re.compile(r'^[ \t]*case\s+"?\$(?:1|\{1(?::?-[^}]*)?\})"?\s+in\b[ \t]*\n', re.M)
+CASE_ARM_RE = re.compile(r'^\s*\(?([^()\s;]+(?:\s*\|\s*[^()\s;]+)*)\)(.*)$', re.S)
+
+
+def _chosen_arm(text, args):
+    """The script text with every `case "$1" in … esac` reduced to the arm its first argument picks, so that a script
+    with subcommands is judged by the one being run. An argument that is not literal picks none."""
+    first = _expand_vars(args[0]) if args else ''
+    out, at = '', 0
+    while True:
+        m = CASE_ONE_RE.search(text, at)
+        if not m:
+            return out + text[at:]
+        depth, arm, arms, end = 1, '', [], len(text)
+        pos = m.end()
+        for line in text[m.end():].splitlines(True):
+            pos += len(line)
+            words = line.split('#')[0]
+            depth += len(re.findall(r'(?<![\w-])case\s.*?\sin(?!\w)', words)) - len(re.findall(r'(?<![\w-])esac(?![\w-])', words))
+            if depth <= 0:
+                end = pos
+                break
+            if depth == 1 and re.search(r';;&?|;&', words) and not words.strip().startswith('esac'):
+                arms.append(arm + words[:re.search(r';;&?|;&', words).start()])
+                arm = ''
+            else:
+                arm += line
+        arms.append(arm)
+        out += text[at:m.start()]
+        for body in arms:
+            head = CASE_ARM_RE.match(body)
+            if head and first is not None and any(fnmatch.fnmatchcase(first, p.strip().strip('"\''))
+                                                  for p in head.group(1).split('|')):
+                out += head.group(2) + '\n'
+                break
+        at = end
+
+
+def _timed_run(argv, depth):
+    """('timeout', reason) when this simple command puts `heavy-job run|hold` under a `timeout`, whose clock then also
+    counts the queue; else None. A run that says what it does with the queue (`--max-wait`, `--no-wait`, `--detach`)
+    and whatever already runs inside a slot are fine."""
+    global _TIMED, _VARS
+    saved, via_shell = (_TIMED, _VARS), False
+    try:
+        for _ in range(40):
+            argv = _strip_leading([str(a) for a in argv])
+            if not argv or depth > MAX_DEPTH:
+                return None
+            prog, args = _base(argv[0]), argv[1:]
+            if prog == 'heavy-job':
+                options = args[:args.index('--')] if '--' in args else args
+                if not _TIMED or args[:1] not in (['run'], ['hold']) \
+                        or any(o.split('=')[0] in ('--max-wait', '--no-wait', '--detach', '--help', '-h') for o in options):
+                    return None
+                return 'timeout', f'`timeout {_TIMED}` por fuera de `heavy-job {args[0]}`'
+            if prog == 'timeout' and _TIMED is None:
+                rest = _skip_opts(args, {'-s', '--signal', '-k', '--kill-after'})
+                if rest and not re.fullmatch(r'0+(\.0*)?[smhd]?', rest[0]):
+                    _TIMED = rest[0]
+            step = _wrapper_step(prog, args)
+            if step is None:
+                step = _interpreter_step(prog, args)
+                via_shell = step is not None and step[0] == 'argv' and prog in SHELLS
+                if step is not None and step[0] == 'argv' and not via_shell:
+                    return None             # a Python, Node or PHP program: its text is not shell
+            if step is None:
+                script = _read_script(argv[0], via_shell)
+                if not script:
+                    return None
+                _VARS = {}
+                hit = classify_command(_chosen_arm(script[1], args), depth + 1)
+                return hit and ('timeout', f'el script {_base(script[0])}: {hit[1]}')
+            if step[0] == 'cmd':
+                return classify_command(step[1], depth + 1)
+            if step[0] not in ('argv', 'batch'):
+                return None
+            argv = step[1]
+            if len(argv) == 1 and re.search(r'\s', argv[0]):
+                return classify_command(argv[0], depth + 1)
+        return None
+    finally:
+        _TIMED, _VARS = saved
+
+
+def find_timed_run(command, cwd=None):
+    """('timeout', reason) when a line runs `timeout N … heavy-job run|hold …`, directly or through a script it calls:
+    the N seconds include the time in the queue, so the job can be killed before it ever starts. heavy-job-gate denies
+    it and names where the limit belongs."""
+    global _FIND_TIMED, _TIMED, _VARS
+    saved = (_FIND_TIMED, _TIMED, _VARS)
+    _FIND_TIMED, _TIMED, _VARS = True, None, {}
+    try:
+        return classify_command(command, 0, False, cwd)
+    finally:
+        _FIND_TIMED, _TIMED, _VARS = saved
 
 
 def _find_recipe(start):
@@ -1351,7 +1459,7 @@ def classify_command(command, _depth=0, _outside=False, cwd=None):
                     if expanded is not None and not name.endswith('+') and '[' not in name:
                         _VARS[name] = expanded
                 continue
-            result = classify_argv(argv, _depth, _outside)
+            result = _timed_run(argv, _depth) if _FIND_TIMED else classify_argv(argv, _depth, _outside)
             if result and ((not _FIND_APP and not _FIND_STACK) or (_FIND_APP and result[0] == APP_BUILD)
                            or (_FIND_STACK and result[0] == STACK)):
                 return result

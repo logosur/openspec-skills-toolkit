@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""Show and manage the leases of ddev-name-guard (the file `ddev-name-guard` next to this one).
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+__doc__ = """Show and manage the leases of ddev-name-guard (the file `ddev-name-guard` next to this one).
 
   ddev-name-lease list            every lease: name, owner directory, since, state
   ddev-name-lease release NAME    free a name whose owner directory is abandoned

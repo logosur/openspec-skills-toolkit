@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""account-switch: make switching the Claude account (or organization) in the desktop app transparent.
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+__doc__ = """account-switch: make switching the Claude account (or organization) in the desktop app transparent.
 
 When an account runs out of usage and the developer switches to another one in the app, the sessions the old account
 stopped stay stopped, and the CLI and the routines stay logged into the old organization. This script notices the
@@ -9,7 +12,8 @@ and its time windows come from the `supervision` piece, so they always equal the
 
 What happens on a switch (claude-sessions-sync calls `detect` on every pass; it costs no tokens):
   1. `detect` sees the app's account/organization change and writes an event with the sessions that the old
-     account left stopped: ~/.claude/state/account-switch/event.json.
+     account left stopped: ~/.claude/state/account-switch/event.json. A session counts when it moved within LOOKBACK,
+     or when its last answer is a limit error at most CUT_LOOKBACK old: a weekly limit cuts days before the switch.
   2. `on-switch` (started by `detect`) checks the CLI login and the routines token against the new
      organization. If either is elsewhere, a terminal opens by itself with `account-switch login`: he only
      authorizes in his Chrome and pastes the code.
@@ -240,6 +244,7 @@ API = "https://api.anthropic.com"
 
 MARKER = _SWITCH["account_switch_marker"]   # cross-project-message-gate lets a resume message with it through
 LOOKBACK = 6 * 3600            # a session counts as stopped by the old account if it moved this recently
+CUT_LOOKBACK = 7 * 24 * 3600   # one left on a limit error counts for the longest usage window, the weekly one
 # A quiet, unreleased lock still supervises this long (STALE_LOCK_SUPERVISED_S in lib/supervisor/lock.py, repeated here
 # because this script works without the supervision module): the window in which its questions session still matters.
 MAILBOX_LOOKBACK = 24 * 3600
@@ -491,7 +496,7 @@ def holds_claim(event, sid):
 
 def claim_start(event):
     """When the claim's window starts: the later of `claimed_at` and `claim_renewed_at`. `mine` renews while sessions
-    wait for memory (D7); it never rewrites `claimed_at`, which the audit and the Remote Control loop read as it was."""
+    wait for memory (D7); it never rewrites `claimed_at`, which the Remote Control loop reads as it was."""
     renewed = event.get("claim_renewed_at")
     if not isinstance(renewed, (int, float)) or isinstance(renewed, bool) or renewed > now():
         renewed = 0   # a value that is not a past time renews nothing
@@ -530,6 +535,18 @@ def stop_kind(entries):
     if any(e.get("type") == "user" for e in after):
         return "soft"   # tool results or notifications nobody answered: the turn was cut
     return None
+
+
+def cut_by_limit(rec):
+    """True when the session's last answer is a limit error at most CUT_LOOKBACK old: nothing has moved it since, so it
+    is still stopped, however long before the switch that was."""
+    if now() - (rec.get("lastActivityAt") or 0) / 1000 > CUT_LOOKBACK:   # the cheap test first: no transcript is read
+        return False
+    entries = transcript_tail(rec["cliSessionId"])
+    if stop_kind(entries) != "hard":
+        return False
+    at = _iso_epoch(next(e for e in reversed(entries) if e.get("type") == "assistant").get("timestamp") or "")
+    return at is not None and now() - at <= CUT_LOOKBACK
 
 
 _PAUSE = []
@@ -596,6 +613,20 @@ def mailbox_ids():
     """The questions sessions (`mailbox`, a local session id) of the locks within MAILBOX_LOOKBACK."""
     return {lock["mailbox"] for lock in supervisor_locks()
             if isinstance(lock.get("mailbox"), str) and lock["mailbox"] and beat_within(lock, MAILBOX_LOOKBACK)}
+
+
+def retired_helpers():
+    """The closing and reports sessions left over where those roles are off (lib/helper_policy.py: a low-performance
+    machine, the config or the developer's order). Nothing resumes them after a switch, in any kind: their supervisor archives them.
+    Empty without the supervision module."""
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib")
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from helper_policy import retired_ids
+        return retired_ids(supervisor_locks())
+    except Exception:
+        return set()
 
 
 ANY_SCOPE = object()   # a session of a lock with no scope field (a repository without subprojects): nothing to filter by
@@ -675,6 +706,7 @@ def stopped_sessions(folder, own_session=None):
     roles = lock_roles()
     mailboxes = mailbox_ids()
     scopes = lock_scopes()
+    retired = retired_helpers()
     queue = None
     for path in glob.glob(os.path.join(folder, "local_*.json")):
         rec = load(path, {})
@@ -682,12 +714,14 @@ def stopped_sessions(folder, own_session=None):
             continue
         if is_scheduled_run(rec):
             continue  # a run of an app scheduled task cut by the limit is not work; its timer recreates it
+        if rec.get("sessionId") in retired:
+            continue
         role = roles.get(rec.get("sessionId"))
         asked = []   # unanswered questions of a questions session; an owner or closer keeps its own handling
         if not role and rec.get("sessionId") in mailboxes:
             queue = queue_items() if queue is None else queue
             asked = asked_ids(queue, rec, scopes.get(rec.get("sessionId"), ANY_SCOPE))
-        quiet = now() - (rec.get("lastActivityAt") or 0) / 1000 > LOOKBACK
+        quiet = now() - (rec.get("lastActivityAt") or 0) / 1000 > LOOKBACK and not cut_by_limit(rec)
         if quiet and not role and not asked:
             continue  # a supervisor on guard may be quiet for hours: its lock heartbeat says it is alive
         paused = paused_project(rec.get("cwd"))
@@ -748,7 +782,7 @@ def refresh_tasks(event, own_cli=None):
     torn = torn_down_sessions()
     if not torn:
         return False
-    known = {s.get("sessionId") for s in event["sessions"]}
+    known = {s.get("sessionId") for s in event["sessions"]} | retired_helpers()
     added = False
     for sid, at in torn.items():
         if sid in known or not event["at"] - TASKS_BEFORE <= at <= event["at"] + TASKS_AFTER:
@@ -909,6 +943,7 @@ def rc_wanted(rec):
 REMOTE_REASONS = {
     "supervisor": "su supervisora le devuelve el Remote Control, con su propia admisión",
     "old": "llevaba días sin actividad: lo recupera sola en su próximo turno",
+    "helper": "las sesiones de su tipo (cierre o informes) están desactivadas: su supervisora la archiva",
     "cap": "fuera del cupo de avisos de este cambio",
     "memory": "aplazada por memoria (heavy-job)",
     "approval": "espera la aprobación de la reanudación en Preguntas de su proyecto",
@@ -918,7 +953,7 @@ REMOTE_REASONS = {
     "time": "se acabó el tiempo de la tanda de avisos",
 }
 QUEUED_DEFERRALS = ("memory", "approval")   # deferred rows that stay in the queue: the next pass asks again
-FINAL_REASONS = ("supervisor", "old", "time", "denied")   # never queued again; the others can be, when the cause goes away
+FINAL_REASONS = ("supervisor", "old", "time", "denied", "helper")   # never queued again; the others can be, when the cause goes away
 SUPERVISOR_LIB = os.environ.get("ACCOUNT_SWITCH_SUPERVISOR_LIB") or os.path.join(
     os.path.dirname(os.path.realpath(__file__)), "lib")
 HEAVY_JOB = os.environ.get("ACCOUNT_SWITCH_HEAVY_JOB", os.path.join(HOME, ".claude", "scripts", "heavy-job"))
@@ -1025,7 +1060,8 @@ def refresh_remote(event, own_cli=None):
     the event lock and saves. A row qualifies like a "tasks" one (not archived, not a run of a scheduled task, not
     `own_cli`, no resume yet, no turn since the switch), and also only while the app would re-enable it (rc_wanted). A
     paused project's session is marked `paused`. A session its supervisor restores itself (supervised_rc_ids), or idle
-    for more than `remote.recent_h` hours before the switch, is recorded as deferred and never woken from here."""
+    for more than `remote.recent_h` hours before the switch, or a leftover helper (retired_helpers), is recorded
+    as deferred and never woken from here."""
     if not event or not event.get("to") or len(event["to"]) < 2:
         return False
     lines = app_log_since(event["at"] - LOGOUT_BEFORE)
@@ -1055,9 +1091,12 @@ def refresh_remote(event, own_cli=None):
         added.append(row)
     if added:
         supervised = supervised_rc_ids() or set()   # unknown: no supervisor is assumed, as before this check
+        retired = retired_helpers()
         for row in added:
             if row["sessionId"] in supervised:
                 _defer(row, "supervisor")
+            elif row["sessionId"] in retired:
+                _defer(row, "helper")
         event["sessions"] += added
         event["sessions"].sort(key=lambda s: (s["kind"], s["title"]))
     changed = admit_remote(event)
@@ -2314,6 +2353,7 @@ def claim(sid, mode=None, force=False, rescue=False):
             return None
         admit_resume(event)
         event.update(claimed_by=sid, claimed_at=now())
+        event.setdefault("first_claimed_at", event["claimed_at"])   # for the audit: no later claim moves it
         event.pop("claim_renewed_at", None)
         save(EVENT, event)
     return event
@@ -3158,15 +3198,20 @@ def audit_app_init(event, lines):
 
 
 def audit_resumed(event):
-    """(c) Every session listed in the event has activity after the claim."""
+    """(c) Every session listed in the event ran a turn since the switch, or its record shows activity since the first
+    claim (before it, a touched record proves no turn). Rows deferred on purpose are not differences."""
     title = "las sesiones de la lista se reanudaron"
     if not event.get("done") and not event_expired(event):
         return _check("resumed", title, "unknown", ["el cambio aún no ha terminado de reanudarlas"])
-    since = event.get("claimed_at") or event["at"]
+    since = event.get("first_claimed_at") or event.get("claimed_at") or event["at"]
     details, unknown, deferred = [], [], []
     for s in event.get("sessions") or []:
         if s.get("resume_deferred"):
             deferred.append(f"aplazada ({s.get('resume_why') or 'cupo'}): {s.get('title')} ({s['kind']})")
+            continue
+        if s.get("kind") == "remote" and s.get("wake") == "deferred":
+            deferred.append(f"aplazada ({REMOTE_REASONS.get(s.get('why'), s.get('why') or '?')}): {s.get('title')} "
+                            f"({s['kind']})")
             continue
         rec = load(os.path.join(APP_SESSIONS, *event["to"], s["sessionId"] + ".json"), None)
         if not isinstance(rec, dict):
@@ -3174,7 +3219,7 @@ def audit_resumed(event):
             continue
         if rec.get("isArchived"):
             continue
-        if (rec.get("lastActivityAt") or 0) / 1000 < since:
+        if (rec.get("lastActivityAt") or 0) / 1000 < since and not ran_turn_since(s.get("cliSessionId"), event["at"]):
             details.append(f"no reanudada: {s.get('title')} ({s['kind']}), sin actividad desde el cambio, hace "
                            f"{int((now() - event['at']) // 60)} min")
     if details:

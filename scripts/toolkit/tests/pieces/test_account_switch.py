@@ -935,6 +935,22 @@ class AccountSwitchTest(unittest.TestCase):
         self.lock(session_id='local_boss', closer='local_closer')
         self.assertEqual(self.selected(folder), {'local_boss': 'watcher', 'local_closer': 'watcher'})
 
+    def test_a_leftover_helper_is_not_resumed_in_any_kind_where_its_role_is_off(self):
+        weak = mock.patch.dict(os.environ, TOOLKIT_MACHINE_RAM_GIB='15.3', TOOLKIT_MACHINE_THREADS='8')
+        self.idle('boss')
+        self.idle('closer')
+        self.record('boss')
+        folder = self.record('closer')
+        self.lock(session_id='local_boss', closer='local_closer')
+        with weak:
+            self.assertEqual(self.selected(folder), {'local_boss': 'watcher'})
+        self.transcript('closer', [user('x'), answer(LIMIT, error=True)])
+        for role in ('closer', 'reports'):
+            self.lock(session_id='local_boss', **{role: 'local_closer'})
+            self.assertEqual(self.selected(folder), {'local_boss': 'watcher', 'local_closer': 'hard'})
+            with weak:
+                self.assertEqual(self.selected(folder), {'local_boss': 'watcher'})
+
     def test_a_watcher_quiet_for_hours_is_still_selected_while_its_heartbeat_is_fresh(self):
         self.idle('boss', ago=9 * 3600)
         folder = self.record('boss', lastActivityAt=(time.time() - 9 * 3600) * 1000)
@@ -972,6 +988,23 @@ class AccountSwitchTest(unittest.TestCase):
         folder = self.record('closer')
         self.lock(session_id='local_boss', closer='local_closer')
         self.assertEqual(self.selected(folder), {'local_boss': 'hard', 'local_closer': 'soft'})
+
+    def test_a_session_left_on_a_limit_error_is_listed_however_long_before_the_switch(self):
+        # a weekly limit leaves sessions cut for days: the age window of ordinary sessions must not drop them
+        day = 24 * 3600
+        entries = {'boss': (answer(LIMIT, error=True), 29 * 3600),     # its watcher died long ago: no fresh lock
+                   'closer': (answer(LIMIT, error=True), 29 * 3600),   # a fresh lock: still "hard", not "watcher"
+                   'worker': (answer(LIMIT, error=True), 3 * day),
+                   'ancient': (answer(LIMIT, error=True), 8 * day),    # older than the longest usage window
+                   'ended': (answer('Listo.'), 29 * 3600),
+                   'quoted': (answer('Hit your weekly limit es el texto del error.'), 29 * 3600),
+                   'broke': (answer('API Error: 500', error=True), 29 * 3600)}
+        for cli, (entry, ago) in entries.items():
+            self.transcript(cli, [user('x'), self.stamped(entry, ago)], age=ago)
+            folder = self.record(cli, lastActivityAt=(time.time() - ago) * 1000)
+        self.lock(session_id='local_boss', ago=29 * 3600, closer='local_nobody')
+        self.lock(key='other', session_id='local_closer')
+        self.assertEqual(self.selected(folder), {'local_boss': 'hard', 'local_closer': 'hard', 'local_worker': 'hard'})
 
     def test_a_paused_project_keeps_its_cut_sessions_and_its_watcher_marked(self):
         # 2026-12-10, his order: every project, every session. A paused project only runs his own orders, so a session
@@ -2184,6 +2217,17 @@ class AccountSwitchTest(unittest.TestCase):
         with mock.patch.object(mod, 'supervised_rc_ids', lambda: None):
             self.assertEqual(len(self.next_remote(mod, [time.time()])[1]['rows']), 1)
 
+    def test_remote_control_of_a_leftover_helper_is_left_off_and_is_no_difference(self):
+        self.many_remote([1, 2])
+        self.lock(session_id='local_boss', closer='local_r0')
+        mod = self.module()
+        with mock.patch.dict(os.environ, TOOLKIT_MACHINE_RAM_GIB='15.3', TOOLKIT_MACHINE_THREADS='8',
+                             SUPERVISOR_LOCK_HOME=self.locks_home):
+            code, out = self.next_remote(mod, [time.time()])
+        self.assertEqual([r['sessionId'] for r in out['rows']], ['local_r1'])
+        self.assertEqual(self.wakes()['local_r0'], ('deferred', 'helper'))
+        self.assertIn('las sesiones de su tipo (cierre o informes) están desactivadas', self.run_cmd('status'))
+
     def supervised_scene(self):
         """A real supervision in a throwaway HOME (the scene of test_remote_control_always: its lock, its four sessions,
         `remote_control_always` on), reused without inheriting its tests."""
@@ -2337,6 +2381,58 @@ class AccountSwitchTest(unittest.TestCase):
             code = mod.main()
         self.notified, self.late_audit = notified, late
         return code, buf.getvalue(), mod
+
+    def resumed_check(self, rows, **event):
+        """The `resumed` check of a finished switch made 600 s ago and claimed again 60 s ago."""
+        data = dict({'id': 't', 'at': time.time() - 600, 'to': ['c', 'd'], 'done': True,
+                     'claimed_at': time.time() - 60,
+                     'sessions': [{'sessionId': f'local_{c}', 'cliSessionId': c, 'title': c, 'kind': 'soft'}
+                                  for c in rows]}, **event)
+        mod = self.module()
+        with mock.patch.object(mod, 'APP_SESSIONS', self.app), mock.patch.object(mod, 'PROJECTS', self.projects):
+            return mod.audit_resumed(data)
+
+    def test_audit_counts_work_done_after_the_switch_and_before_a_later_claim(self):
+        self.record('s1', lastActivityAt=(time.time() - 500) * 1000)
+        self.transcript('s1', [user('x'), self.stamped(answer('Sigo.'), 500)])
+        check = self.resumed_check(['s1'])
+        self.assertEqual(check['status'], 'ok', check)
+
+    def test_audit_counts_activity_since_the_first_claim_without_a_transcript(self):
+        self.record('s1', lastActivityAt=(time.time() - 300) * 1000)
+        check = self.resumed_check(['s1'], first_claimed_at=time.time() - 400)
+        self.assertEqual(check['status'], 'ok', check)
+
+    def test_audit_still_reports_a_session_that_did_nothing_since_the_switch(self):
+        # s1 last worked before the switch; s2 only got the refusal of the usage limit after it
+        self.record('s1', lastActivityAt=(time.time() - 900) * 1000)
+        self.idle('s1', ago=900)
+        self.record('s2', lastActivityAt=(time.time() - 500) * 1000)
+        self.transcript('s2', [user('x'), self.stamped(answer(LIMIT, error=True), 500)])
+        check = self.resumed_check(['s1', 's2'])
+        self.assertEqual(check['status'], 'difference', check)
+        self.assertEqual([d.split(' (')[0] for d in check['details']], ['no reanudada: s1', 'no reanudada: s2'])
+
+    def test_audit_lists_a_deferred_remote_row_as_deferred_with_its_reason(self):
+        self.record('s1', lastActivityAt=(time.time() - 900) * 1000)
+        row = {'sessionId': 'local_s1', 'cliSessionId': 's1', 'title': 's1', 'kind': 'remote', 'wake': 'deferred',
+               'why': 'supervisor'}
+        check = self.resumed_check([], sessions=[row])
+        self.assertEqual(check['status'], 'ok', check)
+        self.assertIn('aplazada (su supervisora le devuelve el Remote Control, con su propia admisión): s1 (remote)',
+                      check['details'])
+
+    def test_a_later_claim_keeps_the_instant_of_the_first_one(self):
+        self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
+        self.event([('hard1', 'hard')])
+        self.hook(sid='first', mode='bypassPermissions')
+        first = self.saved_event()['claimed_at']
+        self.assertEqual(self.run_rc('release', sid='first')[0], 0)
+        self.hook(sid='second', mode='bypassPermissions')
+        saved = self.saved_event()
+        self.assertEqual(saved['claimed_by'], 'second')
+        self.assertGreater(saved['claimed_at'], first)
+        self.assertEqual(saved['first_claimed_at'], first)
 
     def test_audit_says_equal_when_everything_is_as_before_and_status_shows_it(self):
         items = self.audit_scene()

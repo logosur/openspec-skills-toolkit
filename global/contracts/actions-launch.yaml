@@ -1,0 +1,23 @@
+piece: actions-launch
+dest: scripts/actions-launch
+kind: cli
+config: actions-launch
+probes:
+  - name: help names what must hold and the modes
+    args: [--help]
+    exit: [0]
+    stdout: any
+    contains: "--cloud-run"
+  - name: outside a repository it refuses, whatever the config says
+    args: [--repo, /, --workflow, a.yml, --ref, main, --mode, test, --check, make test]
+    corrupt_config: true
+    exit: [1]
+    stdout: empty
+  - name: a launch without its workflow is a usage error
+    args: [--ref, main]
+    exit: [2]
+    stdout: empty
+  - name: the log of a machine that never launched is empty
+    args: [log]
+    exit: [0]
+    stdout: any

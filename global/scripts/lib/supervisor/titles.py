@@ -29,6 +29,7 @@ import sys
 import time
 
 from . import census, cloud, lock as lock_mod, providers, session_roles, settings, subprojects, util
+from helper_policy import CONFIG_KEYS as OPTIONAL_HELPERS, REPORTS, active_of, enabled as helper_on   # scripts/lib: settings puts it on the path
 
 
 UNAVAILABLE_HTTP = (403, 404)   # a copy of another account's session, or one that is gone: skipped quietly
@@ -69,15 +70,17 @@ def app_records(ids=None):
 
 
 def expected_titles(lock):
-    """[(role, local id, expected title)] for the sessions a lock names; empty when it does not name its project."""
+    """[(role, local id, expected title)] for the sessions a lock names; empty when it does not name its project.
+    A leftover helper (its role is off for this lock) is not one: it is archived, never renamed nor adopted."""
     project = lock.get('project')
     if not project:
         return []
     label = subprojects.lock_label(lock)
     found = [(role, lock[field], title(project, label)) for field, role, title in ROLES
              if isinstance(lock.get(field), str) and lock.get(field)
-             and (field != 'reports' or settings.REPORTS_ON)]
-    if settings.REPORTS_ON and isinstance(lock.get('reports_previous'), list):
+             and (field != 'reports' or settings.REPORTS_ON)
+             and (field not in OPTIONAL_HELPERS or active_of(lock, field))]
+    if settings.REPORTS_ON and helper_on(lock, REPORTS) and isinstance(lock.get('reports_previous'), list):
         old = settings.reports_title(project, label) + settings.REPORTS['previous_suffix']
         found += [(PREVIOUS_REPORTS_ROLE, sid, old) for sid in lock['reports_previous'] if isinstance(sid, str) and sid]
     return found

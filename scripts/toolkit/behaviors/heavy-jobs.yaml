@@ -254,6 +254,10 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_a_running_lint_does_not_keep_the_escape_shut
   - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_a_hold_does_not_keep_the_escape_shut
   - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_memory_pressure_has_no_escape
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_a_short_job_does_not_take_the_escape_ahead_of_a_reserved_head
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_an_install_does_not_take_the_escape_ahead_of_a_reserved_head
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_a_reserved_head_without_a_free_slot_does_not_keep_the_escape_from_others
+  - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_an_install_queued_before_the_reserved_head_is_not_held_by_it
   - scripts/toolkit/tests/pieces/test_heavy_job_io.py::IoEscapeTest::test_the_next_waiter_escapes_as_soon_as_a_long_escaped_job_ends
 - id: HJ-DISK-TIMEOUT
   statement: A wait for free disk ends with exit 75 after a bounded time, leaves the queue as disk-timeout and keeps no turn.
@@ -319,3 +323,11 @@ behaviors:
   since: dd49213b 2026-12-22
   tests:
   - scripts/toolkit/tests/pieces/test_heavy_job_scan_share.py::BrowserTest::test_a_targeted_playwright_run_is_heavy_and_fits_the_short_lane
+- id: HJ-TIMEOUT-NOT-QUEUE
+  statement: A timeout around `heavy-job run`, also through a script, is denied because it counts the queue; a limit inside
+    the job, or a run with `--max-wait`, `--no-wait` or `--detach`, passes.
+  since: eeb2b7c8 2026-12-22
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_gate.py::TimedRunTest::test_a_timeout_around_the_run_is_denied_naming_where_it_goes
+  - scripts/toolkit/tests/pieces/test_heavy_job_gate.py::TimedRunTest::test_a_script_that_asks_for_the_slot_is_read
+  - scripts/toolkit/tests/pieces/test_heavy_job_gate.py::TimedRunTest::test_legitimate_timeouts_are_allowed

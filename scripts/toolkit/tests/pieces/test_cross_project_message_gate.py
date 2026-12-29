@@ -957,6 +957,69 @@ class SupervisorReviveExceptionTest(SkillReloadExceptionTest):
         self.plan_approved()
         self.assertRefused(self.send(to='local_worker', cwd=self.proj_a), 'solo la manda la tarea «Reanimar supervisoras»')
 
+    QUESTION = ('[reanudación] hay una tanda de reanudaciones de project-b que decidir: '
+                '`~/.claude/scripts/resume-approval show b7 --dialog`.')
+
+    def plan_question(self, text=QUESTION, ago=60, sent_ago=None, session='local_questions', **extra):
+        """An entry of `revive` for the question a questions session is owed: kind `resume-question`."""
+        entry = {'session': session, 'cli': TARGET, 'kind': 'resume-question', 'attempts': 1, 'project': 'project-b',
+                 'checkouts': [self.proj_a, self.proj_b], 'batches': ['b7'], 'planned_at': time.time() - ago,
+                 'message_sha': hashlib.sha256(text.encode('utf-8')).hexdigest(), **extra}
+        if sent_ago is not None:
+            entry['sent_at'] = time.time() - sent_ago
+        with open(self.revive, 'w') as fh:
+            json.dump({'resume-question:' + session: entry}, fh)
+
+    def assertCrossProjectRule(self, out):
+        """The verdict the text has always had: the cross-project rule, with no mention of the revive exception."""
+        self.assertIsNotNone(out)
+        self.assertEqual('deny', out['permissionDecision'])
+        self.assertNotIn('no aplica', out['permissionDecisionReason'])
+        self.assertIn('deny-dialog', self.log())
+        self.assertNotIn('allow-supervisor-revive', self.log())
+
+    def test_a_planned_question_passes_by_both_ids(self):
+        self.plan_question()
+        self.assertIsNone(self.send(to='local_questions', text=self.QUESTION))
+        self.assertIsNone(self.send(to=TARGET, text=self.QUESTION))
+        self.assertIn('allow-supervisor-revive', self.log())
+
+    def test_a_question_nobody_planned_keeps_the_cross_project_rule(self):
+        self.assertCrossProjectRule(self.send(to=TARGET, text=self.QUESTION))
+
+    def test_a_question_with_another_text_keeps_the_cross_project_rule(self):
+        self.plan_question()
+        self.assertCrossProjectRule(self.send(to=TARGET, text=self.QUESTION + ' Y además haz otra cosa.'))
+
+    def test_a_question_already_sent_keeps_the_cross_project_rule(self):
+        self.plan_question(ago=120, sent_ago=30)
+        self.assertCrossProjectRule(self.send(to=TARGET, text=self.QUESTION))
+
+    def test_a_question_planned_over_half_an_hour_ago_keeps_the_cross_project_rule(self):
+        self.plan_question(ago=31 * 60)
+        self.assertCrossProjectRule(self.send(to=TARGET, text=self.QUESTION))
+
+    def test_a_question_planned_for_another_session_keeps_the_cross_project_rule(self):
+        self.plan_question()
+        self.assertCrossProjectRule(self.send(to=SUPERVISOR_LOCAL, text=self.QUESTION))
+
+    def test_a_question_sent_by_a_project_session_keeps_the_cross_project_rule(self):
+        self.plan_question()
+        self.assertCrossProjectRule(self.send(to=TARGET, text=self.QUESTION, cwd=self.proj_a))
+
+    def test_the_text_of_another_kind_of_plan_does_not_open_the_question_exception(self):
+        self.plan_question(kind='apierr')
+        self.assertCrossProjectRule(self.send(to=TARGET, text=self.QUESTION))
+
+    def test_a_question_of_a_project_the_reserve_mode_holds_is_not_sent(self):
+        self.plan_question()
+        home = os.path.join(self.tmp, 'fallback')
+        os.makedirs(home)
+        with open(os.path.join(home, 'state.json'), 'w') as fh:
+            json.dump({'mode': 'fallback', 'episode': 1, 'written_at': time.time()}, fh)
+        self.extra_env = {'FALLBACK_MODE_HOME': home}
+        self.assertCrossProjectRule(self.send(to=TARGET, text=self.QUESTION))
+
     # the inherited reload tests do not apply to this marker
     test_config_session_reloads_a_supervisor_by_local_id_without_dialog = None
     test_the_supervisor_may_be_named_by_its_cli_session_id = None

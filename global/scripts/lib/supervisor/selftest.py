@@ -66,7 +66,10 @@ def enter_sandbox():
                 'CLAUDE_TOOLKIT_CONFIG_DIR': os.path.join(claude, 'toolkit', 'config'),
                 'XDG_CONFIG_HOME': os.path.join(home, '.config'), 'XDG_STATE_HOME': os.path.join(home, '.local', 'state'),
                 'XDG_CACHE_HOME': os.path.join(home, '.cache'), 'XDG_DATA_HOME': os.path.join(home, '.local', 'share'),
-                'XDG_RUNTIME_DIR': os.path.join(root, 'run'), SANDBOX_ENV: root})
+                'XDG_RUNTIME_DIR': os.path.join(root, 'run'), SANDBOX_ENV: root,
+                # a machine with room for closing sessions, whatever this one is (helper_policy); the checks of the
+                # switch itself are in the toolkit tests
+                'TOOLKIT_MACHINE_RAM_GIB': '64', 'TOOLKIT_MACHINE_THREADS': '32'})
     if os.path.isdir(installed_copy):
         env[INSTALLED_CONFIG_ENV] = installed_copy
     try:
@@ -216,6 +219,7 @@ def cmd_self_test(args):
     os.environ['SUPERVISOR_SELFTEST_NO_TITLES'] = '1'  # the rename gate of Stop has its own tests (test_supervisor_titles)
     os.environ['SUPERVISOR_SELFTEST_NO_ACTIONS'] = '1'  # the workflow gate of Stop has its own tests (test_actions_manual_only)
     os.environ['SUPERVISOR_SELFTEST_NO_RC'] = '1'  # the Remote Control gate of Stop has its own tests (test_remote_control_always)
+    os.environ['SUPERVISOR_SELFTEST_NO_SKILLS'] = '1'  # the skills of supervised sessions have theirs (test_supervised_skills_gate)
     tmp = tempfile.mkdtemp(prefix='supervisor-lock-test-')
     lock_home = os.path.join(tmp, 'home')
     sessions_dir = os.path.join(tmp, 'cli-sessions')

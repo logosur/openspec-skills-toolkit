@@ -22,6 +22,7 @@ import time
 
 from . import (backlog, recycle_apply, recycle_report, recycle_unseen, census, ctxread, developer, lock as lock_mod, projects,
                providers, rc, settings, titles, transcripts, util)
+from helper_policy import CLOSER, retired_of   # scripts/lib: settings puts it on the path
 
 TRIGGERS = ('T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7')
 EXIT_RUNNABLE = 1
@@ -239,9 +240,12 @@ def fired_triggers(role, facts, entry, sess, lock, now, usage_pct=None, wait_tim
     return {t: k for t, k in out.items() if served.get(t) != k or k == 'wait'}
 
 
-def saving_of(role, ctx):
+def saving_of(role, ctx, reloaded=None):
+    """Tokens a fresh context would spare: against what this session held once reloaded after its last recycle, the floor
+    it cannot go below; without that measurement, against the configured estimate of a fresh one."""
     c = cfg()
-    fresh = c['fresh_base_tokens'] + c['pickup_tokens'].get(role, c['pickup_tokens']['child'])
+    fresh = reloaded if reloaded is not None else \
+        c['fresh_base_tokens'] + c['pickup_tokens'].get(role, c['pickup_tokens']['child'])
     return ctx - fresh
 
 
@@ -476,6 +480,8 @@ def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=
     sessions, records = lock_sessions(lock, only)
     census_rows = rows_by_id(project) if project and only is None else {}
     out = []
+    import resume_cost
+    resume_config = resume_cost.load()
     with state_locked() as data:
         entry = observe_lock(data, lock, now)
         for role, sid in sessions:
@@ -500,12 +506,14 @@ def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=
                      'born': (util.num(record.get('createdAt')) or 0) / 1000 or None}
             fired = fired_triggers(role, facts, entry, sess, lock, now, usage_pct,
                                    wait_timeout if sid == caller else None) if ctx is not None else {}
-            saving = saving_of(role, ctx) if ctx is not None else None
+            saving = saving_of(role, ctx, recycle_apply.reloaded_ctx(sid, role, marker, record)) if ctx is not None else None
             min_saving = c['min_saving_tokens'].get(role, c['min_saving_tokens']['child'])
             # a helper that still owes nothing but its role text is not recycled again: what is read is its old transcript
             due = bool(fired) and saving is not None and saving >= min_saving and not failed and not text_due
             trigger = next((t for t in TRIGGERS if t in fired), None) if due else None
             held, held_why = first_blocker(role, sid, lock, facts, record, now, caller) if due else None, None
+            if due and held is None and resume_cost.needs_fresh(ctx, resume_config):
+                held, held_why = 'handoff', 'Relevo en Sonnet pendiente. Conserva el hilo original.'
             if due and held is None and role == 'supervisor':   # B14, B15: what the developer has not seen
                 held, held_why = recycle_unseen.hold(lock, sid, path, marker, now, **(look or {})) or (None, None)
             ceiling = c['max_context_tokens']
@@ -615,7 +623,7 @@ def expired_items(lock, now):
     return [(f'{sid}@expired@{int(util.num(m.get("applied_at")) or 0)}',
              f'RECYCLE-EXPIRED {sid} {m.get("role")} applied='
              f'{time.strftime("%H:%M", time.localtime(util.num(m.get("applied_at")) or 0))}')
-            for sid, m in lock_markers(lock) if recycle_apply.expired_unseen(m, now)]
+            for sid, m in lock_markers(lock) if sid != retired_of(lock, CLOSER) and recycle_apply.expired_unseen(m, now)]
 
 
 def stop_block(owner, local):

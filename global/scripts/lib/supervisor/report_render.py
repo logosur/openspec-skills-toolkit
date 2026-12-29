@@ -49,6 +49,7 @@ SUPERVISION_SHORT = {'working': 'trabajando', 'guard': 'de guardia', 'paused': '
                      'dead': 'parada', 'none': 'sin estado'}
 
 REASON_WORDS = {
+    'off': 'aquí no se usa sesión de informes y la supervisora no llegó a enseñarlo',
     'no-session': 'la supervisión no tenía sesión de informes',
     'archived': 'la sesión de informes estaba archivada',
     'declined': 'la app no dejó abrir la sesión de informes',
@@ -379,7 +380,7 @@ def _section_supervision(snap, cap):
     out = [f'La supervisora está {SUPERVISION_WORDS[state]}.']
     if sup.get('heartbeat') and state in ('stale', 'dead'):
         out.append(f'Su última señal fue a las {sup["heartbeat"]}.')
-    if not sup.get('reports_session'):
+    if not sup.get('reports_session') and not sup.get('reports_off'):
         out.append(NO_REPORTS_SESSION)
     # a slot nobody generated (a machine switched off at night, a pause) is not announced as a failure: only a report
     # that was generated and did not reach him is named

@@ -277,7 +277,12 @@ the cross-session form; this is a second guard).
 ### D11 — A full reports session
 
 - **Full:** the context of its latest assistant record (prompt tokens, the same reading `session-recycling` uses) is at
-  least `full_tokens` (130 000). *Why:* that change makes a helper due when the saving reaches 30 000 tokens over a fresh
+  least `full_tokens` (130 000) and at least `full_growth_tokens` (40 000) over what the session held at the end of its
+  first turn (`ctxread.first_turn_state`, the reading the recycle floor uses); it is not full while that turn runs, and
+  `full_tokens` alone decides when the turn cannot be read. *Why the margin:* a machine with many instructions and tools
+  can start a session over 130 000 (seen: about 131 000 on the first call, 145 000 at the end of the first turn), so
+  every new reports session was born full and rotating it changed nothing; 40 000 is about nine slots, three days.
+  *Why `full_tokens`:* `session-recycling` makes a helper due when the saving reaches 30 000 tokens over a fresh
   base of about 93 000 (90 000 + 3 000 pick-up), i.e. around 123 000; 130 000 keeps both rules close. INFERENCE: one
   slot adds about 4 000–5 000 tokens (the message and the reply), so a session fills in about three days.
 - **`session-recycling` does not cover it:** its roles are `supervisor`, `questions`, `closer` and `child`, with no
@@ -354,6 +359,7 @@ wrong `enabled` is off.
   "declined_wait_min": 120,
   "auto_adopt": true,
   "full_tokens": 130000,
+  "full_growth_tokens": 40000,
   "max_chars": 6000,
   "max_items": 8,
   "objective_max_chars": 240,

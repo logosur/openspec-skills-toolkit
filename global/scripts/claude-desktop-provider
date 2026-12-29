@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Manually select the desktop app's first-party or third-party provider profile.
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+from __future__ import annotations
+__doc__ = """Manually select the desktop app's first-party or third-party provider profile.
 
 Usage: claude-desktop-provider ollama|anthropic|status
 
@@ -8,7 +12,6 @@ file is copied atomically to `config_library/claude_desktop_config.json`; that p
 CLAUDE_CONFIG_DIR when it is reopened. If the app is open, a detached helper waits at most 15 minutes for the developer
 to quit it. This script never closes, kills or restarts the app itself, and no other fallback piece executes it.
 """
-from __future__ import annotations
 
 import json
 import os

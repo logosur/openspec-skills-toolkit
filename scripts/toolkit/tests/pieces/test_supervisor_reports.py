@@ -7,6 +7,7 @@ file of the machine or tool of the app is read or called.
 import datetime
 import json
 import os
+import subprocess
 import unittest
 from pathlib import Path
 
@@ -38,6 +39,7 @@ print(json.dumps({'cfg': s.REPORTS, 'on': s.REPORTS_ON, 'marker': s.REPORTS_MARK
                          (60, 15, 45, 120))
         self.assertEqual((cfg['retry_min'], cfg['max_attempts'], cfg['full_tokens'], cfg['max_chars'], cfg['max_items'],
                           cfg['objective_max_chars']), (15, 3, 130000, 6000, 8, 240))
+        self.assertEqual(cfg['full_growth_tokens'], 40000)
         # nobody wakes a resting supervisor only to paste a report: that is opt-in
         self.assertIs(cfg['wake_supervisor_without_session'], False)
         self.assertEqual(got['title'], 'Informes de la supervisión de p')
@@ -61,6 +63,8 @@ print(json.dumps({'cfg': s.REPORTS, 'on': s.REPORTS_ON, 'marker': s.REPORTS_MARK
         # the object replaces the shipped one as a whole: the keys it leaves out keep their defaults one by one
         self.assertEqual(cfg['poll_s'], 60)
         self.assertEqual(cfg['full_tokens'], 130000)
+        self.assertEqual(cfg['full_growth_tokens'], 40000)
+        self.assertEqual(self.reports({'reports': {'full_growth_tokens': 25000}})['cfg']['full_growth_tokens'], 25000)
 
     def test_invalid_slot_lists_give_the_default_three(self):
         for bad in (['25:00', '10:00', '10:00'], ['10:00', '10:00'], [], ['9:00'], ['10:60'], ['ab:cd'], 'x', None,
@@ -74,7 +78,7 @@ print(json.dumps({'cfg': s.REPORTS, 'on': s.REPORTS_ON, 'marker': s.REPORTS_MARK
 
     def test_numbers_out_of_range_keep_their_default(self):
         bad = {'poll_s': 0, 'generate_grace_min': -3, 'deliver_grace_min': 'x', 'retry_min': True, 'max_attempts': 0,
-               'full_tokens': 5, 'max_chars': 10, 'max_items': 0, 'objective_max_chars': 1.5, 'keep_days': 0,
+               'full_tokens': 5, 'full_growth_tokens': 5, 'max_chars': 10, 'max_items': 0, 'objective_max_chars': 1.5, 'keep_days': 0,
                'section_timeout_s': None, 'section_max_chars': [3]}
         cfg = self.reports({'reports': bad})['cfg']
         default = self.reports('{}')['cfg']
@@ -405,6 +409,21 @@ reports._sessions = lambda owner, project, now: [{'title': 'Pagos', 'working': T
                        'Último cambio integrado: «i»'):
             self.assertIn(needle, text)
 
+    def test_only_a_cloud_session_that_is_working_is_reported_as_working(self):
+        def row(title, verdict, worker='idle', bucket='completed', busy=False):
+            return {'title': title, 'verdict': verdict, 'worker': worker, 'bucket': bucket, 'busy': busy}
+        rows = [row('Resting runner', 'RUNNER'), row('Runner with a run', 'RUNNER', busy=True),
+                row('Runner in a turn', 'RUNNER', worker='running', bucket='working'),
+                row('Builder', 'WORKING', worker='running', bucket='working'), row('Just stopped', 'RECENT'),
+                row('Old one', 'CHECK')]
+        items = self.call(f"""
+lock._module('cloud').cloud_rows = lambda project: ({rows!r}, None)
+print(json.dumps(reports._cloud_items({{}})))
+""")
+        self.assertEqual({i['title']: i['state'] for i in items},
+                         {'Runner with a run': 'trabajando', 'Runner in a turn': 'trabajando', 'Builder': 'trabajando',
+                          'Just stopped': 'con actividad reciente', 'Old one': 'parada'})
+
     def test_the_registry_gives_goal_objectives_work_and_last_step(self):
         registry = os.path.join(self.tmp, 'SUPERVISOR-demo.md')
         with open(registry, 'w') as fh:
@@ -441,6 +460,15 @@ reports._heavy_items = boom
         self.assertIsNone(snap['queue']['heavy'])
         self.assertEqual(snap['integration']['last_commit']['subject'], 'i')   # the git source still answered
         self.assertTrue(os.path.isfile(os.path.join(self.home, '.claude', 'supervisor', 'report-errors.log')))
+
+    def test_the_last_integrated_commit_is_the_main_branch_s_not_the_checked_out_one(self):
+        repo = self.repo('proj')
+        git = ['git', '-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@example.test']
+        subprocess.run([*git, 'branch', '-M', 'main'], check=True)
+        subprocess.run([*git, 'checkout', '-q', '-b', 'side'], check=True)
+        subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'only on the side branch'], check=True)
+        self.write_lock(checkout=repo)
+        self.assertEqual(self.collect()['integration']['last_commit']['subject'], 'i')
 
     def test_an_earlier_slot_nobody_generated_leaves_no_missed_note(self):
         self.write_lock(started='2026-12-04T00:00:00+00:00')
@@ -1858,6 +1886,44 @@ class ReportsReviveTest(ReportsDeliveryBase):
         self.assertEqual(self.state()[f'{self.DAY}T10:00']['attempts'], 1)
 
 
+    def deferred_passes(self, deferral, **env):
+        """Four passes `retry_min` apart that each plan the report and then hold it back with `deferral`."""
+        for hhmm in ('10:05', '10:20', '10:35', '10:50'):
+            out = self.revive(hhmm, **env)
+            self.assertEqual(out['reports'], [])
+            self.assertTrue(any(n.startswith('DEFER local_r ') and deferral in n for n in out['notes']), out['notes'])
+        entry = self.state()[f'{self.DAY}T10:00']
+        self.assertEqual((entry['status'], entry['attempts']), ('generated', 0))
+        self.assertNotIn('planned_at', entry)
+
+    def test_a_wake_deferred_for_approval_spends_no_attempt_and_goes_out_once_approved(self):
+        from scripts.toolkit.tests.pieces._fake_approval import FakeApproval
+        approval = FakeApproval(self.tmp)
+        approval.verdicts({'local_r': ['WAIT approval', '400 000 tokens']})
+        self.ensure('10:02')
+        self.deferred_passes('approval', SUPERVISOR_RESUME_APPROVAL=approval.path)
+        approval.verdicts({})
+        self.assertEqual([t['attempt'] for t in self.revive('10:51', SUPERVISOR_RESUME_APPROVAL=approval.path)
+                          ['reports']], [1])
+        self.assertEqual(self.state()[f'{self.DAY}T10:00']['attempts'], 1)
+
+    def test_a_wake_deferred_by_the_cap_per_pass_spends_no_attempt(self):
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            json.dump({'revive_max_per_pass': 1}, fh)
+        other = self.write_lock('other', session_id='local_dead', heartbeat='2026-12-01T10:00:00+00:00')
+        self.assertEqual(other['session_id'], 'local_dead')
+        self.ensure('10:02')
+        first = self.revive('10:05')
+        self.assertEqual(first['reports'], [])
+        self.assertTrue(any(n.startswith('DEFER local_r ') and 'revive_max_per_pass' in n for n in first['notes']),
+                        first['notes'])
+        entry = self.state()[f'{self.DAY}T10:00']
+        self.assertEqual((entry['status'], entry['attempts']), ('generated', 0))
+        self.assertNotIn('planned_at', entry)
+        # eligible at once: the other supervisor now waits, and no retry spacing holds the report back
+        self.assertEqual([t['attempt'] for t in self.revive('10:06')['reports']], [1])
+
+
 class ReportsDeliveryTest(ReportsDeliveryBase):
     """The Stop of the reports session: its answer to a waking message must be the stored report."""
 
@@ -2389,13 +2455,28 @@ class ReportsFullTest(ReportsDeliveryBase):
         os.makedirs(folder, exist_ok=True)
         return os.path.join(folder, cli + '.jsonl')
 
-    def usage(self, input_tokens=0, cache_read=0, cache_creation=0, cli='cli-r', sidechain=False):
+    def usage(self, input_tokens=0, cache_read=0, cache_creation=0, cli='cli-r', sidechain=False, stop_reason=None):
         record = {'type': 'assistant', 'timestamp': self.stamp(), 'isSidechain': sidechain,
                   'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'ok'}],
                               'usage': {'input_tokens': input_tokens, 'cache_read_input_tokens': cache_read,
                                         'cache_creation_input_tokens': cache_creation, 'output_tokens': 40}}}
+        if stop_reason:
+            record['message']['stop_reason'] = stop_reason
         with open(self.reports_transcript(cli), 'a') as fh:
             fh.write(json.dumps(record) + '\n')
+
+    def next_turn(self, tokens, cli='cli-r'):
+        """A later turn of the reports session (a report delivered to it) that ends holding `tokens`."""
+        opener = {'type': 'user', 'timestamp': self.stamp(), 'origin': {'kind': 'peer'},
+                  'message': {'role': 'user', 'content': '[informe de supervisión]'}}
+        with open(self.reports_transcript(cli), 'a') as fh:
+            fh.write(json.dumps(opener) + '\n')
+        self.usage(0, tokens, 0, cli=cli, stop_reason='end_turn')
+
+    def born(self, first_call=131000, after_first_turn=145000, cli='cli-r'):
+        """A new session that is already over `full_tokens` once it has loaded what it needs."""
+        self.usage(0, first_call, 0, cli=cli, stop_reason='tool_use')
+        self.usage(0, after_first_turn, 0, cli=cli, stop_reason='end_turn')
 
     def status(self):
         r = self.run_cli('report', '--status', '--session', 'local_sup', '--now', self.at('10:10'),
@@ -2485,6 +2566,53 @@ class ReportsFullTest(ReportsDeliveryBase):
         self.config_reports(full_tokens=50000)
         self.usage(0, 60000, 0)
         self.assertEqual(self.full_lines(), [f'FULL {self.key} local_r ctx=60000'])
+
+    def test_a_session_born_over_the_limit_is_not_full(self):
+        self.born()
+        self.developer()
+        self.assertEqual(self.full_lines(), [])
+        self.assertEqual(self.hint(), [])
+        self.assertNotIn('tokens de contexto', self.stop())
+
+    def test_a_first_turn_still_running_is_not_full(self):
+        self.usage(0, 131000, 0, stop_reason='tool_use')
+        self.assertEqual(self.full_lines(), [])
+        self.assertEqual(self.hint(), [])
+
+    def test_it_is_full_once_it_has_grown_by_the_margin_over_its_first_turn(self):
+        self.born()
+        self.next_turn(184999)
+        self.assertEqual(self.full_lines(), [])
+        self.next_turn(185000)
+        self.assertEqual(self.full_lines(), [f'FULL {self.key} local_r ctx=185000'])
+        self.assertEqual(self.hint(), [f'REPORTFULL {self.key} local_r ctx=185000'])
+
+    def test_after_a_small_first_turn_the_limit_still_rules(self):
+        self.born(first_call=30000, after_first_turn=40000)
+        self.next_turn(129999)    # already far past the first turn plus the margin
+        self.assertEqual(self.full_lines(), [])
+        self.next_turn(130000)
+        self.assertEqual(self.full_lines(), [f'FULL {self.key} local_r ctx=130000'])
+
+    def test_without_a_readable_first_turn_the_limit_alone_decides(self):
+        self.usage(0, 131000, 0)    # no record says how its turn ended
+        self.assertEqual(self.full_lines(), [f'FULL {self.key} local_r ctx=131000'])
+
+    def test_the_growth_margin_of_the_config_is_honoured(self):
+        self.config_reports(full_growth_tokens=5000)
+        self.born()
+        self.next_turn(149999)
+        self.assertEqual(self.full_lines(), [])
+        self.next_turn(150000)
+        self.assertEqual(self.full_lines(), [f'FULL {self.key} local_r ctx=150000'])
+
+    def test_a_replacement_born_over_the_limit_is_not_rotated_again(self):
+        self.usage(0, 150000, 0)
+        self.app_record('local_n', cwd=self.repo_dir, cliSessionId='cli-n')
+        self.born(cli='cli-n')
+        self.assertEqual(self.beat('--reports', 'local_n').returncode, 0)
+        self.assertEqual(self.hint(), [])
+        self.assertEqual(self.full_lines(), [])
 
     def test_after_the_rotation_the_new_session_is_judged_not_the_old_one(self):
         self.usage(0, 150000, 0)
@@ -2664,6 +2792,121 @@ class ReportsArchivePreviousTest(ReportsDeliveryBase):
     def test_beat_says_nothing_for_a_paused_project(self):
         self.env.update(self.pause_bin(True))
         self.assertEqual([l for l in self.beat().stderr.splitlines() if l.startswith('REPORTARCHIVE')], [])
+
+
+
+class ReportsSwitchedOffTest(ReportsDeliveryBase):
+    """Where the reports session is off (lib/helper_policy.py: here, a low-performance machine) nothing asks for one,
+    adopts, wakes or rotates one, and the report still reaches the developer through the supervisor."""
+    stamp, write, developer, automatic, stop = (ReportsStopTest.stamp, ReportsStopTest.write, ReportsStopTest.developer,
+                                                ReportsStopTest.automatic, ReportsStopTest.stop)
+    PARTE, TITLE, slot_in_the_past = ReportsStopTest.PARTE, ReportsStopTest.TITLE, ReportsStopTest.slot_in_the_past
+    reports_transcript, usage = ReportsFullTest.reports_transcript, ReportsFullTest.usage
+    WEAK = {'TOOLKIT_MACHINE_RAM_GIB': '15.3', 'TOOLKIT_MACHINE_THREADS': '8'}
+    STRONG = {'TOOLKIT_MACHINE_RAM_GIB': '64', 'TOOLKIT_MACHINE_THREADS': '32'}
+
+    def setUp(self):
+        super().setUp()
+        self.app_record('local_sup', title='Supervisión de demo', cwd=self.repo_dir, cliSessionId='cli-sup')
+        self.transcript = os.path.join(self.tmp, 'sup.jsonl')
+        open(self.transcript, 'w').close()
+        self.clock = 0.0
+        self.projects = self.mkdir('projects')
+        self.env['SUPERVISOR_PROJECTS_DIR'] = self.projects
+        self.env.update(self.WEAK)
+
+    def none_registered(self):
+        data = self.lock()
+        data.pop('reports', None)
+        with open(self.lock_path, 'w') as fh:
+            json.dump(data, fh)
+
+    def test_nothing_says_that_one_is_missing_nor_asks_to_open_or_adopts_one(self):
+        self.none_registered()      # `local_r` is still there with the reports title: a candidate to adopt
+        def nags():
+            self.developer()
+            out = [self.beat().stderr, self.run_cli('list').stdout, self.run_cli('watchdog').stdout, self.stop(),
+                   self.run_cli('report', '--status', '--session', 'local_sup').stdout]
+            words = ('SIN SESIÓN DE INFORMES', 'NOREPORTS', 'REPORTS-ADOPTED', 'start_session')
+            return [w for w in words if any(w in text for text in out)]
+        self.assertEqual(nags(), [])
+        self.assertNotIn('reports', self.lock())
+        self.env.update(self.STRONG)
+        self.assertIn('REPORTS-ADOPTED', nags())
+
+    def test_the_report_is_still_written_and_the_supervisor_shows_it(self):
+        self.none_registered()
+        slot = self.slot_in_the_past()
+        for _ in range(2):
+            reason = self.stop()
+            self.assertIn(f'report --show {slot} --session local_sup', reason)
+            self.assertIn('aquí no se usa sesión de informes, lo enseñas tú', reason)
+        self.assertEqual(self.stop(), '')                       # as before: at most twice per report
+        stored = self.run_cli('report', '--show', slot, '--session', 'local_sup').stdout
+        self.assertIn('Informe', stored)
+        self.assertNotIn('sesión de informes', stored)            # the report does not call its absence a fault either
+        self.assertEqual(self.stop(self.PARTE + '\n\n' + stored), '')
+        entry = self.state()[slot]
+        self.assertEqual((entry['status'], entry['published_by']), ('published', 'supervisor'))
+
+    def test_a_leftover_one_does_not_keep_the_report_from_the_supervisor(self):
+        slot = self.slot_in_the_past()      # `local_r` is registered and alive, and nobody wakes it
+        self.assertIn(f'report --show {slot} --session local_sup', self.stop())
+
+    def test_the_watcher_leaves_a_resting_supervisor_alone_and_the_notice_does_not_call_it_missing(self):
+        notified = os.path.join(self.tmp, 'notified.log')
+        notify = os.path.join(self.tmp, 'notify.sh')
+        with open(notify, 'w') as fh:
+            fh.write(f'#!/bin/sh\necho "$@" >> {notified}\nexit 0\n')
+        os.chmod(notify, 0o755)
+        self.env['SUPERVISOR_NOTIFY'] = notify
+        self.none_registered()
+        self.ensure('10:02')
+        waited = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--guard', '--interval', '0.1',
+                              '--timeout', '2', env=clock_env(self.at('10:46')))
+        self.assertNotIn('REPORT', waited.stdout)
+        self.run_cli('watchdog', '--notify', env=clock_env(self.at('12:01')))
+        with open(notified, encoding='utf-8') as fh:
+            (notice,) = [line for line in fh if 'Informes de estado de las' in line]
+        self.assertIn('El informe de demo sale en la sesión supervisora', notice)
+        self.assertNotIn('Sin sesión de informes', notice)
+
+    def test_a_leftover_one_is_not_woken_rotated_nor_held_at_its_turn_end(self):
+        self.ensure('10:02')
+        self.usage(0, 150000, 0)
+        self.developer()
+        self.env.update(self.STRONG)
+        self.assertEqual(len(self.revive('10:05')['reports']), 1)
+        self.assertIn('REPORTFULL', self.beat().stderr)
+        self.env.update(self.WEAK)
+        self.assertEqual(self.revive('10:25')['reports'], [])
+        self.assertNotIn('REPORTFULL', self.beat().stderr)
+        self.assertNotIn('tokens de contexto', self.stop())
+        status = self.run_cli('report', '--status', '--session', 'local_sup', '--now', self.at('10:10'))
+        self.assertNotIn('FULL', status.stdout)
+        own = os.path.join(self.tmp, 'own.jsonl')
+        message = f'{self.MARKER}\n---\n{self.stored(f"{self.DAY}T10:00")}\n---'
+        with open(own, 'w') as fh:
+            fh.write(json.dumps({'type': 'user', 'timestamp': self.stamp(), 'message': {'role': 'user', 'content': message}}))
+        payload = json.dumps({'hook_event_name': 'Stop', 'session_id': 'cli-r', 'cwd': self.repo_dir, 'stop_hook_active': False,
+                              'last_assistant_message': 'Un resumen.', 'transcript_path': own})
+        self.assertEqual(self.run_cli('hook', stdin=payload).stdout.strip(), '')
+        self.env.update(self.STRONG)
+        self.assertIn('exactamente el informe', self.run_cli('hook', stdin=payload).stdout)
+
+    def test_registering_one_is_refused_and_unregistering_it_leaves_only_its_archiving(self):
+        self.assertIn('local_r sigue registrada', self.beat().stderr)
+        done = self.beat('--reports', 'none')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertNotIn('sigue registrada', done.stderr)
+        self.assertIn(f'REPORTARCHIVE {self.key} local_r', done.stderr)
+        self.assertEqual((self.lock().get('reports'), self.lock()['reports_previous']), (None, ['local_r']))
+        done = self.beat('--reports', 'local_new', '--round', '7')
+        self.assertEqual(done.returncode, 10)
+        self.assertIn(f'REPORTS OFF {self.key}', done.stderr)
+        self.assertEqual((self.lock().get('reports'), self.lock()['round']), (None, 7))
+        self.app_record('local_r', archived=True, cwd=self.repo_dir, cliSessionId='cli-r')
+        self.assertNotIn('REPORT', self.beat().stderr)
 
 
 if __name__ == '__main__':

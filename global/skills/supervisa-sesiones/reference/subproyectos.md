@@ -12,7 +12,7 @@ por cada id declarado. Con N declaraciones puede haber como máximo **N+1** supe
 
 - **Lo que no se permite** es lo que ordenó el desarrollador: dos supervisoras haciendo lo mismo en un mismo
   subproyecto. El segundo `acquire` del mismo ámbito sale con `3 HELD`, como siempre, y esa sesión no supervisa.
-- Cada ámbito tiene su cerrojo, su registro, su sesión de preguntas, su sesión de cierre, su vigilante, su cola de
+- Cada ámbito tiene su cerrojo, su registro, su sesión de preguntas, su sesión de cierre si la usa, su vigilante, su cola de
   preguntas, su backlog y sus títulos. Una supervisora no censa, no escribe ni cierra las sesiones de otro ámbito.
 - **Sin declaraciones todo es exactamente como antes:** un cerrojo por repositorio, los mismos títulos, ficheros y
   códigos de salida. Esta referencia solo importa cuando hay más de un ámbito.
@@ -87,7 +87,7 @@ alguno de ellos (por ejemplo `app-web` o `marketing` en `demo-repo`), ese ámbit
 | Censo (`sessions`, `open`, `closable`) | Solo las sesiones de tu ámbito. `main` excluye las de los subproyectos |
 | Vista de diagnóstico | `$L sessions --all-subprojects` lista todo el repositorio con una columna de ámbito. No es tu censo: no escribes a lo que sale ahí y no es tuyo |
 | Vigilante | `$L wait --owner <id> …` solo despierta por tu ámbito: la actividad, el `ALLIDLE` y los avisos de otros ámbitos no te llegan |
-| Sesión de preguntas y de cierre | Una por ámbito. Se registran con `$L beat --session <id> --mailbox <id>` y `--closer <id>`, que también las asignan a tu ámbito |
+| Sesión de preguntas y de cierre | Una por ámbito. Se registran con `$L beat --session <id> --mailbox <id>` y `--closer <id>`, que también las asignan a tu ámbito. La de cierre, solo si `$L closer` dice `ON`; la orden que la activa o la desactiva vale para un ámbito |
 | Preguntas (`ask-queue`) | Se anotan con el ámbito de quien las registra. La tanda y el aviso de vencidas (`ASKDUE`) de un ámbito solo llevan lo suyo. Una entrada antigua sin ámbito es de `main` |
 | Backlog (`$L backlog`) | Tu parte: los changes cuyo directorio cae bajo uno de tus `paths`, y si no, el primero cuyo `changes` acierta con su nombre; lo que nadie reclama es de `main`. Solo aparcas lo tuyo |
 | Sesiones de la nube | Las asignadas a tu ámbito; si no, las de una rama con tu prefijo; si no, `main`. Nunca se deduce por el título |
@@ -134,7 +134,7 @@ $L integrate --session <id> [--dir <worktree>] [--subproject <id|main>] -- <orde
 
 - **Vigilante, watchdog, reanimación, empujones y reanudación tras un cambio de cuenta** tratan cada cerrojo como una
   supervisora. Si te despiertan o te reanudan, tu texto lleva tu título de ámbito y tus propios ids de ayudantes.
-  Rearmar el vigilante es rearmar **el de tu ámbito**: `$L wait --owner <id> …` y `$L wait-closer --session <id> …` con
+  Rearmar el vigilante es rearmar **el de tu ámbito**: `$L wait --owner <id> …` y, si tienes sesión de cierre, el suyo, `$L wait-closer --session <id> …`, con
   tu id.
 - **La pausa de un proyecto es del repositorio entero** (`project-pause`): para a todas sus supervisoras y la reanudación
   despierta a todas las que trabajaban. Una supervisora no pausa ni reanuda a su hermana.

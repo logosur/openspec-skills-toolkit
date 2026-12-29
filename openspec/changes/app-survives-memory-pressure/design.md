@@ -67,6 +67,32 @@ and no machine, project, pid or account is named: the toolkit names none.
 - **F12 — an orphan survives its app (FACT, F5).** A browsing-tool MCP process of an earlier app instance is still
   alive in that instance's old scope. **HYPOTHESIS H2:** when the app's main process dies, a session CLI moved out of
   the app scope does not always exit by itself. Settled by task 0.2 (synthetic) and observed at the next real death.
+- **F13 — the causes of the app kills in the first week (task 13.4; system journal, user journal and samples).**
+  `heavy-job samples --hours 168`, read on 2026-12-29, shows 19 oomd kills: 5 of kind `app` (one on 12-22, two on
+  12-24, two on 12-25, none later), 9 browser or other, 3 session and 2 job. **FACT:** all five app kills were for more
+  than 50 % memory pressure on the user service for over 20 s (53 % to 90 %), with 66 to 69 candidates and the app's
+  scope listed first.
+  - **12-22 kill: before the options were on (INFERENCE).** The first per-session scope was started almost three hours
+    later, seconds after the last write of the machine's configuration file, and the app's return after this kill ran
+    neither of the two steps `app-relaunch` runs when the options are on. So the app's scope still held the main process
+    and the sessions (F1).
+  - **The four kills of 12-24 and 12-25: the user bus was broken (FACT).** On 12-24 at 12:27 an agent started
+    `heavy-job` with `bash`; the shell ran the backquoted words of its help text, one of which started a second
+    `systemd --user` over the same runtime directory. From then `systemctl --user` answered «Unit … not found» for the
+    app's scopes, and from 15:06 until the reboot on 12-25 every logged `set-property` answered «Failed to connect to
+    bus: Connection refused», after each relaunch too; `session-scope --reap` failed there as well. The user journal
+    shows no per-session scope started from 12:11 on 12-24 until the reboot. **INFERENCE:** so the sessions stayed in
+    the app's scope; with more than eight session processes its median share of RAM was 33 % once the bus was dead,
+    against 13 % before the fault and 14 % after the reboot.
+  - **Why the app was the victim (INFERENCE).** It heads a list ordered by size, which is not where a cgroup with an
+    effective `avoid` sorts (F4), and it held the sessions. With the options on and the bus healthy (before the fault
+    and after the reboot) no kill of kind `app` was recorded, while other kinds were.
+  - The trigger is closed: Python scripts of the toolkit now re-execute themselves with Python when a shell starts them
+    (`66c0573f`, `ec3d6dc7`, 2026-12-24).
+- **F14 — one of the five deaths was recorded as unknown (FACT, `app-relaunch` trail).** On 12-25 `app-relaunch` wrote
+  `GONE unknown` in the same second the user manager logged «systemd-oomd killed … process(es)» for the app's scope. It
+  reads the journal once, when it first finds the app gone (**INFERENCE:** it read just before the line was there), so
+  that kill was neither recorded as `KILLED` nor notified. Not fixed here.
 
 ## D1 — The app's cgroups, by process (`app_cgroups()`)
 

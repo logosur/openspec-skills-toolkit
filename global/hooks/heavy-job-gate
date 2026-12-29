@@ -217,6 +217,27 @@ def check_memory_wait(classifier, command, payload):
          "espera>. Fuera de un hueco, `heavy-job memory --need <PCT> --wait` sigue valiendo.")
 
 
+def check_timed_run(classifier, command, cwd, payload):
+    """`timeout N heavy-job run …`, also through a script: N counts the queue as well, so the job can be killed before
+    it starts, and its turn is lost. Denied, naming where the limit goes. `--max-wait`, `--no-wait` and `--detach` say
+    what happens with the queue, so an outer timeout next to them is let through. Fails open."""
+    try:
+        finder = getattr(classifier, 'find_timed_run', None)   # an older classifier copy has none
+        hit = finder(command, cwd) if finder else None
+        if not hit:
+            return
+    except Exception:
+        fail_open('timed-run')
+    append('decisions.log', '%s session=%s cwd=%s kind=timed-run why=%s cmd=%s' % (
+        now_iso(), payload.get('session_id') or '-', payload.get('cwd') or '-', hit[1], command[:200]))
+    deny("Límite de tiempo que también cuenta la cola (~/.claude/rules/trabajos-pesados.md): %s. El trabajo puede morir "
+         "esperando su turno, sin haber empezado. Pon el límite donde toca: el del trabajo, por dentro: "
+         "~/.claude/scripts/heavy-job run --kind <tipo> --label '<qué es>' -- timeout <s> <comando>; el de la espera, "
+         "con `--max-wait <s>` (sale con 75 si no le toca). Para no quedarte esperando: `heavy-job run --detach …` y, en "
+         "segundo plano, `heavy-job wait <id> --timeout <s>`. Si es un script que ya pide su hueco, lánzalo en segundo "
+         "plano sin el timeout de fuera." % hit[1])
+
+
 def stack_admission_on():
     """The `stack_admission` option of the `heavy-job` config piece (off by default). Fails closed to «off»."""
     try:
@@ -284,6 +305,7 @@ def main():
         cwd = payload.get('cwd') or None
         check_app_build(classifier, command, cwd, payload)
         check_memory_wait(classifier, command, payload)
+        check_timed_run(classifier, command, cwd, payload)
         check_stack_start(classifier, command, cwd, payload)
         result = classifier.classify_outside_semaphore(command, cwd)
         if not result:

@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""app-relaunch: bring the Claude desktop app back by itself when it dies while a supervision needs it.
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+from __future__ import annotations
+__doc__ = """app-relaunch: bring the Claude desktop app back by itself when it dies while a supervision needs it.
 
   app-relaunch check [--dry-run] [--missing-for S] [--proc-root DIR]   one tick (the systemd --user timer runs it)
   app-relaunch status [--json] [--proc-root DIR]                       when it died, when it came back, how often
@@ -64,7 +68,6 @@ SUPERVISOR_LOCK_HOME, PROJECT_PAUSE_BIN, CLAUDE_TOOLKIT_CONFIG_DIR, XDG_RUNTIME_
 Exit codes: 0 ok (whatever was decided) · 1 the launcher failed or the state cannot be written · 2 usage error or
 refused hold.
 """
-from __future__ import annotations
 
 import argparse
 import fcntl

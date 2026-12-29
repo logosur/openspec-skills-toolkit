@@ -1,0 +1,559 @@
+#!/usr/bin/env python3
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+__doc__ = """Start a GitHub Actions run, once everything that can be checked before spending it has been checked here.
+
+The only way a session has to start a run: hooks/actions-launch-gate denies the others. It launches when all of this holds,
+and otherwise says why not (stderr, and state/actions-launch/launches.log):
+
+  skill      the calling session has loaded the GitHub Actions skill (config `skill`; asked only where it is installed).
+  commit     the ref is published on `origin`; with a local check, it is also the commit checked out here, with no unsaved
+             or new file. The same again after the check.
+  retries    no run of the workflow on that branch is still going, and of its last runs in a row that failed:
+               1  another commit; or the same one, with `--transient '<line of the failed log>'` of a network or runner error
+               2  a commit that has not failed yet, and `--diagnosis FILE` (below)
+               3+ the same as after 2, for one attempt at a time: to the session that holds the project's supervisor lock (a
+                  subagent of it included), or to any session where nobody supervises the project and 12 h have gone by
+                  since the last failure. The rest report it to the supervisor. The log keeps each diagnosis.
+             A cancelled run counts when it ran out of time or one of its jobs had failed.
+  scripts    the shell, Python and .mjs/.cjs files the workflow reaches parse.
+  preflight  the program in config `preflight` passes: called with --repo --workflow --ref --mode --online --json --inputs JSON
+             and the `--accept ID=reason` given here, it exits 0, or lists in `results` each `status`, `check` and `message`.
+  check      one of these, run by this launcher or by the cloud on this same commit, never somebody's word:
+               - the command the project declares for the workflow, or `--check CMD` where it declares none. A heavy one goes
+                 through heavy-job; a suite of the project's cloud recipe goes to the cloud. A pass is kept `check_valid_h`.
+               - `--cloud-run RUN`: a cloud-tests run that passed on the same commit or content.
+               - nothing, for a workflow the project declares `runner_only` and the machine's owner has approved.
+
+A project declares its checks in `.claude/toolkit-override/actions-launch.json`:
+
+  {"checks": {"deploy.yml": {"command": "bash scripts/rehearse-deploy.sh"}, "e2e.yml": {"cloud_suite": "full"}},
+   "runner_only": [{"workflow": "ios.yml", "why": "only a macOS runner has the compiler and the signing keys"}]}
+
+The diagnosis file has four lines: `Run:` the id of the last failed run, `Evidence:` a line copied from its log, `Cause:`
+the cause that line proves, `Fix:` what the new commit changes.
+
+Usage:
+  actions-launch --workflow FILE --ref BRANCH --mode MODE [-f k=v ...] [--check CMD | --cloud-run RUN]
+                 [--accept ID=reason ...] [--transient LINE] [--diagnosis FILE] [--repo DIR] [--dry-run]
+  actions-launch doctor      what is missing on this machine (exit 1 when something is)
+  actions-launch log [N]     the last N launches and refusals (20)
+
+A check may take longer than a tool call: run it in the background. `--dry-run` does everything but launch and ends with a
+line `READY ...`. Exit: 0 launched (`RUN <id> <url>`) or ready, 1 refused, 2 usage.
+"""
+import argparse
+import fcntl
+import hashlib
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+from datetime import datetime, timedelta, timezone
+
+sys.dont_write_bytecode = True
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, 'lib'))
+import actions_launch_common as common  # noqa: E402
+import actions_launch_detect as detect  # noqa: E402
+import heavy_job_classifier as classifier  # noqa: E402
+import project_override  # noqa: E402
+
+PIECE = 'actions-launch'
+SCRIPTS = os.path.expanduser('~/.claude/scripts')
+FAILED = {'failure', 'timed_out', 'startup_failure'}
+PASSED = {'success', 'neutral'}
+UNSUPERVISED_WAIT_H = 12
+OUT_OF_TIME = 'exceeded the maximum execution time'
+MODES = ('static', 'build', 'test', 'emulator', 'release')
+READERS = classifier.TRIVIAL_PROGS | {'ls', 'git', 'gh', 'stat', 'file', 'find', 'which', 'id', 'whoami', 'hostname', 'uname',
+                                      'sleep', 'command', 'type'}
+SUCCEEDS_ANYWAY = re.compile(r'\|\|\s*(?:true|:|echo|printf|exit\s+0)(?:\W|$)|(?<!&)&\s*$|--detach\b')
+SCRIPT_WORD = re.compile(r'[\w.@/-]+\.(?:sh|bash|py|mjs|cjs)\b')
+
+
+class Refused(Exception):
+    pass
+
+
+def run(argv, cwd=None, timeout=120):
+    try:
+        return subprocess.run(argv, cwd=cwd, capture_output=True, text=True, errors='replace', timeout=timeout)
+    except (OSError, subprocess.TimeoutExpired) as error:
+        return subprocess.CompletedProcess(argv, 127, '', str(error))
+
+
+def said(result):
+    return ' '.join((result.stderr or result.stdout).split())[-300:]
+
+
+def flat(text):
+    return ' '.join(text.split())
+
+
+def cloud_tests():
+    """The functions of the cloud-tests script that say whether a command is a suite of the project's recipe."""
+    loader = importlib.machinery.SourceFileLoader('cloud_tests_for_launch', os.path.join(HERE, 'cloud-tests'))
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+def supervision(session, folder):
+    """Who supervises the project of `folder`, by the locks of supervisor-lock: 'nobody', the calling session ('self') or
+    'other'. A lock whose supervisor went quiet still counts for a day. Raises when the library cannot answer."""
+    if not os.path.isdir(os.path.join(HERE, 'lib', 'supervisor')):
+        return 'nobody'     # the supervision module is not installed
+    from supervisor import lock as locks, session_roles
+    lock = locks.lock_containing(folder, [row for row in locks.all_lock_files() if locks.lock_still_supervises(row)], session)
+    if lock is None:
+        return 'nobody'
+    role, own = session_roles.session_role(session, folder)
+    return 'self' if session and role == 'owner' and own.get('key') == lock.get('key') else 'other'
+
+
+class Launch:
+    def __init__(self, args, settings):
+        self.args, self.settings, self.ref = args, settings, args.ref
+        self.top = run(['git', 'rev-parse', '--show-toplevel'], args.repo).stdout.strip()
+        if not self.top:
+            raise Refused(f'{args.repo} no es un repositorio de git.')
+        url = run(['git', 'remote', 'get-url', 'origin'], self.top).stdout.strip()
+        slug = re.search(r'([^/:]+/[^/:]+?)(?:\.git)?/?$', url)
+        if not slug:
+            raise Refused('El repositorio no tiene un remoto `origin` del que lanzar.')
+        self.slug, self.workflow = slug.group(1), os.path.basename(args.workflow)
+        self.sha, self.note = self.published(), ''
+
+    def git(self, *args):
+        return run(['git', *args], self.top).stdout.strip()
+
+    def gh(self, *args):
+        result = run(['gh', *args, '-R', self.slug], self.top)
+        if result.returncode:
+            raise Refused(f'`gh {" ".join(args[:2])}` falla, así que no se puede comprobar el historial: {said(result)}')
+        return result.stdout
+
+    # -------------------------------------------------------------------------------------------------- the commit
+
+    def published(self):
+        result = run(['git', 'ls-remote', 'origin', f'refs/heads/{self.ref}', f'refs/tags/{self.ref}', f'refs/tags/{self.ref}^{{}}'],
+                     self.top)
+        tips = dict(reversed(line.split('\t')) for line in result.stdout.splitlines() if '\t' in line)
+        for name in (f'refs/heads/{self.ref}', f'refs/tags/{self.ref}^{{}}', f'refs/tags/{self.ref}'):
+            if name in tips:
+                return tips[name]
+        raise Refused(f'`{self.ref}` no está publicada en origin{": " + said(result) if result.returncode else ""}. '
+                      f'Súbela antes de lanzar.')
+
+    def known(self):
+        """The commit and its workflow can be read here."""
+        if run(['git', 'cat-file', '-e', f'{self.sha}^{{commit}}'], self.top).returncode:
+            raise Refused(f'Aquí no está el commit {self.sha[:12]} de `{self.ref}`: ejecuta `git fetch origin` y repite.')
+        names = {os.path.basename(p) for p in self.git('ls-tree', '--name-only', self.sha, '.github/workflows/').splitlines()}
+        if self.workflow not in names:
+            raise Refused(f'No existe .github/workflows/{self.workflow} en {self.sha[:12]}. Hay: {", ".join(sorted(names)) or "ninguno"}.')
+
+    def checked_out(self):
+        """What a local check sees is exactly the commit GitHub will run."""
+        head = self.git('rev-parse', 'HEAD')
+        if head != self.sha:
+            raise Refused(f'GitHub lanzaría {self.sha[:12]} (`{self.ref}` en origin) y aquí está {head[:12]}: la comprobación local '
+                          f'sería de otro código. Sube tu commit o abre un worktree en ese.')
+        changed = run(['git', 'status', '--porcelain'], self.top).stdout.splitlines()
+        if changed:
+            raise Refused(f'Hay cambios sin guardar que GitHub no verá: {", ".join(line[3:] for line in changed[:5])}. '
+                          f'Guárdalos en un commit publicado o quítalos.')
+
+    # -------------------------------------------------------------------------------------------------- the retries
+
+    def history(self):
+        rows = json.loads(self.gh('run', 'list', '--workflow', self.workflow, '--branch', self.ref, '-L', '30', '--json',
+                                  'databaseId,status,conclusion,headSha,url,event,updatedAt'))
+        return [dict(row, id=str(row['databaseId'])) for row in rows]
+
+    def failed(self, row):
+        if row['conclusion'] != 'cancelled':
+            return row['conclusion'] in FAILED
+        jobs = json.loads(self.gh('run', 'view', row['id'], '--json', 'jobs'))['jobs']
+        return any(job.get('conclusion') in FAILED for job in jobs) or OUT_OF_TIME in self.gh('run', 'view', row['id'])
+
+    def in_log(self, row, line):
+        """`line` is, literally, in the log or the summary of a failed run."""
+        log = run(['gh', 'run', 'view', row['id'], '--log-failed', '-R', self.slug], self.top, 300)
+        text = (log.stdout if log.returncode == 0 else '') + self.gh('run', 'view', row['id'])
+        return len(flat(line)) >= 15 and flat(line) in flat(text)
+
+    def third_failure(self, streak):
+        """Who may try again after three failures in a row or more: the supervisor, or anybody after a wait where there is none."""
+        story = (f'{self.workflow} ha fallado {len(streak)} veces seguidas en `{self.ref}` (la última, {streak[0]["url"]}). No lo '
+                 f'relances')
+        try:
+            who = supervision(os.environ.get('CLAUDE_CODE_SESSION_ID', ''), self.top)
+            ended = datetime.fromisoformat(streak[0]['updatedAt'].replace('Z', '+00:00'))
+            ready = ended + timedelta(hours=UNSUPERVISED_WAIT_H)
+            waiting = datetime.now(timezone.utc) < ready
+        except Exception as error:
+            raise Refused(f'{story}: no se puede saber quién supervisa el proyecto o cuándo falló ({error}).') from None
+        if who == 'other':
+            raise Refused(f'{story}: informa a la supervisora del proyecto de qué falla, qué has probado y qué hace falta, y sigue con '
+                          f'otra cosa. Solo ella puede intentarlo otra vez, con un commit nuevo y --diagnosis.')
+        if who == 'nobody' and waiting:
+            raise Refused(f'{story} todavía: el proyecto no tiene supervisora, así que hasta {ready.astimezone():%d-%m %H:%M} '
+                          f'({UNSUPERVISED_WAIT_H} h después del último fallo) no se intenta otra vez, y entonces con un commit nuevo y '
+                          f'--diagnosis. Informa de qué falla y sigue con otra cosa.')
+
+    def retries(self):
+        rows = self.history()
+        going = [row for row in rows if row['status'] != 'completed']
+        if going:
+            raise Refused(f'Ya hay una ejecución de {self.workflow} en `{self.ref}` sin terminar: {going[0]["url"]}. Espera su '
+                          f'resultado con un límite de tiempo.')
+        streak = []
+        for row in rows:
+            if row['conclusion'] in PASSED:
+                break
+            if self.failed(row):
+                streak.append(row)
+        if not streak:
+            return
+        last, same = streak[0], self.sha in {row['headSha'] for row in streak}
+        if len(streak) == 1 and same:
+            line = self.args.transient
+            if not line:
+                raise Refused(f'Este mismo commit ya falló: {last["url"]}. Lee su registro, arregla la causa y publica otro commit. '
+                              f'Solo si fue un error de red o del runner, repite con --transient "<línea literal del registro>".')
+            if not any(re.search(p, line, re.I) for p in self.settings['transient_patterns']):
+                raise Refused('Esa línea no es un error pasajero conocido de red o del runner: trátalo como un fallo real.')
+            if not self.in_log(last, line):
+                raise Refused(f'Esa línea no está en el registro de {last["url"]}.')
+        if len(streak) >= 3:
+            self.third_failure(streak)
+        if len(streak) >= 2:
+            if same:
+                raise Refused(f'{len(streak)} fallos seguidos ({", ".join(r["url"] for r in streak)}) y este commit es uno de ellos: '
+                              f'hace falta otro commit con el arreglo, y --diagnosis.')
+            self.diagnosis(last)
+            self.note = f' | after {len(streak)} failures, {self.note}'
+
+    def diagnosis(self, last):
+        if not self.args.diagnosis:
+            raise Refused(f'Varios fallos seguidos. Escribe el diagnóstico de {last["url"]} en un fichero con cuatro líneas (`Run:`, '
+                          f'`Evidence:` una línea literal de su registro, `Cause:`, `Fix:`) y pásalo con --diagnosis.')
+        try:
+            with open(self.args.diagnosis, encoding='utf-8') as handle:
+                fields = dict(re.findall(r'^\W*(Run|Evidence|Cause|Fix)\W*:\s*(.+?)\s*$', handle.read(), re.M))
+        except (OSError, UnicodeDecodeError) as error:
+            raise Refused(f'No se puede leer el diagnóstico: {error}') from None
+        if last['id'] not in re.findall(r'\d+', fields.get('Run', '')):
+            raise Refused(f'El diagnóstico tiene que ser del último fallo, `Run: {last["id"]}`.')
+        for name in ('Cause', 'Fix'):
+            if project_override.reason_problem(fields.get(name)):
+                raise Refused(f'Al diagnóstico le falta `{name}:` con una explicación de verdad.')
+        if not self.in_log(last, fields.get('Evidence', '')):
+            raise Refused(f'`Evidence:` tiene que ser una línea literal del registro de {last["url"]}.')
+        self.note = 'diagnosis: ' + '; '.join(f'{name}: {fields[name]}' for name in ('Run', 'Evidence', 'Cause', 'Fix'))
+
+    # -------------------------------------------------------------------------------------------------- static checks
+
+    def scripts(self):
+        """Every script the workflow reaches, as it is in the commit, parses."""
+        files = set(self.git('ls-tree', '-r', '--name-only', self.sha).splitlines())
+        start = f'.github/workflows/{self.workflow}'
+        text = run(['git', 'show', f'{self.sha}:{start}'], self.top).stdout
+        folders = {'.', *re.findall(r'working-directory:\s*["\']?([\w./-]+)', text)}
+        todo, seen = [(start, text)], set()
+        while todo:
+            path, text = todo.pop()
+            for word in SCRIPT_WORD.findall(text):
+                for folder in {*folders, os.path.dirname(path)}:
+                    name = os.path.normpath(os.path.join(folder, word.lstrip('/')))
+                    if name in files and name not in seen:
+                        seen.add(name)
+                        body = run(['git', 'show', f'{self.sha}:{name}'], self.top).stdout
+                        self.parses(name, body)
+                        todo.append((name, body))
+
+    @staticmethod
+    def parses(name, body):
+        if name.endswith('.py'):
+            try:
+                compile(body, name, 'exec')
+            except (SyntaxError, ValueError) as error:
+                raise Refused(f'{name} no compila: {error}') from None
+            return
+        argv = ['bash', '-n'] if name.endswith(('.sh', '.bash')) else [shutil.which('node'), '--check']
+        if not argv[0]:
+            return
+        with tempfile.NamedTemporaryFile('w', suffix=os.path.splitext(name)[1], encoding='utf-8') as handle:
+            handle.write(body)
+            handle.flush()
+            result = run([*argv, handle.name])
+        if result.returncode:
+            raise Refused(f'{name} tiene un error de sintaxis: {said(result)}')
+
+    def preflight(self):
+        tool = os.path.expanduser(self.settings['preflight'])
+        if not os.path.isfile(tool):
+            raise Refused(f'No está la herramienta de preflight ({self.settings["preflight"]}): instálala o indica cuál es en la clave '
+                          f'`preflight` de la configuración `{PIECE}`.')
+        accepted = [word for item in self.args.accept for word in ('--accept', item)]
+        inputs = json.dumps(dict(item.split('=', 1) for item in self.args.field))
+        result = run([tool, '--repo', self.top, '--workflow', self.workflow, '--ref', self.sha, '--mode', self.args.mode, '--online',
+                      '--json', *accepted, '--inputs', inputs], self.top, 600)
+        if result.returncode == 0:
+            return
+        try:
+            rows = [r for r in json.loads(result.stdout)['results'] if r['status'] in ('FAIL', 'NOT_CHECKED') and not r.get('accepted')]
+        except (ValueError, KeyError, TypeError):
+            raise Refused(f'El preflight no ha terminado bien (salida {result.returncode}): {said(result)}') from None
+        listed = '\n'.join(f'  {r["status"]} {r["check"]}: {r["message"]}{" -> " + r["fix"] if r.get("fix") else ""}' for r in rows)
+        raise Refused(f'El preflight no pasa (salida {result.returncode}). Arregla cada FAIL; comprueba cada NOT_CHECKED por otra vía y '
+                      f'acéptalo con --accept ID="cómo lo has comprobado":\n{listed}')
+
+    # -------------------------------------------------------------------------------------------------- the check
+
+    def declared(self):
+        """What the project declares for this workflow: {'command'} or {'cloud_suite'}, or None."""
+        entry = (project_override.get(PIECE, 'checks', self.top) or {}).get(self.workflow)
+        if entry is None:
+            return None
+        if not (isinstance(entry, dict) and len(entry) == 1 and set(entry) <= {'command', 'cloud_suite'}
+                and all(isinstance(v, str) and v.strip() for v in entry.values())):
+            raise Refused(f'`checks` de {project_override.DIR}/{PIECE}.json está mal para {self.workflow}: es {{"command": "<orden>"}} o '
+                          f'{{"cloud_suite": "<suite>"}}.')
+        return entry
+
+    def recipe(self):
+        try:
+            return json.loads(run(['git', 'show', f'{self.sha}:.claude/cloud-tests.json'], self.top).stdout)
+        except ValueError:
+            return {}
+
+    def check(self):
+        """How the commit was verified, in a few words. Runs the check when there is one to run."""
+        declared, command = self.declared(), self.args.check
+        if self.args.cloud_run:
+            return self.cloud_run(declared)
+        if declared and 'cloud_suite' in declared:
+            raise Refused(f'El proyecto pide para {self.workflow} la suite `{declared["cloud_suite"]}` en la nube: '
+                          f'`cloud-tests request --suite {declared["cloud_suite"]}`, espera su resultado y repite con --cloud-run <run>.')
+        if declared:
+            if command and command != declared['command']:
+                raise Refused(f'El proyecto ya declara la comprobación de {self.workflow}: `{declared["command"]}`. Repite sin --check.')
+            command = declared['command']
+        elif self.workflow in {entry['workflow'] for entry in project_override.get(PIECE, 'runner_only', self.top) or []}:
+            return 'solo se puede probar en el runner (aprobado)'
+        if not command:
+            waiting = project_override.entries_state(PIECE, 'runner_only', self.top) or {'pending': []}
+            if self.workflow in {entry['workflow'] for entry in waiting['pending']}:
+                raise Refused(f'{self.workflow} está declarado `runner_only`, pero el dueño de la máquina aún no lo ha aprobado '
+                              f'(`project-override approve --entry {self.workflow}`, solo por orden suya). Mientras, usa --check.')
+            raise Refused(f'Falta probar aquí lo que hará {self.workflow}: --check "<comando que lo ejecuta en esta máquina>", o '
+                          f'--cloud-run <run> si ya pasó en la nube con este commit. Si se repite, declárala en '
+                          f'{project_override.DIR}/{PIECE}.json (`checks`).')
+        self.worth(command)
+        self.checked_out()
+        self.local(command)
+        self.checked_out()
+        return f'comprobado aquí con `{command}`'
+
+    def worth(self, command):
+        """Refuse the empty gestures: a command that only reads, that cannot fail or that has not ended. Whether a real one
+        covers what the workflow does is for the project to declare and for whoever reviews it."""
+        launch = detect.find_launch(command, self.top)
+        if launch:
+            raise Refused(f'La comprobación no puede lanzar ejecuciones ({launch}).')
+        programs = [os.path.basename(argv[0]) for argv in map(classifier._strip_leading, detect.commands(command)) if argv]
+        if set(programs) <= READERS or all(leaf == ('trivial',) for leaf in classifier.command_leaves(command)):
+            raise Refused(f'`{command}` no prueba nada de lo que hará {self.workflow}: usa la orden que lo ejecuta o su equivalente local.')
+        if SUCCEEDS_ANYWAY.search(command):
+            raise Refused(f'`{command}` acaba bien aunque falle o antes de terminar (`|| true`, `&`, --detach): quítalo.')
+
+    def local(self, command):
+        key = hashlib.sha256('\0'.join((self.slug, self.sha, command)).encode()).hexdigest()
+        path = os.path.join(common.state_dir(), 'checks', key + '.json')
+        try:
+            if time.time() - os.stat(path).st_mtime < self.settings['check_valid_h'] * 3600:
+                print(f'La comprobación ya pasó con este commit: {command}')
+                return
+        except OSError:
+            pass
+        suites = self.recipe().get('suites') or {}
+        if suites:
+            cloud = cloud_tests()
+            suite = next((name for name, spec in suites.items() if cloud.same_suite(command, cloud.local_match(spec))), None)
+            if suite and run([f'{SCRIPTS}/cloud-tests', '--repo', self.top, 'check']).returncode == 0:
+                raise Refused(f'`{command}` es la suite `{suite}`, declarada para la nube: `cloud-tests request --suite {suite}`, espera '
+                              f'su resultado y repite con --cloud-run <run>.')
+        argv = ['timeout', str(int(self.settings['check_timeout_min'] * 60)), 'bash', '-eo', 'pipefail', '-c', command]
+        heavy = classifier.classify_outside_semaphore(command, self.top)
+        if heavy:
+            argv = [f'{SCRIPTS}/heavy-job', 'run', '--kind', heavy[0], '--label', f'actions-launch: {self.workflow}', '--', *argv]
+        print(f'Comprobando {self.sha[:12]}: {command}', flush=True)
+        code = subprocess.run(argv, cwd=self.top, stdout=sys.stderr).returncode
+        if code:
+            why = {76: 'esa suite ya corre o ya pasó en la nube: usa --cloud-run <run>',
+                   77: 'compila una app, que va a la nube: `cloud-tests build`',
+                   79: 'basta con los tests afectados: `cloud-tests request --affected` y --cloud-run <run>',
+                   124: 'ha pasado su límite de tiempo'}.get(code, 'arregla lo que falla, publica el commit y repite')
+            raise Refused(f'La comprobación local no pasa (salida {code}): {why}.')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w', encoding='utf-8') as handle:
+            json.dump({'repo': self.slug, 'sha': self.sha, 'command': command, 'passed': common.now_iso()}, handle)
+
+    def cloud_run(self, declared):
+        wanted = self.args.cloud_run
+        try:
+            entry = json.loads(run([f'{SCRIPTS}/cloud-tests', '--repo', self.top, 'result', wanted], self.top).stdout)
+            result = entry.get('result') or {}
+        except (ValueError, AttributeError):
+            raise Refused(f'cloud-tests no conoce la ejecución {wanted} en este proyecto.') from None
+        if entry.get('state') != 'done' or result.get('exit') != 0 or result.get('source') == 'local':
+            raise Refused(f'La ejecución {wanted} no es un resultado correcto de la nube (estado {entry.get("state")}, salida '
+                          f'{result.get("exit")}).')
+        if self.sha != entry.get('sha') and self.git('rev-parse', f'{self.sha}^{{tree}}') != entry.get('tree'):
+            raise Refused(f'La ejecución {wanted} es de otro código ({str(entry.get("sha"))[:12]}), no de {self.sha[:12]}.')
+        if declared and 'cloud_suite' in declared:
+            suite, whole = declared['cloud_suite'], (self.recipe().get('affected') or {}).get('full_suite')
+            if entry.get('suite') != suite and not (entry.get('suite') == 'affected' and suite == whole):
+                raise Refused(f'El proyecto pide la suite `{suite}` para {self.workflow}, y {wanted} es de `{entry.get("suite")}`.')
+        elif declared:
+            cloud = cloud_tests()
+            if not cloud.same_suite(declared['command'], [cloud.norm_command(entry.get('command') or '')]):
+                raise Refused(f'El proyecto pide `{declared["command"]}` para {self.workflow}, y {wanted} ejecutó otra cosa.')
+        return f'pasó en la nube ({wanted})'
+
+    # -------------------------------------------------------------------------------------------------- the launch
+
+    def go(self):
+        self.known()
+        self.retries()
+        self.scripts()
+        self.preflight()
+        how = self.check()
+        if self.published() != self.sha:
+            raise Refused(f'`{self.ref}` ha cambiado en origin mientras se comprobaba {self.sha[:12]}: repite con el commit nuevo.')
+        where = f'{self.workflow} {self.ref} {self.sha[:12]}'
+        if self.args.dry_run:       # logged: `cloud-tests build` starts an iOS run itself after this
+            common.append('launches.log', f'{common.now_iso()} READY {self.slug} {where}: {how}{self.note}')
+            print(f'READY {where}: {how}')
+            return
+        before = {row['id'] for row in self.history()}
+        fields = [word for item in self.args.field for word in ('-f', item)]
+        result = run(['gh', 'workflow', 'run', self.workflow, '-R', self.slug, '--ref', self.ref, *fields], self.top)
+        if result.returncode:
+            raise Refused(f'GitHub no ha aceptado el lanzamiento: {said(result)}')
+        common.append('launches.log', f'{common.now_iso()} LAUNCHED {self.slug} {where}: {how}{self.note}')
+        deadline = time.time() + self.settings['find_run_s']
+        new = []
+        while not new and time.time() <= deadline:
+            try:
+                new = [r for r in self.history() if r['id'] not in before and r['event'] == 'workflow_dispatch' and r['headSha'] == self.sha]
+            except Refused:
+                pass
+            if not new:
+                time.sleep(3)
+        if new:
+            print(f'RUN {new[0]["id"]} {new[0]["url"]}\nEspera en segundo plano: timeout 3600 gh run watch {new[0]["id"]} '
+                  f'-R {self.slug} --exit-status')
+        else:
+            print(f'Lanzado, pero GitHub aún no muestra la ejecución: `gh run list --workflow {self.workflow} -R {self.slug}`. No repitas '
+                  f'el lanzamiento.')
+
+
+def skill_problem(settings):
+    skill, session = settings['skill'], os.environ.get('CLAUDE_CODE_SESSION_ID')
+    if session and common.skill_installed(skill) and not any(common.loads_skill(p, skill) for p in common.session_transcripts(session)):
+        return f'Esta sesión no ha cargado la skill `{skill}`: cárgala con la herramienta Skill, sigue su camino y repite.'
+    return ''
+
+
+def doctor(settings):
+    hook = os.path.expanduser('~/.claude/hooks/actions-launch-gate')
+    try:
+        with open(os.path.expanduser('~/.claude/settings.json'), encoding='utf-8') as handle:
+            groups = json.load(handle)['hooks']['PreToolUse']
+        registered = any('actions-launch-gate' in h.get('command', '') for group in groups for h in group['hooks'])
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        registered = False
+    rows = [('gate actions-launch-gate installed, self-test passes', os.path.isfile(hook) and run([hook, '--self-test']).returncode == 0),
+            ('gate actions-launch-gate registered in the settings', registered),
+            (f'gate turned on (config {PIECE}, `enabled`)', settings['enabled']),
+            (f'skill {settings["skill"]} installed', common.skill_installed(settings['skill'])),
+            (f'preflight {settings["preflight"]} installed', common.preflight_installed(settings)),
+            *((f'{name} installed', os.access(f'{SCRIPTS}/{name}', os.X_OK)) for name in ('heavy-job', 'cloud-tests')),
+            ('gh installed', bool(shutil.which('gh')))]
+    for name, fine in rows:
+        print(f'{"PASS" if fine else "FAIL"} {name}')
+    return 0 if all(fine for _name, fine in rows) else 1
+
+
+def show_log(count):
+    try:
+        with open(os.path.join(common.state_dir(), 'launches.log'), encoding='utf-8') as handle:
+            print(''.join(handle.readlines()[-count:]), end='')
+    except OSError:
+        print('No launches yet.')
+    return 0
+
+
+def pair(text):
+    if '=' not in text:
+        raise argparse.ArgumentTypeError(f'{text!r} is not key=value')
+    return text
+
+
+def main(argv):
+    settings = common.config()
+    if argv[:1] == ['doctor']:
+        return doctor(settings)
+    if argv[:1] == ['log']:
+        return show_log(int(argv[1]) if argv[1:] and argv[1].isdigit() else 20)
+    parser = argparse.ArgumentParser(prog='actions-launch', description=__doc__, allow_abbrev=False,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument('--repo', default='.')
+    parser.add_argument('--workflow', required=True)
+    parser.add_argument('--ref', required=True)
+    parser.add_argument('--mode', required=True, choices=MODES)
+    parser.add_argument('-f', '--field', action='append', default=[], type=pair, metavar='k=v')
+    parser.add_argument('--accept', action='append', default=[], type=pair, metavar='ID=reason')
+    how = parser.add_mutually_exclusive_group()
+    how.add_argument('--check', metavar='CMD')
+    how.add_argument('--cloud-run', metavar='RUN')
+    parser.add_argument('--transient', metavar='LINE')
+    parser.add_argument('--diagnosis', metavar='FILE')
+    parser.add_argument('--dry-run', action='store_true')
+    args = parser.parse_args(argv)
+    try:
+        problem = skill_problem(settings)
+        if problem:
+            raise Refused(problem)
+        launch = Launch(args, settings)
+        os.makedirs(common.state_dir(), exist_ok=True)
+        name = re.sub(r'\W+', '-', f'{launch.slug}-{launch.workflow}-{args.ref}')
+        with open(os.path.join(common.state_dir(), f'{name}.lock'), 'w', encoding='utf-8') as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except OSError:
+                raise Refused(f'Otra sesión está lanzando {launch.workflow} en `{args.ref}` ahora mismo: espera a que acabe.') from None
+            launch.go()
+        return 0
+    except Refused as refusal:
+        reason = str(refusal)
+    except Exception as error:      # nothing is launched on a doubt
+        reason = f'Error inesperado, no se lanza nada: {type(error).__name__}: {error}'
+    common.append('launches.log', f'{common.now_iso()} REFUSED {args.workflow} {args.ref} in {os.path.abspath(args.repo)}: {reason}')
+    print(f'NO SE LANZA. {reason}', file=sys.stderr)
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

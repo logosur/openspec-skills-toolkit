@@ -22,6 +22,15 @@ probes:
     exit: [0]
     stdout: json
     contains: '"deny"'
+  - name: a timeout around heavy-job run is denied because it also counts the queue
+    stdin: {tool_name: Bash, tool_input: {command: "timeout 900 ~/.claude/scripts/heavy-job run --kind e2e -- make e2e"}}
+    exit: [0]
+    stdout: json
+    contains: '"deny"'
+  - name: a timeout inside the job passes
+    stdin: {tool_name: Bash, tool_input: {command: "~/.claude/scripts/heavy-job run --kind e2e -- timeout 900 make e2e"}}
+    exit: [0]
+    stdout: empty
   - name: a heavy command through the Monitor tool is denied
     stdin: {tool_name: Monitor, tool_input: {command: "npm ci"}}
     exit: [0]

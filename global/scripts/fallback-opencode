@@ -1,5 +1,9 @@
 #!/usr/bin/env python3
-"""Serve one queued run with the opencode client (designs D2 to D8 of `fallback-opencode-engine`).
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+from __future__ import annotations
+__doc__ = """Serve one queued run with the opencode client (designs D2 to D8 of `fallback-opencode-engine`).
 
     fallback-opencode --provider NAME [--fallback-tier main|small]  < brief
 
@@ -16,7 +20,6 @@ run's temporary directory, with no network but the relay to the provider's host.
 (`--prove`). A client that prints nothing for `start_s` after the start, or for `stall_s` after a line, is stopped with
 everything it started.
 """
-from __future__ import annotations
 
 import fnmatch
 import json

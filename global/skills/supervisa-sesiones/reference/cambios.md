@@ -16,6 +16,61 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-26: en un equipo de poco rendimiento no hay sesión de cierre ni de informes, salvo que él las pida
+
+Motivo: cada una es otro proceso vivo que casi siempre espera, y en un equipo justo de memoria cuesta más de lo que ahorra.
+
+1. Lee «La sesión de cierre» en `f4b-cierre-de-sesiones.md` y «¿Se usa aquí?» en `informes.md`, y ejecuta `$L closer` y
+   `$L reports-session`. La que salga `ON` sigue como estaba.
+2. Con `CLOSER OFF` y sin sesión de cierre registrada: F4b es tuyo desde este tick (`$L closable`), y borras del registro
+   lo que diga que falta o que hay que abrirla.
+3. Con `CLOSER OFF` y una registrada (lo dice `$L closer`, en `session=`):
+   - le escribes una línea: que termine la sesión que esté cerrando, que no empiece otra, que no rearme su vigilante y que
+     te diga qué queda a medias. Si no tiene proceso, no la despiertas: compruebas tú en disco lo que dejó;
+   - cuando conteste o esté quieta, `$L beat --session <id> --closer none`. El vigilante que tuviera armado de antes sale
+     solo en su siguiente vuelta;
+   - la archivas como a una auxiliar tuya. Si la abrió el desarrollador, se lo dices en una línea y decide él.
+4. Con `REPORTS OFF` y una registrada (`session=`): `$L beat --session <id> --reports none` y la archivas, sin preguntar y
+   sin escribirle nada. Si no hay ninguna registrada, o ya está archivada, basta con el `--reports none`. El informe sigue
+   saliendo a sus horas y lo enseñas tú cuando el hook de fin de turno te lo pida.
+5. Rearma tu vigilante sin el `--exclude` de esas sesiones.
+6. No las actives por tu cuenta ni se lo propongas. Si él escribe en tu sesión «activa la sesión de cierre» o «activa la
+   sesión de informes», en ese turno: `$L closer on --session <id> --order "<sus palabras>"` (o `$L reports-session on …`),
+   y la abres.
+
+## 2026-12-25: todas las sesiones del proyecto cargan la skill de supervisión
+
+1. Lee `sesion-supervisada.md`. Con una supervisora en el proyecto, cada sesión suya carga las skills de su papel: las de
+   trabajo, `supervisa-sesiones` y `multiagente`; las de preguntas, cierre e informes, solo `supervisa-sesiones`. Motivo:
+   una sesión hija no sabía que tenía supervisora, porque nada se lo decía ni la obligaba. Una carga de
+   `supervisa-sesiones` anterior a `sesion-supervisada.md` no cuenta: esa sesión la vuelve a cargar.
+2. Una vez ahora: `$L sessions`, y un mensaje corto a cada fila viva con `SINSKILL` para que las cargue. A las dormidas no
+   se las despierta por esto: va en su siguiente mensaje. El hook `supervised-skills-gate` se lo exige también solo, así
+   que un mensaje sin contestar no se repite.
+3. Todo encargo nuevo empieza por la frase de `f6-f9.md`, «El encargo empieza así».
+4. En cada ronda, una fila con `SINSKILL` se corrige antes del siguiente turno de escritura de esa sesión.
+
+## 2026-12-23: al reabrir la app, la pregunta de reanudación llega sola
+
+1. Solo con la pieza `resume-approval` encendida. Relee en `f5-decisiones.md` «Reanudaciones caras: el lote de un
+   proyecto». Motivo: tras cerrarse la app, las supervisoras esperaban una aprobación que nadie llegaba a preguntar,
+   porque el aviso lo tenía que entregar la propia supervisora parada.
+2. Ya no envías tú el texto `[reanudación]` de una línea `RESUME-WAKE` ni ejecutas `resume-approval wake --done`: lo
+   entrega la tarea `reanimar-supervisoras`. Si lo envías también tú, la pregunta sale dos veces. Esto sustituye al punto 2
+   de la entrada del 2026-12-21 sobre reanudar una sesión parada cara.
+
+## 2026-12-22: cada sesión revisa a los 15 min las tareas en segundo plano que lanza
+
+1. Lee en `vigilancia.md` «Revisión de tareas en segundo plano», las filas `TASKREVIEW`, `REVIEWLATE` y `WAITLOOP` y, en
+   «Parte», qué se mira antes de escribir que algo sigue en marcha. Motivo: las señales medían silencio, y un ayudante de
+   una sesión hija que encadena esperas cortas nunca calla; y nadie estaba obligado a preguntarle.
+2. Rearma el vigilante: el que tienes armado no trae las señales nuevas.
+3. Una vez ahora: `supervisor-lock review` con tus propias tareas, y registra las que salgan `DUE`. Las sesiones hijas
+   reciben su aviso solas; añade a tus encargos la frase de F4, punto 1.
+4. `heavy-job-gate` deniega ya un `timeout` puesto por fuera de `heavy-job run`, también a través de un script, porque su
+   tiempo cuenta la cola. El límite va dentro (`heavy-job run … -- timeout <s> <orden>`), en `--max-wait` o en
+   `heavy-job wait <id> --timeout <s>`: escríbelo así en los encargos.
+
 ## 2026-12-22: no te vacías mientras él tenga algo tuyo por ver
 
 1. Solo con `recycle.enabled` activa. Relee en `f4b-cierre-de-sesiones.md` el párrafo «Tú tampoco te vacías sobre lo que él
@@ -36,8 +91,8 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
 1. Relee en `f5-decisiones.md` la sección «Reanudaciones caras: el lote de un proyecto» y en `piezas-opcionales.md` la
    fila «Aprobación de reanudaciones caras». Motivo: despertar de golpe muchas sesiones paradas gastó una parte grande del
    límite de uso de una cuenta; ahora lo que cuesta mucho espera su aprobación y lo barato sale solo.
-2. Solo con la pieza `resume-approval` encendida: no despiertes a mano una sesión parada que espere, entrega a la sesión
-   de preguntas el texto `[reanudación]` de una línea `RESUME-WAKE` y después `resume-approval wake --done <lote>`. Con la
+2. Solo con la pieza `resume-approval` encendida: no despiertes a mano una sesión parada que espere ni busques
+   otro camino: la pregunta la entrega la tarea `reanimar-supervisoras`. Con la
    pieza apagada, nada cambia.
 
 ## 2026-12-21: arrancar un stack de contenedores y saber por qué murió la app

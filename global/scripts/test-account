@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""test-account: local store of the test users that sessions create in the developer's own apps.
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+__doc__ = """test-account: local store of the test users that sessions create in the developer's own apps.
 
 Sessions and agents create test users in the developer's own apps (store reviewer accounts included)
 without asking, and keep their credentials here so unattended work never stops on them.

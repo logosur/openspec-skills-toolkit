@@ -16,6 +16,10 @@ MODEL = 'claude-sonnet-5-6'
 
 class FreshTests(BatchHarness):
     def setUp(self):
+        # Save the real environment before the harness installs its temporary HOME.
+        env = patch.dict(os.environ)
+        env.start()
+        self.addCleanup(env.stop)
         super().setUp()
         self.set_piece({'fresh_context_tokens': 200000, 'required_sonnet': MODEL, 'notify': False})
         self.cwd = self.project('proj-a')
@@ -28,9 +32,6 @@ class FreshTests(BatchHarness):
                           skill_seen=100, phase='F2', state='running', round=4)
         with handoff.lock.Store() as store:
             store.write(self.key, self.owner)
-        env = patch.dict(os.environ)
-        env.start()
-        self.addCleanup(env.stop)
         for key in ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_CODE_HOST_SESSION_ID'):
             os.environ.pop(key, None)
 

@@ -40,7 +40,13 @@
   "slot_streak_decision_min": 120,
   "slot_decision_renew_min": 120,
   "streak_gap_s": 120,
+  "stall_window_min": 15,
+  "stall_wait_share": 0.6,
+  "task_review_min": 15,
+  "task_review_grace_min": 10,
+  "supervised_session_skills": ["supervisa-sesiones", "multiagente"],
   "skill_reload_after_min": 15,
+  "skill_quiet_min": 0,
   "ask_due_after_h": 24,
   "ask_partial_batch_window_h": 12,
   "questions_session_titles": [
@@ -52,6 +58,10 @@
   "closer_session_titles": [
     "cierre de sesiones de"
   ],
+  "closer_sessions": "auto",
+  "reports_sessions": "auto",
+  "weak_machine_ram_gib": 16,
+  "weak_machine_threads": 8,
   "supervisor_session_title": "Supervisora de {project}",
   "closer_session_title": "Cierre de sesiones de {project}",
   "worker_session_title": "{project} · {task}",
@@ -103,8 +113,8 @@
   "recycle": {
     "enabled": false,
     "roles": ["questions", "closer", "supervisor"],
-    "fresh_base_tokens": 97000,
-    "pickup_tokens": {"supervisor": 20000, "questions": 3000, "closer": 3000, "child": 10000},
+    "fresh_base_tokens": 135000,
+    "pickup_tokens": {"supervisor": 60000, "questions": 20000, "closer": 3000, "child": 10000},
     "min_saving_tokens": {"supervisor": 40000, "questions": 30000, "closer": 30000, "child": 40000},
     "cache_ttl_min": 60,
     "helper_idle_min": 60,
@@ -146,6 +156,7 @@
     "auto_adopt": true,
     "wake_supervisor_without_session": false,
     "full_tokens": 130000,
+    "full_growth_tokens": 40000,
     "max_chars": 6000,
     "max_items": 8,
     "objective_max_chars": 240,

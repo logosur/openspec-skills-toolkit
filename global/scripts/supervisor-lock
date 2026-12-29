@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""supervisor-lock: one live session supervisor per project, plus the Claude sessions of that project.
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+__doc__ = """supervisor-lock: one live session supervisor per project, plus the Claude sessions of that project.
 
 Thin, stable entry point: the code is the package in lib/supervisor, one module per responsibility. Callers may load
 this file as a module (importlib SourceFileLoader, any module name) and read the names in EXPORTS; they are resolved

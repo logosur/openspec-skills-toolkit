@@ -1,0 +1,90 @@
+# Behaviour contract of actions-launch and its gate. How to add one, how the gates fail, how a waiver works: README.md here.
+contract: actions-launch
+summary: A session starts a GitHub Actions run only through the launcher, after the exact commit was checked.
+paths:
+- global/scripts/actions-launch
+- global/scripts/lib/actions_launch_*.py
+- global/hooks/actions-launch-gate
+- global/config/actions-launch.json
+behaviors:
+- id: AL-ONLY-ROUTE
+  statement: Every way of starting a run that the gate identifies, wrapped or inside a script, is denied in every tool that runs a command.
+  since: 09c65f5c 2026-12-27
+  tests:
+  - scripts/toolkit/tests/pieces/test_actions_launch_detect.py::TableTest::test_every_way_of_starting_a_run_is_found
+  - scripts/toolkit/tests/pieces/test_actions_launch_detect.py::FilesTest::test_a_script_that_launches_is_found_however_it_is_called
+  - scripts/toolkit/tests/pieces/test_actions_launch_detect.py::FilesTest::test_a_python_script_make_target_or_package_script_that_launches_is_found
+  - scripts/toolkit/tests/pieces/test_actions_launch_gate.py::LaunchTest::test_a_launch_is_denied_in_every_tool_that_runs_a_command
+  - scripts/toolkit/tests/pieces/test_actions_launch_gate.py::LaunchTest::test_the_tools_of_a_github_server_are_launches_too
+- id: AL-MENTIONS-PASS
+  statement: Reading, mentioning a launch and what cannot be parsed pass.
+  since: 09c65f5c 2026-12-27
+  tests:
+  - scripts/toolkit/tests/pieces/test_actions_launch_detect.py::TableTest::test_reading_and_mentioning_are_not_a_launch
+  - scripts/toolkit/tests/pieces/test_actions_launch_detect.py::FilesTest::test_a_script_that_only_reads_or_that_is_only_read_passes
+  - scripts/toolkit/tests/pieces/test_actions_launch_gate.py::LaunchTest::test_what_cannot_be_read_passes
+- id: AL-SKILL
+  statement: The launcher works only for a session, or a subagent, whose own transcript shows the skill loaded.
+  since: 09c65f5c 2026-12-27
+  tests:
+  - scripts/toolkit/tests/pieces/test_actions_launch_gate.py::SkillTest::test_the_launcher_waits_for_the_skill
+  - scripts/toolkit/tests/pieces/test_actions_launch_gate.py::SkillTest::test_a_subagent_loads_it_itself
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::SkillTest::test_a_session_that_never_loaded_the_skill_is_refused
+- id: AL-EXACT-COMMIT
+  statement: What is checked here is the published commit, with nothing unsaved, before and after the check.
+  since: 09c65f5c 2026-12-27
+  tests:
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::CommitTest::test_the_commit_checked_is_the_one_github_will_run
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::CommitTest::test_unsaved_and_new_files_stop_it
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::CommitTest::test_a_check_that_changes_tracked_files_does_not_count
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::CommitTest::test_a_branch_that_moves_during_the_check_is_refused
+- id: AL-CHECK-RUN
+  statement: The check is run by the launcher and is the one the project declares; an empty or failing one refuses the launch.
+  since: 09c65f5c 2026-12-27
+  tests:
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::CheckTest::test_a_failing_check_is_refused_with_its_exit
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::CheckTest::test_a_check_that_proves_nothing_is_refused
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::CheckTest::test_the_declared_command_is_the_check
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::CheckTest::test_a_heavy_check_goes_through_the_queue
+- id: AL-CLOUD-RUN
+  statement: A passed cloud-tests run of the same commit or content is the check, and no other run is.
+  since: 09c65f5c 2026-12-27
+  tests:
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::CloudTest::test_a_passed_run_of_the_same_commit_or_content_is_the_check
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::CloudTest::test_any_other_run_is_not
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::CloudTest::test_a_suite_declared_for_the_cloud_is_not_run_here
+- id: AL-RUNNER-ONLY
+  statement: A workflow launches with no command only with an entry the owner approved, however old the file looks.
+  since: 09c65f5c 2026-12-27
+  tests:
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::RunnerOnlyTest::test_an_approved_entry_launches_with_no_command
+  - scripts/toolkit/tests/pieces/test_project_override.py::RunnerOnly::test_an_entry_counts_only_once_approved_even_in_an_old_file
+- id: AL-RETRY-STOP
+  statement: One failure stops the same commit, two ask for a proven diagnosis and three stop every session but the supervisor.
+  since: 09c65f5c 2026-12-27
+  tests:
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::RetryTest::test_one_failure_stops_the_same_commit_and_not_a_new_one
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::RetryTest::test_a_proven_transient_error_is_relaunched_once
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::RetryTest::test_two_failures_need_a_new_commit_and_a_proven_diagnosis
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::RetryTest::test_three_failures_are_reported_and_not_launched
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::RetryTest::test_an_unreadable_history_stops_it
+- id: AL-THIRD-FAILURE
+  statement: After three failures only the project's supervisor, or anybody after 12 h without one, tries again, with a logged diagnosis.
+  since: 09c65f5c 2026-12-27
+  tests:
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::RetryTest::test_after_three_failures_the_supervisor_tries_again_with_a_diagnosis_and_a_new_commit
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::RetryTest::test_the_supervisor_of_another_project_does_not_count
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::RetryTest::test_with_no_supervisor_any_session_tries_again_after_twelve_hours
+  - scripts/toolkit/tests/pieces/test_actions_launch.py::RetryTest::test_twelve_hours_are_not_enough_where_somebody_supervises
+- id: AL-OFF-BY-DEFAULT
+  statement: The gate is silent until the machine turns it on and has the preflight tool.
+  since: 09c65f5c 2026-12-27
+  tests:
+  - scripts/toolkit/tests/pieces/test_actions_launch_gate.py::LaunchTest::test_it_is_off_until_the_machine_turns_it_on
+  - scripts/toolkit/tests/pieces/test_actions_launch_gate.py::LaunchTest::test_it_is_silent_where_the_preflight_tool_is_not_installed
+- id: AL-IOS
+  statement: An iOS build of cloud-tests starts only when the launcher clears it.
+  since: 09c65f5c 2026-12-27
+  tests:
+  - scripts/toolkit/tests/pieces/test_cloud_tests.py::TestIosBuilds::test_an_ios_build_is_checked_by_the_launcher_first
+  - scripts/toolkit/tests/pieces/test_cloud_tests.py::TestIosBuilds::test_an_ios_build_the_launcher_does_not_clear_is_not_started

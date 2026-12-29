@@ -1,5 +1,8 @@
 #!/usr/bin/env python3
-"""session-nudge: wake a desktop-app Claude session that stopped, from outside the app.
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+__doc__ = """session-nudge: wake a desktop-app Claude session that stopped, from outside the app.
 
 Why: a session stops when it waits on a question nobody answers or when a usage limit kills its turn, and nothing
 restarts it. The in-session SendMessage tool can only be used by another session. This script does the same thing
@@ -154,6 +157,19 @@ def fold_text(text):
     """Lower case without accents, to compare titles the way the supervisor does."""
     decomposed = unicodedata.normalize('NFKD', str(text or ''))
     return ''.join(c for c in decomposed if not unicodedata.combining(c)).lower()
+
+
+def retired_helpers():
+    """The closing and reports sessions left over where those roles are off (lib/helper_policy.py); empty when it cannot
+    be told."""
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from helper_policy import retired_ids
+        return retired_ids()
+    except Exception:
+        return set()
 
 
 def is_questions_session(name):
@@ -775,8 +791,11 @@ def find_stuck(min_minutes, now=None, state=None, unclassified=None):
     state = state or {}
     live = live_sessions()
     apps = app_records([reg.get('hostSessionId') for reg in live])
+    retired = retired_helpers()
     out = []
     for reg in live:
+        if reg.get('hostSessionId') in retired:
+            continue  # its role is off there: its supervisor archives it, nobody makes it go on
         rec = apps.get(reg.get('hostSessionId')) or {}
         if rec.get('isArchived') or reg.get('entrypoint') != 'claude-desktop':
             continue

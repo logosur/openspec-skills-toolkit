@@ -27,7 +27,9 @@ rests on the text of the message alone:
                      an API error, that `supervisor-lock revive --plan` named in the last `supervisor_revive_valid_s`
                      seconds. The same option covers the report marker (`reports.marker`, «[informe de supervisión]»):
                      it passes only for a `report` entry of that plan for that destination, with the planned text
-                     (its `message_sha`) and once per plan.
+                     (its `message_sha`) and once per plan. And it covers the `[reanudación]` text of a `resume-question`
+                     entry (the questions session of a project has expensive resumes to ask about), on the same terms;
+                     any other `[reanudación]` text is not a marker here and keeps the verdict of the rules below.
 A marker whose exception is off is plain text. A missing, corrupt or wrongly typed config means the defaults below:
 no exception at all.
 
@@ -378,6 +380,7 @@ def skill_reload(to: str, inp: dict, cwd: str, sid: str = ""):
 
 REVIVE_MARKER = CONFIG["supervisor_revive_marker"]
 REVIVE_VALID_S = CONFIG["supervisor_revive_valid_s"]
+RESUME_WAKE_PREFIX = "[reanudación]"   # what the resume-approval batch writes to a project's questions session (D8)
 _REPORTS_CFG = CONFIG["reports"] if isinstance(CONFIG.get("reports"), dict) else {}
 REPORTS_MARKER = _REPORTS_CFG["marker"] if isinstance(_REPORTS_CFG.get("marker"), str) and _REPORTS_CFG["marker"].strip() \
     else "[informe de supervisión]"
@@ -417,10 +420,16 @@ def supervisor_revive(to: str, inp: dict, cwd: str, sid: str = ""):
     (a supervisor or a worker of any project) whose turn a transient API error cut. It passes only for a target that
     `supervisor-lock revive --plan` named in the last REVIVE_VALID_S, so the plan decides, never the text: one plan,
     one send (an entry whose `sent_at` is not older than its `planned_at` was already delivered), and only the text
-    planned for it (its `message_sha`)."""
+    planned for it (its `message_sha`).
+
+    A `[reanudación]` text is the question a questions session is owed: it passes for a `resume-question` entry, on those
+    same terms, and is None (the other rules decide, as for any text) in every other case."""
     text = str(inp.get("message") or inp.get("content") or "")
     is_report = REVIVE_MARKER not in text and REPORTS_MARKER in text
-    if REVIVE_MARKER not in text and not is_report:
+    is_question = REVIVE_MARKER not in text and not is_report and text.startswith(RESUME_WAKE_PREFIX)
+    if REVIVE_MARKER not in text and not is_report and not is_question:
+        return None
+    if is_question and not _config_sender(cwd, sid):
         return None
     if not _config_sender(cwd, sid):
         return ("ignore", "solo la manda la tarea «Reanimar supervisoras» (configuración global)") \
@@ -450,6 +459,15 @@ def supervisor_revive(to: str, inp: dict, cwd: str, sid: str = ""):
                     "«message» del plan, sin cambiarlo")
         return None
 
+    if is_question:
+        for entry in data.values():
+            if isinstance(entry, dict) and entry.get("kind") == "resume-question" \
+                    and to in (entry.get("session"), entry.get("cli")) and fresh(entry) and spent(entry) is None:
+                checkouts = entry.get("checkouts")
+                if isinstance(checkouts, list) and checkouts \
+                        and not any(_report_held({"checkout": checkout}) for checkout in checkouts):
+                    return "allow", str(entry.get("project") or to)
+        return None
     if is_report:
         # the reports session, woken with its report: only the text `revive` planned for it, once per plan, and only
         # while its project is not paused and the machine is not in the reserve mode at the moment of sending (the plan
@@ -1133,9 +1151,6 @@ def developer_drives(payload: dict, sid: str) -> bool:
         return bool(ask_gate.present_verdict(payload, sid, time.time(), ask_gate.ask_gate_presence_minutes()))
     except Exception:
         return False
-
-
-RESUME_WAKE_PREFIX = "[reanudación]"   # what the resume-approval batch writes to a project's questions session (D8)
 
 
 def wrapped_text(text: str) -> str:

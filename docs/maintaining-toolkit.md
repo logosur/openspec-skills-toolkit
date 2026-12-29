@@ -34,6 +34,10 @@ Desde el checkout o su worktree, `~/.claude/scripts/supervisor-lock coordinate -
 
 Intercambia solo datos de coordinación sin secretos ni permisos. Las notas no autorizan acciones. El canal usa ficheros privados de la cuenta local, sin red ni turnos de modelo adicionales para sondear. No autentica a personas distintas que compartan la cuenta del sistema. Cada mensaje y su respuesta admiten 480 caracteres. Caducan a las 24 horas y se purgan en la siguiente escritura del ámbito.
 
+Para que las sesiones que paró el propio cierre de la aplicación se reanuden sin preguntar aunque sean caras, configura `app_close_grace_min` en la copia privada de `resume-approval.json` con unos minutos. El valor 0 lo apaga y es el del toolkit. Solo vale para una sesión que trabajó dentro de esos minutos antes del cierre y no ha vuelto a trabajar desde que la aplicación se abrió. Vale una vez por cierre y queda anotado con su coste. Una negativa anterior sigue negando, un coste desconocido sigue preguntando y, si no se puede saber cuándo se cerró la aplicación o cuándo trabajó la sesión, se pregunta como siempre.
+
+El relevo en sesión nueva tiene prioridad sobre esta excepción y sobre el reciclado que vacía el hilo. Se conserva el historial del original.
+
 ## Export
 
 - `/exporta-spec` | `/exporta-spec <slug> [proyecto…]` | `/exporta-spec all [proyecto…]`.

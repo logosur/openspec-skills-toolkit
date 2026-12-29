@@ -1,0 +1,57 @@
+# Closing and reports sessions: when a supervision uses one, and what happens to one while they are off. See README.md here.
+contract: helper-switch
+summary: On a low-performance machine no closing or reports session is used unless the developer asks for it.
+paths:
+- global/scripts/lib/helper_policy.py
+- global/scripts/lib/supervisor/helper_switch.py
+- global/scripts/lib/supervisor/closing.py
+behaviors:
+- id: HS-DECIDE
+  statement: For each of the two roles on its own, the developer's order, then the config, then the measured machine
+    decide; either measure at its threshold turns the role off, and an unreadable one does not count.
+  since: f318ecf5 2026-12-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_helper_switch.py::PolicyTest::test_either_measure_at_its_threshold_turns_them_off_and_an_unknown_one_does_not_count
+  - scripts/toolkit/tests/pieces/test_supervisor_helper_switch.py::PolicyTest::test_the_config_settles_it_or_moves_the_thresholds
+  - scripts/toolkit/tests/pieces/test_supervisor_helper_switch.py::CommandTest::test_an_order_is_of_one_supervision_and_beats_the_config
+- id: HS-ORDER
+  statement: A role is switched only on the developer's words, typed in the calling session a moment ago.
+  since: f318ecf5 2026-12-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_helper_switch.py::CommandTest::test_only_his_order_typed_in_that_session_switches_them
+  - scripts/toolkit/tests/pieces/test_supervisor_helper_switch.py::CommandTest::test_the_reports_session_has_its_own_command_and_its_own_order
+- id: HS-CLOSER-OFF
+  statement: While closing sessions are off none is registered or opened, the finished sessions are the supervisor's,
+    and nothing asks for the one that is missing.
+  since: f318ecf5 2026-12-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_helper_switch.py::OffTest::test_a_closing_session_is_not_registered_and_the_beat_still_counts
+  - scripts/toolkit/tests/pieces/test_supervisor_helper_switch.py::OffTest::test_the_finished_sessions_and_the_leftover_one_are_the_supervisors
+  - scripts/toolkit/tests/pieces/test_supervisor_helper_switch.py::OpenGateTest::test_nobody_opens_one_while_they_are_off
+- id: HS-REPORTS-OFF
+  statement: While reports sessions are off none is registered, opened, adopted or missed, and the report is still written
+    and shown by the supervisor.
+  since: f318ecf5 2026-12-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_reports.py::ReportsSwitchedOffTest::test_nothing_says_that_one_is_missing_nor_asks_to_open_or_adopts_one
+  - scripts/toolkit/tests/pieces/test_supervisor_reports.py::ReportsSwitchedOffTest::test_the_report_is_still_written_and_the_supervisor_shows_it
+  - scripts/toolkit/tests/pieces/test_supervisor_reports.py::ReportsSwitchedOffTest::test_a_leftover_one_does_not_keep_the_report_from_the_supervisor
+  - scripts/toolkit/tests/pieces/test_supervisor_reports.py::ReportsSwitchedOffTest::test_the_watcher_leaves_a_resting_supervisor_alone_and_the_notice_does_not_call_it_missing
+  - scripts/toolkit/tests/pieces/test_supervisor_reports.py::ReportsSwitchedOffTest::test_registering_one_is_refused_and_unregistering_it_leaves_only_its_archiving
+  - scripts/toolkit/tests/pieces/test_supervisor_helper_switch.py::OpenGateTest::test_nobody_opens_one_while_they_are_off
+- id: HS-LEFTOVER
+  statement: A helper left over when its role goes off ends its turn freely and is archived; nothing resumes, renames,
+    rotates or nudges it.
+  since: f318ecf5 2026-12-26
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_helper_switch.py::OffTest::test_its_watcher_ends_at_once_and_does_not_ask_to_be_armed_again
+  - scripts/toolkit/tests/pieces/test_supervisor_helper_switch.py::OffTest::test_a_watcher_already_waiting_notices_the_order_that_turns_them_off
+  - scripts/toolkit/tests/pieces/test_supervisor_helper_switch.py::OffTest::test_its_turn_ends_without_a_watcher_and_its_texts_say_so
+  - scripts/toolkit/tests/pieces/test_supervisor_helper_switch.py::OffTest::test_nothing_renames_recycles_or_restores_the_leftover_one
+  - scripts/toolkit/tests/pieces/test_supervisor_helper_switch.py::ReportsLeftoverTest::test_it_is_a_finished_session_of_the_supervisor_and_nothing_renames_or_restores_it
+  - scripts/toolkit/tests/pieces/test_supervisor_reports.py::ReportsSwitchedOffTest::test_a_leftover_one_is_not_woken_rotated_nor_held_at_its_turn_end
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_leftover_helper_is_not_resumed_in_any_kind_where_its_role_is_off
+  - scripts/toolkit/tests/pieces/test_project_pause.py::SubprojectPauseTest::test_a_leftover_helper_is_not_woken_where_its_role_is_off
+  - scripts/toolkit/tests/pieces/test_session_nudge.py::TestStuckDetection::test_a_leftover_helper_is_skipped_where_its_role_is_off
+  - scripts/toolkit/tests/pieces/test_supervisor_wake_next.py::WakeNextTest::test_a_leftover_helper_is_not_handed_out_where_its_role_is_off
+  - scripts/toolkit/tests/pieces/test_supervisor_lock.py::ReviveApiErrorTest::test_a_leftover_helper_is_not_named_where_its_role_is_off

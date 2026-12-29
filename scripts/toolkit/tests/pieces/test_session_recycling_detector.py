@@ -44,7 +44,11 @@ class Base(sl.TitlesBase):
         self.take_lock()
         # the scheduled status reports are not under test here: their Stop block would answer a registry that has no
         # objectives table and hide the recycling blocks these tests compare exactly
-        self.config_values = {'recycle': {'enabled': True}, 'reports': {'enabled': False}}
+        # a fixed estimate of a fresh context (117 000 for a supervisor, 100 000 for the helpers): the figures the tests
+        # compare do not move when the shipped calibration does (test_session_recycling_config covers that one)
+        self.config_values = {'recycle': {'enabled': True, 'fresh_base_tokens': 97000,
+                                          'pickup_tokens': {'supervisor': 20000, 'questions': 3000, 'closer': 3000}},
+                              'reports': {'enabled': False}}
         self.write_config()
 
     def write_config(self, **recycle):
@@ -118,6 +122,17 @@ class CeilingTest(Base):
         r = self.recycle('--json', check_exit=0)
         row = {x['session']: x for x in json.loads(r.stdout)['sessions']}['local_sup']
         self.assertEqual((row['due'], row['tokens_to_ceiling'], row['max_context_tokens']), (False, 1, 200000))
+
+    def test_desktop_handoff_prevents_a_clear_of_the_source(self):
+        with open(os.path.join(self.config, 'resume-approval.json'), 'w') as stream:
+            json.dump({'enabled': True, 'fresh_context_tokens': 200000, 'required_sonnet': 'claude-sonnet-5-6'}, stream)
+        self.set_context(260000)
+        row = self.rows()['local_sup']
+        self.assertEqual('handoff', row['held'])
+        self.assertFalse(row['runnable'])
+        result = self.recycle('--apply', '--target', 'self')
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn('held=handoff', result.stderr + result.stdout)
 
     def test_exactly_at_the_ceiling_is_due_for_a_busy_owner(self):
         self.set_context(200000)
