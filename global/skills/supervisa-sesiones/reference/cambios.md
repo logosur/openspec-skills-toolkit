@@ -25,6 +25,10 @@ Motivo: una pregunta que no bloqueaba nada paró una spec entera, porque la sesi
    lanza en este tick.
 3. Un diálogo tuyo o de una hija lleva la línea «Mientras tanto: …»; el control de preguntas deniega el que no la lleve. La
    sesión de preguntas no la necesita.
+4. Una sesión parada en un permiso o en un control, o a la que se le negó algo, no se sube de modo: se apunta y se sigue.
+5. El reintento de un mensaje a otro proyecto necesita su sí a una pregunta que nombre a ese destinatario o a su proyecto.
+   Un «No» o la respuesta a otra cosa ya no lo dejan pasar.
+6. Un dato legal, fiscal, de identidad o de contacto que falte queda como hueco visible, nunca con un valor provisional.
 
 ## 2026-12-26: en un equipo de poco rendimiento no hay sesión de cierre ni de informes, salvo que él las pida
 

@@ -63,6 +63,8 @@ final, y una pregunta que bloquea algo se quedaría ahí para siempre.
   de preguntas con todas, encadenadas de cuatro en cuatro (`~/.claude/rules/dialogos-de-preguntas-legibles.md`). Cada
   una dice qué bloquea y qué se hace mientras. Lo que bloquea se aparca (si es un change,
   `$L backlog --session <id> --park <change> --as limite-duro --why "…"`); lo demás sigue.
+- **Lo que no se dice.** Nada «espera su respuesta» en un parte o un informe si esa pregunta no se le ha presentado. Se
+  manda la tanda parcial y se dice en una línea en qué sesión verá el diálogo; si la ventana está cerrada, cuándo se abre.
 - **Sin sesión de preguntas** (turno ajeno, modo manual): esperan en la cola y lo anotas en el registro, con la hora;
   se mandan en el primer turno en que la puedas abrir.
 
@@ -88,9 +90,6 @@ del desarrollador (`~/.claude/rules/despliegue-y-limites-duros.md`). Lo que te t
   pedir hasta que cambie algo.
 - **En el parte y el informe**: cuántas esperan, de qué proyecto y que el lote está en su sesión de preguntas. No se dice
   que esperan su respuesta si el diálogo no se le ha presentado.
-- **Lo que no se dice.** Ni en un parte, ni en un informe, ni en un resumen se dice que algo «espera su respuesta» o
-  «necesita algo que solo tiene él» si esa pregunta no se le ha presentado. Se manda la tanda parcial y se dice en una
-  línea en qué sesión verá el diálogo; si la ventana está cerrada, cuándo se abre.
 
 ### Límites duros y autorizaciones que faltan
 
@@ -98,8 +97,9 @@ del desarrollador (`~/.claude/rules/despliegue-y-limites-duros.md`). Lo que te t
   («nada» si no bloquean nada). Si bloquean algo que el desarrollador ordenó, con `--order "<sus palabras>"`: entran en
   la tanda parcial. No paran lo demás.
 - Se busca un camino que no los necesite, sin rodear el control que los impone.
-- Un dato que solo sabe el desarrollador no se inventa: hueco marcado, o un valor provisional que se vea como tal si no
-  sale de la máquina. Una aprobación reservada (una imagen, una voz) puede llevar un candidato provisional sin publicar.
+- Un dato que solo sabe el desarrollador no se inventa. Si es legal, fiscal, de identidad o de contacto, hueco visible y
+  «Dejar el hueco» por defecto; un valor provisional, solo para una preferencia (`despliegue-y-limites-duros.md`).
+- Una aprobación reservada (una imagen, una voz) puede llevar un candidato provisional sin publicar.
 
 ### Casos habituales
 
@@ -157,8 +157,9 @@ autorice ahí.
 ```
 
 3. **Qué le llega:** un radical, en el acto y solo; la tanda parcial, cuando llega `ASKDUE`
-   (`ask-queue list --due --project "$PWD"`); todo lo demás, una vez, en la tanda final, que se arma con
-   `~/.claude/scripts/ask-queue list --project "$PWD" --open --unasked`. Antes de enviar cualquiera,
+   (`ask-queue list --due --project "$PWD"`); el lote de reanudaciones caras, enseguida, y ese no se lo mandas tú; todo lo
+   demás, una vez, en la tanda final, que se arma con
+   `~/.claude/scripts/ask-queue list --project "$PWD" --open --unasked`. Antes de enviar cualquiera de las tuyas,
    `ask-queue asked <ids> --to <id de la sesión de preguntas>`: así cuenta la ventana de la tanda parcial.
 4. **Al enviarla:** si la app lo permite, un aviso informativo, una vez. Sigues con lo autorizado; las preguntas no se
    repiten en tu chat.

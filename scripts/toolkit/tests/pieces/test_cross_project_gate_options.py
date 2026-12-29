@@ -186,6 +186,59 @@ class DefaultsTest(GateBase):
         self.assertEqual(self.actions(), ['deny-dialog', 'allow-after-dialog'])
         self.assertNotIn('consumed', self.state_of())
 
+    def retry_after(self, *records, **kw):
+        """A denied send, then dialogs opened after the denial, then the retry."""
+        self.options()
+        self.assertDenied(self.send())
+        time.sleep(1.1)
+        return self.send(transcript=self.transcript(*records) if records else self.prior(answered_ago=0, gap=0, **kw))
+
+    def test_a_no_after_the_denial_does_not_open_the_send(self):
+        for answer in ('No', 'No, déjalo', 'Mejor no', 'Ahora no', 'Cancelar', ''):
+            with self.subTest(answer=answer):
+                out = self.retry_after(answer=answer)
+                self.assertDenied(out)
+                self.assertNotIn('allow-after-dialog', self.actions())
+        self.assertIn('deny-after-no', self.actions())
+
+    def test_after_a_no_the_text_does_not_send_the_session_to_another_dialog(self):
+        out = self.retry_after(answer='No')
+        self.assertIn('su respuesta no es un sí', out['permissionDecisionReason'])
+        self.assertNotIn('pregúntaselo', out['permissionDecisionReason'])
+        self.assertEqual(self.actions(), ['deny-dialog', 'deny-after-no'])   # no entry that opens the ask gate again
+
+    def test_a_dialog_about_something_else_after_the_denial_does_not_open_the_send(self):
+        out = self.retry_after(question=self.question('¿Qué color prefieres para la portada?'), answer='Sí, el azul')
+        self.assertDenied(out)
+        self.assertEqual(self.actions(), ['deny-dialog', 'deny-dialog'])
+
+    def test_an_answer_that_cannot_be_read_does_not_open_the_send(self):
+        self.assertDenied(self.retry_after(parsed=False))
+        self.assertEqual(self.actions(), ['deny-dialog', 'deny-dialog'])
+
+    def test_the_newest_answer_about_the_recipient_decides_after_a_denial(self):
+        no = self.dialog(answered_ago=0, gap=0, answer='No', tid='toolu_no')
+        yes = self.dialog(answered_ago=0, gap=0, tid='toolu_yes')
+        self.assertDenied(self.retry_after(*yes, *no))
+        self.assertIsNone(self.send(transcript=self.transcript(*no, *yes)))
+
+    def test_a_no_that_names_only_the_session_title_outweighs_an_older_yes(self):
+        self.options(prior_approval_min=0)
+        self.assertDenied(self.send())
+        time.sleep(1.1)
+        old_yes = self.dialog(answered_ago=600, gap=5, tid='toolu_old')
+        no = self.dialog(answered_ago=0, gap=0, question=self.question(f'¿Se lo envío a {TARGET}?'), answer='No', tid='toolu_no')
+        self.options(prior_approval_min=60)
+        self.assertDenied(self.send(transcript=self.transcript(*old_yes, *no)))
+        self.assertIn('deny-after-no', self.actions())
+
+    def test_outside_bypass_a_no_still_ends_in_the_approval_card(self):
+        self.options()
+        self.assertDenied(self.send())
+        time.sleep(1.1)
+        out = self.send(transcript=self.prior(answered_ago=0, gap=0, answer='No'), mode='default')
+        self.assertEqual(out['permissionDecision'], 'ask')
+
 
 class PriorApprovalTest(GateBase):
     def setUp(self):

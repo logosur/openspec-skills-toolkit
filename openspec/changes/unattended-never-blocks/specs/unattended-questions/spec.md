@@ -14,13 +14,21 @@ seriousness, importance, urgency and fear of being wrong are not criteria.
 - **WHEN** a session calls a choice important and no written rule makes it a hard limit or an early question
 - **THEN** the rule sends it to the documented sources or the panel, and the work goes on
 
+#### Scenario: Doubt about seriousness
+- **WHEN** no concrete sign puts an action in a category of the list and the session only doubts how serious it is
+- **THEN** the rule treats it as a decision, not as a hard limit
+
+#### Scenario: A legal, fiscal, identity or contact datum is missing
+- **WHEN** a piece needs one and no document has it
+- **THEN** a visible gap is left, noted with the default of leaving it, and no provisional value is written
+
 #### Scenario: A hard limit in unattended work
 - **WHEN** the next step of a piece is a hard limit without an authorization that names it
 - **THEN** the step is not done or worked around, it is noted with the default of not doing it, and only that piece is parked
 
 ### Requirement: Presence does not turn a decision into a question
-The rule SHALL allow a dialog in a session he is typing or talking in only when he asked to be asked, or when something he
-ordered there needs his yes. Before it opens, what does not depend on the answer SHALL be running or finished.
+The rule SHALL define once when he is present, and SHALL allow a dialog in a session he is present in only when he asked to be
+asked, when something he ordered there needs his yes, or for an early question of a project without a supervisor. Before it opens, what does not depend on the answer SHALL be running or finished.
 
 #### Scenario: An order that a control stops
 - **GIVEN** he orders in a session something that a control wants confirmed, while other work of the session is pending
@@ -71,7 +79,7 @@ in the last two hours that has not ended, the gate SHALL deny the dialog once, a
 
 ### Requirement: No denial tells a session to stop on a dialog
 The bypass denial of the cross-project gate SHALL say that only the send stops, that independent work is launched or finished
-before any dialog, and that the dialog carries the line. What it allows and denies SHALL NOT change. The hook that presents
+before any dialog, and that the dialog carries the line. It SHALL NOT allow anything it denied before. The hook that presents
 the questions a session queued itself SHALL tell it to launch what he has just asked for before presenting them.
 
 #### Scenario: Denied send

@@ -17,17 +17,20 @@ launched. Two causes:
   The other rules, the skills and the hook texts point to it.
 - **A control.** The ask gate denies a dialog whose text does not say what goes on while it waits (`Mientras tanto: …`). A
   line that claims work goes on is compared once with what the session launched.
+- **A tighter retry.** After a denied cross-project send, any answered dialog let the retry through, even one answered "No"
+  or about another matter. Now only a yes to a question that names the recipient or its project does.
 - **Texts.** The cross-project gate says that only the send stops, that independent work goes first and that the dialog
   carries the line. The queue hook no longer puts its questions before what he has just asked for.
 
 ## What does not change
 
-- `cross-project-message-gate` allows and denies exactly what it did. Whether an order alone should let a send through is
-  the owner's decision.
-- Hard limits, authorizations and every other gate.
+- `cross-project-message-gate` lets nothing through that it did not before. Whether an order alone should let a send through
+  is the owner's decision.
+- The categories of hard limits, authorizations and what every other gate allows. When the ask gate counts him as present
+  is described as it is, not changed.
 
 ## Impact
 
 `global/scripts/lib/supervisor/` (new `meanwhile.py`; `ask_gate`, `answered`, `deny`, `hook`), `global/hooks/`
-(`cross-project-message-gate`, `ask-queue-prompt`: text only), five rules, `global/CLAUDE.md`, the supervision skill
+(`cross-project-message-gate`: the retry and its texts; `ask-queue-prompt`: text only), five rules, `global/CLAUDE.md`, the supervision skill
 (smaller core) and the panel skill. An installation with its own version of a rule has to change that version by hand.

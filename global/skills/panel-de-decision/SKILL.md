@@ -15,18 +15,14 @@ panel sustituye esa pregunta por una decisión razonada, anotada y reversible.
 - **No hace falta:** si las fuentes ya lo dicen (la orden, el `CLAUDE.md` y las reglas del proyecto, `~/.claude/rules`,
   el registro de decisiones del proyecto, las memorias), se decide directamente. Si es una comprobación, la hace un
   agente y se decide con su resultado.
-- **Nunca decide un límite duro.** Los fija el desarrollador en sus reglas; como mínimo:
-  - dinero fuera de un presupuesto aprobado;
-  - abrir cuentas o generar secretos en un servicio ajeno (dar de alta usuarios de test en una app suya está
-    permitido);
-  - un dato que solo sabe él (no se inventa: valor provisional razonable o hueco marcado);
-  - borrar trabajo ajeno, o datos sin copia;
-  - envíos reales a terceros (correo masivo, redes, publicación en tiendas de apps, ediciones públicas en su nombre);
-  - reescribir historia publicada y `push --force`.
+- **Nunca decide un límite duro.** La lista es una sola, la de `despliegue-y-limites-duros.md`, donde esté instalada, más
+  lo que añadan las reglas del proyecto. Sin esa regla: dinero, credenciales y cuentas, permisos, datos que solo sabe él,
+  borrar lo que no se recupera, reescribir historia publicada, envíos a terceros e infraestructura compartida.
 
   Eso no se hace, no para nada más y se apunta en la cola de preguntas del proyecto con «No hacerlo» por defecto,
-  diciendo qué bloquea. Se le pregunta en la tanda final o, si bloquea trabajo, antes, en la tanda parcial de la
-  supervisora (`ask-queue list --due`; con `--order "<sus palabras>"` si bloquea algo que él ordenó).
+  diciendo qué bloquea. Cuándo se le pregunta lo define la regla de trabajo desatendido (paso 4b).
+- **Nunca rellena un dato legal, fiscal, de identidad o de contacto:** queda un hueco visible. Un valor provisional solo
+  vale para una preferencia suya.
 - **Aprobaciones que una regla le reserva** (una imagen, una voz): el panel elige el candidato provisional para que el
   trabajo no se pare, y la aprobación queda apuntada.
 

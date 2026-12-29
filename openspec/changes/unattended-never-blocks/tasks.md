@@ -5,9 +5,11 @@
 - [x] 2. `supervisor/meanwhile.py`: the line, and the comparison with what the session launched, with tests.
 - [x] 3. The check on every path of the ask gate that lets a session ask, the supervisor included, with tests.
 - [x] 4. The line does not count when questions are compared, with tests.
-- [x] 5. The texts of the cross-project gate, the queue hook and the ask gate; the decisions of the cross-project gate
-  untouched, with tests.
+- [x] 5. The texts of the cross-project gate, the queue hook and the ask gate, with tests.
 - [x] 6. The reload note of the supervision skill and the comprehension cases with their answers.
-- [ ] 7. Full suite in the cloud.
-- [ ] 8. Fresh readers answer the comprehension cases without the answers; what they get wrong is fixed in the rule.
-- [ ] 9. Installed, with the personal versions of the rules changed too, and the control seen working in a real session.
+- [x] 7. First round of fresh readers: the exception inside question 1, a hard limit by a named sign, one definition of
+  presence, three early questions everywhere, no invented legal or contact datum, case 15 corrected.
+- [x] 8. The retry after a denied cross-project send needs a yes that names the recipient, with tests that fail before.
+- [ ] 9. Full suite in the cloud.
+- [ ] 10. Second round, with new readers and without the answers; what they get wrong is fixed in the rule.
+- [ ] 11. Installed, with the personal versions of the rules changed too, and the control seen working in a real session.

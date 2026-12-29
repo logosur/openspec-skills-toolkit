@@ -32,8 +32,9 @@ efectos fuera de la máquina o difíciles de deshacer, y por eso cada cosa neces
 - reescribir historia publicada y `push --force`;
 - mensajes y publicaciones a terceros: correo, avisos, redes, tiendas de apps, ediciones en nombre del desarrollador;
 - permisos: subir el modo de una sesión, aprobar un permiso pendiente, cambiar hooks o ajustes de permisos;
-- infraestructura compartida (servidores, DNS, cortafuegos) y cualquier dato que solo sepa el desarrollador
-  (no se inventa: hueco marcado, o un valor provisional que se vea como tal y no salga de la máquina).
+- infraestructura compartida (servidores, DNS, cortafuegos) y cualquier dato que solo sepa el desarrollador.
+  No se inventa. Un dato legal, fiscal, de identidad o de contacto lleva siempre un hueco visible, y se apunta con «Dejar el
+  hueco» por defecto. Un valor provisional solo vale para una preferencia, si se ve como tal y no sale de la máquina.
 
 Un límite duro no se hace y no para lo demás: se apunta con
 `~/.claude/scripts/ask-queue add --project "$PWD" --question … --default "No hacerlo" --why … --blocks …` y el resto del

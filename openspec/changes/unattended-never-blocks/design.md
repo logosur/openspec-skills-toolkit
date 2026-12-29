@@ -9,7 +9,11 @@ It is loaded in every session, so a session that supervises nothing reads it too
 
 "Serious", "important" and "urgent" are named only to say that they are not criteria. The first yes decides: something not
 allowed (not done, noted), one of the three early questions (asked now), anything else (decided). Hard limits go first so
-that no later question can turn them into a decision.
+that no later question can turn them into a decision. The one exception, an order he gave in this session while he is here, is
+written inside that first question: placed later, a reader who stops at the first yes never sees it.
+
+A hard limit needs a sign that can be named and that puts the action in a category of the list. "If it cannot be ruled out"
+let a fearful reader stop on anything.
 
 ## D3. Being present is not a reason to ask
 
@@ -30,7 +34,22 @@ it demands the line, which makes the session look for independent work and tells
 - Failures, a scan over budget and a missing transcript let the question through.
 - The line is removed before two questions are compared, or the same line would make different questions look alike.
 
-## D5. Rejected
+## D5. The retry after a denied cross-project send needs his yes to that send
+
+The gate took any dialog answered after the denial. It now reads the newest answered dialog that names the recipient (its
+project, its id or its title): a yes opens the send; anything else does not. An answer that cannot be read is not a yes. An
+answer that is not a yes is logged `deny-after-no`, not `deny-dialog`, because the ask gate reads `deny-dialog` as leave to
+open another dialog. The denial names the word the question must carry and asks for options that start with «Sí» and «No»: a
+refusal in unusual words is not recognised. Against the local decision log, 88 of the 113 past retries with a dialog after the
+denial would still pass; the other 25 had a dialog about another recipient, one that did not name it, or no yes.
+
+## D6. Presence is written as the gate implements it
+
+One definition, in the canonical rule. The gate differs in two ways that the rule states: between 3 and 20 minutes it only
+recognises a request to be asked or a cross-project send just denied; and a session without a supervisor may open a dialog for
+10 minutes after such a denial without any presence check. Neither is changed here.
+
+## D7. Rejected
 
 - Letting an order replace the confirmation of a cross-project send: it relaxes a safety control.
 - Denying every dialog while the project has open tasks: a hook cannot tell which ones the answer affects.
@@ -41,3 +60,4 @@ it demands the line, which makes the session look for independent work and tells
 A hook does not know whether pending work depends on the answer, whether the reason given is true, or whether what was
 launched is what mattered. It does not see a question asked in prose or by voice, the box at the end of a turn or the
 permission prompts of the app. For those there is only the rule.
+The cross-project gate checks that a question names the recipient, not that it shows the text that is sent.

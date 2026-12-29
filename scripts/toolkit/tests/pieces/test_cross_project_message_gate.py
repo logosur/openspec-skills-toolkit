@@ -268,13 +268,17 @@ class CrossProjectGateTest(unittest.TestCase):
     def ask_use(self, tid='toolu_ask1', ago=5):
         return {'type': 'assistant', 'timestamp': self.stamp(ago),
                 'message': {'role': 'assistant', 'content': [
-                    {'type': 'tool_use', 'id': tid, 'name': 'AskUserQuestion', 'input': {'questions': []}}]}}
+                    {'type': 'tool_use', 'id': tid, 'name': 'AskUserQuestion', 'input': {'questions': [
+                        {'question': f'¿Envío el mensaje a {TARGET}?', 'options': []}]}}]}}
 
     def ask_result(self, tid='toolu_ask1', ago=4, error=False, text='The user answered: "Enviar"'):
         item = {'type': 'tool_result', 'tool_use_id': tid, 'content': text}
         if error:
             item['is_error'] = True
-        return {'type': 'user', 'timestamp': self.stamp(ago), 'message': {'role': 'user', 'content': [item]}}
+        record = {'type': 'user', 'timestamp': self.stamp(ago), 'message': {'role': 'user', 'content': [item]}}
+        if not error:
+            record['toolUseResult'] = {'answers': {f'¿Envío el mensaje a {TARGET}?': 'Enviar'}}
+        return record
 
     def bypass_send(self, transcript):
         payload = {'tool_name': TOOL, 'session_id': OTHER, 'cwd': self.proj_a, 'permission_mode': 'bypassPermissions',
