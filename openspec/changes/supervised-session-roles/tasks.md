@@ -7,11 +7,11 @@ Checks written `Class` run as `python3 -m unittest scripts.toolkit.tests.pieces.
 
 ## 0. Probes (no code)
 
-- [ ] 0.1 With a throwaway hook, see whether `systemMessage` of a Stop hook appears in the desktop app and in the CLI
+- [x] 0.1 With a throwaway hook, see whether `systemMessage` of a Stop hook appears in the desktop app and in the CLI
   (F16). Check: result written in F16, and D9 keeps or changes the channel.
-- [ ] 0.2 Read, from app records and transcripts, what a handed-off session and one seen after an account switch keep:
+- [x] 0.2 Read, from app records and transcripts, what a handed-off session and one seen after an account switch keep:
   app id, `spawnedFrom`, `forkedFromSessionId`, CLI id (F17, F18). Check: both rows become FACT or D4 and D11 change.
-- [ ] 0.3 The payload of UserPromptSubmit for the first message of a started session: whether `prompt` is the brief as
+- [x] 0.3 The payload of UserPromptSubmit for the first message of a started session: whether `prompt` is the brief as
   written. Check: one scrubbed fixture under `scripts/toolkit/tests/fixtures/session-roles/`.
 
 ## 1. Steps on disk (SR10, SR12) — file `S/work_steps.py`, test `T/test_work_steps.py`

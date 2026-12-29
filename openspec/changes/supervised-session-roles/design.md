@@ -31,9 +31,10 @@ every round without asking anybody.
 | F13 | mejora-tarea writes a `READY-TO-APPLY.md` too, so the verdict alone does not prove a review | FACT | its skill |
 | F14 | Existing tests call the work tools with an empty input, so a control on *changes* leaves them as they are | FACT | `scripts/toolkit/tests/pieces/test_supervised_skills_gate.py` |
 | F15 | A listing row must end with the missing-skills mark, right after the title when there is no role | FACT | `CensusTest` |
-| F16 | `systemMessage` of a Stop hook is shown to the person by the desktop app | HYPOTHESIS | other hooks here use it on PreToolUse; task 0.1 |
-| F17 | A session handed off is a fork: it copies the transcript of its parent and has its own app id | INFERENCE | `global/hooks/start-session-bypass-gate`; task 0.2 |
-| F18 | The app id of a session is the same in every account | INFERENCE | the account-switch code addresses sessions by it; task 0.2 |
+| F16 | The desktop app receives and records the `systemMessage` of a Stop hook as an entry of its own (`hook_system_message`, `hookEvent: Stop`). That it is also drawn on the screen was not seen: the bundle on disk does not name it | FACT for the record, HYPOTHESIS for the drawing | probe 0.1: 13 such entries in the 400 newest transcripts of one machine, all written by the app |
+| F17 | A session handed off or forked has its own app id and CLI id, keeps the id it was forked from (`forkedFromSessionId`) and, in 12 of 14, `spawnedFrom` | FACT | probe 0.2, app records of one machine |
+| F18 | The app id of a session is the same in every account, with the same CLI id and the same `spawnedFrom`: 3850 sessions, each with one copy per account folder, no difference | FACT | probe 0.2 |
+| F19 | The first message of a session opened by another one is not the brief as written: the app puts reminder blocks before it, then «Background (from the session …):» with the `background`, then «Task:» with the `prompt`, then a paragraph about shared files. The lines of the brief are whole | FACT for the transcript, INFERENCE for the payload of the hook | probe 0.3, about 240 first messages; the reader accepts the text with and without the frame |
 
 ## Decisions
 
@@ -167,8 +168,9 @@ main checkout is left out: its changes may belong to another session, and the co
 
 The line about missing steps goes as `systemMessage` in the same JSON, on the first Stop and on the one after a hold;
 `with_reason` has to keep it. It appears at the end of every turn of a feature
-session until its steps are done, so whatever the session says of itself stands beside what the disk says. If task 0.1
-shows that the app hides it, the line goes in the context of the next message, and the listing stays the reference.
+session until its steps are done, so whatever the session says of itself stands beside what the disk says. Probe 0.1
+proved that the app gets it, not that it draws it (F16), so the same line also goes in the context of the next message,
+and the listing stays the reference.
 
 ### D10. Listing, `steps` and closing
 `… | <title> | rol=feature x faltan=repasa-spec,run-spec | SINSKILL`. Without a record there is no column, except for a
@@ -180,6 +182,9 @@ code serves in a chain.
 `session_role_marker` is `[rol de la sesión]`. The line is exact, so reading it guesses nothing. start_session looks at
 the folder of its input or, without one, of the caller; hand_off_to_session at the caller's. Denying costs one retry;
 letting it pass would move the cost to the child, that has less context to choose.
+
+The marker is looked for in every line of the text, once the reminder blocks are out, because the app frames the brief
+(F19). `background` and `prompt` are both text of the brief.
 
 The child records its role from its own first message (F8), so a card that the developer accepts days later works the
 same. It is «the supervisor's» when `spawnedFrom` names the lock owner. A fork copies the transcript of its parent but

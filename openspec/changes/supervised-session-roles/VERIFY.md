@@ -55,5 +55,5 @@ prove each one; class names are those of `tasks.md`.
 
 ## Not verified
 
-- F16 to F18 (tasks 0.1 and 0.2) and the exact form of the first message (task 0.3).
+- That the desktop app draws the line of missing steps on the screen (F16): only that it receives and records it.
 - The time of a judged call (task 5.6).
