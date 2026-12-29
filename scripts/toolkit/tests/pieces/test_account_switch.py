@@ -989,6 +989,23 @@ class AccountSwitchTest(unittest.TestCase):
         self.lock(session_id='local_boss', closer='local_closer')
         self.assertEqual(self.selected(folder), {'local_boss': 'hard', 'local_closer': 'soft'})
 
+    def test_a_session_left_on_a_limit_error_is_listed_however_long_before_the_switch(self):
+        # a weekly limit leaves sessions cut for days: the age window of ordinary sessions must not drop them
+        day = 24 * 3600
+        entries = {'boss': (answer(LIMIT, error=True), 29 * 3600),     # its watcher died long ago: no fresh lock
+                   'closer': (answer(LIMIT, error=True), 29 * 3600),   # a fresh lock: still "hard", not "watcher"
+                   'worker': (answer(LIMIT, error=True), 3 * day),
+                   'ancient': (answer(LIMIT, error=True), 8 * day),    # older than the longest usage window
+                   'ended': (answer('Listo.'), 29 * 3600),
+                   'quoted': (answer('Hit your weekly limit es el texto del error.'), 29 * 3600),
+                   'broke': (answer('API Error: 500', error=True), 29 * 3600)}
+        for cli, (entry, ago) in entries.items():
+            self.transcript(cli, [user('x'), self.stamped(entry, ago)], age=ago)
+            folder = self.record(cli, lastActivityAt=(time.time() - ago) * 1000)
+        self.lock(session_id='local_boss', ago=29 * 3600, closer='local_nobody')
+        self.lock(key='other', session_id='local_closer')
+        self.assertEqual(self.selected(folder), {'local_boss': 'hard', 'local_closer': 'hard', 'local_worker': 'hard'})
+
     def test_a_paused_project_keeps_its_cut_sessions_and_its_watcher_marked(self):
         # 2026-12-10, his order: every project, every session. A paused project only runs his own orders, so a session
         # of it cut mid-turn is listed (marked paused), and so is its supervisor idle on the watcher the switch killed.

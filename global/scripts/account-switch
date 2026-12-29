@@ -12,7 +12,8 @@ and its time windows come from the `supervision` piece, so they always equal the
 
 What happens on a switch (claude-sessions-sync calls `detect` on every pass; it costs no tokens):
   1. `detect` sees the app's account/organization change and writes an event with the sessions that the old
-     account left stopped: ~/.claude/state/account-switch/event.json.
+     account left stopped: ~/.claude/state/account-switch/event.json. A session counts when it moved within LOOKBACK,
+     or when its last answer is a limit error at most CUT_LOOKBACK old: a weekly limit cuts days before the switch.
   2. `on-switch` (started by `detect`) checks the CLI login and the routines token against the new
      organization. If either is elsewhere, a terminal opens by itself with `account-switch login`: he only
      authorizes in his Chrome and pastes the code.
@@ -243,6 +244,7 @@ API = "https://api.anthropic.com"
 
 MARKER = _SWITCH["account_switch_marker"]   # cross-project-message-gate lets a resume message with it through
 LOOKBACK = 6 * 3600            # a session counts as stopped by the old account if it moved this recently
+CUT_LOOKBACK = 7 * 24 * 3600   # one left on a limit error counts for the longest usage window, the weekly one
 # A quiet, unreleased lock still supervises this long (STALE_LOCK_SUPERVISED_S in lib/supervisor/lock.py, repeated here
 # because this script works without the supervision module): the window in which its questions session still matters.
 MAILBOX_LOOKBACK = 24 * 3600
@@ -535,6 +537,18 @@ def stop_kind(entries):
     return None
 
 
+def cut_by_limit(rec):
+    """True when the session's last answer is a limit error at most CUT_LOOKBACK old: nothing has moved it since, so it
+    is still stopped, however long before the switch that was."""
+    if now() - (rec.get("lastActivityAt") or 0) / 1000 > CUT_LOOKBACK:   # the cheap test first: no transcript is read
+        return False
+    entries = transcript_tail(rec["cliSessionId"])
+    if stop_kind(entries) != "hard":
+        return False
+    at = _iso_epoch(next(e for e in reversed(entries) if e.get("type") == "assistant").get("timestamp") or "")
+    return at is not None and now() - at <= CUT_LOOKBACK
+
+
 _PAUSE = []
 
 
@@ -707,7 +721,7 @@ def stopped_sessions(folder, own_session=None):
         if not role and rec.get("sessionId") in mailboxes:
             queue = queue_items() if queue is None else queue
             asked = asked_ids(queue, rec, scopes.get(rec.get("sessionId"), ANY_SCOPE))
-        quiet = now() - (rec.get("lastActivityAt") or 0) / 1000 > LOOKBACK
+        quiet = now() - (rec.get("lastActivityAt") or 0) / 1000 > LOOKBACK and not cut_by_limit(rec)
         if quiet and not role and not asked:
             continue  # a supervisor on guard may be quiet for hours: its lock heartbeat says it is alive
         paused = paused_project(rec.get("cwd"))
