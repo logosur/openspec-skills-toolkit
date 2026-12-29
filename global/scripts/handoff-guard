@@ -556,7 +556,7 @@ def deny_json(reason):
 
 def on_session_start(payload):
     session = payload.get('session_id')
-    if not session:
+    if not session or payload.get('agent_id'):   # a subagent's compaction: the session itself reloaded nothing
         return ''
     seen = load_seen(session)
     seen['rules_loaded_at'] = time.time()
