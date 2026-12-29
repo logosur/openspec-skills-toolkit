@@ -243,8 +243,12 @@ class CrossProjectGateTest(unittest.TestCase):
         out = self.send(text='hola', mode='bypassPermissions', sid=OTHER)
         reason = out['permissionDecisionReason']
         self.assertEqual(out['permissionDecision'], 'deny')
-        self.assertIn('desatendida, o una supervisada (o la propia supervisora) en la que el desarrollador no ha '
+        self.assertIn('una sesión, libre, supervisada o supervisora, en la que el desarrollador no ha '
                       'escrito en los últimos 20 minutos', reason)
+        # only the send stops: what does not depend on it is launched before any dialog, and the dialog says so
+        self.assertLess(reason.index('lanza en segundo plano o termina'), reason.index('AskUserQuestion'))
+        self.assertIn('Mientras tanto:', reason)
+        self.assertNotIn('ábrelo ya', reason)
         self.assertIn('NO lo abre', reason)
         self.assertIn('solo vale para un envío que el desarrollador pidió en esta sesión', reason)
         self.assertIn('ask-queue add', reason)
@@ -264,13 +268,17 @@ class CrossProjectGateTest(unittest.TestCase):
     def ask_use(self, tid='toolu_ask1', ago=5):
         return {'type': 'assistant', 'timestamp': self.stamp(ago),
                 'message': {'role': 'assistant', 'content': [
-                    {'type': 'tool_use', 'id': tid, 'name': 'AskUserQuestion', 'input': {'questions': []}}]}}
+                    {'type': 'tool_use', 'id': tid, 'name': 'AskUserQuestion', 'input': {'questions': [
+                        {'question': f'¿Envío el mensaje a {TARGET}?', 'options': []}]}}]}}
 
     def ask_result(self, tid='toolu_ask1', ago=4, error=False, text='The user answered: "Enviar"'):
         item = {'type': 'tool_result', 'tool_use_id': tid, 'content': text}
         if error:
             item['is_error'] = True
-        return {'type': 'user', 'timestamp': self.stamp(ago), 'message': {'role': 'user', 'content': [item]}}
+        record = {'type': 'user', 'timestamp': self.stamp(ago), 'message': {'role': 'user', 'content': [item]}}
+        if not error:
+            record['toolUseResult'] = {'answers': {f'¿Envío el mensaje a {TARGET}?': 'Enviar'}}
+        return record
 
     def bypass_send(self, transcript):
         payload = {'tool_name': TOOL, 'session_id': OTHER, 'cwd': self.proj_a, 'permission_mode': 'bypassPermissions',

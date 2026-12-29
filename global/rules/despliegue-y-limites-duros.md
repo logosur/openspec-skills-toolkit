@@ -24,7 +24,7 @@ efectos fuera de la máquina o difíciles de deshacer, y por eso cada cosa neces
   falla.
 - Integrar no es desplegar. Si el push a una rama despliega, ese push necesita autorización de despliegue.
 
-## Límites duros: esperan siempre al desarrollador
+## Límites duros: no se hacen sin una autorización suya que los nombre
 - dinero: pagar, contratar o gastar fuera de un presupuesto escrito;
 - credenciales, secretos y cuentas, y aceptar condiciones en nombre del desarrollador (los usuarios de prueba de la
   propia app, solo si una regla instalada o del proyecto lo permite);
@@ -33,20 +33,20 @@ efectos fuera de la máquina o difíciles de deshacer, y por eso cada cosa neces
 - mensajes y publicaciones a terceros: correo, avisos, redes, tiendas de apps, ediciones en nombre del desarrollador;
 - permisos: subir el modo de una sesión, aprobar un permiso pendiente, cambiar hooks o ajustes de permisos;
 - infraestructura compartida (servidores, DNS, cortafuegos) y cualquier dato que solo sepa el desarrollador.
+  No se inventa. Un dato legal, fiscal, de identidad o de contacto lleva siempre un hueco visible, y se apunta con «Dejar el
+  hueco» por defecto. Un valor provisional solo vale para una preferencia, si se ve como tal y no sale de la máquina.
 
 Un límite duro no se hace y no para lo demás: se apunta con
 `~/.claude/scripts/ask-queue add --project "$PWD" --question … --default "No hacerlo" --why … --blocks …` y el resto del
 trabajo sigue. Ni un panel, ni una supervisora, ni el modo de permisos lo levantan.
 
 ## Cuándo se le pregunta
-- **Al final**, todo junto, en la tanda final de la sesión de preguntas.
-- **Antes**, solo tres cosas, por la sesión de preguntas y sin parar nada: un rumbo radical votado por unanimidad del
-  panel, la **tanda parcial** de las preguntas que bloquean trabajo (`ask-queue list --due`) y la **reanudación cara**
-  (más abajo). Son las que bloquean algo
-  que el desarrollador ordenó (`--order "<sus palabras>"`) o llevan más de un día (`ask_due_after_h`) bloqueando trabajo
-  real, como mucho una tanda cada 12 horas (`ask_partial_batch_window_h`) salvo una orden nueva.
-- En `--blocks` se escribe el trabajo que de verdad bloquea, o «nada». Nadie dice que algo espera su respuesta si la
-  pregunta no se le ha presentado.
+Lo dice `~/.claude/rules/desatencion-sin-preguntas.md`, y ninguna otra. Aquí, solo cómo se agrupan:
+- **La tanda final**, todo junto en la sesión de preguntas, cuando no queda trabajo que una sesión pueda hacer.
+- **Antes**, por esa misma sesión y sin parar nada, el rumbo radical, la **tanda parcial** (`ask-queue list --due`) y la
+  **reanudación cara** (más abajo). La tanda parcial lleva las que bloquean algo que él ordenó (`--order "<sus palabras>"`) o
+  llevan más de un día (`ask_due_after_h`) bloqueando trabajo real, como mucho una cada 12 horas
+  (`ask_partial_batch_window_h`) salvo una orden nueva.
 
 ## Reanudar una sesión parada cuesta tokens del plan
 Por qué: despertar una sesión parada obliga a leer de nuevo toda su conversación con la caché fría, y despertar muchas a

@@ -165,7 +165,10 @@ def build_context(root, items, session, kind='own'):
     for item in items:
         lines.append(f'- [{item["id"]}] {item.get("question")} | Por defecto: {item.get("default")} | '
                      f'Por qué le toca al desarrollador: {item.get("why")} | Bloquea: {item.get("blocks")}')
-    lines.append(f'Antes de seguir con su petición, preséntaselas en UN solo AskUserQuestion legible, siguiendo '
+    if kind == 'own':
+        lines.append('Primero lanza en segundo plano, o termina, lo que pide en su mensaje: estas preguntas no lo paran. '
+                     'La pregunta lleva una línea «Mientras tanto: …» que diga qué sigue en marcha.')
+    lines.append(f'{"Después" if kind == "own" else "Antes de seguir con su petición"}, preséntaselas en UN solo AskUserQuestion legible, siguiendo '
                  f'`{RULE}` (cada pregunta se entiende sola, con párrafos cortos y sin códigos internos sin explicar). '
                  + instructions(root, ids, session))
     return '\n'.join(lines)

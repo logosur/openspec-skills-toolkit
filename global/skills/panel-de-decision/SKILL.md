@@ -16,18 +16,14 @@ panel sustituye esa pregunta por una decisión razonada, anotada y reversible.
 - **No hace falta:** si las fuentes ya lo dicen (la orden, el `CLAUDE.md` y las reglas del proyecto, `~/.claude/rules`,
   el registro de decisiones del proyecto, las memorias), se decide directamente. Si es una comprobación, la hace un
   agente y se decide con su resultado.
-- **Nunca decide un límite duro.** Los fija el desarrollador en sus reglas; como mínimo:
-  - dinero fuera de un presupuesto aprobado;
-  - abrir cuentas o generar secretos en un servicio ajeno (dar de alta usuarios de test en una app suya está
-    permitido);
-  - un dato que solo sabe él (no se inventa: valor provisional razonable o hueco marcado);
-  - borrar trabajo ajeno, o datos sin copia;
-  - envíos reales a terceros (correo masivo, redes, publicación en tiendas de apps, ediciones públicas en su nombre);
-  - reescribir historia publicada y `push --force`.
+- **Nunca decide un límite duro.** La lista es una sola, la de `despliegue-y-limites-duros.md`, donde esté instalada, más
+  lo que añadan las reglas del proyecto. Sin esa regla: dinero, credenciales y cuentas, permisos, datos que solo sabe él,
+  borrar lo que no se recupera, reescribir historia publicada, envíos a terceros e infraestructura compartida.
 
   Eso no se hace, no para nada más y se apunta en la cola de preguntas del proyecto con «No hacerlo» por defecto,
-  diciendo qué bloquea. Se le pregunta en la tanda final o, si bloquea trabajo, antes, en la tanda parcial de la
-  supervisora (`ask-queue list --due`; con `--order "<sus palabras>"` si bloquea algo que él ordenó).
+  diciendo qué bloquea. Cuándo se le pregunta lo define la regla de trabajo desatendido (paso 4b).
+- **Nunca rellena un dato legal, fiscal, de identidad o de contacto:** queda un hueco visible. Un valor provisional solo
+  vale para una preferencia suya.
 - **Aprobaciones que una regla le reserva** (una imagen, una voz): el panel elige el candidato provisional para que el
   trabajo no se pare, y la aprobación queda apuntada.
 
@@ -65,8 +61,9 @@ panel sustituye esa pregunta por una decisión razonada, anotada y reversible.
 4b. **Voto aparte: ¿es un rumbo radical?** Es radical si elegir mal obligaría a tirar o rehacer una parte grande del
    trabajo futuro (otra arquitectura o stack, abandonar o redefinir una spec entera). Solo sale «sí» por unanimidad
    3/3, con el coste escrito. Si sale sí, se pregunta al desarrollador en cuanto se pueda, se aparca lo afectado y todo
-   lo demás sigue. Si sale no, se aplica la opción del panel y se sigue. Un radical y la tanda parcial de las preguntas
-   que bloquean trabajo son lo único que se le pregunta antes de la tanda final.
+   lo demás sigue. Si sale no, se aplica la opción del panel y se sigue. Antes de la tanda final solo se le
+   preguntan, además, la tanda parcial y las reanudaciones caras: lo define la regla de trabajo desatendido
+   (`desatencion-sin-preguntas.md`), donde esté instalada.
 5. **Se anota y se sigue.** En el registro de decisiones del proyecto se escribe una entrada fechada con la pregunta y
    la decisión, los votos (3-0, 2-1), el motivo principal y la objeción del que discrepó, la fuente («panel de N
    agentes»), cómo se deshace, y `radical: sí/no (votos)` con su coste. Después se ejecuta, sin diálogo a mitad del

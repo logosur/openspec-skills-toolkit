@@ -16,6 +16,20 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-29: una sola definición de desatendido, y ningún diálogo sin decir qué sigue en marcha
+
+Motivo: una pregunta que no bloqueaba nada paró una spec entera, porque la sesión abrió el diálogo sin lanzar antes lo demás.
+
+1. Vuelve a leer `~/.claude/rules/desatencion-sin-preguntas.md`: es la única que dice cuándo se le interrumpe.
+2. Repasa lo aparcado y lo que tus sesiones tengan parado por una pregunta: si solo una parte la necesita, el resto se
+   lanza en este tick.
+3. Un diálogo tuyo o de una hija lleva la línea «Mientras tanto: …»; el control de preguntas deniega el que no la lleve. La
+   sesión de preguntas no la necesita.
+4. Una sesión parada en un permiso o en un control, o a la que se le negó algo, no se sube de modo: se apunta y se sigue.
+5. El reintento de un mensaje a otro proyecto necesita su sí a una pregunta que nombre a ese destinatario o a su proyecto.
+   Un «No» o la respuesta a otra cosa ya no lo dejan pasar.
+6. Un dato legal, fiscal, de identidad o de contacto que falte queda como hueco visible, nunca con un valor provisional.
+
 ## 2026-12-26: en un equipo de poco rendimiento no hay sesión de cierre ni de informes, salvo que él las pida
 
 Motivo: cada una es otro proceso vivo que casi siempre espera, y en un equipo justo de memoria cuesta más de lo que ahorra.

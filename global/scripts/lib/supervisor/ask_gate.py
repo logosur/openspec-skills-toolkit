@@ -7,7 +7,7 @@ import time
 import traceback
 from datetime import datetime
 
-from . import answered, deny, human_turns, providers, session_roles, settings, transcripts, util
+from . import answered, deny, human_turns, meanwhile, providers, session_roles, settings, transcripts, util
 
 
 ASK_TOOL = 'AskUserQuestion'
@@ -327,6 +327,15 @@ def free_dialog_age(path, now, session):
         return None
 
 
+def allow(payload, session, decision, reason):
+    """'' (allow, logged as `decision`) for a question the gate lets through, unless its dialog does not say what goes on
+    while it waits (see meanwhile.verdict): then that deny json."""
+    stopped = meanwhile.verdict(payload, session)
+    if not stopped:
+        ask_gate_log(session, decision, payload.get('tool_name'), reason)
+    return stopped
+
+
 def ask_gate_decide(payload, locks):
     """'' (allow) or the deny json for a developer question from a session that owns no supervisor lock."""
     session, tool = str(payload.get('session_id') or ''), payload.get('tool_name')
@@ -360,21 +369,18 @@ def ask_gate_decide(payload, locks):
             # cross-project gate offers for an order given there only needs presence.
             verdict = present_verdict(payload, session, now, minutes)
             if verdict:
-                ask_gate_log(session, f'allow-{verdict[0]}-supervised', tool, verdict[1])
-                return ''
+                return allow(payload, session, f'allow-{verdict[0]}-supervised', verdict[1])
             ask_gate_log(session, 'deny-supervised', tool, f'live lock {(lock or {}).get("key") or "?"}')
             return deny.deny_supervised(lock, minutes)
         # Only a free session (the developer in front of it) may use the dialog the cross-project gate offered; a
         # supervised one was handled above, because a dialog there would park it waiting for the developer.
         if recent_deny_dialog(session, now):
-            ask_gate_log(session, 'allow-dialog', tool, 'the cross-project gate sent this session to a dialog')
-            return ''
+            return allow(payload, session, 'allow-dialog', 'the cross-project gate sent this session to a dialog')
         path = payload.get('transcript_path')
         if not (isinstance(path, str) and os.path.isfile(path)):
             path = transcripts.session_files(session, payload.get('cwd'))[0]
         if not path:
-            ask_gate_log(session, 'allow-no-transcript', tool, 'no transcript to judge presence from')
-            return ''
+            return allow(payload, session, 'allow-no-transcript', 'no transcript to judge presence from')
         fresh = ask_gate_fresh_minutes()
         try:
             seen = human_turns.last_human_input(path, now - minutes * 60, True)
@@ -389,15 +395,12 @@ def ask_gate_decide(payload, locks):
             when, said = seen
             age = now - when
             if age < fresh * 60:
-                ask_gate_log(session, 'allow-fresh', tool, f'developer input {int(age)} s ago')
-                return ''
+                return allow(payload, session, 'allow-fresh', f'developer input {int(age)} s ago')
             if asks_to_be_asked(said):
-                ask_gate_log(session, 'allow-requested', tool, f'developer asked to be asked, {int(age)} s ago')
-                return ''
+                return allow(payload, session, 'allow-requested', f'developer asked to be asked, {int(age)} s ago')
             answered_age = free_dialog_age(path, now, session)
             if answered_age is not None:
-                ask_gate_log(session, 'allow-dialog-answered', tool, f'developer answered a dialog {int(answered_age)} s ago')
-                return ''
+                return allow(payload, session, 'allow-dialog-answered', f'developer answered a dialog {int(answered_age)} s ago')
             if session_roles.is_mailbox_session(session, locks, payload.get('cwd')):
                 ask_gate_log(session, 'allow-mailbox', tool, 'question mailbox')
                 return ''
@@ -406,8 +409,7 @@ def ask_gate_decide(payload, locks):
             return deny.deny_absent(minutes, age, fresh, cwd=payload.get('cwd'))
         answered_age = free_dialog_age(path, now, session)
         if answered_age is not None:
-            ask_gate_log(session, 'allow-dialog-answered', tool, f'developer answered a dialog {int(answered_age)} s ago')
-            return ''
+            return allow(payload, session, 'allow-dialog-answered', f'developer answered a dialog {int(answered_age)} s ago')
         if session_roles.is_mailbox_session(session, locks, payload.get('cwd')):
             ask_gate_log(session, 'allow-mailbox', tool, 'question mailbox')
             return ''

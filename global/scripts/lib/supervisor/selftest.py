@@ -3001,7 +3001,8 @@ def cmd_self_test(args):
 
     def ask_in(question, ids=None, **extra):
         meta = {'source': 'ask-queue:' + ','.join(ids)} if ids else {'source': 'supervisor'}
-        return {'questions': [{'question': question, 'header': 'h', 'options': []}], 'metadata': meta, **extra}
+        text = question + '\n\nMientras tanto: nada, porque no queda otro trabajo.'   # see meanwhile.py
+        return {'questions': [{'question': text, 'header': 'h', 'options': []}], 'metadata': meta, **extra}
 
     def answered_dialog(mins, question, answer, tid='toolu_q9', **result_extra):
         use = a_tool(mins + 0.1, name='AskUserQuestion', tid=tid, questions=[{'question': question}])

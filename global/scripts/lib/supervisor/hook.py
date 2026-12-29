@@ -10,7 +10,7 @@ from datetime import datetime
 from . import (
     actions, ask_gate, backlog, brief, census, child_skills, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
-    lock as lock_mod, providers, rc, recycle, recycle_hook, recycle_unseen, reports_stop, session_roles, subprojects,
+    lock as lock_mod, meanwhile, providers, rc, recycle, recycle_hook, recycle_unseen, reports_stop, session_roles, subprojects,
     supervised, titles, unshown, util, waits,
 )
 
@@ -208,6 +208,7 @@ def _hook_decide(raw):
                 verdict = None
             if verdict:
                 repeated = ask_gate.ask_gate_backstop(payload, session)  # never raises; an answered question is not asked again
+                repeated = repeated or meanwhile.verdict(payload, str(session), owner=True)   # never raises either
                 if repeated:
                     return repeated
                 ask_gate.ask_gate_log(session, f'allow-{verdict[0]}-owner', payload.get('tool_name'), verdict[1])
