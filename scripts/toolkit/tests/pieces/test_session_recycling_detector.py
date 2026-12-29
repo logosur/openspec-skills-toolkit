@@ -419,7 +419,8 @@ class BlockerTest(Base):
         self.record('local_sup', 'Supervisora de demo', titleSource='tool', cliSessionId='cli-sup', **fields)
         return self.held()
 
-    def test_b13_a_session_started_from_remote_control(self):
+    def test_b13_a_remote_control_client_is_connected(self):
+        # the only form of it the app records: the session was started from Remote Control and is not detached (D17)
         self.assertEqual(self.remote(remoteControlSpawn={'ccrSessionId': 'cse_1'}), 'B13')
 
     def test_b13_not_a_session_detached_from_the_remote_client(self):
