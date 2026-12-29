@@ -41,13 +41,13 @@ Checks written `Class` run as `python3 -m unittest scripts.toolkit.tests.pieces.
 
 ## 3. Changes made by a shell command (SR4, SR5) — file `S/shell_writes.py`, test `T/test_shell_writes.py`
 
-- [ ] 3.1 [opus] Tokenizer that keeps redirections, with quotes, comments, heredocs and substitutions. Check:
+- [x] 3.1 [opus] Tokenizer that keeps redirections, with quotes, comments, heredocs and substitutions. Check:
   `RedirectionTest`.
-- [ ] 3.2 [opus] Commands of D6 with their targets, following `cd`, assignments, wrappers and nested shells. Check:
+- [x] 3.2 [opus] Commands of D6 with their targets, following `cd`, assignments, wrappers and nested shells. Check:
   `CommandTest`, one case per command and per way of nesting.
-- [ ] 3.3 `git commit`: staged files, `-a` and path arguments, with `-C`, `--amend` and
+- [x] 3.3 `git commit`: staged files, `-a` and path arguments, with `-C`, `--amend` and
   `MERGE_HEAD`. Check: `CommitTest` in a real repository.
-- [ ] 3.4 At least sixty reading, testing and scratch commands that must give no path. Check: `ReadOnlyTest`; any path
+- [x] 3.4 At least sixty reading, testing and scratch commands that must give no path. Check: `ReadOnlyTest`; any path
   is a failure.
 
 ## 4. Signals (SR3, SR6, SR7) — `S/work_role.py`

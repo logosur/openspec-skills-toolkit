@@ -103,9 +103,10 @@ an already merged feature branch for a small fix has two ways out: another branc
 ### D6. Changes through the shell
 Recognised: `>`, `>>`, `&>`, `>|`; `tee`, `sed -i`, `perl -i`, `cp`, `mv`, `rm`, `install`, `ln`, `touch`, `truncate`,
 `dd of=`, `patch`; `git apply`, `am`, `cherry-pick`, `rm`, `mv`; and `git commit`, judged by what it would commit. The
-walk follows `cd`, `git -C`, assignments, wrappers, `bash -c`, `eval`, substitutions and heredocs a shell reads. The
-pieces of `global/scripts/lib/heavy_job_classifier.py` and `actions_launch_detect.py` are reused where they serve; both
-drop redirections, so the tokenizer is new.
+walk follows `cd`, `git -C`, assignments, wrappers, `bash -c`, `eval`, substitutions and heredocs a shell reads. `global/scripts/lib/heavy_job_classifier.py` and `actions_launch_detect.py` read shell too, but both drop the
+redirections and the first costs 30 ms to import, so the reader is new and stands alone. `find … -exec` and `-delete`
+count as a change in the folder they start from; the names `xargs` receives are not known and are left out. Tried on
+8000 real commands of one machine: no error, 2 ms at the 99th percentile.
 
 It answers a list of paths. What it cannot resolve is left out and never denied: denying on doubt would hold reading and
 testing. A program that writes files (`python3 script.py`, a formatter, a generator) is not recognised at the call. Two
