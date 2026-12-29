@@ -415,7 +415,16 @@ class BlockerTest(Base):
         self.write_config(roles=['supervisor', 'questions', 'closer', 'child'])
         self.assertNotIn('local_child', self.rows())   # not a session of this lock: it is not even listed
 
-    def test_b13_a_remote_control_client_is_connected(self):
-        self.record('local_sup', 'Supervisora de demo', titleSource='tool', cliSessionId='cli-sup',
-                    steeredByRemoteClient=True)
-        self.assertEqual(self.held(), 'B13')
+    def remote(self, **fields):
+        self.record('local_sup', 'Supervisora de demo', titleSource='tool', cliSessionId='cli-sup', **fields)
+        return self.held()
+
+    def test_b13_a_session_started_from_remote_control(self):
+        self.assertEqual(self.remote(remoteControlSpawn={'ccrSessionId': 'cse_1'}), 'B13')
+
+    def test_b13_not_a_session_detached_from_the_remote_client(self):
+        self.assertIsNone(self.remote(remoteControlSpawn={'ccrSessionId': 'cse_1', 'detachedAt': 1700000000000}))
+
+    def test_b13_not_who_steered_the_session_last(self):
+        # the flag outlives the client that set it, and the app clears such a session
+        self.assertIsNone(self.remote(steeredByRemoteClient=True, remoteControlEnabled=True))

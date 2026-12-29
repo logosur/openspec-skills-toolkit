@@ -420,6 +420,14 @@ def developer_fresh(path, now):
         return True
 
 
+def bound_to_remote_client(record):
+    """The app's own rule for refusing a clear (read in its bundle, D17): the session was started from Remote Control and
+    has not been detached from it. No field of the record says that a client is connected now, and
+    `steeredByRemoteClient` only says who steered last, so neither Remote Control being on nor that flag holds anything."""
+    spawn = (record or {}).get('remoteControlSpawn')
+    return isinstance(spawn, dict) and spawn.get('detachedAt') is None
+
+
 def first_blocker(role, sid, lock, facts, record, now, caller, project_dir=None):
     """The id of the first blocker (D5) that holds the recycle of this session, else None."""
     c = cfg()
@@ -462,7 +470,7 @@ def first_blocker(role, sid, lock, facts, record, now, caller, project_dir=None)
         spawned = (record or {}).get('spawnedFrom')
         if not (isinstance(spawned, dict) and spawned.get('sessionId') == lock.get('session_id')):
             return 'B12'
-    if (record or {}).get('steeredByRemoteClient') is True:
+    if bound_to_remote_client(record):
         return 'B13'
     return None
 
