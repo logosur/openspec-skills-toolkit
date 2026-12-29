@@ -226,7 +226,9 @@ from new work, and costs one command. An order that reaches an unfinished featur
 
 ### D13. Skills that cannot be loaded
 `_loadable` looks at the skill and the command of that name, global and of the project, and returns the reason when none
-can be started. The name still holds nobody, as `test_only_what_the_session_can_load_is_asked_for` demands, but the
+can be started. A skill only a person can start does not hide a command of its name: a real session is offered the
+command, checked in the list of skills it is given. Project folders are those from the folder of the session up to the
+top of its checkout. The name still holds nobody, as `test_only_what_the_session_can_load_is_asked_for` demands, but the
 start of the session and `sessions` (on stderr, so rows and JSON stay clean) say it. For the steps, a command of the
 same name is not taken as the step (F5): the denial names the `SKILL.md` to read and follow, and `steps` says when it is
 not installed.

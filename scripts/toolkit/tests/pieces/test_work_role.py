@@ -612,5 +612,155 @@ class RoleCommandTest(RoleBase):
         self.assertEqual(self.record('local_o')['role'], 'support')
 
 
+class StepsCommandTest(RoleBase):
+    def steps(self, *args, session='cli-a', cwd=None):
+        return subprocess.run([sys.executable, ENTRY, 'steps', *args], capture_output=True, text=True, timeout=60,
+                              cwd=cwd or self.repo, env=dict(self.env, CLAUDE_CODE_SESSION_ID=session))
+
+    def test_nothing_declared_and_support(self):
+        self.assertEqual(self.steps().returncode, 1)
+        self.role('support', '--why', 'small')
+        done = self.steps()
+        self.assertEqual(done.returncode, 0)
+        self.assertIn('apoyo', done.stdout)
+
+    def test_artefacts_written_by_hand(self):
+        tree = self.worktree('feature/x')
+        self.prepare(tree, 'mine')
+        self.role('feature', '--slug', 'mine', cwd=tree)
+        self.load('prepara-tarea')
+        done = self.steps(cwd=tree)
+        self.assertEqual(done.returncode, 1)
+        self.assertIn('prepara-tarea: hecho | iniciado en esta sesión', done.stdout)
+        self.assertIn('repasa-spec: hecho | no iniciado en esta sesión', done.stdout)
+        self.assertIn('run-spec: falta', done.stdout)
+
+    def test_the_supervisor_before_integrating(self):
+        tree = self.worktree('feature/x')
+        self.prepare(tree, 'mine')
+        self.role('feature', '--slug', 'mine', cwd=tree)
+        done = self.steps('--session', 'local_a', '--json', session='cli-sup')
+        data = json.loads(done.stdout)
+        self.assertEqual((done.returncode, data['missing'], data['complete'], data['slug']), (1, ['run-spec'], False, 'mine'))
+        self.prepare(tree, 'mine', run=True)
+        self.assertEqual(self.steps('--session', 'local_a', session='cli-sup').returncode, 0)
+
+    def test_a_session_outside_the_control_and_an_unknown_one(self):
+        self.assertEqual(self.steps(session='cli-sup').returncode, 0)
+        self.assertEqual(self.steps('--session', 'local_nobody').returncode, 3)
+
+
+class ListingTest(RoleBase):
+    def listing(self, command='sessions', *args):
+        done = self.lock_cli(command, '--dir', self.repo, *args)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done
+
+    def row(self, local='local_a'):
+        return next(line for line in self.listing().stdout.splitlines() if line.startswith(local))
+
+    def test_the_round_of_the_supervisor(self):
+        self.assertTrue(self.row().endswith(' | trabajo | SINSKILL'))
+        self.role('support', '--why', 'small')
+        self.assertTrue(self.row().endswith(' | trabajo | rol=apoyo ficheros=0 | SINSKILL'), self.row())
+        tree = self.worktree('feature/x')
+        self.prepare(tree, 'mine', gaps=False, ready=False)
+        self.role('feature', '--slug', 'mine', cwd=tree)
+        self.load('supervisa-sesiones', 'multiagente')
+        self.assertTrue(self.row().endswith(' | rol=feature mine faltan=repasa-spec,run-spec'), self.row())
+        self.prepare(tree, 'mine', run=True)
+        self.assertTrue(self.row().endswith(' | rol=feature mine'), self.row())
+        self.assertNotIn('rol=', self.row('local_sup'))
+        self.assertNotIn('rol=', self.listing('sessions', '--json').stdout)
+
+    def test_denied_without_a_role(self):
+        work_role.change(['local_a'], lambda rec: rec.update(denied=1))
+        self.assertIn(' | rol=sin declarar', self.row())
+        self.supervision(session_roles=False)
+        self.assertNotIn('rol=', self.row())
+
+    def test_a_broken_record_costs_the_columns_and_not_the_listing(self):
+        self.write(os.path.join(self.sup, 'session-roles'), 'a file where the folder goes')
+        self.assertIn('trabajo', self.row())
+
+    def test_a_candidate_to_close_says_what_it_owes(self):
+        old = {'lastActivityAt': int((time.time() - 5 * 3600) * 1000)}
+        for name in 'ab':
+            self.session(f'cli-{name}', f'local_{name}', self.repo, app=old)
+        tree = self.worktree('feature/x')
+        self.prepare(tree, 'mine', gaps=False)
+        self.role('feature', '--slug', 'mine', cwd=tree)
+        self.role('support', '--why', 'small', session='cli-b')
+        lines = {line.split()[1]: line for line in self.listing('closable').stdout.splitlines() if line.startswith('CLOSABLE')}
+        self.assertTrue(lines['local_a'].endswith('| trabajo | rol=feature mine faltan=repasa-spec,run-spec'), lines)
+        self.assertTrue(lines['local_b'].endswith('| trabajo'), lines)
+
+
+class LoadableTest(SkillsBase):
+    PERSON = 'disable-model-invocation: true\n'
+
+    def command(self, base, name, head=''):
+        self.write(os.path.join(base, '.claude/commands', f'{name}.md'), f'---\ndescription: x\n{head}---\nx\n')
+
+    def test_a_command_of_the_same_name(self):
+        self.skill('multiagente', head=self.PERSON)
+        self.load('supervisa-sesiones')
+        self.assertIsNone(self.tool())
+        shutil.rmtree(os.path.join(self.sup, 'child-skills/cli-a'))
+        self.load('supervisa-sesiones')
+        self.command(self.home, 'multiagente')
+        self.assertIn('Skill, `multiagente`.', self.tool())
+        self.command(self.home, 'multiagente', head=self.PERSON)
+        self.assertIsNone(self.tool())
+
+    def test_one_of_the_project(self):
+        self.supervision(supervised_session_skills=['house-style'])
+        self.assertIsNone(self.tool())
+        shutil.rmtree(os.path.join(self.sup, 'child-skills/cli-a'))
+        self.write(os.path.join(self.repo, '.claude/skills/house-style/SKILL.md'), '---\nname: house-style\n---\n')
+        inside = os.path.join(self.repo, 'src/deep')
+        os.makedirs(inside)
+        self.assertIn('Skill, `house-style`.', self.tool(cwd=inside))
+        # a folder above the checkout is not the project's
+        self.write(os.path.join(self.tmp, '.claude/skills/other/SKILL.md'), '---\nname: other\n---\n')
+        self.supervision(supervised_session_skills=['other'])
+        self.assertIsNone(self.tool())
+
+
+class UnloadableWarningTest(SkillsBase):
+    def sessions(self, *args):
+        done = self.lock_cli('sessions', '--dir', self.repo, *args)
+        self.assertEqual(done.returncode, 0)
+        return done
+
+    def test_it_is_said_with_its_reason_and_holds_nobody(self):
+        self.assertEqual(self.sessions().stderr, '')
+        self.skill('multiagente', head='disable-model-invocation: true\n')
+        self.supervision(supervised_session_skills=['supervisa-sesiones', 'multiagente', 'gone'])
+        for text in (self.start(), self.sessions().stderr):
+            self.assertIn('`multiagente`: solo la puede iniciar una persona', text)
+            self.assertIn('`gone`: no está instalada', text)
+            self.assertNotIn('`supervisa-sesiones`:', text)
+        self.load('supervisa-sesiones')
+        self.assertIsNone(self.tool())
+        self.assertIn('`multiagente`: solo', self.start('compact'))
+        json.loads(self.sessions('--json').stdout)
+
+    def test_not_even_one_can_be_loaded(self):
+        for name in ('supervisa-sesiones', 'multiagente'):
+            shutil.rmtree(os.path.join(self.home, '.claude/skills', name))
+        self.assertIsNone(self.tool())
+        self.assertIn('`multiagente`: no está instalada', self.start())
+
+    def test_who_is_not_told(self):
+        self.supervision(supervised_session_skills=['gone'])
+        self.assertNotIn('gone', self.start(session='cli-sup') or '')
+        self.session('cli-e', 'local_e', self.elsewhere)
+        self.assertIsNone(self.start(session='cli-e', cwd=self.elsewhere))
+        os.unlink(self.lock_file)
+        self.assertIsNone(self.start())
+        self.assertEqual(self.sessions().stderr, '')
+
+
 if __name__ == '__main__':
     unittest.main()

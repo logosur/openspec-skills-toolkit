@@ -540,6 +540,14 @@ def remember_home(rec, place):
         rec['home'] = home
 
 
+def go_to_change(rec, place, known):
+    """The home of a feature whose change was just named: the checkout that has it, as seen from `place`."""
+    tree = holding(place, rec.get('slug')) if rec.get('slug') else None
+    found = tree and place_of(tree, known)
+    if found:
+        remember_home(rec, found._replace(tree=tree))
+
+
 def settle(session, place, after=None):
     """The Standing of a session in a checkout, with its record brought up to date. `after(record, standing)` may add to
     the record in the same writing."""

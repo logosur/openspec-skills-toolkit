@@ -304,11 +304,13 @@ def cmd_sessions(args):
     if args.json:
         print(json.dumps(rows, indent=2))
         return 0
-    from . import child_skills   # lazily: only this listing needs it
-    unloaded = child_skills.unloaded(project, rows)
+    from . import child_skills, work_role_cmd   # lazily: only this listing needs them
+    unloaded, roles = child_skills.unloaded(project, rows), work_role_cmd.columns(rows)
     for r in rows:
         print(session_line(r, with_scope=everything and 'subproject' in r)
+              + (f' | {roles[r["id"]]}' if r['id'] in roles else '')
               + (f' | {child_skills.MARK}' if r['id'] in unloaded else ''))
+    child_skills.warn_unloadable(project)
     return 0
 
 

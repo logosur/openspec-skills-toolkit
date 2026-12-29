@@ -89,12 +89,12 @@ Checks written `Class` run as `python3 -m unittest scripts.toolkit.tests.pieces.
 
 ## 7. Listing and skills that cannot be loaded (SR16, SR17, SR23) — `S/census.py`, `S/closable.py`, `S/child_skills.py`
 
-- [ ] 7.1 `supervisor-lock steps`, with `--session`, `--json`, evidence, «started here» and exit code. Check:
+- [x] 7.1 `supervisor-lock steps`, with `--session`, `--json`, evidence, «started here» and exit code. Check:
   `StepsCommandTest`.
-- [ ] 7.2 Column in `sessions`, line in `closable`. Check: `ListingTest`; `CensusTest` unchanged and green.
-- [ ] 7.3 `_loadable` with commands and project folders, and its reason. Check: `LoadableTest`, acceptance scenario 6;
+- [x] 7.2 Column in `sessions`, line in `closable`. Check: `ListingTest`; `CensusTest` unchanged and green.
+- [x] 7.3 `_loadable` with commands and project folders, and its reason. Check: `LoadableTest`, acceptance scenario 6;
   `RequiredSkillsTest` unchanged and green.
-- [ ] 7.4 Warning at the start of the session and on stderr of `sessions`. Check: `UnloadableWarningTest`.
+- [x] 7.4 Warning at the start of the session and on stderr of `sessions`. Check: `UnloadableWarningTest`.
 
 ## 8. Configuration, texts and contracts (SR25, SR26) — can start after 5
 

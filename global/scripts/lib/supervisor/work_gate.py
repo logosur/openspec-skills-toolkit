@@ -317,6 +317,7 @@ def _hear(rec, session, place, who, sender, body):
             if slug and place and work_steps.finished(work_role.holding(place, slug) or place.tree or '', slug):
                 slug = None                                  # a finished change covers nothing new
             work_role.set_role(rec, role, by, why, by_id=sender, slug=slug)
+            work_role.go_to_change(rec, place, session.locks)
             return
         if boss:
             work_role.grant_support(rec, by, why, by_id=sender, place=place)

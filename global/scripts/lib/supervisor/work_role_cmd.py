@@ -94,6 +94,7 @@ def _declare(args, caller):
     def run(rec):
         if role == work_role.FEATURE:
             work_role.set_role(rec, role, by, why or order, by_id=by_id, slug=args.slug)
+            work_role.go_to_change(rec, place, target.locks)
         elif by == 'self':
             work_role.set_role(rec, role, by, why)
         else:
