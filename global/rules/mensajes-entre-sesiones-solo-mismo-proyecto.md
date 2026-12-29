@@ -13,7 +13,8 @@ al proyecto equivocado mete instrucciones ajenas en su trabajo, y responderlo es
   desarrollador. En bypassPermissions deniega el envío, y el reintento al mismo destinatario
   solo pasa con su **sí** a un diálogo (`AskUserQuestion`) abierto después de la negativa y que nombra a ese destinatario o a
   su proyecto. No valen un «No», la respuesta a una pregunta sobre otra cosa, ni un diálogo denegado por otro hook o
-  descartado. Si contestó varias veces, cuenta la última.
+  descartado. Si contestó varias veces, cuenta la última. La pregunta lleva escrito el nombre
+  que da la negativa: un nombre corto, traducido o una descripción no cuentan.
 - **La negativa para ese envío y nada más.** Primero se lanza o se termina lo que no dependa de él. Después:
   - si el desarrollador pidió el envío en esta sesión y está aquí (cuándo lo está lo define
     `~/.claude/rules/desatencion-sin-preguntas.md`), se le abre el diálogo, con su línea «Mientras tanto: …»;

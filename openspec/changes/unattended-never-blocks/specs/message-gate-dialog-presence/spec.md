@@ -50,3 +50,10 @@ answer that cannot be read are not a yes. The denial SHALL say which name the qu
 
 - **WHEN** the only dialog answered after the denial does not name the recipient or its project, or its answer cannot be read
 - **THEN** the retry is denied
+
+#### Scenario: The name written another way
+
+- **WHEN** the question writes the project's name with other capitals or separators, or names the project of a removed
+  worktree, and offers a «No»
+- **THEN** a yes opens the send and a no denies it
+- **AND** a short name, a translated name or a description does not count, and the denial gives the name to write

@@ -11,5 +11,6 @@
   presence, three early questions everywhere, no invented legal or contact datum, case 15 corrected.
 - [x] 8. The retry after a denied cross-project send needs a yes that names the recipient, with tests that fail before.
 - [ ] 9. Full suite in the cloud.
-- [ ] 10. Second round, with new readers and without the answers; what they get wrong is fixed in the rule.
+- [x] 10. Second round, five new readers without the answers: the same answers in the 15 cases, the text judged clear. Their
+  wording remarks are fixed, and the retry accepts the project's name written with other separators.
 - [ ] 11. Installed, with the personal versions of the rules changed too, and the control seen working in a real session.

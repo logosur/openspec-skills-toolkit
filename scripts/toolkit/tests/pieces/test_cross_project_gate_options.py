@@ -212,6 +212,42 @@ class DefaultsTest(GateBase):
         self.assertDenied(out)
         self.assertEqual(self.actions(), ['deny-dialog', 'deny-dialog'])
 
+        self.assertIn('no lleva escrito «project-b»', out['permissionDecisionReason'])
+
+    def test_the_project_written_with_other_separators_counts_after_a_denial(self):
+        for written in ('ProjectB', 'project b', 'Project_B'):
+            with self.subTest(written=written):
+                self.assertIsNone(self.retry_after(question=self.question(f'¿Se lo envío a {written}?')))
+                self.age_approval()
+
+    def test_another_spelling_of_the_name_does_not_weaken_a_no(self):
+        self.assertDenied(self.retry_after(question=self.question('¿Se lo envío a ProjectB?'), answer='No'))
+        self.assertIn('deny-after-no', self.actions())
+
+    def test_a_shorter_or_a_longer_name_does_not_count(self):
+        for written in ('project', 'my-project-b', 'projectbeta', 'el otro proyecto'):
+            with self.subTest(written=written):
+                self.assertDenied(self.retry_after(question=self.question(f'¿Se lo envío a {written}?')))
+        self.assertNotIn('allow-after-dialog', self.actions())
+
+    def test_another_spelling_in_a_question_that_offers_no_refusal_does_not_count(self):
+        question = self.question('ProjectB se ha parado. ¿Con qué cuenta seguimos?', options=[
+            {'label': 'La primera', 'description': ''}, {'label': 'La segunda', 'description': ''}])
+        self.assertDenied(self.retry_after(question=question, answer='La primera'))
+
+    def test_a_removed_worktree_is_named_by_its_project(self):
+        for cwd in ('worktrees/project-d/worktree-x-20260101', 'project-d/.claude/worktrees/worktree-x-20260101'):
+            for answer, passes in (('Sí, envíalo', True), ('No', False)):
+                with self.subTest(cwd=cwd, answer=answer):
+                    self.row('target', TARGET, os.path.join(self.tmp, cwd))
+                    self.write_state({})
+                    out = self.retry_after(question=self.question('¿Se lo envío a project-d?'), answer=answer)
+                    self.assertIsNone(out) if passes else self.assertDenied(out)
+
+    def test_another_spelling_does_not_widen_the_prior_approval(self):
+        self.options(prior_approval_min=60)
+        self.assertDenied(self.send(transcript=self.prior(question=self.question('¿Se lo envío a ProjectB?'))))
+
     def test_an_answer_that_cannot_be_read_does_not_open_the_send(self):
         self.assertDenied(self.retry_after(parsed=False))
         self.assertEqual(self.actions(), ['deny-dialog', 'deny-dialog'])

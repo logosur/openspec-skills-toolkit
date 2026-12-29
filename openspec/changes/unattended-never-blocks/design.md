@@ -40,8 +40,18 @@ The gate took any dialog answered after the denial. It now reads the newest answ
 project, its id or its title): a yes opens the send; anything else does not. An answer that cannot be read is not a yes. An
 answer that is not a yes is logged `deny-after-no`, not `deny-dialog`, because the ask gate reads `deny-dialog` as leave to
 open another dialog. The denial names the word the question must carry and asks for options that start with «Sí» and «No»: a
-refusal in unusual words is not recognised. Against the local decision log, 88 of the 113 past retries with a dialog after the
-denial would still pass; the other 25 had a dialog about another recipient, one that did not name it, or no yes.
+refusal in unusual words is not recognised.
+
+The name is compared as a whole word, ignoring capitals, accents, hyphens, underscores and spaces; a removed worktree is named
+by its project. A short or translated name does not count, and the denial says so and gives the exact name. This wider reading
+needs a question that offers a «No», so a dialog that only mentions the project does not count, and it is only for a dialog
+opened after the denial: the prior-approval path keeps the strict one, where it would be a loosening.
+
+Read one by one, of the 113 past retries in the local decision log with a dialog after the denial, 91 had a yes that the strict
+reading already took. Of the other 22, ten had a dialog about something else, one answer asked for another text, and eleven
+were a real yes that did not carry the exact name. The wider reading takes five of those eleven: three seen in the replay, and two
+sent to removed worktrees, which the log cannot replay because it keeps only the folder name. The other six used a short name
+or a description, and there the session has to ask again with the name.
 
 ## D6. Presence is written as the gate implements it
 

@@ -62,9 +62,11 @@ descarta, no se hace lo preguntado, se apunta y se sigue.
 El control de preguntas no coincide del todo con esta definición, y se obedecen los dos:
 - Entre los 3 y los 20 minutos solo reconoce que él pidió que se le pregunte, o un mensaje a otro proyecto que la puerta de
   mensajes acaba de denegar. Con cualquier otra orden deniega el diálogo: se apunta y se sigue.
-- Si deja abrir un diálogo sin que él esté aquí, o uno que no le toca, no se abre: eso lo dicen la prueba y la definición.
-- Los minutos son `fresh_min` y `presence_min` de la pieza `supervision`. Con `dialog_presence_min`, apagada por defecto, un
-  diálogo contestado cuenta durante más tiempo.
+- Puede dejar pasar un diálogo sin que él esté aquí, o uno que no le toca. Entonces es la sesión la que no lo abre, porque
+  mandan la prueba y la definición.
+- Los minutos son `fresh_min` y `presence_min` de la pieza `supervision`. `dialog_presence_min`, apagada por
+  defecto, solo alarga lo que ese control deja pasar tras un diálogo contestado, no la definición: pasados los 20 minutos él ya
+  no está aquí y no se le abre otro.
 
 ## Autonomía no es permiso
 

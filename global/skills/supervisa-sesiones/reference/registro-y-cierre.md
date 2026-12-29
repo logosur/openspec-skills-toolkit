@@ -117,7 +117,7 @@ orden de reingreso te da su ruta, para que se lo enseñes antes que nada (`f4b-c
 | Una sesión no ha declarado lo suyo | Sigue: no es un final válido |
 | Queda una decisión delegable | La toma, o el panel (F5) |
 | Una sesión se liberó y no se informó | Informe de F4b |
-| Hay preguntas para el desarrollador | A `ask-queue` y a la tanda (F5, F9). Antes solo van un rumbo radical, en el acto, y la tanda parcial de las que bloquean trabajo (`ASKDUE`). No se espera la respuesta |
+| Hay preguntas para el desarrollador | A `ask-queue` y a la tanda (F5, F9). Antes solo se adelantan las tres de `desatencion-sin-preguntas.md`: un rumbo radical, la tanda parcial (`ASKDUE`) y las reanudaciones caras. No se espera la respuesta |
 | No queda nada autorizado que hacer | F9: tanda, veredicto y trabajo siguiente o guardia |
 | Rondas sin progreso agotadas, con la escalera recorrida | `NO PROGRESS` con la lista exacta |
 | Una tarea vence su plazo | Escalera de §W; el resto sigue |
