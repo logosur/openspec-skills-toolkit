@@ -196,6 +196,17 @@ The detector, `--apply` and the hook SHALL evaluate B1–B13 for the target. Wit
 
 A blocker SHALL never be bypassed by a flag.
 
+#### Scenario: Started from Remote Control (B13)
+- **GIVEN** a due session whose app record has `remoteControlSpawn` without `detachedAt`
+- **WHEN** the detector runs
+- **THEN** the session is reported `held=B13`
+
+#### Scenario: Remote Control on, or steered remotely once
+- **GIVEN** a due session whose app record has Remote Control on and `steeredByRemoteClient` true, and no
+  `remoteControlSpawn` (or a detached one)
+- **WHEN** the detector runs
+- **THEN** the session is not held by B13
+
 #### Scenario: Paused project (B1)
 - **GIVEN** a due supervisor whose project carries a pause marker
 - **WHEN** `recycle --apply --target self` runs
@@ -398,8 +409,9 @@ supervisor of it that has no watcher running. A clear observed later still count
 
 ### Requirement: A clear counts only when observed
 `cleared_at` SHALL be set only when the app record of the session no longer shows the CLI session id the marker kept
-(`cliSessionId` is null or another id), or the SessionStart hook sees `source: "clear"` with a fresh marker, never from
-the session's own report and never from the appearance of a new transcript (it appears only with the first message).
+(`cliSessionId` is null or another id), or a SessionStart hook of that session runs under another CLI session id (or sees
+`source: "clear"`) with a fresh marker, never from the session's own report and never from the appearance of a new
+transcript (it appears only with the first message).
 
 #### Scenario: Observed in the app record only
 - **GIVEN** a marker that keeps the CLI session id of the session
@@ -424,9 +436,9 @@ session cannot make it skip the baton.
 - **WHEN** the Stop hook blocks the owner because it has not read the skill since
 - **THEN** the block names the baton path and the `recycle --picked-up` command
 
-### Requirement: The SessionStart hook gives a recycled supervisor its pick-up text [HYPOTHESIS: task 0.3, not observed]
-This is an optimisation: the pick-up never depends on it, because the scheduled task delivers the same text (task 0.3 saw
-no trace of the hook). On `source: "clear"` with the option on and a fresh marker (applied less than
+### Requirement: The SessionStart hook gives a recycled supervisor its pick-up text
+This is an optimisation: the pick-up never depends on it, because the scheduled task delivers the same text. The app
+reports `startup` after its clear (task 0.3), so the next requirement is the path it takes. On `source: "clear"` with the option on and a fresh marker (applied less than
 `pickup_deadline_min` ago, not picked up) for the lock owner, the hook SHALL return the pick-up order of `design.md` D9
 with the baton path and the lock. On `clear` without a fresh marker it SHALL return today's text.
 
@@ -441,26 +453,33 @@ with the baton path and the lock. On `clear` without a fresh marker it SHALL ret
 - **WHEN** SessionStart fires with `source: "clear"` for the owner
 - **THEN** the context is today's «new process» text
 
-### Requirement: The pick-up text follows an observed clear, whatever starts the process [HYPOTHESIS: task 0.3, not observed]
+### Requirement: The pick-up text follows an observed clear, whatever starts the process
 On `compact`, `startup` and `resume`, while the owner's clear was observed less than `pickup_deadline_min` ago and the
 pick-up is not confirmed, the hook SHALL return the same pick-up order (it observes the clear itself when no detector
-ran). Without an observed clear it SHALL return today's text.
+ran, from the CLI session id it runs under, although the app record still shows the old one). Without an observed clear it SHALL return today's text.
 
 #### Scenario: A new process after the clear
 - **GIVEN** the option on and a fresh marker for the owner whose clear was observed 2 minutes ago, with no `picked_up_at`
 - **WHEN** SessionStart fires with `source: "startup"` or `source: "resume"` for the owner
 - **THEN** the context is the pick-up order with the baton path; after `recycle --picked-up` it is today's «new process» text
 
+#### Scenario: The app record lags behind the clear
+- **GIVEN** a fresh marker for the owner and an app record that still shows the CLI session id of the marker
+- **WHEN** SessionStart fires with `source: "startup"` under another CLI session id
+- **THEN** the context is the pick-up order
+
 #### Scenario: A new process without a clear
-- **GIVEN** the option on, a fresh marker for the owner and an app record that still shows the CLI session id of the marker
+- **GIVEN** the option on, a fresh marker for the owner and a process that runs under the CLI session id of the marker
 - **WHEN** SessionStart fires with `source: "startup"` for the owner
 - **THEN** the context is today's «new process» text
 
 
-### Requirement: A recycled helper gets its role text [HYPOTHESIS: task 0.3, not observed, for the hook path]
+### Requirement: A recycled helper gets its role text
 `recycle --wake-text <helper>` SHALL print the role text of a helper with a fresh marker, and the supervisor SHALL start its
 next message to that helper with it. The SessionStart hook SHALL return the same text when it fires on a clear with a
-fresh marker, and on any other source while the helper's role text is due.
+fresh marker, and on any other source while the helper's role text is due. It SHALL find the helper by the CLI's own
+session file (`sessionId` and `hostSessionId`), because the app record gets the new CLI session id only later. A subagent
+SHALL get nothing.
 
 #### Scenario: Questions session after a recycle
 - **GIVEN** a fresh marker for the lock's `mailbox`
@@ -473,6 +492,12 @@ fresh marker, and on any other source while the helper's role text is due.
 - **WHEN** `recycle --wake-text <closer>` runs (or SessionStart fires with `source: "clear"` for it)
 - **THEN** the text names the closing session's brief in the supervision skill and the `wait-closer` command to re-arm,
   and, with `remote_control_always` on, Remote Control to switch on again
+
+#### Scenario: A helper whose app record does not name the new process yet
+- **GIVEN** a fresh marker for the lock's `closer`, an app record with no or the old CLI session id, and a CLI session file
+  with the new id and the closer's app id
+- **WHEN** SessionStart fires with `source: "startup"` under the new id
+- **THEN** the context holds the role text
 
 #### Scenario: A helper started again after its clear
 - **GIVEN** a helper whose clear was observed and whose role text was not delivered
@@ -637,3 +662,12 @@ session (clearing it with a baton) before compacting, and SHALL name no command 
 #### Scenario: Default text
 - **WHEN** usage-watch emits a `large-context` finding with the shipped config
 - **THEN** its proposal mentions recycling and does not contain `supervisor-lock`
+
+### Requirement: The recycle order says what a decline is
+The order to clear, to the supervisor and to a helper, SHALL say that the clear works with Remote Control on and that only
+a refusal of the `clear_session` call by the app is a decline.
+
+#### Scenario: Both orders
+- **GIVEN** a due supervisor or helper
+- **WHEN** `recycle --apply` prints its order
+- **THEN** the order says both

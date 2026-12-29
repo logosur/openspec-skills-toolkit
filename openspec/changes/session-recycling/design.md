@@ -24,10 +24,10 @@ Labels: **FACT** read in the code or measured; **INFERENCE** follows from facts;
 | F15 | usage-watch computes the context of each call as `in + cw5 + cw1h + cr`; rule `large-context` fires on 20 calls in a row over 150 000 and only proposes «compact or restart» | FACT | `usage_watch/collect.py`, `rules.py`, `config.py` |
 | F16 | Clear (app primitive): a fresh transcript, same folder, model, permissions, settings and session id; on the caller itself once its turn ends, or on an idle session the caller started; refused for pinned, on-screen, queued-message or live-work sessions and for a session serving a Remote Control client; a queued self-clear is dropped if a user message arrives first or the session is stopped or archived; the developer can bring the old conversation back | FACT | the app tool's own description |
 | F17 | `start_session` is refused in a turn the developer did not begin | FACT | the app tool's own description; `SKILL.md` «Abrir sesiones» |
-| H1 | A self-clear changes the CLI session id, and the records of F6 follow before SessionStart fires | HYPOTHESIS | task 0.3 |
-| H2 | SessionStart fires on an app clear with `source: "clear"` | HYPOTHESIS (Claude Code documents `clear`; the app's clear is not observed) | task 0.3 |
+| H1 | A self-clear changes the CLI session id, and the records of F6 follow before SessionStart fires | Observed: the id changes and the app record **lags** (D17) | task 0.3 |
+| H2 | SessionStart fires on an app clear with `source: "clear"` | **False**: it says `startup`, when the next message starts a process (D17) | task 0.3 |
 | H3 | A background job of the session (the watcher) survives a self-clear and its exit wakes the fresh context | UNKNOWN | task 0.2 |
-| H4 | A session with Remote Control on but no client connected can be cleared | UNKNOWN | task 0.1 |
+| H4 | A session with Remote Control on but no client connected can be cleared | Observed: it can | task 0.1 |
 | H5 | After a clear, only the skills invoked again are attached; nothing of the old conversation is re-attached | HYPOTHESIS (F16 says «nothing carries over») | task 0.5 |
 | H6 | The app still treats the supervisor as the starter of a questions session after `DETACH` moved it to the top level | UNKNOWN | task 0.6 |
 | H7 | The app's prompt cache lifetime for these sessions is 5 min or 1 h | UNKNOWN (usage-watch records `cw5` and `cw1h` separately) | task 0.7 |
@@ -158,7 +158,7 @@ Evaluated for the target session right before `--apply` and again in the hook. A
 | B10 | The app refused a clear of this session less than `declined_wait_min` ago | the marker's `declined_at` |
 | B11 | A previous recycle not picked up yet | a marker with `applied_at` and no `picked_up_at` |
 | B12 | The target is not a session of this lock (the owner itself, its questions session, its closing session, or a child it opened), or it is a child the developer started. Nothing here lets the owner *clear* another session: a helper or child is asked by message to clear itself (D6, D14) | the lock's records and the app record of the target (`spawnedFrom`) |
-| B13 | A Remote Control client is connected (0.1: without a client the clear is accepted; with one it was not observed) | the app record's `steeredByRemoteClient`; its meaning with a connected client is **not verified** |
+| B13 | The session was started from Remote Control and not detached from it: the app refuses to clear it (D17) | the app record's `remoteControlSpawn` present without `detachedAt` |
 
 A blocker found at Stop never blocks the turn: it only means «not now». The detector names the first blocker it found.
 
@@ -453,8 +453,7 @@ Each item follows the branch its «Settles» clause names; none of them is a new
    observed (D6).
 5. **Remote Control** is off after a clear: the supervisor's pick-up switches it on again, and `RCOFF` skips a session
    between its clear and its pick-up (D9).
-6. **B13** is «client connected» only, read from `steeredByRemoteClient` of the app record; its meaning with a client
-   connected is not verified (D5).
+6. **B13** was «client connected», read from `steeredByRemoteClient` of the app record. Replaced by D17.
 7. **`--usage-pct` stays required** for T2 (task 0.7): the usage cache of the supervision package holds only a boolean.
 8. **`fresh_base_tokens` is 97 000** (task 0.5; recalibrated by D16).
 9. **Deploy lock of B5** is not read: the registry rows of type deploy, install, merge or integration decide, because the
@@ -608,6 +607,34 @@ measured). The cache lifetime of task 0.7 stays at 60 minutes.
 due only from 235 000 (supervisor), 185 000 (questions, child) or 168 000 (closer). The ceiling of 200 000 alone no
 longer makes an unmeasured supervisor due: clearing it at 200 000 would reload it at about 195 000. A session measured
 at its last recycle already behaved like this (D4).
+
+### D17 — What observing real clears changed (2026-12-29)
+
+1. **B13 is the app's own rule, not «a client is connected».** Read in the app bundle (ASAR of the installed desktop app):
+   - a self-clear is refused with `remote_control` only when the session may not rewrite its history, which is exactly
+     `remoteControlSpawn` present without `detachedAt`; the clear of a child uses the same test;
+   - `steeredByRemoteClient` is who steered last: it defaults to that same test, a remote or peer prompt sets it, and only
+     a person in the app resets it (turning Remote Control off). It outlives the client, so a session once steered
+     remotely was never recycled again;
+   - no field says that a client is connected now: none in the bundle's session record, in the app records surveyed or in
+     the CLI session files.
+
+   So B13 holds a session started from Remote Control and not detached, and nothing else. Not observed: a clear while a
+   client is connected; the app's refusal, if any, is then what stops it. B14 and B15 are unchanged.
+2. **A clear is recognised by the CLI session id, never by `source`.** The hook says `startup` after the app's clear, and
+   the app record still holds the old id, or none, while it runs. The hook takes the id it runs under as the record's
+   `cliSessionId` when it observes a clear: another one than the marker kept is the clear, the same one is an ordinary
+   restart, and a subagent (`agent_id`) never reaches it. A helper is found through the CLI's own session file
+   (`sessionId`, `hostSessionId`), which names it from the start; before this it was looked up by the app record alone
+   and got its role text in 0 of 12 starts after a clear. No 2 s retry. The `source == "clear"` branch that empties the
+   evidence of the skills read needs no substitute: that evidence is keyed by the CLI session id, so a new id starts empty.
+3. **The recycle message says what a decline is.** A questions session declined 5 recycles citing Remote Control without
+   calling `clear_session`. Both orders now say that the clear works with Remote Control on and that only a refusal of the
+   call by the app is a decline.
+4. **The account-switch SessionStart hook** overran its 10 s (18 of 64 starts after a clear): it parsed every app record
+   of the active account (thousands, hundreds of MB; 9.8 s measured on a cold read) to know whether the session was a
+   run of one of its own tasks, also with nothing to hand out. It now returns before that when no switch is pending, and
+   parses only the records that name the session (0.3 s).
 
 ## Risks / Trade-offs
 
