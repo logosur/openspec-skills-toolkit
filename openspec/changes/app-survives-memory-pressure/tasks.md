@@ -194,5 +194,7 @@ the affected tests and the full suite run in the cloud (`cloud-tests request --a
   `account-switch audit` reports no difference other than «aplazada: memoria» rows that are later sent.
 - [ ] 13.3 [prod-verify] The next end of a fallback episode: the `FALLBACK_END` signals of the projects are spread in
   time, and the held sessions are woken through `wake-next`.
-- [ ] 13.4 [prod-verify] One week of `heavy-job samples`: oomd kills per kind. Done when no kill of kind `app` is seen,
+- [x] 13.4 [prod-verify] One week of `heavy-job samples`: oomd kills per kind. Done when no kill of kind `app` is seen,
   or, if one is, its cause is written in `design.md` as a new fact.
+  Read on 2026-12-29 (168 h): app 5, browser or other 9, session 3, job 2. Causes in `design.md` F13: one before the
+  options were on (inferred), four with the user bus broken by a second user manager (proven).

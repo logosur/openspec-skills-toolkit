@@ -207,6 +207,20 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
   - the number of helper wakes that rewrote more than 100 000 tokens.
 
   Accept when the median cold write per helper wake falls below 120 000.
+
+  **Measured 2026-12-29 — not met.** Wake = first response of a questions or closing session after more than 60 min
+  idle; cold write = its cache-write tokens (local usage records).
+
+  | window | wakes | median cold write | over 100 000 |
+  |---|---:|---:|---:|
+  | 48 h before (12-20 to 12-22, recycling off) | 50 | 181 474 | 49 |
+  | 48 h after (12-22 to 12-24) | 71 | 148 504 | 71 |
+  | 12-22 to 12-29 | 142 | 149 809 | 140 |
+
+  In the 48 h after, the median is 157 229 for questions sessions and 126 831 for closing ones; per helper it is below
+  120 000 in 2 of 15 (1 of 16 before). The helpers-only stage lasted a few hours, not 48: `supervisor` was added the
+  same evening. Missing: a median below 120 000. From 12-22 evening on, 12 of 19 helper recycles were declined (mostly:
+  Remote Control on, instructions still pending for the developer, or a cold wake that cost more than it saved).
 - [ ] 9.2 [prod-verify] **Supervisors.** Add `supervisor`. Over the next account rotation and 48 hours, compare against
   `evidence/diagnosis.md` M2:
   - the cold-write tokens in the 40 minutes after the rotation;
@@ -215,9 +229,25 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
   - every `PICKUP-FAILED`.
 
   Accept when no pick-up failed, and the mean supervisor context per call is at least 25 % below the 48 hours before.
+
+  **Measured 2026-12-29 — not met, on both criteria.**
+  - Mean context per supervisor call: 242 769 in the 48 h before (13 supervisors, 9 356 calls), 242 170 in the 48 h
+    after (12, 6 930), 242 528 from 12-22 to 12-29 (14, 19 925). For the supervisors present in both, 0 % change.
+  - Pick-ups: of 25 supervisor recycles from 12-22 evening, 15 confirmed the pick-up, 9 did not and 1 declined. The
+    newest marker of each session shows 4 observed clears not confirmed within the 20 min deadline (3 never, 1 after
+    23 h), which is `PICKUP-FAILED`.
+  - `recycle --report`, 7 supervisors with after values: median context before 231 026, first call after 134 728, mean
+    of the next 20 calls 160 695. Pick-up delay of the confirmed ones: 68 s, 91 s, 114 s and 23 h.
+  - First account rotation with it on (12-24), 40 min: 20 sessions, whose first responses wrote 2.78 M tokens (M2:
+    36 sessions, 5.31 M); 5 of them supervisors, median 194 134.
 - [ ] 9.3 [prod-verify] **Calibration.** If 9.2 shows the fresh context after pick-up more than 20 % above
   `fresh_base_tokens + pickup_tokens`, or 0.7 found a cache lifetime other than 60 minutes, update the defaults and
   record the decision in `design.md` (new D-entry with the numbers).
+
+  **Condition met on 2026-12-29 — open.** The 15 confirmed supervisor pick-ups report a context of 167 136 to 281 942
+  (median 194 240), all more than 20 % above `fresh_base_tokens + pickup_tokens` = 117 000; the first call alone,
+  before the pick-up, has a median of 134 728 (15 % above). Questions sessions start at a median of 135 900 against
+  100 000. Task 0.7's cache lifetime (1 hour) asks for no change. Missing: the new defaults and the D-entry.
 - [ ] 9.4 Archive the change (`/archiva-tarea session-recycling`).
 
 ## 10. Review fixes (independent review of 2026-12-05, verdict «not fit»)
