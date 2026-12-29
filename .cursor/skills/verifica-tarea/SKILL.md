@@ -142,6 +142,7 @@ Never PASS from code read, grep, or pre-edit tests alone.
 | Check | When |
 |-------|------|
 | `openspec validate <slug>` | Always |
+| Reuse: a subagent that did not write the code compares it with the declaration, per `docs/openspec/reuse.md`. Undeclared or verbatim material → overall FAIL | When the spec declares parts taken from another repository, or the code or the request points to one |
 | `tasks.md` cross-check | If apply claimed — unchecked required tasks → overall FAIL |
 | Cache / rebuild | When DI, routing, assets, or framework bootstrap changed (per the project override or docs) |
 | Config / schema sync | When migrations or config trees in diff (per the project override or docs) |

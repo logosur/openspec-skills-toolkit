@@ -170,6 +170,8 @@ Subagents return: candidate gap, evidence quote, suggested taxonomy. Orchestrato
 
 Check the relevant REQ inventory, symbols, routes and permissions using the project’s preferred search tools. For a formal change, run `openspec validate "<slug>"` if available. Use documented read-only health checks only when relevant. Keep the decisive lines and reuse unchanged evidence. No database changes, product edits or commits.
 
+Read `docs/openspec/reuse.md` and add a FACT row for each gap of its section "Review of the spec" and, once the code exists, for each FAIL of "Verification of the code". A change of text, style or a configured value has none.
+
 ## 5. Update matrix rows
 
 For each candidate:

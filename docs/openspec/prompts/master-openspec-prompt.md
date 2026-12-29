@@ -41,6 +41,7 @@ The result must include:
 - expected behavior
 - included scope
 - excluded scope
+- reuse, settled before the design as `docs/openspec/reuse.md` says: which pieces are own domain and which are common, and what was found for the common ones
 - source of truth
 - evidence map
 - requirements

@@ -11,6 +11,7 @@ This **toolkit** repo ships commands/skills/rules (Cursor) and commands/skills (
 | **`openspec/`** (in app repos) | Active changes (`changes/<name>/`), archived changes, root `specs/`, `config.yaml`. |
 | **`docs/openspec/prompts/`** | Reusable **prompts** (master explore→verify, refactor/SOLID). |
 | **`docs/openspec/templates/`** | GAPS scaffolds and examples, `RUN-LOOP` state template, `TOOLKIT-OVERRIDE` template (a project's own adaptation file). |
+| **`docs/openspec/reuse.md`** | Reuse before building: which pieces of a spec are searched, where, what is declared when another repository is used, and how both are checked. |
 | **`docs/openspec/skills/`** | Long-form procedure notes. |
 | **`.cursor/skills/`** | **Cursor Agent skills** (`SKILL.md`): task flow (`prepara-tarea`, …), `opsx-*`, verification, multiagent. |
 | **`.claude/skills/`** | Same skills, native **Claude Code Agent Skills** (`SKILL.md`) — plus former Cursor-rule-only content folded in (e.g. `00-openspec-stack-agnostic`). |

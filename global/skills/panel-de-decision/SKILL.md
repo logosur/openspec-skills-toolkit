@@ -1,9 +1,9 @@
 ---
 name: panel-de-decision
-description: Resuelve y registra una decisión delegada por consenso. Use on panel de decisión o dudas sin precedente en trabajo desatendido.
+description: Resuelve y registra una decisión delegada por consenso, y elige en qué proyectos ajenos basarse. Use on panel de decisión, dudas sin precedente en trabajo desatendido, o siempre que haya que elegir proyectos en los que basar un trabajo (básate en algo de GitHub, busca un proyecto parecido, reutiliza algo que ya exista).
 ---
 
-# Panel de decisión: hasta 3 agentes deciden lo que iba a ser una pregunta
+# Panel de decisión: varios agentes deciden lo que iba a ser una pregunta
 
 Una sesión desatendida que se para a preguntar deja el trabajo parado hasta que alguien vuelve al ordenador. Este
 panel sustituye esa pregunta por una decisión razonada, anotada y reversible.
@@ -12,6 +12,7 @@ panel sustituye esa pregunta por una decisión razonada, anotada y reversible.
 - **Sí:** una decisión que las fuentes no zanjan (callan o se contradicen) y que, sin este panel, se le preguntaría al
   desarrollador: alcance ambiguo, una elección de producto sin precedente, dos lecturas de la spec que entregan cosas
   distintas o una prioridad entre objetivos.
+- **Siempre, sin que nadie lo pida:** elegir en qué proyectos ajenos basar un trabajo (última sección).
 - **No hace falta:** si las fuentes ya lo dicen (la orden, el `CLAUDE.md` y las reglas del proyecto, `~/.claude/rules`,
   el registro de decisiones del proyecto, las memorias), se decide directamente. Si es una comprobación, la hace un
   agente y se decide con su resultado.
@@ -39,10 +40,11 @@ panel sustituye esa pregunta por una decisión razonada, anotada y reversible.
    - los límites que ninguna opción puede cruzar.
 
    Varias dudas pendientes van en un solo panel: cada miembro vota todas.
-2. **Tres miembros como máximo, lanzados a la vez** en un solo mensaje con la herramienta `Agent`:
+2. **Tres miembros como máximo (tres o cinco al elegir proyectos base), lanzados a la vez** en un solo mensaje con la
+   herramienta `Agent`:
    - el modelo más capaz disponible, con esfuerzo alto;
    - solo lectura: no editan, no commitean, no envían nada y no preguntan a nadie;
-   - mismo dossier para los tres, cada uno con su enfoque:
+   - mismo dossier para todos, cada uno con su enfoque:
      1. **Intención del desarrollador:** qué se sigue de sus órdenes escritas y de sus decisiones anteriores.
      2. **Riesgo y reversibilidad:** qué puede salir mal y cuánto cuesta deshacerlo. El criterio es la opción óptima
         para terminar el trabajo; la reversibilidad solo desempata entre opciones igual de buenas.
@@ -52,10 +54,10 @@ panel sustituye esa pregunta por una decisión razonada, anotada y reversible.
      el mejor argumento contra su propia elección, qué le haría cambiar de voto y su voto aparte sobre el rumbo
      (paso 4b).
 3. **Discusión:** si no hay unanimidad, una segunda ronda. A cada miembro se le manda, con `SendMessage` a su id, la
-   posición y los motivos de los otros dos; contesta al argumento contrario más fuerte y mantiene o cambia su voto.
+   posición y los motivos de los demás; contesta al argumento contrario más fuerte y mantiene o cambia su voto.
    Como mucho, dos rondas.
 4. **Regla de decisión:**
-   - Unanimidad o mayoría de 2 contra 1: decidido.
+   - Unanimidad o mayoría: decidido. Unanimidad es el voto de todos los miembros (3 de 3, o 5 de 5), también en el paso 4b.
    - Empate a tres bandas: gana la opción más reversible de las votadas; si siguen empatadas, la que no toca usuarios
      reales ni datos sin copia.
    - Quien convoca no vota y no reabre la decisión si no aparece un hecho nuevo.
@@ -72,6 +74,24 @@ panel sustituye esa pregunta por una decisión razonada, anotada y reversible.
 
 ## Lo que no se hace
 - No se convoca un panel para lo que ya dicen las fuentes, ni para un «¿sigo?».
-- No más de tres miembros, ni rondas sin fin: tras la segunda, decide la regla del paso 4.
+- No más miembros de los que dice el paso 2, ni rondas sin fin: tras la segunda, decide la regla del paso 4.
 - No se presenta el resultado del panel como respuesta del desarrollador: su fuente es el panel.
 - El desarrollador puede revertir cualquier decisión del panel; si lo hace, se anota y manda su respuesta.
+
+## Elegir en qué proyectos basarse
+Se convoca aunque nadie lo pida cuando un trabajo se va a basar en código ajeno y falta decidir de quién. No se convoca para
+instalar una librería corriente ni si el desarrollador ya nombró el proyecto.
+
+- **Tres miembros, o cinco** si hay más de tres candidatos. Nunca un número par. Con cinco, los dos enfoques añadidos son **material
+  útil** (cuánto aporta cada candidato a cada capacidad) y **adaptación** (licencia, dependencias y cuánto habría que
+  reescribir).
+- **El dossier** lleva las capacidades que hacen falta y los candidatos: proyectos parecidos y con buena reputación, cada
+  uno con su commit exacto, licencia, estrellas y actividad.
+- **Cada miembro lee el código** de los candidatos en ese commit, no solo su ficha o su README, y dice por capacidad qué
+  ficheros la aportan y qué falta.
+- **Decide si hay suficiente material útil para lo que se necesita.** Las estrellas y la fama solo orientan: un proyecto
+  famoso con poco que aprovechar pierde ante uno pequeño que cubre más.
+- **Se vota proyecto a proyecto:** entran los que tengan mayoría, tres como máximo (los más votados).
+- **El resultado** son de uno a tres proyectos, cada uno con su papel, lo que aporta a cada capacidad y lo que no se toma de
+  él. Pasa a la sección `## Reuse` de la spec (`docs/openspec/reuse.md` del proyecto o de `~/.claude/`). Si ninguno tiene
+  material suficiente, se dice y el trabajo es propio.

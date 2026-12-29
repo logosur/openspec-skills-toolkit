@@ -130,6 +130,7 @@ Every repasa-spec delegation runs **one round only**. Pass that limit explicitly
 
 - Delegate to `.cursor/skills/repasa-spec/SKILL.md` (gaps → mejora → aplica → gaps, sequential).
 - Extra instruction: *"When you hydrate or apply, tag any task that can only be verified in production with the literal token `[prod-verify]` (see §5)."*
+- Implementation does not start while a common piece has no recorded search (`docs/openspec/reuse.md`).
 - **Exit gate:** `GAPS.md` contains the canonical pending line; `READY-TO-APPLY.md` exists.
 - **Blocked** (no change folder, no `tasks.md` after hydration) → stop the loop with `BLOCKED (<reason>)`.
 

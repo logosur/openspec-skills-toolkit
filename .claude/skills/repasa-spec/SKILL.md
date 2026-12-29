@@ -107,6 +107,7 @@ cycle found defects and left them written down instead of fixed.
 - `isComplete: true` in status JSON **or** orchestrator documents which artefacts remain and why (partial).
 - `READY-TO-APPLY.md` confirms READY TO APPLY.
 - `openspec validate "<slug>"` exit 0.
+- Every common piece has its recorded search (`docs/openspec/reuse.md` (or its copy under `~/.claude/`)).
 
 **On partial:** if validation fails or READY TO APPLY is unproven, stop before Phase 3 and report the blocker, even when tasks exist.
 

@@ -36,6 +36,8 @@ Before overall PASS on an OpenSpec change:
 
 **Trivial scope** (infra/doc-only meta changes): `strategy: trivial`; ≥3 artefact/regression rows; no forced form cartesian.
 
+**Reuse:** when the spec declares parts taken from another repository, or the code or the request points to one, someone who did not write the code compares it with the declaration (`docs/openspec/reuse.md`). Undeclared or verbatim material → overall FAIL.
+
 ## Host scope (REQ-VT-SCOPE-HOST-01)
 
 - Default: **local dev** documented for the target project (`00-openspec-stack-agnostic.mdc`).

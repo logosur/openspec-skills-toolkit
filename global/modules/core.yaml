@@ -38,6 +38,7 @@ files:
   - {src: global/rules/subagentes-con-modelo-explicito.md, dest: rules/subagentes-con-modelo-explicito.md}
   - {src: global/rules/orquestacion-de-subagentes.md, dest: rules/orquestacion-de-subagentes.md}
   - {src: global/rules/correo-solo-lectura.md, dest: rules/correo-solo-lectura.md}
+  - {src: global/rules/contar-lo-justo.md, dest: rules/contar-lo-justo.md}
   - {src: global/rules/worktrees-ubicacion.md, dest: rules/worktrees-ubicacion.md}
   - {src: global/rules/override-de-proyecto.md, dest: rules/override-de-proyecto.md}
   - {src: global/skills/panel-de-decision/SKILL.md, dest: skills/panel-de-decision/SKILL.md}
