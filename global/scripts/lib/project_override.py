@@ -95,6 +95,10 @@ KEYS = {
         'subprojects': (dict, DECLARE, 'how this repository is divided among supervisors: {id: {...}}'),
         'reports_sections': (dict, DECLARE, 'a section this project adds to the supervision reports: '
                                             '{"heading": "<text>", "argv": ["<program>", "<arg>", ...]}'),
+        'session_roles': (bool, GRANT, 'whether a work session of this project needs a support or feature role before it '
+                                       'changes a product file (false turns the control off here)'),
+        'session_role_free_paths': (list, GRANT, 'globs, from the root of the checkout, of the files a session may change '
+                                                 'without a role or its steps: ["docs/notes/*"]'),
         'wait_max_bound_min': (int, GRANT, 'the longest bound, in minutes, a background wait of this project may have '
                                            '(longer than the machine allows)'),
         'wait_max_canonical_bound_min': (int, GRANT, 'the longest bound, in minutes, a background wait of this project '

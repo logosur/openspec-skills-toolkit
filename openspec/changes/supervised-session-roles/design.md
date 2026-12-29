@@ -38,21 +38,23 @@ every round without asking anybody.
 
 ## Decisions
 
-### D1. Three modules, the hook that already exists
+### D1. Five modules, the hook that already exists
 `session_roles.py` already means «which session of the supervision is this», so the new names are:
 
-- `work_role.py`: record, signals, who may declare and release, what is said;
+- `work_role.py`: record, signals, transitions and the verdict for one checkout;
+- `work_gate.py`: what the hooks do with it, and what the session is told;
+- `work_role_cmd.py`: the `role` and `steps` commands and the text of the listings;
 - `work_steps.py`: reading the steps of a change from disk;
 - `shell_writes.py`: the files a shell command changes. No dependency on the other modules.
 
-`hooks/supervised-skills-gate` calls `child_skills.gate` and, when it says nothing, `work_role.gate`, each in its own
+`hooks/supervised-skills-gate` calls `child_skills.gate` and, when it says nothing, `work_gate.gate`, each in its own
 `try`. No new registration: the matcher already has every tool concerned. A second hook would cost one more process
 before each tool call of every session of the machine.
 
 ### D2. Two different «who»
 The skills control stays as it is: live lock only. `judge` cannot serve both: it and `session_roles.session_role` drop
 old locks, take the folder where the session was opened and hold a child of the supervisor in any folder. The role
-control has its own `work_session(session, path)`: exempt if owner of any lock, headless, helper
+control has its own `work_role.Session` and `place_of`: exempt if owner of any lock, headless, helper
 (`child_skills._helper`) or in fallback mode; otherwise a work session of the project whose lock file, of any age,
 contains the checkout of `path`.
 
@@ -77,9 +79,14 @@ because parallel calls run parallel hooks.
 ```json
 {"role": "feature", "slug": "x", "by": "self|brief|supervisor|developer|signal", "by_id": "…", "why": "…", "at": "…",
  "signal": {"kind": "branch|change", "value": "…"}, "released": [{"kind": "…", "value": "…", "by": "…", "why": "…", "at": "…"}],
- "confirmed_order": "…", "order": "…", "created_changes": ["…"], "trees": {"<path>": {"head": "…", "dirty": {}}},
- "under": "…", "held_for": "…", "denied": 0, "touched": ["…"], "history": []}
+ "confirmed_order": "…", "order": "…", "created_changes": ["…"], "seen": {"<tree>": ["…"]},
+ "home": {"top": "…", "tree": "…", "linked": true, "branch": "…", "main": "…"}, "last": "…", "under": "…", "held_for": "…", "denied": 0, "touched": ["…"], "history": []}
 ```
+
+`home` is where the feature is worked on, `last` where a change was last denied, `seen` the new changes already known
+per tree, so that another one is noticed. Two more folders hold what is not worth keeping: `who/<cli id>.json`, what a
+session is, for five minutes, because working it out costs a tenth of a second; and `turn/<cli id>.json`, the state of
+the worktrees when the turn began (D9). An id of a session whose app record is archived is remembered there.
 
 `touched` holds up to 200 product files; the listing shows the count for a support session, which is how the supervisor
 sees a «small fix» that has grown. `under` names the feature session that gave a support by a brief. No number of files
@@ -96,6 +103,12 @@ none of those names exists, the branch of the main checkout. In the main checkou
 
 Signals are read when a product file is about to change and at the end of the turn. If the change of the branch already
 has its steps, being forced costs nothing, so a delegated piece on a prepared feature branch works at once.
+
+A release covers the signals that stand when it is given. The branch released beforehand (SR9) is the first feature
+branch the session works on, and only that one.
+
+The change is read where it was recorded when the checkout of the file does not have it, so a feature session that also
+touches another worktree is not asked for its steps twice.
 
 The branch signal is spent for a session once the change it recorded there is finished (SR21). A session that arrives at
 an already merged feature branch for a small fix has two ways out: another branch, or a release.

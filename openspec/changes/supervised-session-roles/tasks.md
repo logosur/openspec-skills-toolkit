@@ -29,14 +29,14 @@ Checks written `Class` run as `python3 -m unittest scripts.toolkit.tests.pieces.
 
 ## 2. The record and who may change it (SR1, SR8, SR9, SR22) — file `S/work_role.py`, test `T/test_work_role.py`
 
-- [ ] 2.1 [opus] Store: key by app id with fallback and move, file lock, atomic replace, unreadable as none, pruning.
+- [x] 2.1 [opus] Store: key by app id with fallback and move, file lock, atomic replace, unreadable as none, pruning.
   Check: `StoreTest`, with twenty parallel writers that lose no field and a session that changes its CLI id.
-- [ ] 2.2 `work_session(session, path)` of D2; `judge` stays as it is. Check: `WhoTest` (SR24 cases, a lock of 30 hours,
+- [x] 2.2 `work_session(session, path)` of D2; `judge` stays as it is. Check: `WhoTest` (SR24 cases, a lock of 30 hours,
   a supervisor's child in an unsupervised folder) and `test_supervised_skills_gate` unchanged and green.
-- [ ] 2.3 [opus] Transitions of D7: self, brief, supervisor, developer, signal, release and new signal after it. With
+- [x] 2.3 [opus] Transitions of D7: self, brief, supervisor, developer, signal, release and new signal after it. With
   the finished feature of SR21 and the support given by a feature session. Check: `TransitionTest`, one case per cell of
   the table of D7 and per scenario of SR8, SR9 and SR21.
-- [ ] 2.4 `supervisor-lock role` in `S/cli.py`: show, `feature`, `support`, `--slug`, `--session`, `--why`, `--order`.
+- [x] 2.4 `supervisor-lock role` in `S/cli.py`: show, `feature`, `support`, `--slug`, `--session`, `--why`, `--order`.
   Check: `RoleCommandTest`, with exit codes and the refusal texts.
 
 ## 3. Changes made by a shell command (SR4, SR5) — file `S/shell_writes.py`, test `T/test_shell_writes.py`
@@ -52,9 +52,9 @@ Checks written `Class` run as `python3 -m unittest scripts.toolkit.tests.pieces.
 
 ## 4. Signals (SR3, SR6, SR7) — `S/work_role.py`
 
-- [ ] 4.1 Product file: checkout of the file, ignored, free paths, `openspec/changes/`. Check: `ProductFileTest`, with a
+- [x] 4.1 Product file: checkout of the file, ignored, free paths, `openspec/changes/`. Check: `ProductFileTest`, with a
   worktree, a symbolic link, a file that does not exist yet and one outside.
-- [ ] 4.2 Branch signal and new-change signal, with `created_changes` in the main checkout. Check: `SignalTest`, one
+- [x] 4.2 Branch signal and new-change signal, with `created_changes` in the main checkout. Check: `SignalTest`, one
   case per scenario of SR6 and SR7.
 
 ## 5. The gate (SR2, SR11, SR13, SR24, SR25) — `S/work_role.py`, `global/hooks/supervised-skills-gate`
