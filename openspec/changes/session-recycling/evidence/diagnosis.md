@@ -42,6 +42,25 @@ what the pick-up loads (skill core, one phase reference, the baton, the state se
 - Earlier rotations: 10 to 16 points of the window in the 40 minutes after one is typical; two of the last seven reached
   25 to 31.
 
+## M3 — What a fresh context carries after a real clear (FACT, 64 recycles)
+
+Read on 2026-12-29 from the transcripts that follow a recycle's clear on the same machine: the `usage` of the first
+assistant record (input, cache write and cache read together), which includes the message that woke the session.
+
+| Role | Recycles | First call, median | Range |
+|---|---:|---:|---:|
+| Supervisor | 24 | 134 073 | 116 307–142 735 |
+| Questions session | 15 | 128 986 | 117 431–163 957 |
+| Closing session | 25 | 134 134 | 114 518–136 593 |
+| **All** | **64** | **133 968** | **114 518–163 957** |
+
+- None of the 64 had a skill re-attached before it invoked one.
+- Loading the supervision skill once adds a median 7 867 tokens (9 calls where it could be isolated, 7 626–8 119: growth
+  between the calls around the load, minus the output of the first).
+- Of the three sessions that had at least two skills before the clear and loaded one of them again, two loaded fewer than
+  before; nothing brought the others back.
+- The fixed base of task 0.5's probe (about 96 800) no longer holds: see D16, which these figures agree with.
+
 ## Ruled out by the same numbers
 
 - **Staggering the wakes.** The cost is the same whenever the wake happens.
