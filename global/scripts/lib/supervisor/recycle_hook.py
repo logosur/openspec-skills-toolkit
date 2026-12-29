@@ -9,7 +9,8 @@ import os
 import sys
 import time
 
-from . import ask_gate, human_turns, recycle, recycle_apply, recycle_unseen, session_roles, settings, titles, util
+from . import (ask_gate, census, human_turns, recycle, recycle_apply, recycle_unseen, session_roles, settings, titles,
+               util)
 
 FRESH_S = recycle_apply.FRESH_S
 
@@ -103,10 +104,29 @@ def pickup_text(lock, sid):
             + recycle_unseen.pickup_note(marker))
 
 
+def _observe_started(sid, record, payload, now):
+    """`recycle_apply.observe` at a SessionStart. The app never reports `clear` for its own clear: the next process says
+    `startup` and runs under a new CLI session id, which the app writes in its record only after this hook. So the record
+    is read as it will be, with the id this hook runs under: another id than the marker kept is the clear, the same one
+    (an ordinary restart) is not."""
+    return recycle_apply.observe(sid, dict(record or {}, cliSessionId=payload.get('session_id')), now)
+
+
+def _local_id_of(cli):
+    """The app `local_…` id the CLI session `cli` runs under, else None. The CLI's own session file names it from the
+    start of the process; the app record gets a new CLI id only later (task 0.3, H1 lagging)."""
+    if not isinstance(cli, str) or not cli:
+        return None
+    for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json')):
+        if rec.get('sessionId') == cli and isinstance(rec.get('hostSessionId'), str) and rec['hostSessionId']:
+            return rec['hostSessionId']
+    return (session_roles.app_record_of_cli(cli) or {}).get('sessionId')
+
+
 def session_start_context(lock, sid, payload, now=None):
-    """The pick-up text for the SessionStart of a lock owner with a fresh marker: on `source: "clear"` (the app's own word;
-    its record may lag), and on any other source while the clear was observed and the pick-up was not confirmed (review
-    defect 8: nobody has observed which source follows a clear, task 0.3). Else ''."""
+    """The pick-up text for the SessionStart of a lock owner with a fresh marker: on `source: "clear"`, and on any other
+    source (`startup` is what follows the app's clear, task 0.3) while the clear is observed and the pick-up was not
+    confirmed (review defect 8). Else ''."""
     try:
         if not recycle.enabled():
             return ''
@@ -117,8 +137,7 @@ def session_start_context(lock, sid, payload, now=None):
             return ''
         deadline = settings.RECYCLE['pickup_deadline_min'] * 60
         if payload.get('source') != 'clear':
-            record = titles.app_records([sid]).get(sid)
-            marker = recycle_apply.observe(sid, record, now)
+            marker = _observe_started(sid, titles.app_records([sid]).get(sid), payload, now)
             cleared = util.num(marker.get('cleared_at'))
             if cleared is None or now - cleared >= deadline:
                 return ''
@@ -157,16 +176,16 @@ def baton_after_clear(lock, sid, now=None):
 def helper_session_start(payload, locks, now=None):
     """The role text for the SessionStart of a recycled helper (questions, closing session or child), else ''.
 
-    On `clear` with a fresh marker (the app's own word that it cleared the session; its record may lag). On any other
-    source (`startup`, `resume`: nobody has observed which one follows a clear, task 0.3) only when the helper's clear was
-    observed and its role text is still owed (review defect 4). Delivered once: the marker is then picked up."""
+    On `clear` with a fresh marker. On any other source (`startup` is what follows the app's clear, task 0.3) only when
+    the helper's clear is observed and its role text is still owed (review defect 4). Delivered once: the marker is then
+    picked up."""
     try:
         if not recycle.enabled():
             return ''
-        record = session_roles.app_record_of_cli(payload.get('session_id'))
+        sid = _local_id_of(payload.get('session_id'))
+        record = titles.app_records([sid]).get(sid) if sid else None
         if record is None:
             return ''
-        sid = record.get('sessionId')
         now = time.time() if now is None else now
         marker = _fresh_marker(sid, now)
         if marker is None or util.num(marker.get('picked_up_at')) is not None or marker.get('declined_at') is not None \
@@ -177,7 +196,7 @@ def helper_session_start(payload, locks, now=None):
         if lock is None or role not in recycle_apply.HELPER_ROLES:
             return ''
         if payload.get('source') != 'clear':
-            marker = recycle_apply.observe(sid, record, now)
+            marker = _observe_started(sid, record, payload, now)
             if not recycle_apply.role_text_due(role, marker, now):
                 return ''
         marker['picked_up_at'] = now
