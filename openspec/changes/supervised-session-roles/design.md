@@ -90,7 +90,8 @@ forces a role: none could be grounded. Records unused for 180 days go.
   (`feature/*`, `feat/*`).
 - **New change:** in a linked worktree, a folder under `openspec/changes/` (not `archive`) that `git cat-file` does not
   find at the merge base with any integration branch: `origin/HEAD`, `main`, `master`, `develop`. One branch is not
-  enough: where `develop` is ahead of `main`, its changes would look new. In the main checkout, which sessions share,
+  enough: where `develop` is ahead of `main`, its changes would look new. Their copies in `origin` count too, and where
+none of those names exists, the branch of the main checkout. In the main checkout, which sessions share,
   only the folders in `created_changes`: this session wrote the first file there, or ran `openspec new change`.
 
 Signals are read when a product file is about to change and at the end of the turn. If the change of the branch already
@@ -146,7 +147,9 @@ the first thing repasa-spec writes, before any code. It blocks only for a new ch
 every step, so the texts of the flow change in the same delivery, before the gate is on. An older change without it
 writes one when it is next worked on.
 
-«First verdict» and not «contains»: a title always says ready (F10). A file without a verdict word is not ready; the
+«First verdict» and not «contains»: a title always says ready (F10). In a line that starts with «Verdict» or
+«Veredicto» the word counts in any case and also as «listo para aplicar»; elsewhere only in capitals, because prose says
+«sin código aplicado». A file without a verdict word is not ready; the
 denial gives the exact line that repasa-spec writes.
 
 `steps` also says whether prepara-tarea, repasa-spec and run-spec were started in that session, from the evidence folder

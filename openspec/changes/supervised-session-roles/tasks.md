@@ -16,15 +16,15 @@ Checks written `Class` run as `python3 -m unittest scripts.toolkit.tests.pieces.
 
 ## 1. Steps on disk (SR10, SR12) — file `S/work_steps.py`, test `T/test_work_steps.py`
 
-- [ ] 1.1 Find the change: folder, archive, open tasks, list of new changes of a linked worktree against the merge base.
+- [x] 1.1 Find the change: folder, archive, open tasks, list of new changes of a linked worktree against the merge base.
   Nearest tree above the file, every integration branch. Check: `FindChangeTest`, with a real git repository and
   worktree, `develop` ahead of `main`, a nested tree, no change at all, and one without `openspec/`.
-- [ ] 1.2 `VERIFY.md` with text under headings; proposal, tasks and spec present. Check: `PreparaTest`, with the empty
+- [x] 1.2 `VERIFY.md` with text under headings; proposal, tasks and spec present. Check: `PreparaTest`, with the empty
   case.
-- [ ] 1.3 First verdict of `READY-TO-APPLY.md`, English and Spanish, and the canonical line of `GAPS.md`. Check:
+- [x] 1.3 First verdict of `READY-TO-APPLY.md`, English and Spanish, and the canonical line of `GAPS.md`. Check:
   `RepasaTest`: title only, «NEEDS HYDRATION», «NOT READY», ready, applied, no verdict, new change without `GAPS.md`,
   old change without it.
-- [ ] 1.4 Verdict of `RUN-LOOP.md`. Check: `RunTest`: the raw template, running, blocked, ready
+- [x] 1.4 Verdict of `RUN-LOOP.md`. Check: `RunTest`: the raw template, running, blocked, ready
   to deploy, deployed.
 
 ## 2. The record and who may change it (SR1, SR8, SR9, SR22) — file `S/work_role.py`, test `T/test_work_role.py`
