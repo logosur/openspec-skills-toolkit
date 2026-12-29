@@ -60,7 +60,7 @@ panel sustituye esa pregunta por una decisión razonada, anotada y reversible.
 
 4b. **Voto aparte: ¿es un rumbo radical?** Es radical si elegir mal obligaría a tirar o rehacer una parte grande del
    trabajo futuro (otra arquitectura o stack, abandonar o redefinir una spec entera). Solo sale «sí» por unanimidad
-   3/3, con el coste escrito. Si sale sí, se pregunta al desarrollador en cuanto se pueda, se aparca lo afectado y todo
+   de todos los miembros, con el coste escrito. Si sale sí, se pregunta al desarrollador en cuanto se pueda, se aparca lo afectado y todo
    lo demás sigue. Si sale no, se aplica la opción del panel y se sigue. Antes de la tanda final solo se le
    preguntan, además, la tanda parcial y las reanudaciones caras: lo define la regla de trabajo desatendido
    (`desatencion-sin-preguntas.md`), donde esté instalada.
