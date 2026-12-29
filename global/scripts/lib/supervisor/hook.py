@@ -114,6 +114,9 @@ def _hook_decide(raw):
         return recycle_unseen.gate_decide(payload) or unshown.gate_decide(payload)
     if event == 'PreToolUse' and not ask_gate.asks_developer(payload):
         return ''  # fires on every tool call of every session: only a question needs the lock and gate lookups
+    if event == 'SessionStart' and payload.get('agent_id'):
+        # compacting a subagent fires SessionStart with its parent's session id: only `agent_id` tells them apart
+        return ''
     if event == 'SessionStart' and payload.get('source') == 'clear':
         child_skills.reset(payload.get('session_id'))   # an empty context has no skill loaded, supervised or not
     locks = lock_mod.read_locks()

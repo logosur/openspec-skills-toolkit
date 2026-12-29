@@ -113,8 +113,8 @@
   "recycle": {
     "enabled": false,
     "roles": ["questions", "closer", "supervisor"],
-    "fresh_base_tokens": 97000,
-    "pickup_tokens": {"supervisor": 20000, "questions": 3000, "closer": 3000, "child": 10000},
+    "fresh_base_tokens": 135000,
+    "pickup_tokens": {"supervisor": 60000, "questions": 20000, "closer": 3000, "child": 10000},
     "min_saving_tokens": {"supervisor": 40000, "questions": 30000, "closer": 30000, "child": 40000},
     "cache_ttl_min": 60,
     "helper_idle_min": 60,

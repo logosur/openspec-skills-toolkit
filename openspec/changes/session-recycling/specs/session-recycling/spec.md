@@ -81,6 +81,9 @@ record (`cleared_at` or `picked_up_at`) SHALL be measured even when its marker i
 with no clear on record that was declined, errored, dropped or expired SHALL NOT. A role not listed in `recycle.roles`
 SHALL never be due.
 
+Scenarios that name the **reference estimate** set `fresh_base_tokens` 97 000 and `pickup_tokens` 20 000 (supervisor)
+or 3 000 (helpers). The shipped defaults are calibrated to the measured reload (design D16) and move those sizes up.
+
 #### Scenario: A later signal is declined on the marker of a recycle that happened
 - **GIVEN** a helper that was cleared and given its role text, and whose marker was then marked `declined`
 - **WHEN** the detector runs
@@ -92,12 +95,12 @@ SHALL never be due.
 - **THEN** it is not due (saving 0), and at 190 000 it is (saving 35 000 ≥ 30 000)
 
 #### Scenario: Guard entry of a large supervisor (T1)
-- **GIVEN** the defaults, a supervisor at 170 000 tokens, nothing in flight, and `beat --phase guardia` just accepted
+- **GIVEN** the reference estimate, a supervisor at 170 000 tokens, nothing in flight, and `beat --phase guardia` just accepted
 - **WHEN** `recycle --session <owner> --json` runs
 - **THEN** it reports `RECYCLE <owner> supervisor T1 ctx=170000 saving=53000 runnable` and exits 1
 
 #### Scenario: Below the minimum
-- **GIVEN** the defaults and a supervisor at 140 000 tokens entering guard
+- **GIVEN** the reference estimate and a supervisor at 140 000 tokens entering guard
 - **WHEN** the detector runs
 - **THEN** nothing is due (saving 23 000 < 40 000) and the exit code is 0
 
@@ -107,13 +110,13 @@ SHALL never be due.
 - **THEN** T1 does not fire for that wait, and with `--wait-timeout 4000` it does
 
 #### Scenario: Idle helper (T1)
-- **GIVEN** the defaults and a questions session at 140 000 tokens, idle for 61 minutes, with no dialog open and no queue
+- **GIVEN** the reference estimate and a questions session at 140 000 tokens, idle for 61 minutes, with no dialog open and no queue
   item asked to it
 - **WHEN** the detector runs for its lock
 - **THEN** it reports `RECYCLE <questions id> questions T1 … runnable` (saving 40 000 ≥ 30 000)
 
 #### Scenario: Rotation ahead (T2)
-- **GIVEN** the defaults and the supervisor runs `recycle --usage-pct 92`
+- **GIVEN** the reference estimate and the supervisor runs `recycle --usage-pct 92`
 - **WHEN** the detector runs on a lock whose closing session is at 135 000 and idle
 - **THEN** the closing session is due by T2 even though it has been idle only 5 minutes
 
@@ -149,7 +152,7 @@ SHALL turn it off; any other invalid value SHALL keep 200 000.
 - **THEN** it is not due, exit 0, and its row reads `tokens_to_ceiling` 1
 
 #### Scenario: Exactly at the ceiling
-- **GIVEN** the defaults and a supervisor at 200 000 tokens that is busy in its own turn
+- **GIVEN** the reference estimate and a supervisor at 200 000 tokens that is busy in its own turn
 - **WHEN** `recycle --session <owner> --json` runs
 - **THEN** it reports `RECYCLE <owner> supervisor T7 ctx=200000 saving=83000 runnable` and exits 1
 

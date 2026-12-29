@@ -229,25 +229,15 @@ and CLI ids before and after. Each ends with the branch it selects. No test touc
   - every `PICKUP-FAILED`.
 
   Accept when no pick-up failed, and the mean supervisor context per call is at least 25 % below the 48 hours before.
-
-  **Measured 2026-12-29 — not met, on both criteria.**
-  - Mean context per supervisor call: 242 769 in the 48 h before (13 supervisors, 9 356 calls), 242 170 in the 48 h
-    after (12, 6 930), 242 528 from 12-22 to 12-29 (14, 19 925). For the supervisors present in both, 0 % change.
-  - Pick-ups: of 25 supervisor recycles from 12-22 evening, 15 confirmed the pick-up, 9 did not and 1 declined. The
-    newest marker of each session shows 4 observed clears not confirmed within the 20 min deadline (3 never, 1 after
-    23 h), which is `PICKUP-FAILED`.
-  - `recycle --report`, 7 supervisors with after values: median context before 231 026, first call after 134 728, mean
-    of the next 20 calls 160 695. Pick-up delay of the confirmed ones: 68 s, 91 s, 114 s and 23 h.
-  - First account rotation with it on (12-24), 40 min: 20 sessions, whose first responses wrote 2.78 M tokens (M2:
-    36 sessions, 5.31 M); 5 of them supervisors, median 194 134.
-- [ ] 9.3 [prod-verify] **Calibration.** If 9.2 shows the fresh context after pick-up more than 20 % above
+- [x] 9.3 [prod-verify] **Calibration.** If 9.2 shows the fresh context after pick-up more than 20 % above
   `fresh_base_tokens + pickup_tokens`, or 0.7 found a cache lifetime other than 60 minutes, update the defaults and
   record the decision in `design.md` (new D-entry with the numbers).
 
-  **Condition met on 2026-12-29 — open.** The 15 confirmed supervisor pick-ups report a context of 167 136 to 281 942
-  (median 194 240), all more than 20 % above `fresh_base_tokens + pickup_tokens` = 117 000; the first call alone,
-  before the pick-up, has a median of 134 728 (15 % above). Questions sessions start at a median of 135 900 against
-  100 000. Task 0.7's cache lifetime (1 hour) asks for no change. Missing: the new defaults and the D-entry.
+  **Done on 2026-12-29.** The 15 confirmed supervisor pick-ups report a context of 167 136 to 281 942 (median 194 240),
+  all more than 20 % above `fresh_base_tokens + pickup_tokens` = 117 000; the first call alone, before the pick-up, has a
+  median of 134 728 (15 % above). Questions sessions once reloaded have a median of 156 364 against 100 000 (4 samples;
+  their first call, 136 655). New defaults and their derivation in `design.md` D16. Task 0.7's cache lifetime (1 hour)
+  asks for no change.
 - [ ] 9.4 Archive the change (`/archiva-tarea session-recycling`).
 
 ## 10. Review fixes (independent review of 2026-12-05, verdict «not fit»)

@@ -128,9 +128,9 @@ idle 7 h).
 
 | Key | Default | Source of the default |
 |---|---|---|
-| `fresh_base_tokens` | 97 000 | M1 measured 90 000; the feasibility run measured 96 800 and a first turn of 112 769 (0.5), so the larger one is the default |
-| `pickup_tokens` | supervisor 20 000, questions 3 000, closer 3 000, child 10 000 | INFERENCE: skill core ≤ 17 500 chars, one reference, baton ≤ 8 KB, registry state ≤ 20 KB; helpers get one role text |
-| `min_saving_tokens` | supervisor 40 000, questions 30 000, closer 30 000, child 40 000 | M2: helpers woke at 135 000–293 000, supervisors at 150 000–290 000; with these values a helper above ~130 000 and a supervisor above ~157 000 are due, which covers every measured case |
+| `fresh_base_tokens` | 135 000 | D16: median first call after a clear (was 97 000, from M1 and task 0.5) |
+| `pickup_tokens` | supervisor 60 000, questions 20 000, closer 3 000, child 10 000 | D16: supervisor and questions measured; closer and child still INFERENCE (one role text) |
+| `min_saving_tokens` | supervisor 40 000, questions 30 000, closer 30 000, child 40 000 | M2: helpers woke at 135 000–293 000, supervisors at 150 000–290 000; for a session without a reload measurement these are due from 235 000 (supervisor), 185 000 (questions, child) and 168 000 (closer), see D16 |
 
 Why the saving pays (INFERENCE from M2): a cold wake of an old context costs `ctx × w`; the fresh one costs `fresh × w`,
 and every later call reads `fresh` instead of `ctx` at the read rate `r`. At 165 000 the first wake alone saves about
@@ -375,8 +375,8 @@ key's default; a wrong `enabled` is off.
 "recycle": {
   "enabled": false,
   "roles": ["questions", "closer", "supervisor"],
-  "fresh_base_tokens": 97000,
-  "pickup_tokens": {"supervisor": 20000, "questions": 3000, "closer": 3000, "child": 10000},
+  "fresh_base_tokens": 135000,
+  "pickup_tokens": {"supervisor": 60000, "questions": 20000, "closer": 3000, "child": 10000},
   "min_saving_tokens": {"supervisor": 40000, "questions": 30000, "closer": 30000, "child": 40000},
   "cache_ttl_min": 60,
   "helper_idle_min": 60,
@@ -456,7 +456,7 @@ Each item follows the branch its «Settles» clause names; none of them is a new
 6. **B13** is «client connected» only, read from `steeredByRemoteClient` of the app record; its meaning with a client
    connected is not verified (D5).
 7. **`--usage-pct` stays required** for T2 (task 0.7): the usage cache of the supervision package holds only a boolean.
-8. **`fresh_base_tokens` is 97 000** (task 0.5).
+8. **`fresh_base_tokens` is 97 000** (task 0.5; recalibrated by D16).
 9. **Deploy lock of B5** is not read: the registry rows of type deploy, install, merge or integration decide, because the
    toolkit knows no standard lock file for a project's deploys.
 10. **Owner not identified by its children**: B6 counts only descendants of the session's CLI process that are shell
@@ -587,6 +587,27 @@ An independent read-only review found twelve defects; these are the decisions ta
     baton, lint it and apply, without the first step of D7 (rewrite the registry's state sections), so a supervisor that
     followed only the block met `baton-older-than-registry` or `registry-stale` in the lint and lost one of its
     `stop_blocks_max` blocks. The block now lists the three steps in the order of D7: registry, baton and its lint, apply.
+
+### D16 — Calibration of the fresh-context estimate (task 9.3, 2026-12-29)
+Measured on the machine over 10 days with `recycle --report --days 10` and the `picked-up` lines of the history logs:
+
+| Figure (medians) | Measured | Samples | Range | Old estimate | New estimate |
+|---|---|---|---|---|---|
+| First call after a clear, all roles | 135 691 | 12 | 127 466–164 288 | 97 000 (base) | 135 000 (base) |
+| First call, supervisors | 134 728 | 7 | 127 466–164 288 | | |
+| First call, questions sessions | 136 655 | 5 | 128 245–163 957 | | |
+| Supervisor once reloaded (at `--picked-up`) | 194 240 | 15 | 167 136–281 942 | 117 000 | 195 000 |
+| Questions session once reloaded | 156 364 | 4 | 138 557–176 225 | 100 000 | 155 000 |
+| Closing session once reloaded | 146 263 | 1 | | 100 000 | 138 000 |
+
+`fresh_base_tokens` is 135 000; `pickup_tokens` is the reload minus that base: supervisor 60 000, questions 20 000. The
+closer keeps 3 000 (the new base alone brings it within 6 % of its single sample) and the child keeps 10 000 (never
+measured). The cache lifetime of task 0.7 stays at 60 minutes.
+
+**Consequence.** `min_saving_tokens` and `max_context_tokens` do not change, so a session with no reload measurement is
+due only from 235 000 (supervisor), 185 000 (questions, child) or 168 000 (closer). The ceiling of 200 000 alone no
+longer makes an unmeasured supervisor due: clearing it at 200 000 would reload it at about 195 000. A session measured
+at its last recycle already behaved like this (D4).
 
 ## Risks / Trade-offs
 
