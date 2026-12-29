@@ -67,7 +67,7 @@ skills.
 ### D3. Only changes are held
 Questions, reading, tests, searches and launching subagents never meet this control. That is what lets it apply to every
 session without asking anything of the ones that only talk. Files outside every checkout, ignored by git or under
-`openspec/changes/` are free. Another repository without a lock is free. The OpenSpec tree is the nearest one above the
+`openspec/changes/` or `.git/` are free. Another repository without a lock is free. The OpenSpec tree is the nearest one above the
 file, so nested trees work. In a supervised folder without git every file counts, only the changes the session created
 are new, and there is no comparison at the end of the turn.
 
@@ -138,7 +138,8 @@ against HEAD. The walk also recognises `supervisor-lock role`, `acquire` and `re
 | feature | support | the lock owner (`--session`, `--why`), or the developer's words typed in the calling session (`--order`, checked by `developer_presence.ordered_here`) |
 
 The caller is the CLI id of the environment, resolved to its app id. The lock owner counts at any age of the lock. An
-unattended session wrongly forced, with nobody to release it, does the steps: in doubt, feature.
+unattended session wrongly forced, with nobody to release it, does the steps: in doubt, feature. With `--order` the words
+are looked for in the session that runs the command, also when `--session` names another one.
 
 A subagent carries its parent's id, so the hook, which sees `agent_id`, denies `supervisor-lock role` with a role to it.
 
@@ -165,6 +166,9 @@ writes one when it is next worked on.
 «Veredicto» the word counts in any case and also as «listo para aplicar»; elsewhere only in capitals, because prose says
 «sin código aplicado». A file without a verdict word is not ready; the
 denial gives the exact line that repasa-spec writes.
+
+The folder that is read is the checkout that holds the change (the home of the record), also when the file edited is in
+another worktree or the change was declared with `--slug` from another one.
 
 `steps` also says whether prepara-tarea, repasa-spec and run-spec were started in that session, from the evidence folder
 that already notes each Skill call. It is information and not a condition: another session may have done them.
@@ -278,6 +282,8 @@ a support session, a prepared feature or a supervisor, the subagent notices noth
 - The supervisor's own session, a project in fallback mode, headless runs, and a project whose lock was released.
 - That the change named is the right one: a session can name another prepared change with open tasks. The listing shows
   it.
+- A path that the shell only knows when it runs (what `xargs` reads, a computed variable): the same as a program.
+- An order that starts with the prefix of an automatic notice: it is taken as a notice and asks for no new declaration.
 - Code written in a clone outside every checkout and brought in by a merge.
 - A session without a role that takes the supervision lock instead of declaring one. The takeover is visible.
 - A session that falsifies the identity variables of its environment.

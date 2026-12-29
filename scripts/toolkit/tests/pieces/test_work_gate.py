@@ -324,7 +324,9 @@ class GateCostTest(GateBase):
                 'payload = json.loads(sys.argv[2])\n'
                 'out = hook["ask"]("work_gate", payload)\n'
                 'print(json.dumps([out, sorted(m.rsplit(".", 1)[1] for m in sys.modules if m.startswith("_supervised_skills_gate."))]))')
-        for command, cwd in (('git log --oneline | head -3', self.repo), ('ls src', self.elsewhere)):
+        self.say('hola', cwd=self.tree)
+        self.shell('ls src', cwd=self.tree)           # the first one of the turn in a linked worktree notes its state
+        for command, cwd in (('git log --oneline | head -3', self.repo), ('ls src', self.elsewhere), ('ls src', self.tree)):
             payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'Bash', 'session_id': 'cli-a', 'cwd': cwd,
                        'tool_input': {'command': command}}
             done = subprocess.run([sys.executable, '-c', code, GATE, json.dumps(payload)], env=self.env,

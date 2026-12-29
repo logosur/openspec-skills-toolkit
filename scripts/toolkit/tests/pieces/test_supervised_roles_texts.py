@@ -34,7 +34,7 @@ class RoleTextTest(unittest.TestCase):
         body = reference('sesion-supervisada.md')
         self.has(body, MARKER, 'supervisor-lock role feature', 'supervisor-lock role support --why', 'supervisor-lock steps',
                  'VERIFY.md', 'GAPS.md', 'READY-TO-APPLY.md', 'RUN-LOOP.md', 'Tus subagentes heredan tu papel')
-        self.assertEqual(sorted(STEPS, key=lambda step: body.index(f'`{step}`:')), list(STEPS))
+        self.assertEqual(re.findall(r'[123]\. `([a-z-]+)', body), list(STEPS))
 
     def test_the_brief_template_carries_the_marker_the_code_reads(self):
         sys.path.insert(0, os.path.join(ROOT, 'global', 'scripts', 'lib'))

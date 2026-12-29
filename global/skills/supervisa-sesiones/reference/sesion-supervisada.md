@@ -35,7 +35,7 @@ un papel. Si tu encargo trae una línea `[rol de la sesión]`, ya lo tienes. Si 
 
 1. `prepara-tarea`: `proposal.md`, `tasks.md`, una spec con requisitos y `VERIFY.md` con contenido.
 2. `repasa-spec`: `GAPS.md` con su cuenta de huecos pendientes y `READY-TO-APPLY.md` con la línea «Verdict: **READY TO APPLY**».
-3. `run-spec`: la implementación hasta su veredicto en `RUN-LOOP.md`.
+3. `run-spec <cambio> --no-deploy`: la implementación hasta su veredicto en `RUN-LOOP.md`.
 
 El final de un paso no es el final de tu encargo: sigues con el siguiente sin que nadie lo pida, aunque su texto diga que
 pares. Sigue el `SKILL.md` de cada uno (`.claude/skills/<paso>/` del proyecto o `~/.claude/skills/<paso>/`): si no lo
@@ -50,7 +50,7 @@ Hasta que los dos primeros estén en disco, un hook retiene los cambios del prod
 - **Tus subagentes heredan tu papel** y no lo declaran. Si uno vuelve con un aviso de este control, lo arreglas tú.
 - **Un encargo que tú abras** en un proyecto supervisado lleva su línea `[rol de la sesión]` (`f6-f9.md`).
 - **Siguen siendo de la supervisora:** pasar una feature a apoyo, integrar y desplegar aunque `run-spec` lo describa (salvo
-  lo que las reglas del proyecto te autoricen), y el cerrojo. En un proyecto supervisado, `run-spec` acaba en `READY TO DEPLOY`.
+  lo que las reglas del proyecto te autoricen), y el cerrojo. Tu `run-spec` acaba en `READY TO DEPLOY`.
 
 ## Cómo trabajas
 

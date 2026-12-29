@@ -51,8 +51,8 @@ changes no product file, and the `role` and `steps` commands SHALL NOT be denied
 - **THEN** nothing is denied and the turn is not held
 
 ### Requirement: SR3 What a product file is
-A product file SHALL be a file inside a checkout of a supervised project, outside `openspec/changes/`, not ignored by
-git and not matched by `session_role_free_paths`. The project, the branch and the changes that count SHALL be those of
+A product file SHALL be a file inside a checkout of a supervised project, outside `openspec/changes/` and `.git/`, not
+ignored by git and not matched by `session_role_free_paths`. The project, the branch and the changes that count SHALL be those of
 the checkout that holds the file, not those of the folder where the session was opened.
 
 #### Scenario: A nested OpenSpec tree
@@ -161,8 +161,8 @@ NOT declare one. A slug SHALL name a new change or one with an open task, `[prod
 ### Requirement: SR9 Who releases a wrong feature
 Turning a feature into support SHALL be possible only for the owner of the project's lock (`--session`, `--why`), or on
 the developer's words typed in the calling session within `presence_min` minutes (`--order`). The record SHALL keep who,
-when, why and the signals released; one that appears later SHALL force again. A support given by the supervisor with a
-reason SHALL release the branch signal in advance, never the new-change signal.
+when, why and the signals released; one that appears later SHALL force again. A support given by the supervisor or the
+developer SHALL release the branch signal in advance, never the new-change signal.
 
 #### Scenario: The supervisor releases a wrong one
 - **GIVEN** a session forced to feature by its branch
@@ -453,10 +453,10 @@ fallback mode, or a session whose files belong to no project with a lock file. T
 - **THEN** no role is asked of it
 
 ### Requirement: SR25 It can be turned off and never breaks a session
-`session_roles: false` in the `supervision` piece SHALL turn the control off, and a project SHALL be able to turn it off
-or free paths only through an override its owner approved. Emptying `supervised_session_skills` SHALL NOT turn it off.
-Any error SHALL let the call through and be logged, without disabling the skills control. A call that changes nothing
-SHALL NOT load the supervision library, except once a turn in a linked worktree, to note its state (SR14). A recognised change to the folder of the records SHALL be denied to everybody.
+`session_roles: false` SHALL turn the control off; for one project, only in an override its owner approved. Emptying
+`supervised_session_skills` SHALL NOT turn it off. Any error SHALL let the call through and be logged, without disabling
+the skills control. A recognised change to the folder of the records SHALL be denied to everybody. A call that changes
+nothing SHALL NOT load the supervision library, except as SR14 needs.
 
 #### Scenario: Editing the record by hand
 - **WHEN** a session writes a file of the record folder with Write or a redirection
@@ -470,6 +470,11 @@ SHALL NOT load the supervision library, except once a turn in a linked worktree,
 - **GIVEN** a project file that turns the control off without the owner's approval
 - **WHEN** a session without a role edits a source file
 - **THEN** the call is denied
+
+#### Scenario: A reading command
+- **GIVEN** a session in a linked worktree
+- **WHEN** it runs its second reading command of a turn
+- **THEN** the supervision library is not loaded; the first one loaded it once, to note the state of the worktree
 
 ### Requirement: SR26 The texts send a feature told in words to the flow
 The supervised-session reference SHALL describe both roles, how to declare them and the three steps. The brief template

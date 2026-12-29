@@ -113,11 +113,11 @@ Checks written `Class` run as `python3 -m unittest scripts.toolkit.tests.pieces.
 - [x] 8.5 [opus] SR27, before the control is turned on anywhere: prepara-tarea and its master prompt write `VERIFY.md`,
   repasa-spec writes it when missing, run-spec P1 skips only with it. Skills, commands and rules of both trees. Check:
   `FlowTextTest` in `T/test_supervised_roles_texts.py`; `python3 scripts/validate-toolkit.py`.
-- [ ] 8.6 `scripts/toolkit/behaviors/supervised-roles.yaml`, one behaviour per requirement with its tests, and probes in
+- [x] 8.6 `scripts/toolkit/behaviors/supervised-roles.yaml`, one behaviour per requirement with its tests, and probes in
   `global/contracts/supervised-skills-gate.yaml`; reword `SK-EXEMPT` to «never held for skills», which is what its tests
-  prove. Check: `python3 -m scripts.toolkit.behavior_check run --base origin/main`
-  through the cloud suite.
-- [ ] 8.7 The six acceptance scenarios as one end-to-end test with the real hook and command. Check:
+  prove. Check: `python3 -m scripts.toolkit.behavior_check check --base
+  origin/main` and the probes in an isolated installation; its `run` goes with the cloud suite of 9.1.
+- [x] 8.7 The six acceptance scenarios as one end-to-end test with the real hook and command. Check:
   `T/test_supervised_roles_e2e.py`.
 
 ## 9. Delivery — outside the implementation session where it says so

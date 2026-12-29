@@ -2,7 +2,8 @@
 
 ## Verdict
 
-**READY TO APPLY** (2026-12-29). Specification complete and reviewed once by an independent agent; no code written.
+**READY TO APPLY** (2026-12-29). Specification complete and reviewed once by an independent agent.
+Groups 0 to 8 were implemented on 2026-12-30 (`VERIFY.md`); group 9 is open.
 
 ## Gates
 
