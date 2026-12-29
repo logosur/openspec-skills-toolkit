@@ -39,6 +39,8 @@ except ImportError:  # a copy without the library: a project then declares nothi
 DEFAULTS = {
     'account_switch_marker': '[cambio de cuenta]',
     'supervisor_revive_marker': '[reanimar supervisora]',
+    'skill_reload_marker': '[recarga de skill]',
+    'project_resume_marker': '[reanudar proyecto]',
     'supervisor_revive_valid_s': 1800,
     'api_host': 'api.anthropic.com',
     'apierr_max_wakes_per_run': 6,
@@ -266,6 +268,9 @@ def session_role_free_paths(cwd=None):
 # markers of automatic messages (the first one also tells an automatic turn from the developer's)
 ACCOUNT_SWITCH_MARKER = CONFIG['account_switch_marker']
 REVIVE_MARKER = CONFIG['supervisor_revive_marker']
+# the start of every notice that carries no new work for the session that receives it
+NOTICE_MARKERS = tuple(m for m in (ACCOUNT_SWITCH_MARKER, REVIVE_MARKER, CONFIG['skill_reload_marker'],
+                                   CONFIG['project_resume_marker']) if m.strip())
 REVIVE_VALID_S = CONFIG['supervisor_revive_valid_s']   # how long a revive plan lets its marker through
 # the API server `revive` must reach (its name must resolve) before it wakes a session that a connection error cut
 API_HOST = CONFIG['api_host']

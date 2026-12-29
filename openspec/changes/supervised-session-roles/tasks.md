@@ -57,34 +57,34 @@ Checks written `Class` run as `python3 -m unittest scripts.toolkit.tests.pieces.
 - [x] 4.2 Branch signal and new-change signal, with `created_changes` in the main checkout. Check: `SignalTest`, one
   case per scenario of SR6 and SR7.
 
-## 5. The gate (SR2, SR11, SR13, SR24, SR25) — `S/work_role.py`, `global/hooks/supervised-skills-gate`
+## 5. The gate (SR2, SR11, SR13, SR24, SR25) — `S/work_gate.py`, `global/hooks/supervised-skills-gate`
 
-- [ ] 5.1 Verdict for the file tools: no role, support, feature without and with steps. Check: `GateFileTest`,
+- [x] 5.1 Verdict for the file tools: no role, support, feature without and with steps. Check: `GateFileTest`,
   acceptance scenarios 1, 2 and 3.
-- [ ] 5.2 Verdict for the shell tools and commits; writes to the record folder; `acquire` and `reclaim` from a feature
+- [x] 5.2 Verdict for the shell tools and commits; writes to the record folder; `acquire` and `reclaim` from a feature
   session. Check: `GateShellTest`.
-- [ ] 5.3 [opus] Subagents: judged with the role of their session, their own text, `role` denied to them. Check:
+- [x] 5.3 [opus] Subagents: judged with the role of their session, their own text, `role` denied to them. Check:
   `GateSubagentTest`, with a subagent of the supervisor and of a support session.
-- [ ] 5.4 Denial texts: two roles, doubt, command; change, missing step, next command, skill file to read and
+- [x] 5.4 Denial texts: two roles, doubt, command; change, missing step, next command, skill file to read and
   follow. Check: `GateTextTest`; no text over 900 characters.
-- [ ] 5.5 [opus] The hook calls both controls, each in its own `try`; off by config; unapproved override ignored. Check:
+- [x] 5.5 [opus] The hook calls both controls, each in its own `try`; off by config; unapproved override ignored. Check:
   `GateFailOpenTest`, `GateConfigTest`, and the matcher test unchanged.
-- [ ] 5.6 Early exit and time. Check: `GateCostTest`: a reading command imports no supervision module beyond the light
+- [x] 5.6 Early exit and time. Check: `GateCostTest`: a reading command imports no supervision module beyond the light
   ones; 95th percentile of 200 judged calls written in `VERIFY.md` against the 100 ms of D15.
 
-## 6. Messages, briefs and the end of the turn (SR14, SR15, SR18 to SR22) — `S/work_role.py`, `S/hook.py`
+## 6. Messages, briefs and the end of the turn (SR14, SR15, SR18 to SR22) — `S/work_gate.py`, `S/hook.py`
 
-- [ ] 6.1 Marker of the first message and of later ones, by sender. Check: `MarkerTest`, with the fixture of 0.3.
-- [ ] 6.2 Briefs without marker denied in start_session and hand_off_to_session. Check: `BriefTest`: helper title, no
+- [x] 6.1 Marker of the first message and of later ones, by sender. Check: `MarkerTest`, with the fixture of 0.3.
+- [x] 6.2 Briefs without marker denied in start_session and hand_off_to_session. Check: `BriefTest`: helper title, no
   text, unsupervised target, supervisor as caller, text that opens a supervisor.
-- [ ] 6.3 New order leaves support to be confirmed; automatic notices do not. Check: `OrderTest`, one case per kind of
+- [x] 6.3 New order leaves support to be confirmed; automatic notices do not. Check: `OrderTest`, one case per kind of
   notice of D12, a supervisor's message without marker, and a message that only says to go on.
-- [ ] 6.4 Compaction, resume, new CLI id and `/clear`; what the context says after each. Check: `SurvivalTest`,
+- [x] 6.4 Compaction, resume, new CLI id and `/clear`; what the context says after each. Check: `SurvivalTest`,
   acceptance scenario 5.
-- [ ] 6.5 [opus] Snapshot of linked worktrees and comparison at Stop, one block per set of files, one JSON with the
+- [x] 6.5 [opus] Snapshot of linked worktrees and comparison at Stop, one block per set of files, one JSON with the
   other reasons, nothing for what comes from an integration branch. Check: `StopTest`, every scenario of SR14, and the
   existing Stop tests green.
-- [ ] 6.6 Line of missing steps at the end of the turn, by the channel of 0.1, also after a hold. Check:
+- [x] 6.6 Line of missing steps at the end of the turn, by the channel of 0.1, also after a hold. Check:
   `StopLineTest`.
 
 ## 7. Listing and skills that cannot be loaded (SR16, SR17, SR23) — `S/census.py`, `S/closable.py`, `S/child_skills.py`

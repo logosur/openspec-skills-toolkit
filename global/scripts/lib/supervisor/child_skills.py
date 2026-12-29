@@ -478,9 +478,9 @@ def with_reason(decision, reason):
     """A Stop decision (its json, or '') that also carries `reason`: a turn gets one block, with everything in it."""
     if not reason:
         return decision
-    if decision:
-        reason = f'{reason}\n\n{json.loads(decision).get("reason") or ""}'.rstrip()
-    return json.dumps({'decision': 'block', 'reason': reason})
+    data = json.loads(decision) if decision else {}
+    reason = f'{reason}\n\n{data.get("reason") or ""}'.rstrip()
+    return json.dumps({**data, 'decision': 'block', 'reason': reason})
 
 
 # ---------------------------------------------------------------- the census

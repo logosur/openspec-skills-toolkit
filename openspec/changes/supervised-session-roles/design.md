@@ -180,7 +180,9 @@ integrates and deploys. Without a live supervisor, the rules of the project deci
 At each message, and the first time a tree is used in a turn, the head and the changed product files (size and time) of
 the linked worktree are noted, only while the role or a blocking step is missing. At Stop they are compared. A
 difference holds the turn once per set of files, through `child_skills.with_reason`, so that there is one block. Commits
-reachable from an integration branch, and files equal to theirs, do not count: updating a branch is not a change. The
+reachable from an integration branch, and files equal to theirs, do not count: updating a branch is not a change. Nor do
+commits older than the turn, which another branch brings, nor those a rebase only moves (`git log --cherry-pick`). A
+worktree with more than 5000 changed files is not watched, nor a sixth one in a turn. The
 main checkout is left out: its changes may belong to another session, and the commit check covers it.
 
 The line about missing steps goes as `systemMessage` in the same JSON, on the first Stop and on the one after a hold;
@@ -197,7 +199,7 @@ code serves in a chain.
 
 ### D11. Briefs
 `session_role_marker` is `[rol de la sesión]`. The line is exact, so reading it guesses nothing. start_session looks at
-the folder of its input or, without one, of the caller; hand_off_to_session at the caller's. Denying costs one retry;
+the folder of its input or, without one, of the caller; hand_off_to_session at the caller's. The title of a helper session exempts it. Denying costs one retry;
 letting it pass would move the cost to the child, that has less context to choose.
 
 The marker is looked for in every line of the text, once the reminder blocks are out, because the app frames the brief
@@ -209,6 +211,9 @@ has its own app id, so it does not inherit the role. A support given by a featur
 session, as a subagent is: otherwise opening a child would be the way around. A text that starts with
 `/supervisa-sesiones` opens a supervisor and needs no marker.
 
+The sender of a later message is the id of the app's frame (`from-session`, else `from`); a frame that is not exact has
+no authority. A marker that names a finished change gives the role without the change (SR8).
+
 ### D12. One order, one support
 Without this, a session that declared support for a small fix could be given a feature an hour later and nothing would
 ask. The cost is one command per order that ends in a change. The text of the message cannot decide, so the control does
@@ -217,7 +222,7 @@ message is first taken out of its frame with `session_message.unframed`; what is
 starts with a configured marker or with a prefix of `human_turns.NOT_HUMAN_PREFIXES`, minus the two of a message from
 another session, which would exempt the supervisor's orders. A message that only says to go on
 (`developer._RE_JUST_GO_ON`) is no order. An answer of the supervisor to a question does count: it cannot be told apart
-from new work, and costs one command.
+from new work, and costs one command. An order that reaches an unfinished feature is covered by it, also once it is finished.
 
 ### D13. Skills that cannot be loaded
 `_loadable` looks at the skill and the command of that name, global and of the project, and returns the reason when none
@@ -232,9 +237,11 @@ In the `supervision` piece: `session_roles` (true), `feature_branch_globs`, `ses
 owner approves the exact file. Default on, because the order is a standing one.
 
 ### D15. Cost
-A call that changes nothing ends before the supervision library is imported. A judged call reads the lock names, one
-record, HEAD and one folder; git runs only for `check-ignore` and for a change folder not seen before, and both answers
-are kept in the record. Target: 100 ms at the 95th percentile for a judged call, measured in task 5.6.
+A call that changes nothing ends before the supervision library is imported, except the first one of a turn in a linked
+worktree, which notes how it is (D9). A judged call reads the lock names, one
+record, HEAD and one folder; git runs for `check-ignore`, and for the new changes of a worktree while neither HEAD nor
+their list was seen in the last five minutes. Target: 100 ms at the 95th percentile for a judged call. Measured in task
+5.6 (`VERIFY.md`): met in processor time; the clock depends on the load of the machine.
 
 ### D16. Failure
 Every entry point fails open into `hook-errors.log`, as its neighbour does. An error here does not skip the skills

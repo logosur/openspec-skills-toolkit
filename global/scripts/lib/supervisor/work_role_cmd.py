@@ -36,23 +36,12 @@ def _caller():
     return work_role.Session(session, os.getcwd()) if session else None
 
 
-def _trees(place):
-    """The OpenSpec trees where a change of the project of `place` may be: its own first, then every worktree."""
-    if place is None:
-        return []
-    listed = work_steps.git(place.top, 'worktree', 'list', '--porcelain', '-z') if place.git else None
-    tops = [line[len('worktree '):] for line in (listed or '').split('\0') if line.startswith('worktree ')]
-    own = os.path.relpath(place.tree, place.top) if place.tree else '.'
-    return list(dict.fromkeys(filter(None, [place.tree, *(os.path.normpath(os.path.join(top, own)) for top in tops)])))
-
-
 def _check_slug(slug, place):
-    trees = _trees(place)
-    holding = [tree for tree in trees if work_steps.find(tree, slug)]
-    if not holding:
+    tree = work_role.holding(place, slug)
+    if not tree:
         raise Refused(f'no hay ningún cambio «{slug}» en openspec/changes/ de este proyecto. Prepáralo antes con '
                       f'prepara-tarea, o declara la feature sin --slug')
-    if work_steps.finished(holding[0], slug):
+    if work_steps.finished(tree, slug):
         raise Refused(f'el cambio «{slug}» ya está terminado y no cubre trabajo nuevo. Nombra el cambio de este trabajo, o '
                       f'declara la feature sin --slug y prepáralo')
 
@@ -93,10 +82,7 @@ def _declare(args, caller):
     elif own:
         by, by_id = 'self', None
     else:
-        # one repository may have a supervisor per scope: any of them speaks for its sessions
-        same = [lock for lock in target.locks if place and place.lock.get('common_dir') == lock.get('common_dir')
-                and (lock.get('common_dir') or lock.get('checkout') == place.lock.get('checkout'))]
-        by_id = next((lock['session_id'] for lock in same if lock.get('session_id') in caller.ids), None)
+        by_id = place and work_role.speaks_for(caller.ids, place, target.locks)
         if by_id is None:
             raise Refused('el papel de otra sesión solo lo cambia la supervisora de su proyecto')
         by = 'supervisor'

@@ -305,8 +305,9 @@ the steps missing, without opening another turn, also when the turn had been hel
 
 ### Requirement: SR16 One command says the steps
 `supervisor-lock steps [--session ID] [--json]` SHALL print the role, who gave it and why, the change, and each step
-done or missing with its evidence and whether it was started in that session. It SHALL exit 0 for a support session and
-for a feature session with every step, and 1 otherwise.
+done or missing with its evidence and whether it was started in that session. It SHALL exit 0 for a support session,
+for a feature session with every step or with none to check (SR12), and for a session outside this control (SR24), and 1
+otherwise.
 
 #### Scenario: Artefacts written by hand
 - **GIVEN** a change with every artefact and a session that never started repasa-spec
@@ -455,7 +456,7 @@ fallback mode, or a session whose files belong to no project with a lock file. T
 `session_roles: false` in the `supervision` piece SHALL turn the control off, and a project SHALL be able to turn it off
 or free paths only through an override its owner approved. Emptying `supervised_session_skills` SHALL NOT turn it off.
 Any error SHALL let the call through and be logged, without disabling the skills control. A call that changes nothing
-SHALL NOT load the supervision library. A recognised change to the folder of the records SHALL be denied to everybody.
+SHALL NOT load the supervision library, except once a turn in a linked worktree, to note its state (SR14). A recognised change to the folder of the records SHALL be denied to everybody.
 
 #### Scenario: Editing the record by hand
 - **WHEN** a session writes a file of the record folder with Write or a redirection

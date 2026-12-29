@@ -246,8 +246,10 @@ class Session:
 
     def concerns(self, lock):
         """True when this session is a work session of the project of `lock`: on here, and not in fallback mode."""
-        if self.outside:
-            return False
+        return not self.outside and self.applies(lock)
+
+    def applies(self, lock):
+        """True when the project of `lock` asks its sessions for a role, whatever this one is."""
         from . import settings
         if not settings.session_roles_on(lock.get('checkout')):
             return False
@@ -262,8 +264,9 @@ class Session:
 
 # ------------------------------------------------------------------------------------------------ product and signals
 
-def is_product(place):
-    """True when a file is a product file: in the checkout, outside `openspec/changes/`, not ignored, not freed."""
+def is_product(place, known=False):
+    """True when a file is a product file: in the checkout, outside `openspec/changes/`, not ignored, not freed. `known`:
+    git already has it, so it cannot be ignored."""
     if place.path == place.top or work_steps.change_of(place.path) is not None:
         return False
     rel = os.path.relpath(place.path, place.top)
@@ -272,7 +275,33 @@ def is_product(place):
     from . import settings
     if any(fnmatch.fnmatchcase(rel, glob) for glob in settings.session_role_free_paths(place.top)):
         return False
-    return not (place.git and work_steps.git(place.top, 'check-ignore', '-q', '--', place.path) is not None)
+    return known or not (place.git and work_steps.git(place.top, 'check-ignore', '-q', '--', place.path) is not None)
+
+
+def speaks_for(ids, place, known):
+    """The id, among these, that supervises the project of `place` (any project when there is no place), or None. One
+    repository may have a supervisor per scope: each of them speaks for all its sessions."""
+    for lock in known:
+        same = place is None or (lock.get('common_dir') == place.lock.get('common_dir') if place.lock.get('common_dir')
+                                 else lock.get('checkout') == place.lock.get('checkout'))
+        if same and lock.get('session_id') and lock['session_id'] in ids:
+            return lock['session_id']
+    return None
+
+
+def trees_of(place):
+    """The OpenSpec trees where a change of the project of `place` may be: its own first, then those of its worktrees."""
+    if place is None:
+        return []
+    listed = work_steps.git(place.top, 'worktree', 'list', '--porcelain', '-z') if place.git else None
+    tops = [line[len('worktree '):] for line in (listed or '').split('\0') if line.startswith('worktree ')]
+    own = os.path.relpath(place.tree, place.top) if place.tree else '.'
+    return list(dict.fromkeys(filter(None, [place.tree, *(os.path.normpath(os.path.join(top, own)) for top in tops)])))
+
+
+def holding(place, slug):
+    """The first of those trees that has a change `slug`, or None."""
+    return next((tree for tree in trees_of(place) if work_steps.find(tree, slug)), None)
 
 
 def change_path(tree, slug):
@@ -500,7 +529,11 @@ def _feature(rec, place):
 
 
 def remember_home(rec, place):
-    """Where the feature is worked on: its steps are read there when nobody names a file."""
+    """Where the feature is worked on: its steps are read there when nobody names a file. A file of a checkout that does
+    not have the change does not move it."""
+    slug = rec.get('slug')
+    if rec.get('home') and slug and not (place.tree and work_steps.find(place.tree, slug)):
+        return
     home = {'top': place.top, 'tree': place.tree, 'linked': place.linked, 'main': place.lock.get('checkout'),
             'branch': work_steps.branch(place.top) if place.git else ''}
     if rec.get('home') != home:

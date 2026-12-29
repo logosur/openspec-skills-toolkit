@@ -11,7 +11,7 @@ from . import (
     actions, ask_gate, backlog, brief, census, child_skills, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
     lock as lock_mod, providers, rc, recycle, recycle_hook, recycle_unseen, reports_stop, session_roles, subprojects,
-    supervised, titles, unshown, util, waits,
+    supervised, titles, unshown, util, waits, work_gate,
 )
 
 
@@ -128,7 +128,8 @@ def _hook_decide(raw):
     if local is None:
         if event == 'SessionStart':
             text = recycle_hook.helper_session_start(payload, locks)
-            text = '\n'.join(filter(None, (text, child_skills.start_context(payload, helper_told=bool(text)))))
+            text = '\n'.join(filter(None, (text, child_skills.start_context(payload, helper_told=bool(text)),
+                                           work_gate.start_context(payload))))
             return recycle_hook.additional_context(text) if text else ''
         if event == 'Stop':
             # the reports session's answer is compared with the stored report on every Stop, retries included
@@ -151,9 +152,12 @@ def _hook_decide(raw):
                 return child_skills.with_reason(json.dumps({'decision': 'block', 'reason': reason}) if reason else '',
                                                 child_skills.stop_reason(payload))
             # a supervised session may not end its turn on a question, nor in English, nor without its skills
-            return child_skills.with_reason(
+            decision = child_skills.with_reason(
                 supervised.stop_supervised_question(payload) or supervised.stop_supervised_english(payload)
                 or waits.stop_supervised(payload), child_skills.stop_reason(payload))
+            return work_gate.at_stop(decision, payload)      # nor with changes its role does not allow
+        if event == 'Stop':
+            return work_gate.at_stop('', payload)
         return ask_gate.ask_gate_decide(payload, locks) if event == 'PreToolUse' else ''
     owner = locks[local]
     if event == 'Stop':
