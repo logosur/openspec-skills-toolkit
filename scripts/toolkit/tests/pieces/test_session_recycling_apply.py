@@ -99,6 +99,17 @@ class SupervisorApplyTest(ApplyBase):
         self.assertFalse(os.path.exists(os.path.join(self.supervisor, 'recycle')))
 
 
+class ClearOrderTest(ApplyBase):
+    def test_both_orders_say_remote_control_is_no_reason_and_only_a_refused_call_declines(self):
+        own = self.apply().stdout
+        self.set_context(140000, who='closer', idle_min=61)
+        self.write_config(max_context_tokens=0)
+        helper = self.apply('local_closer').stdout
+        for text in (own, helper):
+            self.assertIn('con él activado el vaciado funciona', text)
+            self.assertIn('después de llamarla y que la propia app la rechace', text)
+
+
 class DoneTest(ApplyBase):
     def done(self, result, *extra, target='self'):
         return self.recycle('--done', target, '--result', result, *extra)

@@ -168,12 +168,18 @@ def worktree_blocker(cwd):
     return None
 
 
+# a questions session declined recycle after recycle over Remote Control without ever calling the clear
+CLEAR_WITH_RC = ('Llámala aunque tengas Remote Control activado: con él activado el vaciado funciona. Solo vale declinar '
+                 'después de llamarla y que la propia app la rechace (si la deniega un control, haz lo que diga su aviso)')
+
+
 def target_message(lock, sid, role):
     """The message the supervisor sends to a helper so it clears itself; it starts with the automatic marker."""
     return (f'{MESSAGE_MARKER} Tu contexto es grande y no te hace falta para seguir. Cuando acabes lo que tienes entre '
             f'manos: 1) `~/.claude/scripts/supervisor-lock recycle --done {sid} --result queued`; 2) vacía tu propia '
             f'conversación con la herramienta de la app clear_session y session_id "self" (nadie puede vaciarte desde fuera); '
-            f'3) termina el turno sin más. Si la app lo rechaza, `recycle --done {sid} --result declined --why <motivo>`. '
+            f'3) termina el turno sin más. {CLEAR_WITH_RC}: entonces, `recycle --done {sid} --result declined --why '
+            f'<lo que contestó la app>`. '
             f'Tu estado vive en disco; la próxima vez que te escriba la supervisora, su mensaje empieza por tu texto de '
             f'rol.')
 
@@ -182,8 +188,9 @@ def self_instructions(sid):
     return (f'CLEAR self: ahora llama a la herramienta de la app clear_session con session_id "self" y, solo si la app lo '
             f'aceptó, `~/.claude/scripts/supervisor-lock recycle --done {sid} --result queued`; no armes ningún vigilante y '
             f'termina el turno sin nada que el desarrollador tenga que leer, porque el vaciado lo borra: ocurre al terminar el '
-            f'turno y la tarea programada despierta el contexto nuevo. Si la app '
-            f'lo rechaza, `recycle --done {sid} --result declined --why <motivo>` y sigues como siempre, con tu vigilante. '
+            f'turno y la tarea programada despierta el contexto nuevo. '
+            f'{CLEAR_WITH_RC}: entonces, `recycle --done {sid} --result declined --why <lo que contestó la app>` y sigues '
+            f'como siempre, con tu vigilante. '
             f'Sin ese `queued`, el fin de turno te exigirá el vigilante como cualquier otro.')
 
 
