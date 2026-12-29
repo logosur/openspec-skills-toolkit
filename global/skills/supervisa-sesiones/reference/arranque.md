@@ -133,7 +133,8 @@ Un script nunca edita las fichas de la app: solo la herramienta `set_session_tit
 no depende de que tú leas un aviso; lo aplican tres piezas:
 
 1. **Tú, al abrir cada sesión.** Justo después de `acquire`, renombra la tuya (`"self"`) al título de la línea `RENAME`
-   de `$L titles --session <tu id>`. Abre la de preguntas y cada hija (y la de cierre, si la hay) con su título; si `start_session` no
+   de `$L titles --session <tu id>`. Abre la de preguntas y cada hija (y la de cierre, si la hay) con su título, y cada hija de
+   trabajo, además, con su papel en el encargo (`[rol de la sesión]`, `f6-f9.md`); si `start_session` no
    lo admite, renómbrala con `set_session_title` nada más abrirla.
 2. **El hook de fin de turno.** `titles`, el vigilante del sistema y cada `beat` anotan los renombrados pendientes
    (`RENAME <id> <rol> «actual» -> «esperado»`; el rol `child` es una hija tuya que no lleva `<project> · <tarea>`). Si

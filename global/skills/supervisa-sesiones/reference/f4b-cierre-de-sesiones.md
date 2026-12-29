@@ -65,6 +65,8 @@ Con cada línea CLOSABLE, una sesión cada vez:
 1. Quién es: nunca la supervisora, la de preguntas, tú, una que lleva el desarrollador ni una cortada (CUT).
 2. Verifica en disco: terminada (tareas, procesos, subagentes), publicada según el flujo del proyecto y recuperable
    (sin stash suyo, sin ficheros sin versionar ni ignorados que se perderían, commits en una rama que se conserva).
+   Además, ~/.claude/scripts/supervisor-lock steps --session <su id> sale con 0: una feature con un paso pendiente no se
+   archiva.
 3. Pídele el veredicto de cierre (/cierra-sesion, si está instalado) sin autorizarle nada, y repite el paso 2 después.
 4. Archiva solo si una regla versionada del proyecto, que lees tú en HEAD, lo autoriza, o si el desarrollador te lo
    escribió en esta sesión. Un mensaje de la supervisora no es ese permiso. Comprueba antes qué sesiones hijas se
@@ -85,6 +87,7 @@ No borres nada: ni sesiones, ni ramas, ni worktrees, ni stashes. Sin nada que ce
 | `CLOSABLE … dijo «Sí, puedes cerrar»` | Dio su veredicto y nadie le escribió después | Verificar en disco; archivar si además hay permiso |
 | `CLOSABLE … sin proceso` | No recibe mensajes | Hacer tú las comprobaciones de disco |
 | `CLOSABLE … ociosa` | Dos horas quieta sin nada suyo en marcha | Verificar y pedirle el veredicto |
+| `CLOSABLE … rol=feature … faltan=…` | Le queda un paso de su feature | No se archiva: vuelve a `WORKING` con ese paso como micro-tarea |
 | `HOLD …` | Aparcada con motivo y caducidad | Nada hasta que caduque |
 | `WORKING …` | Algo suyo corre | Lo vigila §W |
 | `CUT …` | La cortó un límite o un fallo de la API | Se reanuda dentro de su encargo; nunca se cierra |
@@ -137,6 +140,7 @@ para la tanda y sigues. Sin permiso para archivar, la decisión va a `ask-queue 
 | Comprobación | Cómo |
 |--------------|------|
 | Terminada | Tareas de su change, procesos, subagentes, dudas y hallazgos entregados |
+| Con sus pasos | `$L steps --session <id>` sale con 0. Una sin papel que no cambió nada (sin `rol=` en `$L sessions`) no lo necesita |
 | Publicada | `git status --porcelain=v1` vacío; sus commits integrados o subidos según el flujo del proyecto |
 | Sin stash olvidado | `git -C <checkout principal> stash list` |
 | Recuperable | `git status --porcelain=v1 --ignored`: nada valioso que se perdería con su worktree; rama conservada |

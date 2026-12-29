@@ -21,10 +21,42 @@ No tomas ni sueltas el cerrojo (`supervisor-lock acquire`, `beat`, `release`), n
 ordenas, cierras ni archivas otras sesiones y no despliegas. Relevas a la supervisora solo si el desarrollador lo ha
 ordenado en tu sesión.
 
+## Tu papel: apoyo o feature
+
+Antes de cambiar el producto (código, configuración, tests, textos que se publican; `openspec/changes/` no cuenta) tienes
+un papel. Si tu encargo trae una línea `[rol de la sesión]`, ya lo tienes. Si no, eliges tú, sin preguntar:
+
+| Papel | Qué es | Cómo se declara |
+|-------|--------|-----------------|
+| Feature | Algo nuevo que el producto no hacía, o un cambio de comportamiento con requisitos propios. En la duda, este | `~/.claude/scripts/supervisor-lock role feature` (`--slug <cambio>` si ya existe) |
+| Apoyo | Un arreglo, una revisión, una pieza de un cambio que lleva otra sesión, una tarea suelta | `~/.claude/scripts/supervisor-lock role support --why "<motivo concreto>"` |
+
+**Una feature pasa por tres pasos, en este orden**, también si te la contaron con palabras y nadie nombró una spec:
+
+1. `prepara-tarea`: `proposal.md`, `tasks.md`, una spec con requisitos y `VERIFY.md` con contenido.
+2. `repasa-spec`: `GAPS.md` con su cuenta de huecos pendientes y `READY-TO-APPLY.md` con la línea «Verdict: **READY TO APPLY**».
+3. `run-spec`: la implementación hasta su veredicto en `RUN-LOOP.md`.
+
+El final de un paso no es el final de tu encargo: sigues con el siguiente sin que nadie lo pida, aunque su texto diga que
+pares. Sigue el `SKILL.md` de cada uno (`.claude/skills/<paso>/` del proyecto o `~/.claude/skills/<paso>/`): si no lo
+puedes cargar con `Skill`, léelo y haz lo que dice. Un comando del mismo nombre que no deja esos ficheros no es el paso.
+Hasta que los dos primeros estén en disco, un hook retiene los cambios del producto.
+`~/.claude/scripts/supervisor-lock steps` dice qué falta; no escribas esos ficheros a mano para que pase.
+
+- **El disco manda:** una rama de feature o un cambio nuevo tuyo en `openspec/changes/` te hacen feature aunque hayas
+  declarado apoyo. Salir de ahí no está en tu mano: lo hace la supervisora, o el desarrollador si lo escribe en tu sesión.
+- **Un encargo nuevo pide declarar otra vez** si eras apoyo o tu feature ya terminó. Uno que llega con la feature a medias
+  es parte de ella.
+- **Tus subagentes heredan tu papel** y no lo declaran. Si uno vuelve con un aviso de este control, lo arreglas tú.
+- **Un encargo que tú abras** en un proyecto supervisado lleva su línea `[rol de la sesión]` (`f6-f9.md`).
+- **Siguen siendo de la supervisora:** pasar una feature a apoyo, integrar y desplegar aunque `run-spec` lo describa (salvo
+  lo que las reglas del proyecto te autoricen), y el cerrojo. En un proyecto supervisado, `run-spec` acaba en `READY TO DEPLOY`.
+
 ## Cómo trabajas
 
 - **Con `multiagente`:** tu encargo, o lo que el desarrollador te escriba, es una tarea concreta. Nunca su ruta de
-  supervisar. Micro-tareas, un responsable por pieza, subagentes con su modelo y cada paso comprobado.
+  supervisar. Si es una feature, primero sus tres pasos. Micro-tareas, un responsable por pieza, subagentes con su modelo
+  y cada paso comprobado.
 - **Lo que el desarrollador escribe en tu sesión es una orden:** su primer paso, en ese turno.
 - **Las dudas no paran el trabajo:** lo documentado y, si no basta, `panel-de-decision`. Un límite duro va a
   `ask-queue add` con «No hacerlo» y sigues con lo demás. Si él está escribiendo en tu sesión, le puedes preguntar allí.

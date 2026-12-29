@@ -10,6 +10,8 @@ Parse the first whitespace-delimited token after the command as a kebab-case slu
 
 Read `docs/openspec/prompts/master-openspec-prompt.md` from `## Prompt` through `## Mandatory closing (after VERIFY)` once. Substitute the slug and request in place, without echoing the prompt. Explore → propose → hydrate → verify. Edit only Markdown under `openspec/changes/<slug>/`. No product edits, implementation instructions or product task checkoffs.
 
+Write `VERIFY.md` in that folder: each requirement with the proof it needs and its state, `pending` until the proof exists. Without it the change is not prepared.
+
 Report evidence, unknowns and readiness. End with these lines, substituting the real slug:
 
 Do not implement yet.

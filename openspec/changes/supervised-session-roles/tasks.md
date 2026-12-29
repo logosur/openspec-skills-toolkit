@@ -98,19 +98,19 @@ Checks written `Class` run as `python3 -m unittest scripts.toolkit.tests.pieces.
 
 ## 8. Configuration, texts and contracts (SR25, SR26) — can start after 5
 
-- [ ] 8.1 Keys of D14 in `global/config/supervision.json`, `S/settings.py`, `global/modules/supervision.yaml`, and the
+- [x] 8.1 Keys of D14 in `global/config/supervision.json`, `S/settings.py`, `global/modules/supervision.yaml`, and the
   two *grant* keys in `global/scripts/lib/project_override.py`. Check: `project-override keys` lists them; installer
   tests green.
-- [ ] 8.2 [opus] `reference/sesion-supervisada.md`: both roles, how to choose and declare, the three steps, what stays
+- [x] 8.2 [opus] `reference/sesion-supervisada.md`: both roles, how to choose and declare, the three steps, what stays
   with the supervisor. `f1-f4.md` and `arranque.md` where they give briefs, `f6-f9.md` (brief with the marker, `steps`
   before integrating), `f4b-cierre-de-sesiones.md` (`steps` before archiving), `vigilancia.md` (what the column asks of
   the supervisor), `piezas-opcionales.md`. Check: `RoleTextTest` finds command, marker and steps in each; `skill-lint`
   green.
-- [ ] 8.3 Entry in `reference/cambios.md` for a supervisor that reloads: list its sessions, give each one its role.
+- [x] 8.3 Entry in `reference/cambios.md` for a supervisor that reloads: list its sessions, give each one its role.
   Check: `RoleTextTest`.
-- [ ] 8.4 `multiagente` and `openspec-propose` in `.claude/` and `.cursor/`. Check: `python3
+- [x] 8.4 `multiagente` and `openspec-propose` in `.claude/` and `.cursor/`. Check: `python3
   scripts/validate-toolkit.py` and its tests.
-- [ ] 8.5 [opus] SR27, before the control is turned on anywhere: prepara-tarea and its master prompt write `VERIFY.md`,
+- [x] 8.5 [opus] SR27, before the control is turned on anywhere: prepara-tarea and its master prompt write `VERIFY.md`,
   repasa-spec writes it when missing, run-spec P1 skips only with it. Skills, commands and rules of both trees. Check:
   `FlowTextTest` in `T/test_supervised_roles_texts.py`; `python3 scripts/validate-toolkit.py`.
 - [ ] 8.6 `scripts/toolkit/behaviors/supervised-roles.yaml`, one behaviour per requirement with its tests, and probes in
