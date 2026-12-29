@@ -32,7 +32,7 @@ Synthetic requests, code and projects. "Before the last wording" means the text 
 | Famous project with little to use | One member voted on two candidates after reading their code (before the last wording) | PASS: small one in, famous one out |
 | An ordinary library | Classification trials: a library was chosen with no panel | PASS |
 | Unanimity with five members | Read in the text | NOT TRIED: no real panel of five was convened |
-| Long result, failure, the rest, one matter | A reader wrote the three messages from a technical log (before the last wording) | PASS: no library or file names; the failure in one sentence; one line per matter; detail only when asked |
+| Long result, failure, the rest, one matter | Two readers wrote the three messages from a technical log (before the last shortening of the rule) | PASS: no library or file names; the failure in one sentence; one line per matter; detail only when asked. One of them gave a memory figure in the headlines |
 | Budget of the default installation | `test_default_installation_budget` | PASS |
 
 ## Sentences changed because a reader read them in two ways

@@ -18,7 +18,7 @@ Reuse: none, the change is wording in skills and rules plus a test that reads fi
    pass. No new gate file or script.
 6. **Panel of three or five, only for this case.** Odd, so no ties by number. Unanimity is every member, whatever the size.
    Projects are voted one by one, because several can be combined.
-7. **Brevity is an always-loaded rule** because the skill about messages loads only on demand. It is under 570 characters to
+7. **Brevity is an always-loaded rule** because the skill about messages loads only on demand. It is under 500 characters to
    stay inside the 9000-character budget of the default installation.
 
 ## Risks
