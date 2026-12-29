@@ -5,7 +5,7 @@ import re
 import time
 from datetime import datetime
 
-from . import ask_gate, human_turns, transcripts, util
+from . import ask_gate, human_turns, meanwhile, transcripts, util
 
 
 # Backstop against asking twice. The queue ids a dialog carries in `metadata.source` ("ask-queue:<id>,<id>") say which
@@ -34,6 +34,7 @@ def ask_questions(tool_input):
 
 
 def norm_question(text):
+    text = meanwhile.strip_line(text)
     return re.sub(r'[\W_]+', ' ', str(text).casefold()).strip()[:2000]
 
 

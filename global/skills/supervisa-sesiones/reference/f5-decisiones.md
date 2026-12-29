@@ -23,7 +23,7 @@ no resolvió. Cada una es de una de estas clases:
 3. Lo que el desarrollador ya decidió, en el registro de decisiones del proyecto.
 4. Las reglas globales instaladas.
 5. A igualdad, la opción que cumple el objetivo con menos trabajo tirado **dentro de lo autorizado**. Si empatan, la más
-   reversible. Una opción que cruza un límite no es candidata, por buena que sea.
+   reversible. Una opción que cruza un límite no es candidata, por buena que sea. El miedo a equivocarse no es un criterio.
 
 ### El panel
 
@@ -34,10 +34,11 @@ qué fuentes miraste y por qué no bastan: si no puedes escribirlo, no hay duda 
 El panel devuelve una opción dentro de lo autorizado. No concede permisos, no amplía el alcance y no decide límites
 duros. Si existe una herramienta de segunda opinión, puede aconsejar antes; no decide ni autoriza.
 
-### Antes del final: rumbo radical y tanda parcial
+### Antes del final: rumbo radical, tanda parcial y reanudaciones caras
 
-Todo va a la tanda final, salvo dos cosas, que llegan antes a la sesión de preguntas por el mismo camino: una tanda de
-diálogos de una vez, lo afectado aparcado y todo lo demás sigue. Ninguna para una sesión.
+Cuándo se le interrumpe lo define `~/.claude/rules/desatencion-sin-preguntas.md`. Todo va a la tanda final, salvo tres
+cosas, que llegan antes a la sesión de preguntas: una tanda de diálogos de una vez, lo afectado aparcado y todo lo demás
+sigue. Ninguna para una sesión. Aquí, la mecánica de cada una.
 
 **1. Rumbo radical.**
 

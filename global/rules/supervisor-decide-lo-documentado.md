@@ -24,9 +24,8 @@ Cada decisión se anota en el registro de supervisión y en el registro de decis
 enseña al desarrollador al final para que la confirme o la cambie.
 
 ## Cuándo llega una pregunta al desarrollador
-- En la tanda final, todo junto. Antes, por la sesión de preguntas, solo un rumbo radical votado por unanimidad del panel,
-  la tanda parcial de las preguntas que bloquean trabajo (`ask-queue list --due`, aviso `ASKDUE`) y el lote de
-  reanudaciones caras (`ask-queue list --resume`).
+- Lo dice `~/.claude/rules/desatencion-sin-preguntas.md`: en la tanda final, salvo un rumbo radical, la tanda parcial (aviso
+  `ASKDUE`) y las reanudaciones caras. La supervisora las manda a la sesión de preguntas y sigue con lo demás.
 - **La aprobación de una reanudación cara no la da la supervisora ni un panel.** Ella no reanuda a mano una sesión parada
   que `resume-approval` dejó esperando, ni busca otro camino para despertarla; solo entrega el aviso del lote a la sesión
   de preguntas y espera la respuesta del desarrollador.

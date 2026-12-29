@@ -45,7 +45,8 @@ def deny_question(owner, local):
             f'va a la sesión de preguntas una decisión que el panel votó radical por unanimidad (ask-queue add '
             f'--radical --cost), y la tanda parcial: las preguntas de la cola que bloquean trabajo y nunca se le '
             f'presentaron (`ask-queue list --due`: las que bloquean una orden suya, con --order, y las que llevan '
-            f'tiempo bloqueando trabajo real), todas juntas, como un radical, cuando te llegue ASKDUE. Mientras no se '
+            f'tiempo bloqueando trabajo real), todas juntas, como un radical, cuando te llegue ASKDUE; el lote de '
+            f'reanudaciones caras le llega solo. Ninguna de las tres para el resto del trabajo ({UNATTENDED_RULE}). Mientras no se '
             f'le presenten, ningún informe dice que algo espera su respuesta. La tanda final se manda una sola vez (F9), cuando todo está integrado (y, donde las '
             f'reglas lo autorizan, desplegado en pre-producción) y cada sesión hija está archivada o, sin autorización para archivarla, aparcada con su '
             f'decisión en ask-queue: la sesión de preguntas la presenta entera como diálogos de preguntas, sin informe '
@@ -74,6 +75,31 @@ def deny_attached_mailbox(parent):
 
 
 PANEL_SKILL = '~/.claude/skills/panel-de-decision/SKILL.md'
+UNATTENDED_RULE = '~/.claude/rules/desatencion-sin-preguntas.md'   # the one definition of when he is interrupted
+
+
+def deny_undeclared():
+    """Deny json for a dialog that does not say what keeps running while it waits (meanwhile.py)."""
+    reason = ('Un diálogo para esta sesión hasta que él conteste, y con ella el trabajo que no depende de la respuesta. '
+              f'Antes de abrirlo: 1) comprueba con la prueba de {UNATTENDED_RULE} que la pregunta le toca a él; si no, '
+              'decide tú, anótalo y sigue sin diálogo. 2) Lanza en segundo plano (subagente, orden con '
+              'run_in_background, otra sesión), o termina ya, todo lo que no dependa de la respuesta. 3) Repite la misma '
+              'pregunta con una línea más en su texto: «Mientras tanto: <qué sigue en marcha>» o «Mientras tanto: nada, '
+              'porque <por qué todo lo pendiente depende de la respuesta, o que ya está hecho>». Si no contesta o lo '
+              'descarta, no se hace lo preguntado, se apunta en ask-queue y el trabajo sigue.')
+    return json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                              'permissionDecisionReason': reason}})
+
+
+def deny_unlaunched():
+    """Deny json, given once, for a dialog that says work goes on when nothing this session launched is running."""
+    reason = ('Tu pregunta dice que mientras tanto sigue un trabajo, pero en esta sesión no consta nada en segundo plano, y '
+              'un diálogo abierto la para entera. Lanza ahora lo que no dependa de la respuesta (subagente, orden con '
+              'run_in_background, otra sesión) y repite la pregunta. Si ya está hecho o todo depende de la respuesta, '
+              'dilo: «Mientras tanto: nada, porque …». Si ese trabajo corre donde este control no lo ve, repite la '
+              'pregunta tal cual: este aviso sale una vez y el reintento pasa.')
+    return json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                              'permissionDecisionReason': reason}})
 
 
 PROJECT_OVERRIDE_FILE = '.claude/toolkit-override/supervision.json'
@@ -141,8 +167,8 @@ def deny_absent(minutes, last_s=None, fresh=None, cwd=None):
         f'informe para ella, y sigues con lo demás. Al desarrollador se le pregunta todo a la vez al final, en la '
         f'sesión de preguntas, cuando no queda ninguna spec por implementar, todo está integrado (y, donde las reglas '
         f'lo autorizan, desplegado en pre-producción) y cada sesión hija está archivada o aparcada con su decisión en ask-queue. '
-        f'Antes del final solo se adelantan un rumbo radical votado por unanimidad y la tanda parcial de las preguntas '
-        f'que bloquean trabajo (`ask-queue list --due`). '
+        f'Antes del final solo se adelantan un rumbo radical votado por unanimidad, la tanda parcial de las preguntas '
+        f'que bloquean trabajo (`ask-queue list --due`) y las reanudaciones caras ({UNATTENDED_RULE}). '
         f'En wrap_up, quita `ask` y `actions` y deja solo el recap.')
     return json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
                                               'permissionDecisionReason': reason}})

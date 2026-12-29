@@ -1600,14 +1600,16 @@ def _decide() -> int:
     )
     if bypass:
         reason += (
-            " Si crees que el desarrollador quiere este envío, pregúntaselo con AskUserQuestion "
-            "(destinatario, proyecto y texto); solo con su sí, repite el mismo SendMessage. "
-            "Si no, no lo envíes. El diálogo es solo para cuando el desarrollador está delante: "
-            "una sesión desatendida, o una supervisada (o la propia supervisora) en la que el desarrollador no ha "
+            " Lo único que se para es este envío: antes de nada, lanza en segundo plano o termina todo lo "
+            "que no dependa de él. Después, si el desarrollador te ha pedido este envío y está delante, pregúntaselo "
+            "con AskUserQuestion (destinatario, proyecto y texto, y una línea «Mientras tanto: …» que diga qué sigue en "
+            "marcha); solo con su sí, repite el mismo SendMessage. En cualquier otro caso no abras un diálogo ni lo "
+            "envíes. El diálogo es solo para cuando el desarrollador está delante: "
+            "una sesión, libre, supervisada o supervisora, en la que el desarrollador no ha "
             f"escrito en los últimos {CONFIG['presence_min']:g} minutos{dialog_presence_text()}, NO lo abre; no envía el mensaje y, si de verdad hace falta, lo anota con "
             "`~/.claude/scripts/ask-queue add --project \"$PWD\" --question … --default \"No enviarlo\"`. "
             "En una sesión supervisada y en la supervisora, el diálogo solo vale para un envío que el desarrollador pidió en esta "
-            "sesión: si te lo acaba de ordenar aquí, ábrelo ya (el control de la supervisión lo deja pasar)."
+            "sesión: si te lo acaba de ordenar aquí, el control de la supervisión lo deja pasar, con esa línea."
         )
         if PRIOR_APPROVAL_MIN > 0:
             when = "" if math.isinf(PRIOR_APPROVAL_MIN) else f" hace menos de {PRIOR_APPROVAL_MIN:g} minutos"

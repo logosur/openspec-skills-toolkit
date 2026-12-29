@@ -243,8 +243,12 @@ class CrossProjectGateTest(unittest.TestCase):
         out = self.send(text='hola', mode='bypassPermissions', sid=OTHER)
         reason = out['permissionDecisionReason']
         self.assertEqual(out['permissionDecision'], 'deny')
-        self.assertIn('desatendida, o una supervisada (o la propia supervisora) en la que el desarrollador no ha '
+        self.assertIn('una sesión, libre, supervisada o supervisora, en la que el desarrollador no ha '
                       'escrito en los últimos 20 minutos', reason)
+        # only the send stops: what does not depend on it is launched before any dialog, and the dialog says so
+        self.assertLess(reason.index('lanza en segundo plano o termina'), reason.index('AskUserQuestion'))
+        self.assertIn('Mientras tanto:', reason)
+        self.assertNotIn('ábrelo ya', reason)
         self.assertIn('NO lo abre', reason)
         self.assertIn('solo vale para un envío que el desarrollador pidió en esta sesión', reason)
         self.assertIn('ask-queue add', reason)
