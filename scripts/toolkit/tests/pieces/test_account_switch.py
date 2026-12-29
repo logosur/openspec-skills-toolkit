@@ -3279,6 +3279,43 @@ sys.exit(0 if done else 75)
         self.assertIn('Fallback mode is active', out['hookSpecificOutput']['permissionDecisionReason'])
 
 
+class HookCostTest(unittest.TestCase):
+    """The SessionStart hook has 10 s and an account holds thousands of app records: it parses only what it needs."""
+    setUp = AccountSwitchTest.setUp
+    event = AccountSwitchTest.event
+    env = AccountSwitchTest.env
+
+    def module(self):
+        loader = importlib.machinery.SourceFileLoader('account_switch_hook_cost', SCRIPT)
+        mod = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        with mock.patch.dict(os.environ, self.env(), clear=True):
+            loader.exec_module(mod)
+        return mod
+
+    def test_with_nothing_to_hand_out_no_app_record_is_looked_up(self):
+        mod = self.module()
+        for done in (None, True):
+            if done:
+                self.event([('hard1', 'hard')], done=True)
+            with mock.patch.dict(os.environ, {'CLAUDE_CODE_ENTRYPOINT': 'claude-desktop'}), \
+                    mock.patch.object(sys, 'stdin', io.StringIO('{"session_id": "claimer"}')), \
+                    mock.patch.object(mod, 'task_run_of') as looked_up:
+                self.assertEqual(mod.cmd_hook(None), 0)
+            looked_up.assert_not_called()
+
+    def test_only_the_record_that_names_the_session_is_parsed(self):
+        mod = self.module()
+        folder = os.path.join(self.app, 'c', 'd')
+        os.makedirs(folder)
+        for cli, extra in (('other1', {}), ('other2', {}), ('claimer', {'scheduledTaskId': 'account-switch-resume'})):
+            with open(os.path.join(folder, f'local_{cli}.json'), 'w') as fh:
+                json.dump(dict({'sessionId': f'local_{cli}', 'cliSessionId': cli}, **extra), fh)
+        parsed, load = [], mod.load
+        with mock.patch.object(mod, 'load', lambda path, default: parsed.append(path) or load(path, default)):
+            self.assertEqual(mod.task_run_of('claimer'), 'account-switch-resume')
+        self.assertEqual([os.path.basename(p) for p in parsed if p.startswith(folder)], ['local_claimer.json'])
+
+
 class SubprojectAccountSwitchTest(unittest.TestCase):
     """Where a repository declares subprojects, every lock is one supervisor: its owner, closer and questions session are
     kept apart, and each one gets the text of its own scope (supervisor-subprojects, task 6.2). The fixtures are borrowed
