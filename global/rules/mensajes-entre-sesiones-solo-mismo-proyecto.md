@@ -22,7 +22,8 @@ al proyecto equivocado mete instrucciones ajenas en su trabajo, y responderlo es
   - en cualquier otro caso no se envía ni se pregunta: si de verdad hace falta, va a `ask-queue` con «No enviarlo».
 - **Opciones, apagadas por defecto** (pieza `supervision`; su valor real va en el override, no en el repositorio):
   `prior_approval_min` (esa misma opción, elegida hace menos de ese
-  tiempo, vale una vez, aunque llegara antes de la negativa; con `no-limit` no caduca y lo gasta el primer envío que lo
+  tiempo en una pregunta que nombra la carpeta o la sesión del destinatario, vale una vez, aunque llegara antes de la
+  negativa, si no hay una respuesta posterior sobre él; con `no-limit` no caduca y lo gasta el primer envío que lo
   usa) y que un proyecto escriba a cualquier sesión sin diálogo; solo afecta a enviar, no a lo que un mensaje recibido
   autoriza. Mejor en el propio proyecto: `{"free_messages": true}` en su `.claude/toolkit-override/supervision.json`
   (clave *concede*: vale solo con ese fichero aprobado por el dueño, `override-de-proyecto.md`). `free_message_projects`

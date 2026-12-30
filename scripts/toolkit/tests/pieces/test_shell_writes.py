@@ -7,6 +7,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 LIB = Path(__file__).resolve().parents[4] / 'global' / 'scripts' / 'lib' / 'supervisor'
 sys.path.insert(0, str(LIB))
@@ -134,6 +135,20 @@ class CommandTest(Base):
                     ('touch src/{x,y}.py', ['src/x.py', 'src/y.py']), ('rm "src/*.py"', ['src/*.py']),
                     ('export F=z; echo > $F', ['z']), ('echo > ${UNKNOWN_NAME_X:-z}', ['z'])])
 
+    def test_a_pattern_costs_no_walk_of_the_disk(self):
+        """`**` is a plain `*` in a shell, and what a program that changes nothing is given is not looked up."""
+        self.file('src/deep/down/z.py')
+        self.check([('rm **/*.py', ['src/a.py', 'src/b.py'])])
+        with mock.patch.object(shell_writes.glob, 'iglob', side_effect=AssertionError('the disk was read')):
+            self.check([('ls **/*.md', []), ('cat /usr/*/README | grep -l x ~/*/*/package.json', []), ('git log -- *.py', []),
+                        ('grep x *.py $(echo > z) > y', ['y', 'z'])])
+
+        def endless(*_args, **_options):
+            yield from ['/x/y'] * 10000
+            raise AssertionError('too much was read')
+        with mock.patch.object(shell_writes.glob, 'iglob', endless):
+            self.assertEqual(self.paths('rm *'), ['/x/y'])
+
     def test_wrappers_and_nested_shells(self):
         self.check([(f'{before} tee src/a.py', ['src/a.py']) for before in (
             'sudo -u x', 'env A=1', 'A=1', 'nice -n 5', 'timeout 5', 'timeout -k 1 5', 'nohup', 'command', 'exec', 'time',
@@ -219,12 +234,50 @@ class CommitTest(Base):
         self.git('commit', '-qam', 'theirs')
         self.git('switch', '-q', 'mine')
         self.git('merge', 'main', ok=(1,))
-        self.file('docs/c.md', 'both\n')
+        self.file('docs/c.md', 'theirs\n')
+        self.assertEqual(self.commits('git add -A && git commit --no-edit'), [])
+        self.file('docs/c.md', 'both\n'), self.file('src/new.py')
+        self.assertEqual(self.commits('git add -A && git commit --no-edit'), ['docs/c.md', 'src/new.py'])
+        (self.root / 'src/new.py').unlink()
         self.git('add', '-A')
         self.assertEqual(self.commits('git commit --no-edit'), ['docs/c.md'])
         self.file('src/b.py', 'slipped in\n')
         self.git('add', '-A')
         self.assertEqual(self.commits('git commit --no-edit'), ['docs/c.md', 'src/b.py'])
+
+    def test_what_the_command_itself_adds(self):
+        self.file('.gitignore', 'build/\n')
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'two')
+        self.file('src/a.py', '2\n'), self.file('src/new.py'), self.file('docs/new.md'), self.file('build/x')
+        (self.root / 'src/b.py').unlink()
+        every = ['docs/new.md', 'src/a.py', 'src/b.py', 'src/new.py']
+        for command, expected in (
+                ('git add -A && git commit -m x', every), ('git add --all; git commit -m x', every),
+                ('git stage -A && git commit -m x', every), ('git add . && git commit -m x', every),
+                ('cd docs && git add -A && git commit -m x', every), ('cd docs && git add . && git commit -m x', ['docs/new.md']),
+                ('git -C src add new.py && git commit -m x', ['src/new.py']),
+                ('git add -A src && git commit -m x', every[1:]), ("git add '*.md' && git commit -m x", ['docs/new.md']),
+                ('git add src/*.py && git commit -m x', ['src/a.py', 'src/new.py']),
+                ("git add -A ':!src' && git commit -m x", ['docs/new.md']), ('git add :/src && git commit -m x', every[1:]),
+                ('git add -u && git commit -m x', ['src/a.py', 'src/b.py']), ('git add -vA && git commit -m x', every),
+                ('git add -f build && git commit -m x', ['build/x']), ('git add build/x && git commit -m x', []),
+                ('git add -A && git commit -m x src/new.py', ['src/new.py']), ('git commit -m x src/new.py', []),
+                ('git add docs && git commit -am x', ['docs/new.md', 'src/a.py', 'src/b.py']),
+                ('git add docs && git commit -m x src/a.py', ['src/a.py']),
+                ('git add docs && git commit -i -m x src/a.py', ['docs/new.md', 'src/a.py']),
+                ('bash -c "git add docs" && git commit -m x', ['docs/new.md']),
+                ('git add -n . && git commit -m x', []), ('git add && git commit -m x', []), ('git add -A', []),
+                ('git commit -m x && git add -A', []), ('git add $UNKNOWN_NAME_X && git commit -m x', []),
+                ('git add -A && git commit --dry-run', [])):
+            with self.subTest(command=command):
+                self.assertEqual(self.commits(command), expected)
+
+    def test_what_is_added_to_another_repository_is_not_in_this_commit(self):
+        with tempfile.TemporaryDirectory() as other:
+            Repo(Path(os.path.realpath(other)))
+            Path(other, 'n.py').write_text('1')
+            self.assertEqual(self.commits(f'git -C {other} add -A && git commit -m x'), [])
 
     def test_no_repository_and_a_first_commit(self):
         with tempfile.TemporaryDirectory() as other:

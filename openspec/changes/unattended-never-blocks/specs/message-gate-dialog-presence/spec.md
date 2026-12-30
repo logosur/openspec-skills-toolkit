@@ -4,8 +4,8 @@
 
 With the shipped config (`dialog_presence_min` 0, `prior_approval_min` 0, `free_message_projects` empty), a missing or
 corrupt config piece, or a value of the wrong type, the ask gate and the cross-project message gate SHALL decide and
-word their output as if the three options did not exist: their code SHALL NOT run, and no new key SHALL be written to the
-session state.
+word their output as if the three options did not exist: their code SHALL NOT run, and the only new keys in the session state
+SHALL be `called`, the name each denial printed, and `consumed`, the dialog that opened a denied send.
 
 #### Scenario: A prior dialog does not allow a send by default
 
@@ -37,7 +37,10 @@ session state.
 
 When `prior_approval_min` is above 0 or `no-limit`, the gate SHALL, before denying, allow the send (`allow-prior-dialog`) when
 the newest dialog about it was answered inside that window, counted from the answer, with the exact option of this send, and is
-not spent. The dialog SHALL be spent, and its id SHALL be kept while its yes could be taken again: a day, the window plus the
+not spent. A dialog is about the send when it offers its option or a question of it names the recipient, a name of two letters
+included, unless he chose there the option of another recipient. Any answer that is not the exact option SHALL leave no yes. Every
+question of that dialog that names the folder of the recipient or its id SHALL have a yes, and at least one SHALL name it. A dialog
+opened between a denial and the yes that ended it SHALL NOT count as a prior yes later. The dialog SHALL be spent, and its id SHALL be kept while its yes could be taken again: a day, the window plus the
 slack of an open dialog, or for ever. Any other value SHALL be off.
 
 #### Scenario: A prior dialog naming the project allows
@@ -70,6 +73,19 @@ slack of an open dialog, or for ever. Any other value SHALL be off.
 - **GIVEN** the option on
 - **WHEN** the result is an error, the answer is any other than the option, the answer is empty, the answers were not parsed, or a newer dialog about the same recipient was answered «No»
 - **THEN** the send is denied
+
+#### Scenario: A newer answer in other words
+
+- **GIVEN** the option on, and the option of this send chosen in a dialog
+- **WHEN** a later question that names the recipient without offering the option is answered «Ni hablar», or anything else
+- **THEN** the send is denied
+
+#### Scenario: The question does not name the recipient
+
+- **GIVEN** the option on
+- **WHEN** the option was chosen but no question names the folder or the id of the recipient, as with a project name of two letters
+  or a removed worktree named only by its project
+- **THEN** the send is denied, and it can still be opened by a dialog after the denial
 
 #### Scenario: Without a limit, a yes answered five hours ago allows once
 
@@ -115,7 +131,7 @@ slack of an open dialog, or for ever. Any other value SHALL be off.
 
 After a denied send, the retry SHALL pass only when, in a dialog opened after the denial, the developer chose the option
 labelled exactly «Sí, enviar a <name>» with the name the denial printed. The denial SHALL print that label. Nothing else is a
-yes. The newest answered dialog about the send decides. A dialog SHALL open one send to one recipient, whatever the options are.
+yes. The newest answered dialog about the send decides, also when it names the recipient without offering the option. A dialog SHALL open one send to one recipient, whatever the options are.
 
 #### Scenario: Denial, dialog with the printed option, retry
 

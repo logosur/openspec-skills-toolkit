@@ -212,6 +212,15 @@ class DuplicateTest(MeanwhileBase):
                        tool_input=dialog(NOTHING, text.format('amarillo limón y con letras grandes')))
         self.assertIsNone(out)
 
+    def test_a_line_wrapped_onto_others_is_left_out_whole(self):
+        wrapped = ('Mientras tanto: sigue en segundo plano la revisión de los tests del módulo de pagos,\ny además la '
+                   'documentación del cambio, la limpieza\nde los ficheros temporales y la subida de la rama.')
+        records = self.answered('¿Azul?\n\n' + wrapped) + [self.typed(1.5)] + self.agent(1) + self.busy()
+        self.assertIsNone(self.ask(records, tool_input=dialog(question='¿Precio?\n\n' + wrapped)))
+        self.assertIsNone(self.ask(records, tool_input=dialog(question=wrapped + '\n\n¿Precio?')))
+        self.assertDenied(self.ask(records, tool_input=dialog(question=wrapped + '\n\n¿Azul?')))
+        self.assertEqual(self.last_decision()[2], 'deny-duplicate')
+
     def test_the_same_line_does_not_make_two_questions_look_alike(self):
         self.assertIsNone(self.ask(self.answered('¿Azul?\n\n' + NOTHING) + [self.typed(1)], tool_input=dialog(NOTHING, '¿Rojo?')))
 

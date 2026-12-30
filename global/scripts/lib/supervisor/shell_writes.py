@@ -11,6 +11,7 @@ supervised machine, so it stays small. `heavy_job_classifier` reads shell too, b
 several times more to import.
 """
 import glob
+import itertools
 import os
 import re
 import subprocess
@@ -19,9 +20,14 @@ from collections import namedtuple
 MAX_TEXT = 1 << 18
 MAX_DEPTH = 8
 MAX_ALTERNATIVES = 60
+MAX_MATCHES = 2000          # files read for one pattern before the first ones are taken
 MAX_PATCH = 1 << 21
 
-Commit = namedtuple('Commit', 'folder all amend paths')      # paths: absolute pathspecs of the command, or ()
+# paths: the pathspecs of the command as written, or (); include: they go with what is staged, not instead of it; added:
+# what the same command added to the index before
+Commit = namedtuple('Commit', 'folder all amend paths include added', defaults=(False, ()))
+# paths: as in Commit, () for the whole checkout; tracked: only files git already has; forced: ignored ones too
+Added = namedtuple('Added', 'folder paths tracked forced')
 OPERATORS = ('&>>', '<<<', '<<-', ';;&', '&>', '>>', '>|', '>&', '<&', '<>', '<<', '&&', '||', '|&', ';;', ';&', '>', '<',
              '|', '&', ';', '(', ')', '\n')
 WRITING = {'>', '>>', '>|', '&>', '&>>', '<>', '>&'}
@@ -267,9 +273,13 @@ def _heredoc(text, i, mark, strip):
 
 # ------------------------------------------------------------------------------------------------------------ walking
 
+class _Pattern(str):
+    """A word the shell replaces with the files it matches. They are looked up only for a command that may change them."""
+
+
 class _Walk:
     def __init__(self, cwd):
-        self.found, self.cwd, self.vars, self.depth = Found(), cwd, {}, 0
+        self.found, self.cwd, self.vars, self.depth, self.added = Found(), cwd, {}, 0, []
 
     def text(self, text):
         """Read a shell text. A nested one keeps its own folder and variables."""
@@ -301,8 +311,9 @@ class _Walk:
 
     # ---------------------------------------------------------------------------------------------------- expansion
 
-    def expand(self, parts):
-        """Every value a word may take: a list of texts, None in the place of one that is not known."""
+    def expand(self, parts, later=False):
+        """Every value a word may take: a list of texts, None in the place of one that is not known. With `later`, a
+        pattern of file names comes as a _Pattern, for `matched`."""
         values, globs = [''], False
         for part in parts:
             if part[0] == 'text':
@@ -320,7 +331,9 @@ class _Walk:
             values = [None if a is None or b is None else a + b for a in values for b in adds][:MAX_ALTERNATIVES]
         if parts and parts[0][0] == 'text' and not parts[0][2] and parts[0][1].startswith('~'):
             values = [value and os.path.expanduser(value) for value in values]
-        return [one for value in values for one in self._glob(value)] if globs else values
+        if globs:
+            values = list(itertools.islice((one for value in values for one in self._patterns(value)), MAX_ALTERNATIVES))
+        return values if later else self.matched(values)
 
     def _folder_of(self, part):
         """`$(pwd)` and `$(git rev-parse --show-toplevel)` are how a command names its own checkout."""
@@ -332,17 +345,23 @@ class _Walk:
             return [top.strip() if top else None]
         return [None]
 
-    def _glob(self, value):
-        if value is None:
-            return [None]
-        found = re.search(r'\{([^{}]*,[^{}]*)\}', value)
+    def _patterns(self, value):
+        """The words the braces of one make, one at a time: there may be too many."""
+        found = re.search(r'\{([^{}]*,[^{}]*)\}', value) if value else None
         if found:
-            return [one for option in found.group(1).split(',')
-                    for one in self._glob(value[:found.start()] + option + value[found.end():])][:MAX_ALTERNATIVES]
-        path = self.path(value)
-        if path is None or not re.search(r'[*?\[]', value):
-            return [value]
-        return sorted(glob.iglob(path, recursive=True))[:MAX_ALTERNATIVES] or [value]
+            for option in found.group(1).split(','):
+                yield from self._patterns(value[:found.start()] + option + value[found.end():])
+        else:
+            yield _Pattern(value) if value and re.search(r'[*?\[]', value) else value
+
+    def matched(self, values):
+        """These values with each pattern replaced by the files it matches. `**` is a plain `*`, as in a shell that was not
+        told otherwise: following it down reads the whole disk below."""
+        out = []
+        for value in values:
+            path = self.path(value) if isinstance(value, _Pattern) else None
+            out += path and sorted(itertools.islice(glob.iglob(path), MAX_MATCHES))[:MAX_ALTERNATIVES] or [value]
+        return out
 
     def path(self, word):
         """The absolute path of a word, or None when it or the folder is not known."""
@@ -390,7 +409,7 @@ class _Walk:
             value = [None] if said[1][match.end():].startswith('(') else self.expand(rest)
             self.vars[match.group(1)] = value
             words = words[1:]
-        argv = [value for parts in words for value in self.expand(parts)]
+        argv = [value for parts in words for value in self.expand(parts, later=True)]
         if argv:
             self.argv(argv, inputs)
 
@@ -444,7 +463,7 @@ class _Walk:
         else:
             handler = getattr(self, 'do_' + prog.replace('-', '_'), None)
             if handler:
-                handler(args, inputs)
+                handler(args if prog == 'git' else self.matched(args), inputs)
 
     def _shell(self, args, inputs):
         i = 0
@@ -695,7 +714,7 @@ class _Walk:
                 self.found.folders.append(self.cwd)
             handler = getattr(self, 'git_' + (args[0] or '').replace('-', '_'), None) if args else None
             if handler:
-                handler(args[1:], inputs)
+                handler(self.matched(args[1:]), inputs)
         finally:
             self.cwd = saved
 
@@ -738,10 +757,35 @@ class _Walk:
         names = _git(self.cwd, 'log', '-z', '--format=', '--name-only', *single, *commits, '--')
         self.changed(*(os.path.join(top, n.strip('\n')) for n in (names or '').split('\0') if top and n.strip('\n')))
 
+    def git_add(self, args, _):
+        """Nothing changes yet, but a commit of the same command will record it: at that time it is not staged."""
+        paths, whole, tracked, forced, i = [], False, False, False, 0
+        while i < len(args):
+            arg = args[i]
+            i += 1
+            if arg == '--':
+                paths += args[i:]
+                break
+            if arg is None or not arg.startswith('-'):
+                paths.append(arg)
+                continue
+            letters = set() if arg.startswith('--') else set(arg[1:])
+            if arg in ('--dry-run', '--intent-to-add', '--refresh') or letters & set('nN'):
+                return
+            whole = whole or arg in ('--all', '--no-ignore-removal') or 'A' in letters
+            tracked = tracked or arg in ('--update', '--renormalize', '--patch', '--interactive', '--edit') \
+                or bool(letters & set('upie'))
+            forced = forced or arg == '--force' or 'f' in letters
+        known = _pathspecs(paths)
+        if self.cwd and (known or not paths and (whole or tracked)):
+            self.added.append(Added(self.cwd, known, tracked, forced))
+
+    git_stage = git_add
+
     def git_commit(self, args, _):
         takes = {'-m', '--message', '-F', '--file', '-C', '--reuse-message', '-c', '--reedit-message', '--author', '--date', '-t',
                  '--template', '--fixup', '--squash', '--trailer', '--cleanup', '--pathspec-from-file'}
-        everything, amend, paths, i = False, False, [], 0
+        everything, amend, include, paths, i = False, False, False, [], 0
         while i < len(args):
             arg = args[i]
             i += 1
@@ -754,18 +798,23 @@ class _Walk:
                 if arg == '--dry-run':
                     return
                 everything, amend = everything or arg == '--all', amend or arg == '--amend'
+                include = include or arg == '--include'
                 i += arg in takes
             else:
                 for n, letter in enumerate(arg[1:], 2):
-                    everything = everything or letter == 'a'
+                    everything, include = everything or letter == 'a', include or letter == 'i'
                     if letter in 'mFCct':
                         i += n == len(arg)
                         break
                     if letter in 'uS':
                         break
         if self.cwd:
-            known = tuple(path for path in map(self.path, paths) if path)
-            self.found.commits.append(Commit(self.cwd, everything, amend, known))
+            self.found.commits.append(Commit(self.cwd, everything, amend, _pathspecs(paths), include, tuple(self.added)))
+
+
+def _pathspecs(words):
+    """The operands git can be given as they are: from the same folder they mean the same."""
+    return tuple(word for word in words if word and '\0' not in word)
 
 
 def _operands(args, takes=()):
@@ -825,17 +874,32 @@ def committed(commit):
     if not top:
         return []
 
-    def names(*args):
-        return {n for n in (_git(commit.folder, 'diff', '-z', '--no-renames', '--no-ext-diff', '--name-only', *args)
+    def names(*args, folder=commit.folder):
+        return {n for n in (_git(folder, 'diff', '-z', '--no-renames', '--no-ext-diff', '--name-only', *args)
                             or '').split('\0') if n}
+
+    def untracked(folder, paths, ignored=False):
+        listed = _git(folder, 'ls-files', '-o', '-z', '--full-name', *(() if ignored else ('--exclude-standard',)), '--', *paths)
+        return {n.rstrip('/') for n in (listed or '').split('\0') if n}      # a repository inside ends in a slash
     head = 'HEAD' if _git(commit.folder, 'rev-parse', '-q', '--verify', 'HEAD') else _EMPTY_TREE
+    added, fresh = set(), set()
+    for one in commit.added:
+        if one.folder != commit.folder and (_git(one.folder, 'rev-parse', '--show-toplevel') or '').strip() != top:
+            continue
+        folder = one.folder if one.paths else top
+        added |= names(head, '--', *one.paths, folder=folder)
+        fresh |= set() if one.tracked else untracked(folder, one.paths, one.forced)
+    if commit.paths and not commit.include:
+        return sorted(os.path.join(top, name) for name in names(head, '--', *commit.paths) | (
+            fresh and fresh & untracked(commit.folder, commit.paths, True)))
+    staged = names(head) if commit.all else names('--cached', head)
+    if _git(commit.folder, 'rev-parse', '-q', '--verify', 'MERGE_HEAD'):
+        # a conflict that is still open is judged as the file is now: this command has to add it, or git refuses
+        staged &= names('MERGE_HEAD') if commit.all else names('--cached', 'MERGE_HEAD') - names('--diff-filter=U')
+        added &= names('MERGE_HEAD') if added else added
     if commit.paths:
-        found = names(head, '--', *commit.paths)
-    else:
-        found = names(head) if commit.all else names('--cached', head)
-        if _git(commit.folder, 'rev-parse', '-q', '--verify', 'MERGE_HEAD'):
-            found &= names('MERGE_HEAD') if commit.all else names('--cached', 'MERGE_HEAD')
-    return sorted(os.path.join(top, name) for name in found)
+        added |= names(head, '--', *commit.paths)
+    return sorted(os.path.join(top, name) for name in staged | added | fresh)
 
 
 _EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'

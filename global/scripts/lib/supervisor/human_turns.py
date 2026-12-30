@@ -237,6 +237,31 @@ def last_human_input(path, cutoff, with_text=False):
     return None
 
 
+def typed_since(path, cutoff):
+    """The texts the developer typed in a transcript at or after `cutoff`, newest first. The answers to dialogs are not
+    among them. Reads backwards under the budget of `last_human_input` (TimeoutError past it)."""
+    deadline = time.monotonic() + ask_gate.ASK_GATE_BUDGET_S
+    seen, texts, horizon = 0, [], Horizon(cutoff - 300)
+    for line in iter_lines_reverse(path):
+        seen += len(line)
+        if time.monotonic() > deadline or seen > ask_gate.ASK_GATE_MAX_BYTES:
+            raise TimeoutError('transcript scan over budget')
+        stamp = _RE_TS.findall(line[-2048:]) or _RE_TS.findall(line)
+        ts = util.parse_ts(stamp[-1].decode()) if stamp else None
+        verdict = horizon.reads(line, ts)
+        if verdict == 'stop':
+            break
+        if verdict == 'skip' or ts is None or ts < cutoff or not (b'"user"' in line or b'queued_command' in line):
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and human_input(rec):
+            texts.append(human_text(rec))
+    return texts
+
+
 def last_dialog_answer(path, cutoff):
     """Epoch seconds of the newest AskUserQuestion at or after `cutoff` that the developer answered, else None.
 

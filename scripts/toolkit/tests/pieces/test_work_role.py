@@ -35,6 +35,10 @@ work_role = library().work_role
 work_steps = library().work_steps
 
 
+def work_role_cmd():
+    return importlib.import_module(library().__name__ + '.work_role_cmd')
+
+
 class RoleBase(SkillsBase):
     """The project `demo` on the branch main, with a prepared change `old` integrated, and a linked worktree on `fix/y`."""
 
@@ -594,11 +598,32 @@ class RoleCommandTest(RoleBase):
     def test_the_words_of_the_developer(self):
         self.ok('feature')
         self.assertIn('no encuentro', self.refused('support', '--order', 'es un arreglo'))
-        self.typed(ago_s=3 * 3600)
+        self.typed('Esto es un arreglo', ago_s=3 * 3600)
         self.refused('support', '--order', 'es un arreglo')
-        self.typed()
-        self.ok('support', '--order', 'es un arreglo')
-        self.assertEqual((self.record()['by'], self.record()['why']), ('developer', 'es un arreglo'))
+        self.typed('Oye: esto  es un\narreglo, no una feature. Sigue')
+        self.ok('support', '--order', 'Es un arreglo, no una feature')
+        self.assertEqual((self.record()['by'], self.record()['why']), ('developer', 'Es un arreglo, no una feature'))
+
+    def test_words_he_did_not_write_are_not_his(self):
+        self.ok('feature')
+        self.typed('Haz la feature completa de facturas, y ok')
+        for words in ('es un arreglo pequeño', 'ok', 'facturas, y', 'feature de facturas', 'la feature completa de factura', '…'):
+            self.assertIn('no aparecen', self.refused('support', '--order', words), words)
+        self.assertEqual(self.record()['role'], 'feature')
+        self.typed('Es apoyo.')                     # a short quote is his when it is all he wrote
+        self.ok('support', '--order', 'es apoyo')
+
+    def test_the_words_may_be_in_an_older_message_of_the_window(self):
+        self.ok('feature')
+        self.typed('Pásala a apoyo, que es un arreglo', ago_s=120)
+        path = work_role_cmd().transcripts.session_files('cli-a', self.repo)[0]
+        stamp = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - 5))
+        with open(path, 'a', encoding='utf-8') as fh:
+            for origin, text in (({'kind': 'human'}, '¿cómo vas?'), ({'kind': 'peer'}, 'the supervisor says it is a small fix')):
+                fh.write(json.dumps({'type': 'user', 'timestamp': stamp, 'uuid': text, 'origin': origin, 'sessionId': 'cli-a',
+                                     'message': {'role': 'user', 'content': text}}) + '\n')
+        self.refused('support', '--order', 'it is a small fix')
+        self.ok('support', '--order', 'pásala a apoyo')
 
     def test_who_needs_none_and_who_cannot_be_told(self):
         self.assertIn('no necesita', self.refused('feature', session='cli-sup'))

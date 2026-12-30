@@ -455,10 +455,11 @@ def _standing(state, why='', slug=None, steps=(), options=(), forced=None, under
     return Standing(state, why, slug, list(steps), list(options), forced, under)
 
 
-def judge(rec, place, depth=0):
+def judge(rec, place, depth=0, subagent=False):
     """The Standing of a session, given its record, in one checkout. It edits the record with what it finds: a role forced
-    by a signal, the change that is the only new one, and the changes already seen."""
-    role, forced = role_of(rec, place.tree), None
+    by a signal, the change that is the only new one, and the changes already seen. An order that waits for its declaration
+    is for the session to answer: a `subagent` already at work goes on under the role it was launched with."""
+    role, forced = rec.get('role') if subagent else role_of(rec, place.tree), None
     if role is None and rec.get('role') == FEATURE:
         spent = copy.deepcopy(rec)          # its finished feature no longer counts, whatever is declared next
         set_role(spent, SUPPORT, 'finished')
@@ -548,11 +549,11 @@ def go_to_change(rec, place, known):
         remember_home(rec, found._replace(tree=tree))
 
 
-def settle(session, place, after=None):
+def settle(session, place, after=None, subagent=False):
     """The Standing of a session in a checkout, with its record brought up to date. `after(record, standing)` may add to
     the record in the same writing."""
     def run(rec):
-        standing = judge(rec, place)
+        standing = judge(rec, place, subagent=subagent)
         if after:
             after(rec, standing)
         return standing

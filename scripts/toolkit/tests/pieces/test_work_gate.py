@@ -166,6 +166,29 @@ class GateShellTest(GateBase):
         self.git('add', '-A', cwd=self.tree)
         self.assertEqual(self.shell('git commit -m x', cwd=self.tree), '')
 
+    def test_what_the_same_command_adds_is_judged_too(self):
+        self.role('feature')
+        for top in (self.tree, self.repo):
+            for name in ('src/a.py', 'src/new.py'):
+                self.write(os.path.join(top, name), 'by a program\n')
+                for command in ('git add -A && git commit -m x', f'git stage {name}; git commit -m x',
+                                f'cd src && git add {os.path.basename(name)} && git commit -m x'):
+                    self.assertIn(name, self.shell(command, cwd=top), (top, command))
+                self.git('checkout', '-q', '--', 'src', cwd=top)
+                self.git('clean', '-qfd', 'src', cwd=top)
+        self.write(os.path.join(self.repo, 'src/a.py'), 'by a program\n')
+        self.write(os.path.join(self.repo, 'openspec/changes/old/tasks.md'), '- [x] 1\n- [ ] 3\n')
+        self.assertEqual(self.shell('git add openspec && git commit -m x'), '')
+
+    def test_a_commit_in_a_project_without_supervisor_runs_no_git(self):
+        subprocess.run(['git', 'init', '-q', self.elsewhere], check=True)
+        self.write(os.path.join(self.elsewhere, 'a.py'), '1')
+        self.assertTrue(work_gate.child_skills.lock_names())
+        with mock.patch('subprocess.run', side_effect=AssertionError('a program was started')):
+            self.assertEqual(work_gate._before_tool({
+                'tool_name': 'Bash', 'session_id': 'cli-a', 'cwd': self.elsewhere,
+                'tool_input': {'command': 'git add -A && git commit -am x'}}), '')
+
     def test_the_commit_that_ends_a_merge(self):
         tree = self.feature_tree(verify=False)
         self.commit('mine', cwd=tree)
@@ -215,6 +238,16 @@ class GateSubagentTest(GateBase):
         reason = self.shell('echo x > src/a.py', cwd=tree, agent_id='s')
         self.assertIn('Termina', reason)
         self.assertIn('prepara-tarea', reason)
+
+    def test_an_order_that_waits_does_not_stop_the_one_that_runs(self):
+        path = os.path.join(self.repo, 'src/a.py')
+        self.role('support', '--why', 'small')
+        for order in (lambda: self.sent('Received. Tell me when you end.'), lambda: self.say('¿cómo vas?')):
+            order()
+            self.assertEqual(self.file(path, agent_id='s'), '')
+            self.assertEqual(self.shell('echo x > src/a.py', agent_id='s'), '')
+            self.assertIn('decláralo otra vez', self.file(path))       # its session still has to say it
+        self.assertIn('prepara-tarea', self.file(os.path.join(self.feature_tree(verify=False), 'src/a.py'), agent_id='s'))
 
     def test_the_one_of_the_supervisor(self):
         self.assertEqual(self.file(os.path.join(self.repo, 'src/a.py'), session='cli-sup', agent_id='s'), '')
@@ -394,6 +427,20 @@ class MarkerTest(GateBase):
         self.assertIn('local_a', reason)
         self.prepare(tree, 'mine')
         self.assertEqual(self.file(os.path.join(self.repo, 'src/a.py'), session='cli-c'), '')
+
+    def test_a_support_given_by_a_feature_is_not_washed_by_declaring_it_again(self):
+        self.role('feature')
+        self.child(parent='local_a')
+        self.say(f'{MARK} apoyo: a piece', session='cli-c')
+        path = os.path.join(self.repo, 'src/a.py')
+        self.assertIn('local_a', self.file(path, session='cli-c'))
+        for _ in range(2):
+            self.assertEqual(self.role('support', '--why', 'a loose piece', session='cli-c').returncode, 0)
+            self.assertEqual(self.record('local_c')['under'], 'local_a')
+            self.assertIn('local_a', self.file(path, session='cli-c'))
+            self.sent('and this', session='cli-c')
+        self.role('support', '--session', 'local_c', '--why', 'checked', session='cli-sup')
+        self.assertEqual(self.file(path, session='cli-c'), '')          # the supervisor does take it away
 
     def test_a_fork_starts_with_its_own_brief(self):
         self.role('support', '--why', 'small')

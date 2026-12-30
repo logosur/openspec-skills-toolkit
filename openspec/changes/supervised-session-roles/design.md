@@ -127,7 +127,14 @@ nets catch it: the commit, and the end of the turn (D9). `git restore`, `checkou
 are not held.
 
 With `MERGE_HEAD` present a commit is judged by the files that differ from both parents, and `--amend` by what is staged
-against HEAD. The walk also recognises `supervisor-lock role`, `acquire` and `reclaim`, and writes to the record folder.
+against HEAD. `git add` and `git stage` change nothing by themselves, but a commit later in the same command records what
+they add, and at the call it is not staged yet. So the walk keeps their pathspecs as written and git resolves them:
+changed files against HEAD, plus the untracked ones (ignored ones only with `--force`). An added file that git would
+refuse to add is not told apart.
+
+A pattern of file names is looked up only for a command that may change what it names, one level per `*`: `**` is read as
+the plain `*` of a shell without `globstar`, because following it down reads the whole disk below. At most 2000 matches are
+read. The walk also recognises `supervisor-lock role`, `acquire` and `reclaim`, and writes to the record folder.
 
 ### D7. Declaring and releasing
 
@@ -135,11 +142,17 @@ against HEAD. The walk also recognises `supervisor-lock role`, `acquire` and `re
 |------|----|-----|
 | none | support | the session, if no signal stands; a brief; the supervisor; the developer |
 | none, support | feature | anybody, and any signal |
-| feature | support | the lock owner (`--session`, `--why`), or the developer's words typed in the calling session (`--order`, checked by `developer_presence.ordered_here`) |
+| feature | support | the lock owner (`--session`, `--why`), or the developer's words typed in the calling session (`--order`: his presence by `developer_presence.ordered_here`, the quote by `human_turns.typed_since`) |
 
 The caller is the CLI id of the environment, resolved to its app id. The lock owner counts at any age of the lock. An
 unattended session wrongly forced, with nobody to release it, does the steps: in doubt, feature. With `--order` the words
-are looked for in the session that runs the command, also when `--session` names another one.
+are looked for in the session that runs the command, also when `--session` names another one. Presence alone proved
+nothing: after any message of his, invented words released a feature. So the quote has to be in what he typed, compared
+without case, accents or punctuation. Fewer than three words count only as the whole message, or a common word would do.
+That the quote is about the role is not checked: the record keeps it for whoever reviews.
+
+A session that declares again a support given by a feature keeps `under`. Dropping it let the child of a held feature free
+itself with one command. A support given by the supervisor or the developer does drop it.
 
 A subagent carries its parent's id, so the hook, which sees `agent_id`, denies `supervisor-lock role` with a role to it.
 
@@ -226,7 +239,8 @@ message is first taken out of its frame with `session_message.unframed`; what is
 starts with a configured marker or with a prefix of `human_turns.NOT_HUMAN_PREFIXES`, minus the two of a message from
 another session, which would exempt the supervisor's orders. A message that only says to go on
 (`developer._RE_JUST_GO_ON`) is no order. An answer of the supervisor to a question does count: it cannot be told apart
-from new work, and costs one command. An order that reaches an unfinished feature is covered by it, also once it is finished.
+from new work, and costs one command. A subagent does not see the pending order: it was launched for the order before, it
+cannot declare, and denying it would lose its work. The session still has to declare before its own next change. An order that reaches an unfinished feature is covered by it, also once it is finished.
 
 ### D13. Skills that cannot be loaded
 `_loadable` looks at the skill and the command of that name, global and of the project, and returns the reason when none
@@ -246,7 +260,8 @@ owner approves the exact file. Default on, because the order is a standing one.
 A call that changes nothing ends before the supervision library is imported, except the first one of a turn in a linked
 worktree, which notes how it is (D9). A judged call reads the lock names, one
 record, HEAD and one folder; git runs for `check-ignore`, and for the new changes of a worktree while neither HEAD nor
-their list was seen in the last five minutes. Target: 100 ms at the 95th percentile for a judged call. Measured in task
+their list was seen in the last five minutes. For a commit in a shell command git runs only when its folder belongs to a
+project whose supervisor concerns the session. Target: 100 ms at the 95th percentile for a judged call. Measured in task
 5.6 (`VERIFY.md`): met in processor time; the clock depends on the load of the machine.
 
 ### D16. Failure
@@ -282,7 +297,8 @@ a support session, a prepared feature or a supervisor, the subagent notices noth
 - The supervisor's own session, a project in fallback mode, headless runs, and a project whose lock was released.
 - That the change named is the right one: a session can name another prepared change with open tasks. The listing shows
   it.
-- A path that the shell only knows when it runs (what `xargs` reads, a computed variable): the same as a program.
+- A path that the shell only knows when it runs (what `xargs` reads, a computed variable, `--pathspec-from-file`, `**` with
+  `globstar`): the same as a program.
 - An order that starts with the prefix of an automatic notice: it is taken as a notice and asks for no new declaration.
 - Code written in a clone outside every checkout and brought in by a merge.
 - A session without a role that takes the supervision lock instead of declaring one. The takeover is visible.

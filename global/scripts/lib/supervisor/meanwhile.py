@@ -36,9 +36,14 @@ NOTICE = re.compile(rb'<tool-use-id>(\w+)</tool-use-id>')
 
 def strip_line(text):
     """The question without its declaration, for comparing two questions: the line is the same in very different ones.
-    A question written whole on that line is compared as it is."""
-    text = str(text)
-    rest = LINE.sub('', text)
+    The declaration goes on until a blank line, or until a line that asks something. A question written whole on that
+    line is compared as it is."""
+    text, rest, inside = str(text), [], False
+    for line in text.split('\n'):
+        inside = bool(LINE.match(line)) or inside and bool(line.strip()) and not re.search('[?¿]', line)
+        if not inside:
+            rest.append(line)
+    rest = '\n'.join(rest)
     return rest if rest.strip() else text
 
 

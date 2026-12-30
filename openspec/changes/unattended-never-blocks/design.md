@@ -32,7 +32,8 @@ it demands the line, which makes the session look for independent work and tells
   check cannot see never traps the session. The supervisor is exempt: its work runs in its child sessions.
 - The questions session is exempt: asking is its only work.
 - Failures, a scan over budget and a missing transcript let the question through.
-- The line is removed before two questions are compared, or the same line would make different questions look alike.
+- The line is removed before two questions are compared, or the same line would make different questions look alike. It goes
+  on until a blank line, because a long one wraps; a line with a question mark ends it too, so no question is lost.
 
 ## D5. The retry after a denied cross-project send needs one exact option
 
@@ -46,6 +47,13 @@ denial prints it, so the session writes the dialog right the first time. The nam
 too), or «la sesión <recipient>» when it is unknown, because a session title such as «Tests» names nothing. When another recipient of
 the session already waits under that name, the literal recipient is added: one label, one recipient. The prior-approval path
 uses the same option.
+
+On that path a send must never be easier than before this change. The name in the option is wider than the names the old check
+accepted, so the old check stays as a second condition: a question has to name the folder or the id, and each one that does has to
+have a yes. And reading only recognised refusals let an old yes outlive a newer «Ni hablar», so the newest answer to a question
+that names the recipient decides, whatever its words. An answer about something else that names the project closes the prior yes
+too; the cost is one more dialog. The other dialogs opened after a denial are set aside when one opens the send: before, they were
+spent with it.
 
 A dialog that opened a send is spent, whatever the options are set to, and opens no other. Recognised refusals remain only to
 keep a send closed: a «No» in a dialog without the option is logged `deny-after-no`, not `deny-dialog`, because the ask gate

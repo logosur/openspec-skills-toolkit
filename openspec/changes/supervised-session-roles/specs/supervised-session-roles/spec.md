@@ -95,7 +95,8 @@ covers it.
 ### Requirement: SR5 A commit is judged by what it would commit
 `git commit` SHALL be denied when the product files it would commit could not be changed by that session. Commands that
 only bring in work already committed (fetch, merge, pull, rebase, switch) SHALL pass. The commit that ends a merge SHALL
-be judged only by the files that differ from both parents, and an amend by what it adds.
+be judged only by the files that differ from both parents, and an amend by what it adds. What `git add` or `git stage`
+adds earlier in the same command SHALL count as part of the commit.
 
 #### Scenario: Ending a merge with conflicts
 - **GIVEN** a feature session without its steps, in the middle of a merge of the integration branch
@@ -106,6 +107,11 @@ be judged only by the files that differ from both parents, and an amend by what 
 - **GIVEN** product files staged by a script the control did not recognise
 - **WHEN** a session without a role runs `git commit`
 - **THEN** the call is denied and names the staged product files
+
+#### Scenario: Added and committed in one command
+- **GIVEN** a feature session without its steps and a product file written by a program, not staged
+- **WHEN** it runs `git add -A && git commit -m <text>`
+- **THEN** the call is denied and names the file
 
 #### Scenario: Updating a branch
 - **WHEN** a session without a role runs `git fetch`, `git merge origin/main` or `git switch`
@@ -146,7 +152,8 @@ created SHALL be new.
 
 ### Requirement: SR8 What a session can declare
 `supervisor-lock role feature [--slug]` SHALL be open to the session itself, and `role support --why` only while its
-role is not feature and no unreleased signal stands. Without a role the command SHALL show the record. A subagent SHALL
+role is not feature and no unreleased signal stands. A session that declares again the support a feature session gave it
+SHALL stay judged by that session's steps. Without a role the command SHALL show the record. A subagent SHALL
 NOT declare one. A slug SHALL name a new change or one with an open task, `[prod-verify]` tasks aside.
 
 #### Scenario: The session cannot release itself
@@ -159,10 +166,10 @@ NOT declare one. A slug SHALL name a new change or one with an open task, `[prod
 - **THEN** the command refuses
 
 ### Requirement: SR9 Who releases a wrong feature
-Turning a feature into support SHALL be possible only for the owner of the project's lock (`--session`, `--why`), or on
-the developer's words typed in the calling session within `presence_min` minutes (`--order`). The record SHALL keep who,
-when, why and the signals released; one that appears later SHALL force again. A support given by the supervisor or the
-developer SHALL release the branch signal in advance, never the new-change signal.
+Turning a feature into support SHALL be possible only for the owner of the project's lock (`--session`, `--why`), or on a
+quote of what the developer typed in the calling session within `presence_min` minutes (`--order`). The record SHALL keep
+who, when, why and the signals released; one that appears later SHALL force again. A support given by the supervisor or
+the developer SHALL release the branch signal in advance, never the new-change signal.
 
 #### Scenario: The supervisor releases a wrong one
 - **GIVEN** a session forced to feature by its branch
@@ -177,6 +184,11 @@ developer SHALL release the branch signal in advance, never the new-change signa
 #### Scenario: Order without the developer
 - **WHEN** a session runs `role support --order <text>` and the developer has not typed in it within `presence_min`
 - **THEN** the command refuses
+
+#### Scenario: Words he did not write
+- **GIVEN** a feature session in which the developer has just typed about something else
+- **WHEN** it runs `role support --order <text>` with words that are in none of his recent messages
+- **THEN** the command refuses and its role stays feature; the same with fewer than three words in a row of a longer message
 
 #### Scenario: Support given on a feature branch
 - **GIVEN** a brief of the supervisor that declares support with its reason
@@ -260,12 +272,18 @@ tree holds the file the steps SHALL NOT be demanded, and that SHALL be shown.
 ### Requirement: SR13 A subagent works under the role of its session
 A change to a product file by a subagent SHALL be judged with the role and steps of the session that launched it. The
 denial SHALL tell the subagent to end and report it. A subagent SHALL NOT be asked for a role nor for skills, and
-launching one SHALL NOT be held.
+launching one SHALL NOT be held. A new order that waits for the declaration of the session SHALL NOT stop a subagent
+already at work.
 
 #### Scenario: Delegated around the control
 - **GIVEN** a feature session without its steps
 - **WHEN** its subagent writes a source file
 - **THEN** the call is denied and tells the subagent to report to its session
+
+#### Scenario: An order arrives while a subagent works
+- **GIVEN** a support session with a subagent at work
+- **WHEN** a new order reaches the session and the subagent writes a source file
+- **THEN** the call passes, and a change by the session itself is still denied until it declares its role again
 
 #### Scenario: Subagent of the supervisor
 - **WHEN** a subagent of the supervisor writes a source file
@@ -355,6 +373,11 @@ that session's steps.
 - **GIVEN** a feature session without its steps
 - **WHEN** it opens a session whose brief declares support, and that one edits a source file
 - **THEN** the call is denied with the missing steps of the change of the first
+
+#### Scenario: The child declares support again
+- **GIVEN** the child of the previous scenario
+- **WHEN** it runs `supervisor-lock role support --why <text>` and edits a source file
+- **THEN** the call is denied with the same missing steps
 
 #### Scenario: The child starts with its role
 - **GIVEN** a brief of the supervisor with the feature marker
@@ -454,9 +477,9 @@ fallback mode, or a session whose files belong to no project with a lock file. T
 
 ### Requirement: SR25 It can be turned off and never breaks a session
 `session_roles: false` SHALL turn the control off; for one project, only in an override its owner approved. Emptying
-`supervised_session_skills` SHALL NOT turn it off. Any error SHALL let the call through and be logged, without disabling
-the skills control. A recognised change to the folder of the records SHALL be denied to everybody. A call that changes
-nothing SHALL NOT load the supervision library, except as SR14 needs.
+`supervised_session_skills` SHALL NOT turn it off. Any error SHALL let the call through and be logged. A recognised
+change to the folder of the records SHALL be denied to everybody. A call that changes nothing SHALL NOT load the
+supervision library, except as SR14 needs, nor look up the files of a pattern. Without a supervisor no git SHALL run.
 
 #### Scenario: Editing the record by hand
 - **WHEN** a session writes a file of the record folder with Write or a redirection
@@ -464,12 +487,16 @@ nothing SHALL NOT load the supervision library, except as SR14 needs.
 
 #### Scenario: Broken record store
 - **WHEN** the record folder cannot be read or written
-- **THEN** the call passes and the error is logged
+- **THEN** the call passes, the error is logged and the skills control still works
 
 #### Scenario: Unapproved override
 - **GIVEN** a project file that turns the control off without the owner's approval
 - **WHEN** a session without a role edits a source file
 - **THEN** the call is denied
+
+#### Scenario: A pattern in a large folder
+- **WHEN** a session of a project without a supervisor runs `ls **/*.md` in a folder with many repositories
+- **THEN** no folder is read for it and the call passes
 
 #### Scenario: A reading command
 - **GIVEN** a session in a linked worktree

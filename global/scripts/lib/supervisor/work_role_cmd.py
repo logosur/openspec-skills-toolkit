@@ -2,7 +2,9 @@
 import copy
 import json
 import os
+import re
 import sys
+import time
 import types
 
 from . import census, child_skills, human_turns, settings, transcripts, util, work_role, work_steps
@@ -10,6 +12,7 @@ from developer_presence import ordered_here   # scripts/lib: settings puts it on
 
 EXIT_REFUSED = 3
 READERS = types.SimpleNamespace(session_files=transcripts.session_files, last_human_input=human_turns.last_human_input)
+MIN_QUOTE = 3           # words: a shorter quote counts only when it is all he wrote
 NAMES = {work_role.FEATURE: 'feature', work_role.SUPPORT: 'apoyo'}
 
 
@@ -61,6 +64,24 @@ def _by_itself(rec, place, order):
                       f'{order} --why "<motivo>"`, o el desarrollador si lo escribe en esta sesión, con --order "<sus palabras>"')
 
 
+def _words(text):
+    return re.findall(r'\w+', util.fold_text(text))
+
+
+def _wrote(order, caller):
+    """True when the words given as his are, one after another, in something he typed in the calling session a moment ago.
+    Case, accents, spaces and punctuation do not count."""
+    path, quote = transcripts.session_files(caller.cli, os.getcwd())[0], _words(order)
+    if not path or not quote:
+        return False
+    try:
+        texts = human_turns.typed_since(path, time.time() - settings.PRESENCE_MIN * 60)
+    except (OSError, TimeoutError):
+        return False
+    return any(quote == said or len(quote) >= MIN_QUOTE and f' {" ".join(quote)} ' in f' {" ".join(said)} '
+               for said in map(_words, texts))
+
+
 def _declare(args, caller):
     role, why, order = args.role, ' '.join((args.why or '').split()), ' '.join((args.order or '').split())
     if role == work_role.SUPPORT and args.slug:
@@ -78,6 +99,10 @@ def _declare(args, caller):
         if not here:
             raise Refused(f'{reason}. Con --order solo vale lo que el desarrollador haya escrito en la sesión que ejecuta '
                           f'la orden en los últimos {settings.PRESENCE_MIN:g} min')
+        if not _wrote(order, caller):
+            raise Refused(f'esas palabras no aparecen en lo que el desarrollador ha escrito en esta sesión en los últimos '
+                          f'{settings.PRESENCE_MIN:g} min. --order lleva una cita literal suya sobre este papel, de '
+                          f'{MIN_QUOTE} palabras seguidas o más, o su mensaje entero si es más corto')
         by, by_id = 'developer', None
     elif own:
         by, by_id = 'self', None
@@ -96,7 +121,7 @@ def _declare(args, caller):
             work_role.set_role(rec, role, by, why or order, by_id=by_id, slug=args.slug)
             work_role.go_to_change(rec, place, target.locks)
         elif by == 'self':
-            work_role.set_role(rec, role, by, why)
+            work_role.set_role(rec, role, by, why, under=rec.get('under'))   # who gave it is still who answers for it
         else:
             work_role.grant_support(rec, by, order or why, by_id=by_id, place=place)
     new = work_role.change(target.ids, run)

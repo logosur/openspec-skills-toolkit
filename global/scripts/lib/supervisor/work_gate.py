@@ -172,7 +172,7 @@ def _judge_change(change, subagent):
                     rec['touched'] = [*rec.get('touched', ()), *fresh][:work_role.MAX_TOUCHED]
             else:
                 rec.update(denied=rec.get('denied', 0) + 1, last=place.top)
-        standing = work_role.settle(session, place, after)
+        standing = work_role.settle(session, place, after, subagent)
         if standing.state not in work_role.FREE:
             return denial(standing, session, place, files, subagent, files[0] in change.commits)
     return ''
@@ -224,6 +224,12 @@ def _brief(payload, tool):
             f'una revisión o una pieza suelta. En caso de duda, feature. {settings.SESSION_ROLE_MARKER} se escribe tal cual.')
 
 
+def _supervised(session, folder):
+    """True when what is done in this folder can matter to the control. Elsewhere a commit starts no git."""
+    place = work_role.place_of(os.path.realpath(folder), session.locks) if os.path.isdir(folder) else None
+    return place is not None and session.concerns(place.lock)
+
+
 def _before_tool(payload):
     tool, given = payload.get('tool_name'), payload.get('tool_input') or {}
     if not isinstance(tool, str) or not isinstance(given, dict) or not child_skills.lock_names():
@@ -258,7 +264,8 @@ def _before_tool(payload):
         if refused:
             return refused
     if found and (found.commits or found.created) and not session.outside:
-        commits = [one for commit in found.commits for one in shell_writes.committed(commit)][:MAX_PATHS]
+        commits = [one for commit in found.commits if _supervised(session, commit.folder)
+                   for one in shell_writes.committed(commit)][:MAX_PATHS]
         paths += commits + [os.path.join(os.path.realpath(folder), work_steps.CHANGES, name, 'proposal.md')
                             for folder, name in found.created]
     return _judge_change(_Change(session, paths, commits), subagent)

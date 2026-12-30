@@ -99,11 +99,16 @@ the questions a session queued itself SHALL tell it to launch what he has just a
 - **THEN** its text names independent work before it names the dialog
 
 ### Requirement: The same line does not hide or invent a repeated question
-The line SHALL be ignored when a question is compared with the ones already answered in the session.
+The line, with the lines it goes on into up to a blank line or a line that asks something, SHALL be ignored when a question is
+compared with the ones already answered in the session.
 
 #### Scenario: Two different questions with the same line
 - **WHEN** a short question was answered and a different one carries the same line
 - **THEN** the second is not denied as a duplicate
+
+#### Scenario: A line that wraps
+- **WHEN** the declaration takes two lines and a different question carries the same two
+- **THEN** the second question is not denied as a duplicate
 
 #### Scenario: The same question with the line first
 - **WHEN** a question already answered is asked again, with the line before it
