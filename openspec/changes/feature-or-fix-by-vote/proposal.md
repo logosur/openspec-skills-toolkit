@@ -24,8 +24,8 @@ grows.
 
 ## Impact
 
-- Replaces the routes of `supervised-session-roles` by which a session or a supervisor gives support by itself (SR6 to SR8,
-  SR9, SR12, SR18), and changes the marker of a brief: it carries the vote.
+- Replaces the routes of `supervised-session-roles` by which a session or a supervisor gives support by itself (SR1, SR6 to
+  SR9, SR12, SR18 to SR21), and changes the marker of a brief: it carries the vote.
 - Affected code: `supervisor/work_role.py`, `work_role_cmd.py`, `work_gate.py`, a new `role_vote.py`; configuration piece
   `role-vote`; the texts of the supervision skill that let one alone decide; `panel-de-decision`, which gets a pointer.
 - Cost: three short read-only agents for each order that changes a product. None for reading, testing or coordinating.
