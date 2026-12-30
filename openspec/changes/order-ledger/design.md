@@ -57,10 +57,12 @@
   next one can be told after one sentence that says what the first waits for. Asking for its acceptance is a wait, not an
   answer.
 
-  `ready_at` is written by a fact: its piece says that it is finished, or, with nothing to build, the session closes it as
-  answered, which has a review with its end. `said_at` is taken only with a `ready_at`; a text that says how the work goes
-  writes neither. A verdict of not met, a review that says no, a check that fails or passes its end, and whatever opens the
-  request again empty the three: it keeps its place and needs work and an answer again.
+  `ready_at` is written by a fact: its piece says that it is finished, or, with nothing to build,
+  the session records the text or the state it leaves as the result (`independent-acceptance`, IA14), and with that its acceptance
+  is asked for, with its end. A message that only asks is closed as answered instead, which has a review with its end. `said_at`
+  is taken only with a `ready_at`; a text that says how the work goes writes neither. A verdict of not met, a review that says
+  no, a check that fails, and whatever opens the request again empty the three: it keeps its place and needs work and an answer
+  again. What is only late empties nothing: it is raised (D6), and he still has his answer.
 
   A message whose parts are one complaint and one new thing is `open`, with a row for the new one, and the stretch of the
   complaint names its request in the private file; it is `joined` only when it has no row of its own.

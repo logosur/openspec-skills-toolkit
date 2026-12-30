@@ -737,13 +737,23 @@ SHALL show what is open. A reader, not the session, SHALL say whether the text a
 
 #### Scenario: He had it, and it was not met
 - **GIVEN** a request whose result he already has, and a later one that is ready
-- **WHEN** the acceptor finds the first one not met, or its check of real use fails or passes its end
+- **WHEN** the acceptor finds the first one not met, or its check of real use fails
 - **THEN** the first one needs work and an answer again, in its place; the later one is named and counted if it is told before, and the session cannot close
 
 #### Scenario: How the work goes, given as the answer
 - **GIVEN** a first request with no result
 - **WHEN** the session declares as its answer a text that says how the work goes
 - **THEN** that is refused as an answer and accepted as news, and the first request is still the first
+
+#### Scenario: He has it, and its check is late
+- **GIVEN** a request whose result he already has, with a check of real use that passed its end
+- **WHEN** the session tells him the next one, or ends its turn
+- **THEN** the check is raised as late, and the request is not first again: nothing is asked, counted or held for it
+
+#### Scenario: An audit is delivered
+- **GIVEN** a first request to audit something, with no file to change
+- **WHEN** the session records the text as its result and gives it to him
+- **THEN** it is taken as the answer, and its acceptance is asked for against that text; if it is not met, the request needs work again in its place
 
 ### Requirement: OL19 He sees the order only when it changes
 When a message of his moves a request, the next text for him SHALL carry one line: what goes now, what goes next, and what was
