@@ -29,11 +29,6 @@
 
 | Piece | Domain or common | Where searched and found | Decision |
 |-------|------------------|--------------------------|----------|
-| Line and branch coverage, subprocesses included | common | coverage.py 7.18 (`patch = subprocess`, contexts, lcov) | use |
-| Fault injection for Python | common | cosmic-ray 8.10 (works on any file, git filter); mutmut (imports packages, not scripts); own sampler | use cosmic-ray operators; the runner only picks lines, tests and order |
-| Format of the fault report | common | `mutation-testing-elements`, written by Stryker and Infection; pitest through a converter | read it |
-| Format of the coverage report | common | lcov and Cobertura, written by PHPUnit, Jest, Vitest, Kover, coverage.py | read both |
-| Heavy runs | domain | `cloud-tests`, `heavy-job` | use |
 | Reading transcripts, locks, shell commands, his words | domain | `supervisor/transcripts`, `work_role`, `shell_writes`, `human_turns` | reuse |
 | Steps of a change | domain | `steps-whoever-launches` D4 | reuse |
 
@@ -41,11 +36,11 @@
 
 | Level | Answers for | Checked by | When it does not answer |
 |-------|-------------|------------|-------------------------|
-| Order | what is wanted, in its own words | kept literally in the request | an order without a request is stopped at the integration |
+| Order | what is wanted, in its own words | the ledger, that keeps it open until it is accepted | it is raised as pending work, with a commit or without (`order-ledger`, OL1) |
 | Supervisor | that each order becomes a piece and a request | the gate, which knows no exception for it | the control that revives supervisors |
 | Orchestrator | the split into small tasks | the acceptor, against the literal order | stalled-work control of the supervision |
 | Implementer | code, tests, red first | the acceptor and the three figures | the same control |
-| Acceptor | the verdict, item by item | the gate, against its transcript | the request is raised as pending work (IA15) |
+| Acceptor | the verdict, item by item | the gate, against its transcript; two critics for a feature or an order that came back | the request is raised as pending work (`order-ledger`, OL7) |
 | Gate | that the record matches the facts | its own tests, and a person in a real session | a check that fails refuses (IA8) |
 
 ## Decisions
@@ -59,29 +54,21 @@
   accepted range, be a clean merge, bookkeeping or an exemption.
 - D5 **The verdict is computed.** The acceptor gives lines; accepted, accepted with pending checks, or rejected comes out.
   A verdict that is refused for its form is not a rejection and may be sent again.
-- D6 **A test counts when it notices a fault.** Only those raise the figures. That discards tests without assertions without
-  reading their source. The acceptor names the tests of each item and scenario; the report says what they noticed.
-- D7 **A project gives one command.** It gets the base, the commit and a folder, and leaves `mutation.json` and the coverage
-  (`coverage.lcov` or `cobertura.xml`) **of the tests that noticed a fault**, and the toolkit does the sums on the changed
-  lines. A merged report cannot be split by test, so the toolkit crosses the two: a line said to be run whose faults no
-  counting test reached is not counted.
 - D12 **What moves a branch is recognised in the command, and what escapes is found by looking at the branch.** The first is a
   short list (IA8). For the second, the tips of the integration branches are noted at the installation and at every check:
   local commits without acceptance come out as pending work, whatever program made them. Published ones made on
   another machine are only counted, because records stay on the machine that made them (D3); the reflog tells which.
 - D13 **The host lets a call pass when a hook dies.** So the check stops by itself before that time and refuses, and an error
   in it refuses; only for the commands of the list.
-- D14 **The result of a cloud run travels as test lines** (F5): the measure writes a JUnit file with one line for each figure
-  and survivor, that the runner already publishes. `cloud-tests` does not change.
 - D16 **The request takes the messages of his from the vote** of the piece (`feature-or-fix-by-vote`), and adds those he
   wrote in that session until the commit. The author does not choose them.
 - D15 **A text for agents is not proven by reading it.** That is how a rule was closed without anybody seeing it work. Either
   an agent uses it, or the item is pending with a deadline.
-- D8 **Red run in a clean copy**: the tests of the commit over the product of the base. It proves that the tests need the
-  change. It does not prove that they were written first; the record says whether a commit with only tests came before.
-- D9 **Raising a late check through the pending work (F4)**: the watcher then raises it with no change of its own, the guard
-  is refused over it, and it cannot be parked.
 - D10 **A control that closes work fails closed**, and only on the few commands that close work. Everything else passes.
+- D17 **Critics do not vote on taste.** Each has to leave at least one command of its own on the commit. The verdict is the
+  strictest of the three, because a wrong «met» costs him more than another round.
+- D18 **A small fix is checked after it is integrated.** It goes direct, by decision; what waits is the word «done». The cost
+  is that a bad small fix can be on the integration branch until its check, and it is raised then.
 - D11 **Interpretations taken**: ticks, the state column of `VERIFY.md`, `RUN-LOOP.md` and the move to the archive do not void an acceptance; a merge whose
   conflicts were solved by hand needs its own.
 
@@ -91,5 +78,6 @@
 - It is not proven that the evidence of real use is good, only that it happened, that it was not a test run nor a read, and
   that the text cited came out.
 - A merge made by a program the gate cannot read is found after `integrate`, or at the push, not before.
-- What an agent writes in prose to a person is not controlled. The registers call the piece open.
-- Percentages are of the faults the tool knows how to inject.
+- What an agent tells a person is found afterwards (`order-ledger`, OL3), not prevented.
+- Three agents can be wrong together. They share the model and the order; they do not share the conversation.
+- Work of another machine that is already published is counted and listed, not stopped.

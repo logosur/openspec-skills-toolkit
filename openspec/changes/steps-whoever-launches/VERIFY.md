@@ -8,6 +8,7 @@
 | SW4 | same: coordinating | passes today; must keep passing |
 | SW5 | `IntegrateTest`: a bare change; steps on disk only; git fails | red; the last two pending |
 | SW6 | `test_work_role`, `test_work_gate`, `test_supervised_roles_e2e`, with one test replaced | pending |
+| SW7 | `ReviewTest`: the author reviews itself; a new requirement afterwards; answers to findings; a change from before | pending |
 
 ## Real use
 

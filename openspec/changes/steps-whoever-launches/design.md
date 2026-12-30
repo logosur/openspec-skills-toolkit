@@ -22,6 +22,10 @@
 - D5 The end-of-turn comparison is not extended to who coordinates: it compares the worktrees of one session's own turn, and
   the helpers of a supervisor outlive it. What a program writes there is found at the integration.
 
+- D6 **The review of the steps is read, not believed.** The program writes the brief of the review and finds in the
+  transcripts the agent that got it, that it changed no file of the change, and the digest of the specification it was given.
+  A requirement that appears later and that no finding asked for makes the review old.
+
 ## Reuse
 
 | Piece | Domain or common | Where searched and found | Decision |

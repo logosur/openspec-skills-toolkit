@@ -43,8 +43,8 @@ checkout, or after twelve hours.
 - **THEN** the next change to the product there is held until the role is declared again
 
 ### Requirement: SW3 The supervisor does not free itself
-The owner of a supervision SHALL NOT turn into support a checkout that a signal makes a feature. Only words the developer
-typed there a moment ago SHALL do it, as for any session. A subagent SHALL declare nothing.
+The owner of a supervision SHALL NOT turn into support a checkout that a signal makes a feature. Only words of the developer
+of a moment ago, or a vote (`feature-or-fix-by-vote`) when the signal is the name of the branch, SHALL do it. A subagent SHALL declare nothing.
 
 #### Scenario: A feature called a fix
 - **GIVEN** a worktree with a new change without steps
@@ -55,6 +55,11 @@ typed there a moment ago SHALL do it, as for any session. A subagent SHALL decla
 - **GIVEN** the same worktree
 - **WHEN** the supervisor declares support with `--session` of its questions, closing or reports session
 - **THEN** it is refused in the same way
+
+#### Scenario: He says it on a call
+- **GIVEN** the developer, on a voice call, says that the work is a small fix
+- **WHEN** the supervisor quotes him
+- **THEN** it counts like a typed word
 
 ### Requirement: SW4 Coordinating needs no steps
 Reading, testing, launching agents, writing under `openspec/changes/` and every `supervisor-lock` command SHALL be asked
@@ -102,3 +107,23 @@ that a piece is a small fix is changed by `feature-or-fix-by-vote`, not here.
 - **WHEN** the tests of `supervised-session-roles` run
 - **THEN** what was held is still held; the ones that change are the one that asserted the exemption, and those where a
   session or a supervisor gave support alone, that now need a vote
+
+### Requirement: SW7 The review of the steps is made by another agent
+`repasa-spec` SHALL be done only when an agent that wrote no file of the change reviewed it, with a brief of the program, on
+the specification that is there. That SHALL be read in its transcript. A review of an older text SHALL count while only the
+answer to its own findings changed. The words of `GAPS.md` SHALL prove nothing.
+
+#### Scenario: The author reviews itself
+- **GIVEN** a `GAPS.md` that says that another agent made it, and no such agent
+- **WHEN** the steps are looked at
+- **THEN** `repasa-spec` is not done, and the reason says so
+
+#### Scenario: The specification grew afterwards
+- **GIVEN** a reviewed specification with a new requirement that no finding asked for
+- **WHEN** the steps are looked at
+- **THEN** the review is asked for again
+
+#### Scenario: A review from before this control
+- **GIVEN** a change whose steps were complete at the installation
+- **WHEN** its work goes on
+- **THEN** it is not held

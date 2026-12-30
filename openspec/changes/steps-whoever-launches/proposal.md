@@ -21,6 +21,8 @@ file of a feature without steps and nothing is said.
 - `supervisor-lock integrate` refuses to bring in a change whose steps are missing.
 - Nothing changes for the sessions a supervisor opens. A supervisor that only coordinates is asked nothing.
 
+- The review of a specification counts only when another agent made it, and the program reads that in its transcript.
+
 ## Impact
 
 - Replaces one scenario of `supervised-session-roles`: SR13, «Subagent of the supervisor».

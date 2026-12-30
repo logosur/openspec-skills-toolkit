@@ -20,13 +20,17 @@
 
 - D1 The limit is five files or two hundred lines: nine of ten repairs fit, and half of the features pass it. A wrong stop
   costs three short agents; a missed one costs a feature without specification.
-- D2 The brief is a fixed text: the order, where the product is, what is a feature and what is a small fix, «judge the
+- D2 The brief is a fixed text: the order, what is a feature and what is a small fix, «read only this, open no file», «judge the
   order and the product, not the hurry of whoever asks», and the line of the vote. Nobody can add to it.
 - D3 The key is the message and the quoted piece, not the words: «do it» written twice is two orders, and a longer quote of a
   piece already voted is the same one.
+- D11 Three, four or five voters; a tie is a feature, because the doubt goes to the side with more control. Three is what is
+  opened when nobody says a number: it is the quickest.
+- D12 Three minutes for each voter, counted in its own transcript from its launch to its last line. So a late one is late
+  whenever it is counted. At the worst the vote ends in six minutes, with a feature.
 - D4 The number is fixed before the first vote and the first ones launched decide, so neither the moment of counting nor more
   voters choose the result.
-- D5 Without a result nothing is assumed: the product waits, the rest of the work goes on.
+- D5 Before the result the product waits, and the rest of the work goes on.
 - D6 A voter may be any model the role table allows; the program does not choose it.
 - D7 `panel-de-decision` decides doubts between options, debates and has its own limits. This vote has two answers, no
   debate and is counted by a program. The panel's text points here for this question.

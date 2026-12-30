@@ -23,25 +23,21 @@ A control was closed that way with a green suite and failed in real use. Checked
 - **A gate that reads facts.** `acceptance check` decides from git, from the transcripts and from the reports of the
   project's own tools. What a record says of itself never counts. It is asked where work closes: `supervisor-lock
   integrate`, whatever else moves an integration branch, the archive of a change, and the release of a supervision.
-- **Test strength on what changed**, with three figures: ordered scenarios exercised, changed lines and branches run, and
-  injected faults noticed.
-- **A pending real-use check has a deadline**, is raised, and keeps its order open.
+- **Two critics** for a feature and for an order that came back. They try to prove the verdict wrong; the three must agree.
+- **A small fix goes direct** and has one short check afterwards. Until then it cannot be told as done.
 - **A narrow exemption** for trivial changes, recorded, counted and capped.
-- **Stack-agnostic.** A project declares its commands and gets back what its tools report in two common formats. This
-  repository declares its own with coverage.py and cosmic-ray.
+- Two neighbours carry the rest: `test-strength` (red first and the three figures) and `order-ledger` (what stays open, late
+  checks, orders without a commit). `steps-whoever-launches` and `feature-or-fix-by-vote` say what a piece owes before.
 
 ## Impact
 
 - Affected specs: `independent-acceptance` (new).
 - Affected code: `global/scripts/acceptance`, `global/scripts/lib/acceptance/`, `global/config/acceptance.json`,
   `global/contracts/acceptance.yaml`, `global/modules/supervision.yaml`, `global/hooks/supervised-skills-gate` (a third
-  control, no new registration), `supervisor/integration.py`, `supervisor/lock.py` (release), `project_override.py`,
-  `scripts/strength/` and `.claude/cloud-tests.json`; the flow texts in both trees and one reference of the supervision
+  control, no new registration), `supervisor/integration.py`, `supervisor/lock.py` (release); the flow texts in both trees and one reference of the supervision
   skill.
 - After installation, a branch already in progress needs an acceptance before it is integrated. What was integrated before
   does not.
-- Beside it, two changes it leans on: `steps-whoever-launches` and `feature-or-fix-by-vote`. A small fix needs no steps and
-  needs its acceptance.
 
 ## Out of scope
 

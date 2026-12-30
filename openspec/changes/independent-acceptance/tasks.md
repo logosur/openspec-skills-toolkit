@@ -1,28 +1,19 @@
 # Tasks — independent-acceptance
 
-## 1. Specification
-- [x] 1.1 Proposal, requirements, design
-- [x] 1.2 Review against the brief by somebody else; `GAPS.md`, `READY-TO-APPLY.md`
+## 1. Red tests
+- [ ] 1.1 Independence, cases, items, critics, change of acceptor, his words (IA1 to IA3, IA5, IA6, IA10)
+- [ ] 1.2 Commit, where work closes, small fix, exemption, chain (IA4, IA7 to IA9, IA11, IA12)
 
-## 2. Red tests
-- [ ] 2.1 Independence, cases, items and records (IA1 to IA4, IA11 to IA13)
-- [ ] 2.2 Strength (IA5 to IA7, IA14, IA16)
-- [ ] 2.3 Where work closes, exemption, pending checks, chain (IA8 to IA10, IA15, IA17)
+## 2. Control
+- [ ] 2.1 Library and command
+- [ ] 2.2 `integrate`, hook, archive, release, beat
+- [ ] 2.3 Configuration, contract, module, override keys, behaviour registry
 
-## 3. Control
-- [ ] 3.1 Library and command
-- [ ] 3.2 Strength: sums, red run, reports
-- [ ] 3.3 `integrate`, hook, archive, release, beat and pending work
-- [ ] 3.4 Configuration, contract, module, override keys, behaviour registry
+## 3. Texts
+- [ ] 3.1 run-spec, finaliza-spec, archive, multiagente, harness-spec, in both trees
+- [ ] 3.2 Chain, acceptor and critics in the supervision references
 
-## 4. This repository
-- [ ] 4.1 Runner with coverage.py and cosmic-ray; declaration; cloud suite
-
-## 5. Texts
-- [ ] 5.1 Safe apply, run-spec, finaliza-spec, archive, multiagente, harness-spec, in both trees
-- [ ] 5.2 Chain and acceptor in the supervision references
-
-## 6. Proof
-- [ ] 6.1 Focused tests, validator, privacy, behaviours
-- [ ] 6.2 This change through its own gate, with another agent as acceptor
-- [ ] 6.3 [prod-verify] A branch refused and then integrated in a real supervised session
+## 4. Proof
+- [ ] 4.1 Focused tests, validator, privacy, behaviours
+- [ ] 4.2 These changes through their own gate, with other agents
+- [ ] 4.3 [prod-verify] A branch refused and then integrated in a real supervised session

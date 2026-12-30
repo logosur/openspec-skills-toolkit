@@ -55,20 +55,21 @@ text SHALL be kept outside every repository, readable only by its user.
 - **WHEN** the vote is opened as a task
 - **THEN** it is refused
 
+#### Scenario: Said on a call
+- **GIVEN** an order spoken on a voice call
+- **WHEN** the vote is opened
+- **THEN** the voters read it, with the note that speech recognition wrote it down
+
 ### Requirement: RV3 The voters are real, several and apart
-The number of voters, three or five, SHALL be fixed when the vote is opened. The first ones launched SHALL decide, once all
-of them have ended. A vote SHALL count only from an agent launched in the session that opened it, whose first message is
-exactly the brief the program wrote, that inherited no conversation, got no other message and changed no product file. One
-that does not count SHALL be named and may be replaced once.
+The number of voters, three, four or five, SHALL be fixed when the vote is opened. The first ones launched decide by
+majority; a tie is a feature. Each one has three minutes from its launch. A vote SHALL count only from an agent launched in
+the session that opened it, whose first message is exactly the brief of the program, that inherited no conversation, got no
+other message and changed no product file. One that does not count, or is late, SHALL be named and replaced once.
 
 #### Scenario: Votes typed by the session
 - **GIVEN** a session that writes three votes in its own text or in a file
 - **WHEN** they are counted
 - **THEN** there are none
-
-#### Scenario: An even number
-- **WHEN** a vote is opened with two or four voters
-- **THEN** it is refused
 
 #### Scenario: Too few, too many
 - **GIVEN** a vote of three
@@ -78,7 +79,7 @@ that does not count SHALL be named and may be replaced once.
 #### Scenario: Counted at a good moment
 - **GIVEN** a vote of five where three have ended, all for a small fix
 - **WHEN** they are counted
-- **THEN** nothing is decided until the five have ended
+- **THEN** nothing is decided until the five have ended or run out of time
 
 #### Scenario: More votes after a bad result
 - **GIVEN** a vote of three, two of them for a feature
@@ -99,6 +100,20 @@ that does not count SHALL be named and may be replaced once.
 - **GIVEN** a voter that ends without the line of the vote, or with both
 - **WHEN** votes are counted
 - **THEN** it does not count, and it is named
+
+#### Scenario: Two against two
+- **GIVEN** a vote of four
+- **WHEN** two say feature and two small fix
+- **THEN** it is a feature
+
+#### Scenario: Two or six voters
+- **WHEN** a vote is opened with fewer than three voters or more than five
+- **THEN** it is refused
+
+#### Scenario: A voter that hangs
+- **GIVEN** a vote of three with two votes and an agent that is silent for three minutes
+- **WHEN** the votes are counted
+- **THEN** it is named as late and another is asked for; if that one is late too, a feature is decided and the work goes on
 
 ### Requirement: RV4 One order, one vote
 A piece SHALL be voted once: the same quote of the same message, whoever asks. The same words in another message SHALL be
@@ -125,7 +140,12 @@ result.
 #### Scenario: The votes disappear or change
 - **GIVEN** a record edited by hand, or voters whose transcripts are gone
 - **WHEN** the role is asked for
-- **THEN** an edited record counts for nothing; a decided one whose transcripts were cleaned later still stands
+- **THEN** an edited record counts for nothing, as if it had not been voted; a decided one whose transcripts were cleaned later still stands
+
+#### Scenario: What the record shows
+- **GIVEN** a decided vote
+- **WHEN** it is listed
+- **THEN** it shows each voter with its vote and its reason, those that did not count, and the result
 
 ### Requirement: RV5 The same rule for the supervisor
 Work a supervisor does or gives to a helper SHALL be voted in its session, for each checkout. The brief of a session it
@@ -152,6 +172,16 @@ small fix by itself.
 - **GIVEN** a brief voted as a small fix for a branch before the run was queued
 - **WHEN** the branch is integrated
 - **THEN** the vote is found by its branch and no step is asked
+
+#### Scenario: More work after the voted text
+- **GIVEN** a brief with the number of a vote, its text and another paragraph with other work
+- **WHEN** the session writes a source file
+- **THEN** it is held: the brief has to be the voted text and nothing else
+
+#### Scenario: One piece in two worktrees
+- **GIVEN** a small fix voted in one worktree
+- **WHEN** the session that opened the vote extends it to another one
+- **THEN** the work passes in both and its size is added up; another session cannot extend it
 
 ### Requirement: RV6 A small fix that grows is a question again
 A small fix SHALL be open again when its product files pass five, or their changed lines two hundred, or when it creates an
@@ -190,9 +220,9 @@ new vote, whose brief says what has grown. The limits SHALL be configurable.
 - **THEN** it passes: the vote decides over the name, and a new OpenSpec change over the vote
 
 ### Requirement: RV7 The developer's word wins
-Words the developer typed that state the role of the work SHALL decide without a vote, and against one. Words that only
+Words of the developer, typed or spoken on a call, that state the role of the work SHALL decide without a vote, and against one. Words that only
 contain the name of a role, or that deny it, SHALL NOT. A step of the flow that the developer typed as a command SHALL count
-as saying feature. Words quoted by an agent that the developer never typed SHALL count for nothing.
+as saying feature. Words quoted by an agent that he never said SHALL count for nothing.
 
 #### Scenario: The developer says that it is small
 - **GIVEN** a vote for feature
@@ -204,10 +234,12 @@ as saying feature. Words quoted by an agent that the developer never typed SHALL
 - **WHEN** the session quotes it to be support
 - **THEN** it is refused; so is «this is not support»
 
-### Requirement: RV8 A small fix is accepted like the rest
-A result of small fix SHALL take away the steps and nothing else. Its acceptance by another agent SHALL be the same.
+### Requirement: RV8 A small fix goes direct
+The vote SHALL read only the order, not the code, and SHALL take minutes. A result of small fix SHALL take away the steps,
+the red run and the figures, and SHALL NOT hold the commit nor the integration. It SHALL NOT take away the check by another
+agent, that holds back saying that it is done (`independent-acceptance`, IA7).
 
-#### Scenario: A small fix without acceptance
-- **GIVEN** a branch voted as a small fix, with its commit
-- **WHEN** it is integrated without an acceptance
-- **THEN** it is refused
+#### Scenario: From the order to the branch
+- **GIVEN** an order voted as a small fix
+- **WHEN** it is written, committed and integrated
+- **THEN** nothing holds it, and its order stays open until the check

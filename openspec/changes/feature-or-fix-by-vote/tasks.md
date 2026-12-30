@@ -9,7 +9,8 @@
 - [ ] 2.1 `role_vote.py`: ballot, brief, count, record; shared reader of transcripts
 - [ ] 2.2 `role vote` and `role support` with a vote; the marker carries it
 - [ ] 2.3 Hold and growth in `work_gate`; the check of a branch at the integration
-- [ ] 2.4 Configuration, contract, module, behaviour registry
+- [ ] 2.4 The scenarios of `supervised-session-roles` that let one alone give support (D10)
+- [ ] 2.5 Configuration, contract, module, behaviour registry
 
 ## 3. Texts
 - [ ] 3.1 `sesion-supervisada.md`, `f1-f4.md`, `f6-f9.md`, `vigilancia.md`, `piezas-opcionales.md`, `cambios.md`; pointer in
