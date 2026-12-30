@@ -4,7 +4,7 @@ Each one ends with its own check. In brackets, the requirements. Tests first, se
 session, process, unit or project: everything goes through replaced readers and temporary folders.
 
 - [x] 0.1 Evidence of the application, proposal, design, specifications and plan of proof
-- [x] 0.2 Independent gap review, and its 26 gaps closed in the text (`GAPS.md`)
+- [x] 0.2 Independent gap review, its 26 gaps closed in the text, and the five of the second review corrected (`GAPS.md`)
 
 ## First delivery: the supervisor that hangs
 
@@ -13,29 +13,32 @@ session, process, unit or project: everything goes through replaced readers and 
   process with another start (R2, R3, R4, R6)
 - [ ] 1.3 Failing tests of the held post, of the sign of life and of the matcher in the settings; the present decisions of each touched hook, recorded before
   touching it (P1, P2, P3, R2, R7)
-- [ ] 1.4 Failing tests of `admit --as-stopped` (R9)
+- [ ] 1.4 Failing tests of `admit --as-stopped`, and of the reader of stopped sessions after a stop, asked by each of its callers (R9, R10)
 - [ ] 2.1 `recovery/rules.py`
 - [ ] 2.2 `recovery/facts.py`; the readers of `fallback-gate` loaded from its file, without editing it; `recycle.py` lists open git operations by checkout
 - [ ] 2.2b `resume-approval admit --as-stopped` (R9)
+- [ ] 2.2c `stopped.py`: after a stop, only the last answer of the model counts (R10)
 - [ ] 2.3 `recovery/record.py`
 - [ ] 2.4 `recovery/texts.py`: message and notices
 - [ ] 2.5 `recovery/run.py` and `supervisor-lock recover` (`--begin`, `--answer`, `--prove`, `--show`, `--list`, `--keep`, `--ack`, `--rearm`)
 - [ ] 3.1 `revival.py`: the field `recover` and the kind of the plan; no other reason while an attempt is open (R3, R8)
 - [ ] 3.2 `watchdog.py`: the verdict from the timer, the notice at minute 45, their repetition, and the text of the notice of today (R5)
 - [ ] 3.3 `human_turns.py`: the interruption of an attempt (R7)
-- [ ] 3.4 `lock.py`: `former` (P1); `recovery/post.py` and its call in `supervised-skills-gate`, the stop of the task included; `stop_session` in the matcher
+- [ ] 3.4 `lock.py`: `former` (P1); `recovery/post.py` and its call in `supervised-skills-gate`, the stop of the task included, its runs known by
+  the tag and by the record, not by the folder; `stop_session` in the matcher
   of `global/settings/hooks.supervision.json` (P1, P2, P3, R2)
 - [ ] 3.5 Configuration `recovery` with its limits; shipped in `look` (R8)
 - [ ] 3.6 Text of the task `reanimar-supervisoras`, supervision skill, behaviour contracts, help of the command
 
 ## Second delivery: without the application
 
-- [ ] 4.1 Failing tests: conditions one by one, gated entry, one holder, return, shifts, answers of the gate (L1 to L6)
+- [ ] 4.1 Failing tests: conditions one by one, gated entry, one holder, return, shifts, answers of the gate (L1 to L7)
 - [ ] 5.1 `relief/rules.py`: conditions, turn, result, rest
 - [ ] 5.2 `relief/facts.py`: application and its first absence, desktop, lingering, order, unit
-- [ ] 5.2b `resume-approval estimate --fresh`, and `relief.on_wait` as a key that concedes (L5)
+- [ ] 5.2b `resume-approval estimate --fresh`, and `relief.on_wait` as a key that concedes; an approval starts no shift (L5, L7)
 - [ ] 5.3 `lock.py`: the field `relief`, take and return under the lock file; `acquire` and `reclaim` while it lasts (L2)
-- [ ] 5.4 `relief/shift.py`: unit, gated entry with its identifier, start of the CLI, fixed text, soft end (L2, L4, L6)
+- [ ] 5.4 `relief/shift.py`: unit, gated entry with its identifier, start of the CLI, fixed text, soft end; its first process stays and never cuts
+  protected work (L2, L3, L4, L6)
 - [ ] 5.5 `relief/run.py`, `supervisor-lock relief` (`--end`, `--return`, `--list`) and the calls of the timer and of `revive`, which ask `relief` before
   taking a lock for dead (L2, L3)
 - [ ] 5.6 The refusal to the relieved supervisor and to the relief that is ending. The hook of the end of a turn is not touched (L2, L3, L4, P3)

@@ -28,8 +28,9 @@ Line numbers are those of `235debaa`, under `global/scripts/lib/supervisor/`. F 
 ## Expected behaviour
 
 From a last step at minute 0: usually found between 14 and 24, stopped in the next run of the task (up to 15 minutes later), and at work a few minutes
-afterwards. In the worst case the owner knows at minute 55 that it is not recovered yet, and is told again until he acknowledges it (design D6).
-Nobody is stopped only for being silent, and a legitimate test, merge or deploy is never cut.
+afterwards. In the worst case the owner knows at minute 56 that it is not recovered yet, and is told again until he acknowledges it (design D6).
+Nobody is stopped only for being silent, and a test, merge or deploy in progress is never cut, neither by the recovery nor by the end of a relief. A test past
+the limit of the inventory is a hung one. No expensive conversation is woken without the owner's yes (design D20).
 
 ## What Changes
 
@@ -72,14 +73,14 @@ The recovery kills no process; the relief ends only its own unit. No hook, permi
 ## Impact
 
 - New specs `supervisor-recovery`, `supervision-held-post` and, for the second delivery, `supervision-relief`.
-- Second delivery: new package `global/scripts/lib/supervisor/relief/`, one call in `watchdog.py` and `revival.py`, the field `relief` of
-  the lock, the command `supervisor-lock relief`, the key `relief` and `resume-approval estimate --fresh`. It is integrated after `order-ledger` and the change that makes `beat`
-  write the machine of the lock.
-- New package `global/scripts/lib/supervisor/recovery/`; one call each in `revival.py`, `watchdog.py` and `human_turns.py`;
-  `lock.py` (`reclaim` remembers whom it replaced); the command `supervisor-lock recover`; the key `recovery` of
-  `global/config/supervision.json`; a check in `global/hooks/supervised-skills-gate`, and `stop_session` in its matcher
-  (`global/settings/hooks.supervision.json`); `resume-approval admit --as-stopped`; the notice of the timer about a silent supervisor; the text of the task
-  `reanimar-supervisoras`; the supervision skill; behaviour contracts.
+- Second delivery: new package `global/scripts/lib/supervisor/relief/`, one call in `watchdog.py` and `revival.py`, the field `relief` of the lock,
+  the command `supervisor-lock relief`, the key `relief` and `resume-approval estimate --fresh`. It is integrated after `order-ledger` and the change
+  that makes `beat` write the machine of the lock.
+- New package `global/scripts/lib/supervisor/recovery/`; one call each in `revival.py`, `watchdog.py` and `human_turns.py`; `lock.py` (`reclaim`
+  remembers whom it replaced); the command `supervisor-lock recover`; the key `recovery` of `global/config/supervision.json`; a check in
+  `global/hooks/supervised-skills-gate`, and `stop_session` in its matcher (`global/settings/hooks.supervision.json`); `resume-approval admit
+  --as-stopped`; `stopped.py`, that does not take what a stop writes for activity; the notice of the timer about a silent supervisor; the text of the
+  task `reanimar-supervisoras`; the supervision skill; behaviour contracts.
 - Integrated after `supervision-inventory`. Without it there is no row to act on, and this change does nothing and says so.
 
 ## Accepted when
@@ -90,5 +91,6 @@ The recovery kills no process; the relief ends only its own unit. No hook, permi
 3. A supervisor with a test, a merge or a deploy that works is not stopped.
 4. A recovery that fails, stays unknown or runs out of budget reaches the owner before minute 60.
 5. Everything that was running before the stop is accounted for after it.
+   No wake over the threshold of the gate of costs went out without the owner's yes.
 6. Second delivery, on a throwaway project: with the application taken for missing, one relief moves its open order; when its supervisor
    returns it gets the post back, and at no moment did both act.

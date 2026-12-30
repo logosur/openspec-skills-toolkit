@@ -90,8 +90,9 @@ the end of the relief is proven.
 
 ### Requirement: L3 The post goes back when the application returns
 
-The return SHALL begin when the application is alive, when the owner writes to its supervisor or when that one asks. No shift SHALL begin from then on. The relief SHALL save and
-end; after `handback_max_min` its own unit SHALL be ended, never during a merge, a push or a deploy. The supervisor SHALL be told what was done.
+The return SHALL begin when the application is alive, when the owner writes to its supervisor or when that one asks. No shift SHALL begin from then
+on. The relief SHALL save and end; after `handback_max_min` its own unit SHALL be ended. Its unit SHALL NOT be ended, by anybody nor by a clock, while
+a merge, a rebase, a push, a deploy, or a test or build within its limit in the inventory runs below it. The supervisor SHALL be told what was done.
 
 #### Scenario: The application returns
 
@@ -103,8 +104,9 @@ end; after `handback_max_min` its own unit SHALL be ended, never during a merge,
 #### Scenario: It does not end by itself
 
 - **GIVEN** a relief asked to end 10 minutes ago
-- **WHEN** the pass runs, once with nothing below it and once with a merge running
-- **THEN** in the first case its unit is ended; in the second it waits, and the owner is told if it goes past 30 minutes
+- **WHEN** the pass runs with, below it: nothing; a merge; a test of 40 minutes that writes; a test past its limit; something that cannot be read
+- **THEN** the unit is ended in the first and in the fourth, and there the hung test is named in the register and to the owner; in the others it waits, and
+  for the merge and for what cannot be read the owner is told after 30 minutes
 
 #### Scenario: The relief wakes no more
 
@@ -114,15 +116,33 @@ end; after `handback_max_min` its own unit SHALL be ended, never during a merge,
 
 ### Requirement: L4 A shift ends with a result or rests
 
-At `shift_max_min` a shift SHALL begin nothing new, and it SHALL be ended when no merge, push or deploy runs below it. It SHALL count as useful only with a
-commit in the project, an open clause less or a request for a verdict. After `no_result_max` useless ones
-in a row the project SHALL rest `rest_h` hours, the owner SHALL be told, and then it SHALL be tried again.
+At `shift_max_min` a shift SHALL begin nothing new, neither a test nor a build, and it SHALL be ended as L3 says, with the timer alive or not. It
+SHALL count as useful only with a commit in the project, an open clause less or a request for a verdict. After `no_result_max` useless ones in a row
+the project SHALL rest `rest_h` hours, the owner SHALL be told, and then it SHALL be tried again.
 
 #### Scenario: A deploy at minute 49
 
 - **GIVEN** a shift with a deploy that runs from minute 49 to 58
 - **WHEN** minute 50 comes, and then minute 60
 - **THEN** at the first nothing new is allowed and the deploy goes on; at the second its unit has been ended
+
+#### Scenario: A test battery over the end
+
+- **GIVEN** a shift with a test battery that runs from minute 45 to 130 and writes its output all the time
+- **WHEN** minute 50 comes, then 60, then 120, and then it ends
+- **THEN** a new test is refused at the first; nothing cuts the battery at the other two; its result is in the register and then the unit ends
+
+#### Scenario: The timer has died
+
+- **GIVEN** a shift past its time and no timer
+- **WHEN** what runs below it ends
+- **THEN** the first process of the unit ends it, by the same table; the unit has no limit of time of its own
+
+#### Scenario: It ends its turn with work below
+
+- **GIVEN** a relief with a test in the background that calls `--end`, and one whose conversation ends without calling it
+- **WHEN** each happens
+- **THEN** the first is told what runs and keeps the post; in the second the unit goes on until the test ends
 
 #### Scenario: Useful
 
@@ -152,8 +172,8 @@ in a row the project SHALL rest `rest_h` hours, the owner SHALL be told, and the
 ### Requirement: L5 The gate of costs decides, whatever it answers
 
 Before a shift the gate of costs SHALL be asked in the name of the supervisor, and its answer SHALL be obeyed. No answer of the owner SHALL be assumed. A
-`wait` SHALL allow a shift only if he gave his yes in advance for new conversations (`relief.on_wait: fresh`) and its price is below his threshold. A refusal
-SHALL NOT be avoided through a relief.
+`wait` SHALL allow a shift only if he gave his yes in advance for new conversations (`relief.on_wait: fresh`). A refusal SHALL NOT be avoided through a
+relief. In every case the price of the new conversation SHALL be known and below his threshold.
 
 #### Scenario: Each answer
 
@@ -163,7 +183,7 @@ SHALL NOT be avoided through a relief.
 
 #### Scenario: A yes in advance has a limit
 
-- **GIVEN** `on_wait: fresh` and a new conversation whose price is over his threshold, or not known
+- **GIVEN** `on_wait: fresh`, or a gate that lets it, and a new conversation whose price is over his threshold, or not known
 - **WHEN** a relief is due
 - **THEN** none starts
 
@@ -189,3 +209,13 @@ SHALL be the one that denies what is not allowed. No secret SHALL be in its comm
 - **GIVEN** a supervisor with each mode, and one whose mode is not known
 - **WHEN** its relief starts
 - **THEN** it has the same one, and `dontAsk` in the last case
+
+### Requirement: L7 One approval, one use
+
+An approval given to resume a conversation SHALL NOT start a shift, and a shift SHALL NOT spend it.
+
+#### Scenario: A yes given for another thing
+
+- **GIVEN** an unspent approval to resume the conversation of that supervisor, with `on_wait` in `hold` and in `fresh`; and the grace after the application closed
+- **WHEN** a relief is due
+- **THEN** in `hold` none starts, in `fresh` it starts by that key; in both the approval is unspent, and it serves once, for that conversation

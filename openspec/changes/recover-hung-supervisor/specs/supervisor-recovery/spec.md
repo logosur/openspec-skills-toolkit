@@ -89,12 +89,26 @@ the call. A difference SHALL end the attempt without a stop. The same attempt SH
 
 - **GIVEN** the settings that the installer writes
 - **WHEN** the name of the tool that stops sessions is compared with the matchers
-- **THEN** it reaches the hook of the check; a stop called from any other folder than the one of the global configuration goes on as today
+- **THEN** it reaches the hook of the check
+
+#### Scenario: Wherever the task runs
+
+- **GIVEN** a run of the waking task in the folder of the global configuration, in one of the application and in one of a project; known by the tag of its
+  transcript, or only by the application's record
+- **WHEN** it calls the tool that stops sessions without an attempt in step `stopping`
+- **THEN** each one is refused
+
+#### Scenario: Who is not the task
+
+- **GIVEN** a session that is not a run of the task, in any folder, and a caller of which neither the transcript nor the record can be read
+- **WHEN** each one calls the tool that stops sessions
+- **THEN** the first goes on as today, also in the folder of the global configuration; the second is refused
 
 ### Requirement: R3 The end of the turn is proven, and the message is owed
 
 The turn SHALL count as ended only by the state of the process. From then on the message SHALL be sent whatever happens to the run, the switch
-or the budget. Only the closed list of design D5 SHALL hold it; it SHALL be tried again at each run, and the owner SHALL be told as that list says. A result that is not known SHALL go to the owner and SHALL NOT be followed by another stop.
+or the budget. Only the closed list of design D5 SHALL hold it; it SHALL be tried again at each run, and the owner SHALL be told as
+that list says. A result that is not known SHALL go to the owner and SHALL NOT be followed by another stop.
 
 #### Scenario: The application says that it stopped it and it goes on
 
@@ -171,9 +185,9 @@ each checkout. The message SHALL name them, and SHALL say that the owner did not
 
 ### Requirement: R5 Recovered means a new result
 
-An attempt SHALL be `recovered` only with a product later than the message, as design D6 defines it, or with its own turn ended, its new watcher asking and
-no row of its project in alarm. A text, the answer of the application, the start of the turn or the orders of the supervision itself SHALL NOT be enough.
-Any other end SHALL reach the owner at once, and again until he acknowledges it.
+An attempt SHALL be `recovered` only with a product later than the message, or when nothing is left to do, both as design D6 defines them. What is not
+known SHALL count as not fulfilled. A text, the answer of the application, the start of the turn or the orders of the supervision itself SHALL NOT be
+enough. Any other end SHALL reach the owner at once, and again until he acknowledges it.
 
 #### Scenario: Only words
 
@@ -183,9 +197,16 @@ Any other end SHALL reach the owner at once, and again until he acknowledges it.
 
 #### Scenario: Words and a watcher
 
-- **GIVEN** a supervisor that answers, sets its watcher, beats and ends its turn, with a row of its project in alarm
+- **GIVEN** a supervisor that answers, sets its watcher, beats and ends its turn, and one of: a row of its project in alarm; an open order of the owner; a file
+  of orders that is missing, old or of another format; a saved helper without an end nor a step; a merge that was open and still is
 - **WHEN** 15 minutes pass
-- **THEN** it is not `recovered`
+- **THEN** in each case the outcome is `no-result` and the owner is told
+
+#### Scenario: Nothing left to do
+
+- **GIVEN** the same supervisor with no row in alarm, a file of orders filled now with every order closed or waiting for the owner, and everything saved ended
+- **WHEN** its turn ends and its watcher asks
+- **THEN** it is `recovered`
 
 #### Scenario: It moves and gives nothing
 
@@ -195,7 +216,8 @@ Any other end SHALL reach the owner at once, and again until he acknowledges it.
 
 #### Scenario: On time
 
-- **GIVEN** a supervisor whose last step is at minute 0, the timer every 10 minutes and the task every 15, with each possible offset between them, and a
+- **GIVEN** a supervisor whose last step is at minute 0, the timer every 10 minutes with a delay of up to one, the task every 15, with each possible offset between
+  them, and a
   recovery that fails at any step, waits its turn or never begins
 - **WHEN** minute 60 comes
 - **THEN** it is `recovered`, or the owner has been told, with the reason
@@ -214,8 +236,9 @@ Any other end SHALL reach the owner at once, and again until he acknowledges it.
 
 ### Requirement: R6 A budget that alarms
 
-There SHALL be one attempt in course at a time in the machine, and a held one SHALL NOT count as in course; there SHALL be `gap_min` between two of the same project and `day_max` in 24 hours. When there is no budget
-left nothing SHALL be stopped, the examination SHALL go on and the owner SHALL be told until he acknowledges it.
+There SHALL be one attempt in course at a time in the machine, and a held one SHALL NOT count as in course. There SHALL be `gap_min` between two of
+the same project and `day_max` in 24 hours. When there is no budget left nothing SHALL be stopped, the examination SHALL go on and the owner SHALL be
+told until he acknowledges it.
 
 #### Scenario: The second, the third and the fourth
 
@@ -272,7 +295,8 @@ An interruption caused by an attempt SHALL NOT count as the owner being there. A
 ### Requirement: R8 A switch of its own
 
 `recovery.mode` SHALL be `off`, `look` or `on`, and `look` as shipped. `look` SHALL examine and write what it would do without giving the task
-anything, except for the projects of `recovery.on`. `off` SHALL win over that list. A project SHALL act only where the inventory is `on` for it. What the task has to do SHALL come in a field of its own.
+anything, except for the projects of `recovery.on`. `off` SHALL win over that list. A project SHALL act only where the inventory is `on` for it. What
+the task has to do SHALL come in a field of its own.
 
 #### Scenario: The three states
 
@@ -293,10 +317,11 @@ anything, except for the projects of `recovery.on`. `off` SHALL win over that li
 - **WHEN** the task begins an attempt
 - **THEN** nothing is stopped
 
-### Requirement: R9 The gate of costs is asked before the stop
+### Requirement: R9 No expensive wake without the owner's yes
 
-Before a stop the gate SHALL be asked as if the process of that supervisor had ended. A refusal of the owner, or no answer, SHALL prevent the stop. A `wait`
-SHALL NOT prevent it, and the real send SHALL obey the gate again.
+Before a stop the gate of costs SHALL be asked as if the process of that supervisor had ended. A refusal of the owner, or no answer, SHALL prevent the
+stop; a `wait` SHALL NOT. The gate SHALL be asked again at each send. No sender SHALL wake a cold conversation over the threshold without his yes, and a
+yes SHALL serve for one wake.
 
 #### Scenario: Each answer before the stop
 
@@ -304,14 +329,37 @@ SHALL NOT prevent it, and the real send SHALL obey the gate again.
 - **WHEN** it is examined
 - **THEN** the first two are stopped, and the last two are not and reach the owner
 
-#### Scenario: Wait, with the process alive and with the process gone
+#### Scenario: Wait, warm and cold
 
-- **GIVEN** a gate that said wait, and a stop after which the process lives, or is gone
+- **GIVEN** a gate that said wait, and after the stop: the process alive and the last answer of the model 40 minutes old; alive and 90; alive and not known; gone
 - **WHEN** the message is due
-- **THEN** in the first case it goes; in the second it is held, he is asked at once and it goes with his yes
+- **THEN** the first goes; the other three are held, he is asked at once, and each goes only with his yes
+
+#### Scenario: It becomes cold while it is owed
+
+- **GIVEN** a message held for memory with the last answer 50 minutes old
+- **WHEN** it is tried again 20 minutes later
+- **THEN** it is held for the gate of costs and he is asked
 
 #### Scenario: The question is stricter and spends nothing
 
 - **GIVEN** any session, with and without an approval of the owner
 - **WHEN** the gate is asked as if it were stopped, only to look
-- **THEN** the answer is never more permissive than today's and the approval is still there
+- **THEN** the answer is never more permissive than today's, the approval is still there and no question was added to his batch
+
+### Requirement: R10 What a stop writes is not activity
+
+After a stop, and until the model answers again, whether that session is cold SHALL be read from the last answer of the model before the stop, by every
+reader that asks if a session is stopped. An error of the service SHALL NOT count as an answer.
+
+#### Scenario: Nobody else wakes it either
+
+- **GIVEN** a supervisor hung for 90 minutes and stopped, with its process alive and a record written by the stop one minute ago
+- **WHEN** `revive`, a change of account and a message of another session try to wake it
+- **THEN** each one is answered as for a session stopped for 90 minutes; and once the model has answered in it, as today
+
+#### Scenario: The file of attempts cannot be read
+
+- **GIVEN** that file unreadable and a session at rest whose transcript was written a minute ago, with the last answer of the model 90 minutes old
+- **WHEN** it is asked if it is stopped
+- **THEN** it is

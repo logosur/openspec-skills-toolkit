@@ -8,8 +8,8 @@ one, deploying with a declared command, and writing to a session that is not the
 #### Scenario: It wakes in the middle of a merge
 
 - **GIVEN** a supervisor replaced while it integrated
-- **WHEN** it wakes and runs the merge, the push to the main branch, the merge of a pull request, the integration command, a declared deploy command or a message to a
-  session
+- **WHEN** it wakes and runs the merge, the push to the main branch, the merge of a pull request, the integration command, a declared deploy command
+  or a message to a session
 - **THEN** each one is refused, with what it can do instead
 
 #### Scenario: Its work stays

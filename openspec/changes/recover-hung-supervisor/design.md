@@ -31,7 +31,8 @@ Read in the installed application (its code) and in the transcripts of one machi
 | A11 | FACT | A stopped supervisor believed that the owner had interrupted it, and waited | the message says who stopped it, and why |
 | A12 | FACT | A background command outlived the stop. In one case the helpers did too, until their session ended them | what was running may go on: look before launching it again |
 | A13 | UNKNOWN | Whether helpers always outlive a stop | they are saved and named in both cases |
-| A14 | FACT | A session at rest for less than an hour, with its process alive, is not "stopped" for the gate of costs: it is let through. If the stop ended its process it is priced as cold | early is also cheap, except when the process ends (D20) |
+| A14 | FACT | The gate of costs takes a session at rest for "not stopped" while its process lives and its transcript was written less than `stale_after_min` (60) ago, whoever wrote it | the record that a stop leaves makes a cold conversation look recent; corrected in D20 |
+| A15 | FACT | The waking task does not always run in the folder of the global configuration: many of its runs have one of the application. All that were looked at open with the tag of the task, and the application's record of each names it | a run is recognised by those two, never by its folder (D9) |
 
 ## Reuse
 
@@ -155,7 +156,7 @@ project's other reasons to be woken changed. This is the whole list of what may 
 | What holds it | Until | The owner |
 |---|---|---|
 | a pause ordered by the owner; standby | it ends | told at once |
-| the gate of costs says wait | he answers | told at once, with the question in his batch |
+| the gate of costs says wait (D20). It is asked at every try, at the moment of the send | he says yes to that wake | told at once, with the question in his batch |
 | the gate says no | – | told at once; the attempt ends as `held` |
 | no usage; the service does not answer; no memory or no slot to wake it; a change of account in course | it passes; asked at each run | told when it has been held for `owed_max_min` (15) |
 | the message gate refuses or the application does not deliver | the next run | the same |
@@ -172,7 +173,7 @@ project that are in alarm, a hung session first; and to take the census, set its
 
 | Outcome | When | Then |
 |---|---|---|
-| `recovered` | after the message arrived, a **product**; or its own turn ended, its new watcher asking, and no row of its project in alarm | closed; one line in the report of the supervisor |
+| `recovered` | after the message arrived, a **product**; or **nothing left to do**: its own turn ended, its new watcher asking, and the three conditions below | closed; one line in the report of the supervisor |
 | `still` | no own step in `moving_min` (8) | the owner, at once |
 | `no-result` | it moves and `result_min` (15) passes without the above | the owner; not stopped. A result that comes later closes the notice |
 | `held` | the list of D5 | as it says |
@@ -183,6 +184,10 @@ project that are in alarm, a hung session first; and to take the census, set its
 
 - **Product:** the one of the inventory, except the start of a turn, which the message itself causes: a commit, a test or build that ended, a helper
   delivered, the first change of a file. A change of the register or of the files of the supervision is none.
+- **Nothing left to do**, all three: no row of its project in alarm; no order of the owner that somebody can move (D16), by the file of `order-ledger`;
+  and each thing saved in step 2 is accounted for: a command or a helper has ended, or runs without an alarm, and a git operation that was open is closed.
+  What is not known counts as not fulfilled. So a reply and a watcher, with an order untouched, is `no-result`. Without that file, which comes after the
+  first delivery, only a product closes an attempt: a supervisor that had nothing to do is then told to the owner as not proven (D12.10).
 - **Own step:** a step (D4) whose order is not only of the supervision itself: setting the watcher, `beat`, `acquire` or the census do not count.
 - A text without an order is no step. What the supervisor says is recorded and decides nothing.
 
@@ -190,20 +195,22 @@ project that are in alarm, a hung session first; and to take the census, set its
 then. The timer repeats it every `owner_repeat_min` of the inventory (240) until the thing is proven recovered or he acknowledges it: `recover --ack <id>
 --order "<his words>"`, accepted only in a session where he wrote within `presence_min` and with those words in what he typed. It is one notice for each project.
 
-**The clock**, in minutes since the last step. The inventory finds it in a pass of the timer, because a hung supervisor has no watcher.
+**The clock**, in minutes since the last step. The inventory finds it in a pass of the timer, because a hung supervisor has no watcher. The timer
+runs each 10 minutes with an accuracy of one, so between two passes there are up to 11.
 
 | | Usual | Worst |
 |---|---|---|
-| In alarm | 14 to 24 | 24 |
-| The task begins | + up to 15 | 39 |
-| Stopped, and the message sent | + 2 | 41 |
-| `still` known | + 8, + up to 10 of the timer | 59 |
-| `no-result` known | + 15, + up to 10 of the timer | 66 |
-| **The owner told, whatever happened** | | **55** |
+| In alarm | 14 to 24 | 25 |
+| The task begins | + up to 15 | 40 |
+| Stopped, and the message sent | + 2 | 42 |
+| `still` known | + 8, + up to 11 of the timer | 61 |
+| `no-result` known | + 15, + up to 11 of the timer | 68 |
+| **The owner told, whatever happened** | | **56** |
 
 The last row does not depend on the task: at each pass the timer tells him of every attempt or `quiet` row whose last step is `tell_by_min` (45) old
-and that is not `recovered`; if the row says that the inventory has told him already (`told`), it is not said twice. In the worst case he hears at 55 "being recovered, not proven yet", and nothing more if it is proven. So what is
-certain before minute 60 is that it is recovered **or** that he knows; that it is recovered before 60 is the usual case, not a promise.
+and that is not `recovered`; if the row says that the inventory has told him already (`told`), it is not said twice. In the worst case he hears at 56
+"being recovered, not proven yet", and nothing more if it is proven. So what is certain before minute 60 is that it is recovered **or** that he knows;
+that it is recovered before 60 is the usual case, not a promise.
 
 ## D7. The budget
 
@@ -249,9 +256,11 @@ Checked first, as asked: no gate looks at it (E4). `beat` alone answers that the
   `recover --keep <helper>`. Its answer to its own session is free.
 - The text says what to do: commit on its branch, name it to the present supervisor, and end. Nothing it made is thrown away.
 - **The stop is checked, and today nothing looks at it.** `stop_session` is in no matcher. It is added to the one of `supervised-skills-gate` in
-  `global/settings/hooks.supervision.json`, which the installer writes. For that tool the hook asks only `post.py`: a call made from the folder of
-  the global configuration, where the task runs, and that the owner is not driving, passes only for the session of an attempt in step 3, less than 5
-  minutes old. There an error in the check refuses the call. Calls from any other place go on as today.
+  `global/settings/hooks.supervision.json`, which the installer writes. For that tool the hook asks only `post.py`: a call made by a run of the waking
+  task passes only for the session of an attempt in step 3, less than 5 minutes old, unless the owner wrote in that run within `presence_min`.
+- **A run of the task is known by what it is, not by its folder** (A15): its transcript opens with the tag of the task, or the application's record of that
+  session names it. One of the two is enough. The identifier of the task is the one of `account-switch`, not written again. If neither can
+  be read, or the check fails, the call is refused, whoever makes it. When it is known that the caller is not a run of the task, it goes on as today.
 - **Every change to a hook here only refuses more.** None of the decisions they take today is relaxed, and `V-31` compares both.
 - No growing number is needed: a post is held by a session identifier, and one identifier has one process.
 
@@ -277,9 +286,10 @@ change sends messages to targets, and would send one without a stop.
 ## D12. Weaker than asked, declared
 
 1. **The same session goes on.** If that conversation cannot work any more, nobody opens another one without the owner: the application
-   does not allow it (A8). He is told by minute 55.
+   does not allow it (A8). He is told by minute 56.
 2. If the stop ends the process and the conversation is large, the message is an expensive wake. The gate of costs answers, with
-   the rule that is in force (D20). If it says wait, he is asked at once, in the batch that exists for it.
+   the rule that is in force (D20). If it says wait, he is asked at once, in the batch that exists for it. The same holds with the process alive
+   when the last answer of the model is an hour old: that supervisor stays at rest until he says yes, and he knows it by minute 56.
 3. The stop from the waking task has not been seen (A10). Until the provoked failure shows it, the switch stays in `look`.
 4. One that gives new orders without a product (`no-product`) is told to the owner and not stopped. One that repeats the same orders gives no step
    and is `quiet`.
@@ -290,6 +300,9 @@ change sends messages to targets, and would send one without a stop.
 8. Only declared deploy commands are recognised (D9), and `deploy_lock_paths` ships empty.
 9. Every notice to the owner is a notice of the desktop of this machine. Nothing here reaches him outside it: that needs an account or
    a channel that only he can give.
+10. Until `order-ledger` is there, a supervisor that comes back with nothing to do cannot be proven recovered, and the owner gets a notice he did not need.
+11. The gate of costs governs the messages that are sent. A background command of the supervisor that ends after the stop makes the application open a turn in
+    it, as in any session at rest today, without asking any gate. The attempt then reads `went-on`.
 
 ## D13. Risks
 
@@ -382,15 +395,24 @@ If systemd does not answer, the unit counts as alive: no return and no second st
 
 It begins as soon as the application is alive, when the owner writes to its supervisor, or when that one asks with `supervisor-lock relief --return`.
 
-1. `ending`: the relief is refused new helpers, integrations and deploys, with the text "save, write the register and end".
-2. It ends by itself. After `handback_max_min` (10) the timer ends **its own unit**. If a merge, a push or a deploy is running below it
-   (reader of D4), it waits for that, up to `act_max_min` (30), and then the owner is told and it is not cut.
+1. `ending`: the relief is refused new helpers, integrations, deploys, tests and builds, with the text "save, write the register and end".
+2. It ends by itself. After `handback_max_min` (10) its unit is ended, but **never with protected work below it**:
+
+| Below its process | What is done |
+|---|---|
+| a merge, a rebase, a push or a deploy (reader of D4) | waited for, without a limit. After `act_max_min` (30) the owner is told, with the command, and again as in D6; it is not cut |
+| a test or a build within its limit in the inventory (30 minutes without output, 120 in all) | waited for until it ends |
+| a test or a build past that limit | it is not in progress, it is hung: it ends with the unit, and the register and a notice say which one |
+| anything else, or nothing | the unit is ended |
+
+   If what runs cannot be read, it is waited for, and the owner is told after 30 minutes.
 3. The unit has ended: the lock goes back to `of`, the relief enters `former` (D9), and the lock keeps what was done: shifts, order, last
    register entry.
 4. `revive` wakes that supervisor as it does today with one whose process died, and its message adds that a relief worked, from
    when to when, and to read the register first. While the relief holds the post, `revive` plans nothing for that project.
 
-The timer and each pass of `revive` move it on: the post is back between 10 and 20 minutes after the application opens, if nothing is running. If
+The timer and each pass of `revive` move it on: the post is back between 10 and 21 minutes after the application opens, if nothing is running. With a
+test or a deploy running, it is back when that ends. If
 the gate of costs then holds that wake, the project waits for the owner, as today; the question is in his batch, and there is a desktop to see it.
 
 ## D19. The shift
@@ -403,27 +425,50 @@ the gate of costs then holds that wake, the project waits for the owner, as toda
 - **No hook makes an exception for it.** The one at the end of a turn holds a supervisor without a watcher, and a relief has none. So `--end` gives up the
   post: it writes the next step and `ended`, and the relief stops being the owner of the lock before its turn ends. The post is not free
   for anybody until its unit has ended (D17). One that forgets `--end` is held by the hook as any supervisor, and its text says the command.
-- **Its length has a soft end.** At `shift_max_min` (50) the state goes to `ending`, as in the return, and the same steps follow: nothing new is begun, and
-  the timer ends the unit when no merge, push or deploy runs below it. `RuntimeMaxSec`, at 120 minutes, is only for a timer that has died; it could cut
-  one. What it was doing stays in its worktrees; the next shift reads it.
+- **Its length has a soft end, and no other.** At `shift_max_min` (50) the state goes to `ending`, and the steps and the table of D18 follow. **The unit has no
+  `RuntimeMaxSec`:** a clock of systemd cuts whatever is running. In case the timer has died, the first process of the unit, the one of the gated
+  entry, stays as the parent of the CLI and applies the same table by itself. What the shift was doing stays in its worktrees; the next one reads it.
+- **Its turn does not end over its own work.** `--end` answers with what still runs below, and does not give up the post until it has ended. If the CLI ends anyway,
+  that first process waits for the protected work before it ends, because the unit ends with it.
 - **Result of a shift**, seen by the timer: since its start, a commit in the project, one open clause less in the order, or its request for a verdict.
   The register, the files of the supervision and its words do not count, and `progress_at` is not used, because any file moves it.
 
 ## D20. The gate of costs: both answers
 
 Whether the resumes of a supervisor with an open order go on waiting for his yes is a question that the owner has not answered. This
-change **asks the gate and obeys**; it does not know the rule. Two things are missing in the gate today:
+change **asks the gate and obeys**; it does not know the rule. **No path may wake an expensive conversation without his yes.** Three things are
+missing today:
 
+- **What a stop writes is not activity.** All who wake a session, and the gate of messages, ask one function whether it is stopped (`stopped.py`), and
+  that one reads the time of the transcript (A14). For a session with an attempt that reached step 3, and until the model answers again in it (an
+  error of the service is no answer), that function counts only the last answer of the model before step 3: that is what kept the cache alive. So a
+  supervisor hung for 90 minutes is as cold after the stop as before it, for the recovery, for `revive`, for a change of account and for a message of
+  any other session. If the last answer is not known, the session counts as cold. If the file of attempts cannot be read, the time of the transcript
+  counts for nobody. It can only find more sessions stopped, never fewer. The hook is not edited.
 - A supervisor in a turn is not "stopped", so it is let through without looking at anything. `resume-approval admit --as-stopped` asks as if its process
-  had ended. It can only be stricter than the answer of today, and with `--peek` it spends no approval.
+  had ended. It can only be stricter than the answer of today. With `--peek` it spends no approval and leaves no question in his batch: it only looks.
 - `resume-approval estimate --fresh` gives the price of a new conversation, from the recorded first calls of the machine. It only reads.
 
-| `--as-stopped` says | Recovery | Relief |
+| `--as-stopped` says | Recovery, before the stop | Relief |
 |---|---|---|
-| `GRANT` (cheap, or he exempts these supervisors, or he approved it) | it is stopped | the shift begins |
-| `WAIT` | it is stopped: usually the turn ends, the process lives and the message is cheap (A3, A14). **If the process ends**, the real send waits, the attempt is `held` and he is asked at once. It was hung and it is at rest: nothing is lost by it | `relief.on_wait`, below |
+| `GRANT` or `BELOW`, by the rule: cheap, or he exempts these supervisors, or the gate is off | it is stopped | the shift begins, if a new conversation is below his threshold |
+| `GRANT` by an approval, or by the grace after the application closed | it is stopped | as `WAIT`: he gave it to resume that conversation |
+| `WAIT` | it is stopped, and the message obeys the table below. It was hung and it is at rest: nothing is lost by it | `relief.on_wait`, below |
 | `DENIED`, newer than its last stop | not stopped (`refused`); the owner knows | none begins until a newer answer |
 | no answer, unreadable | not stopped (`unreadable`) | none |
+
+At the send, and again at every new try, the question is the ordinary one:
+
+| Last answer of the model before the stop | Process | The message |
+|---|---|---|
+| less than 60 minutes ago | alive | goes: it is cheap |
+| 60 minutes ago or more, or not known | alive | as the gate says; with `WAIT` the attempt is `held`, he is asked at once, and it goes only with his yes |
+| any | gone | the same: as the gate says |
+
+`recover` only looks (`--peek`) and the gate of messages spends the approval, once, when the message goes.
+
+**One approval, one use.** An approval is for the resume it was asked for. A relief never starts on one, so it is still there, unspent, for that
+conversation. The reasons that let a shift begin are a closed list, the first row; a reason that is not known counts as `WAIT`.
 
 **`relief.on_wait`.** Without the application nobody can show him the question, so a relief that waits for his yes would wait for ever. There are two values:
 
@@ -437,7 +482,7 @@ So his answer is written in one of two places, and no code changes with it:
 | He says | What is set | Effect |
 |---|---|---|
 | these supervisors do not wait | the exemption, in the gate | `GRANT` for both deliveries |
-| they go on waiting | nothing, or `fresh` if he wants the relief | the recovery works, except when the process ends; the relief only with `fresh` |
+| they go on waiting | nothing, or `fresh` if he wants the relief | the recovery works while the conversation is warm; if it is cold it stops and asks him; the relief only with `fresh` |
 
 A relief is not a way round a refusal: `DENIED` stops it in both values. Each row has its test, with the gate replaced.
 
@@ -456,7 +501,8 @@ A relief is not a way round a refusal: `DENIED` stops it in both values. Each ro
 |---|---|
 | Two supervisors at once | D17: one lock, one unit, gated entry, return only after the end is proven |
 | It spends the plan while nobody looks | one at a time; only with an open order; two shifts without result and it rests |
-| It hangs | the soft end of D19, with nothing running below; `RuntimeMaxSec` behind it |
+| It hangs | the soft end of D19, by the timer or by the first process of its unit; a test past its limit does not hold it |
+| A merge or a deploy below it never ends | it is not cut: the owner is told until he acknowledges it, and the post waits |
 | It hides that the application is down | the inventory goes on telling it: the relief closes no row but that of the vacant post |
 
 **Left out:** resuming the same conversation from the CLI (large and cold, and the application could open it at the same time); going on in shifts
