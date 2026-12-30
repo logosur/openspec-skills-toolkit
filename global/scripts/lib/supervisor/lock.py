@@ -46,6 +46,12 @@ def stamp_host(owner):
         owner['host'] = socket.gethostname()
 
 
+def stamp_heartbeat(owner):
+    """The owner was heard now, on this machine."""
+    owner['heartbeat'] = util.now_iso()
+    stamp_host(owner)
+
+
 def status_word(owner):
     return 'STALE' if is_stale(owner) else 'HELD'
 
@@ -282,8 +288,7 @@ def cmd_beat(args):
         owner = store.read(project['key'])
         if owner is None or owner.get('session_id') != args.session:
             return not_owner(project['key'])
-        owner['heartbeat'] = util.now_iso()
-        stamp_host(owner)
+        stamp_heartbeat(owner)
         if getattr(args, 'no_work', None):
             why = ' '.join(args.no_work.split())
             order = owner.pop('guard_order', None)
@@ -698,8 +703,7 @@ def beat_owner(project, owner_id):
         with Store() as store:
             owner = store.read(project['key'])
             if owner is not None and owner.get('session_id') == owner_id:
-                owner['heartbeat'] = util.now_iso()
-                stamp_host(owner)
+                stamp_heartbeat(owner)
                 store.write(project['key'], owner)
     except OSError:
         pass
