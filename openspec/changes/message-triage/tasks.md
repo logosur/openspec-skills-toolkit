@@ -31,7 +31,7 @@ happen, or with a throwaway session, a throwaway hook and invented text. Only sh
 ## 2. Red tests, with a false CLI in the place of the judge
 
 - [ ] 2.1 MT1, MT2, MT23, MT24: in time, late, missing, hung, without login, bad JSON; senders; dialogs; commands; what the call has
-- [ ] 2.2 MT3, MT4, MT5, MT15, MT22: context, stretches, agreement, disagreement, going on, a yes to a proposal, a note to keep
+- [x] 2.2 MT3, MT4, MT5, MT15, MT22: context, stretches, agreement, disagreement, going on, a yes to a proposal, a note to keep
 - [ ] 2.3 MT6, MT14, MT26, MT27, MT29: with and without the vote piece, votes invented, changed brief, extra agents; with and without the ledger; the role quoted from the order,
       with its «not» cut out, and of another order; product changed under a reason, under nothing, and with an order added in the middle
 - [ ] 2.4 MT7, MT8, MT9, MT12: versions refused and accepted, comparison, no model at all
@@ -40,10 +40,10 @@ happen, or with a throwaway session, a throwaway hook and invented text. Only sh
 
 ## 3. The piece
 
-- [ ] 3.1 Module, configuration (`enabled: false`), settings fragment with its own time limits, and contract; the header of the
+- [x] 3.1 Module, configuration (`enabled: false`), settings fragment with its own time limits, and contract; the header of the
       module lists its files (D1, D2, D14)
 - [ ] 3.2 Library: whose message it is, private records, bounds, detached call (D2, D12, D13, D15). *Check: 2.1, 2.6*
-- [ ] 3.3 Judge: prompt, schema, second model, context (D3, D11). *Check: 2.2*
+- [x] 3.3 Judge: prompt, schema, second model, context (D3, D11). *Check: 2.2*
 - [ ] 3.4 Command: `status`, `hydrate`, `show`, `answered`, `reason`, `brief`, `report`, `off`, `on`, `mode`, `purge`, `evaluate` (D4 to D7,
       D14). *Check: 2.3, 2.4, 2.6*
 - [ ] 3.5 Hook: message, dialog, skill loaded, first acting call, end of the turn (D4, D8, D9, D12). *Check: 2.5; median of 150 ms or

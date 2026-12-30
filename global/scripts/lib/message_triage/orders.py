@@ -1,0 +1,100 @@
+"""The messages of a session and what is known of each: the judge's answer, the version or the reason.
+
+An order is a message that asks for something and is not known to be somebody else's. It waits until it has an accepted
+version (MT7) or a reason (MT28)."""
+import contextlib
+import os
+import re
+import time
+
+from supervisor import child_skills, util
+
+from . import judge, store
+
+_YES = re.compile(r'^(ok|vale|si|yes|adelante)\W*$')
+
+
+def project_of(cwd):
+    """The checkout of the project under the skill that `cwd` belongs to, else None (MT1). A lock that still supervises,
+    or what `skill-every-session` counts when that is installed."""
+    from supervisor import lock as lock_mod
+    if not isinstance(cwd, str) or not os.path.isdir(cwd):
+        return None
+    found = lock_mod.lock_containing(cwd, [one for one in lock_mod.all_lock_files()
+                                          if lock_mod.lock_still_supervises(one)])
+    if found:
+        return found.get('checkout') or cwd
+    counted = getattr(child_skills, 'project_counts', None)
+    return cwd if counted and counted(cwd) else None
+
+
+def loads_the_skill(name):
+    return child_skills.short_name(name) == child_skills.SUPERVISION_SKILL
+
+
+def only_go_on(text):
+    """True for a message of the closed list of the supervision that says nothing but «go on». A bare yes is left to the
+    models: it may accept something the session has just proposed, and that is a new order (MT15)."""
+    from supervisor import developer
+    words = getattr(developer, '_RE_JUST_GO_ON', None)
+    folded = util.fold_text(text).strip()
+    return bool(words and words.match(folded)) and not _YES.match(folded)
+
+
+def new(data, **fields):
+    data['next'] = data.get('next', 0) + 1
+    message = dict({'id': f'm{data["next"]}', 'at': time.time(), 'via': 'prompt', 'sender': 'pending', 'status': 'judged',
+                    'kind': None, 'order': True, 'confirmed': False, 'going_on': False, 'stretches': [], 'cause': ''},
+                   **fields)
+    data['messages'].append(message)
+    return message
+
+
+def job_name(data, message):
+    return f'{data["session"]}.{message["id"]}'
+
+
+def get(data, mid):
+    return next((one for one in data['messages'] if one['id'] == mid), None)
+
+
+def apply(data, message, found):
+    """Take what the judge has said so far into the record."""
+    verdict = dict(found['verdict'])
+    if verdict['going_on'] and not data.get('accepted'):        # nothing open to go on with: it is an order
+        verdict.update(going_on=False, order=True, stretches=[message['text']])
+    message.update(verdict)
+    message.update(first=found.get('first', ''), second=found.get('second', ''), calls=found.get('calls', 0))
+
+
+def absorb(data):
+    """The answers of the judges that came since the last event. Returns the messages that changed."""
+    changed = []
+    for message in data['messages']:
+        if message['status'] != 'judging':
+            continue
+        name = job_name(data, message)
+        found = judge.result(name)
+        before = (message['kind'], message['order'], message['confirmed'])
+        if found and found.get('verdict'):
+            apply(data, message, found)
+        if found and found.get('done'):
+            message['cause'] = found.get('cause', '')
+            message['status'] = 'judged' if found.get('first') else 'not-judged'
+            message['judge_ms'] = int((time.time() - message['at']) * 1000)
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(judge.job_path(name, 'result'))
+        elif time.time() > message.get('until', 0) + 3:         # the judge died
+            message.update(status='not-judged', cause='the judge did not finish')
+        if message['status'] != 'judging':
+            store.event('judged', session=data['session'], id=message['id'], kind=message['kind'],
+                        order=message['order'], status=message['status'], cause=message['cause'])
+        if (message['kind'], message['order'], message['confirmed']) != before:
+            changed.append(message)
+    return changed
+
+
+def waiting(message):
+    """True for an order with neither a version nor a reason."""
+    return bool(message['order'] and message['sender'] != 'other' and not message.get('version')
+                and not message.get('reason'))
