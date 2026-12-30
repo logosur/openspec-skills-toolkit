@@ -739,3 +739,62 @@ class FailedSaveTest(WatchBase):
         self.assertTrue([line for line in got if line.startswith('WAITING local_w ')], got)
         with open(os.path.join(self.state, 'wait-errors.log')) as fh:
             self.assertIn('could not be saved', fh.read())
+
+
+class ReserveRunTest(WatchBase):
+    """A reserve run that ended during an episode: told only when its line is out, unless the gate would hold it."""
+
+    patch = ''
+
+    def launcher(self):
+        if not self.patch:
+            return [tsl.ENTRY]
+        path = os.path.join(self.tmp, 'broken.py')
+        with open(path, 'w') as fh:
+            fh.write(BOOTSTRAP.format(entry=tsl.ENTRY, error='ValueError', patch=self.patch))
+        return [path]
+
+    def setUp(self):
+        super().setUp()
+        self.take_lock()
+        self.session('local_sup', [said(10)])
+        self.reserve = self.mkdir('fallback')
+        self.env.update(SUPERVISOR_FALLBACK_MODE=self.command('fallback-mode', 'exit 0'), FALLBACK_MODE_HOME=self.reserve)
+        self.write('state.json', {'mode': 'fallback', 'episode': 4, 'written_at': time.time()})
+        self.assertTrue(self.watch()[0].startswith('FALLBACK 4 '))
+        run = self.mkdir('fallback/runs/r1')
+        self.write(os.path.join(run, 'run.json'), {'project': self.repo_dir, 'episode': 4, 'status': 'done',
+                                                   'ended_at': time.time()})
+
+    def write(self, name, data):
+        with open(os.path.join(self.reserve, name), 'w') as fh:
+            json.dump(data, fh)
+
+    def delivered(self):
+        path = glob.glob(os.path.join(self.state, 'fallback', '*.json'))[0]
+        with open(path) as fh:
+            return json.load(fh)['delivered']
+
+    def test_a_run_that_nobody_reads_about_is_not_delivered_and_comes_again(self):
+        journal = len(self.journal())
+        proc = self.start_wait()
+        proc.stdout.close()
+        proc.wait(timeout=60)
+        err = proc.stderr.read()
+        proc.stderr.close()
+        self.assertEqual(proc.returncode, 1, err)
+        self.assertEqual(self.delivered(), {})
+        self.assertEqual(len(self.journal()), journal)
+        self.assertEqual(self.watch(), ['FALLBACK_RUN r1 done'])
+        self.assertEqual(list(self.delivered()), ['r1'])
+
+    def test_a_line_the_gate_would_hold_is_delivered_without_printing_and_the_wait_goes_on(self):
+        self.patch = 'providers.gate_would_hold = lambda ids, episode, line, since=None: True'
+        proc = self.start_wait()
+        limit = time.monotonic() + 40
+        while not self.delivered() and proc.poll() is None and time.monotonic() < limit:
+            time.sleep(0.05)
+        self.assertEqual(list(self.delivered()), ['r1'])
+        self.assertIsNone(proc.poll())
+        proc.kill()
+        self.assertEqual(proc.communicate(timeout=60)[0], '')
