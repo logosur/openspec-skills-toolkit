@@ -7,7 +7,8 @@ Where `supervised-session-skills` holds a session until it loads its skills, it 
 list that only read or are needed to load, to ask or to stop: the reading tools, `Skill`, `ToolSearch`, `AskUserQuestion`, plan
 mode, the to-do list and stopping its own tasks. `Task` and `Agent` start agents and SHALL be held. A tool that nobody listed SHALL be held.
 A connector tool is on the list only when the first word of its own name is a verb of reading (get, list, read, search, find,
-status) and no word anywhere in it is a verb that writes; a name of another shape SHALL be held. Leaving the parent session
+status) and every other word of it is on the written vocabulary of reading (those verbs and the names of what is read), which
+has no «and», «or» or «then»; any other word, and a name of another shape, SHALL be held. Leaving the parent session
 (`detach_session`) is not on the list: a child that detaches itself would be nobody's.
 
 #### Scenario: A browser before the skill
@@ -17,7 +18,8 @@ status) and no word anywhere in it is a verb that writes; a name of another shap
 
 #### Scenario: A verb that writes anywhere in the name
 - **GIVEN** the same session
-- **WHEN** it calls `find_and_replace`, `get_or_create_user`, `search_and_delete` or `read_write_file` of a connector
+- **WHEN** it calls `find_and_replace`, `get_or_create_user`, `search_and_delete`, `read_write_file`, `find_and_erase`,
+  `list_and_terminate` or `get_or_provision` of a connector
 - **THEN** it is denied
 
 #### Scenario: A child that wants to be nobody's

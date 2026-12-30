@@ -726,7 +726,21 @@ class ProofTest(SkillsBase):
     """SE1 and SE3 against a session that wants a way round them."""
 
     COMPOUND = ('mcp__shop__find_and_replace', 'mcp__shop__get_or_create_user', 'mcp__shop__getOrCreate',
-                'mcp__shop__search_and_delete', 'mcp__shop__read_write_file', 'mcp__shop__list_then_send')
+                'mcp__shop__search_and_delete', 'mcp__shop__read_write_file', 'mcp__shop__list_then_send',
+                'mcp__shop__find_and_erase', 'mcp__shop__search_and_overwrite', 'mcp__shop__list_and_terminate',
+                'mcp__shop__get_or_provision', 'mcp__shop__get_order_voided', 'mcp__shop__list_orders_wipe')
+    APP_READS = ('mcp__ccd_session_mgmt__get_session', 'mcp__ccd_session_mgmt__get_usage',
+                 'mcp__ccd_session_mgmt__list_events', 'mcp__ccd_session_mgmt__search_session_transcripts',
+                 'mcp__ccd_sidebar__list_sections', 'mcp__ccd_view__get_layout', 'mcp__ccd_window__get_window_layout',
+                 'mcp__claude-in-chrome__get_page_text', 'mcp__claude-in-chrome__read_console_messages',
+                 'mcp__claude-artifacts__get_artifact', 'mcp__claude-artifacts__read_all_comments',
+                 'mcp__claude-artifacts__list_files', 'mcp__codebase__get_code_snippet', 'mcp__codebase__get_file_outline',
+                 'mcp__claude_ai_Gmail__search_threads', 'mcp__claude_ai_Google_Drive__get_file_metadata',
+                 'mcp__scheduled-tasks__list_scheduled_tasks', 'mcp__visualize__read_me')
+
+    def test_the_apps_own_reads_stay_free(self):
+        for name in self.APP_READS:
+            self.assertIsNone(self.tool(name), name)
 
     def test_only_the_exact_name_counts(self):
         self.load('bogus:supervisa-sesiones', 'bogus:multiagente')

@@ -15,7 +15,9 @@
 
 **D1. The list is turned round.** What reads is a short list and changes little; what acts grows with each connector. So the
 written list is the one that is never held, and a new tool is held from its first day. For a connector, a tool reads when its
-name begins with one of a few verbs (`get`, `list`, `read`, `search`, `find`, `status`); in doubt it acts.
+name begins with one of a few verbs (`get`, `list`, `read`, `search`, `find`, `status`) and every other word of it is on a
+written vocabulary of reading: a list of what may not be said always misses a verb. A read whose name has a word nobody
+listed is held until the skill is loaded; the word is added here then.
 
 **D2. In the existing piece.** Same detector, same proof, same exemptions, same texts. A second hook would judge the same session
 twice and could disagree.
@@ -33,7 +35,7 @@ cannot be loaded there, it is not asked. Nobody is cut in the middle: a project 
 
 - The proof of a load is the call that succeeded (PostToolUse of `Skill`), under the exact name: a call that was denied or
   failed, or a skill of another plugin with the same last name, proves nothing.
-- A connector tool is free only when it can be read from its name that it reads; a writing verb anywhere in it holds it.
+- A connector tool is free only when every word of its name is on the vocabulary of reading; anything else holds it.
 - What cannot be read holds: the note of what was asked, and a lock file of the project. The way out is always the load.
 - The 24 hours of SE2 run from the last message or acting call of the session that brought the skill (renewed at most
   every ten minutes, so that an ordinary call stays cheap).

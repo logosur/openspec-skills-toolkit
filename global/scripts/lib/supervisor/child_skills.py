@@ -62,12 +62,16 @@ NEVER_HELD = frozenset({
     # Leaving a parent is not here: a child that detaches itself is nobody's, so it loads the skill first
     'Skill', 'ToolSearch', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode',
     'TodoWrite', 'TaskCreate', 'TaskGet', 'TaskList', 'TaskUpdate', 'TaskStop', 'KillShell', 'KillBash'})
-# a connector tool reads when its own name begins with a verb of reading and carries no verb that writes, anywhere in it
+# A connector tool reads when its own name begins with a verb of reading and every other word of it is one of these: what
+# a name says is allowed, never what it may not say, so a verb nobody thought of holds it, and so does a second action
+# joined with «and» or «or».
 READ_VERBS = frozenset('get list read search find status'.split())
-WRITE_VERBS = frozenset('''add apply approve archive assign attach buy cancel charge clear close commit copy create delete
-    deploy destroy detach disable drop edit enable exec execute grant import insert install invite make mark merge move
-    new open patch pay post publish purge push put refund register remove rename replace reset restore revoke run save
-    send set start stop submit sync uninstall update upload upsert write'''.split())
+READ_WORDS = READ_VERBS | frozenset('''all api app architecture artifact artifacts asset assets browsers calendar calendars
+    capabilities code comment comments connected connector connectors console content context declaration doc docs draft
+    drafts endpoint event events file files graph group groups label labels layout me message messages metadata navigation
+    network order orders outline page permissions profile profiles project projects recent registry requests run runs
+    schema scheduled section sections session sessions settings shared snippet storage tab tabs targets task tasks terminal
+    text thread threads transcript transcripts type types usage widget window mcp'''.split())
 _CONNECTOR_SHAPE = re.compile(r'[A-Za-z0-9_-]+')
 _NAME_WORD = re.compile(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+')
 TERMINAL_TOOL = re.compile(r'mcp__.+__run_in_terminal')
@@ -433,7 +437,7 @@ def connector_reads(tool):
     if parts[0] != 'mcp' or len(parts) < 3 or not _CONNECTOR_SHAPE.fullmatch(parts[-1]):
         return False
     words = [word.lower() for word in _NAME_WORD.findall(parts[-1])]
-    return bool(words) and words[0] in READ_VERBS and not WRITE_VERBS.intersection(words)
+    return bool(words) and words[0] in READ_VERBS and READ_WORDS.issuperset(words)
 
 
 def holds(tool):
