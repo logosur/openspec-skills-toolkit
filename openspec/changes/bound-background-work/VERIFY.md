@@ -55,7 +55,7 @@ orders as the judge and not the code. Impossible ones are listed with the reason
 | Red before the code | output of the replays on `origin/main` | done: 78 run, 71 failed for their own reason, 7 passed |
 | Healthy work is left in peace | recorded real tasks that ended with a result inside their limit: at most 5 % of their approvals refused, and at most 5 % of the tasks told to a supervisor | pending |
 | Tests notice faults | 95 % of changed lines and branches run, 95 % of injected faults noticed; survivors listed | pending |
-| Nothing else broke | related suites, `validate-toolkit`, `privacy-check`, `behavior_check` | done: related suites green (985 tests), catalog tests 125 green, `validate-toolkit` 0 errors, `privacy-check` 0 findings, `behavior_check check` green with no waiver |
+| Nothing else broke | related suites, `validate-toolkit`, `privacy-check`, `behavior_check` | done: related suites green (986 tests), catalog tests 125 green, `validate-toolkit` 0 errors, `privacy-check` 0 findings, `behavior_check check` green with no waiver |
 | Full suite | the cloud, by the supervisor | pending |
 
 ## The orders, on a real machine

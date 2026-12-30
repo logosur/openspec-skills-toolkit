@@ -1003,6 +1003,17 @@ class FailingLookTest(ReplayBase):
         self.assertEqual((broken, other), ([1, 16, 31], [30]))
         self.assertIn('TASKOVERDUE local_a', text)
 
+    def test_the_turn_is_still_held_when_the_look_fails(self):
+        def scenario(w):
+            w.command('piece', 'python3 crawl.py').run()
+            w.run(30)
+
+            def broken(*args):
+                raise ValueError('registro roto')
+            w.reviews.look = broken
+            return w.stop()
+        self.assertIn('orden piece', self.replay(scenario))
+
     def test_r13_2_a_plain_folder(self):
         def scenario(w):
             plain = os.path.join(w.case.tmp, 'plain')
