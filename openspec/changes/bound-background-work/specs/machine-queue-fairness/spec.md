@@ -40,15 +40,30 @@ true, `QUEUESTALL` SHALL return.
 ### Requirement: A way out of the queue counts while it is true
 
 A `queue-exit` record SHALL be written, and SHALL go on counting, only while the program sees it: `cloud` while its run is queued or
-sent, `other-work` and `park` while the session that launched the job makes other progress (`bounded-background-work`, R8). When that
-session cannot be told, the record SHALL be refused with the reason.
+sent; `other-work` and `park` while the session that launched the job, or the one named with `--by`, gives other products
+(`bounded-background-work`, R8). Otherwise it SHALL be refused with the reason. A valid record SHALL also park the task.
 
 #### Scenario: Other work that nobody does
 - **GIVEN** a job whose session only answers reviews
 - **WHEN** `queue-exit --exit other-work` runs with a long reason
-- **THEN** it exits 2 and records nothing, and `QUEUESTALL` goes on
+- **THEN** it exits 2 and records nothing, and the signals go on
 
 #### Scenario: The other work stops
 - **GIVEN** an `other-work` record of a session that worked, and stopped 15 minutes ago
 - **WHEN** the watcher polls
-- **THEN** the record no longer counts and `QUEUESTALL` returns
+- **THEN** the record no longer counts and the signal returns
+
+#### Scenario: Another session works
+- **GIVEN** a queued job and another session of the project that writes files
+- **WHEN** `queue-exit --exit other-work --by <that session>` runs
+- **THEN** it is recorded and counts while that session goes on
+
+### Requirement: One signal for one job
+
+While `TASKOVERDUE` speaks of a queued job, `QUEUESTALL` SHALL NOT name it nor hold a turn for it. `QUEUESTALL` SHALL go on for the
+jobs that no live session answers for.
+
+#### Scenario: Told once
+- **GIVEN** a job queued for 70 minutes whose session is alive
+- **WHEN** the watcher polls
+- **THEN** one signal names it

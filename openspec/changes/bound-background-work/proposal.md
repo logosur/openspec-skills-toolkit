@@ -33,57 +33,60 @@ more than 60 and none for more than 120. Of 2,107 jobs of any other kind, 3 pass
 3. **The session that launched it answers first**; its supervisor hears at the limit, again and again until something changes.
 4. **An answer is compared with what the program measured.** Activity, new words and a place in a queue are not progress.
 5. **A case ends with an action the program sees.** Stopping something is not the end: what replaces it exists, or it is
-   written why nobody needs it.
-6. **Long legitimate work is left in peace**: nothing here stops a process, and work that advances can get more time.
+   written why nobody needs it. What was cut by a restart, or ended without a result, is a case too.
+6. **Trying again has a limit**: the third cut of the same work goes to the supervisor, whatever its age.
+7. **Long legitimate work is left in peace**: nothing here stops a process, and work that advances gets more time.
 
 ## Scope
 
-Included: the commands, helpers, waits, detached jobs and cloud runs that a live session has in the background; the reviews of
-the session; `TASKOVERDUE` for its supervisor; the turn of a supervisor with an open case; `queue-exit`; the idleness of a
-session that only answers; the supervisor's own tasks.
+Included: the helpers, commands, waits, detached jobs and cloud runs that a live session has in the background; the reviews of the
+session; `TASKOVERDUE` for its supervisor; the turn of a supervisor with an open case; `queue-exit`; the idleness of a session that only
+answers; the supervisor's own tasks; the record of how background work ended.
 
-Excluded, and covered by the inventory (change `supervision-inventory`): whatever is looked at from the timer of the machine
-and any notice to the owner; sessions that hang themselves; processes, containers and helpers without a live session; projects
-in reserve or in pause; the timer; cloud sessions and other machines; the listing of everything alive.
+Excluded, and sent to the inventory (change `supervision-inventory`): whatever is looked at from the timer of the machine and any notice
+to the owner; a session that does not advance as a whole; processes and containers without a live session; projects in reserve or in pause;
+the timer; cloud sessions and other machines; the listing of everything alive. Until that change is integrated and `on`, those cases stay
+open.
 
-Excluded, and nobody's yet: recovering a hung supervisor (`recover-hung-supervisor`, named by the inventory), and judging
-whether the result is the one that was ordered (`independent-acceptance`).
+Excluded, and nobody's yet: judging whether the result is the one that was ordered (`independent-acceptance`).
 
 ## Orders and where they are met
 
 | Case | Here | Elsewhere |
 |---|---|---|
-| O-01a, a task hangs | R1 to R9 | |
-| O-01b, a whole session hangs | R11, while it has something in hand | inventory |
-| O-01c, a process without a session | | inventory |
+| O-01a, a task hangs | R0 to R9, R15 | |
+| O-01b, a whole session hangs | not covered | inventory: told; recovered by nobody |
+| O-01c, a process without a session | not covered | inventory: told, with the command that ends it; not removed by itself |
 | O-01d, the case that was seen that night | | supervisor, by hand, with its record |
 | O-01e, seven days without finding one | | observation, by somebody else |
-| O-02a, who launched it answers | R3 | |
+| O-02a, who launched it answers | R3, R3b | |
 | O-02b, and the supervisor if it does not | R9 | |
-| O-02c, the supervisor fails too | R10 for its own tasks | inventory |
-| O-02d, the turn ended and the tasks go on | R3, R7 | inventory, when the session is dead |
-| O-03a, a loop that writes | R4, R5 | |
-| O-03b, c, a long good test beside a hung one | R2, R6 | |
-| O-03d, called a test and is not | R2 | |
-| O-03e, a false answer | R5, R8 | |
-| O-03f, queued work | R2, R9; a dead holder frees its slot by itself (`heavy-job`) | |
-| O-04a, d, what was left over | | inventory; observation |
-| O-04b, unsaved work | R7 | |
-| O-04c, the work of others | R14 | |
+| O-02c, the supervisor fails too | R10 for its own tasks | inventory: told; `recover-hung-supervisor`: recovered, not written yet |
+| O-02d, the turn ended and the tasks go on | R3b, R7c | inventory, when the session does not come back |
+| O-03a, a loop that writes | R4b, R5 | |
+| O-03b, c, a long good test beside a hung one | R2b, R6, R6b | |
+| O-03d, called a test and is not | R2c | |
+| O-03e, a false answer | R5, R7d, R8 | |
+| O-03f, queued work | R2c, R9b. A slot is freed when the whole tree of its holder ends (`heavy-job`); a leftover child that keeps it is named | inventory: the process |
+| O-04a, d, what was left over | | inventory: told; observation |
+| O-04b, unsaved work | R3c asks for it; nothing here stops anything | |
+| O-04c, the work of others | R1b, R14 | |
+
+Other machines and the removal of what is left over are covered by no change today.
 
 ## Reuse
 
-See `design.md`, "Reuse". Nothing comes from another repository.
+See `design.md`, "Reuse". Two ideas come from other repositories; none of their code does.
 
 ## Risks
 
 | Risk | Answer |
 |---|---|
 | Healthy long work interrupted | nothing is stopped; a limit of its own for tests; the share of real reviews that would be refused is measured (`VERIFY.md`) |
-| Work that advances silently looks still | said as "cannot be measured", and the supervisor can give it time |
+| Work that advances silently looks still | said as "unmeasured", and the supervisor can give it time (R6b) |
 | More wake-ups | one line per session and step; counted in the replays |
 | A supervisor locked in its turn | held a bounded number of times per step |
-| Two goals taken for one, or one for two | the rules of D1, with their cases; an error shows an age, it stops nothing |
+| Two goals taken for one, or one for two | the rules of D1, with their cases; an error shows a wrong age or leaves a case open; it stops nothing |
 
 ## Impact
 

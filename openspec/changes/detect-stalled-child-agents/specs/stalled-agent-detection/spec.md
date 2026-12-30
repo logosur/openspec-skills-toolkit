@@ -75,15 +75,14 @@ it end after `waits_stop_blocks_max` times. An error of the hook SHALL neither h
 
 ### Requirement: The supervisor is the backup
 
-The supervision watcher SHALL emit `REVIEWLATE <session>` when a session left a review unattended for
-`task_review_grace_min` more minutes, addressed to that session, once per due review, and `TASKREVIEW` for the supervisor's
-own tasks. Past the limit of the work, `TASKOVERDUE` takes its place (`bounded-background-work`, R9).
+The supervision watcher SHALL emit `TASKREVIEW` for the supervisor's own tasks, and `TASKOVERDUE` for a session that owes the answer of
+work past its limit (`bounded-background-work`, R9). A review that is late below the limit SHALL be asked of its session only.
 
 #### Scenario: Child that does not attend
 
-- **GIVEN** a review of a child session that has been due for 15 minutes
-- **WHEN** the supervisor's watcher polls twice
-- **THEN** one line names that session, and none appears if the review was recorded in time
+- **GIVEN** a review of a child session that was due at 15 minutes and that nobody answered
+- **WHEN** the supervisor's watcher polls until the limit of the task
+- **THEN** one line names that session at the limit, and none before
 
 ### Requirement: A session that only waits is signalled
 
