@@ -616,7 +616,7 @@ below it.
 A new message SHALL NOT remove or lower an open request unless his words say so, nor replace it unless both cannot be true
 (OL10). A complaint or a repetition SHALL open the request it speaks of, put it on top, below what he marked first (OL28),
 and make no other. A direct question SHALL be answered at once and move nothing. «Stop» SHALL stop what is being told, not
-the work, unless he stops everything or names what to leave.
+the work, unless he stops everything, says only that (OL35) or names what to leave.
 
 #### Scenario: The rest can wait
 - **GIVEN** four open requests, and a message that lowers all but one
@@ -1382,13 +1382,14 @@ answer SHALL count only once the transcript gives the message as his; until then
 - **THEN** in the first case one call is made, with the two sets, and the ledger takes its part; in the second none is made
 
 ### Requirement: OL35 Only his words stop everything and lift it
-By program alone, a phrase of the list SHALL stop everything only as a sentence of his that orders it: at its start, with
-nothing after it but its end or a comma, and not in a question. A phrase that also means another thing SHALL NOT be in the
-list. Any other words SHALL be left to the reading, and SHALL stop nothing until read. Once stopped, only later words of
-his SHALL lift it: a phrase to go on, by program, or a message that was read. No failure of a reading SHALL lift it.
+By program alone, everything SHALL stop at once with a whole message that is a stop phrase, or with a phrase of the list
+as a sentence that orders it: at its start, with nothing after it but its end or a comma, not in a question. Other words
+SHALL stop nothing until read. Only later words of his SHALL lift a stop: a phrase to go on, or a message once read. One
+made by a whole message SHALL also be lifted by its own reading, if that says he ordered no stop. No failed reading SHALL
+lift any.
 
 #### Scenario: For everything
-- **GIVEN** work under way, and messages in Spanish that say «para todo» or «para todas las sesiones» with the sense of «for», at the start, in the middle or as the whole answer to a question
+- **GIVEN** work under way, and longer messages in Spanish that say «para todo» or «para todas las sesiones» with the sense of «for», at the start or in the middle
 - **WHEN** they arrive, and their reading fails
 - **THEN** nothing is stopped by any of them; read, only one whose reading says that he stops everything does it
 
@@ -1401,3 +1402,13 @@ his SHALL lift it: a phrase to go on, by program, or a message that was read. No
 - **GIVEN** everything stopped, a later remark of his, and a session that takes every place and the calls of the hour, writes a text that spoils the answer, or ends the process of the reading
 - **WHEN** it tries to change, push, deploy or discard with a piece that names that remark
 - **THEN** the four are refused, and so are they after any time; one phrase of his to go on lets them through, with no call
+
+#### Scenario: Two words and nothing else
+- **GIVEN** work under way, no call possible, and a message that is only «para todo», «para todo ya», «para», «para ya», «para todas las sesiones», «stop» or one of the English ones, with any capitals, accents, spaces around or signs at its end
+- **WHEN** it arrives, and a session changes the product, pushes or deploys
+- **THEN** it is refused from the moment the message is in the transcript, and it still is after the reading fails, passes a limit or is ended; one phrase of his to go on lifts it
+
+#### Scenario: It was the answer to a question
+- **GIVEN** a session that asked him for which things, and his whole answer «para todo», that stopped everything
+- **WHEN** its reading ends well and says that he ordered no stop
+- **THEN** the stop is lifted and the line tells him so with his words; if it says that he did, or that it does not know, everything is still stopped
