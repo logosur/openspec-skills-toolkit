@@ -24,7 +24,8 @@ answered, and each answer started the clock again.
 | The `Stop` part of the hook ends at once when no task is alive, so nothing about a killed one can be asked | `hooks/task-review`, the test of `background_tasks` |
 
 Durations, from the history of the machine queue: of 3,074 finished tests and builds, 46 ran for more than 30 minutes, 12 for
-more than 60 and none for more than 120. Of 2,107 jobs of any other kind, 3 passed 30 minutes.
+more than 60 and none for more than 120. Of 2,107 jobs of any other kind in that queue, 3 passed 30 minutes; of the background commands
+in general many more do (design D15).
 
 ## Expected behaviour
 
