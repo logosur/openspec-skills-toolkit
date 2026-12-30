@@ -56,7 +56,7 @@ def call(model, task, data, timeout):
         return None, 0, 'cli missing'
     if timeout <= 0.2:
         return None, 0, 'out of time'
-    system, schema = prompts.TASKS[task]
+    system, schema = prompts.SWITCH_TASK if task == 'switch' else prompts.TASKS[task]
     env = {name: os.environ[name] for name in ENVIRONMENT if name in os.environ}
     token = secrets.token_hex(16)           # the hook leaves a call of the judge alone only with a fresh one, once
     mark = os.path.join(store.folder('judge-tokens'), token)

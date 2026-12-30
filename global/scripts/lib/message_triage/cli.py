@@ -113,10 +113,11 @@ def cmd_show(args, cfg):
             print(f'Razón: {one["reason"]}')
 
 
-def ordered(action, args):
-    """His words for this action, or '' from a terminal of his. Raises Refused (MT25)."""
+def ordered(action, args, cfg):
+    """(his words for this action, the mark to spend once it is done), ('', None) from a terminal of his. Raises
+    Refused (MT25)."""
     if switch.his_terminal(sys.stdin.isatty(), os.environ, switch.ancestors()):
-        return ''
+        return '', None
     sid = os.environ.get('CLAUDE_CODE_SESSION_ID', '')      # «there»: never a session named by hand
     transcript = None
     if sid and args.session in (None, sid):
@@ -124,37 +125,43 @@ def ordered(action, args):
         if not transcript:
             from supervisor import transcripts
             transcript = transcripts.session_files(sid, os.getcwd())[0]
-    words = switch.typed_order(transcript, action, sid)
+    words, mark = switch.his_order(cfg, transcript, action, sid)
     if not words:
         store.event('refused switch', action=action)
         raise Refused(f'`{action}` solo lo ordena él: en una terminal suya (gnome-terminal, konsole, ssh…), o con una frase '
-                      f'escrita por él en esta sesión en los últimos 20 minutos que nombre message-triage y esa acción.')
-    return words
+                      f'escrita por él en esta sesión en los últimos 20 minutos que nombre message-triage y esa acción; cada frase vale para un cambio.')
+    return words, (sid, mark)
+
+
+def done(action, words, mark):
+    switch.note(action, words)
+    if mark:
+        switch.spend(*mark)
 
 
 def cmd_off(args, cfg):
-    words = ordered('off', args)
+    words, mark = ordered('off', args, cfg)
     switch.put('enabled', False)
-    switch.note('off', words)
+    done('off', words, mark)
     print('message-triage apagado: desde el siguiente evento no juzga, no dice ni retiene nada.')
 
 
 def cmd_on(args, cfg):
-    words = ordered('on', args)
+    words, mark = ordered('on', args, cfg)
     switch.put('enabled', True)
-    switch.note('on', words)
+    done('on', words, mark)
     print('message-triage encendido.')
 
 
 def cmd_mode(args, cfg):
-    words = ordered(f'mode {args.value}', args)
+    words, mark = ordered(f'mode {args.value}', args, cfg)
     switch.put('mode', args.value)
-    switch.note(f'mode {args.value}', words)
+    done(f'mode {args.value}', words, mark)
     print(f'Modo: {args.value}.')
 
 
 def cmd_purge(args, cfg):
-    ordered('purge', args)
+    ordered('purge', args, cfg)
     switch.purge()
     print('Registros de message-triage borrados. Queda apagado aquí hasta `message-triage on` o el siguiente install.')
 

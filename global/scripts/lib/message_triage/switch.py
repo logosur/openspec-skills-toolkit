@@ -15,14 +15,20 @@ from supervisor import human_turns, shell_writes, util
 from . import acting, owner, source, store, texts
 
 FRESH_S = 20 * 60
+ARRIVALS = 'arrivals.json'
+READ = ('off', 'on', 'purge')      # the switches whose order the cheap reading is asked about
 MARK = 'MESSAGE_TRIAGE_JUDGE'
-NAME = re.compile(r'\bmessage[- ]triage\b')
-_N = r'message[- ]triage\b'
+_N = r'(?:message[- ]triage|triaje de mensajes)\b'
+NAME = re.compile(rf'\b{_N}')
 # the words that may stand between a verb and the name of the piece it governs
 _F = (r'(?:(?:el|la|los|las|de|del|the|of|a|su|experimento|experiment|pieza|piece|modulo|module|plugin|lo|config|'
-      r'configuracion|configuration|ajustes|settings|modo|mode)\s+)*')
-_OFF = r'(?:apaga|apagalo|apagar|desactiva|desactivalo|desactivar|disable|turn off|switch off)'
-_ON = r'(?:enciende|enciendelo|encender|activa|activalo|activar|enable|turn on|switch on)'
+      r'configuracion|configuration|ajustes|settings|modo|mode|ya|ahora|mismo|por|favor|del|todo|este|ese)\s+)*')
+_OFF = (r'(?:apaga|apagalo|apagar|apagues|desactiva|desactivalo|desactivar|desactives|quita|quitalo|quitar|quites|'
+        r'desconecta|desconectalo|desconectar|desconectes|paralo|parar|que pares|elimina|eliminalo|eliminar|elimines|'
+        r'disable|turn off|switch off)')
+_ON = r'(?:enciende|enciendelo|encender|enciendas|activa|activalo|activar|actives|enable|turn on|switch on)'
+# «para» is also «for»: an order only when it opens the sentence and nothing but the name follows it
+_STOP = rf'^(?:(?:oye|vale|venga|pues|y|ahora|por favor)\W+)*(?P<verb>para)\s+'
 _PURGE = r'(?:purga|purgalo|purgar|purge|borra (?:sus|los) registros|delete (?:its|the) records)'
 _SET = r'(?:pon|ponlo|poner|set|cambia|pasa|pasalo|deja|dejalo|activa|switch|put)'
 _OBSERVE = r'(?:(?:en |a |to |into )?(?:el )?(?:modo observe|observe mode|modo observacion|solo observar|solo observe)|' \
@@ -40,7 +46,8 @@ def _named(said):
 
 
 ACTIONS = {
-    'off': (_orders(_OFF), _named(r'off|apagalo|desactivalo'), rf'\b(?P<verb>turn|switch)\s+{_F}{_N}\s+off\b'),
+    'off': (_orders(_OFF), _named(r'off|apagalo|desactivalo'), rf'\b(?P<verb>turn|switch)\s+{_F}{_N}\s+off\b',
+            rf'{_STOP}{_F}{_N}(?=\s*(?:[.!;]|$| ya\b| por favor\b))'),
     'on': (_orders(_ON), _named(r'on|enciendelo|activalo'), rf'\b(?P<verb>turn|switch)\s+{_F}{_N}\s+on\b'),
     'mode observe': (_orders(_SET, rf'\s+{_OBSERVE}'), rf'\b(?P<verb>{_SET})\s+{_F}{_OBSERVE}\s+{_F}(?:en |for )?{_N}',
                      _named(_OBSERVE)),
@@ -151,15 +158,41 @@ def _digest(text):
     return hashlib.sha256(' '.join(text.split()).encode('utf-8', 'replace')).hexdigest()[:32]
 
 
+def _arrival(one):
+    return isinstance(one, list) and len(one) == 4 and isinstance(one[0], str) and isinstance(one[1], (int, float)) \
+        and (one[2] is None or isinstance(one[2], int)) and isinstance(one[3], bool)
+
+
 def _arrivals(now):
-    data = store.read_json(os.path.join(store.root(), 'arrivals.json'), {})
-    return {sid: [one for one in seen if one[1] >= now - FRESH_S]
-            for sid, seen in data.items() if isinstance(seen, list)} if isinstance(data, dict) else {}
+    """(the arrivals of the last 20 minutes by session, whether something there could not be read). What can be read is
+    kept: a damaged record blocks no order of his."""
+    path = os.path.join(store.root(), ARRIVALS)
+    data = store.read_json(path)
+    damaged = os.path.lexists(path) and not isinstance(data, dict)
+    out = {}
+    for sid, seen in (data.items() if isinstance(data, dict) else ()):
+        good = [one for one in seen if _arrival(one)] if isinstance(seen, list) else []
+        damaged = damaged or not isinstance(seen, list) or len(good) != len(seen)
+        fresh = [one for one in good if one[1] >= now - FRESH_S]
+        if fresh:
+            out[sid] = fresh
+    return out, damaged
+
+
+def _rewrite(change, now):
+    """Change the record of arrivals, rebuilding it from what can be read."""
+    store.folder()
+    with store.locked('arrivals'):
+        data, damaged = _arrivals(now)
+        if damaged:
+            store.event('error', where='arrivals', error='damaged')
+        change(data)
+        store.write_json(os.path.join(store.root(), ARRIVALS), data)
 
 
 def arrived(payload, now=None):
-    """Note that a message that names the piece reached the prompt hook: its mark and the time, no word of it. An order
-    is taken only from one of these, so a line written into the transcript orders nothing."""
+    """Note that a message that names the piece reached the prompt hook: its mark, the time and how long the transcript
+    was, no word of it. An order is taken only from one of these, so a line written into the transcript orders nothing."""
     sid, prompt = payload.get('session_id'), payload.get('prompt')
     if not sid or not isinstance(prompt, str) or not NAME.search(util.fold_text(prompt)):
         return
@@ -167,31 +200,92 @@ def arrived(payload, now=None):
     if child_skills.headless():
         return                                      # a run nobody talks to was not typed to
     now = now or time.time()
-    store.folder()
-    with store.locked('arrivals'):
-        data = {key: seen for key, seen in _arrivals(now).items() if seen}
-        data[sid] = (data.get(sid) or [])[-20:] + [[_digest(source.clean(prompt)), now]]
-        store.write_json(os.path.join(store.root(), 'arrivals.json'), data)
+    one = [_digest(source.clean(prompt)), now, source.size(payload.get('transcript_path')), False]
+    _rewrite(lambda data: data.__setitem__(sid, data.get(sid, [])[-20:] + [one]), now)
+
+
+def _typed(record, now):
+    """The words of a record that he typed in the last 20 minutes, else None."""
+    if not source.typed_by_him(record) or source.voice(record):
+        return None
+    if (util.parse_ts(record.get('timestamp') or '') or 0) < now - FRESH_S:
+        return None
+    return human_turns.strip_reminders(source.text_of(record))
+
+
+def latest(transcript, sid, now=None):
+    """(mark, spent, words, what he typed after it) of his newest message that names the piece, or None. It arrived as a
+    prompt of this session in the last 20 minutes and the transcript gives it as typed by him. It is looked for from where
+    the transcript ended when it arrived, however much was written since."""
+    now = now or time.time()
+    for mark, _, offset, spent in reversed(_arrivals(now)[0].get(sid) or []):
+        for record in reversed(source.tail(transcript, since=offset or 0)):     # no size then: there was none yet
+            said = _typed(record, now)
+            if said is None or _digest(said) != mark:
+                continue
+            at = util.parse_ts(record['timestamp'])
+            later = [source.without_pasted(text) for one in source.tail(transcript)
+                     if (util.parse_ts(one.get('timestamp') or '') or 0) > at
+                     for text in [_typed(one, now)] if text]
+            return mark, spent, source.without_pasted(said), later
+    return None
+
+
+def _short(text):
+    return ' '.join(text.split())[:200]
 
 
 def typed_order(transcript, action, sid, now=None):
-    """His message that orders `action`: it arrived as a prompt of this session in the last 20 minutes and the transcript
-    gives it as typed by him. Else ''."""
-    now = now or time.time()
-    seen = {one[0] for one in _arrivals(now).get(sid) or []}
-    for record in reversed(source.tail(transcript) if seen else []):
-        if not source.typed_by_him(record) or source.voice(record):
-            continue
-        stamp = util.parse_ts(record.get('timestamp') or '') or 0
-        if stamp < now - FRESH_S:
-            break
-        said = human_turns.strip_reminders(source.text_of(record))
-        if _digest(said) not in seen:
-            continue
-        text = source.without_pasted(said)
-        if names(text, action):
-            return ' '.join(text.split())[:200]
-    return ''
+    """His words when his newest message that names the piece orders `action`, by the words of the program, and no switch
+    has used it. Else ''."""
+    found = latest(transcript, sid, now)
+    if not found or found[1] or not names(found[2], action):
+        return ''
+    return _short(found[2])
+
+
+def _reading(cfg, sid, action, text, later):
+    """What the cheap reading makes of his message: True, False, or None with no answer. Only his own words go to it."""
+    try:
+        from . import judge, orders
+        data = {'action': action, 'message': text, 'later_messages': later[-3:]}
+        answer, _ = judge.ask(cfg, cfg['models'][0], 'switch', data, cfg['total_s'], orders.project_of(os.getcwd(), sid))
+        return answer['orders'] if answer else None
+    except Exception as exc:
+        store.failed('switch reading', exc)
+        return None
+
+
+def his_order(cfg, transcript, action, sid):
+    """(his words, the mark to spend once it is done) when he orders this switch, else ('', None). For the command, which
+    may wait: the reading of his message says, and the words of the program when it gives no answer."""
+    found = latest(transcript, sid)
+    if not found or found[1]:
+        return '', None
+    mark, _, text, later = found
+    orders = _reading(cfg, sid, action, text, later) if action in READ else None
+    if orders is None:
+        orders = names(text, action)
+    return (_short(text), mark) if orders else ('', None)
+
+
+def spend(sid, mark):
+    """One order opens one switch (MT25)."""
+    now = time.time()
+
+    def used(data):
+        for one in data.get(sid) or []:
+            if one[0] == mark:
+                one[3] = True
+    _rewrite(used, now)
+
+
+def unspent(transcript, sid):
+    """True while a message of his that names the piece waits for its command: the command reads it."""
+    found = latest(transcript, sid)
+    return bool(found) and not found[1]
+
+
 def ancestors(pid=None):
     """The command lines of the processes this one hangs from."""
     out, pid = [], pid or os.getppid()
@@ -266,7 +360,8 @@ def guard(payload, cfg):
             if action == 'hook':
                 store.event('refused switch', action=action)
                 return f'{texts.HEAD} el hook de message-triage solo lo ejecuta la app.'
-            if not typed_order(transcript, action, sid):
+            by_command = action in READ and not _INTERNALS.search(command)
+            if not (unspent(transcript, sid) if by_command else typed_order(transcript, action, sid)):
                 store.event('refused switch', action=action)
                 return f'{texts.HEAD} `{action}` solo lo ordena él, con una frase escrita que lo nombre.'
         paths = shell_writes.changes(command, payload.get('cwd')).paths

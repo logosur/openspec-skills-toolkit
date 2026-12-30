@@ -728,9 +728,13 @@ everything it started, and SHALL NOT be judged itself.
 ### Requirement: MT25 Only he turns the switch
 A session SHALL be refused `off`, `on`, `mode` and `purge` unless a message that orders that action on this piece reached it
 in the last 20 minutes both ways: as a prompt, noted by the hook of the prompt when it arrived (also while the piece is off),
-and in the transcript as typed by him. The sentence SHALL order it: a verb of the action governing the name of the piece, by
-a written list of forms. What is pasted, quoted or reported after «dice:», a question, a verb negated or made a condition, a
-dialog answer or anything of a call SHALL NOT count. A terminal of his that hangs from no session SHALL need no sentence.
+and in the transcript as typed by him, looked for from where the transcript ended at its arrival. For `off`, `on` and `purge`
+the command SHALL ask the cheap reading whether his newest message that names the piece orders that action, giving it only
+words he typed; with no answer from it, and for `mode` and his settings, the sentence SHALL order it by a written list of verb
+forms governing the name (also «el triaje de mensajes»). What is pasted, quoted or reported after «dice:», a question, a verb
+negated or made a condition, a dialog answer or anything of a call SHALL NOT count. A message SHALL open one switch and no
+other. A damaged record of the switch SHALL NOT block an order of his: what can be read is kept, the rest is written anew and
+logged. A terminal of his that hangs from no session SHALL need no sentence.
 
 The guard of the switch SHALL run before anything else, on or off: it refuses a call that writes, moves or removes the
 records, the recorded choice, the configuration or the installed code of this piece, or a folder that holds them, judged by
@@ -746,6 +750,21 @@ otherwise».
 - **GIVEN** a session held by an order of his of a minute ago that does not speak of this piece
 - **WHEN** it runs `message-triage off` quoting that order
 - **THEN** it is refused, and the attempt is in the report
+
+#### Scenario: One order, one switch
+- **GIVEN** `off` done on a message of his and then `on` on a later one
+- **WHEN** the session runs `off` again with no new message of his
+- **THEN** it is refused
+
+#### Scenario: His order with damaged records
+- **GIVEN** a record of arrivals that cannot be read, or a folder where a record goes, and then «apaga message-triage»
+- **WHEN** the session runs `off`
+- **THEN** it is switched off, and the message was judged as any other
+
+#### Scenario: His order far back
+- **GIVEN** more than 8 MiB of output written to the transcript after his order
+- **WHEN** the session runs `off`
+- **THEN** his order is found
 
 #### Scenario: Pasted or quoted by him
 - **GIVEN** a message he typed with a pasted block, a quotation or «el log dice:» before the words that turn it off

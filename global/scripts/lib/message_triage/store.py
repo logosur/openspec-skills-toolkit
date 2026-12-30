@@ -54,6 +54,9 @@ def read_json(path, default=None):
 
 
 def write_json(path, data):
+    if os.path.isdir(path):             # damaged: put it aside and write anew
+        with contextlib.suppress(OSError):
+            os.rename(path, f'{path}.{time.time_ns()}.damaged')
     tmp = f'{path}.{os.getpid()}.tmp'
     with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), 'w', encoding='utf-8') as fh:
         json.dump(data, fh, ensure_ascii=False)

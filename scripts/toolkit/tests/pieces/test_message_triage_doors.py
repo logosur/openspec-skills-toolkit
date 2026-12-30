@@ -214,6 +214,104 @@ class Switching(Door):
                 modules._on_removal({'on_removal': rule}, 'x')
 
 
+class HisOrder(Door):
+    """MT25: his order to switch it goes through, in his words, whatever state its records are in, and only once."""
+
+    def off(self):
+        return self.command('off').returncode
+
+    def readings(self):
+        return [call for call in self.calls() if call['stdin'].split('\n', 1)[0] == 'switch']
+
+    def test_a_damaged_record_of_arrivals_blocks_no_order(self):
+        for damaged in ('{"cli-b":[1]}', '{"cli-a":[["x","y"]]}', '[1]', '{', ''):
+            with self.subTest(damaged=damaged):
+                self.settings(enabled=True, mode='act')
+                self.write(self.state('arrivals.json'), damaged)
+                self.his('apaga message-triage', pid=f'p{len(damaged)}')
+                self.assertTrue(self.messages())
+                self.assertEqual(self.off(), 0)
+                self.assertFalse(self.config_now()['enabled'])
+        self.assertIn('arrivals', self.log())
+
+    def test_a_directory_where_a_record_of_the_switch_goes_blocks_no_order(self):
+        self.quiet()
+        for name in ('arrivals.json', 'switch.json'):
+            if os.path.exists(self.state(name)):
+                os.remove(self.state(name))
+            os.makedirs(self.state(name))
+        self.his('apaga message-triage', pid='p1')
+        self.assertEqual(self.off(), 0)
+        self.assertFalse(self.config_now()['enabled'])
+
+    def test_it_is_found_after_much_tool_output(self):
+        self.his('apaga message-triage', pid='p1')
+        output = {'type': 'user', 'toolUseResult': 'x', 'message': {'role': 'user', 'content': [
+            {'type': 'tool_result', 'tool_use_id': 't', 'content': 'x' * (1 << 20)}]}}
+        for _ in range(10):
+            self.record(output)
+        self.assertEqual(self.off(), 0)
+
+    def test_an_order_is_spent_by_the_switch_it_opens(self):
+        self.his('apaga message-triage', pid='p1')
+        self.assertEqual(self.off(), 0)
+        self.his('activa message-triage', pid='p2')
+        self.assertEqual(self.command('on').returncode, 0)
+        self.assertEqual(self.off(), 1)
+        self.assertTrue(self.config_now()['enabled'])
+        self.his('apaga message-triage', pid='p3')
+        self.assertEqual(self.off(), 0)
+
+    def test_his_plain_wordings_when_the_reading_fails(self):
+        sys.path.insert(0, str(base.GLOBAL / 'scripts/lib'))
+        try:
+            from message_triage import switch
+        finally:
+            sys.path.pop(0)
+        for text in ('apaga ya el message-triage', 'quiero que apagues message-triage', 'quita message-triage',
+                     'desconecta message-triage', 'para message-triage', 'oye, para ya el message-triage',
+                     'apaga el triaje de mensajes', 'quiero que desactives el triaje de mensajes',
+                     'elimina message-triage', 'por favor apaga ya mismo message-triage'):
+            with self.subTest(text=text):
+                self.assertTrue(switch.names(text, 'off'))
+        for text in ('esto es para message-triage', 'para message-triage, cambia el README', 'no quiero que apagues '
+                     'message-triage', 'los 38 pares de message-triage', 'no quites message-triage',
+                     'quita el log de message-triage'):
+            with self.subTest(text=text):
+                self.assertFalse(switch.names(text, 'off'))
+        for text in ('enciende el triaje de mensajes', 'quiero que actives message-triage'):
+            with self.subTest(text=text):
+                self.assertTrue(switch.names(text, 'on'))
+
+    def test_the_reading_of_his_message_says_whether_he_orders_it(self):
+        self.settings(enabled=True, mode='act')
+        self.judge_says(switch={'orders': True})
+        self.answered('a line of the session that the reading must not get')
+        self.his('ya no quiero el triaje de mensajes, fuera', pid='p1')
+        self.assertIsNone(self.shell('~/.claude/scripts/message-triage off'))
+        self.assertEqual(self.off(), 0)
+        sent = self.readings()[-1]['stdin']
+        self.assertIn('ya no quiero el triaje de mensajes, fuera', sent)
+        self.assertNotIn('a line of the session', sent)
+
+    def test_a_reading_that_says_no_refuses(self):
+        self.judge_says(switch={'orders': False})
+        self.his('apaga message-triage', pid='p1')
+        self.assertEqual(self.off(), 1)
+        self.assertTrue(self.config_now()['enabled'])
+
+    def test_a_reading_that_fails_leaves_the_words_of_the_program(self):
+        self.his('apaga ya el message-triage', pid='p1')
+        self.judge_says(mode='nologin')
+        self.assertEqual(self.off(), 0)
+
+    def test_no_message_of_his_that_names_it_asks_no_reading(self):
+        self.judge_says(switch={'orders': True})
+        self.human('apaga message-triage', 'p9')            # no prompt hook ever saw it arrive
+        self.assertEqual(self.off(), 1)
+        self.assertEqual(self.readings(), [])
+
+
 class Votes(base.Voting):
     """MT29: a vote is of an agent that was started."""
 

@@ -176,10 +176,16 @@ note of the call in the raw record, before `typed_since` takes it out (F7). If a
 sentence he says by voice would count: it would still be his, and task 1.1 looks at it.
 
 A sentence is taken only from a message that both arrived as a prompt (the hook notes a mark of each one that names the
-piece: its hash, the session and the time, no word) and stands in the transcript as typed: a line a program writes into the
+piece: its hash, the session, the time, the size of the transcript and whether a switch used it, no word) and stands in the transcript as typed: a line a program writes into the
 transcript never arrived. The sentence is read by its grammar, not by two words in it: a verb of the action governs the name,
 quotations, reported speech, questions, negated or conditional verbs are dropped. A list of forms is not the whole of a
 language: a form it lacks is refused, and the way out is his terminal or plainer words.
+
+His order must always work, so the program's grammar is not the judge of his wording. The command is not a hook and may
+wait: it asks the cheap reading (task `switch`, only words he typed, counted and bounded like the other calls, outside the
+measure) about his newest message that names the piece, and falls back to the written list of verbs when it gets no answer.
+The guard therefore lets `off`, `on` and `purge` reach the command while such a message is unused, and the command decides.
+Residual: a retraction that does not name the piece is seen by the reading and not by the fallback list.
 
 **The choice is recorded apart.** A shell cannot be fully read, so refusing the writes that show is not enough. His last
 choice is in `~/.claude/state/message-triage-switch.json`, written by `on`, `off` and `mode` (and, the first time, from the

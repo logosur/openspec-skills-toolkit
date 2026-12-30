@@ -52,9 +52,12 @@ def main():
                                                          'permissionDecisionReason': reason}}))
                 return
         if event == 'UserPromptSubmit' and not payload.get('agent_id') \
-                and 'triage' in str(payload.get('prompt')).lower():
-            from message_triage import switch
-            switch.arrived(payload)
+                and any(part in str(payload.get('prompt')).lower() for part in ('triage', 'triaje')):
+            from message_triage import store, switch
+            try:
+                switch.arrived(payload)
+            except Exception as exc:            # the message is still judged
+                store.failed('arrivals', exc)
         told = owner.tell(differs, payload) if differs else ''
         out = None
         if cfg['enabled']:

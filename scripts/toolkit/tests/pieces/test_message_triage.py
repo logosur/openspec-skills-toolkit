@@ -261,6 +261,8 @@ elif 'compare' in text.split('\n', 1)[0]:
     answer = plan.get('compare_' + model, {'differences': []})
 elif 'settle' in text.split('\n', 1)[0]:
     answer = plan.get('settle', {'differs': False, 'why': ''})
+elif text.split('\n', 1)[0] == 'switch':
+    answer = plan.get('switch')          # None is no usable answer: the program's own words decide then
 else:
     answer = plan.get(model)
     if isinstance(answer, list):
