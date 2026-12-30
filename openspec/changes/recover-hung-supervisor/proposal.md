@@ -1,0 +1,71 @@
+# Recover a hung supervisor
+
+## Why
+
+A supervisor can hang in the middle of a turn: its process lives, it says *busy*, and it gives no step. It cannot notice that
+by itself. Today nothing outside does anything either: the task that wakes supervisors leaves out everyone who says *busy*,
+and the timer takes the silence for a long turn. Its project stands still until the owner looks.
+
+The change `supervision-inventory` finds that supervisor and says so. This one brings it back.
+
+## Current behaviour
+
+Line numbers are those of `235debaa`, under `global/scripts/lib/supervisor/`. F = FACT, read in the code or measured.
+
+| # | Label | What happens today | Evidence |
+|---|---|---|---|
+| E1 | F | The waking task prints `BUSY … not woken` for a supervisor whose process says *busy*, however long it has said so | `revival.py:198`, `cmd_revive` |
+| E2 | F | The timer treats a supervisor as busy when its transcript, or that of any helper, was written within its window | `watchdog.py`, `stale_reason` |
+| E3 | F | A message does not reach it: a session in a turn reads it after the running tool call, which never ends | the application, design D2 |
+| E4 | F | No gate looks at whether the one who integrates, deploys or writes to sessions still holds the post | `work_gate.py`, `lock.py:206-223`; the installed deploy gate |
+| E5 | F | The interruption that a stop leaves in the transcript is taken for the owner writing there | `human_turns.human_input`; 91 records of 40 days, none with an author mark |
+
+## Expected behaviour
+
+From a last step at minute 0: found at 14, looked at and stopped by 30, seen to move by 42 and to give a result by 57. If any of that
+fails, the owner knows it before minute 60, and again until he acknowledges it. Nobody is stopped only for being silent, and
+a legitimate test, merge or deploy is never cut.
+
+## What Changes
+
+- **An examination before any act.** A closed list of findings, each with its evidence. It is done again in the second before
+  the stop, and a new step ends it.
+- **A stop and an exact message**, by the task that already wakes supervisors. The same session goes on: there are never two.
+- **Six written steps.** Each is on disk before the next begins, so a recovery that dies halfway is taken up, not repeated.
+- **Proof by results.** Neither the answer of the application nor what the supervisor says closes it.
+- **A budget that alarms.** One attempt at a time, at most three in 24 hours for a project. Beyond that nothing is stopped,
+  looking goes on and the owner is told.
+- **What was running is not lost.** It is saved before the stop and named in the message.
+- **Whoever lost the post does not act for it.** A replaced supervisor, and a helper left behind by a recovery, keep their work
+  and do not integrate, deploy or write to sessions.
+- **A switch of its own**, `recovery.mode`: `off`, `look` (shipped), `on`.
+
+## Scope
+
+| Out | Where, or why |
+|---|---|
+| Finding that a supervisor is hung, its limits, telling the owner again and the acknowledgement | `supervision-inventory` (its D7, D8 and D10) |
+| A dead supervisor, one at rest with its turn cut, one paused for the usage limit | `revive`, unchanged |
+| A hung session that is not a supervisor | its supervisor, which can already stop it |
+| A supervision without its session (`vacant`) | the owner: no session can be opened without a person (design D2) |
+| Provoking the failure on a working installation | somebody who is not the author, with the plan of `VERIFY.md` |
+
+No process is killed. No hook, permission or approval is relaxed.
+
+## Impact
+
+- New specs `supervisor-recovery` and `supervision-held-post`.
+- New package `global/scripts/lib/supervisor/recovery/`; one call each in `revival.py`, `watchdog.py` and `human_turns.py`;
+  `lock.py` (`reclaim` remembers whom it replaced); the command `supervisor-lock recover`; the key `recovery` of
+  `global/config/supervision.json`; a check in `global/hooks/supervised-skills-gate`; the text of the task
+  `reanimar-supervisoras`; the supervision skill; behaviour contracts.
+- Integrated after `supervision-inventory`. Without it there is no row to act on, and this change does nothing and says so.
+
+## Accepted when
+
+1. A hung supervisor, provoked by somebody who is not the author in a project made for it, gives results again before minute 60
+   with nobody helping.
+2. The same with a hung session under it: both are solved before minute 60.
+3. A supervisor with a test, a merge or a deploy that works is not stopped.
+4. A recovery that fails, stays unknown or runs out of budget reaches the owner before minute 60.
+5. Everything that was running before the stop is accounted for after it.
