@@ -9,11 +9,13 @@ import glob
 import json
 import os
 import re
+import shutil
 import socket
 import subprocess
 import sys
 import threading
 import time
+from unittest import mock
 from datetime import datetime, timezone
 
 from scripts.toolkit.tests.pieces import test_supervisor_lock as tsl
@@ -404,6 +406,15 @@ LIBRARY = os.path.join(os.path.dirname(tsl.ENTRY), 'lib')
 BOOTSTRAP = """import runpy, sys
 load = runpy.run_path({entry!r}, run_name='loaded')['_module']   # the package the command will run
 census, conditions, machine_queue, providers = load('census'), load('conditions'), load('machine_queue'), load('providers')
+detectors = load('detectors')
+def break_detector(name, reached):
+    real = detectors.Round.run
+    def run(self, asked, detect, default=None):
+        if asked == name:
+            open(reached, 'w').close()
+            detect = failing
+        return real(self, asked, detect, default)
+    detectors.Round.run = run
 def failing(*args, **kwargs):
     raise {error}('words of a conversation')
 calls = []
@@ -491,6 +502,114 @@ class FailureTest(WatchBase):
         self.session('local_a', [said(1)])
         got = self.watch('--all-idle-after', '1', owner=None, timeout='8')
         self.assertRegex('|'.join(got), r'^ALLIDLE \d+s\|WATCHFAIL allidle ValueError$')
+
+
+    def test_five_sessions_that_fail_the_same_way_are_one_line(self):
+        self.break_with('conditions.mode_line = failing')
+        for name in 'abcde':
+            self.session('local_' + name)
+        self.assertEqual(self.watch(owner=None, guard=True), ['WATCHFAIL mode ValueError'])
+
+    def test_a_log_that_cannot_be_written_does_not_stop_the_line(self):
+        self.break_with('conditions.mode_line = failing')
+        self.session('local_a')
+        os.makedirs(os.path.join(self.state, 'wait-errors.log'))
+        self.assertEqual(self.watch(owner=None, guard=True), ['WATCHFAIL mode ValueError'])
+
+    def test_a_questions_queue_that_raises_is_named_by_both_who_read_it(self):
+        self.break_with('providers.ask_queue_module = failing')
+        self.take_lock()
+        self.session('local_sup', [said(10)])
+        got = self.watch(guard=True)
+        self.assertIn('WATCHFAIL askdue ValueError', got)
+        self.assertIn('WATCHFAIL answered ValueError', got)
+
+    def test_nothing_optional_installed_is_no_failure(self):
+        nowhere = os.path.join(self.tmp, 'not-installed')
+        self.env.update({name: nowhere for name in (
+            'SUPERVISOR_HEAVY_JOB', 'SUPERVISOR_HANDOFF_GUARD', 'SUPERVISOR_CLOUD_TESTS', 'SUPERVISOR_ASK_QUEUE',
+            'SUPERVISOR_FALLBACK_MODE', 'SUPERVISOR_PROJECT_PAUSE', 'SUPERVISOR_USAGE_WATCH')})
+        self.take_lock()
+        self.session('local_sup', [said(10)])
+        self.session('local_a', [typed(900), said(800)])
+        for guard in (False, True):
+            got = self.watch(guard=guard)
+            self.assertFalse([line for line in got if line.startswith('WATCHFAIL')], got)
+
+
+class EveryDetectorTest(WatchBase):
+    """Each row of the table broken in turn: the others are heard, and the broken one is named."""
+
+    # `clock` writes TIMEOUT itself: there is nothing to run by itself
+    NOT_REACHED = {'clock'}
+
+    def launcher(self):
+        path = os.path.join(self.tmp, 'broken.py')
+        with open(path, 'w') as fh:
+            fh.write(BOOTSTRAP.format(entry=tsl.ENTRY, error='ValueError',
+                                      patch=f'break_detector({self.name!r}, {self.reached!r})'))
+        return [path]
+
+    def test_one_broken_detector_leaves_the_others_heard(self):
+        sys.path.insert(0, LIBRARY)
+        self.addCleanup(sys.path.remove, LIBRARY)
+        from supervisor import signals
+        self.take_lock()
+        self.session('local_sup', [said(10)])
+        self.session('local_w', [typed(900), called(800, 'AskUserQuestion')], permissionMode='default')
+        self.session('local_h', [typed(900), said(800, HANDING_BACK)])
+        self.session('local_i', [typed(900), said(800)])
+        missed = set()
+        for self.name in signals.DETECTORS:
+            with self.subTest(self.name):
+                shutil.rmtree(os.path.join(self.state, 'announced'), ignore_errors=True)
+                self.reached = os.path.join(self.tmp, 'reached-' + self.name)
+                got = self.watch('--waiting-after', '10', '--away-after', '600', '--beat-every', '0',
+                                 guard=self.name in ('backlog', 'idle'))
+                if not os.path.exists(self.reached):
+                    missed.add(self.name)
+                    continue
+                self.assertIn(f'WATCHFAIL {self.name} ValueError', got)
+                if self.name != 'census':
+                    heard = 'WAITING local_w ' if self.name == 'mode' else 'MODE local_w'
+                    self.assertTrue([line for line in got if line.startswith(heard)], got)
+        self.assertEqual(missed, self.NOT_REACHED)
+
+
+class NotPrintedTest(tsl.unittest.TestCase):
+    def test_a_line_filtered_on_guard_is_not_told(self):
+        sys.path.insert(0, LIBRARY)
+        self.addCleanup(sys.path.remove, LIBRARY)
+        from supervisor import detectors, signals, told
+        saved = []
+
+        def saying(line):
+            def detect():
+                told.after(lambda: saved.append(line))
+                return [line]
+            return detect
+        woken, filtered = 'CUT local_a', 'TURN local_b'
+        self.assertIn(woken.split()[0], signals.GUARD_EVENTS)
+        self.assertNotIn(filtered.split()[0], signals.GUARD_EVENTS)
+        with mock.patch.dict(signals.DETECTORS, {'made_up': ('TURN',)}), \
+                mock.patch.object(told, 'standing_path', lambda key: os.devnull):
+            rnd = detectors.Round('demo')
+            rnd.add('cuts', saying(woken))
+            rnd.add('made_up', saying(filtered))
+            events = rnd.finish()
+            rnd.printed([e for e in events if e.split()[0] in signals.GUARD_EVENTS])
+        self.assertEqual(saved, [woken])
+
+
+class QuietProjectTest(WatchBase):
+    def test_two_re_arms_before_the_threshold_do_not_restart_the_quiet_time(self):
+        self.session('local_a', [typed(1000), said(900)])
+        started = time.monotonic()
+        for _ in range(2):
+            self.assertEqual(self.watch('--all-idle-after', '6', owner=None), ['TIMEOUT 1.5s'])
+        got = self.watch('--all-idle-after', '6', owner=None, timeout='20')
+        self.assertRegex('|'.join(got), r'^ALLIDLE \d+s$')
+        self.assertLess(time.monotonic() - started, 12)
 
 
 class SignalTableTest(tsl.unittest.TestCase):

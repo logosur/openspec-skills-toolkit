@@ -128,6 +128,13 @@ class WatcherTest(StallBase):
             ''' % (rows,))
         self.assertEqual(said, [1, 1, 0])
 
+    def test_a_thread_seen_at_work_by_one_poll_is_told_when_it_stops(self):
+        self.main_transcript([(1, None, 'Edit', {'file_path': '/x/a.py'})])
+        self.running(101, POLL, age=60)
+        self.assertEqual(self.poll(), [])
+        self.main_transcript(self.waiting(20))
+        self.assertIn('WAITLOOP local_a main', self.poll(16)[0])
+
     def test_the_agents_listing_gives_the_last_progress(self):
         self.agent('waits', self.waiting(20))
         self.agent('writes', [(5, 0.1, 'Write', {'file_path': '/x/b.py'}), (0.5, None, 'Read', {'file_path': '/x'})])
