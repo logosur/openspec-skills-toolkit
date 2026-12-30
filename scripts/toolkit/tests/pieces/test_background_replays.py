@@ -1,21 +1,55 @@
-"""Background work that went on for hours, replayed minute by minute on a simulated clock: the queue and the dead waits of
-5 December, the chained waits of 22 December and the night of 29 December, and the four rules that end them. Each test
-says at which minute each party hears about it."""
+"""Background work on a simulated clock: three real nights replayed minute by minute, then one test for each scenario of
+`openspec/changes/bound-background-work/specs/bounded-background-work/spec.md`, named after it. Each one says at which
+minute each party hears about the work, and what an answer gets."""
 import json
+import os
 
 from scripts.toolkit.tests.pieces.background_world import WORDS, simulate
 from scripts.toolkit.tests.pieces.test_supervisor_stalls import StallBase
 from scripts.toolkit.tests.pieces.test_supervisor_waits import RUN_ID
 
 MEANWHILE = 'la sesión adelanta otras tareas mientras espera su turno'
+UNNEEDED = 'la pantalla que capturaba se retiró del menú'
+OLD_RUN = '20261101-101500-aaaa'
+
+
+def sentence(n):
+    """A review with words never used before: its form is always right."""
+    a, b = WORDS[n % len(WORDS)], WORDS[(n * 7 + 3) % len(WORDS)]
+    return f'la batería de capturas sigue con {a} y {b}', f'leí su salida y la cola: {b} después de {a}'
 
 
 def answer(w, task, *extra, verdict='correcto', session='cli-a', by=None):
-    """A review with a sentence never used before: its form is always right."""
-    n = len(w.done)
-    a, b = WORDS[n % len(WORDS)], WORDS[(n * 7 + 3) % len(WORDS)]
-    return w.review(task, f'la batería de capturas sigue con {a} y {b}', f'leí su salida y la cola: {b} después de {a}', verdict,
-                    session, 'yes', *extra, by=by)
+    doing, did = sentence(len(w.done))
+    return w.review(task, doing, did, verdict, session, 'yes', *extra, by=by)
+
+
+def answering(w, *tasks, verdict='correcto', **kw):
+    """The session records an answer about each of `tasks` that a notice names."""
+    def child(text):
+        for task in tasks:
+            if f'orden {task} ' in text or f'ayudante {task} ' in text or f'orden {task}:' in text:
+                answer(w, task, verdict=verdict, **kw)
+    w.child = child
+    return child
+
+
+def codes(w):
+    return [code for *_, code, _ in w.done]
+
+
+def refused(result):
+    """Refused by the rules, not because the program does not know the option."""
+    return result[0] == 2 and 'unrecognized' not in result[1] and 'invalid choice' not in result[1]
+
+
+def killed(work):
+    work.end(notify=True, code=143)
+
+
+def writes(w, helper, minute, folder='docs'):
+    """A helper writes something new."""
+    w.call(helper, 'Write', {'file_path': f'/x/{folder}/{minute}.md', 'content': f'{WORDS[minute % len(WORDS)]} {minute}'})
 
 
 class ReplayBase(StallBase):
@@ -23,11 +57,12 @@ class ReplayBase(StallBase):
         return simulate(self, scenario, *args)
 
 
+# ---------------------------------------------------------------- the three nights
+
 def night(w, supervisor=None, until=234):
-    """234 minutes: a first half that advances for 15, 210 in the queue, and a second half. The session has nothing else
-    to do and answers every question."""
+    """A screenshot battery that advances for 15 minutes, waits 210 in the queue and goes on. The session has nothing
+    else to do and answers every question."""
     battery = w.command('battery', 'bash capture_all.sh', 'screenshots').run()
-    idle = {}
 
     def script(minute):
         if minute < 15 or minute >= 225:
@@ -37,23 +72,23 @@ def night(w, supervisor=None, until=234):
         elif minute == 15:
             battery.rest()
             battery.queue()
-        idle[minute] = w.idle() if minute % 30 == 20 else None
-    w.child = lambda _: answer(w, 'battery')
+    answering(w, 'battery')
     w.sup = supervisor and (lambda lines: supervisor(w, battery))
     w.say('cli-a', 'lanzada; espero')
     w.run(until, script)
     return {'session': w.told('session'), 'supervisor': w.told('supervisor', 'TASKOVERDUE local_a'), 'done': w.done,
-            'log': w.log, 'idle': idle}
+            'log': w.log}
 
 
 class December29Test(ReplayBase):
-    def test_the_supervisor_hears_at_thirty_and_every_fifteen_until_it_ends(self):
+    def test_the_supervisor_hears_at_the_limit_and_every_fifteen_until_it_ends(self):
         out = self.replay(night)
         self.assertEqual(out['session'], list(range(15, 234, 15)))
-        self.assertEqual(out['supervisor'], list(range(30, 234, 15)))
+        # approved at 15 with progress: the limit is then 45
+        self.assertEqual(out['supervisor'], list(range(45, 234, 15)))
         self.assertEqual([m for m, _, code, _ in out['done'] if not code], [15], 'approved past its limit')
         first = next(t for _, who, t in out['log'] if who == 'supervisor')
-        self.assertIn('30 min', first)
+        self.assertIn('45 min', first)
         self.assertIn('cola', first)
 
     def test_a_false_exit_is_refused_and_silences_nothing(self):
@@ -61,67 +96,58 @@ class December29Test(ReplayBase):
             w.done.append((w.minute, 'exit') + w.exit_queue(battery, 'other-work', MEANWHILE))
         out = self.replay(night, claims, 100)
         self.assertEqual({code for _, what, code, _ in out['done'] if what == 'exit'}, {2})
-        self.assertEqual(out['supervisor'], [30, 45, 60, 75, 90])
-
-    def test_answering_reviews_is_not_activity(self):
-        self.assertEqual({m: i for m, i in self.replay(night, None, 120)['idle'].items() if i is not None},
-                         {20: 20, 50: 50, 80: 80, 110: 110})
+        self.assertEqual(out['supervisor'], [45, 60, 75, 90])
 
     def test_the_turn_of_the_supervisor_is_held_twice_for_each_step(self):
         def scenario(w):
-            night(w, None, 30)
-            from supervisor import bounded
-            owner = dict(w.project, project='demo')
-            first = [bounded.stop_block(owner, 'local_sup') for _ in range(3)]
-            w.run(45, None, range(31, 46))
-            return first, bounded.stop_block(owner, 'local_sup')
+            night(w, None, 45)
+            first = [w.stop() for _ in range(3)]
+            w.run(60, None, range(46, 61))
+            return first, w.stop()
         first, later = self.replay(scenario)
-        self.assertEqual([bool(x) for x in first], [True, True, False])
-        self.assertIn('battery', first[0])
-        self.assertTrue(later)
+        self.assertEqual(['orden battery' in x for x in first], [True, True, False], first)
+        self.assertIn('orden battery', later)
 
     def test_moved_to_the_cloud_it_is_over(self):
         def moves(w, battery):
-            w.cloud('sent')
-            answer(w, 'battery', '--exit', 'cloud', '--run', RUN_ID, verdict='atascada')
-            w.moved = battery
+            if not w.moved:
+                killed(battery)
+                w.cloud('sent')
+                w.moved = w.case_exit('battery', '--exit', 'replaced', '--by', RUN_ID)
 
         def scenario(w):
             w.moved = None
-            out = night(w, moves, 32)
-            if w.moved:
-                w.moved.end(notify=True)
-            w.run(90, None, range(33, 91))
-            return out, w.told('supervisor')
-        out, told = self.replay(scenario)
-        self.assertEqual((out['done'][-1][2], told), (0, [30]), out['done'])
+            out = night(w, moves, 72)
+            return w.moved, out['supervisor']
+        moved, told = self.replay(scenario)
+        self.assertEqual((moved and moved[0], told), (0, [45]), moved)
 
 
 class December5Test(ReplayBase):
     """Loops that waited over 200 minutes for something that had ended, and waits on jobs still in the queue."""
 
-    def told(self, command, prepare=lambda w: None):
+    def night_of(self, command, prepare=lambda w: None):
         def scenario(w):
             prepare(w)
             w.command('loop', command, ['sleep', '60']).run()
-            w.child = lambda _: answer(w, 'loop')
+            answering(w, 'loop')
             w.say('cli-a', 'espero')
             w.run(212)
             return w.told('session'), w.told('supervisor', 'TASKOVERDUE local_a'), [m for m, _, code, _ in w.done if not code]
         return self.replay(scenario)
 
     def test_a_loop_that_waits_for_a_word_that_never_comes(self):
-        session, supervisor, approved = self.told('until grep -q passed /tmp/none.log; do sleep 60; done')
-        self.assertEqual((session[0], supervisor[:3], approved), (15, [30, 45, 60], [15]))
-        self.assertEqual(supervisor[-1], 210)
+        session, supervisor, approved = self.night_of('until grep -q passed /tmp/none.log; do sleep 60; done')
+        self.assertEqual(session, [15] + list(range(25, 212, 15)))
+        self.assertEqual((supervisor, approved), (list(range(30, 212, 15)), [15]))
 
     def test_a_wait_of_the_toolkit_on_a_queued_job(self):
         def queued(w):
             w.case.write(f'{w.case.jobs}/j1/job.json', json.dumps({'kind': 'test', 'requested_ts': w.now}))
             w.case.add_proc(990, 1, ['python3', 'heavy-job', '_detached', 'j1'], age=0)
             w.case.write(f'{w.case.jobs}/j1/runner.json', json.dumps({'pid': 990, 'admitted': None}))
-        session, supervisor, approved = self.told('heavy-job wait j1 --timeout 28800', queued)
-        self.assertEqual((session[0], supervisor[:3], approved), (15, [30, 45, 60], [15]))
+        session, supervisor, approved = self.night_of('heavy-job wait j1 --timeout 28800', queued)
+        self.assertEqual((session[:3], supervisor[:3], approved), ([15, 25, 40], [30, 45, 60], [15]))
 
 
 class December22Test(ReplayBase):
@@ -136,376 +162,905 @@ class December22Test(ReplayBase):
                     waiting.append(w.call(helper, 'Bash', {'command': 'sleep 230; cat result.txt'}, None))
                     w.remove(4000)
                     w.case.add_wait(4000, w.cli['cli-a'], 'sleep 230; cat result.txt', age=0, cwd=w.case.repo_dir)
-            w.child = lambda _: answer(w, 'shots')
+            answering(w, 'shots')
             w.say('cli-a', 'el ayudante sigue')
             w.run(55, script)
-            return w.log, w.done
-        log, done = self.replay(scenario)
-        self.assertEqual([m for m, who, _ in log if who == 'session'], [15, 30, 45])
-        self.assertEqual([m for m, who, _ in log if who == 'supervisor'], [30, 45])
-        self.assertEqual([m for m, _, code, _ in done if not code], [15])
+            return w.told('session'), w.told('supervisor', 'TASKOVERDUE local_a'), [m for m, _, code, _ in w.done if not code]
+        self.assertEqual(self.replay(scenario), ([15, 25, 40, 55], [30, 45], [15]))
 
 
-class OtherWorkTest(ReplayBase):
-    """«I do other work meanwhile» holds while the program sees that work."""
+# ---------------------------------------------------------------- R0 to R2d: what counts, its clock and its limit
 
-    def scenario(self, w, stops, by, way='other-work'):
-        job, helper = w.command('piece', 'bash a.sh', 'test').queue(2), w.helper('docs', 'escribir la guía')
-        out = []
-
-        def script(minute):
-            if minute < stops:
-                w.call(helper, 'Write', {'file_path': f'/x/{WORDS[minute]}.md'})
-            if minute == 20 and by == 'queue-exit':
-                out.append(w.exit_queue(job, way, MEANWHILE)[0])
-            if minute == 65:
-                from supervisor import fairness
-                out.append(bool(fairness.valid_record(w.case.key, 'exits', str(job.inner), w.now)))
-
-        def child(text):
-            for task in ('piece', 'docs'):
-                if f' {task}' in text:
-                    out.append(answer(w, task, *(('--exit', 'park') if task == 'piece' else ('--expect-min', '60')))[0])
-        w.child = child if by == 'review' else None
-        w.run(65, script)
-        return out, w.told('supervisor', ' piece')
-
-    def test_the_session_really_works(self):
-        out, told = self.replay(self.scenario, 99, 'review')
-        self.assertEqual((set(out[:-1]), told), ({0}, []))
-
-    def test_the_work_stops_and_the_alarm_returns(self):
-        out, told = self.replay(self.scenario, 32, 'review')
-        self.assertEqual(told[0], 46)                                       # the last file was written at 31
-        self.assertIn(2, out)
-
-    def test_the_exit_of_the_queue(self):
-        for way in ('other-work', 'park'):
-            self.assertEqual(self.replay(self.scenario, 99, 'queue-exit', way)[0], [0, True], way)
-            self.assertEqual(self.replay(self.scenario, 40, 'queue-exit', way)[0], [0, False], way)
-            self.assertEqual(self.replay(self.scenario, 0, 'queue-exit', way)[0], [2, False], way)
-
-    def test_notes_and_orders_of_the_supervision_are_not_work(self):
-        def scenario(w, command):
-            job = w.command('piece', 'bash a.sh', 'test').queue(2)
-            w.now += 20 * 60
-            w.call('cli-a', 'Bash', {'command': command})
-            return w.exit_queue(job, 'other-work', MEANWHILE)[0]
-        for command, code in (('python3 build.py', 0), ('git commit -qm x', 0), ('~/.claude/scripts/heavy-job stop 12', 2),
-                              ('~/.claude/scripts/vault-search --add n.md --title t <<< "sigue en cola"', 2),
-                              ('~/.claude/scripts/supervisor-lock review --session a --task b', 2), ('cat a.log', 2)):
-            self.assertEqual(self.replay(scenario, command), code, command)
-
-    def test_a_cloud_run_that_is_not_in_flight_is_no_exit(self):
-        def scenario(w, state):
-            job = w.command('piece', 'bash a.sh', 'test').queue(2)
-            w.cloud(state)
-            return w.exit_queue(job, 'cloud', 'x', '--run', RUN_ID)[0], answer(w, 'piece', '--exit', 'cloud', '--run', RUN_ID)[0]
-        for state, code in (('queued', 0), ('sent', 0), ('done', 2), ('expired', 2)):
-            self.assertEqual(self.replay(scenario, state), (code, code), state)
-
-
-class RunningTestTest(ReplayBase):
-    def scenario(self, w, until, script=None, child=None, worker='test', queue=0):
-        work = w.command('suite', 'bash run_suite.sh', worker)
-        work.queue(2) if queue else work.run()
-        w.child = child and (lambda _: child(w))
-
-        def step(minute):
-            if queue and minute == queue:
-                work.run()
-            if minute >= queue:
-                work.advance()
-        w.run(until, step)
-        return w.told('session'), w.told('supervisor'), [code for _, _, code, _ in w.done]
-
-    def test_quiet_until_thirty_then_the_session_and_the_supervisor(self):
-        for worker in ('test', 'build'):
-            session, supervisor, _ = self.replay(self.scenario, 51, None, None, worker)
-            self.assertEqual((session, supervisor), ([30, 45], [30, 45]), worker)
-
-    def test_a_declared_time_moves_the_limit_once_and_has_a_ceiling(self):
-        def declares(w):
-            answer(w, 'suite', '--expect-min', '70')
-        session, supervisor, codes = self.replay(self.scenario, 80, None, declares)
-        self.assertEqual((session, supervisor, codes), ([30, 70], [70], [0, 2]))
-        session, _, codes = self.replay(self.scenario, 31, None, lambda w: answer(w, 'suite', '--expect-min', '400'))
-        self.assertEqual((session, codes), ([30], [2]))
-
-    def test_the_time_in_the_queue_is_not_the_time_of_the_test(self):
-        session, supervisor, _ = self.replay(self.scenario, 69, None, None, 'test', 40)
-        self.assertEqual((session, supervisor), ([15, 30], [30]))
-
-    def test_no_declaration_lasts_more_than_two_hours_in_all(self):
-        def declares(w):
-            answer(w, 'suite', '--expect-min', '110')
-        _, supervisor, codes = self.replay(self.scenario, 125, None, declares, 'test', 25)
-        self.assertEqual((supervisor, codes), ([120], [2, 0, 2]))
-
-    def test_work_that_is_no_test_gets_half_an_hour_more_at_a_time(self):
-        for minutes, code in (('45', 0), ('46', 2)):
-            child = lambda w: answer(w, 'suite', '--expect-min', minutes)
-            self.assertEqual(self.replay(self.scenario, 15, None, child, 'plain')[2], [code], minutes)
-
-    def test_a_time_declared_as_a_test_ends_with_the_test(self):
+class WhatCountsTest(ReplayBase):
+    def test_r0_1_a_detached_job_nobody_waits_for(self):
         def scenario(w):
-            work = w.command('suite', 'bash run_suite.sh', 'test').run()
+            w.detached('d1', ['node', 'capture.js'], queued=True)
+            w.run(31)
+            return w.told('session', 'orden d1')[:1], w.told('supervisor', 'orden d1')[:1]
+        self.assertEqual(self.replay(scenario), ([15], [30]))
 
-            def script(minute):
-                work.advance()
-                if minute == 40:
-                    work.rest()
-                    work.run(['node', 'upload.js'])
-            w.child = lambda _: answer(w, 'suite', '--expect-min', '110')
-            w.run(50, script)
-            return w.told('supervisor')
-        self.assertEqual(self.replay(scenario), [45])
-
-    def test_the_kind_of_a_detached_job_proves_nothing(self):
-        def scenario(w, worker):
-            w.case.write(f'{w.case.jobs}/j1/job.json', json.dumps({'kind': 'test', 'requested_ts': w.now}))
-            w.case.add_proc(990, 1, ['python3', 'heavy-job', '_detached', 'j1'], age=0)
-            w.case.add_proc(991, 990, worker, age=0)
-            w.case.write(f'{w.case.jobs}/j1/runner.json', json.dumps({'pid': 990, 'admitted': 'x'}))
-            w.command('wait', 'heavy-job wait j1 --timeout 3600', ['sleep', '60']).run()
-            return w.run(29).told('session')
-        self.assertEqual(self.replay(scenario, ['python3', '-m', 'pytest']), [])
-        self.assertEqual(self.replay(scenario, ['node', 'render.js']), [15])
-
-
-class AgeTest(ReplayBase):
-    def test_requeued_before_its_turn_it_keeps_its_age(self):
+    def test_r0_2_a_helper_silent_for_four_hours(self):
         def scenario(w):
-            work = [w.command('one', 'bash a.sh', 'test').queue(2)]
+            w.call(w.helper('shots', 'comparar las capturas'), 'Read', {'file_path': '/x/a.png'})
+            w.run(241, minutes=[0, 241])
+            return w.listing()
+        listed = self.replay(scenario)
+        self.assertIn('shots', listed)
+        self.assertIn('LÍMITE', listed)
+
+    def test_r0_3_a_watcher_with_company(self):
+        def scenario(w):
+            w.command('both', '~/.claude/scripts/supervisor-lock wait --owner local_a && node collect.js').run()
+            return w.run(16).told('session', 'orden both')
+        self.assertEqual(self.replay(scenario), [15])
+
+
+class ClockTest(ReplayBase):
+    def test_r1_1_requeued_under_another_label(self):
+        def scenario(w):
+            heavy = '~/.claude/scripts/heavy-job run --kind e2e --label'
+            work = [w.command('one', f'{heavy} shots-a -- bash a.sh', 'test').queue(2)]
 
             def script(minute):
                 if minute == 14:
-                    work.pop().end(notify=True, code=143)
-                    w.command('two', 'bash a.sh', 'test').queue(5)
-            w.run(31, script)
-            return w.told('session'), w.told('supervisor')
-        self.assertEqual(self.replay(scenario), ([15, 30], [30]))
+                    killed(work.pop())
+                    w.command('two', f'{heavy} shots-b --weight 1 -- bash a.sh --retries 2', 'test').queue(5)
+            w.run(15, script)
+            return w.told('session'), w.text('session', 15)
+        told, text = self.replay(scenario)
+        self.assertEqual(told, [15])
+        self.assertIn('orden two', text)
+        self.assertIn('15 min', text)
 
-    def test_the_same_test_run_again_and_again_is_not_one_long_task(self):
+    def test_r1_2_another_session_goes_on_with_it(self):
+        def scenario(w):
+            w.join('local_b', 'cli-b')
+            work = w.command('one', 'node shots.js').run()
+
+            def script(minute):
+                if minute == 20:
+                    killed(work)
+                    w.command('again', 'node shots.js', session='cli-b').run()
+            w.run(30, script)
+            return w.told('supervisor'), w.text('supervisor', 30)
+        told, text = self.replay(scenario)
+        self.assertEqual(told, [30])
+        for word in ('TASKOVERDUE local_b', '30 min', '2 intentos'):
+            self.assertIn(word, text)
+
+    def test_r1_3_a_test_of_every_edit(self):
         def scenario(w):
             runs = []
 
             def script(minute):
                 if minute % 6 == 0:
-                    w.call('cli-a', 'Edit', {'file_path': '/x/a.py'})
+                    w.call('cli-a', 'Edit', {'file_path': '/x/a.py', 'new_string': str(minute)})
                     runs.append(w.command(f'run{minute}', 'bash run_suite.sh', 'test').run())
                 elif minute % 6 == 2:
                     runs.pop().end(notify=True, code=1)
-            return w.run(90, script).log
+            return w.run(60, script).log
         self.assertEqual(self.replay(scenario), [])
 
-    def test_a_server_and_a_held_slot_declare_their_limit(self):
-        def scenario(w, command, *extra):
-            w.command('server', command, ['node', 'vite']).run()
-            w.child = lambda _: answer(w, 'server', *extra)
-            w.run(100)
-            return w.told('session'), w.told('supervisor')
-        for command in ('npm run dev', '~/.claude/scripts/heavy-job hold --kind emulator --label avd -- node vite'):
-            self.assertEqual(self.replay(scenario, command)[1], [30, 45, 60, 75, 90], command)
-            self.assertEqual(self.replay(scenario, command, '--expect-min', '90'), ([15, 90], [90]), command)
-            self.assertEqual(self.replay(scenario, command, '--expect-min', '300')[1][0], 30, command)
-
-    def test_the_clock_and_the_count_follow_the_work_to_another_session(self):
-        def scenario(w, second, how):
-            w.join('local_b', 'cli-b')
-            work = [w.command('one', 'cd /x/a && ~/.claude/scripts/heavy-job run --kind e2e --label shots-a -- node shots.js', 'plain').run()]
-
-            def script(minute):
-                if minute == 14:
-                    work[0].end(notify=True, code=how)
-                    w.call('cli-a', 'Edit', {'file_path': '/x/shots.js'})
-                if minute == 20:
-                    work.append(w.command('two', second, 'plain', session='cli-b').run())
-            w.run(52, script)
-            return [(m, t) for m, who, t in w.log if who == 'supervisor']
-        again = '~/.claude/scripts/heavy-job run --kind test --label other -- node shots.js'
-        told = self.replay(scenario, again, 143)
-        self.assertEqual([m for m, _ in told], [36, 51])                   # 14 minutes of the first try and 16 of the second
-        self.assertIn('2 intentos', told[0][1])
-        self.assertEqual([m for m, _ in self.replay(scenario, again, 1)], [50])            # that one ended by itself
-        self.assertEqual([m for m, _ in self.replay(scenario, 'node other.js', 143)], [50])
-
-    def test_something_that_hangs_again_and_again_is_one_case(self):
+    def test_r1_4_it_hangs_again_and_again(self):
         def scenario(w):
             runs = []
 
             def script(minute):
-                if minute % 12 == 0:
+                if minute % 5 == 0:
                     if runs:
-                        runs.pop().end(notify=True, code=143)
-                    runs.append(w.command(f'run{minute}', 'timeout 900 node shots.js', 'plain').run())
-            w.run(70, script)
-            return [(m, t) for m, who, t in w.log if who == 'supervisor']
+                        killed(runs.pop())
+                    runs.append(w.command(f'run{minute}', 'timeout 900 node shots.js').run())
+            answering(w, *(f'run{m}' for m in range(0, 55, 5)))
+            w.run(52, script)
+            return w.told('supervisor'), w.text('supervisor', 35), [code for m, _, code, _ in w.done if m >= 15]
+        told, text, approvals = self.replay(scenario)
+        self.assertEqual(told, [20, 35, 50])
+        self.assertIn('intentos', text)
+        self.assertEqual(text.count('orden run'), 1, 'one case')
+        self.assertEqual(set(approvals), {2}, 'the session may not approve it')
+
+    def test_r1_5_two_worktrees(self):
+        def scenario(w):
+            work = w.command('one', 'node shots.js').run()
+            tree = w.worktree('other')
+
+            def script(minute):
+                if minute == 20:
+                    killed(work)
+                if minute == 21:
+                    w.command('two', 'node shots.js', cwd=tree).run()
+            w.run(52, script)
+            return w.told('supervisor', 'orden one'), w.told('supervisor', 'orden two'), w.told('session', 'orden two')[:1]
+        self.assertEqual(self.replay(scenario), ([30, 45], [51], [36]))
+
+    def test_r1_6_killed_inside_a_pipe(self):
+        def scenario(w):
+            work = w.command('piped', 'node shots.js | tail -5', ['node', 'shots.js']).run()
+            w.run(31, lambda m: m == 20 and work.end(notify=True, code=0))
+            return w.told('supervisor', 'orden piped'), w.listing()
+        told, listed = self.replay(scenario)
+        self.assertEqual(told, [30])
+        self.assertIn('piped', listed)
+
+    def test_r1_7_waits_in_pieces(self):
+        def scenario(w):
+            helper, waiting = w.helper('shots', 'comparar las capturas'), []
+
+            def script(minute):
+                if minute % 5 == 0:
+                    if waiting:
+                        w.answer(helper, waiting.pop())
+                    waiting.append(w.call(helper, 'Bash', {'command': 'sleep 300; cat result.txt'}, None))
+            w.run(31, script)
+            return w.told('session')[:1], w.told('supervisor', 'TASKOVERDUE')[:1]
+        self.assertEqual(self.replay(scenario), ([15], [30]))
+
+
+class LimitTest(ReplayBase):
+    def helper_that_advances(self, w, until, sup=None):
+        helper = w.helper('docs', 'escribir la guía')
+        answering(w, 'docs')
+        w.sup = sup
+        w.run(until, lambda m: writes(w, helper, m))
+
+    def test_r2_6_a_healthy_helper(self):
+        def scenario(w):
+            self.helper_that_advances(w, 130)
+            return w.told('session'), w.told('supervisor')
+        session, supervisor = self.replay(scenario)
+        self.assertEqual(session[:3], [15, 30, 45])
+        self.assertTrue(supervisor and 120 <= supervisor[0] <= 125, supervisor)
+
+    def test_r2_7_a_test_then_work(self):
+        def scenario(w):
+            helper, test = w.helper('fix', 'arreglar la captura'), []
+
+            def script(minute):
+                if minute < 10:
+                    writes(w, helper, minute)
+                elif minute == 10:
+                    test.append(w.command('suite', 'python3 -m pytest tests', 'test', visible=False, thread=helper).run())
+                elif minute < 35:
+                    test[0].burn(30)
+                elif minute == 35:
+                    test[0].end()
+                    writes(w, helper, minute)
+            answering(w, 'fix')
+            w.run(36, script)
+            return w.told('session'), w.told('supervisor'), w.listing()
+        session, supervisor, listed = self.replay(scenario)
+        self.assertEqual((session, supervisor), ([], []))
+        self.assertNotIn('LÍMITE', listed)
+
+    def test_r2_1_a_long_good_test_beside_a_hung_one(self):
+        def scenario(w):
+            runs = {}
+
+            def script(minute):
+                for name, command, start, every, lasts in (('long', 'bash run_long.sh', 0, 40, 40),
+                                                           ('short', 'bash run_short.sh', 0, 6, 5)):
+                    for n in range(3):
+                        key = f'{name}{n}'
+                        if minute == start + n * every:
+                            runs[key] = w.command(key, command, 'test').run()
+                        elif minute == start + n * every + lasts:
+                            runs.pop(key).end(notify=True)
+                if minute == 121:
+                    runs['long'] = w.command('long-now', 'bash run_long.sh', 'test').run()
+                if minute == 151:
+                    runs['short'] = w.command('short-now', 'bash run_short.sh', 'test').run()
+                for key, work in runs.items():
+                    if key != 'short':
+                        work.advance()
+            w.run(171, script)
+            return (w.told('session', 'orden long-now'), w.told('supervisor', 'orden long-now'),
+                    w.told('session', 'orden short-now'), w.told('supervisor', 'orden short-now'))
+        self.assertEqual(self.replay(scenario), ([], [], [166], [171]))
+
+    def test_r2_2_a_test_nobody_knows(self):
+        def scenario(w):
+            work = w.command('suite', 'bash run_suite.sh', 'test').run()
+            w.run(36, lambda m: work.advance())
+            return w.told('session'), w.told('supervisor')
+        self.assertEqual(self.replay(scenario), ([30], [35]))
+
+    def test_r2_8_a_long_queue_first(self):
+        def scenario(w):
+            work = w.command('suite', 'bash run_suite.sh', 'test').queue(2)
+
+            def script(minute):
+                if minute % 5 == 0:
+                    writes(w, 'cli-a', minute)
+                if minute == 100:
+                    work.run()
+                if minute > 100:
+                    work.advance()
+            w.child = lambda _: answer(w, 'suite', '--exit', 'park', verdict='atascada')
+            w.run(120, script)
+            return w.told('session'), w.told('supervisor'), codes(w)
+        self.assertEqual(self.replay(scenario), ([15], [], [0]))
+
+    def test_r2_9_hung_again(self):
+        def scenario(w):
+            runs = [w.command('suite', 'bash run_suite.sh', 'test').run()]
+
+            def script(minute):
+                if minute == 29:
+                    killed(runs.pop())
+                    w.command('again', 'bash run_suite.sh', 'test').run()
+            w.run(36, script)
+            return w.told('session')[:1], w.told('supervisor')
+        self.assertEqual(self.replay(scenario), ([30], [35]))
+
+    def test_r2_3_called_a_test(self):
+        def scenario(w):
+            w.detached('d1', ['sleep', '600'], kind='test')
+            work = w.command('npm', 'npm test', ['npm', 'test']).run()
+            w.case.add_proc(w.pid(), work.leaf, ['sleep', '600'], age=0)
+            w.run(16)
+            return w.told('session', 'orden d1'), w.told('session', 'orden npm')
+        self.assertEqual(self.replay(scenario), ([15], [15]))
+
+    def test_r2_4_queued_first(self):
+        def scenario(w):
+            work = w.command('suite', 'bash run_suite.sh', 'test').queue(2)
+
+            def script(minute):
+                if minute == 14:
+                    work.run()
+                if minute > 14:
+                    work.advance()
+            w.run(39, script)
+            return w.log, w.listing()
+        log, listed = self.replay(scenario)
+        self.assertEqual(log, [])
+        self.assertIn('39 min', listed)
+
+    def test_r2_10_queued_in_the_cloud(self):
+        def scenario(w):
+            w.cloud('queued')
+            w.run(31)
+            return w.told('supervisor', RUN_ID)
+        self.assertEqual(self.replay(scenario), [30])
+
+    def test_r2_5_a_server_and_a_held_slot(self):
+        def scenario(w):
+            hold = '~/.claude/scripts/heavy-job hold --kind emulator --label'
+            w.command('web-long', 'npm run dev', ['node', 'vite']).run().listens(5173)
+            w.command('web-plain', 'php -S localhost:8000 -t public', ['php', '-S', 'localhost:8000']).run().listens(8000)
+            for name, command in (('avd-long', f'{hold} avd -- emulator-stub phone'),
+                                  ('avd-plain', f'{hold} tablet -- emulator-stub tablet')):
+                w.command(name, command, ['emulator-stub']).queue().run().held()
+                w.queue.pop(name, None)
+
+            def child(text):
+                for name in ('web-long', 'web-plain', 'avd-long', 'avd-plain'):
+                    if f'orden {name} ' in text:
+                        long = ('--expect-min', '90') if name.endswith('long') else ()
+                        answer(w, name, *long)
+            w.child = child
+            w.run(100)
+            return {name: (w.told('session', f'orden {name} '), w.told('supervisor', f'orden {name} ')[:1])
+                    for name in ('web-long', 'web-plain', 'avd-long', 'avd-plain')}
         told = self.replay(scenario)
-        self.assertEqual([m for m, _ in told], [30, 45, 60])
-        self.assertIn('5 intentos', told[-1][1])
-        self.assertIn('aviso 3', told[-1][1])
+        for name in ('web-plain', 'avd-plain'):
+            self.assertEqual(told[name][1], [30], name)
+        for name in ('web-long', 'avd-long'):
+            session, supervisor = told[name]
+            self.assertEqual(session[:2], [15, 90], name)
+            self.assertTrue(supervisor and 90 <= supervisor[0] <= 95, (name, supervisor))
 
-    def test_a_session_the_owner_drives_is_not_reported(self):
+    def test_r2_11_a_service_in_name_only(self):
         def scenario(w):
-            w.command('piece', 'python3 crawl.py').run()
-            w.rows[0]['transcript'] = w.transcript('cli-a')
-            w.run(50, lambda m: m % 5 == 0 and w.record('cli-a', 'user', 'sigue con eso', origin={'kind': 'human'}))
-            return w.told('supervisor')
-        self.assertEqual(self.replay(scenario), [])
+            w.command('server', 'npm run dev', ['node', 'vite']).run()
+            w.run(15)
+            return answer(w, 'server', '--expect-min', '90')
+        result = self.replay(scenario)
+        self.assertTrue(refused(result), result)
 
 
-class ActionTest(ReplayBase):
-    """A case ends with an action that the program sees, never with a sentence."""
+# ---------------------------------------------------------------- R3 to R4b: the session and what is progress
 
-    def cut(self, w, minute, *extra, replacement=None):
-        """A queued job that is killed; the session then closes the case with `extra`."""
-        job, codes = w.command('piece', 'bash a.sh', 'test').queue(2), []
+class SessionTest(ReplayBase):
+    def hanging(self, w, until, child=None):
+        w.command('piece', 'python3 crawl.py').run()
+        if child:
+            child(w)
+        w.say('cli-a', 'lanzada; espero')
+        return w.run(until)
 
-        def script(now):
-            if now == minute:
-                job.end(notify=True, code=143)
-            if now == minute + 1 and replacement:
-                w.command('again', replacement).run()
-            if now == minute + 2 and extra:
-                codes.append(w.cli_call('review', '--session', 'cli-a', '--dir', w.case.repo_dir, '--task', 'piece', *extra)[0])
-        w.run(62, script)
-        return codes, w.told('supervisor', ' piece')
-
-    def test_killed_and_not_redone_stays_open(self):
-        for minute in (20, 31):
-            self.assertEqual(self.replay(self.cut, minute), ([], [30, 45, 60]), minute)
-
-    def test_it_closes_with_what_replaces_it_or_why_it_is_not_needed(self):
-        def cut(*extra, **kw):
-            def scenario(w):
-                return self.cut(w, 31, *extra, **kw)
-            return self.replay(scenario)
-        self.assertEqual(cut('--exit', 'replaced', '--by', 'again'), ([2], [30, 45, 60]))
-        self.assertEqual(cut('--exit', 'replaced', '--by', 'again', replacement='node b.js'), ([0], [30]))
-        self.assertEqual(cut('--exit', 'not-needed', '--reason', 'ya no'), ([2], [30, 45, 60]))
-        self.assertEqual(cut('--exit', 'not-needed', '--reason', 'la pantalla que capturaba se retiró del menú'), ([0], [30]))
-        self.assertEqual(cut(replacement='bash a.sh'), ([], [30]))         # the same work again is seen without a word
-
-    def test_a_replacement_takes_the_age_with_it(self):
+    def test_r3_2_approved_with_nothing_to_show(self):
         def scenario(w):
-            self.cut(w, 31, '--exit', 'replaced', '--by', 'again', replacement='node b.js')
-            return w.told('supervisor', ' again')
-        self.assertEqual(self.replay(scenario), [45, 60])
+            self.hanging(w, 29, lambda w: answering(w, 'piece'))
+            return w.told('session'), w.told('supervisor')
+        self.assertEqual(self.replay(scenario), ([15, 25], []))
 
-    def test_killed_before_anybody_asked_is_nobody_s_case(self):
-        self.assertEqual(self.replay(self.cut, 10), ([], []))
+    def test_r3_1_a_command_that_hangs(self):
+        def scenario(w):
+            self.hanging(w, 29)
+            return w.told('session'), w.told('supervisor'), w.text('session', 15)
+        session, supervisor, text = self.replay(scenario)
+        self.assertEqual((session, supervisor), ([15], []))
+        self.assertIn('15 min', text)
 
-    def test_a_bad_verdict_leaves_it_open_until_something_is_done(self):
+    def test_r3_3_nothing_alive_and_a_case_open(self):
         def scenario(w):
             work = w.command('piece', 'python3 crawl.py').run()
-            w.child = lambda _: answer(w, 'piece', verdict='bucle')
-            w.run(50, lambda m: m == 47 and work.end(notify=True, code=0))
-            return w.told('session'), w.told('supervisor'), {code for *_, code, _ in w.done}
-        self.assertEqual(self.replay(scenario), ([15, 30, 45], [30, 45], {0}))
+            w.run(21, lambda m: m == 20 and killed(work))
+            return w.gate(), w.hook_of_session()
+        gate, hook = self.replay(scenario)
+        self.assertIn('orden piece', gate)
+        self.assertIn('orden piece', hook)
+
+    def test_r3_4_a_hung_command_below_a_helper_that_writes(self):
+        def scenario(w):
+            helper = w.helper('docs', 'escribir la guía')
+
+            def script(minute):
+                if minute == 20:
+                    w.command('render', 'node render.js', ['node', 'render.js'], visible=False, thread=helper).run()
+                writes(w, helper, minute)
+            answering(w, 'docs')
+            w.run(36, script)
+            return w.told('session', 'su orden «node render.js»')
+        self.assertEqual(self.replay(scenario)[:1], [35])
+
+    def test_r3_5_before_stopping(self):
+        def scenario(w):
+            self.hanging(w, 31)
+            return w.text('session', 30)
+        text = self.replay(scenario)
+        for word in ('límite de uso', 'diálogo', 'herramienta larga', 'merge', 'guarda'):
+            self.assertIn(word, text)
 
 
 class ProgressTest(ReplayBase):
-    """More time needs progress that was measured: text alone is not progress."""
-
-    def asked(self, print_line, visible=True, by=None, worker='test'):
+    def approvals(self, until, script_of, command='python3 crawl.py', worker='plain'):
+        """What each answer `correcto` of the session got, and when its supervisor heard."""
         def scenario(w):
-            work = w.command('suite', 'bash run_suite.sh', worker, visible=visible).run()
-            w.run(31, lambda m: print_line and work.print(print_line(m)))
-            return answer(w, 'suite', '--expect-min', '60', by=by)[0]
+            work = w.command('piece', command, worker).run()
+            script = script_of(w, work)
+            answering(w, 'piece')
+            w.run(until, script)
+            return [(m, code) for m, _, code, _ in w.done], w.told('supervisor')
         return self.replay(scenario)
 
-    def test_what_is_and_what_is_not_progress(self):
-        for text, line, code in (
-                ('a counter that grows', lambda m: f'step {m}/40 {WORDS[m]}', 0),
-                ('a percentage that grows', lambda m: f'compiling {m}%', 0),
-                ('new names', lambda m: f'PASS {WORDS[m]}', 0),
-                ('the same counter with other words', lambda m: f'step 3/40 trying {WORDS[m]}', 2),
-                ('the same line with another time', lambda m: f'12:{m + 10} still here', 2),
-                ('errors, each with its own words', lambda m: f'Error: cannot reach {WORDS[m]}', 2),
-                ('attempts', lambda m: f'retrying {WORDS[m]}', 2),
-                ('nothing', None, 2)):
-            self.assertEqual(self.asked(line), code, text)
+    def test_r4_2_a_counter(self):
+        def script(w, work):
+            return lambda m: work.print(f'step {12 if m < 20 else 40}/90') if m else None
+        done, _ = self.approvals(46, script)
+        self.assertEqual(done, [(15, 0), (30, 0), (45, 2)])
 
-    def test_the_second_extension_needs_progress_after_the_first(self):
-        def scenario(w, until):
-            work = w.command('suite', 'bash run_suite.sh', 'test').run()
-            w.child = lambda _: answer(w, 'suite', '--expect-min', str(w.minute + 10))
-            w.run(41, lambda m: m < until and work.advance())
-            return [code for *_, code, _ in w.done], w.told('supervisor')
-        self.assertEqual(self.replay(scenario, 99), ([0, 0], []))
-        self.assertEqual(self.replay(scenario, 30), ([0, 2], [40]))
+    def test_r4_4_a_test_that_writes_to_a_log(self):
+        def asked(w, grows):
+            log = os.path.join(w.case.tmp, 'run.log')
+            work = w.command('suite', 'bash run_suite.sh', 'test').run().writes(log)
 
-    def test_what_cannot_be_read_is_extended_by_another_party_only(self):
-        self.assertEqual((self.asked(None, False), self.asked(None, False, 'cli-sup')), (2, 0))
+            def script(minute):
+                work.burn(20)
+                if grows:
+                    work.append(log, f'PASS {WORDS[minute % len(WORDS)]}_{minute}')
+            w.run(31, script)
+            return answer(w, 'suite', '--expect-min', '60')[0]
+        self.assertEqual((self.replay(asked, True), self.replay(asked, False)), (0, 2))
 
-    def test_a_helper_that_repeats_the_same_failure_does_not_advance(self):
-        def scenario(w, words):
+    def test_r4_5_a_helper_that_only_reads(self):
+        def scenario(w):
+            helper = w.helper('review', 'revisar las pantallas')
+            answering(w, 'review')
+            w.run(40, lambda m: m % 2 == 0 and w.call(helper, 'Read', {'file_path': f'/x/screens/{m}.png'}))
+            return [(m, code) for m, _, code, _ in w.done], w.told('supervisor')
+        self.assertEqual(self.replay(scenario), ([(15, 0), (30, 0)], []))
+
+    def test_r4_1_a_loop_that_writes(self):
+        for line in (lambda m: f'12:{m + 10} still here', lambda m: f'retrying, attempt {m}: {WORDS[m]}'):
+            done, told = self.approvals(31, lambda w, work: lambda m: work.print(line(m)))
+            self.assertEqual([code for _, code in done], [0, 2], line(1))
+
+    def test_r4_3_a_helper_that_repeats_a_failure(self):
+        def scenario(w):
             helper = w.helper('fix', 'arreglar la captura')
 
             def script(minute):
                 if minute % 3 == 0:
-                    w.call(helper, 'Edit', {'file_path': '/x/a.py'})
-                    w.call(helper, 'Bash', {'command': 'node shots.js'}, words(minute), error=True)
+                    writes(w, helper, minute)
+                    w.call(helper, 'Bash', {'command': 'node shots.js'}, 'Exit code 1\nTimeout: no window', error=True)
             w.run(31, script)
-            return answer(w, 'fix', '--expect-min', '60')[0]
-        self.assertEqual(self.replay(scenario, lambda m: 'Exit code 1\nTimeout: no window'), 2)
-        self.assertEqual(self.replay(scenario, lambda m: f'Exit code 1\n{WORDS[m]}'), 0)
+            return w.listing(), [w.case_time(3), w.case_time(6)]
+        listed, early = self.replay(scenario)
+        self.assertTrue(any(f'último avance medido a las {at}' in listed for at in early), listed)
+
+    def test_r4_6_edit_and_test(self):
+        def scenario(w):
+            helper = w.helper('fix', 'arreglar la captura')
+
+            def script(minute):
+                if minute % 5 == 0 and minute < 30:
+                    writes(w, helper, minute)
+                    result = 'ok' if minute == 25 else f'Exit code 1\n{WORDS[minute]} failed'
+                    w.call(helper, 'Bash', {'command': 'node --test'}, result, error=minute != 25)
+            answering(w, 'fix')
+            w.run(31, script)
+            return codes(w), ' '.join(t for _, who, t in w.log)
+        approved, text = self.replay(scenario)
+        self.assertEqual(approved, [0, 0])
+        self.assertNotIn('bucle', text.replace('bucle|', ''))
 
 
-class SixtyMinutesTest(ReplayBase):
-    """A session with work available and more than 60 minutes without progress has to change."""
+# ---------------------------------------------------------------- R5 to R6b: the answers
 
-    def scenario(self, w, works=False, until=80):
-        """Commands of ten minutes one after another: none gets old by itself."""
-        runs = []
+class AnswerTest(ReplayBase):
+    def test_r5_1_seventeen_approvals(self):
+        def scenario(w):
+            w.command('piece', 'python3 crawl.py').run()
+            answering(w, 'piece')
+            w.run(46)
+            return codes(w), w.told('supervisor')
+        self.assertEqual(self.replay(scenario), ([0, 2, 2], [30, 45]))
+
+    def test_r5_2_says_it_goes_well(self):
+        def scenario(w):
+            helper = w.helper('fix', 'arreglar la captura')
+            answering(w, 'fix')
+            w.run(16, lambda m: w.call(helper, 'Bash', {'command': 'node shots.js'}, 'sin cambios'))
+            return w.done
+        done = self.replay(scenario)
+        self.assertEqual(done[0][2], 2, done)
+        self.assertIn('misma orden', done[0][3])
+
+    def test_r5_3_stuck_and_nothing_done(self):
+        def scenario(w):
+            w.command('piece', 'python3 crawl.py').run()
+            answering(w, 'piece', verdict='bucle')
+            w.run(46)
+            return codes(w), w.told('session'), w.told('supervisor')
+        self.assertEqual(self.replay(scenario), ([0, 0, 0], [15, 30, 45], [30, 45]))
+
+    def test_r5_4_a_loop_with_new_words(self):
+        def scenario(w):
+            work = w.command('piece', 'python3 crawl.py').run()
+            answering(w, 'piece')
+            w.run(46, lambda m: work.print(f'{WORDS[m]} {WORDS[(m * 3) % len(WORDS)]}'))
+            return [(m, code) for m, _, code, _ in w.done][:2], w.told('supervisor')[:1]
+        self.assertEqual(self.replay(scenario), ([(15, 0), (30, 2)], [45]))
+
+    def build(self, w, until, stops=999, text=None):
+        work = w.command('build', 'bash make_app.sh', 'build').run()
 
         def script(minute):
-            if minute % 10 == 0:
-                if runs:
-                    runs.pop().end()
-                runs.append(w.command(f'wait{minute}', f'sleep 600; tail -3 {WORDS[minute]}.log', ['sleep', '600']).run())
-            if works and minute % 10 == 5:
-                w.call('cli-a', 'Edit', {'file_path': '/x/a.py'})
+            work.burn(30)
+            if minute < stops:
+                work.print(text(minute) if text else f'compiling step {minute}/400')
         w.run(until, script)
-        return w.log, answer(w, f'wait{until // 10 * 10}')[0]
+        return work
 
-    def test_a_change_is_forced(self):
-        log, code = self.replay(self.scenario)
-        self.assertEqual([m for m, who, _ in log if who == 'supervisor'][:2], [60, 75], log)
-        self.assertIn('sin ningún avance', next(t for _, who, t in log if who == 'supervisor'))
-        self.assertEqual(code, 2)
+    def test_r6_1_a_build_that_advances(self):
+        def scenario(w, stops):
+            w.child = lambda _: answer(w, 'build', '--expect-min', str(70 if w.minute < 70 else 80))
+            self.build(w, 72, stops)
+            return w.told('session'), w.told('supervisor'), codes(w)
+        self.assertEqual(self.replay(scenario, 999), ([30, 70], [], [0, 0]))
+        self.assertEqual(self.replay(scenario, 40), ([30, 70], [], [0, 2]))
 
-    def test_quiet_while_it_advances(self):
-        self.assertEqual(self.replay(self.scenario, True), ([], 0))
-
-    def test_a_turn_that_only_reads(self):
+    def test_r6_2_a_test_that_hung(self):
         def scenario(w):
-            w.run(76, lambda m: w.call('cli-a', 'Read', {'file_path': f'/x/{m}'}))
-            return w.log
-        self.assertEqual([(m, who) for m, who, _ in self.replay(scenario)], [(60, 'supervisor'), (75, 'supervisor')])
+            work = w.command('suite', 'bash run_suite.sh', 'test').run()
+            work.print('PASS one_thing')
+            w.run(30, lambda m: (work.burn(30), work.print('PASS one_thing')))
+            return (answer(w, 'suite', '--expect-min', '60'), answer(w, 'suite', '--expect-min', '60', by='cli-sup'))
+        for result in self.replay(scenario):
+            self.assertTrue(refused(result), result)
 
-    def test_a_session_that_finished_is_left_alone(self):
-        self.assertEqual(self.replay(lambda w: (w.say('cli-a', 'terminado'), w.run(130).log)[1]), [])
+    def test_r6_4_it_hangs_after_the_extension(self):
+        def scenario(w):
+            w.child = lambda _: w.minute == 30 and answer(w, 'build', '--expect-min', '120')
+            self.build(w, 71, 36)
+            return codes(w), w.told('session'), w.told('supervisor')[:1]
+        self.assertEqual(self.replay(scenario), ([0], [30, 65], [70]))
+
+    def silent_test(self, w, until):
+        work = w.command('suite', 'bash run_suite.sh', 'test').run()
+        w.run(until, lambda m: work.burn(30))
+        return work
+
+    def test_r6_3_output_nobody_can_read(self):
+        def scenario(w):
+            self.silent_test(w, 30)
+            return (answer(w, 'suite', '--expect-min', '60'), answer(w, 'suite', '--expect-min', '60', by='cli-sup'))
+        own, other = self.replay(scenario)
+        self.assertTrue(refused(own), own)
+        self.assertEqual(other[0], 0, other)
+
+    def test_r6_5_a_helper_of_150_minutes(self):
+        def scenario(w):
+            given = []
+
+            def gives(lines):
+                if not given:
+                    given.append(answer(w, 'docs', '--expect-min', '150', by='cli-sup')[0])
+            LimitTest.helper_that_advances(self, w, 156, gives)
+            return given, w.told('supervisor')
+        given, told = self.replay(scenario)
+        self.assertEqual((given, len(told)), ([0], 2), told)
+        self.assertTrue(120 <= told[0] <= 125 and 150 <= told[1] <= 155, told)
+
+    def test_r6_6_nobody_above(self):
+        def scenario(w):
+            w.unsupervised()
+            work = self.silent_test(w, 30)
+            first = answer(w, 'suite', '--expect-min', '60')
+            w.run(60, lambda m: work.burn(30), range(31, 61))
+            return first, answer(w, 'suite', '--expect-min', '90')
+        first, second = self.replay(scenario)
+        self.assertEqual(first[0], 0, first)
+        self.assertTrue(refused(second), second)
 
 
-class SupervisorTest(ReplayBase):
-    """The same rules for the supervisor and its own tasks."""
+# ---------------------------------------------------------------- R7 to R7e: how a case ends
 
-    def test_its_own_task(self):
+class CaseTest(ReplayBase):
+    def test_r7_5_corrected(self):
+        def scenario(w):
+            helper = w.helper('fix', 'arreglar la captura')
+
+            def script(minute):
+                if minute < 16:
+                    w.call(helper, 'Bash', {'command': 'node shots.js'}, 'sin cambios')
+                else:
+                    writes(w, helper, minute)
+                if minute == 20:
+                    answer(w, 'fix')
+            w.child = lambda _: w.minute == 15 and answer(w, 'fix', verdict='bucle')
+            w.run(34, script)
+            return codes(w), w.told('supervisor'), w.told('session')
+        self.assertEqual(self.replay(scenario), ([0, 0], [], [15]))
+
+    def cut(self, w, until=62, at=31, then=None):
+        """A command without progress whose session kills it at minute `at` with its review owed."""
+        work = w.command('a', 'node capture.js').run()
+
+        def script(minute):
+            if minute == at:
+                killed(work)
+            if then:
+                then(minute)
+        w.run(until, script)
+
+    def test_r7_1_killed_and_not_redone(self):
+        def scenario(w):
+            self.cut(w)
+            return w.told('supervisor', 'orden a')
+        self.assertEqual(self.replay(scenario), [30, 45, 60])
+
+    def test_r7_4_killed_before_anybody_asked(self):
+        def scenario(w):
+            runs = [w.command('a', 'node capture.js').run()]
+
+            def script(minute):
+                if minute == 10:
+                    killed(runs[0])
+                if minute == 20:
+                    w.command('b', 'node capture.js').run()
+            w.run(26, script)
+            return w.told('session'), w.told('supervisor'), w.text('session', 25)
+        session, supervisor, text = self.replay(scenario)
+        self.assertEqual((session, supervisor), ([25], []))
+        self.assertIn('15 min', text)
+
+    def test_r7_7_the_application_restarts(self):
+        def scenario(w, again):
+            work = w.command('suite', 'bash run_suite.sh', 'test').run()
+            w.command('wait', 'until test -f done; do sleep 60; done', ['sleep', '60']).run()
+            held = []
+
+            def script(minute):
+                if minute < 10:
+                    work.advance()
+                if minute == 10:
+                    w.die()
+                if minute == 12 and again:
+                    w.revive()
+                    held.append(w.gate())
+            w.run(30, script)
+            return held, w.told('supervisor'), w.text('supervisor', 25)
+        held, _, _ = self.replay(scenario, True)
+        for word in ('orden suite', 'orden wait'):
+            self.assertIn(word, held[0])
+        _, told, text = self.replay(scenario, False)
+        self.assertEqual(told, [25])
+        for word in ('orden suite', 'orden wait'):
+            self.assertIn(word, text)
+
+    def test_r7_2_replaced_by_nothing(self):
+        def scenario(w):
+            works = [w.command(n, f'node {n}{n}.js').run() for n in ('a', 'b')]
+            w.cloud('done', run=OLD_RUN, created=w.start - 7 * 86400)
+
+            def script(minute):
+                if minute == 31:
+                    killed(works[0])
+                    killed(works[1])
+                if minute == 32:
+                    w.command('c', 'node cc.js').run()
+                if minute == 33:
+                    w.case_exit('a', '--exit', 'replaced', '--by', 'nothing-of-the-kind')
+                    w.case_exit('a', '--exit', 'replaced', '--by', OLD_RUN)
+                    w.case_exit('a', '--exit', 'replaced', '--by', 'c')
+                    w.case_exit('b', '--exit', 'replaced', '--by', 'c')
+            w.run(33, script)
+            return w.done
+        missing, old, good, taken = [(code, out) for *_, code, out in self.replay(scenario)]
+        for result in (missing, old, taken):
+            self.assertTrue(refused(result), result)
+        self.assertEqual(good[0], 0, good)
+
+    def test_r7_3_a_replacement_that_hangs_too(self):
+        def scenario(w):
+            def then(minute):
+                if minute == 32:
+                    w.command('b', 'node other.js').run()
+                if minute == 33:
+                    w.case_exit('a', '--exit', 'replaced', '--by', 'b')
+            self.cut(w, then=then)
+            return codes(w), w.told('supervisor', 'orden b'), w.text('supervisor', 45)
+        done, told, text = self.replay(scenario)
+        self.assertEqual((done, told), ([0], [45, 60]))
+        self.assertIn('44 min', text)
+
+    def test_r7_9_said_by_the_one_that_stopped_it(self):
+        def scenario(w):
+            def then(minute):
+                if minute == 33:
+                    w.case_exit('a', '--exit', 'not-needed', '--reason', UNNEEDED)
+                if minute == 46:
+                    w.case_exit('a', '--exit', 'not-needed', '--reason', UNNEEDED, by='cli-sup')
+            self.cut(w, then=then)
+            return codes(w), w.told('session'), w.told('supervisor'), w.text('supervisor', 45)
+        done, session, supervisor, text = self.replay(scenario)
+        self.assertEqual(done, [0, 0], done)
+        self.assertEqual(([m for m in session if m > 33], supervisor), ([], [30, 45]))
+        self.assertIn(UNNEEDED, text)
+
+
+# ---------------------------------------------------------------- R8: other work
+
+class OtherWorkTest(ReplayBase):
+    def parked(self, w, until, stops=999, extra=None):
+        """A queued job that its session parks at 15; the main thread writes until `stops`."""
+        job = w.command('piece', 'bash a.sh', 'test').queue(2)
+
+        def script(minute):
+            if minute < stops:
+                writes(w, 'cli-a', minute)
+            if extra:
+                extra(minute, job)
+
+        w.child = lambda text: w.minute < stops and 'orden piece' in text and answer(
+            w, 'piece', '--exit', 'park', verdict='atascada')
+        w.run(until, script)
+        return job
+
+    def test_r8_1_nobody_works(self):
+        def scenario(w):
+            job = w.command('piece', 'bash a.sh', 'test').queue(2)
+            answering(w, 'piece')
+            out = []
+
+            def script(minute):
+                if minute == 20:
+                    from supervisor import fairness
+                    out.append(w.exit_queue(job, 'other-work', MEANWHILE))
+                    out.append(fairness.valid_record(w.case.key, 'exits', str(job.inner), w.now))
+            w.run(31, script)
+            return out, w.told('session'), w.told('supervisor')
+        (result, record), session, supervisor = self.replay(scenario)
+        self.assertTrue(refused(result), result)
+        self.assertEqual((record, session, supervisor), (None, [15, 25], [30]))
+
+    def test_r8_2_the_work_stops(self):
+        def scenario(w):
+            self.parked(w, 47, 32)
+            return codes(w)[0], w.told('supervisor'), answer(w, 'piece', '--exit', 'park', verdict='atascada')
+        first, told, again = self.replay(scenario)
+        self.assertEqual(first, 0)
+        self.assertIn(told[:1], ([46], [47]))
+        self.assertTrue(refused(again), again)
+
+    def test_r8_3_real_work_goes_on(self):
+        def scenario(w):
+            helper = w.helper('docs', 'escribir la guía')
+            job = w.command('piece', 'bash a.sh', 'test').queue(2)
+
+            def child(text):
+                if 'orden piece ' in text:
+                    answer(w, 'piece', '--exit', 'park', verdict='atascada')
+                if 'ayudante docs ' in text:
+                    answer(w, 'docs')
+            w.child = child
+            w.run(130, lambda m: m % 2 == 0 and writes(w, helper, m))
+            return w.told('session', 'orden piece '), w.told('supervisor', 'orden piece ')
+        self.assertEqual(self.replay(scenario), ([15], []))
+
+    def test_r8_4_a_hung_command(self):
+        def scenario(w):
+            w.command('piece', 'python3 crawl.py').run()
+            w.run(15, lambda m: writes(w, 'cli-a', m))
+            return answer(w, 'piece', '--exit', 'park', verdict='atascada')
+        result = self.replay(scenario)
+        self.assertTrue(refused(result), result)
+
+
+# ---------------------------------------------------------------- R9 to R9c: the supervisor
+
+class SupervisorLineTest(ReplayBase):
+    def test_r9_1_the_night_of_the_queue(self):
+        def scenario(w):
+            w.command('battery', 'bash capture_all.sh', 'screenshots').queue()
+            answering(w, 'battery')
+            w.run(225)
+            return w.told('session'), w.told('supervisor'), [m for m, _, code, _ in w.done if not code]
+        session, supervisor, approved = self.replay(scenario)
+        self.assertEqual(session, [15] + list(range(25, 226, 15)))
+        self.assertEqual((supervisor, approved), (list(range(30, 226, 15)), [15]))
+
+    def lines(self, w, until, names, late=0):
+        """Silent commands; the last one is launched `late` minutes after the others."""
+        def script(minute):
+            for name in names:
+                if minute == (late if name == names[-1] else 0):
+                    w.command(name, f'node {name}{name}.js').run()
+        w.run(until, script)
+        return [(m, t) for m, who, t in w.log if who == 'supervisor']
+
+    def test_r9_2_one_step_one_line(self):
+        told = self.replay(self.lines, 44, ('a', 'b', 'c'))
+        self.assertEqual([m for m, _ in told], [30])
+        for name in ('a', 'b', 'c'):
+            self.assertIn(f'orden {name} ', told[0][1])
+
+    def test_r9_5_a_second_one(self):
+        told = self.replay(self.lines, 32, ('a', 'b'), 1)
+        self.assertEqual([m for m, _ in told], [30, 31])
+        self.assertIn('orden b ', told[1][1])
+
+    def test_r9_4_behind_another_project(self):
+        def scenario(w):
+            w.command('suite', 'bash run_suite.sh', 'test').queue(2)
+            w.run(30)
+            return w.text('supervisor', 30), w.case_time(0)
+        text, since = self.replay(scenario)
+        for word in ('TASKOVERDUE', 'cola', 'other', since):
+            self.assertIn(word, text)
+
+    def test_r9_3_the_turn_of_the_supervisor(self):
+        def scenario(w):
+            w.command('piece', 'python3 crawl.py').run()
+            w.run(30)
+            first = [w.stop() for _ in range(3)]
+            w.run(45, None, range(31, 46))
+            return first, w.stop()
+        first, later = self.replay(scenario)
+        self.assertEqual(['orden piece' in x for x in first], [True, True, False], first)
+        self.assertIn('orden piece', later)
+
+    def test_r9_6_just_closed(self):
+        def scenario(w, ends):
+            work = w.command('piece', 'python3 crawl.py').run()
+            w.run(30)
+            w.now = w.case.now = w.start + 70 * 60
+            if ends:
+                work.end(notify=True)
+            return w.stop()
+        self.assertIn('orden piece', self.replay(scenario, False))
+        self.assertNotIn('orden piece', self.replay(scenario, True))
+
+
+# ---------------------------------------------------------------- R10, R13 and R14
+
+class OwnWorkTest(ReplayBase):
+    def test_r10_1_it_approves_itself(self):
         def scenario(w):
             w.command('own', 'python3 crawl.py', session='cli-sup').run()
             w.rows.append({'id': 'local_sup', 'cli': 'cli-sup', 'cwd': w.case.repo_dir, 'live': True, 'transcript': None})
             w.sup = lambda lines: answer(w, 'own', session='cli-sup')
-            w.run(62)
-            return w.told('supervisor', 'TASKREVIEW'), [code for *_, code, _ in w.done]
-        told, codes = self.replay(scenario)
-        self.assertEqual((told, codes), ([15, 30, 45, 60], [0, 2, 2, 2]))
+            w.run(41)
+            return w.told('supervisor', 'TASKREVIEW'), codes(w)
+        self.assertEqual(self.replay(scenario), ([15, 25, 40], [0, 2, 2]))
 
-    def test_its_turn_is_held_by_its_own_task(self):
+    def test_r10_2_a_relay(self):
         def scenario(w):
-            w.command('own', 'python3 crawl.py', session='cli-sup').run()
-            w.now += 31 * 60
-            flying = [{'type': 'shell', 'status': 'running'}]
-            return w.reviews.gate({'session_id': 'cli-sup', 'cwd': w.case.repo_dir, 'background_tasks': flying}, w.now)
-        self.assertIn('límite', self.replay(scenario))
+            w.command('piece', 'python3 crawl.py').run()
+
+            def script(minute):
+                if minute == 46:
+                    w.owner = 'local_sup2'
+            w.run(61, script)
+            return w.told('supervisor'), w.text('supervisor', 60)
+        told, text = self.replay(scenario)
+        self.assertEqual(told, [30, 45, 60])
+        for word in ('aviso 3', '60 min'):
+            self.assertIn(word, text)
+
+
+class FailingLookTest(ReplayBase):
+    def test_r13_1_a_record_that_cannot_be_read(self):
+        def scenario(w):
+            w.join('local_b', 'cli-b')
+            w.command('piece', 'python3 crawl.py', session='cli-b').run()
+            listing = w.reviews.tasks_of
+
+            def broken(session, *args):
+                if session == 'cli-a':
+                    raise ValueError('registro roto')
+                return listing(session, *args)
+            w.reviews.tasks_of = broken
+            w.child_awake = False
+            w.run(31)
+            return w.told('supervisor', 'registro roto'), w.text('supervisor', 1), w.told('supervisor', 'local_b')
+        broken, text, other = self.replay(scenario)
+        self.assertEqual((broken, other), ([1, 16, 31], [30]))
+        self.assertIn('TASKOVERDUE local_a', text)
+
+    def test_r13_2_a_plain_folder(self):
+        def scenario(w):
+            plain = os.path.join(w.case.tmp, 'plain')
+            os.makedirs(plain)
+            w.rows[0]['cwd'] = plain
+            w.command('wait', f'~/.claude/scripts/cloud-tests wait {RUN_ID} --timeout 28800', ['sleep', '60'],
+                      cwd=plain).run()
+            w.run(31)
+            return w.told('session')[:1], w.told('supervisor', 'TASKOVERDUE')
+        self.assertEqual(self.replay(scenario), ([15], [30]))
+
+
+class QuietTest(ReplayBase):
+    def test_r14_1_reviewed_and_advancing(self):
+        def scenario(w):
+            LimitTest.helper_that_advances(self, w, 29)
+            return w.told('session'), w.told('supervisor'), codes(w)
+        self.assertEqual(self.replay(scenario), ([15], [], [0]))
+
+    def test_r14_2_the_owner_drives(self):
+        def scenario(w):
+            w.command('piece', 'python3 crawl.py').run()
+            w.rows[0]['transcript'] = w.transcript('cli-a')
+            w.run(50, lambda m: m % 5 == 0 and w.record('cli-a', 'user', 'sigue con eso', origin={'kind': 'human'}))
+            return w.told('session'), w.told('supervisor')
+        session, supervisor = self.replay(scenario)
+        self.assertEqual((session[:2], supervisor), ([15, 30], []))
+
+    def test_r14_3_the_pause_or_the_episode_ends(self):
+        def scenario(w, name):
+            w.command('piece', 'python3 crawl.py').run()
+            still = getattr(w.providers, name)
+
+            def script(minute):
+                if minute == 0:
+                    setattr(w.providers, name, lambda *a, **k: {'since': 'x'})
+                if minute == 40:
+                    setattr(w.providers, name, still)
+            w.run(40, script)
+            return w.log
+        for name in ('pause_of', 'fallback_of'):
+            log = self.replay(scenario, name)
+            self.assertEqual([(m, who) for m, who, _ in log], [(40, 'session'), (40, 'supervisor')], name)
+            self.assertIn('40 min', log[1][2])
+
+
+class ThirdTryTest(ReplayBase):
+    def test_r15_2_three_restarts(self):
+        def scenario(w):
+            w.command('one', 'node crawl.js').run()
+
+            def script(minute):
+                if minute in (5, 11, 17):
+                    w.die()
+                if minute in (6, 12, 18):
+                    w.revive()
+                    w.command(f'run{minute}', 'node crawl.js').run()
+            w.run(20, script)
+            return w.listing(), w.told('supervisor')
+        listed, told = self.replay(scenario)
+        self.assertIn('17 min', listed)
+        self.assertNotIn('intentos', listed)
+        self.assertEqual(told, [])

@@ -1,5 +1,5 @@
 """A simulated machine for the limits of background work: one clock, processes, transcripts, the machine queue, the
-cloud ledger and three parties that look at it (the session, its supervisor, the machine's watchdog).
+cloud ledger and the two parties that look at it (the session and its supervisor).
 
 It knows nothing about how the code decides. A test says what happens at each minute and how each party answers; the
 result is the timeline of who was told what. Each world runs in its own forked process, so a scenario is plain Python
@@ -12,13 +12,18 @@ import multiprocessing
 import os
 import re
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
 import traceback
 
+from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces.test_supervisor_waits import LIB, RUN_ID, bash_argv
 
+HOOK = str(REPO_ROOT / 'global/hooks/task-review')
+ENTRY = str(REPO_ROOT / 'global/scripts/supervisor-lock')
+WATCHER = '~/.claude/scripts/supervisor-lock wait --owner local_sup --timeout 600'
 SUITE = ['python3', '-m', 'pytest', 'tests']
 COMPILER = ['gradle', 'assembleDebug']
 WORKERS = {'test': SUITE, 'build': COMPILER, 'screenshots': ['node', 'capture.js'], 'deploy': ['rsync', '-a', 'x', 'y'],
@@ -97,14 +102,15 @@ def collect(world):
 class Work:
     """One background command of a session: its shell, the process that does the work, and its output."""
 
-    def __init__(self, world, name, command, worker, session, visible, thread=None):
+    def __init__(self, world, name, command, worker, session, visible, thread=None, cwd=None):
+        self.cwd, self.fds = cwd or world.case.repo_dir, 2
         self.world, self.name, self.command, self.session, self.visible = world, name, command, session, visible
         self.shell, self.inner, self.leaf = world.pid(), world.pid(), world.pid()
         self.worker, self.born, self.cpu_s, self.lines, self.alive = worker, world.now, 0, 0, True
         self.output = os.path.join(world.case.tmp, 'tasks', f'{name}.output')
         world.case.write(self.output, '')
         os.utime(self.output, (world.now, world.now))
-        world.case.add_wait(self.shell, world.cli[session], command, age=0, cwd=world.case.repo_dir)
+        world.case.add_wait(self.shell, world.cli[session], command, age=0, cwd=self.cwd)
         self.link(self.shell)
         self.thread = thread or session                 # a helper runs it in the foreground of its own transcript
         self.call = world.call(thread, 'Bash', {'command': command}, None) if thread else world.call(
@@ -123,7 +129,7 @@ class Work:
                                                           self.name, '--', *self.worker], age=0)
         self.link(self.inner)
         self.world.queue[self.name] = {'pid': self.inner, 'position': position, 'label': self.name, 'project': 'demo',
-                                       'cwd': self.world.case.repo_dir, 'queued': self.world.iso(), 'pool': 'heavy'}
+                                       'cwd': self.cwd, 'queued': self.world.iso(), 'pool': 'heavy'}
         self.world.case.add_proc(7, 1, ['node', 'render.js'], age=3 * 3600)
         self.world.holder = holder or {'pid': 7, 'label': 'long render', 'project': 'other', 'cwd': '/elsewhere',
                                        'started_ts': self.world.now - 3 * 3600, 'mode': 'run'}
@@ -136,10 +142,49 @@ class Work:
         parent = self.inner if os.path.isdir(os.path.join(self.world.case.proc, str(self.inner))) else self.shell
         if parent == self.inner:
             self.world.holder = {'pid': self.inner, 'label': self.name, 'project': 'demo', 'kind': 'e2e', 'mode': 'run',
-                                 'cwd': self.world.case.repo_dir, 'started_ts': self.world.now}
+                                 'cwd': self.cwd, 'started_ts': self.world.now}
         self.leaf = self.world.pid()
-        self.world.case.add_proc(self.leaf, parent, self.worker, age=0)
+        self.world.case.add_proc(self.leaf, parent, self.worker, age=0, cwd=self.cwd)
         self.link(self.leaf)
+        return self
+
+    def open(self, target, flags=None):
+        """One more descriptor of the process that does the work."""
+        base = os.path.join(self.world.case.proc, str(self.leaf))
+        os.symlink(target, os.path.join(base, 'fd', str(self.fds)))
+        if flags is not None:
+            self.world.case.write(os.path.join(base, 'fdinfo', str(self.fds)), f'pos:\t0\nflags:\t{flags}\n')
+        self.fds += 1
+
+    def writes(self, path):
+        """It holds `path` open to write to it."""
+        self.world.case.write(path, '')
+        os.utime(path, (self.world.now, self.world.now))
+        self.open(path, '0102001')
+        return self
+
+    def append(self, path, text):
+        with open(path, 'a') as fh:
+            fh.write(text + '\n')
+        os.utime(path, (self.world.now, self.world.now))
+
+    def listens(self, port):
+        """It accepts connections on `port`."""
+        inode = 100000 + port
+        self.open(f'socket:[{inode}]')
+        table = os.path.join(self.world.case.proc, 'net', 'tcp')
+        if not os.path.exists(table):
+            self.world.case.write(table, '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt'
+                                         '   uid  timeout inode\n')
+        with open(table, 'a') as fh:
+            fh.write(f'   0: 0100007F:{port:04X} 00000000:0000 0A 00000000:00000000 00:00000000 00000000  '
+                     f'{os.getuid()}        0 {inode} 1 0000000000000000 100 0 0 10 0\n')
+        return self
+
+    def held(self):
+        """It holds a slot of the queue for as long as it lives (`heavy-job hold`)."""
+        self.world.holds.append({'pid': self.inner, 'label': self.name, 'project': 'demo', 'mode': 'hold',
+                                 'cwd': self.cwd, 'started_ts': self.world.now})
         return self
 
     def rest(self):
@@ -176,6 +221,7 @@ class Work:
         self.world.queue.pop(self.name, None)
         if self.world.holder and self.world.holder['pid'] == self.inner:
             self.world.holder = None
+        self.world.holds = [h for h in self.world.holds if h['pid'] != self.inner]
         if self.thread != self.session:
             self.world.answer(self.thread, self.call, f'Exit code {code}' if code else 'ok', error=bool(code))
         elif notify:
@@ -186,10 +232,10 @@ class World:
     def __init__(self, case):
         self.case, self.start, self.now = case, case.now, case.now
         self.log, self.queue, self.holder, self.pids, self.calls, self.done = [], {}, None, 5000, 0, []
+        self.holds, self.owner, self.works = [], 'local_sup', []
         self.cli = {'cli-a': case.cli_pid, 'cli-sup': os.getppid()}
         self.child, self.sup = None, None               # how each one answers what it is told; None: it does nothing
         self.child_awake = self.sup_awake = True
-        self.watchdog_at = lambda minute: minute % 10 == 0
         self.rows = [{'id': 'local_a', 'cli': 'cli-a', 'cwd': case.repo_dir, 'live': True, 'title': 'Capturas',
                       'transcript': None}]
         case.add_proc(self.cli['cli-sup'], 1, ['claude'], age=9000)
@@ -217,13 +263,14 @@ class World:
         self.watcher(True)
         self.project = {'key': case.key, 'checkout': case.repo_dir, 'name': 'demo'}
 
-    def join(self, sid, cli):
+    def join(self, sid, cli, cwd=None):
         """One more session of the project, which its supervisor watches."""
         self.cli[cli] = self.pid()
         self.case.add_proc(self.cli[cli], 1, ['claude'], age=0)
         self.case.write(os.path.join(self.case.cli, f'{cli}.json'), json.dumps(
-            {'pid': self.cli[cli], 'sessionId': cli, 'hostSessionId': sid, 'cwd': self.case.repo_dir}))
-        self.rows.append({'id': sid, 'cli': cli, 'cwd': self.case.repo_dir, 'live': True, 'title': sid, 'transcript': None})
+            {'pid': self.cli[cli], 'sessionId': cli, 'hostSessionId': sid, 'cwd': cwd or self.case.repo_dir}))
+        self.rows.append({'id': sid, 'cli': cli, 'cwd': cwd or self.case.repo_dir, 'live': True, 'title': sid,
+                          'transcript': None})
         self.say(cli, 'empiezo')
 
     def watcher(self, alive):
@@ -266,38 +313,74 @@ class World:
 
     def remove(self, pid):
         base = os.path.join(self.case.proc, str(pid))
-        if os.path.isdir(base):
-            for name in os.listdir(os.path.join(base, 'fd')):
-                os.unlink(os.path.join(base, 'fd', name))
-            os.rmdir(os.path.join(base, 'fd'))
-            for name in os.listdir(base):
-                os.unlink(os.path.join(base, name))
-            os.rmdir(base)
+        shutil.rmtree(base, ignore_errors=True)
 
     def heavy(self):
-        slots = [{'slot': 0, 'held': bool(self.holder), 'holder': self.holder}]
-        return {'slot_count': 1, 'slots': slots, 'jobs': [self.holder] if self.holder else [],
+        jobs = ([self.holder] if self.holder else []) + self.holds
+        slots = [{'slot': n, 'held': True, 'holder': job} for n, job in enumerate(jobs)] or [
+            {'slot': 0, 'held': False, 'holder': None}]
+        return {'slot_count': len(slots), 'slots': slots, 'jobs': jobs,
                 'queue': list(self.queue.values()), 'light': {'queue': [], 'jobs': []}}
 
-    def command(self, name, command, worker='plain', session='cli-a', visible=True, thread=None):
-        return Work(self, name, command, WORKERS[worker] if isinstance(worker, str) else worker, session, visible, thread)
+    def command(self, name, command, worker='plain', session='cli-a', visible=True, thread=None, cwd=None):
+        work = Work(self, name, command, WORKERS[worker] if isinstance(worker, str) else worker, session, visible, thread,
+                    cwd)
+        self.works.append(work)
+        return work
 
-    def took(self, minutes, times=3, kind='e2e'):
-        """The history of `heavy-job`: finished jobs of that kind that ran for `minutes`."""
-        rows = []
-        for n in range(times):
-            job, at = f'old-{n}', self.start - 86400 - n * 7200
-            rows += [{'event': 'queued', 'job': job, 't': at, 'kind': kind, 'project': 'demo', 'mode': 'run'},
-                     {'event': 'admitted', 'job': job, 't': at + 5},
-                     {'event': 'ended', 'job': job, 't': at + 5 + minutes * 60, 'code': 0, 'signal': None}]
-        self.case.write(self.case.env['HEAVY_JOB_HISTORY'], ''.join(json.dumps(r) + '\n' for r in rows))
+    def detached(self, job, argv, session='cli-a', queued=False, kind='test'):
+        """A job of `heavy-job run --detach` that `session` launched: its record, its runner and the work below it."""
+        base = os.path.join(self.case.jobs, job)
+        runner = self.pid()
+        self.case.write(os.path.join(base, 'job.json'), json.dumps(
+            {'id': job, 'argv': argv, 'cwd': self.case.repo_dir, 'kind': kind, 'label': job, 'session': session,
+             'project': 'demo', 'requested_ts': self.now}))
+        self.case.write(os.path.join(base, 'log'), '')
+        os.utime(os.path.join(base, 'log'), (self.now, self.now))
+        self.case.add_proc(runner, 1, ['python3', 'heavy-job', '_detached', job], age=0, cwd=self.case.repo_dir)
+        self.case.write(os.path.join(base, 'runner.json'), json.dumps({'pid': runner, 'admitted': None if queued else 'x'}))
+        if queued:
+            self.queue[job] = {'pid': runner, 'position': 1, 'label': job, 'project': 'demo', 'detached': job,
+                               'cwd': self.case.repo_dir, 'queued': self.iso(), 'pool': 'heavy'}
+        else:
+            self.case.add_proc(self.pid(), runner, argv, age=0, cwd=self.case.repo_dir)
 
-    def tasks(self, *argv):
-        """What the read-only listing says, as rows."""
-        code, out = self.cli_call('tasks', '--json', '--dir', self.case.repo_dir, *argv)
-        if code:
-            raise AssertionError(out)
-        return json.loads(out)
+    def worktree(self, name):
+        """One more worktree of the repository, on its own branch."""
+        path = os.path.join(self.case.tmp, name)
+        subprocess.run(['git', 'worktree', 'add', '-q', '-b', name, path], cwd=self.case.repo_dir, check=True,
+                       capture_output=True)
+        return path
+
+    def die(self, cli='cli-a'):
+        """The application closes: the process of the session and everything below it are gone."""
+        for work in self.works:
+            if work.session == cli and work.alive:
+                work.alive = False
+                for pid in (work.leaf, work.inner, work.shell):
+                    self.remove(pid)
+                self.queue.pop(work.name, None)
+        self.remove(self.cli[cli])
+        os.unlink(os.path.join(self.case.cli, f'{self.cli[cli]}.json'))
+        for row in self.rows:
+            if row['cli'] == cli:
+                row['live'] = False
+        if cli == 'cli-a':
+            self.watcher(False)
+
+    def revive(self, cli='cli-a'):
+        host = 'local_a' if cli == 'cli-a' else cli
+        self.case.add_session(self.cli[cli], cli, host, self.case.repo_dir)
+        for row in self.rows:
+            if row['cli'] == cli:
+                row['live'] = True
+        if cli == 'cli-a':
+            self.watcher(True)
+
+    def unsupervised(self):
+        """Nobody supervises the project."""
+        shutil.rmtree(os.path.join(self.case.env['SUPERVISOR_LOCK_HOME'], 'locks'))
+        self.sup_awake = False
 
     # ------------------------------------------------------------ transcripts
 
@@ -361,46 +444,80 @@ class World:
 
     # ------------------------------------------------------------ the cloud
 
-    def cloud(self, state, run=RUN_ID, event=None, worker='running', known=True):
+    def cloud(self, state, run=RUN_ID, event=None, worker='running', known=True, requester='cli-a', created=None):
         """A cloud run in the ledger, and its remote session as the shared cache of the machine last saw it."""
-        self.case.write(os.path.join(self.case.cloud_state_dir, f'{self.case.key}.json'), json.dumps(
-            {'project': self.case.key, 'runs': {run: {'run': run, 'state': state, 'session': 'session_1', 'suite': 'all'}}}))
+        path = os.path.join(self.case.cloud_state_dir, f'{self.case.key}.json')
+        runs = json.load(open(path))['runs'] if os.path.exists(path) else {}
+        before = runs.get(run) or {}
+        runs[run] = {'run': run, 'state': state, 'session': 'session_1', 'suite': 'all', 'requester': requester,
+                     'command': 'all', 'created': before.get('created') or self.iso(created)}
+        self.case.write(path, json.dumps({'project': self.case.key, 'runs': runs}))
         rows = [{'id': 'session_1', 'worker': worker, 'last_event_at': self.iso(event)}] if known else []
         self.case.write(os.path.join(self.case.env['SUPERVISOR_LOCK_HOME'], 'cloud', 'active.json'),
                         json.dumps({'time': self.now, 'sessions': rows, 'rows': rows}))
 
     # ------------------------------------------------------------ the parties
 
-    def cli_call(self, *argv):
+    def cli_call(self, *argv, stdin=None):
         """(exit code, output) of one `supervisor-lock` command at this minute."""
-        out = io.StringIO()
-        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
-            try:
-                args = self.lib_cli.build_parser().parse_args(argv)
-                code = args.func(args)
-            except SystemExit as e:
-                code = e.code if isinstance(e.code, int) else 2
+        out, before = io.StringIO(), sys.stdin
+        sys.stdin = before if stdin is None else io.StringIO(stdin)
+        try:
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(out):
+                try:
+                    args = self.lib_cli.build_parser().parse_args(argv)
+                    code = args.func(args)
+                except SystemExit as e:
+                    code = e.code if isinstance(e.code, int) else 2
+        finally:
+            sys.stdin = before
         return code or 0, out.getvalue()
 
     def review(self, task, doing, did, verdict='correcto', session='cli-a', ordered='yes', *extra, by=None):
         os.environ['CLAUDE_CODE_SESSION_ID'] = by or session
         self.call(session, 'Bash', {'command': f'~/.claude/scripts/supervisor-lock review --session {session} --task {task}'})
-        result = self.cli_call('review', '--session', session, '--dir', self.case.repo_dir, '--task', task, '--doing',
+        result = self.cli_call('review', '--session', session, '--dir', self.rows[0]['cwd'], '--task', task, '--doing',
                                doing, '--as-ordered', ordered, '--verdict', verdict, '--did', did, *extra)
+        os.environ['CLAUDE_CODE_SESSION_ID'] = 'cli-a'
         self.done.append((self.minute, 'review') + result)
         return result
 
-    def act(self, task, action, reason, *extra, target='local_a'):
-        result = self.cli_call('task-action', '--session', 'local_sup', '--dir', self.case.repo_dir, '--target', target,
-                               '--task', task, '--action', action, '--reason', reason, *extra)
-        self.done.append((self.minute, 'action') + result)
+    def case_exit(self, task, *extra, by='cli-a', session='cli-a'):
+        """An answer about a task that is over: no sentences, only the way out."""
+        os.environ['CLAUDE_CODE_SESSION_ID'] = by
+        result = self.cli_call('review', '--session', session, '--dir', self.case.repo_dir, '--task', task, *extra)
+        os.environ['CLAUDE_CODE_SESSION_ID'] = 'cli-a'
+        self.done.append((self.minute, 'exit') + result)
         return result
 
+    def listing(self, session='cli-a'):
+        """What `review` prints without a task."""
+        return self.cli_call('review', '--session', session, '--dir', self.rows[0]['cwd'])[1]
+
+    def gate(self, session='cli-a', tasks=()):
+        """What the Stop hook of a session says when it ends its turn with `tasks` flying."""
+        return self.reviews.gate({'session_id': session, 'cwd': self.rows[0]['cwd'], 'background_tasks': list(tasks)},
+                                 self.now)
+
+    def hook_of_session(self, tasks=()):
+        """The same through the real shell hook, which decides alone whether Python starts at all."""
+        payload = json.dumps({'hook_event_name': 'Stop', 'session_id': 'cli-a', 'cwd': self.rows[0]['cwd'],
+                              'background_tasks': list(tasks)}, separators=(',', ':'))
+        return subprocess.run([HOOK, 'gate'], input=payload, capture_output=True, text=True, timeout=60,
+                              env=dict(os.environ, TASK_REVIEW_LOCK=ENTRY)).stdout
+
+    def stop(self):
+        """The reason the Stop hook of the supervisor gives to hold its turn, or ''."""
+        payload = {'hook_event_name': 'Stop', 'session_id': 'cli-sup', 'cwd': self.case.repo_dir, 'stop_hook_active': False,
+                   'last_assistant_message': 'Sigo con ello.', 'background_tasks': [{'status': 'running', 'command': WATCHER}]}
+        out = self.cli_call('hook', stdin=json.dumps(payload))[1].strip()
+        return json.loads(out).get('reason', '') if out else ''
+
     def look(self):
-        """One minute of the three parties, in the order in which they are responsible."""
-        machine = self.reviews.stalls.Machine
-        if self.child_awake:
-            text = self.reviews.due_now('cli-a', self.case.repo_dir, True, self.now, machine())[1]
+        """One minute of the two parties, in the order in which they are responsible."""
+        machine, cwd = self.reviews.stalls.Machine, self.rows[0]['cwd']
+        if self.child_awake and not self.reviews.kept_still(cwd):
+            text = self.reviews.due_now('cli-a', cwd, True, self.now, machine())[1]
             if text:
                 self.log.append((self.minute, 'session', text))
                 if self.child:
@@ -408,21 +525,15 @@ class World:
                     self.child(text)
                     self.say('cli-a', 'hecho')
         if self.sup_awake:
-            lines = self.reviews.poll(self.project, 'local_sup', self.rows, self.now)
+            lines = self.reviews.poll(self.project, self.owner, self.rows, self.now)
             for line in lines:
                 self.log.append((self.minute, 'supervisor', line))
             if lines and self.sup:
                 self.sup(lines)
-        if self.watchdog_at(self.minute):
-            try:
-                from supervisor import overdue
-            except ImportError:
-                return
-            overdue.machine_round(self.now)
 
     def run(self, until, script=None, minutes=None):
         """Go through the minutes up to `until`: first what happens (`script(minute)`), then who looks."""
-        for minute in minutes or range(until + 1):
+        for minute in range(until + 1) if minutes is None else minutes:
             self.now = self.case.now = self.start + minute * 60
             if script:
                 script(minute)
@@ -431,3 +542,6 @@ class World:
 
     def told(self, who, word=''):
         return [m for m, party, text in self.log if party == who and word in text]
+
+    def text(self, who, minute):
+        return ' '.join(t for m, party, t in self.log if party == who and m == minute)
