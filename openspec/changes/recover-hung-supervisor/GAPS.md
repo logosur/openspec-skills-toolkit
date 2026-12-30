@@ -134,6 +134,23 @@ way was found from a stale result to a new stop. One gap comes with the new rule
 stays as a condition, a machine whose event gives no origin never passes (safe, but nothing is ever stopped). An update of the
 application after a stop leaves the sessions already held on a version that nobody probed; only `unasked` covers them.
 
+## Sixth review (`60c46f4d..35cb80a7`)
+
+Narrow: G-34 only. **G-34 is closed.** With the origin required for every way, a wake set by the session is decided by line 1 and blocked;
+without an origin at run time, line 2 blocks it, with the list read again when the stop is proven. No new gap.
+
+- **Origin `human` on a text equal to a scheduled prompt:** sound. The application writes that field, the session only writes the text of its
+  wake, and the probe fails if any wake comes as `human`. FACT: the plain-word wake arrivals found in the transcripts of this machine carry no
+  origin and `promptSource: system`. That the event has the field is still unproven (T 0.3).
+
+Notes, not counted:
+
+- D12.15: if the event names no origin, the probe passes nowhere and the owner is only told. Safe.
+- If the shell part cannot make the comparison it goes on to line 3, which passes a plain-word wake. It needs the origin to be lost too, after a
+  probe that required it.
+- If after an update a text of his carried an origin other than `human`, line 1 decides and putting a word before it would not help. `recover
+  --release` is still the way out.
+
 ## Useful casuistics
 
 Cases that a test should reproduce before the provoked failure:
@@ -197,4 +214,4 @@ The count stays at one until the reviewer has read this.
 
 ## Pending count
 
-gaps_pending: 1
+gaps_pending: 0
