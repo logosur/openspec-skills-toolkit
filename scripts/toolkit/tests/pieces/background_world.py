@@ -217,6 +217,15 @@ class World:
         self.watcher(True)
         self.project = {'key': case.key, 'checkout': case.repo_dir, 'name': 'demo'}
 
+    def join(self, sid, cli):
+        """One more session of the project, which its supervisor watches."""
+        self.cli[cli] = self.pid()
+        self.case.add_proc(self.cli[cli], 1, ['claude'], age=0)
+        self.case.write(os.path.join(self.case.cli, f'{cli}.json'), json.dumps(
+            {'pid': self.cli[cli], 'sessionId': cli, 'hostSessionId': sid, 'cwd': self.case.repo_dir}))
+        self.rows.append({'id': sid, 'cli': cli, 'cwd': self.case.repo_dir, 'live': True, 'title': sid, 'transcript': None})
+        self.say(cli, 'empiezo')
+
     def watcher(self, alive):
         """The background watcher of the session holds the lock of its file while it lives."""
         path = os.path.join(self.case.env['SUPERVISOR_LOCK_HOME'], 'reviews', 'cli-a.watch')
@@ -327,6 +336,22 @@ class World:
         self.record(name, 'user', f'<task-notification><task-id>{task}</task-id><tool-use-id>{call}</tool-use-id>'
                                   f'<summary>completed (exit code {code})</summary></task-notification>')
 
+    def notice(self, name, text):
+        """A turn that a hook opens, as the CLI writes it."""
+        self.record(name, 'user', '<task-notification>\n<summary>Stop hook feedback</summary>\n</task-notification>\n'
+                    f'<system-reminder>\nStop hook blocking error from command "Stop": {text}</system-reminder>',
+                    origin={'kind': 'task-notification', 'producer': 'session-task'})
+
+    def exit_queue(self, work, way, reason, *extra):
+        """The supervisor silences the alarm of a queued job."""
+        return self.cli_call('queue-exit', '--session', 'local_sup', '--dir', self.case.repo_dir, '--job', str(work.inner),
+                             '--exit', way, '--reason', reason, *extra)
+
+    def idle(self, session='local_a'):
+        """`idle_s` of the listing of sessions, in minutes."""
+        code, out = self.cli_call('sessions', '--json', '--dir', self.case.repo_dir)
+        return next(r['idle_s'] for r in json.loads(out) if r['id'] == session) // 60
+
     def helper(self, name, assignment, session='cli-a'):
         """The transcript name of a helper of the session, which has just been launched."""
         path = f'{session}/subagents/agent-{name}'
@@ -357,7 +382,9 @@ class World:
                 code = e.code if isinstance(e.code, int) else 2
         return code or 0, out.getvalue()
 
-    def review(self, task, doing, did, verdict='correcto', session='cli-a', ordered='yes', *extra):
+    def review(self, task, doing, did, verdict='correcto', session='cli-a', ordered='yes', *extra, by=None):
+        os.environ['CLAUDE_CODE_SESSION_ID'] = by or session
+        self.call(session, 'Bash', {'command': f'~/.claude/scripts/supervisor-lock review --session {session} --task {task}'})
         result = self.cli_call('review', '--session', session, '--dir', self.case.repo_dir, '--task', task, '--doing',
                                doing, '--as-ordered', ordered, '--verdict', verdict, '--did', did, *extra)
         self.done.append((self.minute, 'review') + result)
@@ -377,7 +404,7 @@ class World:
             if text:
                 self.log.append((self.minute, 'session', text))
                 if self.child:
-                    self.record('cli-a', 'user', 'aviso')
+                    self.notice('cli-a', text)
                     self.child(text)
                     self.say('cli-a', 'hecho')
         if self.sup_awake:
