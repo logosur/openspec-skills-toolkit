@@ -1,6 +1,10 @@
 """Another model compares his words with the version (MT9; D7). It holds nothing: the program alone accepts a version,
 and «not compared» is a valid state."""
-from . import judge, store
+import os
+import subprocess
+import sys
+
+from . import config, judge, owner, store
 
 LABELS = {'missing': 'falta', 'added': 'añadido', 'changed': 'cambiado'}
 
@@ -41,6 +45,26 @@ def compare(cfg, sid, mid, project):
                        for one in found)
     return (f'Diferencias que ve otro modelo (sus palabras mandan):\n{listed}\nCorrige la versión con `hydrate {mid}` o '
             f'contesta cada una con `answered {mid} --why "<respuesta>"`.')
+
+
+def start(sid, mid):
+    """Compare in a process of its own: a hook never waits for a model."""
+    command = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))),
+                           'message-triage')
+    subprocess.Popen([sys.executable, '-B', command, '_compare', sid, mid], start_new_session=True,
+                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def later(sid, mid):
+    """The comparison of a version taken from a file: what differs waits for the next call of the session."""
+    cfg = owner.applied(config.load())[0]
+    data = store.read_session(sid)
+    if not data:
+        return
+    text = compare(cfg, sid, mid, data.get('project'))
+    if text and text != 'Sin comparar.':
+        with store.session(sid) as data:
+            next(one for one in data['messages'] if one['id'] == mid).setdefault('to_tell', []).append(text)
 
 
 def answered(cfg, sid, mid, why, project):

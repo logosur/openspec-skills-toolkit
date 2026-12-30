@@ -5,7 +5,8 @@ from types import SimpleNamespace
 
 from supervisor import child_skills
 
-from . import acting, config, drop, judge, orders, product, source, store, texts, votes
+from . import acting, compare, config, drop, judge, orders, product, source, store, texts, votes
+from . import version as versions
 
 ASKED = 'AskUserQuestion'
 
@@ -35,7 +36,7 @@ def classify(data, message, cfg, project, transcript, before=None):
     if not text:
         message.update(image_only=True, kind='direct', confirmed=True, stretches=['image'])
     elif orders.only_go_on(text):
-        going = bool(data.get('accepted'))
+        going = orders.can_go_on(data, message)
         message.update(kind='direct', confirmed=True, going_on=going, order=not going,
                        stretches=[] if going else [text])
     else:
@@ -55,7 +56,7 @@ def on_prompt(payload, cfg):
     prompt = source.clean(payload.get('prompt'))
     cwd, sid = payload.get('cwd'), payload.get('session_id')
     command = source.command_of(prompt)
-    project = orders.project_of(cwd)
+    project = orders.project_of(cwd, sid)
     if not project and command and orders.loads_the_skill(command[0]):
         project = cwd                                       # a typed command of the skill counts as its load
     if not project or not sid:
@@ -99,7 +100,9 @@ def tell(sid, message, cfg, event, earlier=()):
         store.event('message', session=sid, id=message['id'], status=message['status'])
     if config.effective_mode(cfg) != 'act':
         return None
-    return context_of(event, [texts.about(message, say_cause), texts.still_open(earlier) if earlier else ''])
+    with store.session(sid) as data:
+        waiting = drain(data)
+    return context_of(event, [texts.about(message, say_cause), texts.still_open(earlier) if earlier else ''] + waiting)
 
 
 def settle_senders(data, cfg, transcript):
@@ -138,6 +141,24 @@ def denial(reason):
                                    'permissionDecisionReason': reason}}
 
 
+def take_left(data, message, cfg, scratch, repo):
+    """A version or a reason left as a file (MT28). Once taken it is treated as one given with the command: he is shown
+    what was understood (MT12) and another model compares, in a process of its own (MT9)."""
+    wrong = drop.take(data, message, scratch, repo)
+    if not orders.waiting(message) and (message.get('version') or message.get('reason')):
+        line = versions.shown(cfg, data, message)
+        if line:
+            message.setdefault('to_tell', []).append(line)
+        if message.get('version'):
+            compare.start(data['session'], message['id'])
+    return wrong
+
+
+def drain(data):
+    """The notes that wait to be told to the session."""
+    return [line for message in data['messages'] for line in message.pop('to_tell', [])]
+
+
 def on_tool(payload, cfg):
     sid = payload.get('session_id')
     seen = store.read_session(sid) if sid else None
@@ -145,18 +166,19 @@ def on_tool(payload, cfg):
         with store.session(sid) as data:
             votes.launched(data, payload.get('tool_name'), payload.get('tool_input'), payload.get('tool_use_id'))
     if not seen or not (product.candidates(seen) or any(
-            orders.waiting(one) or untold(one) or one['sender'] == 'pending' or one['status'] == 'judging'
-            for one in seen['messages'])):
+            orders.waiting(one) or untold(one) or one.get('to_tell') or one['sender'] == 'pending'
+            or one['status'] == 'judging' for one in seen['messages'])):
         return None
     scratch = payload.get('scratchpad_dir')
     briefs = [one['brief']['text'] for one in seen['messages'] if one.get('brief')]
     call = acting.acting(payload.get('tool_name') or '', payload.get('tool_input'), payload.get('cwd'), scratch, briefs)
     if not call:                                            # nothing to hold; what was read meanwhile is still told
-        if config.effective_mode(cfg) != 'act' or not any(one['status'] == 'judging' or untold(one)
-                                                           for one in seen['messages']):
+        if config.effective_mode(cfg) != 'act' or not any(
+                one['status'] == 'judging' or untold(one) or one.get('to_tell') for one in seen['messages']):
             return None
         with store.session(sid) as data:
-            return context_of('PreToolUse', settle_senders(data, cfg, payload.get('transcript_path')))
+            notes = settle_senders(data, cfg, payload.get('transcript_path'))
+            return context_of('PreToolUse', notes + drain(data))
     changes_product = bool(product.candidates(seen)) and any(product.is_product(one) for one in call['paths'])
     mode, transcript = config.effective_mode(cfg), payload.get('transcript_path')
     with store.session(sid) as data:
@@ -169,9 +191,11 @@ def on_tool(payload, cfg):
         notes += [one for one in settle_senders(data, cfg, transcript) if one not in notes]
         ids = {one['id'] for one in watched}
         for message in [one for one in data['messages'] if one['id'] in ids and orders.held(one)]:
-            wrong += drop.take(data, message, scratch, payload.get('cwd'))
+            wrong += take_left(data, message, cfg, scratch, payload.get('cwd'))
             if orders.held(message):
                 held.append(message)
+        if mode == 'act':
+            notes += drain(data)
         if changes_product and not (held and mode == 'act'):
             product.changed(data)
         if held and mode != 'act':
@@ -199,7 +223,7 @@ def on_stop(payload, cfg):
     with store.session(sid) as data:
         settle_senders(data, cfg, transcript)
         for message in [one for one in data['messages'] if orders.held(one)]:
-            drop.take(data, message, payload.get('scratchpad_dir'), cwd)
+            take_left(data, message, cfg, payload.get('scratchpad_dir'), cwd)
         held = [one for one in data['messages'] if orders.held(one) and not one.get('held_end')]
         unvoted = [one for one in product.without_vote(data, cwd) if not one.get('held_vote')]
         if (held or unvoted) and not acting.mid_operation(cwd):
@@ -279,7 +303,7 @@ def on_tool_end(payload, cfg):
     if not sid or not (loaded or tool == ASKED):
         return None
     seen = store.read_session(sid)
-    project = (seen or {}).get('project') or orders.project_of(cwd) or (cwd if loaded else None)
+    project = (seen or {}).get('project') or orders.project_of(cwd, sid) or (cwd if loaded else None)
     if not project:
         return None
     return (on_skill_loaded if loaded else on_dialog)(payload, cfg, (sid, project))

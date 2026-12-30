@@ -44,14 +44,8 @@ def message_of(data, mid):
 
 def show_to_him(cfg, sid, mid):
     """The line that asks the session to show him what it understood, or '' (MT12)."""
-    if cfg['show_understanding'] == 'never':
-        return ''
     with store.session(sid) as data:
-        message = message_of(data, mid)
-        message['voice'] = bool(source.voice_of(data.get('transcript'), message))
-        if cfg['show_understanding'] == 'voice' and not message['voice']:
-            return ''
-    return texts.SHOW
+        return versions.shown(cfg, data, message_of(data, mid))
 
 
 def cmd_hydrate(args, cfg):
@@ -242,6 +236,12 @@ def main(argv):
             judge.run(argv[1])
         except Exception as exc:
             store.failed('judge', exc)
+        return 0
+    if argv[:1] == ['_compare'] and len(argv) == 3:
+        try:
+            compare.later(argv[1], argv[2])
+        except Exception as exc:
+            store.failed('compare', exc)
         return 0
     args = parser().parse_args(argv)
     try:

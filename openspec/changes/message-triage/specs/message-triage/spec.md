@@ -3,7 +3,8 @@
 ## ADDED Requirements
 
 ### Requirement: MT1 Every message of his is judged, and none is lost
-In a project under the skill (a supervision lock still supervises it, or `skill-every-session` counts it so), each message of
+In a project under the skill (a supervision lock still supervises it, or `skill-every-session` counts it so), and in a session
+that hangs from its supervisor in whatever folder it works, each message of
 the owner SHALL be judged by a low-cost model that is not the active session. The hook SHALL NOT block, change or drop a
 message, and no hook SHALL wait for that model, in any mode: the reading runs in its own process. Until the reading is
 there the session SHALL be told that it is under way and counts as an order, and what it says SHALL be told at the next call
@@ -34,6 +35,11 @@ of the session.
 - **GIVEN** a message of his in the transcript with no record here
 - **WHEN** the report is made
 - **THEN** it is listed as never judged
+
+#### Scenario: A child in another folder
+- **GIVEN** a session that the supervisor opened in another repository
+- **WHEN** he writes in it
+- **THEN** that message is judged
 
 #### Scenario: A paused project
 - **GIVEN** a project in pause
@@ -254,6 +260,11 @@ listed. It SHALL hold nothing.
 - **GIVEN** a version with a requirement that he did not ask for and that is not named as a doubt
 - **WHEN** it is compared
 - **THEN** it is listed as added
+
+#### Scenario: A version left as a file
+- **GIVEN** a session that may not run the command and leaves the version as a file
+- **WHEN** the hook takes it
+- **THEN** no call waits for the model, the differences are told at a later call, and a spoken message is shown back at once
 
 #### Scenario: Still different
 - **GIVEN** a difference that the session answered and the stronger model still sees
@@ -491,7 +502,8 @@ SHALL be a feature. Votes written by the session SHALL count for nothing.
 - **THEN** it is accepted, with the agents that voted
 
 ### Requirement: MT15 Going on is not a way out
-A message SHALL count as only going on when the session has an order open with an accepted version and either the message is
+A message SHALL count as only going on when the last order before it that got a record got an accepted version (not a reason
+in its place), and either the message is
 one of the closed list of «go on» words of the supervision, or both models say so. A yes to something that the session has
 just proposed, and that no accepted version contains, SHALL be a new order. In any doubt it SHALL be an order.
 
@@ -514,6 +526,11 @@ just proposed, and that no accepted version contains, SHALL be a new order. In a
 - **GIVEN** a session without an accepted version
 - **WHEN** he writes only that it should go on
 - **THEN** it is an order, and its version says what is being continued
+
+#### Scenario: The last one was not a version
+- **GIVEN** an order with its version, and a later one answered with a reason
+- **WHEN** he sends «sigue»
+- **THEN** it is an order
 
 ### Requirement: MT16 One key turns it off
 The module SHALL NOT be in the default modules, and `enabled` SHALL be false as shipped: then nothing is judged, told, held or
@@ -654,7 +671,7 @@ agents can do, must do or are told to do, whatever its size. Between the last tw
 ### Requirement: MT23 His words that arrive another way
 His answer in a dialog SHALL be judged like a message, with the question as context; an answered dialog is his, with no other mark needed. A command of a skill with text behind it SHALL be judged
 by that text; one without text, and a command of the app, SHALL NOT. The message whose turn first puts the project under the
-skill SHALL be judged when the skill is loaded.
+skill (either of the skills of the supervision, `multiagente` too) SHALL be judged when the skill is loaded.
 
 #### Scenario: An order written in a dialog
 - **GIVEN** a dialog where he writes his own answer, that asks for something else

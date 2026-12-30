@@ -3,7 +3,7 @@ import os
 import re
 import time
 
-from . import roles, store, votes
+from . import roles, source, store, texts, votes
 
 
 def fold(text):
@@ -126,6 +126,16 @@ def accept(data, message, version, repo):
     data['accepted'] = message['id']
     store.event('version', session=data['session'], id=message['id'])
     return []
+
+
+def shown(cfg, data, message):
+    """The line that asks the session to show him what it understood, or '' (MT12)."""
+    if cfg['show_understanding'] == 'never':
+        return ''
+    message['voice'] = bool(source.voice_of(data.get('transcript'), message))
+    if cfg['show_understanding'] == 'voice' and not message['voice']:
+        return ''
+    return texts.SHOW
 
 
 def give_reason(data, message, why):
