@@ -21,7 +21,8 @@ def quote(stretches):
 
 def how(mid):
     return (f'Es una orden: antes de cambiar nada escribe su versión hidratada con `{COMMAND} hydrate {mid}` (requisitos '
-            f'que puedan fallar, cada uno con su comprobación, lo que no se pide y las dudas con lo que supones). Si no '
+            f'que puedan fallar, cada uno con su comprobación y, sin cambio de OpenSpec, su escenario en "given", "when" y '
+            f'"then"; lo que no se pide y las dudas con lo que supones). Si no '
             f'la vas a hacer o no era una orden: `{COMMAND} reason {mid} --why "<motivo>"`. Sus palabras mandan sobre '
             f'cualquier versión.')
 

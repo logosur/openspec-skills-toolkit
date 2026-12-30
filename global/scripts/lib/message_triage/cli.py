@@ -18,7 +18,8 @@ import sys
 
 from . import compare, config, evaluate, judge, orders, owner, report, source, store, switch, texts, version as versions, votes
 
-VERSION_SHAPE = ('{"requirements": [{"quote": "<sus palabras>", "requirement": "…", "check": "…"}], '
+VERSION_SHAPE = ('{"requirements": [{"quote": "<sus palabras>", "requirement": "…", "check": "…", '
+                 '"given": "…", "when": "…", "then": "…"}], '
                  '"not_asked": ["…"], "doubts": [{"quote": "…", "assumed": "…"}], '
                  '"not_done": [{"quote": "…", "why": "…"}], "change": "<cambio de OpenSpec, si es feature>"}')
 

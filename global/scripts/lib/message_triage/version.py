@@ -18,6 +18,14 @@ def _covers(quoted, stretch):
     return any(one and (one in stretch or stretch in one) for one in quoted)
 
 
+def openspec_form(version):
+    """The hydrated text of an order that names no OpenSpec change, written as one (MT7)."""
+    blocks = [f'### Requirement: {one["requirement"]}\nSus palabras: «{one["quote"]}»\nComprobación: {one["check"]}\n\n'
+              f'#### Scenario: {one["requirement"]}\n- **GIVEN** {one["given"]}\n- **WHEN** {one["when"]}\n'
+              f'- **THEN** {one["then"]}' for one in version['requirements'] if isinstance(one, dict)]
+    return '## ADDED Requirements\n\n' + '\n\n'.join(blocks) + '\n'
+
+
 def problems(message, version, repo):
     """What is wrong with a version, one line for each thing; [] for one that is accepted."""
     if not isinstance(version, dict):
@@ -33,6 +41,9 @@ def problems(message, version, repo):
             found.append(f'el requisito {number} está vacío')
         if not str(one.get('check') or '').strip():
             found.append(f'el requisito «{name}» no tiene comprobación')
+        missing = [key for key in ('given', 'when', 'then') if not str(one.get(key) or '').strip()]
+        if missing and not version.get('change'):        # with a change, its own requirements have the scenarios
+            found.append(f'al requisito «{name}» le falta {", ".join(missing)} (su escenario GIVEN/WHEN/THEN)')
         quote = fold(one.get('quote') or '')
         if not quote or quote not in words:
             found.append(f'el requisito «{name}» cita algo que no está en el mensaje: «{one.get("quote") or ""}»')
@@ -86,6 +97,9 @@ def accept(data, message, version, repo):
         store.event('refused', session=data['session'], id=message['id'], problems=len(found))
         return found
     message.update(fields, version=version, accepted_at=time.time(), compared='not compared')
+    message.pop('spec', None)
+    if not version.get('change'):
+        message['spec'] = openspec_form(version)
     data['accepted'] = message['id']
     store.event('version', session=data['session'], id=message['id'])
     return []

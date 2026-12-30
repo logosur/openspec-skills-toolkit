@@ -537,7 +537,8 @@ class GoingOn(Base):
         self.prompt('sigue', pid='p0')
         message, = self.messages()
         done = self.command('hydrate', message['id'], stdin=json.dumps({'requirements': [
-            {'quote': 'sigue', 'requirement': 'the work goes on', 'check': 'its test passes'}]}))
+            {'quote': 'sigue', 'requirement': 'the work goes on', 'check': 'its test passes', 'given': 'open work',
+             'when': 'the session goes on', 'then': 'its test passes'}]}))
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
         os.remove(os.path.join(self.home, 'fake-calls.jsonl')) if self.calls() else None
 

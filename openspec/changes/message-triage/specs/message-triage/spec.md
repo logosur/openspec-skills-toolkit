@@ -188,12 +188,14 @@ role, as MT27 reads them, SHALL win over both. When the result is known, the pro
 ### Requirement: MT7 An order gets a hydrated version
 The active session SHALL be asked to write, before it works, the hydrated version of each order: requirements that can fail, a check for each
 one, what is not asked, and doubts with what is assumed. A direct order MAY have only one requirement with its check. A
+version that names no OpenSpec change SHALL give each requirement a scenario (given, when, then), and its private record
+SHALL carry the text in OpenSpec form. A
 feature SHALL be hydrated as an OpenSpec change, and its record SHALL tie his words to the requirements of that change.
 
 #### Scenario: A small order
 - **GIVEN** an order to change one text
-- **WHEN** the session records one requirement with its check
-- **THEN** it is accepted
+- **WHEN** the session records one requirement with its check and its scenario
+- **THEN** it is accepted, and the record has the requirement and its GIVEN, WHEN and THEN in OpenSpec form
 
 #### Scenario: A word that was heard wrong
 - **GIVEN** a voice message with a word that does not fit
