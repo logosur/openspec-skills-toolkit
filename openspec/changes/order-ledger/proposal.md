@@ -22,7 +22,7 @@ one.
   until the second delivery of `supervision-inventory` takes that over: one place alarms, never two and never none.
 - Each request has a place, and the phrase of his that gave it. A new message goes last and takes nothing away.
 - What he says on a call and is not delivered is in the ledger, marked so, and is no permission.
-- The list is asked before answering him and before closing anything. He sees one line, only when the order changes.
+- The list is asked before beginning, before answering him and before closing anything, also in the session of the supervisor. He sees one line, only when the order changes.
 - The texts that said to answer the last message first now say to follow his order.
 - An order for always is accepted when something carries it to every session, and is seen from any project.
 - An order he has to give again is a failure that the program shows: the earlier one opens again.
@@ -32,7 +32,7 @@ one.
 
 ## Impact
 
-- Affected code: a core library `order_ledger.py`, the command `acceptance orders`, `supervisor/work_gate.py`, `supervisor/closable.py`, the installer,
+- Affected code: a core library `order_ledger.py`, the command `acceptance orders`, `supervisor/orders_gate.py`, `supervisor/work_gate.py`, `supervisor/closable.py`, the installer,
   `supervisor/lint.py` (what counts as a supervision text to load again), `supervisor/lock.py` (release).
 - The format of the ledger is an interface: `quiet-automatic-turns` reads it.
 - It uses the acceptance of `independent-acceptance`.
@@ -79,7 +79,7 @@ once, it holds always and everywhere», P1 to P3 of «proven here first, then th
 | OL14 for always, everywhere | T4, T1 | paraphrase |
 | OL15, OL16 the place, by his words; nothing taken away | Q1 | paraphrase; two readings of ours, named in D17 |
 | OL17 said on a call and not delivered | Q3 | paraphrase |
-| OL18 asked before answering and before closing | Q3 | paraphrase |
+| OL18 asked before beginning, answering and closing | Q3 | paraphrase |
 | OL19 the line when the order changes | Q2 | paraphrase |
 | OL20 the texts that said the opposite | Q1 | paraphrase |
 

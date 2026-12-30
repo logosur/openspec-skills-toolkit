@@ -1,8 +1,8 @@
 # Tasks — order-ledger
 
 > **State on 2026-12-30: written again, not ready.** The ledger raises its own signals and fills itself until the second delivery of
-> `supervision-inventory` (D6, D11). The thirteen findings that were open have their text, and the order of the requests is
-> new (OL15 to OL20). Next step: the same reviewer looks at those findings and at the new requirements; with zero open,
+> `supervision-inventory` (D6, D11). The order of the requests is new (OL15 to OL20). The third review left 12 open
+> (G-03, G-07, G-12, G-36 to G-44); their text is written after it. Next step: the same reviewer looks at those; with zero open,
 > `READY-TO-APPLY.md`. Then the red tests. No code exists.
 
 - [ ] 1 Red tests: what is an order, typed, spoken and in the middle of a turn; clauses; claims; limits (OL1 to OL3, OL8)
@@ -19,16 +19,21 @@
 - [ ] 2g Red tests: signals in every wait that hold nothing (OL5, OL7, OL12); division and withdrawal (OL2); record of the
   installation (OL6); states of a control and a refusal that nobody declared (OL11); standing orders of any age (OL14)
 - [ ] 3 Library, format and command
-- [ ] 3b The place: brief of the reader with the rules of D17, `orders place`, `orders line`, `orders answering`,
-  `orders.may_begin` in `work_gate`, the list with each message
+- [ ] 3b The place: brief of the reader with the rules of D17, `orders place`, `orders line`, `orders answering`, `orders.may_begin`,
+  and `orders_gate`, that also acts for the owner of a lock (D22)
+- [ ] 3c `refusal(control, text)` and its exits, the names of what `work_gate` and `child_skills` refuse today, the list of files not
+  changed yet, the installer (D16)
 - [ ] 4 Who fills it (D11), release, record of an installation under observation in `lint` (D5), `rollout.acts` (D14), the installer (D16)
 - [ ] 4b With `supervision-inventory`, in its second delivery and not before: the same fields, `raised_by`, `replaced` as a closed
   row. This change does not wait for it
 - [ ] 4c With `quiet-automatic-turns`: its reader against the same file. OL3 is not ticked before
-- [ ] 4d One line in `watch.py`, `machine_events`, that asks `orders.events(project)` in every wait. Another piece of work owns that
-  file: it is asked of its owner. OL5, OL7 and OL12 are not ticked before
+- [ ] 4d Asked of the owners of those files. In `watch.py`: `machine_events` asks `orders.events(project)` in every wait, and
+  `ORDER_LATE` is in `GUARD_EVENTS` and in the table of signals; OL5, OL7 and OL12 are not ticked before. In `hook.py`: the end
+  of the turn of the owner of a lock calls `orders_gate`; OL18 and OL19 are not ticked before
 - [ ] 4e Owner: who keeps the private configuration. The sentence of D26 in the skill and in the global rule that speak of what
   goes first. OL20 is not ticked before
+- [ ] 4f In `feature-or-fix-by-vote`: the brief of the voters takes its list from `orders list --for-vote` (D25), and a replacement gives
+  the two stretches (OL10). OL14 is not ticked before
 - [ ] 5 Contract, module, behaviour registry; reference of the supervision
 - [ ] 6 [prod-verify] Owner: the supervisor of this project. One review by an outside agent of the orders delivered before the
   installation (OL13)
