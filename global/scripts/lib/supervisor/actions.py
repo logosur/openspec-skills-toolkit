@@ -17,7 +17,7 @@ import json
 import os
 import sys
 
-from . import projects, providers, settings, util
+from . import detectors, projects, providers, settings, util
 
 try:
     import workflow_triggers as wt
@@ -171,7 +171,8 @@ def register_pending(project, pending):
                 current = asked.get(key) if isinstance(asked.get(key), list) else []
                 asked[key] = sorted(set(current) | {mark})
             seen.add(mark)
-    except Exception:
+    except Exception as error:
+        detectors.failed(error)
         util.hook_log('wait-errors.log', 'actions.register_pending failed: ' + repr(sys.exc_info()[1])[:300])
 
 
@@ -192,7 +193,7 @@ def events(project):
         return cloud.announce_once(project['key'], 'actions', [(wt.digest(auto), f'ACTIONS {len(auto)} {paths}')],
                                    ANNOUNCE_ONCE_S)
     except Exception:
-        util.hook_log('wait-errors.log', 'actions.events failed: ' + repr(sys.exc_info()[1])[:300])
+        detectors.raise_or_log('actions.events')
         return []
 
 

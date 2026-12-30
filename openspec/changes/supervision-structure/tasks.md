@@ -9,7 +9,7 @@
   - [x] 3.1 `lock_store.py`, `signals.py` and `told.py` (`announce_once` moves there with its format, and the two paths of the
         reserve mode). No change of behaviour.
   - [x] 3.2 `conditions.py`: each condition is a function. No change of behaviour.
-  - [ ] 3.3 `detectors.py`: runner, `WATCHFAIL`, failed census, table of signals, failures that were swallowed, `REGISTRY_BIG`
+  - [x] 3.3 `detectors.py`: runner, `WATCHFAIL`, failed census, table of signals, failures that were swallowed, `REGISTRY_BIG`
         in the list. (`watcher-detector-isolation`, `developer-question-batches`, `questions-session-top-level`)
   - [ ] 3.4 Told after printed, in every line of `wait` and `wait-closer`; the unwritable folder. (`watcher-told-memory`)
 - [ ] 4. Standing conditions: memory, one clock for the repetitions; self-test, signal table and reload notes of the

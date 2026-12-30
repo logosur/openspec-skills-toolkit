@@ -133,6 +133,9 @@ class WatchBase(tsl.TitlesBase):
             if os.path.exists(path):
                 os.remove(path)
 
+    def launcher(self):
+        return [tsl.ENTRY]
+
     def start_wait(self, *extra, owner='local_sup', guard=False, timeout='1.5', hold=False):
         """The watcher, started; with `hold` it takes its first look and polls nothing until `self.release()`."""
         ready, self.held = os.path.join(self.tmp, 'ready'), os.path.join(self.tmp, 'hold')
@@ -145,7 +148,7 @@ class WatchBase(tsl.TitlesBase):
             env['SUPERVISOR_WAIT_HOLD'] = self.held
         args = ['wait', '--dir', self.repo_dir, '--interval', '0.2', '--timeout', timeout, '--all-idle-after', '0',
                 *(['--owner', owner] if owner else []), *(['--guard'] if guard else []), *extra]
-        proc = subprocess.Popen([sys.executable, tsl.ENTRY, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        proc = subprocess.Popen([sys.executable, *self.launcher(), *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                 text=True, env=env, cwd=self.tmp)
         self.addCleanup(lambda: proc.poll() is None and proc.kill())
         limit = time.monotonic() + 40
@@ -395,3 +398,108 @@ class CloserTest(WatchBase):
         self.assertEqual((code, len(lines)), (0, 1), lines)
         self.assertRegex(lines[0], r'^CLOSABLE local_a \S+ 3\.0 h \| local_a$')
         self.assertEqual(self.wait_closer()[:2], (0, ['TIMEOUT 1s']))
+
+
+LIBRARY = os.path.join(os.path.dirname(tsl.ENTRY), 'lib')
+BOOTSTRAP = """import runpy, sys
+load = runpy.run_path({entry!r}, run_name='loaded')['_module']   # the package the command will run
+census, conditions, machine_queue = load('census'), load('conditions'), load('machine_queue')
+def failing(*args, **kwargs):
+    raise {error}('words of a conversation')
+calls = []
+def failing_first(real):
+    def census_of(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 1:
+            failing()
+        return real(*args, **kwargs)
+    return census_of
+def failing_later(real):
+    def census_of(*args, **kwargs):
+        calls.append(1)
+        if len(calls) > 1:
+            failing()
+        return real(*args, **kwargs)
+    return census_of
+{patch}
+sys.argv = [{entry!r}] + sys.argv[1:]
+runpy.run_path({entry!r}, run_name='__main__')
+"""
+
+
+class FailureTest(WatchBase):
+    """A detector that fails: the others are heard, and the failure is a line of its own."""
+
+    patch, error = '', 'ValueError'
+
+    def break_with(self, patch, error='ValueError'):
+        self.patch, self.error = patch, error
+
+    def launcher(self):
+        if not self.patch:
+            return [tsl.ENTRY]
+        path = os.path.join(self.tmp, 'broken.py')
+        with open(path, 'w') as fh:
+            fh.write(BOOTSTRAP.format(entry=tsl.ENTRY, error=self.error, patch=self.patch))
+        return [path]
+
+    def log(self):
+        with open(os.path.join(self.state, 'wait-errors.log')) as fh:
+            return fh.read()
+
+    def test_the_others_are_heard_and_the_failure_is_told_once(self):
+        self.break_with('conditions.mode_line = failing')
+        self.session('local_a')
+        got = self.watch(owner=None, during=lambda: self.session('local_b'))
+        self.assertEqual(got, ['NEW local_b', 'WATCHFAIL mode ValueError'])
+        self.assertIn('Traceback', self.log())
+        self.assertEqual(self.watch(owner=None), ['TIMEOUT 1.5s'])
+
+    def test_a_call_to_exit_is_one_more_failure_also_on_guard(self):
+        self.break_with('conditions.mode_line = failing', 'SystemExit')
+        self.session('local_a')
+        self.assertEqual(self.watch(owner=None, guard=True), ['WATCHFAIL mode SystemExit'])
+
+    def test_one_condition_of_a_session_does_not_hide_another(self):
+        self.break_with('conditions.stall_line = failing')
+        self.session('local_a', [typed(900), said(800)])
+        got = self.watch('--waiting-after', '10', '--away-after', '600', owner=None,
+                         during=lambda: self.session('local_a', [typed(900), called(300, 'AskUserQuestion')]))
+        self.assertTrue([line for line in got if line.startswith('WAITING local_a ')], got)
+        self.assertIn('WATCHFAIL modelstall ValueError', got)
+
+    def test_a_census_that_fails_first_invents_no_new_session(self):
+        self.break_with('census.collect_sessions = failing_first(census.collect_sessions)')
+        self.session('local_a')
+        self.assertEqual(self.watch(owner=None, timeout='3'), ['WATCHFAIL census ValueError'])
+
+    def test_a_census_that_fails_later_invents_no_missing_session(self):
+        self.break_with('census.collect_sessions = failing_later(census.collect_sessions)')
+        self.session('local_a')
+        self.assertEqual(self.watch(owner=None, timeout='3'), ['WATCHFAIL census ValueError'])
+
+    def test_a_line_of_another_detector_is_printed_and_named(self):
+        self.break_with("conditions.mode_line = lambda sid, row: 'HUNG ' + sid if row['mode'] != 'bypassPermissions' else None")
+        self.session('local_a')
+        got = self.watch(owner=None, during=lambda: self.session('local_a', permissionMode='default'))
+        self.assertEqual(got, ['HUNG local_a', 'WATCHFAIL mode Undeclared'])
+
+    def test_a_secondary_question_that_fails_is_told_and_answers_nothing_queued(self):
+        self.break_with('machine_queue.project_view = failing')
+        with open(self.heavy_text, 'w') as fh:
+            fh.write('{}')
+        self.session('local_a', [said(1)])
+        got = self.watch('--all-idle-after', '1', owner=None, timeout='8')
+        self.assertRegex('|'.join(got), r'^ALLIDLE \d+s\|WATCHFAIL allidle ValueError$')
+
+
+class SignalTableTest(tsl.unittest.TestCase):
+    def test_every_signal_has_one_detector(self):
+        sys.path.insert(0, LIBRARY)
+        self.addCleanup(sys.path.remove, LIBRARY)
+        from supervisor import signals
+        decided = [signal for names in signals.DETECTORS.values() for signal in names]
+        self.assertEqual(len(decided), len(set(decided)))
+        self.assertEqual(set(signals.SIGNALS), set(decided) | set(signals.OTHER_SIGNALS))
+        self.assertFalse(set(decided) & set(signals.OTHER_SIGNALS))
+        self.assertLessEqual(set(signals.GUARD_EVENTS), set(decided))

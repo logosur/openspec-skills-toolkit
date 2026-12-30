@@ -2,7 +2,7 @@
 import os
 import time
 
-from . import census, cloud, fairness, projects, providers, settings, subprojects, util
+from . import census, cloud, detectors, fairness, projects, providers, settings, subprojects, util
 
 
 QUEUED_AFTER_S = 20 * 60       # a job of the project waiting this long in the machine queue
@@ -105,7 +105,8 @@ def project_job_queued(project, state=None, now=None):
     try:
         return any(e['waited'] < QUEUED_EXIT_AFTER_S or fairness.valid_record(project['key'], 'exits', e['job'], now)
                    for e in project_view(project, state, now)['queued'])
-    except Exception:
+    except Exception as error:
+        detectors.failed(error)
         return False
 
 

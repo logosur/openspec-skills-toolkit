@@ -20,8 +20,8 @@ import subprocess
 import sys
 import time
 
-from . import (backlog, recycle_apply, recycle_report, recycle_unseen, census, ctxread, developer, lock as lock_mod, projects,
-               providers, rc, settings, titles, transcripts, util)
+from . import (backlog, census, ctxread, detectors, developer, lock as lock_mod, projects, providers, rc, recycle_apply,
+               recycle_report, recycle_unseen, settings, titles, transcripts, util)
 from helper_policy import CLOSER, retired_of   # scripts/lib: settings puts it on the path
 
 TRIGGERS = ('T1', 'T2', 'T3', 'T4', 'T5', 'T6', 'T7')
@@ -574,7 +574,7 @@ def runnable_rows(lock, now=None, caller=None, usage_pct=None, wait_timeout=None
         return [r for r in evaluate(lock, now, caller=caller, usage_pct=usage_pct, wait_timeout=wait_timeout,
                                     project=project) if r['runnable']]
     except Exception:
-        util.hook_log('wait-errors.log', 'recycle.runnable_rows failed: ' + repr(sys.exc_info()[1])[:300])
+        detectors.raise_or_log('recycle.runnable_rows')
         return []
 
 
@@ -603,7 +603,7 @@ def events(project, wait_timeout=None):
                     for role, sid, m in role_text_pending(lock, time.time())])
         return cloud.announce_once(project['key'], 'recycle', items, ANNOUNCE_S)
     except Exception:
-        util.hook_log('wait-errors.log', 'recycle.events failed: ' + repr(sys.exc_info()[1])[:300])
+        detectors.raise_or_log('recycle.events')
         return []
 
 

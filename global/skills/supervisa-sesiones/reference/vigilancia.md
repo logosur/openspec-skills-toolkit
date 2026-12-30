@@ -155,6 +155,8 @@ empiezo la escalera.
 | Un mensaje «[reanimar supervisora]» que dice que la skill cambió y no la has recargado (reason `skill` de `revive`; también llega a una supervisora de un proyecto en pausa) | Pasaron más de `skill_reload_after_min` (15 min) desde el último cambio de una skill, una regla global o `supervisor-lock` y tu cerrojo no lo ha recargado: tu vigilante no te lo dijo (durante una pausa duerme) o no tienes | Recargar y nada más: invocar la skill, aplicar lo nuevo de `cambios.md` y `$L beat --session <id> --skill-seen`. Se manda una vez por versión de la skill y cerrojo. En una pausa NO es una reanudación: no retomes trabajo, no lances ni escribas a sesiones, no toques rutinas |
 | `RESUMED` | El proyecto salió de una pausa (si hay pieza de pausa) | Tick completo |
 | `TIMEOUT` | Pasó el `--timeout` sin eventos | Barrer **Trabajo en vuelo** y rearmar |
+| `WATCHFAIL <detector> <clase>` (también de guardia) | Un detector del vigilante falló: los demás siguen, pero lo que ese detector mira no se está vigilando. Se repite cada 2 h mientras falle igual | Lee la traza en `wait-errors.log` de la carpeta de estado, mira a mano lo que ese detector vigilaba y arregla la causa o anótala como tarea del toolkit |
+| `REGISTRY_BIG <fichero> <bytes> (…)` | El registro del supervisor supera `--registry-max`. Solo acompaña a otro despertar | Mueve el historial cerrado a su `HISTORIAL-*.md` y deja en el registro las secciones de estado |
 
 ### Workflows automáticos: la declara la supervisora y la aprueba el desarrollador
 

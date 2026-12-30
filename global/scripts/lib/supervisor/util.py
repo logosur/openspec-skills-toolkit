@@ -109,9 +109,12 @@ def clock(stamp):
 # ---------------------------------------------------------------- hook
 
 def hook_log(name, text):
-    os.makedirs(home(), exist_ok=True)
-    with open(os.path.join(home(), name), 'a') as fh:
-        fh.write(f'{now_iso()} {text}\n')
+    try:
+        os.makedirs(home(), exist_ok=True)
+        with open(os.path.join(home(), name), 'a') as fh:
+            fh.write(f'{now_iso()} {text}\n')
+    except OSError:
+        print(f'{now_iso()} {name}: {text}', file=sys.stderr)
 
 
 def fold_text(text):

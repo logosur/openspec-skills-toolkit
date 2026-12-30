@@ -7,7 +7,7 @@ Reading the queue is advisory: any failure gives no line and never changes what 
 """
 import traceback
 
-from . import cloud, providers, subprojects, util
+from . import cloud, detectors, providers, subprojects, util
 
 ASKDUE_POLL_S = 300                 # the watcher reads the queue at most this often
 ASKDUE_REANNOUNCE_S = 6 * 3600      # an unchanged set of due ids is announced again after this long
@@ -25,6 +25,8 @@ def askdue_state(project):
         # a scoped supervisor reads only its own scope's items: another scope's due entry is never its ASKDUE
         return queue.partial_batch_state(root) if scope is None else queue.partial_batch_state(root, subproject=scope)
     except Exception:
+        if detectors.running():
+            raise
         try:
             util.hook_log('askdue-errors.log', traceback.format_exc().rstrip())
         except OSError:

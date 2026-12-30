@@ -4,7 +4,7 @@ A condition holds until someone fixes it; each function answers for one, with it
 how often, is decided by the watcher."""
 import os
 
-from . import human_turns, providers, transcripts, util
+from . import detectors, human_turns, providers, transcripts, util
 
 
 def mode_line(sid, r):
@@ -115,5 +115,6 @@ def nowake_line(sid, r, found, now, quiet_s):
         if any(now - util.file_mtime(path) < quiet_s for path in transcripts.session_files(r['cli'], r['cwd'])[1]):
             return None
     except Exception:
+        detectors.raise_or_log('conditions.nowake_line')
         return None
     return f'NOWAKE {sid} {int(r["idle_s"])}s'

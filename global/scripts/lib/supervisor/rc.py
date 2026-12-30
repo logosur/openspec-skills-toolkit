@@ -45,7 +45,8 @@ import subprocess
 import sys
 import time
 
-from . import census, cold_wake, lock as lock_mod, providers, resume_admit, settings, subprojects, titles, util, wake_budget
+from . import (census, cold_wake, detectors, lock as lock_mod, providers, resume_admit, settings, subprojects, titles,
+               util, wake_budget)
 from helper_policy import CONFIG_KEYS as OPTIONAL_HELPERS, retired_of   # scripts/lib: settings puts it on the path
 
 
@@ -656,7 +657,7 @@ def events(project):
                     entry['signaled_at'] = stamp
         return [f'RCOFF {len(named)} ' + ','.join(r['session_id'] for r in named)]
     except Exception:
-        util.hook_log('wait-errors.log', 'rc.events failed: ' + repr(sys.exc_info()[1])[:300])
+        detectors.raise_or_log('rc.events')
         return []
 
 

@@ -8,7 +8,7 @@ import time
 import traceback
 
 from . import (
-    actions, askdue, backlog, census, closable, cloud, conditions, interrupted,
+    actions, askdue, backlog, census, closable, cloud, conditions, detectors, interrupted,
     lint, lock as lock_mod, machine_queue, projects, providers, questions_wake,
     rc, recycle, reports, resume_admit, revival, subprojects, transcripts, settings, unshown, util, verdicts, wake_budget, wakes,
 )
@@ -69,17 +69,20 @@ def cmd_wait(args):
         code = wait_events(args)
         finished = True
         if args.owner:
-            try:
-                line = registry_big_line(projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.owner),
-                                         args.owner, args.registry_max)
-            except Exception:
-                line = None  # advisory only: never changes how wait ends
-            if line:
+            for line in registry_lines(args):
                 emit(line)
         return code
     finally:
         if args.owner and (finished or PRINTED):
             journal_wake(args, started)
+
+
+def registry_lines(args):
+    """The advisory REGISTRY_BIG line, or the failure to find it out."""
+    project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.owner)
+    found = detectors.Round(project['key'])
+    found.add('registry', lambda: registry_big_line(project, args.owner, args.registry_max))
+    return found.finish()
 
 
 def usage_back_line(project, owner_id):
@@ -420,12 +423,131 @@ def nowake_minute(r):
     return int(last) // 60 if last is not None else int(time.time() - (r.get('idle_s') or 0)) // 60
 
 
+def backlog_lines(project):
+    """A guard with documented work left is woken for it (a park that expired, a change that appeared)."""
+    if providers.pause_of(project.get('checkout')):
+        return []
+    work, _ = backlog.backlog_state(project['key'], project['checkout'], project=project)
+    items = [(f'{w["id"]}:{w["digest"]}', f'BACKLOG {w["id"]} open={w["open"]} «{w["first"]}»') for w in work]
+    return cloud.announce_once(project['key'], 'backlog', items, backlog.BACKLOG_REANNOUNCE_S)
+
+
+def askdue_lines(project):
+    """Questions of the queue that block work and were never presented: the partial batch (also on guard)."""
+    return [] if providers.pause_of(project.get('checkout')) else askdue.askdue_events(project)
+
+
+def unshown_lines(project):
+    """A result the developer must see or judge that nobody has shown him: the supervisor's own work, and what keeps
+    `closable` empty (also on guard); each delivery is announced once."""
+    if providers.pause_of(project.get('checkout')):
+        return []
+    items = [(f'{e["dir"]}@{int(e["newest"])}', unshown.hold_line(e)) for e in unshown.blocking(project)
+             if time.time() - e['newest'] >= unshown.settle_s()]
+    return cloud.announce_once(project['key'], 'unshown', items, UNSHOWN_REANNOUNCE_S)
+
+
+def reportdue_lines(project, owner, polled):
+    """The report slot that is due, written by the machine: silent, it never changes what `wait` reports."""
+    current = lock_mod.Store().read(project['key']) or {}
+    if current.get('session_id') != owner:
+        return []
+    reports.ensure_for(current)
+    # rung 2: a slot the reports session cannot deliver is the supervisor's own to show (also on guard)
+    current.setdefault('key', project['key'])
+    due = reports.due_slots(current, reports.clock())
+    if any(why == 'no-session' for _, why in due) \
+            and time.monotonic() - polled.get('reports_adopt', -1e9) >= REPORTS_ADOPT_EVERY_S:
+        # a session with the reports title is adopted before anyone is told there is none (it reads every app record,
+        # so at most once every REPORTS_ADOPT_EVERY_S, and only while one is missing)
+        polled['reports_adopt'] = time.monotonic()
+        if reports.adopt_one(current):
+            due = reports.due_slots(current, reports.clock())
+    # no usable reports session: nobody wakes a resting supervisor only to paste a report, its Stop gate hands the
+    # report over in its next natural turn and the next slot replaces what is left
+    due = reports.waking_slots(due)
+    return cloud.announce_once(project['key'], 'reportdue', [(slot, f'REPORTDUE {slot} {why}') for slot, why in due],
+                               REPORTDUE_REANNOUNCE_S)
+
+
+def change_lines(before, after):
+    """What happened to each session between the first census and this one."""
+    events = [f'NEW {sid}' for sid in sorted(after.keys() - before.keys())]
+    for sid in sorted(before):
+        old, new = before[sid], after.get(sid)
+        if new is None or (old['live'] and not new['live']):
+            events.append(f'GONE {sid}')
+            continue
+        if old['status'] and new['status'] and old['status'] != new['status']:
+            events.append(f'STATUS {sid} {old["status"]}->{new["status"]}')
+        if old['turns'] is not None and new['turns'] is not None and old['turns'] != new['turns']:
+            events.append(f'TURN {sid} {old["turns"]}->{new["turns"]}')
+        if new['awaiting'] and not old['awaiting']:
+            events.append(f'AWAITING {sid}')
+        if new['crashes'] > old['crashes']:
+            events.append(f'CRASH {sid} {old["crashes"]}->{new["crashes"]}')
+    return events
+
+
+def hung_lines(after, quiet, hung_after):
+    """`quiet` holds the sessions already told or already past the threshold when the wait started."""
+    events = []
+    for sid, r in sorted(after.items()):
+        idle = r['idle_s']
+        if idle is None or idle < hung_after:
+            quiet.discard(sid)
+        elif sid not in quiet:
+            line = conditions.hung_line(sid, r)
+            if line:
+                events.append(line)
+    return events
+
+
+def session_levels(rnd, out, sid, r, now, args):
+    """The level conditions of one session, each run by itself."""
+    rnd.one(out, ('MODE', sid), 'mode', lambda: conditions.mode_line(sid, r))
+    if not r['live'] or not r.get('transcript'):
+        return
+    recs = rnd.run('transcript', lambda: transcripts.conv_records(r['transcript']))
+    if recs is None:
+        return
+    hit = rnd.run('waiting', lambda: transcripts.waiting_on_human(recs, now))
+    rnd.one(out, ('WAITING', sid), 'waiting',
+            lambda: conditions.waiting_line(sid, r, hit, now, args.waiting_after, args.away_after))
+    rnd.one(out, ('MODELSTALL', sid), 'modelstall',
+            lambda: conditions.stall_line(sid, r, recs, now, args.model_stall_after))
+    if args.away_after <= 0 or hit or r['status'] == 'busy':
+        return
+    fragment = rnd.run('handback', lambda: conditions.handed_back(recs))
+    if fragment:
+        rnd.one(out, ('HANDOFF', sid), 'handback',
+                lambda: conditions.handoff_line(sid, r, fragment, now, args.away_after))
+    elif args.guard:
+        rnd.one(out, ('IDLE', sid), 'idle', lambda: conditions.idle_line(sid, r, args.away_after))
+
+
+def levels(rnd, rows, visible, now, args):
+    """Conditions that hold until someone fixes them: (kind, subject) -> event line."""
+    out = {}
+    for sid, r in sorted(visible.items()):
+        session_levels(rnd, out, sid, r, now, args)
+    nowake_s = settings.NOWAKE_MIN * 60
+    for sid, r in sorted(visible.items()):
+        rnd.one(out, ('NOWAKE', sid), 'nowake', lambda sid=sid, r=r: nowake_line(sid, r, out, now, nowake_s))
+    owner_row = rows.get(args.owner) if args.owner else None
+    silent = rnd.run('helpers', lambda: conditions.silent_helpers(owner_row, now, args.subagent_silent_after), {})
+    rnd.declared('helpers', silent.values())
+    out.update(silent)
+    return out
+
+
 def wait_events(args):
     """Block until something worth waking the supervisor happens; print one line per event."""
     project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.owner)
-    if hold_while_paused(project, args.interval):
+    rnd = detectors.Round(project['key'])   # what fails before the first poll is told by it
+    if rnd.run('pause', lambda: hold_while_paused(project, args.interval)):
         return 0
-    if hold_while_fallback(project, args.interval, args.owner):
+    if rnd.run('fallback', lambda: hold_while_fallback(project, args.interval, args.owner)):
         return 0
     cache = {}
     excluded = set(args.exclude or [])
@@ -441,12 +563,9 @@ def wait_events(args):
         supervisor registers it while this watcher runs."""
         if not settings.REPORTS_ON:
             return
-        try:
-            current = lock_mod.Store().read(project['key']) or {}
-            excluded.update(util.reports_ids(current))
-        except Exception:
-            util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-    hide_reports_session()
+        current = lock_mod.Store().read(project['key']) or {}
+        excluded.update(util.reports_ids(current))
+    rnd.run('reports_session', hide_reports_session)
 
     def everyone():
         return {r['id']: r for r in census.collect_sessions(project, False, cache, activity=True)}
@@ -457,42 +576,6 @@ def wait_events(args):
     def tick(value):
         return f'{value:g}'
 
-    def levels(rows, now):
-        """Conditions that hold until someone fixes them: (kind, subject) -> event line."""
-        out = {}
-        for sid, r in sorted(visible(rows).items()):
-            line = conditions.mode_line(sid, r)
-            if line:
-                out[('MODE', sid)] = line
-            if not r['live'] or not r.get('transcript'):
-                continue
-            recs = transcripts.conv_records(r['transcript'])
-            hit = transcripts.waiting_on_human(recs, now)
-            line = conditions.waiting_line(sid, r, hit, now, args.waiting_after, args.away_after)
-            if line:
-                out[('WAITING', sid)] = line
-            line = conditions.stall_line(sid, r, recs, now, args.model_stall_after)
-            if line:
-                out[('MODELSTALL', sid)] = line
-            if args.away_after > 0 and not hit and r['status'] != 'busy':
-                fragment = conditions.handed_back(recs)
-                if fragment:
-                    line = conditions.handoff_line(sid, r, fragment, now, args.away_after)
-                    if line:
-                        out[('HANDOFF', sid)] = line
-                elif args.guard:
-                    line = conditions.idle_line(sid, r, args.away_after)
-                    if line:
-                        out[('IDLE', sid)] = line
-        nowake_s = settings.NOWAKE_MIN * 60
-        for sid, r in sorted(visible(rows).items()):
-            line = nowake_line(sid, r, out, now, nowake_s)
-            if line:
-                out[('NOWAKE', sid)] = line
-        owner_row = rows.get(args.owner) if args.owner else None
-        out.update(conditions.silent_helpers(owner_row, now, args.subagent_silent_after))
-        return out
-
     queue_check = {'at': -1e9, 'queued': False}
 
     def project_queued():
@@ -501,7 +584,8 @@ def wait_events(args):
             queue_check['at'] = time.monotonic()
             try:
                 queue_check['queued'] = machine_queue.project_job_queued(project)
-            except Exception:
+            except Exception as error:
+                detectors.failed(error)
                 queue_check['queued'] = False
         return queue_check['queued']
 
@@ -521,18 +605,20 @@ def wait_events(args):
         return {name: projects.git(['rev-parse', '--verify', '-q', 'refs/heads/' + ref_target(name)[1]], ref_target(name)[0])
                 for name in refs}
 
-    def skill_line():
-        """A state of the owner's own lock to act on: the skill text changed, or a pause for the limit outlived it."""
-        if not args.owner:
-            return None
-        line = lint.skill_changed_line(project, args.owner)
-        if line:
-            return line
-        try:
-            return usage_back_line(project, args.owner)
-        except Exception:
-            util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-            return None
+    def state_lines(found):
+        """A state of the owner's own lock to act on: the skill text changed, a pause for the limit outlived it, or the
+        scripts changed under this watcher. The first one that holds is the only one."""
+        for name, detect in (('skill', lambda: lint.skill_changed_line(project, args.owner)),
+                             ('usage', lambda: usage_back_line(project, args.owner)),
+                             ('rearm', watcher_rearm_line)):
+            line = found.run(name, detect) if args.owner else None
+            if line:
+                found.declared(name, [line])
+                found.lines.append(line)
+                for event in found.finish():
+                    emit(event)
+                return True
+        return False
 
     def watcher_rearm_line():
         """WATCHER_REARM line when supervisor-lock scripts changed on disk while this watcher was running and
@@ -551,9 +637,7 @@ def wait_events(args):
                 f'supervisa-sesiones or run beat --skill-seen; just rearm the watcher with one call: '
                 f'supervisor-lock wait --owner {args.owner}{subprojects.watcher_flag(lock)}{guard_flag})')
 
-    line = skill_line()  # a state to act on: reported at once, not only when it changes
-    if line:
-        emit(line)
+    if state_lines(rnd):   # a state to act on: reported at once, not only when it changes
         return 0
     cut_now = []   # resumable cut sessions of the latest round (the same census as the closable cache)
     verdict_now = []  # closable sessions whose last message is «Sí, puedes cerrar» (same census)
@@ -562,29 +646,30 @@ def wait_events(args):
         """Writes the Stop hook's cache; on guard also returns the CLOSABLE levels (F4b due: nothing else wakes a
         guard for a session that finished and stayed quiet 2 h). It also leaves the resumable cut sessions in `cut_now`
         for the CUT events: one census, one cache."""
-        try:
-            candidates, cuts = closable.write_closable_cache(project, args.owner, rows.values())
-            cut_now[:] = [e for e in cuts if e['id'] not in excluded]
-            verdict_now[:] = [e for e in candidates if e.get('verdict') and e['id'] not in excluded]
-        except Exception:
-            cut_now[:] = []
-            verdict_now[:] = []
-            return {}  # advisory for the Stop hook: never changes what wait reports
+        cut_now[:], verdict_now[:] = [], []
+        candidates, cuts = closable.write_closable_cache(project, args.owner, rows.values())
+        cut_now[:] = [e for e in cuts if e['id'] not in excluded]
+        verdict_now[:] = [e for e in candidates if e.get('verdict') and e['id'] not in excluded]
         if not args.guard:
             return {}
         return {('CLOSABLE', e['id']): conditions.closable_line(e) for e in candidates if e['id'] not in excluded}
 
     deadline = time.monotonic() + args.timeout  # counts the first snapshot, which resolves every cwd once
-    first = everyone()
-    due = closable_cache(first) if args.owner else {}
-    before = visible(first)
-    # sessions already past the hung threshold when the wait starts are not reported
-    quiet = {i for i, r in before.items() if r['idle_s'] is not None and r['idle_s'] >= args.hung_after}
-    # same for every level condition (MODE, WAITING, MODELSTALL, HANDOFF, IDLE, CLOSABLE, SUBAGENT_SILENT) that is
-    # already true now; a MODE already true is in the census (`sessions`, column mode=), and staying quiet here avoids
-    # a wait that returns at once every round when a raise did not take
-    quiet_levels = set(levels(first, time.time())) | set(due)
-    heads_before = heads()
+    before, quiet, quiet_levels, heads_before = None, set(), set(), rnd.run('refs', heads)
+
+    def baseline(rows, found):
+        """What the first census that could be read is compared against. Sessions already past the hung threshold are
+        not reported, nor is any level condition already true now: a MODE already true is in the census (`sessions`,
+        column mode=), and staying quiet here avoids a wait that returns at once every round."""
+        nonlocal before
+        due = found.run('closable', lambda: closable_cache(rows), {}) if args.owner else {}
+        before = visible(rows)
+        quiet.update(i for i, r in before.items() if r['idle_s'] is not None and r['idle_s'] >= args.hung_after)
+        quiet_levels.update(set(levels(found, rows, before, time.time(), args)) | set(due))
+
+    first = rnd.run('census', everyone)
+    if first is not None:
+        baseline(first, rnd)
     last_beat = time.monotonic()
     polled = {'cloud': -1e9, 'heavy': -1e9, 'backlog': -1e9, 'askdue': -1e9, 'actions': -1e9, 'rc': -1e9, 'recycle': -1e9,
               'reports': -1e9, 'waits': -1e9, 'unshown': -1e9}
@@ -599,146 +684,83 @@ def wait_events(args):
             heavy['at'] = time.monotonic()
         return heavy['state']
 
-    def machine_events(rows=None):
-        """Cloud sessions of the project and its jobs in the machine queue, polled every few minutes and
-        announced once per item (persisted), even when already true at the start of the wait."""
-        out = []
-        if not args.owner:
-            return out
-        if time.monotonic() - polled['cloud'] >= cloud.CLOUD_POLL_S:
-            polled['cloud'] = time.monotonic()
-            try:
-                out += cloud.cloud_events(project)
-            except Exception:
-                util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-        if args.guard and time.monotonic() - polled['backlog'] >= cloud.CLOUD_POLL_S:
-            # a guard with documented work left is woken for it (a park that expired, a change that appeared)
-            polled['backlog'] = time.monotonic()
-            try:
-                if not providers.pause_of(project.get('checkout')):
-                    work, _ = backlog.backlog_state(project['key'], project['checkout'], project=project)
-                    out += cloud.announce_once(project['key'], 'backlog',
-                                         [(f'{w["id"]}:{w["digest"]}', f'BACKLOG {w["id"]} open={w["open"]} «{w["first"]}»')
-                                          for w in work], backlog.BACKLOG_REANNOUNCE_S)
-            except Exception:
-                util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-        if time.monotonic() - polled['askdue'] >= askdue.ASKDUE_POLL_S:
-            # questions of the queue that block work and were never presented: the partial batch (also on guard)
-            polled['askdue'] = time.monotonic()
-            try:
-                if not providers.pause_of(project.get('checkout')):
-                    out += askdue.askdue_events(project)
-            except Exception:
-                util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-        if time.monotonic() - polled['unshown'] >= UNSHOWN_POLL_S:
-            # a result the developer must see or judge that nobody has shown him: the supervisor's own work, and what
-            # keeps `closable` empty (also on guard); each delivery is announced once
-            polled['unshown'] = time.monotonic()
-            try:
-                if not providers.pause_of(project.get('checkout')):
-                    out += cloud.announce_once(
-                        project['key'], 'unshown',
-                        [(f'{e["dir"]}@{int(e["newest"])}', unshown.hold_line(e)) for e in unshown.blocking(project)
-                         if time.time() - e['newest'] >= unshown.settle_s()],
-                        UNSHOWN_REANNOUNCE_S)
-            except Exception:
-                util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-        if time.monotonic() - polled['actions'] >= actions.ACTIONS_POLL_S:
-            # a workflow that runs on its own (option actions_manual_only), once per distinct set
-            polled['actions'] = time.monotonic()
-            out += actions.events(project)
-        if time.monotonic() - polled['rc'] >= rc.RC_POLL_S:
-            # a session of the supervision that stays without Remote Control (option remote_control_always), once per set
-            polled['rc'] = time.monotonic()
-            out += rc.events(project)
-        if time.monotonic() - polled['recycle'] >= recycle.RECYCLE_POLL_S:
-            # a session of the supervision whose context is worth renewing and nothing holds (option recycle.enabled)
-            polled['recycle'] = time.monotonic()
-            out += recycle.events(project, args.timeout)
-        if settings.REPORTS_ON and time.monotonic() - polled['reports'] >= settings.REPORTS['poll_s']:
-            # the report slot that is due, written by the machine: silent, it never changes what `wait` reports
-            polled['reports'] = time.monotonic()
-            try:
-                current = lock_mod.Store().read(project['key']) or {}
-                if current.get('session_id') == args.owner:
-                    reports.ensure_for(current)
-                    # rung 2: a slot the reports session cannot deliver is the supervisor's own to show (also on guard)
-                    current.setdefault('key', project['key'])
-                    due = reports.due_slots(current, reports.clock())
-                    if any(why == 'no-session' for _, why in due) \
-                            and time.monotonic() - polled.get('reports_adopt', -1e9) >= REPORTS_ADOPT_EVERY_S:
-                        # a session with the reports title is adopted before anyone is told there is none (it reads
-                        # every app record, so at most once every REPORTS_ADOPT_EVERY_S, and only while one is missing)
-                        polled['reports_adopt'] = time.monotonic()
-                        if reports.adopt_one(current):
-                            due = reports.due_slots(current, reports.clock())
-                    # no usable reports session: nobody wakes a resting supervisor only to paste a report, its Stop
-                    # gate hands the report over in its next natural turn and the next slot replaces what is left
-                    due = reports.waking_slots(due)
-                    out += cloud.announce_once(project['key'], 'reportdue',
-                                               [(slot, f'REPORTDUE {slot} {why}') for slot, why in due], REPORTDUE_REANNOUNCE_S)
-            except Exception:
-                util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-        if rows is not None and time.monotonic() - polled['waits'] >= settings.WAITS_POLL_S:
-            # waits that cannot end well in any session of the project (own subtree of each CLI process), once per
-            # (wait, step) and again, a step higher, while the wait outlives its announcement
-            polled['waits'] = time.monotonic()
-            watched, snap = [r for r in rows.values() if r['id'] not in excluded - {args.owner}], None
-            try:
-                if not providers.pause_of(project.get('checkout')):
-                    from . import waits   # lazily: the launch gate loads that module on its own
-                    snap = waits.snapshot()
-                    out += waits.poll(project, args.owner, watched, snap=snap)
-            except Exception:
-                util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-            try:
-                # each session reviews its own background work; here only the supervisor's own, what another session
-                # left without review, and a session whose own thread does nothing but wait
-                if snap is not None:
-                    from . import reviews, stalls
-                    out += reviews.poll(project, args.owner, watched, snap=snap, ask=heavy_state)
-                    out += stalls.poll(project, args.owner, watched, snap=snap, ask=heavy_state)
-            except Exception:
-                util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-        if time.monotonic() - polled['heavy'] >= machine_queue.HEAVY_POLL_S:
-            polled['heavy'] = time.monotonic()
-            try:
-                out += machine_queue.heavy_events(project, heavy_state())
-            except Exception:
-                util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-        return out
-    answer_source = (None, None)
-    if args.owner:
-        try:  # the queue file is resolved once per wait: project_root runs git
-            answer_source = questions_wake.queue_source(project)
-        except Exception:
-            util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+    def every(name, seconds):
+        if time.monotonic() - polled[name] < seconds:
+            return False
+        polled[name] = time.monotonic()
+        return True
 
+    def machine_events(found, rows):
+        """Cloud sessions of the project and its jobs in the machine queue, polled every few minutes and announced once
+        per item (persisted), even when already true at the start of the wait."""
+        if not args.owner:
+            return
+        if every('cloud', cloud.CLOUD_POLL_S):
+            found.add('cloud', lambda: cloud.cloud_events(project))
+        if args.guard and every('backlog', cloud.CLOUD_POLL_S):
+            found.add('backlog', lambda: backlog_lines(project))
+        if every('askdue', askdue.ASKDUE_POLL_S):
+            found.add('askdue', lambda: askdue_lines(project))
+        if every('unshown', UNSHOWN_POLL_S):
+            found.add('unshown', lambda: unshown_lines(project))
+        if every('actions', actions.ACTIONS_POLL_S):   # a workflow that runs on its own (option actions_manual_only)
+            found.add('actions', lambda: actions.events(project))
+        if every('rc', rc.RC_POLL_S):   # a session of the supervision that stays without Remote Control
+            found.add('rc', lambda: rc.events(project))
+        if every('recycle', recycle.RECYCLE_POLL_S):   # a context worth renewing that nothing holds
+            found.add('recycle', lambda: recycle.events(project, args.timeout))
+        if settings.REPORTS_ON and every('reports', settings.REPORTS['poll_s']):
+            found.add('reportdue', lambda: reportdue_lines(project, args.owner, polled))
+        if rows is not None and every('waits', settings.WAITS_POLL_S):
+            wait_lines(found, rows)
+        if every('heavy', machine_queue.HEAVY_POLL_S):
+            found.add('machine_queue', lambda: machine_queue.heavy_events(project, heavy_state()))
+
+    def wait_lines(found, rows):
+        """Waits that cannot end well in any session of the project (own subtree of each CLI process), once per
+        (wait, step) and again, a step higher, while the wait outlives its announcement. Then the background work: each
+        session reviews its own; here only the supervisor's own, what another session left without review, and a session
+        whose own thread does nothing but wait."""
+        watched = [r for r in rows.values() if r['id'] not in excluded - {args.owner}]
+
+        def snapshot():
+            if providers.pause_of(project.get('checkout')):
+                return None
+            from . import waits   # lazily: the launch gate loads that module on its own
+            return waits.snapshot()
+        snap = found.run('waits', snapshot)
+        if snap is None:
+            return
+        from . import reviews, stalls, waits
+        found.add('waits', lambda: waits.poll(project, args.owner, watched, snap=snap))
+        found.add('reviews', lambda: reviews.poll(project, args.owner, watched, snap=snap, ask=heavy_state))
+        found.add('stalls', lambda: stalls.poll(project, args.owner, watched, snap=snap, ask=heavy_state))
+    answer_source = (None, None)
     answered_memory = {}
-    if args.owner:  # whether the questions session was busy at the first snapshot, for a change seen by the first poll
-        try:
-            mailbox = (lock_mod.Store().read(project['key']) or {}).get('mailbox')
-            answered_memory['busy'] = questions_wake.is_busy(first.get(mailbox) if mailbox else None)
-        except Exception:
-            util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+
+    def first_questions():
+        """The queue file is resolved once per wait (`project_root` runs git), and whether the questions session was
+        busy at the first census, for a change seen by the first poll."""
+        nonlocal answer_source
+        answer_source = questions_wake.queue_source(project)
+        mailbox = (lock_mod.Store().read(project['key']) or {}).get('mailbox')
+        answered_memory['busy'] = questions_wake.is_busy(first.get(mailbox) if first and mailbox else None)
+    if args.owner:
+        rnd.run('answered', first_questions)
 
     def answered_events(rows):
         """The ANSWERED line of this poll (one at most), from the unfiltered census: the questions session is usually
-        in --exclude, and only this event sees past it. Nothing while the project is paused or when reading fails."""
-        if not args.owner:
+        in --exclude, and only this event sees past it. Nothing while the project is paused."""
+        if not args.owner or providers.pause_of(project.get('checkout')):
             return []
-        try:
-            if providers.pause_of(project.get('checkout')):
-                return []
-            lock = lock_mod.Store().read(project['key']) or {}
-            if lock.get('session_id') != args.owner:
-                return []  # a watcher left over from a former owner must not use up the current owner's announcements
-            line = questions_wake.answered_line(project['key'], lock.get('mailbox'), rows, answer_source, time.time(),
-                                                answered_memory)
-            return [line] if line else []
-        except Exception:
-            util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-            return []
+        lock = lock_mod.Store().read(project['key']) or {}
+        if lock.get('session_id') != args.owner:
+            return []  # a watcher left over from a former owner must not use up the current owner's announcements
+        line = questions_wake.answered_line(project['key'], lock.get('mailbox'), rows, answer_source, time.time(),
+                                            answered_memory)
+        return [line] if line else []
+
+    rows = None
     reach = {'ok': None, 'last': False}   # the API probe: this poll's verdict (None: not probed yet) and the last one
 
     def api_back():
@@ -768,12 +790,73 @@ def wait_events(args):
         try:
             attempt = revival.record_apierr_wake({'sid': args.owner, 'cli': row['cli'], 'cwd': row.get('cwd'),
                                                   'recs': recs, 'cut': cut}, 'watcher')[0]
-        except Exception:
-            util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+        except Exception as error:
+            detectors.failed(error)
             attempt = 1
         if attempt is None:
             return None   # woken REVIVE_MAX_ATTEMPTS times without progress: the watchdog tells the developer
         return f'APIERR self {cut[1]} {int(now - cut[0])}s'
+
+    def cut_lines():
+        # not a level subject to quiet_levels: the supervisor re-arms right after a shared limit, when every child is
+        # already cut, and that is exactly when it must hear about them. Once per (id, since). A transient API cut is
+        # APIERR, and only once the API answers again (until then it is not announced)
+        now = time.time()
+        plain = [e for e in cut_now if not interrupted.is_transient(e)]
+        transient = [e for e in cut_now if interrupted.is_transient(e) and not revival.is_questions_title(e.get('title'))]
+        if transient and api_back():
+            plain += [dict(e, line=f'APIERR {e["id"]} {e["error"]} {int(now - e["since"])}s') for e in transient]
+        return interrupted.announce_cuts(project['key'], plain)
+
+    def verdict_lines(found):
+        # a child that answered «Sí, puedes cerrar» is announced at once, in any phase and even when it said so before
+        # the wait started (not a quiet level); once per (id, verdict time)
+        said = found.run('closable', lambda: {line.split(' ')[1] for line in
+                                              verdicts.announce_verdicts(project['key'], verdict_now)}, set())
+        found.lines[:] = [e for e in found.lines if not (e.startswith('CLOSABLE ') and e.split(' ')[1] in said)]
+        found.lines.extend(f'CLOSABLE {i} cierre-ok' for i in sorted(said))
+
+    def session_events(found, rows):
+        """Everything this census says about the sessions."""
+        due = found.run('closable', lambda: closable_cache(rows), {}) if args.owner else {}
+        after = visible(rows)
+        found.add('changes', lambda: change_lines(before, after))
+        found.add('hung', lambda: hung_lines(after, quiet, args.hung_after))
+        current = {**levels(found, rows, after, time.time(), args), **due}
+        quiet_levels.intersection_update(current)  # a condition that went away may fire again later
+        found.lines.extend(line for key, line in current.items() if key not in quiet_levels and key[0] != 'NOWAKE')
+        # NOWAKE is announced once per (session, last activity) and again every NOWAKE_REANNOUNCE_S while it lasts,
+        # also when it already held at the start of the wait: a quiet level would never name a session that went
+        # silent before the supervisor re-armed, and a plain level would end every wait at once. The key is the
+        # recorded time of the last activity: one rebuilt as now - idle_s (whole seconds, read before this poll's
+        # work) drifted across a minute between two re-arms and announced the same silence again.
+        silent = [(f'{key[1]}@{nowake_minute(after[key[1]])}', line)
+                  for key, line in current.items() if key[0] == 'NOWAKE' and key[1] in after]
+        if silent:
+            found.add('nowake', lambda: cloud.announce_once(project['key'], 'nowake', silent, NOWAKE_REANNOUNCE_S))
+        if args.owner and cut_now:
+            found.add('cuts', cut_lines)
+        if args.owner and verdict_now:
+            verdict_lines(found)
+        if not args.guard:
+            found.add('allidle', lambda: all_idle(after))
+
+    def poll(found):
+        """One look at everything; the lines that may wake this supervisor."""
+        found.add('cuts', lambda: self_apierr(rows, time.time()) if rows is not None else None)
+        if rows is not None and before is None:
+            baseline(rows, found)   # the first census that could be read: nothing is new against it
+        elif rows is not None:
+            session_events(found, rows)
+        machine_events(found, rows)
+        heads_now = found.run('refs', heads)
+        if heads_now is not None and heads_before is not None:
+            found.add('refs', lambda: [f'REF {name} {(heads_before[name] or "-")[:8]}->{(heads_now[name] or "-")[:8]}'
+                                       for name in refs if heads_now[name] != heads_before[name]])
+        if rows is not None:
+            found.add('answered', lambda: answered_events(rows))
+        events = found.finish()
+        return [e for e in events if e.split(' ', 1)[0] in GUARD_EVENTS] if args.guard else events
 
     ready = os.environ.get('SUPERVISOR_WAIT_READY')
     if ready:  # tests: the first snapshot is taken, so a change made from now on is an event
@@ -784,103 +867,24 @@ def wait_events(args):
     while True:
         remaining = deadline - time.monotonic()
         if remaining <= 0:
+            for event in (rnd.finish() if rnd else []):   # no poll was reached: still told
+                emit(event)
             emit(f'TIMEOUT {tick(args.timeout)}s')
             return 0
         time.sleep(min(args.interval, remaining))
-        if hold_while_fallback(project, args.interval, args.owner):
+        rnd = rnd or detectors.Round(project['key'])
+        if rnd.run('fallback', lambda: hold_while_fallback(project, args.interval, args.owner)):
             return 0
         if args.owner and time.monotonic() - last_beat >= args.beat_every:
             lock_mod.beat_owner(project, args.owner)
             last_beat = time.monotonic()
-        line = skill_line() or watcher_rearm_line()
-        if line:
-            emit(line)
+        if state_lines(rnd):
             return 0
         reach['last'], reach['ok'] = bool(reach['ok']), None
-        hide_reports_session()
-        rows = everyone()
-        due = closable_cache(rows) if args.owner else {}
-        after = visible(rows)
-        events = []
-        try:
-            line = self_apierr(rows, time.time())
-        except Exception:
-            util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-            line = None
-        if line:
-            events.append(line)
-        for sid in sorted(after.keys() - before.keys()):
-            events.append(f'NEW {sid}')
-        for sid in sorted(before):
-            old, new = before[sid], after.get(sid)
-            if new is None or (old['live'] and not new['live']):
-                events.append(f'GONE {sid}')
-                continue
-            if old['status'] and new['status'] and old['status'] != new['status']:
-                events.append(f'STATUS {sid} {old["status"]}->{new["status"]}')
-            if old['turns'] is not None and new['turns'] is not None and old['turns'] != new['turns']:
-                events.append(f'TURN {sid} {old["turns"]}->{new["turns"]}')
-            if new['awaiting'] and not old['awaiting']:
-                events.append(f'AWAITING {sid}')
-            if new['crashes'] > old['crashes']:
-                events.append(f'CRASH {sid} {old["crashes"]}->{new["crashes"]}')
-        for sid, r in sorted(after.items()):
-            idle = r['idle_s']
-            if idle is None or idle < args.hung_after:
-                quiet.discard(sid)
-            elif sid not in quiet:
-                line = conditions.hung_line(sid, r)
-                if line:
-                    events.append(line)
-        current = {**levels(rows, time.time()), **due}
-        quiet_levels &= set(current)  # a condition that went away may fire again later
-        events.extend(line for key, line in current.items() if key not in quiet_levels and key[0] != 'NOWAKE')
-        # NOWAKE is announced once per (session, last activity) and again every NOWAKE_REANNOUNCE_S while it lasts,
-        # also when it already held at the start of the wait: a quiet level would never name a session that went
-        # silent before the supervisor re-armed, and a plain level would end every wait at once. The key is the
-        # recorded time of the last activity: one rebuilt as now - idle_s (whole seconds, read before this poll's
-        # work) drifted across a minute between two re-arms and announced the same silence again.
-        silent = [(f'{key[1]}@{nowake_minute(after[key[1]])}', line)
-                  for key, line in current.items() if key[0] == 'NOWAKE' and key[1] in after]
-        if silent:
-            try:
-                events.extend(cloud.announce_once(project['key'], 'nowake', silent, NOWAKE_REANNOUNCE_S))
-            except Exception:
-                util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-        if args.owner and cut_now:
-            # not a level subject to quiet_levels: the supervisor re-arms right after a shared limit, when
-            # every child is already cut, and that is exactly when it must hear about them. Once per (id, since).
-            # A transient API cut is APIERR, and only once the API answers again (until then it is not announced)
-            try:
-                now = time.time()
-                plain = [e for e in cut_now if not interrupted.is_transient(e)]
-                transient = [e for e in cut_now if interrupted.is_transient(e)
-                             and not revival.is_questions_title(e.get('title'))]
-                if transient and api_back():
-                    plain += [dict(e, line=f'APIERR {e["id"]} {e["error"]} {int(now - e["since"])}s') for e in transient]
-                events.extend(interrupted.announce_cuts(project['key'], plain))
-            except Exception:
-                pass
-        if args.owner and verdict_now:
-            # a child that answered «Sí, puedes cerrar» is announced at once, in any phase and even when it
-            # said so before the wait started (not a quiet level); once per (id, verdict time)
-            try:
-                said = {line.split(' ')[1] for line in verdicts.announce_verdicts(project['key'], verdict_now)}
-                events = [e for e in events if not (e.startswith('CLOSABLE ') and e.split(' ')[1] in said)]
-                events.extend(f'CLOSABLE {i} cierre-ok' for i in sorted(said))
-            except Exception:
-                pass
-        line = None if args.guard else all_idle(after)
-        if line:
-            events.append(line)
-        events.extend(machine_events(rows))
-        heads_now = heads()
-        for name in refs:
-            if heads_now[name] != heads_before[name]:
-                events.append(f'REF {name} {(heads_before[name] or "-")[:8]}->{(heads_now[name] or "-")[:8]}')
-        events.extend(answered_events(rows))
-        if args.guard:
-            events = [e for e in events if e.split(' ', 1)[0] in GUARD_EVENTS]
+        rnd.run('reports_session', hide_reports_session)
+        rows = rnd.run('census', everyone)
+        events = poll(rnd)
+        rnd = None
         if events:
             for event in events:
                 emit(event)
