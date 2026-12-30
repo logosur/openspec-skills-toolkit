@@ -22,7 +22,8 @@ one.
   until the second delivery of `supervision-inventory` takes that over: one place alarms, never two and never none.
 - Each request has a place, and the phrase of his that gave it. A new message takes nothing away; until it is read it is
   shown above the list.
-- No control waits for a model: the reading is made apart, with limits, and if it fails nothing that he wrote later is refused.
+- No control waits for a model: the reading is made apart, with limits, and if it fails no earlier hold refuses what he wrote
+  later. Only his words stop everything, and only his words lift it.
 - One reading for each message, that other pieces can add questions to and that works the same without them.
 - What he says on a call and is not delivered is in the ledger, marked so, and is no permission.
 - The list is asked before beginning, before answering him and before closing anything, also in the session of the
@@ -110,6 +111,7 @@ first, then the rest». No words of his are here.
 | OL31 the lists of words come with a value | — | added: without it OL16, OL23 and OL25 do nothing |
 | OL32 no control waits for a model | — | added: a control that waits is cancelled, and lets everything through |
 | OL33 what is not read goes in front | Q1 | paraphrase; his newest words are not held because a program failed |
+| OL35 only his words stop everything and lift it | Q1 | paraphrase; which sentences do it at once is a decision of ours |
 | OL34 one reading for each message | — | added: two would cost twice and disagree |
 | OL22, OL27 what cannot be read is never good news; made whole again | T3, Q3 | paraphrase |
 | OL23 no control without a way out | — | added: no control may stop a session for good, nor his own order |

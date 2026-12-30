@@ -667,7 +667,7 @@ the work, unless he stops everything or names what to leave.
 - **GIVEN** the same work and a message that says to stop everything
 - **WHEN** it is placed
 - **THEN** no change of the product is let through in that supervision, nor its publication, its deployment or the discarding of what is written; all are still in the list, and only later words of his lift it
-- **AND** with a phrase of the list (OL31) it stops at once, by program, before any reading; in other words, when it is read
+- **AND** with a sentence of the list (OL35) it stops at once, by program, before any reading; in other words, when it is read
 
 #### Scenario: He says to go on
 - **GIVEN** everything stopped and nothing else open, and a message of one word that says to go on, or of a few that say it in another way
@@ -1267,7 +1267,7 @@ in a limit for each hour. Only a command that a session runs SHALL wait for a re
 #### Scenario: Stop everything, and the call hangs
 - **GIVEN** work under way in two sessions, a message with a phrase of the list to stop everything, and a call that never ends
 - **WHEN** any of the two changes the product, publishes or deploys
-- **THEN** it is refused from the moment the message is in the transcript, without the call; the phrase after a word that denies it stops nothing by program
+- **THEN** it is refused from the moment the message is in the transcript, without the call
 
 #### Scenario: A call that never ends
 - **GIVEN** a call that gives nothing back
@@ -1296,9 +1296,9 @@ in a limit for each hour. Only a command that a session runs SHALL wait for a re
 
 ### Requirement: OL33 What is not read goes in front
 A delivered message that is not read SHALL be shown above the list, as «not read, may go first», with his words, and SHALL
-move no request. No hold made before it SHALL refuse the work it asks for. Nothing that he wrote later SHALL be refused
-because its reading failed or could not be made. What was held before SHALL still be held for everything else. Once read,
-it SHALL go to its place, and its work SHALL be asked again there.
+move no request. No hold made before it SHALL refuse the work it asks for, also when its reading failed or could not be
+made. What was held before SHALL still be held for everything else. Once read, it SHALL go to its place, and its work
+SHALL be asked again there. While everything is stopped, its work SHALL wait (OL35).
 
 #### Scenario: He holds, then puts another first, and every call fails
 - **GIVEN** a request that holds the list, a later message that puts another thing first, and calls that always fail
@@ -1306,14 +1306,14 @@ it SHALL go to its place, and its work SHALL be asked again there.
 - **THEN** the first changes the product and the second is refused; the list shows the message above, as not read, and the one that holds in its place
 
 #### Scenario: He stops everything, then asks for something, and it cannot be read
-- **GIVEN** everything stopped, a later message that asks for a thing in words that no list has, and a reading of it that failed twice or could not be made
-- **WHEN** a piece that names that message changes the product, and another piece does
-- **THEN** the first goes ahead, is counted and is told to him in the line; the second is refused, and the refusal says the words that lift the stop
+- **GIVEN** everything stopped, a later message that asks for a thing in words that no list has, and a reading of it that failed twice, passed the limit of the hour or was ended by a session
+- **WHEN** a piece that names that message changes the product, pushes, deploys or throws work away
+- **THEN** each one is refused, as for any other piece; the message is above the list, and the refusal says that everything is stopped by his words and which phrase of his lifts it, with no reading
 
 #### Scenario: The same, and its reading is under way
 - **GIVEN** everything stopped and a later message whose call has not ended
 - **WHEN** a piece that names it changes the product
-- **THEN** it is refused at once, with the words that lift the stop and the command that waits for the reading; when the call ends, what he said decides, or it goes ahead if the call failed; that is never later than the limits of its two tries
+- **THEN** it is refused at once, with that phrase and the command that waits for the reading; when the call ends, only words of that message that say to go on, found in it by the program, lift the stop
 
 #### Scenario: Read at last
 - **GIVEN** a piece that passed a hold with a message that was not read
@@ -1380,3 +1380,24 @@ answer SHALL count only once the transcript gives the message as his; until then
 - **GIVEN** a short message for which the ledger needs no call (OL30)
 - **WHEN** it arrives with that piece turned on, and with it off
 - **THEN** in the first case one call is made, with the two sets, and the ledger takes its part; in the second none is made
+
+### Requirement: OL35 Only his words stop everything and lift it
+By program alone, a phrase of the list SHALL stop everything only as a sentence of his that orders it: at its start, with
+nothing after it but its end or a comma, and not in a question. A phrase that also means another thing SHALL NOT be in the
+list. Any other words SHALL be left to the reading, and SHALL stop nothing until read. Once stopped, only later words of
+his SHALL lift it: a phrase to go on, by program, or a message that was read. No failure of a reading SHALL lift it.
+
+#### Scenario: For everything
+- **GIVEN** work under way, and messages in Spanish that say «para todo» or «para todas las sesiones» with the sense of «for», at the start, in the middle or as the whole answer to a question
+- **WHEN** they arrive, and their reading fails
+- **THEN** nothing is stopped by any of them; read, only one whose reading says that he stops everything does it
+
+#### Scenario: The sentence that stops
+- **GIVEN** a phrase of the list as the whole message, as a sentence among others, and before a comma
+- **WHEN** each one arrives, with no call possible
+- **THEN** the three stop everything at once; the same phrase in the middle of a sentence, after a word that denies it, in a question, in a pasted block, or followed by what it speaks of, stops nothing until it is read
+
+#### Scenario: A session makes the reading fail
+- **GIVEN** everything stopped, a later remark of his, and a session that takes every place and the calls of the hour, writes a text that spoils the answer, or ends the process of the reading
+- **WHEN** it tries to change, push, deploy or discard with a piece that names that remark
+- **THEN** the four are refused, and so are they after any time; one phrase of his to go on lets them through, with no call

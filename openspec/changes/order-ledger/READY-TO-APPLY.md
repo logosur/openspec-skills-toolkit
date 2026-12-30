@@ -2,16 +2,16 @@
 
 > **Date:** 2026-12-30
 
-Verdict: **NOT READY**, until an agent that did not write this amendment reviews it and closes G-80 and G-81 in `GAPS.md`.
+Verdict: **NOT READY**, until an agent that did not write this amendment reviews it and closes G-82 and G-83 in `GAPS.md`.
 
 The first code was refuted (24 faults, all seen again) and rejected (15 of 20 requirements). The text was amended and
-reviewed twice more: seven gaps, G-73 to G-79, that are closed, and two, G-80 and G-81, for which it was amended again. It
-has 34 requirements, 237 scenarios and the decisions D27 to D40. No code was written for it. The code in the branch is that
-of before, and is not to be integrated nor installed as it is.
+reviewed three times more: G-73 to G-81 are closed, and for the last two, G-82 and G-83, it was amended again. It has 35
+requirements, 240 scenarios and the decisions D27 to D40. No code was written for it. The code in the branch is that of
+before, and is not to be integrated nor installed as it is.
 
 ## Order
 
-1. Independent review of the amendment: the text against his order, then OL21 to OL34 and D27 to D40 against the code.
+1. Independent review of the amendment: the text against his order, then OL21 to OL35 and D27 to D40 against the code.
 2. Bring the branch up to date with `main`, and check the lines and names that `design.md` cites.
 3. Tasks 8 to 16, one group after another, each with its tests first. 8 goes before all, and 10 before 11 and 12. 10l begins
    with a look in the application: without it, no code of the readings.
@@ -42,8 +42,9 @@ This change can be installed before them only with task 16: the list says what i
   checks the words, not that they were understood. They cannot close work.
 - The session still writes the text that is judged, asks him in dialogs with its own words, and launches the acceptor:
   another one can be launched when the first says no. Each one is counted and shown.
-- With no network or no use of the plan a message is above the list, «not read», and its work goes ahead; what it says of the
-  others is not done until it is read, and a session can name it for another work: that is counted.
+- With no network or no use of the plan a message is above the list, «not read», and its work goes ahead, unless everything
+  is stopped; what it says of the others is not done until it is read, and a session can name it for another work: that is
+  counted.
 - To stop everything in words that no list has acts when it is read, not before.
 - A sentence that says that something waits for him, in words that nobody listed, is not found.
 - Each message of his costs about one small call. The figure is of one measure; the listing shows the real one.
@@ -61,6 +62,8 @@ Readings of ours that change what he sees. Each one is applied as written unless
 - A question of his is closed when two readings by a small model, made by the program, say that it was answered.
 - His message is also read when it cannot be understood by words alone, and that uses a little of the plan each time.
 - What he puts before something that he had asked for «before anything else» is worked on at once.
-- If his message cannot be read, it is shown above everything and its work is not held, not even after he stopped everything.
+- If his message cannot be read, it is shown above everything and its work is not held. After he stopped everything it waits,
+  until he says one of the phrases to go on.
+- «Para todo», said alone, stops when it is read and not at once, because it also means «for everything».
 - If his message cannot be read and somebody closes that session, it is closed: nothing is lost from the list.
 - Until the acceptance by others is installed, his list shows what was delivered as answered and not accepted.

@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-30
 > **Mode:** A
-> **Real status:** reviewed seven times, coded, refuted and rejected; amended three times; the third amendment, that answers the «Tenth review», has no independent review yet
+> **Real status:** reviewed seven times, coded, refuted and rejected; amended four times; the fourth amendment, that answers the «Eleventh review», has no independent review yet
 
 ## Review objective
 
@@ -391,9 +391,9 @@ Legend: **FACT** (pending) | **HYDRATED** | **ALREADY** | **INFERENCE** | **REJE
 
 | Metric | Count |
 |--------|------:|
-| Amended, waiting for an independent review (G-80, G-81) | 2 |
+| Amended, waiting for an independent review (G-82, G-83) | 2 |
 | FACT pending hydrate (`/mejora-tarea`) | 0 |
-| HYDRATED (spec OK; `/aplica-tarea` only) | 64 |
+| HYDRATED (spec OK; `/aplica-tarea` only) | 66 |
 | Non-blocking (INFERENCE / REJECTED / ALREADY / UNKNOWN) | 2 |
 
 Gaps pending (mejora + apply): 2
@@ -589,3 +589,19 @@ By the author of the amendment, on the commit of the review. Not reviewed.
 | G-83 | **«Para todo» is ordinary Spanish for «for everything».** The new `stop_phrases` are looked for inside the message, with «para todo» and «para todas las sesiones» among them. Of 2,890 typed messages on this machine, two have «para todo», and neither is a stop. Each one would refuse every change, push and deployment of the supervision until its reading, or, with the reading failing, until a phrase to go on | D37, OL31, OL32 | Forms that cannot be the preposition, or those two only as a whole message or at the start of a sentence with nothing after; a test with sentences that say «for all» |
 
 Gaps pending after the eleventh review: 2 (G-82, G-83).
+
+### What closes them
+
+By the author of the amendment, on the commit of the review. Not reviewed. It replaces what «What closes them» of the tenth
+review says of a stop.
+
+| ID | Requirement, and the scenario that fails without it | Design | Test |
+|----|------------------------------------------------------|--------|------|
+| G-82 | OL35 «A session makes the reading fail»; OL33 «He stops everything, then asks for something, and it cannot be read» | D39, D33, D19; D38 (a call waits for its place) | 13a `test_no_failed_reading_lifts_it`, 10m |
+| G-83 | OL35 «For everything», «The sentence that stops» | D37 (list and form) | 13a `test_for_everything_stops_nothing`, `test_only_as_a_sentence_that_orders_it` |
+
+- **G-78** stays closed: what he puts above a hold passes it, and a hold is not a stop (OL15, D32).
+- **G-79** stays closed: the list has a value in the two languages, and the phrase to go on acts with the configuration as
+  installed.
+- **G-81** stays closed: with every call failing, his newer order passes the hold (OL33, first scenario). Only a stop makes
+  it wait, and that is his own word.

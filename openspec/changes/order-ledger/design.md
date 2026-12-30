@@ -291,12 +291,12 @@
   subagent. It refuses while a request above the one of the piece holds the list: he put above what may pass (D32), so a hold
   only reaches what is below it. It never waits for a reading (D38): a piece of a message not read passes the holds made
   before it (D39). While `stopped` is set every change of the product is asked, not only the first of a piece, and refused,
-  in the whole supervision, but for what D39 says of a later message that could not be read. One thing goes on: what git, or
-  a deployment that holds its lock, has halfway is finished or undone, because leaving it so does harm; nothing new is added
-  to it. The commit that ends a merge with no conflict left is part of it. With `stopped`, what publishes (`git push`, and
-  the commands of `acceptance.publishing_commands`) and what throws written work away (`git reset --hard`, `git clean`, `git
-  checkout` and `git restore` over changed files) are changes too: he said everything. Rejected: only the files, as the first
-  code did, that let a deployment through after «stop everything».
+  in the whole supervision, also for a later message that is not read (D39). One thing goes on: what git, or a deployment
+  that holds its lock, has halfway is finished or undone, because leaving it so does harm; nothing new is added to it. The
+  commit that ends a merge with no conflict left is part of it. With `stopped`, what publishes (`git push`, and the commands
+  of `acceptance.publishing_commands`) and what throws written work away (`git reset --hard`, `git clean`, `git checkout` and
+  `git restore` over changed files) are changes too: he said everything. Rejected: only the files, as the first code did,
+  that let a deployment through after «stop everything».
 
   When an earlier request that still needs work (D3) has not begun and waits for nothing, it lets it through, names that one
   once and adds one to its `passed_over`. It does not refuse there: an audit or an answer has no file, and the program does
@@ -484,10 +484,10 @@
 
   | Refusal | What ends it |
   |---------|--------------|
-  | everything is stopped, and the piece is of a later message whose call has not ended | the end of that call, with an answer or a failure: `orders read` waits for it; or the words of the next row |
+  | everything is stopped, and the piece is of a later message whose call has not ended | its answer, if it says to go on: `orders read` waits for it; or the words of the next row |
   | the session closes, and the last text he got is not read | `orders read`, that waits for the call that the refusal started; or `orders leave --why` |
   | another request holds the list | a reading that sees its answer, started at the end of the turn that gives it; `orders read` waits for it; to name the request that holds, or one above it; his words, that put another above it or lower it (D32) |
-  | everything is stopped | a delivered message of his: one of `go_on_phrases`, whole, by program; with other words, its reading, for which no message is too short while `stopped`; if it cannot be read, the work of that message goes ahead (D39) |
+  | everything is stopped | a delivered message of his: one of `go_on_phrases`, whole, by program; with other words, its reading, for which no message is too short while `stopped`. A reading that failed lifts nothing: the refusal names the phrases (D39) |
   | the piece names a request that is not open | nothing to end: it is told, and it goes ahead without a name |
   | the session closes with a request without an answer | to give him the answer, and its reading; or `orders leave --why` |
   | the ledger cannot be trusted | `orders repair`; or `orders leave`; or his order |
@@ -578,7 +578,7 @@
   | List | Installed value (the English half is the same in Spanish) | Compared |
   |------|----------------------------------------------------------|----------|
   | `go_on_phrases` | sigue, continúa, adelante, prosigue, puedes seguir, dale; go on, continue, carry on, keep going, go ahead | the whole message |
-  | `stop_phrases` | para todo, páralo todo, detén todo, deja todo parado, para todas las sesiones; stop everything, stop all work, halt everything, stop all sessions | in the message, with no «no», «not», «don't» nor «without» in the three words before (nor «sin») |
+  | `stop_phrases` | páralo todo, paradlo todo, detén todo, detenlo todo, deja todo parado; stop everything, stop all work, stop all sessions, halt everything | a sentence: at its start, and after it only the end of the sentence or a comma; never in a question |
   | `thanks_phrases` | gracias, muchas gracias, perfecto gracias, vale gracias, hasta luego, hasta mañana; thanks, thank you, thanks a lot, bye | the whole message |
   | `closing_commands` | the command of this toolkit that closes a session, and those of the application that end or archive one | the command |
   | `closing_words` | cierra, ciérrala, cerrar, archiva, archívala, archivar; close, archive, wrap up | a word in the message, with «sesión», «session» or nothing else in it |
@@ -586,12 +586,16 @@
   | `publishing_commands` | `git push`, `gh pr merge`, `gh release`, `gh workflow run`, `npm publish`, `docker push`, and a program or script whose name has deploy, publish or release | the parsed command |
   | `texts_against_the_order` | the two forms of D26 | in the installed texts |
 
-  Compared without capitals, accents nor signs, and without the blocks that the application marks as pasted. A stop by a
-  phrase stands until a later word of his, or until the reading of that same message says that it does not stop everything.
-  «Please», «ok» and «vale» before or after a phrase are left out. The code had a value for the first list only, and it was
-  used when the configuration gave none. A test runs each control with the configuration as it is installed. If the file is
-  not there, the listing says which ones are not looked at; `closing_words` does not need it, because of the third case of
-  D33. Rejected: that the configuration replaces the value, because an empty one turned the control off without a word.
+  Compared without capitals, accents nor signs, and without the blocks that the application marks as pasted. A sentence
+  begins with the message, a line, or after a full stop, a semicolon, or a sign of exclamation or question; one dictated with
+  no signs has one beginning. «Para todo» and «para todas las sesiones» are not in the list, not even as a whole message:
+  they are also «for everything» and «for all the sessions», and a whole one can be the answer to a question. They are left
+  to the reading. What a configuration adds is looked for in the same way. A stop stands until later words of his; the
+  reading of the same message does not lift it. «Please», «ok» and «vale» before or after a phrase are left out. The code had
+  a value for the first list only, and it was used when the configuration gave none. A test runs each control with the
+  configuration as it is installed. If the file is not there, the listing says which ones are not looked at; `closing_words`
+  does not need it, because of the third case of D33. Rejected: that the configuration replaces the value, because an empty
+  one turned the control off without a word.
 - D38 **No hook waits for a model.** A hook that waits longer than its entry is cancelled and lets the tool through (F10):
   the wait turned off what it was waiting for, and the two controls beside it.
 
@@ -612,10 +616,11 @@
   entry, and leaves them more than half of it. A test reads the installed entries and adds the times. Rejected: a longer
   limit for those entries, because each tool of each session would wait, and a slow day would pass it again.
 
-  *Limits.* Those of D12, counted in one file for the machine. Past one of them no call is made: the message is «not read»,
-  with the hour when it can be, and those that wait go together in the next one. `orders read` starts the call or joins the
-  one under way, waits outside any hook, prints what was read, and takes no answer. For the same message or text it makes
-  another call only after its period, so a session in a loop does not use up the hour.
+  *Limits.* Those of D12, counted in one file for the machine. With the places taken, the process waits for one, and the
+  message is still «under way». Past the limit of the hour or of the day no call is made: the message is «not read», with the
+  hour when it can be, and those that wait go together in the next one. `orders read` starts the call or joins the one under
+  way, waits outside any hook, prints what was read, and takes no answer. For the same message or text it makes another call
+  only after its period, so a session in a loop does not use up the hour.
 - D39 **What is not read goes in front.** The row of a new message is the last of `requests[]`, and no row moves, because
   nobody knows yet what it says. But it is shown above the list, the newest one first: «not read, may go first», with his
   words, and if its call is under way, failed or could not be made. It is not «the first» of D3, and does not hold.
@@ -625,11 +630,12 @@
   else is as before: the older requests are still held. When the message is read, its requests go to their places by D32, and
   the piece is asked again at its next change, as if it had not begun.
 
-  Under `stopped` it is narrower, because that is the strongest thing he can say. While the call is under way the piece is
-  refused: one minute at most, with the values installed. When it failed twice or could not be made, the piece of that
-  message goes ahead, and only that one: he wrote it after he stopped everything, and a model that does not answer cannot be
-  the reason to refuse it. The message that stops everything passes its own stop only if it has more than the phrase and its
-  reading failed. A push or a deployment of that piece goes with it.
+  **Under `stopped` nothing passes.** The message is above the list and its work waits, with its reading under way, failed or
+  not made, and there is no exception for a push, a deployment or a discard. What refuses it is his stop and not the failure,
+  and the way out does not need a model: one of `go_on_phrases`, that the refusal names. A reading lifts the stop only with
+  words of that later message that the program finds in it. Rejected: that the work of a message that could not be read goes
+  ahead, as the text said: a session can cause that failure (it takes the places or the hour, spoils the answer with its own
+  text, ends the process), and so it would lift his stop.
 
   Rejected: to put it on top as a request, that would move what he marked first without a word of his; to hold everything
   until it is read, that stops every session when there is no network; and to leave it last, as the text did, that refused
@@ -714,11 +720,12 @@
   reading is only the text of the program. And it launches the acceptor, so it can launch another when the first says no:
   each one is counted, and the listing shows them.
 - With no network or no use left nobody cuts his messages nor knows which one goes first: each one is above the list, as it
-  came, and its work passes the holds of before. The session chooses among them. What a message says of the others (leave
-  that, it is still not right) is not done until it is read.
+  came, and its work passes the holds of before, not a stop. The session chooses among them. What a message says of the
+  others (leave that, it is still not right) is not done until it is read.
 - To stop everything in words that no list has acts when it is read, some seconds later as a rule; if it cannot be read, it
-  does not act, and the list shows his words above everything. The opposite, a phrase of the list that meant something else,
-  stops until its reading or one word of his.
+  does not act, and the list shows his words above everything. «Para todo» is one of them. The opposite, a sentence of the
+  list that meant something else, stops until one phrase of his. And a later order of his in other words, that cannot be
+  read, waits under the stop for that phrase.
 - A session can name a message not read for another work, and pass a hold with it while calls fail. It is counted and shown
   beside his words, and ends when it is read.
 - `message-triage` is an experiment. While it is on, its questions share the call, and could make the answers of the ledger
