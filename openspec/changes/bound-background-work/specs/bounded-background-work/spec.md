@@ -27,6 +27,12 @@ be accepted as one.
 - **WHEN** each run starts
 - **THEN** each one is a new goal and nobody is told anything
 
+#### Scenario: Requeued after some other work
+
+- **GIVEN** a queued job that its session cancelled, and half an hour of other work
+- **WHEN** the same job is queued again
+- **THEN** its age counts from the first request, because its goal was never met
+
 ### Requirement: Activity is not progress
 
 The tool SHALL measure progress as in design D3 and SHALL say `advanced`, `none` or `unknown`. A better queue position, CPU
@@ -119,6 +125,24 @@ out; one that was not SHALL be void and leave the review due. The same reason SH
 - **WHEN** that minute passes and the job has not started
 - **THEN** the review is due, and a second `wait` for the same goal is refused
 
+#### Scenario: Approved again and again
+
+- **GIVEN** a task without any new result, whose session writes another concrete sentence and `correcto` at each review
+- **WHEN** the second one arrives
+- **THEN** it is refused whatever it says, and the supervisor is told at 30 although a review was recorded
+
+#### Scenario: A command inside a helper
+
+- **GIVEN** a helper that advanced and was reviewed, and that then launches a command that hangs
+- **WHEN** that command is 15 minutes old
+- **THEN** the helper is due and the text names the command
+
+#### Scenario: Several at once
+
+- **GIVEN** ten tasks that reach their limit together, or one that hangs among others that end regularly
+- **WHEN** the check is asked for
+- **THEN** each one has its own clock and its own line, and a record for one leaves the others due
+
 ### Requirement: "Other work" is checked
 
 `other-work`, of a session or of a supervisor in `queue-exit`, SHALL stop counting when the session has ended its turn with
@@ -155,6 +179,18 @@ is recorded with `supervisor-lock task-action` and verified, or the task ends. O
 - **GIVEN** a task that advances and was reviewed every 15 minutes
 - **WHEN** its age is 120 minutes
 - **THEN** the supervisor is told once per interval until it records an action
+
+#### Scenario: Approved by the supervisor without progress
+
+- **GIVEN** a supervisor that answers a queue with work that nobody does
+- **WHEN** the answer turns out void
+- **THEN** the signal comes back and the listing shows the missed step under the supervisor's name
+
+#### Scenario: The queue itself is broken
+
+- **GIVEN** a queued job whose slot is held by a process that no longer exists
+- **WHEN** it is told
+- **THEN** the line says that the queue is broken, and does not offer to wait
 
 #### Scenario: A turn that ends with an answer owed
 
@@ -236,3 +272,9 @@ keep everything silent. Nothing in this change SHALL stop a process or change th
 - **GIVEN** a task checked at 15 that advances
 - **WHEN** minutes 16 to 29 pass
 - **THEN** it is not asked about again until 30
+
+#### Scenario: A session the owner drives
+
+- **GIVEN** a task past every limit in a session where the owner wrote a few minutes ago
+- **WHEN** the parties look
+- **THEN** that session is asked, the supervisor and the owner are told nothing, and the listing shows the task

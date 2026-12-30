@@ -5,9 +5,13 @@
 `asked` is when the goal was first asked for. A goal is identified, inside one session, by the target of a canonical wait
 (`job:<id>`, `run:<id>`), else by the `--label` of a heavy job, else by the command without what changes from one try to
 the next (numbers, ids, blanks, a leading `cd`). A new task takes over the age, the reviews and the decisions of an
-earlier one with the same goal that ended less than `task_review_min` minutes before **with its goal unmet**: it was still
-queued, or it failed or was stopped and the session changed nothing (no file written, no work command) in between. A test
-run again after an edit is a new goal: otherwise ten quick runs of a normal fix cycle would read as one long task.
+earlier one with the same goal that ended less than `goal_memory_min` minutes before **with its goal unmet**: it never got
+its turn, whatever the session did meanwhile; or it failed or was stopped and the session changed nothing (no file written,
+no work command) in between. A test run again after an edit is a new goal: otherwise ten quick runs of a normal fix cycle
+would read as one long task.
+
+A command inside a helper has its own clock too: the helper is due when the command it is running is `task_review_min`
+minutes old, although the helper was reviewed a moment before that command started.
 
 Every deadline is a moment computed from the clock (`asked + limit`), never "when somebody looked". So a machine that
 slept, a dead watcher or a late poll do not move it.
@@ -77,6 +81,10 @@ second check without progress, need `--action`, and the tool verifies it:
 | `other-work --until` | the session or a helper of it really works, from the answer to the cut-off (D6) |
 | `wait --until --start` | once per goal, at most `task_supervisor_after_min` ahead, with the estimated start |
 
+`wait` is also accepted for work that measurably advances, up to `task_cutoff_max_min`, with another reason each time; and
+it is refused when the holder of the slot does not exist. After two void decisions for one goal, a new one no longer holds
+back the owner's notice: only the end of the task does.
+
 A decision that is not carried out is void: the review is due again at once and the supervisor's step stands. The reason
 of a decision cannot be used twice for the same goal.
 
@@ -127,6 +135,7 @@ without a word. The hooks still end with 0: the turn goes on.
 | `test_review_cap_min` | 120 | a documented duration may raise the audit up to here, never remove it |
 | `task_cutoff_max_min` | 60 | the longest cut-off of `other-work`: four review periods |
 | `other_work_idle_min` | 15 | one review period without any work is not "other work" |
+| `goal_memory_min` | 60 | a goal that was dropped for longer than the longest cut-off is asked for anew |
 | `task_max_age_min` | 120 | eight review periods. Work that advances and was checked eight times still needs one look from outside |
 | `owner_notice_after_min` | 30 | the supervisor was told at 30 and 45 and did nothing: at 60 it has failed |
 | `watcher_silent_min` | 15 | one review period without a sign of life |
@@ -142,6 +151,15 @@ line that names a word of the command.
   that keeps using CPU, or whose output goes through a pipe, is found by its audit at 30 and reaches the supervisor at 45,
   not at 30: the tool cannot tell it from a long test, and both told at once would be two alerts for one step (N12).
   T8 also asks for the name of the stuck test: the text gives the last line of the output; the tool does not parse names.
+- **Rule 5 for a test that is seen executing but whose output goes through a pipe.** The state is known (a runner executes),
+  only its progress is not, so it keeps the audit at 30. When it cannot be told what executes, the name of the command
+  gives nothing and the check is at 15.
+- **"Repeats the same answer" while the work advances.** The first answer is true and needs no action (rule 3). The same
+  words a second time are refused, and the supervisor hears 15 minutes after that, at 45, not at 30.
+- **Progress against the goal.** The tool reads new results; it cannot judge that they are the results the goal needs.
+  That comparison is what the reviewer writes, and the total limit is the net under a wrong one.
+- **Q8.** Whether another place can run the job is not decided by the tool: the text says when the project has a cloud
+  recipe, and the answer has to be an action in any case.
 - **Rule 6 for a supervisor's own tasks, "someone else by 30".** The watchdog runs every 10 minutes: it records the missed
   check between 30 and 40, visible in `tasks`; a person is told at 60. No second session exists that could be woken.
 - **T4 (a helper on the wrong thing).** The tool shows the assignment and the latest orders; only the reviewer can compare.
@@ -175,6 +193,8 @@ the implementation. "Session" and "supervisor" say who has been told by that age
 | looping, dead, finished | all | nobody | session | session | + supervisor unless decided | + owner unless decided |
 | executes, its output goes through a pipe | test, build | nobody | nobody | nobody | session | supervisor if never checked |
 | cannot be told | all | nobody | session | session | + supervisor unless decided | + owner unless decided |
+
+At 29, a session that only waits (queued work, a cloud run) may already have been told to its supervisor (`IDLEWAIT`).
 
 "Decided" is the reviewer who checks and acts. The other five (checks and does not act, repeats the answer, answers what is
 false, never checks, is dead) are not decided. For a reviewer who is the supervisor, its own watcher takes the place of the
