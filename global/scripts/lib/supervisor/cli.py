@@ -4,8 +4,8 @@ import sys
 
 from . import (
     actions, backlog, baton, brief, census, closable, closing, cloud, coordination, fairness, helper_switch, hook as hook_mod, integration,
-    lint, lock as lock_mod, projects, rc, recycle, reports, reviews, revival, settings, subprojects, titles, unshown, usage_role,
-    wake_next, watch, waits, watchdog, work_role_cmd, workmode,
+    lint, lock as lock_mod, orders_cmd, projects, rc, recycle, reports, reviews, revival, settings, subprojects, titles, unshown,
+    usage_role, wake_next, watch, waits, watchdog, work_role_cmd, workmode,
 )
 
 
@@ -163,8 +163,10 @@ def build_parser():
     p.add_argument('--slug', help='with feature: the OpenSpec change of this work, new or with an open task')
     p.add_argument('--why', help='with support: the concrete reason')
     p.add_argument('--session', metavar='ID', help="another session's role: only for the supervisor of its project")
+    p.add_argument('--request', metavar='ID', help='the request of the list of orders this work is for (`orders list`)')
     p.add_argument('--order', help="the developer's words, quoted, that name the role (apoyo, soporte or support); refused, "
                    'exit 3, unless he typed them in the calling session within `presence_min` minutes')
+    orders_cmd.add_arguments(add('orders', orders_cmd.cmd_orders))
     p = add('steps', work_role_cmd.cmd_steps, json_out=True, directory=False)
     p.add_argument('--session', metavar='ID', help='the session to look at (default: this one). Exit 0 for support, or for '
                    'a feature with every step; 1 otherwise')

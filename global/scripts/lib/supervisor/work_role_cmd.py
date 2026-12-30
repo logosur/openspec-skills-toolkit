@@ -162,8 +162,19 @@ def _role_line(data):
 
 
 def cmd_role(args):
-    """`[feature|support]`: declare or release a role, or show the record."""
+    """`[feature|support]`: declare or release a role, or show the record. `--request`: what this work is for."""
     caller = _caller()
+    if args.request:
+        if caller is None:
+            util.die('CLAUDE_CODE_SESSION_ID is missing: this runs in the session that does the work', 2)
+        from . import order_place  # local: the list of orders is asked only when a request is named
+        why = order_place.name_piece(os.getcwd(), caller.cli, args.request)
+        if why:
+            print(f'REFUSED: {why}. No se ha cambiado nada.', file=sys.stderr)
+            return EXIT_REFUSED
+        if not args.role:
+            print(f'petición {args.request} anotada para este trabajo')
+            return 0
     if caller is None and (args.role or not args.session):
         util.die('CLAUDE_CODE_SESSION_ID is missing: this runs in the session that declares its role', 2)
     if not args.role and (args.slug or args.why or args.order):

@@ -1,5 +1,8 @@
 """The place of each request and the moments the list is asked: the reader's recorded answers, the planted sequences with
-their expected orders, the gate, talk of a call, what was answered and the line that shows a change."""
+their expected orders, the gate, talk of a call, what was answered and the line that shows a change.
+
+Text in the middle of a turn (D22): the host documents `additionalContext` on PreToolUse
+(https://code.claude.com/docs/en/hooks). It has not been observed in a live session."""
 import json
 import os
 import time
