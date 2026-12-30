@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-30
 > **Mode:** A
-> **Real status:** hydrated four times and reviewed five times (see «Fifth review»); no code
+> **Real status:** hydrated five times and reviewed six times (see «Sixth review»); no code
 
 ## Review objective
 
@@ -56,6 +56,14 @@ took no part in the change and wrote its own cases before opening it.
 - **The 7, and G-55:** closed.
 - **New:** one that blocks (G-56), from the new definition of «the first», and one that does not (G-57). A finding blocks when,
   with the text as written, his order can go unfollowed, a gate of today breaks, or two parts cannot both be built.
+
+## Sixth review
+
+- **Date:** 2026-12-30, only on G-56, G-57 and what their text touches, between 711fe6b6 and 269dc61e, by the same agent and with
+  the rule of the fifth review for what blocks.
+- **G-56 and G-57:** closed.
+- **New:** two that block, both in the paragraph of D3 that says when a result is ready: a check that is only late (G-58, which
+  comes from the closing text of the fifth review) and an order with nothing to build (G-59).
 
 ## Consolidated matrix
 
@@ -118,8 +126,10 @@ Legend: **FACT** (pending) | **HYDRATED** | **ALREADY** | **INFERENCE** | **REJE
 | G-53 | should | A request has no name. The list has one row for each clause, and the commands, the closed ones that the reader opens and `placed_message` go by the id of the order. With three things in one message a session cannot say that it answers the third; opening one accepted part opens all three or none; and dividing a clause changes the numbers of the next ones | D3 (design:44, `order` and `clause`), design:212 (`answering <id>`), 162-163, D15 («can only be divided more») against OL15 «Three things in one message» (spec:506-509) | HYDRATED: D3 (`requests[].id`), OL15 «Three things in one message», OL16 «One part of three» | OL15, OL2 |
 | G-54 | should | Two answers to «does the first still need an answer». D3 looks only at `waits_for`, that is set when the session asks for the acceptance or closes it as answered: with nothing told to him, the next one goes first and nothing is counted. D23 looks at `told_at`, that is written only when a reader reads the last text before his next message: if he writes nothing for hours, or got three texts, the answers before the last are never read | design:46-47 against 211-216 and 162; OL18 «A reader, not the session, SHALL say whether the text answered» | HYDRATED: D3 («The first», `said_at`, `told_at`), D17, D23, OL18 «Its acceptance was asked for, and he knows nothing» and «Three results while he is away». What the new definition leaves out is G-56 | OL18 |
 | G-55 | low | Three loose ends. The list must keep a result as ready, and that field was taken out. A message that complains and also asks for something new has one state, `joined` or `open`, for its two parts. And the end of the turn of a supervisor gives one block for some twenty reasons: the place of this one is not said, so another can take its turn | spec:663-666 against D3; OL16 «The complaint also asks for something new», D20; `<lib>/hook.py`, `first_block` | HYDRATED: D3 (`ready_at`, a message with two parts), D22 (joined with `with_reason`) | OL16, OL18 |
-| G-56 | should | A request that needs work can stop being the first. D3 calls first the one with neither `said_at` nor `told_at`, and only a reader that says no empties them. So when he already has a result and the acceptor, or the check of real use, finds it not met, the request is open, needs work, and is passed over: the next ones begin and are told with nothing counted, and its session can be closed. The same with a text that only says how the work goes, given as its answer: the word of the session takes it out of the first place until he writes | design:56 and 47 against OL18 («the first that needs work or an answer»), OL5 «Seen in use at last» (spec:208), D23 (closing refuses only «a request without an answer») | FACT | OL18, OL5 |
-| G-57 | low | Four edges. A session that named its request and goes on to another without saying it is not asked again. A question already answered has no fact of work, so D19 may count it as not begun. A file that uses `refusal` and also prints one by hand is not found by the search. «Every text he got» does not say whether those of other sessions are in it | D19; D3 (`begun_at`); D16 («does not use `refusal`»); D17 | INFERENCE | OL11, OL18 |
+| G-56 | should | A request that needs work can stop being the first. D3 calls first the one with neither `said_at` nor `told_at`, and only a reader that says no empties them. So when he already has a result and the acceptor, or the check of real use, finds it not met, the request is open, needs work, and is passed over: the next ones begin and are told with nothing counted, and its session can be closed. The same with a text that only says how the work goes, given as its answer: the word of the session takes it out of the first place until he writes | design:56 and 47 against OL18 («the first that needs work or an answer»), OL5 «Seen in use at last» (spec:208), D23 (closing refuses only «a request without an answer») | HYDRATED: D3 (`said_at` only with a `ready_at`; what empties the three), D23 (`--progress`), OL18 «He had it, and it was not met» and «How the work goes, given as the answer». The part about a late check is G-58 | OL18, OL5 |
+| G-57 | low | Four edges. A session that named its request and goes on to another without saying it is not asked again. A question already answered has no fact of work, so D19 may count it as not begun. A file that uses `refusal` and also prints one by hand is not found by the search. «Every text he got» does not say whether those of other sessions are in it | D19; D3 (`begun_at`); D16 («does not use `refusal`»); D17 | HYDRATED: D16 (only the module of `refusal` has the form), D17 («in that session»), D19 («that still needs work»; the name lasts as long as the piece, and what the program does not see is said there) | OL11, OL18 |
+| G-58 | should | A late check is treated as a failed one. When the check of real use passes its end, the request he already has the result of loses its three marks: it is first, asks for work that is done and for an answer he has, the end of the turn holds the supervisor for it, each later result is counted, and its session cannot close. Nothing gives `ready_at` back, because the piece already finished. The text of the fifth review asked for this, and it was wrong | design:62, spec:738-741 against OL5 («SHALL NOT block the wait nor the turn of a supervisor») and OL18 «Answered, and waiting for its acceptance»; D6 (what is late ends with a verdict); OL1 «Nobody reviews an answer» (overdue, not without an answer) | FACT | OL5, OL18 |
+| G-59 | should | An audit, an explanation or a cleaning has no way to be ready. With nothing to build, `ready_at` is written only when the session closes it as answered; that is for a message that only asks, and the checker opens it again when it ordered something, which empties the three. Without it, the text that delivers the audit is refused as its answer. So an audit well delivered goes back to the first place | design:60-61, D23 against OL1 (spec:8, «One that only asks MAY be closed as answered»; «An order without a commit»; «An order closed as a question») and IA14 of `independent-acceptance` | FACT | OL18, OL1 |
 
 ## Text that closes each gap
 
@@ -263,6 +273,15 @@ Legend: **FACT** (pending) | **HYDRATED** | **ALREADY** | **INFERENCE** | **REJE
   passes its deadline, and whatever opens a request again, empty `ready_at`, `said_at` and `told_at`.» Scenarios: told to him
   and then not met, with a later one ready; a text that says how the work goes, given as the answer.
 
+### Sixth review
+
+- **G-58** D3: take «or passes its end» out of what empties the three, there, in the scenario and in VERIFY. «What is late is
+  raised (OL5, OL7) and keeps its marks; only a verdict of not met, a review that says no, or his words empty them.» Scenario:
+  a check of use late, with the result told and a later one ready: nothing is asked for again.
+- **G-59** D3: «With nothing to build, the result is the text or the state it leaves: `ready_at` is written when the session
+  records it (IA14), and its acceptance is asked for against it. Only a message that only asks is closed as answered.»
+  Scenario: an audit told to him, waiting for its acceptance, with a later one ready.
+
 ## Useful casuistics (documentation, not always new REQ)
 
 - Repeated in other words, in another language and by voice; a complaint that contains a new order as well.
@@ -286,6 +305,7 @@ Legend: **FACT** (pending) | **HYDRATED** | **ALREADY** | **INFERENCE** | **REJE
   d78daaa5, and a search over the five changes for who writes the request of a piece. No test was run.
 - **Verified (fifth review):** the diff of the 7; `work_role_cmd` and `child_skills.with_reason` at d78daaa5; SW1, SW2 and D1 to D3 of
   `steps-whoever-launches`, on which G-49 rests. No test was run.
+- **Verified (sixth review):** the diff of G-56 and G-57 against OL1, OL2, OL4 to OL7, D6 and IA14. No test was run.
 - **Not verified (first review):** a real voice call or image order through the reader; how many messages a day would stay open; the content
   of the change that is not in this branch; no test was run.
 
@@ -293,8 +313,8 @@ Legend: **FACT** (pending) | **HYDRATED** | **ALREADY** | **INFERENCE** | **REJE
 
 | Metric | Count |
 |--------|------:|
-| FACT pending hydrate (`/mejora-tarea`): G-56 | 1 |
-| HYDRATED (spec OK; `/aplica-tarea` only) | 53 |
-| Non-blocking (INFERENCE / REJECTED / ALREADY / UNKNOWN) | 3 |
+| FACT pending hydrate (`/mejora-tarea`): G-58, G-59 | 2 |
+| HYDRATED (spec OK; `/aplica-tarea` only) | 55 |
+| Non-blocking (INFERENCE / REJECTED / ALREADY / UNKNOWN) | 2 |
 
-Gaps pending (mejora + apply): 1
+Gaps pending (mejora + apply): 2
