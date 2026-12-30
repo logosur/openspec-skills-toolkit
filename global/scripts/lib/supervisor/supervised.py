@@ -77,7 +77,8 @@ def stop_supervised_question(payload):
                   f'desarrollador no contesta preguntas hasta la tanda final y nadie debe quedarse esperándole. Si es '
                   f'una duda para decidir, decídela con lo documentado o con el panel ({deny.PANEL_SKILL}), o pásala a '
                   f'decisiones_abiertas de tu informe para la supervisora, y sigue con lo que no dependa de ella. Si no '
-                  f'es una pregunta para el desarrollador (una pregunta retórica, una cita), termina igual.')
+                  f'es una pregunta para el desarrollador (una pregunta retórica, una cita), termina igual, sin '
+                  f'escribir el mensaje otra vez.')
         return json.dumps({'decision': 'block', 'reason': reason})
     except Exception:
         try:

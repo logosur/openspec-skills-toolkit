@@ -7,6 +7,8 @@ import time
 import traceback
 from datetime import datetime
 
+import quiet_turns
+
 from . import (
     actions, appindex, ask_gate, backlog, brief, census, child_skills, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
@@ -114,7 +116,7 @@ def hook_decide(raw):
     try:
         # one listing of the app records and one parse of their index in this run, which answers before the gate kills it
         with appindex.one_run(), backlog.answer_by(answer_deadline()):
-            return _hook_decide(raw)
+            return quiet_turns.with_ending(raw, _hook_decide(raw))
     finally:
         session_roles.MEMO = None
 

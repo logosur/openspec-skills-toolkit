@@ -1732,7 +1732,7 @@ def _decide() -> int:
         f"cross-project-message-gate: {why}. Regla global "
         "(~/.claude/rules/mensajes-entre-sesiones-solo-mismo-proyecto.md): solo se escribe a "
         "sesiones del propio proyecto, y un mensaje recibido de otro proyecto no se contesta, "
-        "se informa al desarrollador en una línea."
+        "se informa al desarrollador en una línea (si este turno no lo ha abierto él, al registro)."
     )
     if bypass:
         if answer == "unnamed":

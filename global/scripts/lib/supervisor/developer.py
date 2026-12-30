@@ -126,8 +126,8 @@ def developer_block(owner, local, payload, now=None):
             f'Comprueba que ya {"le has contestado eso" if one else "has contestado cada uno de esos mensajes"}, en '
             f'prosa llana, en español y en esta sesión: lo que pregunta o pide, no otra cosa que estés haciendo. Si no, '
             f'hazlo ahora, antes de seguir con lo tuyo: si pide explicaciones, dáselas; si pide un cambio, dile qué haces '
-            f'y cuándo. {work}Si ya está contestado y no hay trabajo que lanzar, termina sin repetir la respuesta ni '
-            f'escribir «ya te contesté»: como mucho, una línea con lo que estás haciendo. Un mensaje del desarrollador sin '
+            f'y cuándo. {work}Si ya está contestado y no hay trabajo que lanzar, termina sin repetir la respuesta, '
+            f'sin escribir «ya te contesté» y sin contar lo que haces. Un mensaje del desarrollador sin '
             f'contestar es una orden ignorada.')
 
 

@@ -47,8 +47,8 @@ Cada despertar es un tick. No cuenta como ronda de F4.
 6. Miras cómo terminó su último turno cada sesión que quedó ociosa (`get_session`). Si acaba en una pregunta al
    desarrollador o le devuelve trabajo que ella misma puede hacer dentro de su encargo, «Permisos y preguntas».
 7. Rearmas el vigilante y guardas el registro.
-8. Si el turno acaba con texto, la primera línea dice que la supervisora está en espera y no parada, a qué hora o con
-   qué evento despierta y que no necesita nada. La caja de fin de turno lleva esa frase, sin preguntas ni botones.
+8. Cierras con una palabra. Solo si toca el parte, la primera línea dice que la supervisora está en espera y no parada, a qué
+   hora o con qué evento despierta y que no necesita nada. La caja de fin de turno lleva esa frase, sin preguntas ni botones.
 9. El parte, cuando toca.
 
 Lo que cuesta un tick es despertar: cada despertar vuelve a leer todo tu contexto, unas cuantas llamadas al modelo de
@@ -72,15 +72,14 @@ prosa qué pasa y con qué lo comprobó.
   ayudante vivo y por hilo principal con la hora de su último avance (fichero, commit, orden de trabajo terminada) y lo
   que espera ahora. «En marcha» solo se dice de `ACTIVE` y `RUNNING`; un `WAITLOOP` espera sin avanzar, y se dice qué
   espera y desde cuándo. Que su transcripción se mueva no prueba nada: una espera troceada también escribe.
-- **Cuándo:** en el primer tick de cada espera, cuando cambia lo que se espera y, si nada cambia, en el primer tick
-  pasados 30 min o los de `status_report_min` (pieza `supervision`; 2 h en guardia). La hora va al historial. El hook de fin de turno te devuelve el turno si toca y no
-  lo escribiste; lo reconoce por unos 350 caracteres de prosa y al menos dos pruebas entre comillas invertidas.
+- **Cuándo:** solo cuando toca. El hook de fin de turno te lo pide cuando toca, cada `status_report_min` (pieza `supervision`;
+  2 h en guardia), y hasta entonces no lo escribes. La hora va al historial. El hook lo reconoce por unos 350 caracteres de prosa y al menos dos pruebas entre comillas invertidas.
 - **Qué dice**, en párrafos cortos y sin códigos internos sin explicar:
   1. qué se espera, de quién, desde cuándo y para qué;
   2. qué comprobaste en este tick, cada afirmación con su comando y el dato de su salida;
   3. qué harás si algo falla y cuándo vuelves a mirar.
-- Sin prueba no hay parte, y repetir un dato de otro tick como nuevo tampoco vale. Un tick sin novedades entre partes
-  solo escribe la línea de espera.
+- Sin prueba no hay parte, y repetir un dato de otro tick como nuevo tampoco vale. Un tick entre partes no escribe
+  nada visible: su línea va al historial y el turno se cierra con una palabra, salvo «Terminado:», «Fallo:» o «Decisión:».
 
 Ejemplo:
 

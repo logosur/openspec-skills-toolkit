@@ -2376,7 +2376,7 @@ def connectors_step(missing, scheduled=False):
     return ("Conectores: en esta cuenta faltan " + ", ".join(c["name"] for c in missing) + ". Llama a "
             "mcp__mcp-registry__suggest_connectors con uuids=" + json.dumps([c["directory"] for c in with_buttons])
             + " y keywords=[\"email\"], para que el desarrollador tenga los botones de Conectar. No conectes nada tú: "
-            "la autorización es suya. Díselo en una línea.")
+            "la autorización es suya. Díselo con una frase que empiece por «Decisión:».")
 
 
 def session_line(s):
@@ -2471,7 +2471,7 @@ def steps(event, scheduled=False):
              "tu turno se corta o se compacta, y envía solo a las que liste entonces."]
     lines.append("2. Las que se cortaron con el error del límite rechazan el mensaje («refused» o «undelivered») si tu "
                  "sesión no está en Bypass permissions (comprobado el 2026-11-04). Si te pasa, reinténtalo una vez "
-                 "pasado un minuto; si sigue igual, dile al desarrollador en una línea que ponga esta sesión en Bypass "
+                 "pasado un minuto; si sigue igual, pide al desarrollador, con una frase que empiece por «Decisión:», que ponga esta sesión en Bypass "
                  "permissions y vuelve a enviarlas. No las des por perdidas.")
     deferred = [s for s in event.get("sessions") or [] if s.get("kind") != "remote" and s.get("resume_deferred")
                 and s.get("resume_why") != "memoria" and s.get("resume_why") not in APPROVAL_WHY]
@@ -2499,8 +2499,8 @@ def steps(event, scheduled=False):
     else:
         lines.append(f"{4 if step else 3}. Al terminar, {REMOTE_LOOP} Después ejecuta "
                      "`~/.claude/scripts/account-switch done`. Por último, `~/.claude/scripts/account-switch audit --notify`, que comprueba sin "
-                     "cambiar nada que todo quedó como antes del cambio y, si no, se lo avisa a él; di su resultado en "
-                     "una línea y sigue con tu tarea.")
+                     "cambiar nada que todo quedó como antes del cambio y, si no, se lo avisa a él; si dice que queda "
+                     "alguna diferencia, cuéntalo con «Fallo:»; si no, no escribas nada de esto y sigue con tu tarea.")
     return "\n".join(lines)
 
 
@@ -2605,7 +2605,7 @@ def cmd_brief(args):
         if event and not event.get("done") and not event_expired(event):
             break
         if now() >= deadline:
-            print("Nada que hacer: no hay ningún cambio de cuenta pendiente. Termina con una línea.")
+            print("Nada que hacer: no hay ningún cambio de cuenta pendiente. Termina con una sola palabra.")
             return 0
         time.sleep(3)
     org = (event.get("to") or [None, None])[1]
@@ -2622,12 +2622,12 @@ def cmd_brief(args):
         return 0
     step = connectors_step(event.get("connectors_missing") or [], args.scheduled)
     if step:
-        print(step + " Después termina con una línea.")
+        print(step + " No escribas nada más.")
     elif "connectors_missing" not in event:
         print("Ninguna sesión sigue parada. Los conectores se comprobarán cuando el desarrollador inicie sesión con el "
-              "CLI en la cuenta nueva (te avisará la terminal). Termina con una línea.")
+              "CLI en la cuenta nueva (te avisará la terminal). Termina con una sola palabra.")
     else:
-        print("Nada que hacer: ninguna sesión sigue parada y no falta ningún conector. Termina con una línea.")
+        print("Nada que hacer: ninguna sesión sigue parada y no falta ningún conector. Termina con una sola palabra.")
     return 0
 
 

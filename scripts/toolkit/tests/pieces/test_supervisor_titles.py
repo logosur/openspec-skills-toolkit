@@ -276,10 +276,10 @@ class ScheduledTaskTextTest(unittest.TestCase):
         self.assertLess(self.body.index('revive --json'), self.body.index('titles --json'))
         self.assertIn('exactamente el texto de `message`', self.body)
 
-    def test_the_final_line_reports_renamed_and_refused(self):
-        final = self.body[self.body.index('Termina con una sola línea'):]
-        self.assertIn('renombró', final)
-        self.assertIn('se negó', final)
+    def test_the_closing_message_tells_only_what_he_has_to_know(self):
+        final = self.body[self.body.index('6. Termina con una sola palabra'):]
+        for part in ('renombró', 'se negó', '«Fallo:» si un envío no llegó', '«Decisión:»'):
+            self.assertIn(part, final)
 
 
 class SubprojectChildTest(TitlesEnforcedBase):

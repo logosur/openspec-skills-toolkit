@@ -16,6 +16,15 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-30: en un turno que él no ha abierto no se escribe, salvo tres casos
+
+Motivo: se escribía en cada tick y en cada aviso, y él lo recibía todo. Un hook (`quiet-turns`) dice ahora al empezar cada turno
+cómo se habla en él.
+
+1. Lee «Parte» y el punto 8 de «El tick» en `vigilancia.md`: el parte se escribe solo cuando el hook de fin de turno lo pide.
+2. Ejecuta una vez `~/.claude/scripts/quiet-turns count --since 24h` y anota en el registro las faltas de tus sesiones y las tuyas.
+3. Si el hook te nombra una sesión que sigue escribiendo, corrígeselo en el próximo mensaje que le mandes por su trabajo.
+
 ## 2026-12-30: cada sesión de trabajo es de apoyo o de feature, y una feature pasa por sus tres pasos
 
 Motivo: una feature contada con palabras se implementaba sin spec, sin revisión y sin nadie que lo viera. Ahora un hook lo

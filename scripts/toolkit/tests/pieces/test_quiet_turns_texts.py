@@ -112,7 +112,7 @@ class ReadsTest(unittest.TestCase):
     def test_the_rule_asks_for_what_ended_and_not_for_what_comes_next(self):
         rule = self.read('global/rules/contar-lo-justo.md')
         self.assertNotIn('qué viene', rule)
-        for part in ('no ha abierto él', 'una palabra', '«Terminado:»', '«Fallo:»', '«Decisión:»', 'Un fallo que le afecte'):
+        for part in ('no ha abierto él', 'nada visible', '`quiet-turns`', 'Un fallo que le afecte'):
             self.assertIn(part, rule)
 
     def test_the_watch_reference_writes_nothing_without_a_due_report(self):

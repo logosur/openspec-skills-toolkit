@@ -3,6 +3,8 @@ import os
 import re
 import traceback
 
+import quiet_turns
+
 from . import transcripts, util
 
 
@@ -42,8 +44,8 @@ def final_text(payload, session):
 def english_block(payload, session):
     """Stop-hook reason when the closing message is in English, or ''. Never raises."""
     try:
-        if not looks_english(final_text(payload, session)):
-            return ''
+        if not looks_english(final_text(payload, session)) or quiet_turns.automatic(payload):
+            return ''     # in a turn he did not open, writing it again is one more message
         util.hook_log('hook.log', f'{str(session)[:8]} stop-english block')
         return ('Tu mensaje final está en inglés. El desarrollador lee en español: vuelve a '
                 'escribirlo entero en español, en prosa llana, y a partir de ahora escribe en español todo lo que se ve en '

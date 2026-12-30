@@ -86,7 +86,7 @@ tener que reanudarlas una a una.
     respuesta: sigue con `mine` (las aplazadas por memoria, con `--wait`), deja las de aprobación al lote de su proyecto y
     ejecuta `done` cuando no quede ninguna admitida ni aplazada por memoria.
   - Si de verdad no puede enviar, ejecuta `account-switch release`, para que otra sesión tome el aviso.
-  - Si el envío sale `refused` o `undelivered`, pide en una línea que se ponga en Bypass permissions la sesión que
+  - Si el envío sale `refused` o `undelivered`, pide con «Decisión:» que se ponga en Bypass permissions la sesión que
     envía, y reintenta. Las sesiones cortadas por el error del límite solo aceptan el aviso de una sesión en Bypass.
 - Los avisos de reanudación pasan el control de mensajes entre proyectos solo si la configuración de `supervision` activa
   la excepción `account_switch` (`message_exceptions`). Un mensaje con la marca fuera de ese flujo se rechaza.

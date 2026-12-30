@@ -315,7 +315,7 @@ class AccountSwitchTest(unittest.TestCase):
         task = (REPO_ROOT / 'global/scheduled-tasks/account-switch-resume/SKILL.md').read_text(encoding='utf-8')
         design = (REPO_ROOT / 'openspec/changes/revive-task-never-prompts/design.md').read_text(encoding='utf-8')
         # Connectors: handed over in the summary, never offered from the task.
-        self.assertIn('«Necesita decisión: conectar', task)
+        self.assertIn('«Decisión: conectar', task)
         self.assertIn('Necesita decisión: conectar', design)
         # Remote Control of a supervision's sessions: its supervisor, through RCOFF.
         self.assertRegex(task, r'Las sesiones de una supervisión lo recuperan con su supervisora[^.]*RCOFF')

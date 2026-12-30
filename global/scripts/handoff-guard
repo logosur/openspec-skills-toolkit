@@ -536,7 +536,7 @@ def reason_stop(hits):
             f'regla ({limits}), no lo hagas: regístralo con '
             f'~/.claude/scripts/ask-queue add --project "$PWD" --question … --default "No hacerlo" y sigue con lo '
             f'demás. Si en realidad tu texto no le devolvía trabajo (una cita, la explicación de una regla), '
-            f'termina igual: no te volveré a parar por este mismo texto.')
+            f'termina sin escribir el mensaje otra vez: no te volveré a parar por este mismo texto.')
 
 
 def reason_rules(changed):
@@ -544,7 +544,7 @@ def reason_rules(changed):
                       for path, m in changed)
     return (f'Cambió al menos una regla global desde que esta sesión la leyó: {lines}. Antes de terminar el turno, '
             f'vuelve a leerla ahora con Read (ruta completa) y revisa si lo que acabas de decir o de dejar pendiente '
-            f'la contradice; si es así, corrígelo antes de terminar. No volveré a pararte hasta el siguiente cambio.')
+            f'la contradice; si es así, corrígelo antes de terminar, y si no, termina sin escribir el mensaje otra vez. No volveré a pararte hasta el siguiente cambio.')
 
 
 def reason_ask(bad, wrap=False):
@@ -793,10 +793,17 @@ def hook_decide(raw):
 
 def cmd_hook():
     try:
-        out = hook_decide(sys.stdin.read())
+        raw = sys.stdin.read()
+        out = hook_decide(raw)
     except Exception:
         log_error('hook')
         out = ''
+    if out:
+        try:
+            from quiet_turns import with_ending     # lib is on the path since the configuration was read
+            out = with_ending(raw, out)
+        except ImportError:
+            log_error('hook')
     if out:
         sys.stdout.write(out)
     return 0

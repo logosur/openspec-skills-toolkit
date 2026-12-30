@@ -97,7 +97,7 @@ def pickup_text(lock, sid):
             f'--skill-seen`; 3) lee el testigo; 4) lee del registro solo las secciones de estado; 5) ejecuta cada línea de '
             f'«Verify on disk before trusting» y anota una línea de resultado por comprobación; 6) rearma '
             f'`supervisor-lock wait --owner {sid}` en segundo plano; 7) `~/.claude/scripts/supervisor-lock recycle '
-            f'--picked-up --session {sid}`; 8) haz un tick y di en una línea en tu primer parte que la sesión se recicló y '
+            f'--picked-up --session {sid}`; 8) haz un tick y anota en una línea del registro que la sesión se recicló y '
             f'desde qué. Si el testigo falta o no pasa `supervisor-lock baton --lint --session {sid}`, sigue el reingreso '
             f'de siempre (skill, registro, tick) y, si necesitas un dato del contexto viejo, búscalo con un grep '
             f'acotado en {marker.get("transcript_before") or "su transcripción anterior"}, sin leerla entera.'

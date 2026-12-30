@@ -187,7 +187,7 @@ def main() -> int:
                 return deny(
                     f"spawn-task-duplicate-gate: ya se ofreció un chip igual para este proyecto: {why}. "
                     "No lo repitas: dos sesiones haciendo el mismo arreglo es trabajo tirado. "
-                    "Díselo al desarrollador en una línea (qué chip y qué sesión). Si de "
+                    "Díselo al desarrollador en una línea (qué chip y qué sesión); si este turno no lo ha abierto él, al registro. Si de "
                     "verdad quiere uno segundo, pregúntaselo con AskUserQuestion y, solo con su sí, repite "
                     f"la llamada con «{OK_MARK}» al principio del título.",
                     f"chip duplicado de «{c['title'][:50]}»",
@@ -199,7 +199,7 @@ def main() -> int:
             return deny(
                 f"spawn-task-duplicate-gate: hay una sesión viva de este proyecto con casi el mismo nombre, "
                 f"«{named}». Probablemente ya trabaja en esto: compruébalo con ListAgents y "
-                "dile al desarrollador en una línea qué sesión es. Si quiere otra aparte, pregúntaselo con "
+                "dile al desarrollador en una línea qué sesión es; si este turno no lo ha abierto él, al registro. Si quiere otra aparte, pregúntaselo con "
                 f"AskUserQuestion y, solo con su sí, repite la llamada con «{OK_MARK}» al principio del título.",
                 f"sesión viva «{named[:50]}»",
             )
