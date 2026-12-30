@@ -152,10 +152,19 @@ def guard(payload):
     else:
         paths = [given.get(acting.FILE_TOOLS.get(tool, ''))]
     kept = [os.path.realpath(one) for one in switch.protected()]
+    override = os.path.realpath(switch.override_path())
     for path in paths:
-        if isinstance(path, str) and any(acting.inside(os.path.realpath(path), one) for one in kept):
-            store.event('refused switch', action='write')
-            return f'{texts.HEAD} los registros y el interruptor de message-triage no se escriben de otra forma.'
+        if not isinstance(path, str):
+            continue
+        real = os.path.realpath(path)
+        if not any(acting.inside(real, one) for one in kept):
+            continue
+        if real == override and switch.typed_order(payload.get('transcript_path'), 'configure'):
+            continue
+        store.event('refused switch', action='write')
+        return (f'{texts.HEAD} los registros y el interruptor de message-triage no se escriben de otra forma. Salida: '
+                f'`{texts.COMMAND} off|on|mode|purge` con una frase suya, o, para sus ajustes, una frase escrita por él '
+                f'que nombre message-triage y el cambio; o él en su editor.')
     return None
 
 

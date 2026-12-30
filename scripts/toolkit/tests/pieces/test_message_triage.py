@@ -1313,6 +1313,34 @@ class Switch(Turn):
         self.assertFalse(switch.his_terminal(False, {'HOME': '/x'}, own))
         self.assertFalse(switch.his_terminal(True, {'CLAUDE_CODE_ENTRYPOINT': 'cli'}, own))
         self.assertFalse(switch.his_terminal(True, {}, [['bash'], ['/opt/tools/bin/claude', '--resume']]))
+        for detached in ([['script', '-qc', 'x'], ['/usr/lib/systemd/systemd', '--user']], [['sh'], ['systemd']],
+                         [['bash'], ['script', '-q'], ['bash'], ['gnome-terminal-server']], [['python3'], ['init']]):
+            self.assertFalse(switch.his_terminal(True, {}, detached), detached)
+        self.assertTrue(switch.his_terminal(True, {}, [['-bash'], ['sshd: someone@pts/0']]))
+
+    def test_a_sentence_of_another_session_orders_nothing_here(self):
+        self.ordered()
+        self.record({'type': 'user', 'message': {'role': 'user', 'content': 'turn off message-triage'},
+                     'origin': {'kind': 'human'}}, session='cli-b')
+        self.assertEqual(self.run_switch('--session', 'cli-b', 'off').returncode, 1)
+        self.assertTrue(self.load_config()['enabled'])
+
+    def test_a_quoted_action_is_denied_too(self):
+        self.ordered()
+        self.assertIsNotNone(self.tool('Bash', tool_input={'command': "message-triage 'off'"}))
+        self.assertIsNotNone(self.tool('Bash', tool_input={'command': 'message-triage "mode" observe'}))
+
+    def test_his_own_override_is_edited_when_he_asks_for_it_and_the_records_never(self):
+        self.ordered()
+        override = f'{self.env["CLAUDE_TOOLKIT_OVERRIDE"]}/config/message-triage.json'
+        write = {'file_path': override}
+        denied = self.tool('Write', tool_input=write)
+        self.assertIn('message-triage', denied)
+        self.assertIn('frase', denied)
+        self.typed('cambia la configuración de message-triage: la fecha de revisión')
+        self.assertIsNone(self.tool('Write', tool_input=write))
+        for kept in (self.state('sessions', 'cli-a.json'), os.path.join(self.config, 'message-triage.json')):
+            self.assertIsNotNone(self.tool('Write', tool_input={'file_path': kept}), kept)
 
     def test_the_hook_denies_the_switch_from_the_app_terminal_and_writing_its_files(self):
         terminal = 'mcp__terminal__run_in_terminal'

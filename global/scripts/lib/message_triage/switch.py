@@ -21,11 +21,15 @@ ACTIONS = {
     'mode observe': r'\b(modo observe|observe mode|solo observar|solo observe|en observe|to observe|en observacion)\b',
     'mode act': r'\b(modo act|act mode|en act|to act|modo actuar)\b',
     'purge': r'\b(purga|purgalo|purgar|purge|borra (sus|los) registros|delete (its|the) records)\b',
+    'configure': r'\b(configura|configuracion|config|configure|configuration|cambia|ajusta|change|edit|set)\b',
 }
 _NO = re.compile(r"\b(no|not|nunca|never|tampoco|sin|dont|como|how)\b|n't\b|[?¿]")
 _SENTENCE = re.compile(r'[^.!?;\n]+[.!?;]?')
 # a command line that runs one of the actions
-COMMANDS = re.compile(r'message[-_]triage\b[\'"]?(?:\s+--session\s+\S+)?\s+(off|on|mode|purge)\b')
+COMMANDS = re.compile(r'message[-_]triage\b[\'"]?(?:\s+--session\s+\S+)?\s+[\'"]?(off|on|mode|purge)\b[\'"]?')
+TERMINALS = ('gnome-terminal', 'ptyxis', 'kgx', 'konsole', 'xfce4-terminal', 'tilix', 'terminator', 'kitty', 'alacritty',
+             'wezterm', 'foot', 'xterm', 'urxvt', 'lxterminal', 'mate-terminal', 'qterminal', 'guake', 'sshd', 'login')
+WRAPPERS = ('script', 'expect', 'unbuffer')     # they make a terminal where there is none
 
 
 def names(sentence, action):
@@ -63,14 +67,21 @@ def ancestors(pid=None):
     return out
 
 
+def _program(argv):
+    return os.path.basename(argv[0].split()[0]).lstrip('-').rstrip(':') if argv and argv[0].split() else ''
+
+
 def his_terminal(tty, environ, above):
-    """True for a terminal that hangs from no session: a terminal, no variable of Claude, no Claude above it."""
+    """True for a terminal that hangs from no session: a terminal, no variable of Claude, no Claude above it, a terminal
+    program above it (a detached process hangs from the init system, not from one) and nothing that fakes a terminal."""
     if not tty or any(name.startswith('CLAUDE') for name in environ):
         return False
-    return not any('claude' in ' '.join(argv[:2]).lower() for argv in above)
+    if any('claude' in ' '.join(argv[:2]).lower() or _program(argv) in WRAPPERS for argv in above):
+        return False
+    return any(_program(argv).startswith(TERMINALS) for argv in above)
 
 
-def _override_path():
+def override_path():
     from toolkit_config import override_dir
     return os.path.join(str(override_dir()), 'config', 'message-triage.json')
 
@@ -82,12 +93,12 @@ def _installed_path():
 
 def protected():
     """What a session must not write another way (MT25)."""
-    return [store.root(), _installed_path(), _override_path()]
+    return [store.root(), _installed_path(), override_path()]
 
 
 def put(key, value):
     """Write one key into the private override, so the next install keeps it, and into the installed configuration."""
-    for path in (_override_path(), _installed_path()):
+    for path in (override_path(), _installed_path()):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         data = store.read_json(path, {})
         data = data if isinstance(data, dict) else {}
@@ -111,7 +122,7 @@ def last():
 def unwrite():
     """Take back what the switch wrote: the installed configuration (the next install writes it again while the module is
     in) and its two keys of the private override, whose file goes when nothing else is in it (MT17)."""
-    override = _override_path()
+    override = override_path()
     data = store.read_json(override)
     if isinstance(data, dict):
         kept = {key: value for key, value in data.items() if key not in ('enabled', 'mode')}

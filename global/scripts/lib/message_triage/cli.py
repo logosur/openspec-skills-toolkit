@@ -121,9 +121,9 @@ def ordered(action, args):
     """His words for this action, or '' from a terminal of his. Raises Refused (MT25)."""
     if switch.his_terminal(sys.stdin.isatty(), os.environ, switch.ancestors()):
         return ''
-    sid = args.session or os.environ.get('CLAUDE_CODE_SESSION_ID', '')
+    sid = os.environ.get('CLAUDE_CODE_SESSION_ID', '')      # «there»: never a session named by hand
     transcript = None
-    if sid:
+    if sid and args.session in (None, sid):
         transcript = (store.read_session(sid) or {}).get('transcript')
         if not transcript:
             from supervisor import transcripts
@@ -131,8 +131,8 @@ def ordered(action, args):
     words = switch.typed_order(transcript, action)
     if not words:
         store.event('refused switch', action=action)
-        raise Refused(f'`{action}` solo lo ordena él: en su terminal, o con una frase escrita por él en esta sesión en los '
-                      f'últimos 20 minutos que nombre message-triage y esa acción.')
+        raise Refused(f'`{action}` solo lo ordena él: en una terminal suya (gnome-terminal, konsole, ssh…), o con una frase '
+                      f'escrita por él en esta sesión en los últimos 20 minutos que nombre message-triage y esa acción.')
     return words
 
 
