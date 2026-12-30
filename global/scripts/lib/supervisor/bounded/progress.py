@@ -195,10 +195,11 @@ def ran(seen, command, text, error, reads, at):
 
 
 def note_loop(seen, command=''):
-    looping = [order for order in seen.get('orders', {}).values() if order[1] >= SAME]
-    if not looping:
+    orders = seen.get('orders', {})
+    if not any(order[1] >= SAME for order in orders.values()):
         seen.pop('stuck', None)
-    elif command and not seen.get('stuck'):
-        times, shown = looping[0][1], util.clip(command, 60)
-        what = f'el mismo error {times} veces' if looping[0][2] else f'repite {times} veces la misma orden, o casi'
-        seen['stuck'] = f'posible bucle: {what} («{shown}»)'
+        return
+    mine = orders.get(goals.alike(command)) if command else None
+    if mine and mine[1] >= SAME:
+        what = f'el mismo error {mine[1]} veces' if mine[2] else f'repite {mine[1]} veces la misma orden, o casi'
+        seen['stuck'] = f'posible bucle: {what} («{util.clip(command, 60)}»)'
