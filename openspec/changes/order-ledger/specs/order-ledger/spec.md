@@ -3,10 +3,11 @@
 ## ADDED Requirements
 
 ### Requirement: OL1 Every order of his is in the ledger
-In a supervised project each message of the developer, whatever way he gives it, SHALL be in a ledger the program fills from
-the transcripts. It SHALL stay open until an acceptance is recorded, with a commit or without one: an audit or an explanation
-is an order too (`independent-acceptance`, IA14). One that only asks MAY be closed as answered, which an outside checker SHALL
-review by a deadline. One that only says to go on, or complains, belongs to the order it speaks of.
+In a supervised project each message of the developer, whatever way he gives it, SHALL be in a ledger the program fills
+from the transcripts, with his whole words. It SHALL stay open until an acceptance is recorded, with a commit or without
+one: an audit is an order too (`independent-acceptance`, IA14). One that only asks MAY be closed as answered, as OL21
+says. One that only says to go on, thanks or closes the session asks for nothing new; a complaint belongs to the order it
+speaks of.
 
 #### Scenario: An order without a commit
 - **GIVEN** an order to audit something, answered in the chat
@@ -23,9 +24,9 @@ review by a deadline. One that only says to go on, or complains, belongs to the 
 - **THEN** it is not an order of his
 
 #### Scenario: An order closed as a question
-- **GIVEN** a session that closes as answered a message that orders something
-- **WHEN** the ledger is listed
-- **THEN** it shows who closed it and with what reason, as not reviewed; the next outside checker of the project gets it, and opens it again when it ordered something
+- **GIVEN** a session that says that a message that orders something was only a question, and that it is answered
+- **WHEN** the ledger is listed, a claim is asked, or that session is going to be closed
+- **THEN** the order is open in the three as if nothing had been said; the listing shows who proposed it and why, and the next reader of the project gets it
 
 #### Scenario: Nobody took it
 - **GIVEN** an order that is open after the configured time with no piece, vote or acceptance
@@ -43,9 +44,9 @@ review by a deadline. One that only says to go on, or complains, belongs to the 
 - **THEN** it is an order like any other, and the private file says where the image is
 
 #### Scenario: Nobody reviews an answer
-- **GIVEN** an order closed as answered, whose review has not come by its deadline
-- **WHEN** the ledger is read
-- **THEN** it is an overdue check of that order, and the order is not closed
+- **GIVEN** an order that a session, or one reader, says is answered, and no second agent has said it by the deadline
+- **WHEN** the ledger is read after that deadline
+- **THEN** it is an overdue check of that order, raised by its name, and the order is not closed
 
 #### Scenario: Two supervisors in one repository
 - **GIVEN** a repository with two subprojects, each with its supervisor
@@ -76,11 +77,32 @@ review by a deadline. One that only says to go on, or complains, belongs to the 
 - **WHEN** the ledger is read in the middle
 - **THEN** it has that message, and it is not «unknown» because of the length of the turn
 
+#### Scenario: Characters that cannot be written as they are
+- **GIVEN** three messages in one filling, the second with half of a character of two parts
+- **WHEN** the ledger is filled, and filled again
+- **THEN** the three are there with their whole text, and the half character is given back as it came
+
+#### Scenario: He writes the mark that the host uses
+- **GIVEN** a message that speaks of the reminder mark of the host, in the middle, at the beginning, or opened and never closed
+- **WHEN** the ledger is filled
+- **THEN** it is an order with every word of his; only a whole block that the host put before or after his text is left out
+
+#### Scenario: The same words in two sessions
+- **GIVEN** the same text in two sessions in the same second, neither a copy of the other, or two texts that differ in one sign
+- **WHEN** the ledger is filled
+- **THEN** there are two orders, and each session has its own
+
+#### Scenario: The clock goes back
+- **GIVEN** two messages in one session, the second with an earlier hour than the first
+- **WHEN** they are listed, and the second takes the first back
+- **THEN** the order of arrival in the transcript counts and not the hour: the first is listed first, and the second is later than it
+
 ### Requirement: OL2 Half an order is not delivered
-Each clause of an order SHALL be a stretch of his own words that asks for one thing. A reader with no part in the piece SHALL
-cut it when it gives its place (OL15), and before the specification or the acceptance at the latest; the program SHALL check
-that clauses and context cover the whole message. The acceptor SHALL say of each clause that it asks for one thing, or divide it. While one is
-open, the order SHALL stay open. One is taken back only with later words of his, and that is reviewed.
+Each clause of an order SHALL be a stretch of his own words that asks for one thing. A reader with no part in the piece
+SHALL cut it when it gives its place (OL15), before the specification or the acceptance at the latest; the program SHALL
+check that clauses and context cover the whole message. The acceptor SHALL say of each clause that it asks for one thing,
+or divide it. While one is open, the order SHALL stay open. One is taken back only by later words of his, that a reader
+names (OL21).
 
 #### Scenario: One of two pieces
 - **GIVEN** a message with a fix and a feature, and only the fix accepted
@@ -118,8 +140,8 @@ open, the order SHALL stay open. One is taken back only with later words of his,
 
 #### Scenario: He takes a clause back
 - **GIVEN** an open clause
-- **WHEN** the developer says that he no longer wants it, and the session quotes him
-- **THEN** it is withdrawn with his words; the reason of an agent does not withdraw it
+- **WHEN** the developer says that he no longer wants it, and the reader of that message names it with those words
+- **THEN** it is withdrawn with his words, and counts as open in a claim and in a release until a second agent has read both messages; neither the reason of an agent nor a quotation made by the session withdraws it
 
 #### Scenario: The whole message as one clause
 - **GIVEN** a message that asks for three things, cut as one stretch
@@ -127,8 +149,8 @@ open, the order SHALL stay open. One is taken back only with later words of his,
 - **THEN** it is divided in three, all open, whatever the one was; a verdict that does not say «one thing» of each clause is refused
 
 #### Scenario: Words that do not take it back
-- **GIVEN** a withdrawal that quotes words he did not say, or said before the order
-- **WHEN** it is recorded
+- **GIVEN** a withdrawal whose words are not in the message that is being read, or are of a message before the order, of the question of a dialog, or of talk that was not delivered
+- **WHEN** the reader records it
 - **THEN** it is refused, and the clause is open
 
 #### Scenario: A yes about another thing
@@ -229,9 +251,10 @@ orders, it raises them and the ledger stops: never both.
 
 ### Requirement: OL6 Proven here before it is announced elsewhere
 While the real test of what was installed is pending in this project, a supervisor of another project that loaded the last
-proven version SHALL NOT be told to load it; one that owes an earlier one SHALL be told as always. This project SHALL get it at
-once. The installer SHALL write what is under observation and the check that proves it, or refuse. When it passes, the
-announcement SHALL go out by itself. A rule of the machine that is not part of it SHALL be announced as always.
+proven version SHALL NOT be told to load it; one that owes an earlier one SHALL be told as always. This project SHALL get
+it at once. The installer SHALL write what is under observation, with the check and the project that prove it, or refuse.
+When it passes, the announcement SHALL go out by itself. A rule of the machine that is not part of it SHALL be announced
+as always.
 
 #### Scenario: Another project while it is under observation
 - **GIVEN** a change of the supervision texts, installed, with its real test pending
@@ -257,6 +280,11 @@ announcement SHALL go out by itself. A rule of the machine that is not part of i
 - **GIVEN** an installation that changes a text that the reload covers, in a machine with supervised projects
 - **WHEN** it names no order and no check that proves it
 - **THEN** nothing is installed, and the text says how to name it
+
+#### Scenario: No project proves it
+- **GIVEN** an installation that names a check, in a machine whose list of projects is empty
+- **WHEN** it is asked for
+- **THEN** nothing is installed, and the text says how to name the project; a record with no project never leaves the proving one without the news
 
 #### Scenario: Two in a row
 - **GIVEN** an installation under observation
@@ -387,7 +415,7 @@ it is installed, and tried first in a home of its own.
 - **THEN** one that is not proven acts nowhere without a list, and where it last did with a damaged one; both are said in the listing
 
 #### Scenario: A new refusal inside an old piece
-- **GIVEN** a later change that makes an installed gate return a new reason to refuse, through the exit it already had, and declares nothing
+- **GIVEN** a later change that makes an installed gate return a new reason to refuse, through the exit it already had, with a name nobody declared or with the name of an old control, and declares nothing
 - **WHEN** it is installed, or the gate runs
 - **THEN** the installation is refused and names the file; and a refusal without a declared name holds nobody, and is in the listing
 
@@ -400,6 +428,11 @@ it is installed, and tried first in a home of its own.
 - **GIVEN** a machine where the file with the names is missing or damaged, and so is the one before
 - **WHEN** a gate that existed has to refuse
 - **THEN** it refuses as always, and the listing says that the names cannot be read
+
+#### Scenario: The declared names are there and are fewer
+- **GIVEN** a file of names that can be read and is empty, or lacks a control that existed before this change
+- **WHEN** one of those controls has to refuse
+- **THEN** it refuses as always, and the listing says which names are missing
 
 #### Scenario: A later change that says nothing
 - **GIVEN** a later change of the toolkit that adds a control and does not say if it can start in one project
@@ -488,10 +521,11 @@ see the standing orders that reach it.
 - **THEN** the order is open again and says what is missing
 
 ### Requirement: OL15 Each request has a place, given by his words
-Each thing he asks for and is open SHALL have one place in the list of its supervision, and SHALL keep the phrase of his that
-gave it. The program SHALL put a new message last, as one, until it is read. Only a reader that does no work of the list SHALL
-cut it and move requests, with a rule and a phrase of his. The program SHALL refuse a phrase he did not say, and an answer that
-loses, adds or repeats a request, save those it opens again by their number.
+Each thing he asks for and is open SHALL have one place in the list of its supervision, and SHALL keep the phrase of his
+that gave it. The program SHALL put a new message last, as one, until it is read. Only a reader that does no work of the
+list SHALL cut it and move requests, with a rule and a phrase of the message it reads. The program SHALL refuse a phrase
+that is not there, a move without its rule, and an answer that loses, adds or repeats a request, save those it opens
+again.
 
 #### Scenario: Something goes first
 - **GIVEN** three open requests, and a message that asks for a new thing to be done first
@@ -534,7 +568,7 @@ loses, adds or repeats a request, save those it opens again by their number.
 - **THEN** it is the third, before and after it is read
 
 #### Scenario: An invented phrase, or a request lost on the way
-- **GIVEN** an answer of the reader with a phrase that is in no message of his, or without one of the open requests
+- **GIVEN** an answer of the reader with a phrase that is not in the message it read, although he said it in another, or without one of the open requests
 - **WHEN** it is recorded
 - **THEN** it is refused, the list stays as it was, and the text names what is wrong
 
@@ -548,6 +582,16 @@ loses, adds or repeats a request, save those it opens again by their number.
 - **WHEN** the list is shown
 - **THEN** its request is last, marked «not read» with his words in sight, and the supervisor is told; the list is never shown as sure
 
+#### Scenario: A move that nobody explains
+- **GIVEN** an answer that names one request as moved, and in which two others have changed places
+- **WHEN** it is recorded
+- **THEN** it is refused, and names the two
+
+#### Scenario: A message that already has its place
+- **GIVEN** two readers launched for the same message, and one that has answered
+- **WHEN** the second answers
+- **THEN** its answer is refused with that reason, and the list stays as it was
+
 #### Scenario: Two readings
 - **GIVEN** a phrase that allows two orders
 - **WHEN** the reader places it
@@ -555,8 +599,9 @@ loses, adds or repeats a request, save those it opens again by their number.
 
 ### Requirement: OL16 A new message takes nothing away
 A new message SHALL NOT remove or lower an open request unless his words say so, nor replace it unless both cannot be true
-(OL10). A complaint or a repetition SHALL open the request it speaks of, put it on top, and make no other. A direct question SHALL be answered at once and move
-nothing. «Stop» SHALL stop what is being told, not the work, unless he stops everything or names what to leave.
+(OL10). A complaint or a repetition SHALL open the request it speaks of, put it on top, below what he marked first (OL28),
+and make no other. A direct question SHALL be answered at once and move nothing. «Stop» SHALL stop what is being told, not
+the work, unless he stops everything or names what to leave.
 
 #### Scenario: The rest can wait
 - **GIVEN** four open requests, and a message that lowers all but one
@@ -566,7 +611,7 @@ nothing. «Stop» SHALL stop what is being told, not the work, unless he stops e
 #### Scenario: Leave that
 - **GIVEN** an open request, and a message that says to leave it
 - **WHEN** the reader names it
-- **THEN** it is taken back as in OL2, with its review; the others keep their place
+- **THEN** it is taken back as in OL2, with a second reading; the others keep their place
 
 #### Scenario: It is still not right
 - **GIVEN** a request answered yesterday, and a message that says that the answer was not what he asked
@@ -606,12 +651,17 @@ nothing. «Stop» SHALL stop what is being told, not the work, unless he stops e
 #### Scenario: Stop everything
 - **GIVEN** the same work and a message that says to stop everything
 - **WHEN** it is placed
-- **THEN** no change of the product is let through in that supervision, all are still in the list, and only later words of his lift it
+- **THEN** no change of the product is let through in that supervision, nor its publication, its deployment or the discarding of what is written; all are still in the list, and only later words of his lift it
+
+#### Scenario: He says to go on
+- **GIVEN** everything stopped and nothing else open, and a message of one word that says to go on, or of a few that say it in another way
+- **WHEN** it arrives
+- **THEN** the one word lifts it by program, at once; the others are read although they are short, and the reader lifts it; talk that was not delivered lifts nothing
 
 #### Scenario: Stop everything, with a piece half made
 - **GIVEN** a piece that already changed the product, another with a merge halfway, and a message that says to stop everything
 - **WHEN** their agents write again
-- **THEN** the first is refused; the merge can be finished or undone, with nothing new in it
+- **THEN** the first is refused; the merge can be finished or undone, with nothing new in it, also with the commit that closes it once its conflicts are solved
 
 #### Scenario: Something urgent happens
 - **GIVEN** a first request, and a fact that is causing damage in another
@@ -660,10 +710,11 @@ same request.
 - **THEN** the listing says that this call could not be read, and does not say that nothing was left
 
 ### Requirement: OL18 The list is asked before beginning, answering and closing
-With each message, any session he writes in, the supervisor's included, SHALL get the first requests of its list. The first is
-the first that needs work or an answer. What it tells him SHALL answer that one or a direct question; a later one that begins
-before it SHALL be named and counted. While a message is not read, both SHALL wait for its reader, within its time. A closing
-SHALL show what is open. A reader, not the session, SHALL say whether the text answered.
+With each message, and after a compaction or a restart, any session he writes in, the supervisor's too, SHALL get the
+first requests of its list. The first is the first that needs work or an answer. What it tells him SHALL answer that one
+or a direct question; a later one that begins before it SHALL be named and counted. While a message is not read, both
+SHALL wait for its reader, in its time. A closing SHALL show what is open. A reader, not the session, SHALL say whether
+the text answered.
 
 #### Scenario: Not read yet
 - **GIVEN** two open requests and a message that has just come and says that something goes first
@@ -676,7 +727,7 @@ SHALL show what is open. A reader, not the session, SHALL say whether the text a
 - **THEN** it gets the list, the hold and the question at the end like any other session
 
 #### Scenario: Answered, and waiting for its acceptance
-- **GIVEN** a first request whose result he already has, that waits for its acceptance, its review or its real use
+- **GIVEN** a first request whose result he already has, as a reader saw, that waits for its acceptance, its review or its real use
 - **WHEN** the session tells him the next one, or is archived
 - **THEN** it is not asked to answer the first one again nor refused: the row stays open, says what it waits for and who has it
 
@@ -723,12 +774,17 @@ SHALL show what is open. A reader, not the session, SHALL say whether the text a
 #### Scenario: The new one is done and the first is not
 - **GIVEN** a session with two requests that finished the second
 - **WHEN** it says that it has finished, or it is going to be closed or archived
-- **THEN** the closing is refused and names the first; forced, it keeps the reason and the request stays open, held by nobody
+- **THEN** the closing is refused and names the first and the way out (OL23); left with a reason, or forced, the reason is kept and the request stays open, held by nobody
 
 #### Scenario: A message in the middle of a turn
 - **GIVEN** a session at work and a message of his that arrives before the turn ends
 - **WHEN** the session uses its next tool, or ends the turn
 - **THEN** it gets the list with that message in it
+
+#### Scenario: After a compaction
+- **GIVEN** a session with three open requests, whose conversation is compacted in the middle of a turn, or that is opened again after it died
+- **WHEN** it is going to use its next tool, with no new message of his
+- **THEN** it has the list, in his order, with his words, what holds or stops it and what was not told to him yet
 
 #### Scenario: The list is old
 - **GIVEN** a ledger that was filled longer ago than its limit, or that cannot be read
@@ -791,9 +847,10 @@ order has not changed there SHALL be no line.
 - **THEN** it is placed as any message of his, the count of corrections goes up, and there is a new line
 
 ### Requirement: OL20 No text sends the session to the last message
-No text that a session loads SHALL tell it to answer first the last thing he asked for. The texts that speak of what goes first
-SHALL say: a direct question is answered at once, and the rest follows the order he gave. The installation of this change SHALL
-NOT be recorded as proven while one of the installed texts says otherwise.
+No text that a session loads SHALL tell it to answer first the last thing he asked for. The texts that speak of what goes
+first SHALL say: a direct question is answered at once, and the rest follows the order he gave. The installation of this
+change SHALL NOT be recorded as proven while one of the installed texts says otherwise, or while there is no sentence to
+look for.
 
 #### Scenario: The old sentence is still there
 - **GIVEN** a skill or a global rule installed with the old sentence
@@ -805,7 +862,263 @@ NOT be recorded as proven while one of the installed texts says otherwise.
 - **WHEN** the acceptor of this change reads the texts that speak of what goes first
 - **THEN** it is not met, and the sentence is added to the list
 
+#### Scenario: No sentence to look for
+- **GIVEN** a machine whose list of sentences is empty or cannot be read
+- **WHEN** the listing of the controls is asked for
+- **THEN** it says that the installed texts were not looked at, and the real test of this change cannot be recorded as passed
+
 #### Scenario: Something comes that he did not ask for now
 - **GIVEN** a direct question of his, and the result of an earlier request that comes meanwhile
 - **WHEN** the session answers with the new texts
 - **THEN** the question goes first, and the result is told in its turn, with the name of what it answers
+
+### Requirement: OL21 Nobody ends a request alone
+What a session says of a request SHALL be a proposal: it SHALL NOT close it, nor take it out of a claim, a hold, a closing
+or a release. One outside reader that saw the text he got SHALL be enough to end a hold and to let the session close. To
+close a question, a withdrawal or a message that asks for nothing, a second reader, another agent, SHALL say the same.
+Only an acceptor SHALL accept work.
+
+#### Scenario: The session says that it has answered
+- **GIVEN** a request to build something, and a session that declares it answered, with a reason
+- **WHEN** a claim, a hold, a closing and a release are asked
+- **THEN** the four are as before it said so, and the next reader gets the request with that reason
+
+#### Scenario: A result without a text
+- **GIVEN** a request with nothing told to him
+- **WHEN** the session records an empty result, or says that it answers it and gives no text that is in its transcript
+- **THEN** both are refused, and the closing still names the request
+
+#### Scenario: The session takes it back
+- **GIVEN** an open request, and a later message of his about another thing
+- **WHEN** the session quotes a word of that message, or the question that it asked him in a dialog, to take the request back
+- **THEN** the request is open for everything; what it did is only to ask for a reading of that message
+
+#### Scenario: Two readers agree
+- **GIVEN** a message whose parts a reader marked as a question, and the text that answers it
+- **WHEN** a second reader, another agent, says that the text answers it
+- **THEN** it is closed as answered, with both agents in the ledger; when it says no, it is open and needs its answer
+
+#### Scenario: One reader says that it asks for nothing
+- **GIVEN** a delivered message that asks for something, and a reader that marks all of it as context
+- **WHEN** a claim is asked, the list is shown, or the next message is read
+- **THEN** it counts as open in the claim and in a release, it is in the list with his words as set aside by one reader, and the next reader gets it and can open it
+
+### Requirement: OL22 What cannot be read is never good news
+A ledger, a file of words, a folder or a transcript that is damaged, cut, missing, or that cannot be read or written SHALL
+be named in the listing and with each message that carries the list, SHALL make a claim «unknown», and SHALL refuse a
+closing and a release with that reason. It SHALL NOT read as an empty list, and SHALL NOT refuse any other work.
+
+#### Scenario: The public file is damaged
+- **GIVEN** a session with a request without an answer, and a public file with one byte
+- **WHEN** it is archived, or the supervision is released, before and after the next filling
+- **THEN** both are refused, before because the ledger cannot be read and afterwards because of the request, that is there again
+
+#### Scenario: The folder cannot be written
+- **GIVEN** a state folder where nothing can be written, and a message that is in no file
+- **WHEN** the session works, and then it is going to be archived
+- **THEN** the work goes on with a text that says that the list is not being kept; the archive is refused with that reason
+
+#### Scenario: A transcript is not there
+- **GIVEN** a transcript already known that is gone or a folder of them that cannot be read, while its session is alive or had activity after the last reading
+- **WHEN** a claim is asked
+- **THEN** the answer is «unknown» and names it; one that had been read to its end, of a session that is no more, is only named in the listing
+
+#### Scenario: Half a line
+- **GIVEN** a line of a transcript that was cut, with a whole message of his after it in the same line or in the next one
+- **WHEN** the ledger is filled
+- **THEN** the message is there, and the cut line is counted and named; a last line that is still being written is read at the next filling
+
+### Requirement: OL23 No control without a way out
+Each refusal of this change SHALL say what ends it: something the session can do by itself in that turn, or a message of
+his of any length. No refusal SHALL outlast its cause. An order that he types to close, archive or delete a session SHALL
+be obeyed whatever the list says: its requests stay open, held by nobody, and he is told which. A gate that fails by
+itself SHALL refuse nothing but a closing.
+
+#### Scenario: He closes the session
+- **GIVEN** a session with an open request, and his last message there, or to who archives it, that is a command that closes the session or has one of the configured words for closing
+- **WHEN** the session is archived
+- **THEN** it is not refused, not even once; the request is open in the list of the project with who had it, and he reads which ones stay open; with words that are not in that list, the way out is to quote them
+
+#### Scenario: He gives thanks
+- **GIVEN** a session with nothing open, and a message that only gives thanks or says goodbye
+- **WHEN** the session is archived
+- **THEN** it is not refused for that message
+
+#### Scenario: The session leaves it
+- **GIVEN** a session that has to be closed with a request it cannot finish nor answer
+- **WHEN** it leaves the request with a reason
+- **THEN** the archive goes ahead, the request is open and held by nobody, it is raised at once to the supervisor, and the claim of that session is still «open»
+
+#### Scenario: The request of the piece is closed
+- **GIVEN** a session whose piece names a request that is accepted, replaced or withdrawn while it works
+- **WHEN** it changes a file of the piece, or commits it
+- **THEN** it goes ahead as a piece without a name: it is told once that its request is closed and how to name another, and refused only if another request holds the list or everything is stopped
+
+#### Scenario: The folder of the session is gone
+- **GIVEN** a session with a request without an answer, whose folder was removed or that is now in another repository
+- **WHEN** it is archived or deleted
+- **THEN** the answer is that of the ledger where its requests are, found by the session and not by the folder, and it is refused
+
+#### Scenario: The conversation is cleared
+- **GIVEN** a session with two open requests whose conversation is cleared
+- **WHEN** it goes on with another number
+- **THEN** clearing is not refused, and the two requests are of the new number, that gets them before it works
+
+#### Scenario: No reader can be launched
+- **GIVEN** a session that needs a reader to be closed, and no agent can be launched
+- **WHEN** the refusal is shown
+- **THEN** it says how to leave the request with that reason, and it works
+
+#### Scenario: The gate breaks
+- **GIVEN** an error inside the gate of the list
+- **WHEN** a session changes a file, and then it is archived without an order of his
+- **THEN** the change goes ahead and the error is in the log; the archive is refused with the error and its way out
+
+#### Scenario: Every refusal has its way out
+- **GIVEN** the list of the refusals that this change can give
+- **WHEN** each one is provoked and what its text says is done
+- **THEN** the same act goes ahead, with no other step
+
+### Requirement: OL24 The list claims only what somebody can do today
+While nothing installed can record the verdict of an acceptor, no text of the toolkit SHALL say that a request is accepted
+or was checked: the listing SHALL say that nobody can accept yet, and what is missing. The same SHALL hold for each step
+that waits for another change. What is missing SHALL be known from what is installed, not from a text. It SHALL NOT keep a
+supervision from being released for a verdict that nobody can give.
+
+#### Scenario: Nobody can accept
+- **GIVEN** this change installed and `independent-acceptance` not, and a request whose result he has, as a reader saw
+- **WHEN** it is listed, and a claim is asked
+- **THEN** it says answered and not accepted by anybody, because no acceptor is installed, and the claim is «open»
+
+#### Scenario: The release without an acceptor
+- **GIVEN** the same request, and nothing else open
+- **WHEN** the supervision is released
+- **THEN** it goes ahead without being forced, names the request as not accepted, and it is in the list of the next supervision; with a request without an answer it is refused as always
+
+#### Scenario: Nothing raises what is late
+- **GIVEN** a version of the watcher that does not ask the ledger
+- **WHEN** something is late and the list is shown
+- **THEN** the text says that it is late and that no wait raises it in this version
+
+#### Scenario: The missing part arrives
+- **GIVEN** the acceptor installed afterwards
+- **WHEN** the list is shown
+- **THEN** those texts are gone without another edit, and the same requests wait for their acceptance
+
+#### Scenario: A text that promises more
+- **GIVEN** the reference that supervised sessions load
+- **WHEN** it is compared with what is installed
+- **THEN** it does not say that a verdict is recorded by somebody, nor that a late request wakes the supervisor, before those parts are there
+
+### Requirement: OL25 Nothing waits for his answer if he was not asked
+No text SHALL say that something waits for his answer unless the ledger has the question as shown to him: a dialog that
+was open in a session of the project, by its transcript. A question kept in a queue, sent to another session, refused by a
+gate or written in a file SHALL NOT count as shown. The ledger SHALL keep each question shown, where, when, and if it was
+answered or dismissed.
+
+#### Scenario: A question in the queue
+- **GIVEN** a question recorded to be asked later, and never shown
+- **WHEN** a session records that a request waits for him, or its last text of the turn says so
+- **THEN** the first is refused; the second is given back once, with the text that says that he has not been asked
+
+#### Scenario: The dialog was refused
+- **GIVEN** a dialog that a gate did not let through
+- **WHEN** the ledger is filled
+- **THEN** there is no question shown
+
+#### Scenario: Shown and not answered
+- **GIVEN** a dialog open now, or that he dismissed
+- **WHEN** the list is shown
+- **THEN** the request can say that it waits for his answer, with where and when he was asked; once he has answered it, it cannot
+
+#### Scenario: Who else says it
+- **GIVEN** the listing, the signals and the lines that this program writes
+- **WHEN** a request waits for anything that is not a question shown to him
+- **THEN** they name what it waits for, and none says that it waits for him
+
+### Requirement: OL26 Who speaks for a request is proven
+A reading, a cut, a review, a withdrawal, a repetition, a replacement and a verdict SHALL each come from an agent that is
+proven by its transcript and by the call that launched it with the brief of the program, never by a name. It SHALL NOT
+have worked on the request. Who named, began, wrote, asked for or launched work on it SHALL be in the ledger, and that
+list SHALL only grow.
+
+#### Scenario: A name instead of an agent
+- **GIVEN** a verdict, a review, a cut, a withdrawal, a repetition or a replacement that brings a name and no agent with a transcript
+- **WHEN** it is recorded, by a command or through the library
+- **THEN** it is refused
+
+#### Scenario: An agent that nobody launched
+- **GIVEN** a transcript with the brief of a reader, and no session or agent of the project whose transcript has the call that launched it with that same brief
+- **WHEN** it answers
+- **THEN** it is refused, and the listing counts it
+
+#### Scenario: A reader that did something else
+- **GIVEN** a reader that used any tool but reading and the command that records its answer, a shell for anything else included, or to which somebody wrote
+- **WHEN** it answers
+- **THEN** it is refused, and the text says what it used
+
+#### Scenario: Somebody else asks for its acceptance
+- **GIVEN** a request that one session worked on, and whose acceptance another one asks for afterwards
+- **WHEN** the first one, or an agent of it that wrote in the piece, records the verdict
+- **THEN** it is refused, as before the second one asked
+
+#### Scenario: It only named the request
+- **GIVEN** a session that began a piece with the name of the request, and appears nowhere else in the ledger
+- **WHEN** it records a reading or a verdict on it
+- **THEN** it is refused
+
+#### Scenario: Nobody knows who worked on it
+- **GIVEN** a request whose record of who worked on it was lost
+- **WHEN** a verdict comes from a session that had work in the project since the request was made, and then from an agent launched afterwards for this
+- **THEN** the first is refused and the second is not
+
+### Requirement: OL27 The ledger is made whole again
+The two files SHALL say the same after a stop at any moment. No program SHALL write over a damaged file: it SHALL be kept
+aside, and its content made again from the copy before and the transcripts, at the next filling or with a command. What
+cannot be made again SHALL be said and SHALL leave the request open. A session SHALL NOT write in those files but through
+the commands.
+
+#### Scenario: The file of words is cut
+- **GIVEN** two open requests with their words, and the file of words cut in half
+- **WHEN** the ledger is filled
+- **THEN** the damaged file is kept aside, the words are back from the copy before or from the transcripts, and the listing says what happened; in no moment is a request shown without its words as if it were an image
+
+#### Scenario: Stopped between the two files
+- **GIVEN** a filling that dies after it writes the first of the two files, whichever it is
+- **WHEN** the ledger is filled again
+- **THEN** both have every message once, with its words, its state and who worked on it
+
+#### Scenario: Nothing can be made again
+- **GIVEN** both files and their copies lost, and only the transcripts left
+- **WHEN** the ledger is repaired
+- **THEN** every message is an open request, not read; what had been accepted, placed or withdrawn is said to be lost, and nothing is accepted because of it
+
+#### Scenario: A session writes in the files
+- **GIVEN** a session that is going to write or delete, with a file tool or with a command of the shell that names them, in the files of the ledger, the names of the controls or the configuration of this control
+- **WHEN** the gate sees it
+- **THEN** it is refused and names the command that does what is needed; the installer and those commands are not refused
+
+### Requirement: OL28 What he marks first stays first
+What he marks as first SHALL stay above everything until it is closed: the newest one on top, then the older ones, then
+the rest. Only what the first one needs, a complaint about it, or later words that put another thing first or lower it by
+name SHALL change that, with a phrase of that same message. The program SHALL refuse an answer that breaks it.
+
+#### Scenario: A newer «first»
+- **GIVEN** a request marked first and not finished, and a later message that puts another thing first
+- **WHEN** it is placed
+- **THEN** the newer one is on top, the older one follows it and stays above all the rest; an answer that leaves the newer one anywhere else is refused
+
+#### Scenario: Nothing passes the first one
+- **GIVEN** a request marked first and not finished, and a later message that asks for something without saying that it goes first
+- **WHEN** an answer puts it above the first one, with any rule but the one of what the first one needs
+- **THEN** it is refused and the list stays as it was
+
+#### Scenario: A complaint while something is first
+- **GIVEN** a request marked first and not finished, and a complaint about another one that does not say that it goes first
+- **WHEN** it is placed
+- **THEN** the other one is open just below the one marked first, and above the rest; when he complains of the first one, or says that it goes first, it is on top
+
+#### Scenario: Any word of his
+- **GIVEN** a request marked first, and an answer that puts a new one above it with a word of the message that says nothing of its place
+- **WHEN** it is recorded and the session answers him
+- **THEN** a phrase of one word is refused, unless the message has no more; with a longer one the line shows him what passed the first one and because of which words
