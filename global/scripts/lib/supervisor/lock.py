@@ -402,6 +402,12 @@ def cmd_beat(args):
         for role in refused_helpers:
             print(HELPER_REFUSAL[role].format(key=project['key'], sid=wanted[role]), file=sys.stderr)
         return HELPER_REFUSED
+    return beat_hints(project, owner, args)
+
+
+def beat_hints(project, owner, args):
+    if getattr(args, 'beat_notice', None):
+        args.beat_notice(owner)
     from . import closing   # lazily: closing imports this module
     hint = closing.leftover_hint(owner)
     if hint:

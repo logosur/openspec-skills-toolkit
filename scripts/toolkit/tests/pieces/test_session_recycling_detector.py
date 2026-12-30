@@ -123,6 +123,17 @@ class CeilingTest(Base):
         row = {x['session']: x for x in json.loads(r.stdout)['sessions']}['local_sup']
         self.assertEqual((row['due'], row['tokens_to_ceiling'], row['max_context_tokens']), (False, 1, 200000))
 
+    def test_desktop_handoff_prevents_a_clear_of_the_source(self):
+        with open(os.path.join(self.config, 'resume-approval.json'), 'w') as stream:
+            json.dump({'enabled': True, 'fresh_context_tokens': 200000, 'required_sonnet': 'claude-sonnet-5-6'}, stream)
+        self.set_context(260000)
+        row = self.rows()['local_sup']
+        self.assertEqual('handoff', row['held'])
+        self.assertFalse(row['runnable'])
+        result = self.recycle('--apply', '--target', 'self')
+        self.assertNotEqual(0, result.returncode)
+        self.assertIn('held=handoff', result.stderr + result.stdout)
+
     def test_exactly_at_the_ceiling_is_due_for_a_busy_owner(self):
         self.set_context(200000)
         r = self.recycle(check_exit=1)
