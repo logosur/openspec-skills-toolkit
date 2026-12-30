@@ -6,13 +6,14 @@ import contextlib
 import fcntl
 import json
 import os
+import secrets
 import shutil
 import signal
 import subprocess
 import sys
 import time
 
-from . import config, ledger, prompts, store
+from . import config, ledger, owner, prompts, store
 
 MARK = 'MESSAGE_TRIAGE_JUDGE'
 ENVIRONMENT = ('HOME', 'PATH', 'LANG', 'CLAUDE_CONFIG_DIR')     # nothing else of the session reaches a model
@@ -57,21 +58,28 @@ def call(model, task, data, timeout):
         return None, 0, 'out of time'
     system, schema = prompts.TASKS[task]
     env = {name: os.environ[name] for name in ENVIRONMENT if name in os.environ}
-    env.update({MARK: '1', 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL': '1'})
+    token = secrets.token_hex(16)           # the hook leaves a call of the judge alone only with a fresh one, once
+    mark = os.path.join(store.folder('judge-tokens'), token)
+    os.close(os.open(mark, os.O_WRONLY | os.O_CREAT, 0o600))
+    env.update({MARK: token, 'CLAUDE_CODE_DISABLE_ADVISOR_TOOL': '1'})
     argv = [path, '-p', '--safe-mode', '--tools', '', '--strict-mcp-config', '--no-session-persistence',
             '--model', model, '--system-prompt', system, '--json-schema', json.dumps(schema), '--output-format', 'json']
     try:
-        child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-                                 text=True, env=env, cwd=store.folder('empty'), start_new_session=True)
-    except OSError:
-        return None, 0, 'cli missing'
-    try:
-        out, _ = child.communicate(task + '\n' + json.dumps(data, ensure_ascii=False), timeout=timeout)
-    except subprocess.TimeoutExpired:
-        with contextlib.suppress(ProcessLookupError):
-            os.killpg(child.pid, signal.SIGKILL)
-        child.communicate()
-        return None, 0, 'no answer in time'
+        try:
+            child = subprocess.Popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                                     text=True, env=env, cwd=store.folder('empty'), start_new_session=True)
+        except OSError:
+            return None, 0, 'cli missing'
+        try:
+            out, _ = child.communicate(task + '\n' + json.dumps(data, ensure_ascii=False), timeout=timeout)
+        except subprocess.TimeoutExpired:
+            with contextlib.suppress(ProcessLookupError):
+                os.killpg(child.pid, signal.SIGKILL)
+            child.communicate()
+            return None, 0, 'no answer in time'
+    finally:
+        with contextlib.suppress(OSError):
+            os.remove(mark)
     try:
         reply = json.loads(out)
         cost = float(reply.get('total_cost_usd') or 0)
@@ -201,12 +209,12 @@ def run(name):
 
 def _judge(name, job):
     """The small model, and the strong one for what skips work or is doubtful."""
-    cfg = config.load()
+    cfg = owner.applied(config.load())[0]
     project, message, data, until = job.get('project'), job['message'], job['data'], job['until']
     out = {'calls': 0, 'done': False, 'cause': ''}
 
     def publish(done):
-        if not config.load()['enabled']:        # switched off meanwhile: nothing is left behind
+        if not owner.applied(config.load())[0]['enabled']:        # switched off meanwhile: nothing is left behind
             for suffix in ('json', 'result'):
                 with contextlib.suppress(FileNotFoundError):
                     os.remove(job_path(name, suffix))

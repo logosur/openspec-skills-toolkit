@@ -175,6 +175,23 @@ done: he has his terminal, or the next typed message. A voice request has the ma
 note of the call in the raw record, before `typed_since` takes it out (F7). If a version of the app stops writing that note, a
 sentence he says by voice would count: it would still be his, and task 1.1 looks at it.
 
+A sentence is taken only from a message that both arrived as a prompt (the hook notes a mark of each one that names the
+piece: its hash, the session and the time, no word) and stands in the transcript as typed: a line a program writes into the
+transcript never arrived. The sentence is read by its grammar, not by two words in it: a verb of the action governs the name,
+quotations, reported speech, questions, negated or conditional verbs are dropped. A list of forms is not the whole of a
+language: a form it lacks is refused, and the way out is his terminal or plainer words.
+
+**The choice is recorded apart.** A shell cannot be fully read, so refusing the writes that show is not enough. His last
+choice is in `~/.claude/state/message-triage-switch.json`, written by `on`, `off` and `mode` (and, the first time, from the
+configuration it finds enabled), removed by `purge`. Every run of the hook compares it with the configuration and applies his
+choice where they differ. So editing the override and installing does not switch it: the command does. The guard runs before
+the «off» exit, so a session cannot switch it either way.
+
+**The honest limit.** A process of the same user can write any file of the user, this record included, and can forge the
+note of an arrival: what is stopped is what the text of a call shows, and what is detected is a change to one side. A program
+that changes both sides, or removes the hook from the settings of the app, is not seen by this piece. The claim is «refused
+where seen, detected and undone otherwise», not «impossible».
+
 **D13. Bounds.** At most 5 calls for a message, 3 judges at once and `max_usd_per_day` (3 USD at list price). Beyond that, "not
 judged". INFERENCE: 175 messages, the highest day counted, cost between 0.5 and 2.2 USD, depending on how warm the cache of the
 second model is. In an episode of the reserve provider no call goes to the plan.
@@ -183,7 +200,7 @@ second model is. In an episode of the reserve provider no call goes to the plan.
 
 | What | How | Effect |
 |------|-----|--------|
-| Off | `{"enabled": false}` in the private override, `config/message-triage.json`, and `install`. At once: `message-triage off`, from his terminal, or with a typed sentence of his that asks for it (D16) | Next event. The hook leaves on its first read |
+| Off | `message-triage off`, from his terminal, or with a typed sentence of his that asks for it (D16). It records the choice and writes the private override, so the next install keeps it | Next event. The hook only keeps the switch: it judges, says and holds nothing |
 | Watch only | `"mode": "observe"` | Judges and counts. Says nothing, holds nothing |
 | Out of the machine | take `message-triage` out of `modules` in the override, and `install`; `message-triage purge` before it deletes the records | Files, configuration and hook entries gone. No `__pycache__` stays: hook and command run without writing one (F12) |
 | Out of the toolkit | delete the files listed in the header of the module, and its row in `README.md` | The tests that go need the waiver of F17, that is, his order |
@@ -226,8 +243,9 @@ No project was found that tells talk from orders in a coding session and asks fo
   order carried out in a browser, by publishing, by a connector or by a message to a session: there it is asked at the end.
 - A reason can be a bad one. The program does not judge it; he does, in the list.
 - After plain talk, the control of roles still asks for the role again (`work_gate.py`). It is of another piece and stays so.
-- The checks on who runs the switch see the command, its session and the terminal it hangs from. A program written to
-  deceive them, by a session with the same user, is not stopped; it is a trace, not a lock.
+- The checks on who runs the switch see the command, its session and the terminal it hangs from, the guard sees what the
+  text of a call writes, and the recorded choice shows a change made to the configuration alone. A program written to deceive
+  them, by a session with the same user, is not stopped (D16).
 - **It cannot be built:** to know who sent a prompt when it arrives, or that it came by voice or with an image. So until the first
   acting call, an automatic prompt with an opening we do not know costs a call to the judge and leaves a note, corrected later,
   and a turn that only answers gets its sender at the end. No requirement needs more than that.

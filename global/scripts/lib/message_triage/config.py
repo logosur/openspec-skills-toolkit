@@ -47,6 +47,8 @@ def effective_mode(cfg):
     """'act' only when the configured models and texts have a measure that met the bar (MT19), else 'observe'."""
     if cfg['mode'] != 'act':
         return 'observe'
+    if cfg.get('forced'):                  # what made it hold was taken away without him (see owner)
+        return 'act'
     from . import prompts, store
     measured = store.read_json(os.path.join(store.root(), 'measure.json'), {})
     ok = isinstance(measured, dict) and measured.get('passed') is True \

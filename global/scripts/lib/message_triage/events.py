@@ -133,49 +133,12 @@ def launched_after(payload, message):
     return not work_role.at_work_since({'order_at': message['at']}, SimpleNamespace(cli=sid), cwd, agent)
 
 
-def guard(payload):
-    """The back doors of the switch (MT25): the reason to deny, or None. Only calls that name the piece are looked at."""
-    given = payload.get('tool_input')
-    tool = payload.get('tool_name') or ''
-    if not isinstance(given, dict) or not any(name in str(given) for name in ('message-triage', 'message_triage')):
-        return None
-    from . import switch
-    command = acting.shell_command(tool, given)
-    if command is not None:
-        for action in switch.invoked(command):
-            if not switch.typed_order(payload.get('transcript_path'), action):
-                store.event('refused switch', action=action)
-                return f'{texts.HEAD} `{action}` solo lo ordena él, con una frase escrita que lo nombre.'
-        from supervisor import shell_writes
-        paths = shell_writes.changes(command, payload.get('cwd')).paths
-    else:
-        paths = [given.get(acting.FILE_TOOLS.get(tool, ''))]
-    kept = [os.path.realpath(one) for one in switch.protected()]
-    override = os.path.realpath(switch.override_path())
-    for path in paths:
-        if not isinstance(path, str):
-            continue
-        real = os.path.realpath(path)
-        if not any(acting.inside(real, one) for one in kept):
-            continue
-        if real == override and switch.typed_order(payload.get('transcript_path'), 'configure'):
-            continue
-        store.event('refused switch', action='write')
-        return (f'{texts.HEAD} los registros y el interruptor de message-triage no se escriben de otra forma. Salida: '
-                f'`{texts.COMMAND} off|on|mode|purge` con una frase suya, o, para sus ajustes, una frase escrita por él '
-                f'que nombre message-triage y el cambio; o él en su editor.')
-    return None
-
-
 def denial(reason):
     return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
                                    'permissionDecisionReason': reason}}
 
 
 def on_tool(payload, cfg):
-    refused = guard(payload)
-    if refused:
-        return denial(refused)
     sid = payload.get('session_id')
     seen = store.read_session(sid) if sid else None
     if not seen or not (product.candidates(seen) or any(

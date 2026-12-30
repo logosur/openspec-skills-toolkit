@@ -453,8 +453,12 @@ class TheCall(Base):
         self.assertEqual(call['env']['CLAUDE_CODE_DISABLE_ADVISOR_TOOL'], '1')
 
     def test_the_judge_does_not_judge_itself(self):
-        self.assertIsNone(self.hook('UserPromptSubmit', prompt='x', prompt_id='p1', env={'MESSAGE_TRIAGE_JUDGE': '1'}))
-        self.assertEqual(self.calls(), [])
+        token = 'a' * 32
+        self.write(self.state('judge-tokens', token), '')
+        self.assertIsNone(self.hook('UserPromptSubmit', prompt='x', prompt_id='p1', env={'MESSAGE_TRIAGE_JUDGE': token}))
+        self.assertEqual((self.calls(), self.messages()), ([], []))
+        self.prompt('x', pid='p2', env={'MESSAGE_TRIAGE_JUDGE': token})           # the token is spent
+        self.assertEqual(len(self.messages()), 1)
 
 
 class Chain(Base):
@@ -1312,6 +1316,8 @@ class Switch(Turn):
     """MT25 and MT16: only he turns it, and it can be seen."""
 
     def typed(self, text, pid='s1', record=None):
+        """As he does it: the hook of the message sees it arrive, and the transcript gives it as his."""
+        self.prompt(record or text, pid=pid)
         self.human(record or text, pid)
 
     def run_switch(self, *argv, **more):
@@ -1359,8 +1365,9 @@ class Switch(Turn):
         with open(os.path.join(self.env['CLAUDE_TOOLKIT_OVERRIDE'], 'config/message-triage.json')) as fh:
             self.assertFalse(json.load(fh)['enabled'])
         self.assertIsNone(self.tool())
+        calls = len(self.calls())                   # the order to switch it off was read too, while it was on
         self.assertEqual(self.prompt('change the footer', pid='p2'), '')
-        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(len(self.calls()), calls)
         self.assertIn('apaga message-triage', self.command('status').stdout)
 
     def test_a_judge_at_work_leaves_nothing_behind(self):

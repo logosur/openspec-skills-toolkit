@@ -10,7 +10,7 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 
-from . import judge, orders, prompts, store
+from . import judge, orders, owner, prompts, store
 
 RUNS = 3
 WORKERS = judge.SLOTS
@@ -168,5 +168,6 @@ def run(cfg, path, runs=RUNS, real=False, his=False, project=None):
     elif not real and not stopped and his:
         if os.path.exists(measure):
             os.remove(measure)
+            owner.measure_taken_back()
             lines.append('The earlier measure is taken back: they only watch now.')
     return passed, lines

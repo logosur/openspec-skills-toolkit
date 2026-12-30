@@ -16,7 +16,7 @@ import json
 import os
 import sys
 
-from . import compare, config, evaluate, judge, orders, report, source, store, switch, texts, version as versions, votes
+from . import compare, config, evaluate, judge, orders, owner, report, source, store, switch, texts, version as versions, votes
 
 VERSION_SHAPE = ('{"requirements": [{"quote": "<sus palabras>", "requirement": "…", "check": "…"}], '
                  '"not_asked": ["…"], "doubts": [{"quote": "…", "assumed": "…"}], '
@@ -129,7 +129,7 @@ def ordered(action, args):
         if not transcript:
             from supervisor import transcripts
             transcript = transcripts.session_files(sid, os.getcwd())[0]
-    words = switch.typed_order(transcript, action)
+    words = switch.typed_order(transcript, action, sid)
     if not words:
         store.event('refused switch', action=action)
         raise Refused(f'`{action}` solo lo ordena él: en una terminal suya (gnome-terminal, konsole, ssh…), o con una frase '
@@ -244,7 +244,7 @@ def main(argv):
         return 0
     args = parser().parse_args(argv)
     try:
-        code = globals()['cmd_' + args.command](args, config.load())
+        code = globals()['cmd_' + args.command](args, owner.applied(config.load())[0])
     except Refused as why:
         print(why, file=sys.stderr)
         return 1

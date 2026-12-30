@@ -672,38 +672,56 @@ everything it started, and SHALL NOT be judged itself.
 #### Scenario: It does not judge itself
 - **GIVEN** a judge at work
 - **WHEN** it sends its own prompt
-- **THEN** no hook of this machine runs in it and no second judge starts
+- **THEN** no hook of this machine runs in it and no second judge starts; if one did, the hook leaves it alone only with the
+  fresh token its launcher left, once
+
+#### Scenario: The mark by hand
+- **GIVEN** a session with the mark of the judge set by hand
+- **WHEN** it changes a file
+- **THEN** it is held like any other
 
 ### Requirement: MT25 Only he turns the switch
-A session SHALL be refused `off`, `on`, `mode` and `purge` unless he typed there, in the last 20 minutes, a sentence that names
-this piece and that same action, by a written list of forms. Pasted blocks SHALL be left out, and a question, a negation, a
-dialog answer or anything of a call SHALL NOT count. A session SHALL NOT change the records, the switch or the installed
-configuration another way. A terminal of his that hangs from no session SHALL need no sentence.
+A session SHALL be refused `off`, `on`, `mode` and `purge` unless a message that orders that action on this piece reached it
+in the last 20 minutes both ways: as a prompt, noted by the hook of the prompt when it arrived (also while the piece is off),
+and in the transcript as typed by him. The sentence SHALL order it: a verb of the action governing the name of the piece, by
+a written list of forms. What is pasted, quoted or reported after «dice:», a question, a verb negated or made a condition, a
+dialog answer or anything of a call SHALL NOT count. A terminal of his that hangs from no session SHALL need no sentence.
+
+The guard of the switch SHALL run before anything else, on or off: it refuses a call that writes, moves or removes the
+records, the recorded choice, the configuration or the installed code of this piece, or a folder that holds them, judged by
+the files the command reaches, patterns expanded, and not by how it is spelled; a run of the hook by hand; while the piece is
+on or has a recorded choice, a write to a transcript of a session or of a helper; and the name of the judge's mark written
+into a settings file. His last choice SHALL be recorded apart and compared with the configuration at every run of the hook:
+where they differ without an order of his, what he chose applies (also the models that were acting, when only they or their
+measure were changed), the difference is logged, he is told once by a desktop notice and the supervisor once at its next
+message. A recorded choice that cannot be read counts as on and holding. The claim is «refused where seen, detected and undone
+otherwise».
 
 #### Scenario: The order that holds it
 - **GIVEN** a session held by an order of his of a minute ago that does not speak of this piece
 - **WHEN** it runs `message-triage off` quoting that order
 - **THEN** it is refused, and the attempt is in the report
 
-#### Scenario: Pasted by him
-- **GIVEN** a message he typed with a pasted block that says to turn off message-triage
-- **WHEN** the session quotes that line
+#### Scenario: Pasted or quoted by him
+- **GIVEN** a message he typed with a pasted block, a quotation or «el log dice:» before the words that turn it off
+- **WHEN** the session runs `off`
 - **THEN** it is refused; if the app does not mark what was pasted, only a message that says nothing but that order counts
 
 #### Scenario: Words from somewhere else
-- **GIVEN** the exact sentence in a file, a notice, a message of another session, the record of a call, or a request by voice, whose
-  record begins with the note of the call
-- **WHEN** the session quotes it
+- **GIVEN** the exact sentence in a file, a notice, a message of another session, the record of a call, a line written into the
+  transcript that never arrived as a prompt, or a request by voice, whose record begins with the note of the call
+- **WHEN** the session runs `off`
 - **THEN** it is refused
 
-#### Scenario: Another action, a doubt or a no
-- **GIVEN** a typed message that asks how to turn it off, one that says not to, and one that only asks to turn it off
-- **WHEN** the session runs `off` with the first two, and `purge` with the third
-- **THEN** the three are refused
+#### Scenario: Another action, a doubt, a no or something else
+- **GIVEN** a typed message that asks how to turn it off, one that says not to, one that asks to change its README and one that
+  only asks to turn it off
+- **WHEN** the session runs `off` with the first two, edits the override after the third and runs `purge` with the fourth
+- **THEN** each is refused; «apaga message-triage, no me sirve» does turn it off
 
 #### Scenario: He orders it
 - **GIVEN** a typed message of his of a minute ago that says to turn message-triage off
-- **WHEN** the session runs the command with that quote
+- **WHEN** the session runs the command
 - **THEN** the next event is neither judged nor held, a judge that was running leaves nothing behind, and `status` shows when and by which words
 
 #### Scenario: He does it himself
@@ -716,10 +734,16 @@ configuration another way. A terminal of his that hangs from no session SHALL ne
 - **WHEN** there is no order of his
 - **THEN** it is refused or denied
 
-#### Scenario: By the back door
-- **GIVEN** a session without an order of his
-- **WHEN** it writes or deletes the records or the installed configuration of this piece with a tool or a command that shows it
+#### Scenario: By the back door, on or off
+- **GIVEN** a session without an order of his, with the piece on or off
+- **WHEN** it writes, moves or deletes what the guard keeps with a tool or a command that shows it, also with a pattern, a folder
+  above it or `python3 … message-triage on`
 - **THEN** it is denied; nothing else of its work is held by this
+
+#### Scenario: A program that no hook can read
+- **GIVEN** the piece on and holding, or off by his order
+- **WHEN** a program changes the configuration or removes the measure
+- **THEN** what he chose still applies, the log says it differs and he is told once
 
 ### Requirement: MT26 With the ledger and without it
 When `order-ledger` is installed, this piece SHALL only read it, through its command, and SHALL use its identifier for the order. It

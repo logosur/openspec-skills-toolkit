@@ -4,39 +4,61 @@
 Why: an order given in few or dictated words is worked from a first impression. A small model tells talk from orders, and
 the session writes the hydrated version of an order before it changes anything. The logic is in lib/message_triage/.
 
-Switched off it reads its configuration and leaves. It never answers "allow", and it fails open: an error is noted
-without any word of the developer and the call goes ahead. It runs without writing bytecode, so taking the module out
+Switched off it only keeps its switch: no session turns it on or off. It never answers "allow", and it fails open: an
+error is noted without any word of the developer and the call goes ahead. It runs without writing bytecode, so taking the module out
 leaves nothing behind.
 """
 import json
 import os
+import re
 import sys
+import time
 
 sys.dont_write_bytecode = True
-MARK = 'MESSAGE_TRIAGE_JUDGE'     # set on the calls of the judge: no second judge starts inside one
+MARK = 'MESSAGE_TRIAGE_JUDGE'     # set on a call of the judge: no second judge starts inside one
+
+
+def of_the_judge():
+    """True for the one event of a call of the judge: its launcher left a token for it. The variable alone opens nothing."""
+    token = os.environ.get(MARK) or ''
+    if not re.fullmatch('[0-9a-f]{32}', token):
+        return False
+    path = os.path.expanduser(f'~/.claude/state/message-triage/judge-tokens/{token}')
+    try:
+        fresh = time.time() - os.path.getmtime(path) < 120
+        os.remove(path)
+    except OSError:
+        return False
+    return fresh
 
 
 def main():
-    if os.environ.get(MARK):
+    if of_the_judge():
         return
     here = os.path.dirname(os.path.realpath(__file__))
     sys.path.insert(0, os.path.join(os.path.dirname(here), 'scripts', 'lib'))
     try:
-        from message_triage import config
-        cfg = config.load()
-        if not cfg['enabled']:
-            return
+        from message_triage import config, owner
         payload = json.load(sys.stdin)
         if not isinstance(payload, dict):
             return
         event = payload.get('hook_event_name')
-        if event == 'Stop' or (event == 'PreToolUse' and not any(
-                name in str(payload.get('tool_input')) for name in ('message-triage', 'message_triage'))):
-            from message_triage import store
-            if store.read_session(payload.get('session_id')) is None:
-                return                      # most calls of the machine: nothing to hold, nothing else is loaded
-        from message_triage import events
-        out = events.handle(payload, cfg)
+        cfg, differs = owner.applied(config.load())
+        if event == 'PreToolUse':
+            from message_triage import switch
+            reason = switch.guard(payload, cfg)     # first: no session turns it, whether it is on or off
+            if reason:
+                print(json.dumps({'hookSpecificOutput': {'hookEventName': event, 'permissionDecision': 'deny',
+                                                         'permissionDecisionReason': reason}}))
+                return
+        if event == 'UserPromptSubmit' and not payload.get('agent_id') \
+                and 'triage' in str(payload.get('prompt')).lower():
+            from message_triage import switch
+            switch.arrived(payload)
+        told = owner.tell(differs, payload) if differs else ''
+        out = None
+        if cfg['enabled']:
+            out = handled(payload, event, cfg)
     except Exception as exc:
         try:
             from message_triage import store
@@ -44,8 +66,22 @@ def main():
         except Exception:
             pass
         return
+    if told:
+        inside = (out or {}).get('hookSpecificOutput') or {'hookEventName': event}
+        inside['additionalContext'] = '\n'.join(filter(None, (told, inside.get('additionalContext'))))
+        out = dict(out or {}, hookSpecificOutput=inside)
     if out:
         print(json.dumps(out))
+
+
+def handled(payload, event, cfg):
+    if event == 'Stop' or (event == 'PreToolUse' and not any(
+            name in str(payload.get('tool_input')) for name in ('message-triage', 'message_triage'))):
+        from message_triage import store
+        if store.read_session(payload.get('session_id')) is None:
+            return None                     # most calls of the machine: nothing to hold, nothing else is loaded
+    from message_triage import events
+    return events.handle(payload, cfg)
 
 
 if __name__ == '__main__':
