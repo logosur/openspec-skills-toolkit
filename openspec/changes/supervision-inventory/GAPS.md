@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-30
 > **Mode:** A (the specification against the orders, their acceptance cases and the code it leans on)
-> **Real status:** 16 found, 16 hydrated, 0 pending. Eleven weaker points stay, declared in design D12.
+> **Real status:** 18 found, 18 hydrated, 0 pending. Eleven weaker points stay, declared in design D12.
 
 One reader, the author of the change. An independent reader judges it before the code.
 
@@ -28,6 +28,8 @@ Gaps pending (mejora + apply): 0
 | G-14 | Medium | A notice that the desktop refused was written down as given | – | HYDRATED | "The notice cannot be shown" |
 | G-15 | Medium | Something being created or closed has no owner for seconds | – | HYDRATED | "What does not come from a deadline waits one pass" |
 | G-16 | Medium | A row at rest in a project without supervisor would reach the owner for nothing | – | HYDRATED | "At rest in a project nobody supervises" |
+| G-17 | High | With a pass every 10 minutes the first notice left at up to 25 | D2 of the first text | HYDRATED | "The first notice does not wait for the timer" |
+| G-18 | High | The notice said that something was left over and not how to remove it | first text of the ladder | HYDRATED | "The notice says how to end it" |
 
 ## Methodology
 
@@ -37,3 +39,4 @@ Gaps pending (mejora + apply): 0
 | 2 | Each step of the ladder: who hears it, and when that one cannot | G-02, G-06, G-07, G-14 |
 | 3 | The code each source leans on | G-01, G-05, G-12 |
 | 4 | Ways of silencing an alarm, and of making noise | G-09, G-13, G-15, G-16 |
+| 5 | Decisions of the supervisor on the first text | G-17, G-18 |

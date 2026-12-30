@@ -29,6 +29,8 @@ Test modules: `sources` = `test_inventory_sources`, `rules` = `test_inventory_ru
 | V-20 | `skill-lint`, `validate-toolkit`, `privacy-check`, `behavior_check` | commands | open |
 | V-21 | full suite in the cloud | the supervisor | open |
 | V-22 | 48 hours in shadow | live | open |
+| V-24 | a deadline that passes between two passes; one that advanced; ten watchers / a poll / one pass, told or not | wiring | open |
+| V-25 | a leftover process and a stack / the listing / the exact command, never run | wiring | open |
 | V-23 | a hung thing of each kind planted on an installed machine with the mode `on` / nobody helps / told at the time of D7 | live | open |
 
 ## Not proven

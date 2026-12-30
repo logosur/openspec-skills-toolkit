@@ -17,6 +17,11 @@ A pass reads the sources, updates the rows, computes alarms and who to tell, and
 file: the watcher of the supervisor, the end of a turn, the task that wakes supervisors. The pass itself only sends the
 desktop notice of the owner.
 
+**Between two passes.** Every deadline is in the file. The watcher of a supervisor that finds one passed since the last pass,
+in any project, makes a pass then, under a lock that only one of them gets and at most once a minute. A row that advanced
+gets a new deadline and does not call again; one in alarm does not either. So with one supervisor alive on the machine the
+first notice leaves a minute after the deadline, and the timer is what remains when nobody watches.
+
 ## D3. Modules
 
 `global/scripts/lib/supervisor/inventory/`
@@ -101,19 +106,19 @@ Minutes; one table in `supervision.json`, key `inventory.limits`, read only by `
 
 | Kind | quiet | total | Why |
 |---|---|---|---|
-| `session` with an open turn | 15 | none | a result renews it; the owner's own limit to look at something is 15 |
-| `supervisor` with an open turn | 15 | none | same; nobody is exempt |
+| `session` with an open turn | 14 | none | a result renews it; with the minute of the watcher, told at 15 |
+| `supervisor` with an open turn | 14 | none | same; nobody is exempt |
 | `session` at rest, supervised | 60 | – | half of the two hours in which what is finished has to be closed |
 | `session` at rest, unsupervised | none | none | nobody is in charge of closing it; what it left running has its own row |
 | `session` in a dialog | 120 | – | then its supervisor looks; the owner is not told here |
-| `helper`, `command`, `process` | 15 | 120 | the 120 of `bound-background-work` |
+| `helper`, `command`, `process` | 14 | 120 | the 120 of `bound-background-work` |
 | `test` | 30 | 120 | a compiler or runner that executes now |
 | `watcher` | none | none | its end is what matters: the supervisor's row is then in alarm |
 | `container`, `service` | 60 | – | they give no result; their owner does |
 | `job` queued | – | 60 | the queue has its own signals before |
-| `job` running | 15 | 120 | as a command |
+| `job` running | 14 | 120 | as a command |
 | `cloud-run` | – | its record | the ledger already writes a deadline |
-| `cloud-session` working / at rest | 30 / 120 | – | those of the cloud signal today |
+| `cloud-session` working / at rest | 14 / 60 | – | as a local one; its listing can be 5 minutes old |
 
 `none` needs a reason next to it in the table of the configuration. A kind that is not there is an alarm.
 
@@ -121,7 +126,7 @@ Minutes; one table in `supervision.json`, key `inventory.limits`, read only by `
 
 Age is counted from the alarm: the deadline that passed or, for `no-owner`, `unknown-*`, `dead` and a failed source, the
 first sight. Those last ones are told from their second pass, so that something in the middle of being created or closed is
-not noise.
+not noise; that pass is due two minutes later.
 
 | Age | Party | How it hears | Skipped when |
 |---|---|---|---|
@@ -137,23 +142,30 @@ told at 45, not before.
 Rows of the background of a live session (`command`, `test`, `helper`, `job`) add `backstop_min` (20) to every step, unless
 they are `dead`. The notice of the owner is written down only when the desktop took it.
 
-**Worst cases**, with a pass every 10 minutes and the wake task every 15:
+**Worst cases**, in minutes since the last progress, with a watcher on the machine (without one, up to 10 more) and the wake
+task every 15:
 
 | Case | Limit | Told |
 |---|---|---|
 | hung command of a session, review working | – | at 15 by the review |
-| the same, review broken | 15 | supervisor at 45 + 10; at 35 + 10 if its session is hung or at rest |
-| hung session | 15 | supervisor at 15 + 10 |
-| process or container nobody owns, dead holder of the queue | 0 | supervisor at 20 |
-| finished session | 60 | supervisor at 60 + 10 |
-| session and what it launched, both hung | 15 | supervisor at 25, for the session |
-| supervisor hung | 15 | wake task at 25 + 15; owner at 60 + 10 |
+| the same, review broken | 14 | supervisor at 45; at 35 if its session is hung or at rest |
+| hung session | 14 | supervisor at 15 |
+| process or container nobody owns, dead holder of the queue | 0 | supervisor at 13: up to 10 to be seen, 3 to be confirmed |
+| process that a session in its turn left apart | 14 | that session, when its turn ends; supervisor at 25 |
+| finished session | 60 | supervisor at 61 |
+| session and what it launched, both hung | 14 | supervisor at 15, for the session |
+| supervisor hung | 14 | wake task at 15 + 15; owner at 60 |
 
 **A supervisor that is busy and hung.** Today the task that wakes supervisors leaves out one whose process says *busy*. For
 a supervisor whose row is in alarm that exemption goes: *busy* is what it says, the row is what was measured. The message
 waits in its queue until the turn ends; a turn that never ends does not read it. Only ending that turn from outside fixes
-it, and this change ends nothing. `recover-hung-supervisor` does. Until it exists the owner is told at 60 to 70 minutes,
-and that is weaker than what was asked.
+it, and this change ends nothing: the change `recover-hung-supervisor` does it from that same task. Until it exists the
+owner is told at 60 minutes, and that is weaker than what was asked.
+
+**The command that removes it.** `output.py` writes it from the kind: `kill <pid>` for the top of a tree, with its start time
+to check that it is still the same one; `docker compose --project-directory <folder> stop` or `docker stop <id>`;
+`heavy-job` and `cloud-tests` with their own order for a job or a run. For a session, what to do with it, not a command. The
+tool shows it and never runs it.
 
 ## D8. Closing
 
@@ -194,18 +206,17 @@ the project goes on is told in the first pass. The session the owner drives has 
 ## D12. Weaker than asked, declared
 
 1. A supervisor that hangs in the middle of a turn is detected, and not recovered (D7).
-2. A leftover is told until somebody removes it; the tool removes nothing. An automatic removal could destroy work that only
-   lives in that process or folder.
+2. A leftover is told, with its command, until somebody removes it; the tool removes nothing. An automatic removal could
+   destroy work that only lives in that process or folder.
 3. The outcome of ended work is what somebody says.
 4. In a paused project the leftovers stay until it goes on.
 5. Another machine, and sessions of the cloud when its listing cannot be read: the second is an alarm, the first is not
    seen.
 6. If the timer dies on a machine without any supervisor, nobody notices until somebody asks for the listing.
 7. A thing that lives less than 10 minutes between two passes has no row.
-8. Activity is dated by the pass that sees it, up to 10 minutes late.
+8. Activity is dated by the pass that sees it, up to 10 minutes late; a result is dated by itself.
 9. A supervisor that works and is wrong gives results: that is judged by other changes.
-10. A hung session is told at 15 to 25 minutes, which leaves the supervisor 5 to 15 to solve it within 30. The shadow
-    period measures it; if it is short, the answer is a timer of 5 minutes, not another signal.
+10. On a machine where no supervisor watches, a deadline is seen up to 10 minutes late.
 11. Where there is no supervisor, only the owner can be told: a leftover there stays until the owner sees the notice.
 
 ## D13. Left for other changes

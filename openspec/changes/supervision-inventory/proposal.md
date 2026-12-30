@@ -37,6 +37,7 @@ read.
   extends a deadline twice at most.
 - **What was told to a supervisor and disappears still owes its outcome**: what became of the work.
 - **The inventory is watched too**: the watchers of the supervisors notice when it stops, and it notices when they do.
+- **The first notice leaves at 15 minutes without progress**, with the exact command that removes what is left over.
 - **It starts in shadow mode**: it lists and writes down what it would have told, and tells nobody, until its noise is
   measured.
 
@@ -57,5 +58,5 @@ It never stops a process, a container, a session or a run, and never changes a q
 |---|---|
 | Rows for the orders of the owner and for documented work without a session | `inventory-order-rows` |
 | Retiring the signals the inventory makes redundant, one by one, with the figures of the shadow period | `retire-covered-signals` |
-| Recovering by itself a supervisor whose process is alive and whose turn is hung | `recover-hung-supervisor` |
+| Recovering by itself a supervisor whose process is alive and whose turn is hung | `recover-hung-supervisor`, made next |
 | Whether finished work is what was ordered | `independent-acceptance` |

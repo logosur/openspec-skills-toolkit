@@ -9,7 +9,7 @@ Said by its author. An independent reader judges the specification against the o
 | Gate | Result |
 |------|--------|
 | `openspec validate supervision-inventory --strict` | valid |
-| `GAPS.md` | 16 found, 0 pending; 11 weaker points declared in design D12 |
+| `GAPS.md` | 18 found, 0 pending; 11 weaker points declared in design D12 |
 | Product code already written | none |
 | `python3 scripts/privacy-check.py` | 0 findings |
 

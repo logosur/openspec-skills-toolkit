@@ -207,7 +207,7 @@ limit SHALL be written as such in the configuration, with its reason, and the li
 #### Scenario: A session in the middle of its turn
 
 - **GIVEN** a session with an open turn, nothing of its own running and no dialog open
-- **WHEN** 15 minutes pass without a new result
+- **WHEN** the limit of its kind passes without a new result
 - **THEN** its row is in alarm
 
 #### Scenario: Waiting for something listed
@@ -331,6 +331,54 @@ in alarm, has no process, does not exist or, being a session, has already ended 
 - **GIVEN** 30 rows of one project in alarm at once
 - **WHEN** the watcher polls
 - **THEN** it gives one signal with the count and the oldest ones, and the listing has all of them
+
+### Requirement: The first notice does not wait for the timer
+
+While any supervisor has a watcher, a deadline that passes SHALL be measured again and told within one minute, without
+waiting for the next pass of the timer. For everything that is not a running test or build, and is not judged by its owner's
+progress or by its place in a queue, the first notice SHALL leave at 15 minutes without progress at the latest.
+
+#### Scenario: Due between two passes
+
+- **GIVEN** a session that stopped advancing just after a pass, and a supervisor with its watcher
+- **WHEN** 15 minutes have passed since its last result
+- **THEN** the supervisor has been told, although the timer has not run again
+
+#### Scenario: It advanced in between
+
+- **GIVEN** a row whose deadline passed after the last pass and that advanced meanwhile
+- **WHEN** the watcher polls
+- **THEN** it is measured again and nobody is told
+
+#### Scenario: Many watchers at once
+
+- **GIVEN** ten watchers that see the same deadline pass
+- **WHEN** they poll
+- **THEN** one of them makes the pass and the others read it
+
+### Requirement: The notice says how to end it
+
+The notice of something to remove SHALL say what it is, who launched it, since when, and the exact command that removes it,
+and SHALL ask to save its work and to check that nobody uses it before. It SHALL go to the session that owns it or, without
+one, to the supervisor. The row SHALL stay open until its source no longer has the thing.
+
+#### Scenario: A process nobody owns
+
+- **GIVEN** a process without an owner in a supervised project
+- **WHEN** the supervisor is told
+- **THEN** the listing gives the command that ends that process and only that one
+
+#### Scenario: Containers of a folder
+
+- **GIVEN** a container stack without an owner
+- **WHEN** the supervisor is told
+- **THEN** the listing gives the command that stops that stack without removing its volumes
+
+#### Scenario: Leftovers without a supervisor
+
+- **GIVEN** three leftovers in two projects that nobody supervises
+- **WHEN** they reach the step of the owner
+- **THEN** the owner gets one notice with the three
 
 ### Requirement: Only the end of the alarm stops the climb
 
