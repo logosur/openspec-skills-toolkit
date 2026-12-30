@@ -20,7 +20,10 @@ one.
 - An order is cut into clauses by a small model that the program calls, and the program checks that no word of it was left out.
 - For each order, who has it and its last fact. The ledger raises what is late to the supervisor that waits, without holding it,
   until the second delivery of `supervision-inventory` takes that over: one place alarms, never two and never none.
-- Each request has a place, and the phrase of his that gave it. A new message goes last and takes nothing away.
+- Each request has a place, and the phrase of his that gave it. A new message takes nothing away; until it is read it is
+  shown above the list.
+- No control waits for a model: the reading is made apart, with limits, and if it fails nothing that he wrote later is refused.
+- One reading for each message, that other pieces can add questions to and that works the same without them.
 - What he says on a call and is not delivered is in the ledger, marked so, and is no permission.
 - The list is asked before beginning, before answering him and before closing anything, also in the session of the
   supervisor. He sees one line, only when the order changes.
@@ -42,10 +45,11 @@ one.
 ## Impact
 
 - Affected code: a core library `order_ledger.py`, the command `acceptance orders`, `supervisor/orders_gate.py`,
-  `supervisor/work_gate.py`, `supervisor/closable.py`, the installer, `supervisor/lint.py` (what counts as a supervision text
-  to load again), `supervisor/lock.py` (release).
+  `supervisor/reading.py`, `supervisor/work_gate.py`, `supervisor/closable.py`, the installer, `supervisor/lint.py` (what
+  counts as a supervision text to load again), `supervisor/lock.py` (release).
 - The format of the ledger is an interface: `quiet-automatic-turns` reads it.
 - It uses the acceptance of `independent-acceptance`.
+- `message-triage` will share the reading; the second of the two to be integrated does it (task 4h).
 
 ## Current and expected behaviour
 
@@ -69,6 +73,8 @@ one.
 - A repetition of an order closed long ago may be missed, unless it was for always.
 - The readings cost use of the plan: about one small call for each message of his, less than one cent by our sum. The listing
   shows the real cost.
+- While no reading can be made, a message is above the list and passes the holds of before: a session could use its name for
+  another work. It is counted and shown.
 - A small model can misread. It cannot invent words of his, nor close work.
 - Every session runs as the same user, so one that forges files by hand can deceive the ledger (`design.md`, Limits).
 - Until `independent-acceptance` is installed the list only grows.
@@ -102,6 +108,9 @@ first, then the rest». No words of his are here.
 | OL21, OL26, OL29 nobody ends a request alone; who speaks is proven; who is judged chooses nothing | K1, K2 | paraphrase; two readings for a question is a decision of ours |
 | OL30 what a program can decide costs no reading | — | added: a control that costs too much is avoided |
 | OL31 the lists of words come with a value | — | added: without it OL16, OL23 and OL25 do nothing |
+| OL32 no control waits for a model | — | added: a control that waits is cancelled, and lets everything through |
+| OL33 what is not read goes in front | Q1 | paraphrase; his newest words are not held because a program failed |
+| OL34 one reading for each message | — | added: two would cost twice and disagree |
 | OL22, OL27 what cannot be read is never good news; made whole again | T3, Q3 | paraphrase |
 | OL23 no control without a way out | — | added: no control may stop a session for good, nor his own order |
 | OL24 it claims only what can be done today | K1 | paraphrase |

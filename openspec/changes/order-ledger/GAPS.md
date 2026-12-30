@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-30
 > **Mode:** A
-> **Real status:** reviewed seven times, coded, refuted and rejected; amended twice; the second amendment, that answers the «Ninth review», has no independent review yet
+> **Real status:** reviewed seven times, coded, refuted and rejected; amended three times; the third amendment, that answers the «Tenth review», has no independent review yet
 
 ## Review objective
 
@@ -391,12 +391,12 @@ Legend: **FACT** (pending) | **HYDRATED** | **ALREADY** | **INFERENCE** | **REJE
 
 | Metric | Count |
 |--------|------:|
-| Amended, waiting for an independent review (G-73 to G-79) | 7 |
+| Amended, waiting for an independent review (G-80, G-81) | 2 |
 | FACT pending hydrate (`/mejora-tarea`) | 0 |
-| HYDRATED (spec OK; `/aplica-tarea` only) | 57 |
+| HYDRATED (spec OK; `/aplica-tarea` only) | 64 |
 | Non-blocking (INFERENCE / REJECTED / ALREADY / UNKNOWN) | 2 |
 
-Gaps pending (mejora + apply): 7
+Gaps pending (mejora + apply): 2
 
 ## Ninth review
 
@@ -541,3 +541,24 @@ evidence). Its two steps (read at arrival, keep only when the record says it is 
 | G-81 | **With the reading failing, his newer order stays under the older one.** The unread message is last, and «a piece that names none does not pass a hold» (D19): after «this before anything else», his next «no, do this first» is refused while it is not read. Every way out that is his words needs a reading (D33), and so does the answer that would end the hold; what is left is to name the piece as of the request that holds, a false record. A call can fail while the session works: a quotation refused twice, a model or a binary that is not there, a hung call (G-80) | OL15 «Nobody reads it» 584, OL23 961; D19, D33, Limits | By program: an unread message is shown above the list, as «not read, may go first», and no hold made before it refuses its piece; under «stop everything» the refusal says the exact words to type. Scenario: the call always fails, he holds, then puts another first, and its change goes ahead |
 
 Gaps pending after the tenth review: 2 (G-80, G-81).
+
+### What closes them
+
+By the author of the amendment, on the commit of the review. Not reviewed.
+
+| ID | Requirement, and the scenario that fails without it | Design | Test |
+|----|------------------------------------------------------|--------|------|
+| G-80 | OL32 «The call takes longer than the hook», «Stop everything, and the call hangs», «A call that never ends», «The limits that are installed»; OL18 «Not read yet»; OL23 «The text that he got is not read» | D38; F10; D12 (time, calls at once, by hour and by day); `stop_phrases` in D37 | 10l, 13a, 13d |
+| G-81 | OL33 «He holds, then puts another first, and every call fails», «He stops everything, then asks for something, and it cannot be read»; OL15 «Nobody reads it»; OL29 «The call fails» | D39; D19, D32, D33 | 10m |
+
+- **G-80.** Not a wait that fits, nor a longer limit: no wait. The refusals that needed a reading (a closing, the end of a
+  hold) are made at once, and the wait is in a command that the session runs.
+- **G-81.** Besides the hold, the work of a later message passes a stop when its reading failed or could not be made. While
+  the call is under way it does not: one minute at most, with the values installed.
+- **One reading** (decision of the supervisor, not a gap): OL34, D40, tests 10n; the work between the two branches is task
+  4h. The module that owns the call is `supervisor/reading.py`.
+- **Notes of the table, not counted.** The variable that turns the advisor off is in F9 and D36; two calls of one brief are
+  one answer (D19, 10h); the answer says what each earlier message asks for (D17). That a request of one or two words is
+  found in almost any dialog (OL25) stays as it is.
+- **What is still a hypothesis:** that a process started by the hook of the application lives after it and can make the call.
+  10l looks at it before any code; if it does not hold, the design comes back to review.

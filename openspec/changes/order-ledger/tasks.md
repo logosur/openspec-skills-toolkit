@@ -1,7 +1,8 @@
 # Tasks — order-ledger
 
 > **State on 2026-12-30: NOT READY.** The first code (tasks 1 to 5) was refuted by two agents and rejected by a judge. The
-> specification was amended for it (`GAPS.md`, «Eighth review» and «Ninth review»), and nothing of tasks 8 to 18 begins before an independent review
+> specification was amended for it (`GAPS.md`, «Eighth review» to «Tenth review»), and nothing of tasks 8 to 18 begins
+> before an independent review
 > of that text. A task without its evidence is not ticked: 2e, 2f, 2g and 3b were, and are not now. Nothing is installed.
 > The rest waits for other changes or their owners (3d, 4b to 4f) or for an installation (6, 7).
 
@@ -51,6 +52,17 @@
   tests, there: archiving a change with a check pending is refused (4.1); the brief of the acceptor asks if a text says the
   old sentence in other words (20.2); an order reaches `accepted` through the command, with an agent that is proven. Its IA1
   asks that the first message be the brief: there it has to say the line, and the digest of the file (D28)
+- [ ] 4h **For whoever integrates the second of the two branches, this one or `message-triage`** (D40; OL34). Not before, and
+  no branch edits the other. The ledger does not lack anything without it, so it is not in `missing`. (1)
+  `supervisor/reading.py` is the only place that calls a model for a message: if this change is second, the call of
+  `message_triage/judge.py` (`call`, `ask`, `refusal`, `slot`, `start`, `run`) goes there; if it is first, that file calls it
+  and loses its own. (2) The triage leaves its questions in `reading-questions/`, with what turns them on, and takes the
+  stretches from the ledger. (3) Its hooks start or join the reading and do not wait for it: MT1, MT10 and MT11 (`wait_s`,
+  `total_s`) and its D2 change there, with its own review. While it is not in, what it holds is what a program can tell. (4)
+  Its limits of MT20 are those of D12, one count. (5) Its messages are tied as D40 says, in one function. (6) Its bar (MT19)
+  and 18e are measured again with the form that has both. (7) Its removal leaves the form of the ledger alone (MT17). Failing
+  tests, in the second one: `reading::Shared::test_one_call_with_both`, `test_only_one_module_calls_a_model_for_a_message`,
+  `test_taken_out_leaves_the_same_form`, `test_its_hooks_do_not_wait`, `test_one_count_for_the_two`
 - [x] 5 Contract, module, behaviour registry; reference of the supervision
 - [ ] 6 [prod-verify] Owner: the supervisor of this project. One review by an outside agent of the orders delivered before the
   installation (OL13)
@@ -101,22 +113,41 @@ modules `test_order_ledger_<name>`, all in `scripts/toolkit/tests/pieces/`. The 
    `test_lost_list_counts_everybody_since`, `test_a_fresh_agent_can` (R1.3)
 - [ ] 10e `proof::Kept::test_a_transcript_changed_afterwards_is_said`
 
-**10, second half: readings made by the program** (D36; OL29, OL30). Before 11 and 12, that use them. The call is a fake
-binary in the tests, planted where the installer writes the path; the module is `reading`, `test_order_ledger_reading`.
+**10, second half: readings made by the program** (D36, D38 to D40; OL29, OL30, OL32 to OL34). Before 11 and 12, that use
+them. The call is a fake binary in the tests, planted where the installer writes the path; the module is `reading`,
+`test_order_ledger_reading`, and what it proves is in `supervisor/reading.py`, that names neither the ledger nor any other
+caller.
 
-- [ ] 10f `reading::Call::test_made_when_the_message_arrives`, `test_the_gate_waits_for_it`,
+- [ ] 10f `reading::Call::test_made_when_the_message_arrives`, `test_the_advisor_is_off`,
   `test_the_installed_binary_with_a_clean_environment`, `test_no_tool_and_fixed_instructions`, `test_model_from_the_list`
   (G-74)
 - [ ] 10g `reading::Brief::test_no_reason_nor_choice_of_the_session`, `test_every_text_he_got`,
   `test_200_open_and_30000_characters`, `test_what_does_not_fit_goes_in_another_call` (G-73, G-74)
 - [ ] 10h `reading::Answer::test_only_what_it_moves`, `test_a_quotation_that_is_not_his`,
-  `test_a_text_that_speaks_to_the_reader`, `test_refused_twice_is_not_read`
-- [ ] 10i `reading::Fails::test_no_network`, `test_the_plan_is_held`, `test_it_does_not_wait_the_whole_time`,
-  `test_orders_read_makes_it_again`
+  `test_a_text_that_speaks_to_the_reader`, `test_refused_twice_is_not_read`, `test_two_calls_of_one_brief_are_one_answer`
+- [ ] 10i `reading::Fails::test_no_network`, `test_the_plan_is_held`, `test_orders_read_makes_it_again`,
+  `test_orders_read_in_a_loop_makes_one`
 - [ ] 10j `reading::Cost::test_a_question_costs_two_calls_with_two_messages`, `test_a_phrase_costs_none`,
   `test_no_text_given_costs_none`, `test_the_listing_adds_them`
 - [ ] 10k `reading::Dialog::test_his_choice_in_the_text_of_the_program`, `test_other_words_change_nothing`,
   `test_dismissed_changes_nothing`
+- [ ] 10l `reading::Apart::test_every_hook_ends_in_its_time_with_a_call_of_a_minute` (message, tool, end of the turn,
+  archive), `test_a_hold_a_stop_and_a_closing_still_refuse`, `test_a_call_that_hangs_is_ended_with_its_children`,
+  `test_a_reading_whose_process_died`, `test_the_ledger_locked_and_a_long_transcript`, `test_the_installed_limits` (reads the
+  entries of `hooks.supervision.json`), `test_past_the_hour`, `test_those_that_wait_go_in_one_call` (G-80). First of all, one
+  look in the application, with a throwaway hook and invented text, written down with its date: the hook runs for a typed
+  message, and the process it starts lives after it and can make the call (F9). If it does not live, the design comes back to
+  review before any code of 10l
+- [ ] 10m `reading::Front::test_every_call_fails_and_his_newer_order_passes_the_hold`, `test_the_older_one_is_still_held`,
+  `test_after_a_stop_and_not_read`, `test_after_a_stop_and_under_way`, `test_read_at_last_goes_to_its_place`,
+  `test_named_for_another_work_is_counted`, `test_older_than_the_hold`, `test_talk_that_was_not_delivered`,
+  `test_three_and_the_newest_first`, `test_no_row_moves` (G-81)
+- [ ] 10n `reading::Whose::test_a_notice_changes_nothing`, `test_in_the_middle_of_a_turn_with_the_identifier_of_another`,
+  `test_a_command_of_a_skill_has_another_text`, `test_no_record_is_thrown_away`, `test_the_hook_did_not_run`;
+  `reading::Form::test_alone_when_there_is_no_other_piece`, `test_the_same_sign_by_sign_when_it_is_off_or_gone`,
+  `test_both_sets_in_one_call`, `test_a_wrong_part_does_not_spoil_the_other`, `test_three_quarters_of_the_limit`,
+  `test_no_file_of_the_call_names_a_caller`. The other piece is a false one, planted in the folder of the questions (OL34)
+
 
 **11 Nobody ends a request alone** (D27; OL21). It needs 10.
 
@@ -142,13 +173,15 @@ binary in the tests, planted where the installer writes the path; the module is 
 
 **13 Ways out** (D22, D33; OL16, OL23)
 
-- [ ] 13a `exits::Stop::test_a_word_to_go_on`, `test_other_short_words_are_read`, `test_a_notice_does_not_lift_it`,
-  `test_nothing_else_open` (R2.6)
+- [ ] 13a `exits::Stop::test_a_phrase_stops_with_no_reading`, `test_a_denied_phrase_does_not`, `test_a_pasted_one_does_not`,
+  `test_its_reading_says_that_it_does_not_stop`, `test_a_word_to_go_on`, `test_other_short_words_are_read`,
+  `test_a_notice_does_not_lift_it`, `test_nothing_else_open` (R2.6)
 - [ ] 13b `exits::Stop::test_push_and_deploy`, `test_throwing_work_away`, `test_commit_that_ends_a_merge`,
   `test_a_piece_half_made` (R2.h, R2.h1, 16.11)
 - [ ] 13c `exits::Piece::test_its_request_is_accepted`, `test_told_once_and_goes_ahead`, `test_a_hold_still_refuses` (R2.7)
 - [ ] 13d `exits::Close::test_his_command`, `test_his_words`, `test_thanks`, `test_other_words_by_their_reading`,
-  `test_not_read_and_obeyed`, each with the configuration as it is installed (R2.9, G-79)
+  `test_under_way_waits_with_the_command_in_that_turn`, `test_not_read_and_obeyed`, `test_the_text_he_got_is_not_read`, each
+  with the configuration as it is installed (R2.9, G-79)
 - [ ] 13e `exits::Close::test_leave_keeps_them_open_and_raised`, `test_leave_when_nothing_can_be_written`,
   `test_no_reading_can_be_made`, `test_another_session_takes_it` (R2.10)
 - [ ] 13f `exits::Close::test_folder_gone`, `test_other_repository`, `test_delete`, `test_clear_moves_the_requests` (R2.8)
@@ -211,8 +244,9 @@ binary in the tests, planted where the installer writes the path; the module is 
 - [ ] 18d The evidence of 2e (`base::WhatIsAnOrder::test_a_proposal_that_is_not_read_is_late`; two supervisors is 17a), of
   2f (one real message in the middle of a turn, read in the transcript with its date), of 2g (the tests of 4d) and of 3b
   (that of 4d in `hook.py`). Each of those four is ticked with its evidence, not before
-- [ ] 18e The real model reads the planted sequences and thirty synthetic messages more, once; the share of right places,
-  marks and withdrawals goes to `VERIFY.md`. With a wrong withdrawal that two readings confirm, or less than nine of ten
-  right, the next model of the list is tried before any installation
+- [ ] 18e The real model reads the planted sequences and thirty synthetic messages more, once, and once more with the
+  questions of the triage if that piece is there; the share of right places, marks and withdrawals goes to `VERIFY.md`. With
+  a wrong withdrawal that two readings confirm, or less than nine of ten right, the next model of the list is tried before
+  any installation
 - [ ] 18f Two outside agents attack the new code, with the probes of the first two and their own; then a judge that is
   neither, against this text

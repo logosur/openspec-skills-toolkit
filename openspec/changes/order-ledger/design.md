@@ -29,6 +29,15 @@
   list price; it gave the right place, withdrawal and answer. It is one case: it shows that it can be done and what it costs,
   not how often it is right. An agent launched by a session loads its whole instructions and tools besides, and the session
   writes its brief.
+- F9 Measured in the branch of `message-triage` (its `evidence/`), not here: with `--tools ""` alone the call keeps the
+  advisor of the server, and `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1` takes it away; when the hook of a message runs, its input
+  has no origin and the transcript does not have the message, that is there at the first call of a tool, at the end of the
+  turn at the latest, with the same `prompt_id`; one sent in the middle of a turn arrives with the identifier of the one that
+  opened it, and its record is a `queued_command` with its text and no identifier. That the application runs the hook for
+  each typed or spoken message, and that a process started by it lives on and can make the call, is not observed there: task
+  10l looks at it.
+- F10 The host cancels a hook at the `timeout` of its entry and lets the tool go ahead. The entries that call the gate have
+  10 seconds, and two more controls run in the same one.
 
 ## Decisions
 
@@ -137,7 +146,7 @@
   | request without a verdict | a verdict, a withdrawal, or another acceptor |
   | answer, withdrawal or «asks for nothing» that nobody else has said (D27) | the second reading |
   | left by its session (D33) | another session that names it as what its piece is for (`role --request`, a brief or a vote): `held_by` is that one, and `left_at` null |
-  | not read (OL15) | a reading |
+  | not read (OL33) | a reading |
 
   `supervision-inventory` will read the orders in its second delivery. That day `acceptance.raised_by` goes from `ledger` to
   `inventory`, the field of the same name tells the readers, and `events` answers nothing: one place alarms, never none. A
@@ -152,11 +161,12 @@
 - D11 **Who fills it.** Three callers, and none is a session that has to remember: `orders.events`, in each wait of the
   supervisor, all the transcripts of the project; the gate of the orders (D22), when a message arrives, at most once a minute
   with a tool and when a turn ends: the transcript of that session, and in the session of a supervisor all those of its scope
-  that changed, within 2 seconds, the rest at the next one; and each command, before it answers. Each transcript is read from
-  where it was left; one that fails is counted in `unread`, named in the private file, and tried again. A reader that asks
-  about one session looks at `filled` of that session, and one that asks about the project at `filled_at`. Each one is old
-  only when a transcript of its scope changed after it, longer ago than the limit: a long turn or a quiet project is not a
-  ledger that stopped. When nothing fills it and something changed, the answer is «unknown».
+  that changed, within 2 seconds, the rest at the next one; and each command, before it answers. The process that makes a
+  reading (D38) fills too, as soon as the message is in the transcript. Each transcript is read from where it was left; one
+  that fails is counted in `unread`, named in the private file, and tried again. A reader that asks about one session looks
+  at `filled` of that session, and one that asks about the project at `filled_at`. Each one is old only when a transcript of
+  its scope changed after it, longer ago than the limit: a long turn or a quiet project is not a ledger that stopped. When
+  nothing fills it and something changed, the answer is «unknown».
 
   The gate also gives the list when nothing of his is new and the conversation is: `SessionStart` (compacted, opened again,
   cleared) and, for an agent at work whose conversation is compacted in the middle of a turn, the next tool. The number of the
@@ -170,7 +180,10 @@
   | the same signal again | 6 h | 24 h |
   | end of a recorded wait | the one given | 72 h; another one needs a new fact |
   | second reading of what one said (D27) | 24 h | 72 h |
-  | the time a piece waits for a reading; one that failed twice is not waited for | 3 min | 10 min |
+  | one call: its time; how many times it is made by itself (D38) | 30 s; 2 | 60 s; 2 |
+  | calls at once; in an hour; dollars in a day, at list price: of the machine, whatever piece asks | 3; 60; 3 | 6; 240; 10 |
+  | the same message or text tried again by a command | 10 min | 60 min, and never less than 5 |
+  | the whole gate, with its filling (D38) | 4 s | half of the entry |
   | requests shown to a session with each message; words of each phrase | 5; 12 | 10; 20 |
   | deadline of a check of real use | 7 days | 30 days |
   | list of closed orders for the voters | 60 days, 40 orders | 180 days, 80 orders |
@@ -236,18 +249,20 @@
 - D8 **A new control asks whether it acts here.** One list of projects in the configuration of the machine, for the pieces of
   these five changes. A project outside it is judged as before. The list only speaks of what is not proven: once the real test
   of a control is recorded as passed, it acts everywhere and its line in the list means nothing (D14).
-- D17 **Who gives the place, and with what rules.** The program puts each new message last, as one request, so there is
-  always a list. The reader cuts it and moves what has to be moved. «The reader» is here always one call that the program
-  makes by itself (D36): not an agent, nor anybody that a session launches. A message of fewer than twelve words is not read
-  then when nothing is open, nothing is stopped, nothing was closed within the limits of D12 and there is no talk to read. It
-  keeps `read_at` null and goes in the next call, or in that of the closing: it makes nobody wait, and nobody says that it
-  was read. The reader gets the message; the open requests with their ids and phrases; the closed ones of D12, with theirs;
-  every text he got in that session since his message before, without what the session said of them; and these rules.
+- D17 **Who gives the place, and with what rules.** The program adds each new message as one request that moves nothing, and
+  shows it above the list until it is read (D39), so there is always a list. The reader cuts it, and gives it its place and
+  moves what has to be moved. «The reader» is here always one call that the program makes by itself (D36): not an agent, nor
+  anybody that a session launches. A message of fewer than twelve words is not read then when nothing is open, nothing is
+  stopped, nothing was closed within the limits of D12 and there is no talk to read. It keeps `read_at` null and goes in the
+  next call, or in that of the closing, and nobody says that it was read. The reader gets the message; the open requests with
+  their ids and phrases; the closed ones of D12, with theirs; every text he got in that session since his message before,
+  without what the session said of them; and these rules.
 
   It answers with the stretches, only the requests it moves, with the rule and the phrase of each one and which one it goes
-  before; which closed ones it opens; whether the message asks for something to be done, to be told something or nothing;
-  whether it orders to close the session; and which requests each of those texts answers. What it does not name stays as it
-  was, so the size of the list is not the size of the answer:
+  before; which closed ones it opens; whether the message asks for something to be done, to be told something or nothing, and
+  the same of each earlier message whose text it judges (OL21); whether it stops everything or says to go on; whether it
+  orders to close the session; and which requests each of those texts answers. What it does not name stays as it was, so the
+  size of the list is not the size of the answer:
   1. «First this» puts it above the whole list, older firsts included. «First this, then that»: both on top, in that order.
   2. «Before anything else» is rule 1, and besides nothing else begins until he has the answer.
   3. What the first one needs goes before it, although he does not say first.
@@ -269,13 +284,14 @@
 - D19 **What the program checks and what it does not.** The answer names by number only requests that are in the list, open
   or closed, each one once; each phrase is, word for word, in the message or the talk of his that is being read, never of the
   voice, and each move keeps the order of D32. That the reader understood him, no program knows. A second answer about a
-  message that already has its place is refused and says so.
+  message that already has its place is refused and says so; the calls of one brief that did not fit in one are one answer,
+  that is taken whole when the last one comes.
 
   `orders.may_begin(session, piece)` is asked before the first change of the product of a piece, by whoever makes it, also a
   subagent. It refuses while a request above the one of the piece holds the list: he put above what may pass (D32), so a hold
-  only reaches what is below it. While a message is not read it waits for that call itself, up to 20 seconds; then it
-  refuses, within the time of D12, and `orders read` waits for it or makes it again. While `stopped` is set every change of
-  the product is asked, not only the first of a piece, and refused, in the whole supervision. One thing goes on: what git, or
+  only reaches what is below it. It never waits for a reading (D38): a piece of a message not read passes the holds made
+  before it (D39). While `stopped` is set every change of the product is asked, not only the first of a piece, and refused,
+  in the whole supervision, but for what D39 says of a later message that could not be read. One thing goes on: what git, or
   a deployment that holds its lock, has halfway is finished or undone, because leaving it so does harm; nothing new is added
   to it. The commit that ends a merge with no conflict left is part of it. With `stopped`, what publishes (`git push`, and
   the commands of `acceptance.publishing_commands`) and what throws written work away (`git reset --hard`, `git clean`, `git
@@ -313,12 +329,12 @@
   texts (task 4d). There only the first of several reasons is given: this one is joined to it (`with_reason`), and does not
   take the turn of another nor wait for its own.
 
-  When a message arrives it starts its reading, apart, and does not wait. It gives the list: one line for each of the first
-  five requests that need work or an answer, the one that holds always among them, with his words cut; one line for each
-  message not read; and a count of the rest by what they wait for. The rows he has the answer of are still in `orders list`.
-  Rejected: the first five of the whole list, as the first code did: while nobody can accept, five answered ones would hide
-  all the work. The session is asked for nothing: it does not launch the reader. In the middle of a turn the next call of a
-  tool carries it, and if the host does not accept text there, the end of the turn.
+  When a message arrives it starts its reading, apart, and does not wait (D38). It gives the list: first one line for each
+  message not read (D39); then one line for each of the first five requests that need work or an answer, the one that holds
+  always among them, with his words cut; and a count of the rest by what they wait for. The rows he has the answer of are
+  still in `orders list`. Rejected: the first five of the whole list, as the first code did: while nobody can accept, five
+  answered ones would hide all the work. The session is asked for nothing: it does not launch the reader. In the middle of a
+  turn the next call of a tool carries it, and if the host does not accept text there, the end of the turn.
 - D23 **What was answered.** What a session says here is a proposal, and what lifts a control is a reader (D27). With two or
   more requests that need work or an answer, the session says what its text answers: `supervisor-lock orders answering <id>`
   or `--question`. The end of the turn asks once when it is missing or is not the first. What it says goes in no brief: it
@@ -326,10 +342,11 @@
   (`--progress`), after which the first one is still the first. With one, it only writes `said_at`: the same answer is not
   asked for again, and nothing is proven. `told_at` needs two things. A program finds the text: the last one of a turn, in
   the transcript of a session he writes in, after the request; with none, nothing is asked and he has nothing yet. And a
-  reader says that it answers the request: the one of his next message, that gets every text since the one before; one made
-  at the end of the turn when the request holds the list, because that hold ends with it and not with the word of the
-  session; or the one of the closing. When it says no, `said_at` is empty again, `passed_over` goes up and the request needs
-  its answer. It cannot take back a text he already has: it corrects the next one, and the count tells whether this works.
+  reader says that it answers the request: the one of his next message, that gets every text since the one before; one
+  started, apart, at the end of the turn when the request holds the list, because that hold ends with it and not with the
+  word of the session; or the one of the closing, that is refused at once while that text is not read, starts the call and
+  names `orders read`. When it says no, `said_at` is empty again, `passed_over` goes up and the request needs its answer. It
+  cannot take back a text he already has: it corrects the next one, and the count tells whether this works.
 
   **Before closing**, `orders.open_of(session)` is asked by whoever says that a piece is finished, by `closable`, by the archive
   and the deletion of a session and by the release of a supervision. The session is looked for in every ledger of the folder,
@@ -377,7 +394,7 @@
 
   The two are not two costs: the first is the reading of the message itself, and the second goes in that of his next message,
   or of the closing if he writes no more. `orders answered` and `orders take-back` stay as ways to ask: they write `proposed`
-  and make the pending reading. The end of its deadline (D12) raises it, as before.
+  and start the pending reading. The end of its deadline (D12) raises it, as before.
 
   Rejected: to close with the word of the session and review it later, as D2 and D3 said. The review had no caller, and until
   it came the ledger said that nothing was open. Rejected: to ask for two readings before a session can close; it protects
@@ -458,20 +475,21 @@
   forbids; and a list of words that give priority, which would refuse his other ways to say it. So a program does not know
   that a phrase speaks of priority: the line (OL19) shows it to him, always, when it passes one marked first.
 
-  **A hold follows the place.** `holds` stops what is below its row, and nothing above it: so his newer order, that goes
-  above, is worked on at once, and when it has its answer the hold is as before. Rule 5 on the row that holds, or its
-  withdrawal, takes `holds` and the mark of first away for good, with the words that did it. Rejected: that any later message
-  ends a hold, because a remark would do it; and that only an answer ends it, as the text said, because then his last order
-  could not be obeyed.
+  **A hold follows the place.** `holds` stops what is below its row, and nothing above it, nor a delivered message that came
+  after it and is not read (D39): so his newer order, that goes above, is worked on at once, and when it has its answer the
+  hold is as before. Rule 5 on the row that holds, or its withdrawal, takes `holds` and the mark of first away for good, with
+  the words that did it. Rejected: that any later message ends a hold, because a remark would do it; and that only an answer
+  ends it, as the text said, because then his last order could not be obeyed.
 - D33 **Every refusal has its way out.** A test provokes each one and does what its text says (OL23).
 
   | Refusal | What ends it |
   |---------|--------------|
-  | not read | `orders read`, that waits for the call or makes it again; or its time, or its second failure, after which the piece begins |
-  | another request holds the list | a reading that sees its answer, made at the end of the turn that gives it; to name the request that holds, or one above it; his words, that put another above it or lower it (D32) |
-  | everything is stopped | a delivered message of his: one of `go_on_phrases`, whole, by program; with other words, its reading, for which no message is too short while `stopped` |
+  | everything is stopped, and the piece is of a later message whose call has not ended | the end of that call, with an answer or a failure: `orders read` waits for it; or the words of the next row |
+  | the session closes, and the last text he got is not read | `orders read`, that waits for the call that the refusal started; or `orders leave --why` |
+  | another request holds the list | a reading that sees its answer, started at the end of the turn that gives it; `orders read` waits for it; to name the request that holds, or one above it; his words, that put another above it or lower it (D32) |
+  | everything is stopped | a delivered message of his: one of `go_on_phrases`, whole, by program; with other words, its reading, for which no message is too short while `stopped`; if it cannot be read, the work of that message goes ahead (D39) |
   | the piece names a request that is not open | nothing to end: it is told, and it goes ahead without a name |
-  | the session closes with a request without an answer | to give him the answer: the closing itself makes the reading; or `orders leave --why` |
+  | the session closes with a request without an answer | to give him the answer, and its reading; or `orders leave --why` |
   | the ledger cannot be trusted | `orders repair`; or `orders leave`; or his order |
   | the release, over a check or without an answer | the check, the answer, or `--force-close`, as today |
   | a write in the files of the ledger | the command that does it |
@@ -482,11 +500,15 @@
 
   **His order to close.** The archive and the deletion look at his last delivered message in that session and in the one that
   archives it. There is no refusal in three cases: it is one of `closing_commands` or has one of `closing_words` (D37); with
-  other words, its reading says that it orders to close; or it could not be read. Then the program does `leave` with that
-  message as the reason and prints what stays open. In the third a session may close that he did not order to close: it loses
-  nothing from the list, and the opposite would disobey him because a model did not answer. The words are looked for loosely
-  on purpose: when they mean something else, a session is closed and its requests are still in the list, which is less harm
-  than disobeying him. Rejected: to refuse the first time and ask him to say it again.
+  other words, its reading says that it orders to close; or it could not be read. In the three the program does `leave` with
+  that message as the reason and prints what stays open. While that call has not ended, and there is no word of the list, the
+  closing is refused at once and names `orders read`: the session runs it, that takes seconds and never more than two calls,
+  and archives in the same turn. He does not repeat anything. Rejected: to obey as if it could not be read, because then any
+  session closes with everything open in the seconds after any message. When it could not be read, a session may close that
+  he did not order to close: it loses nothing from the list, and the opposite would disobey him because a model did not
+  answer. The words are looked for loosely on purpose: when they mean something else, a session is closed and its requests
+  are still in the list, which is less harm than disobeying him. Rejected: to refuse the first time and ask him to say it
+  again.
 
   Rejected in general: a limit of times after which each refusal gives way. It would let the author wait.
 - D34 **The list says what is missing.** `missing` is worked out in each filling, from what is installed: `acceptor`, if no
@@ -523,14 +545,14 @@
   has that text and those options, word by word, and the result is one of them, it is his word and needs no reading. It is
   not a way to ask him more: no refusal sends a session there, and the rules of when he is asked are as they were.
 
-  *By a call:* the meaning of a message, and whether a text answers. `orders_gate` starts it when the message arrives; the
-  gate, the end of the turn of a request that holds, and the closing make the ones that are missing. It is F8: the binary
-  whose path the installer wrote, an empty folder, an environment made again with only what the call needs, fixed
-  instructions that are installed with the toolkit and whose digest is kept, no tool, no other instructions of the machine,
-  no transcript, and an answer with a fixed form. The model is the smallest of its family (`reader_model`, from a list in the
-  program that sessions cannot change). The ledger keeps of each one the model, the digests of the instructions, the brief
-  and the answer, when, how long and its cost. No command and no function takes an answer from outside: `orders place` is no
-  longer there.
+  *By a call:* the meaning of a message, and whether a text answers. always in a process apart (D38), that `orders_gate`
+  starts when the message arrives, at the end of the turn of a request that holds, at a closing with a text not read, and
+  whenever a filling finds a message with no reading and none under way. It is F8, with the variable of F9: the binary whose
+  path the installer wrote, an empty folder, an environment made again with only what the call needs, fixed instructions that
+  are installed with the toolkit and whose digest is kept, no tool, no other instructions of the machine, no transcript, and
+  an answer with a fixed form. The model is the smallest of its family (`reader_model`, from a list in the program that
+  sessions cannot change). The ledger keeps of each one the model, the digests of the instructions, the brief and the answer,
+  when, how long and its cost. No command and no function takes an answer from outside: `orders place` is no longer there.
 
   *By an agent:* only what needs to look at the product (D28).
 
@@ -543,7 +565,7 @@
   **What it costs.** One call for each message that is no phrase of D37, none for a question besides, one for a closing with
   a text not read. With the figure of F8 and the longest list in use, below one cent for each message; that is a sum of ours,
   not measured, and the listing shows the real one. If another control of the machine holds the use of the plan, no call is
-  made.
+  made. The limits are in D12.
 
   Rejected: an agent launched by the session, that was the text before: the one judged chose the kind, the model and the
   moment, had to copy the brief, and could just not launch it. Rejected: no model at all, with a list of words for each rule:
@@ -556,6 +578,7 @@
   | List | Installed value (the English half is the same in Spanish) | Compared |
   |------|----------------------------------------------------------|----------|
   | `go_on_phrases` | sigue, continúa, adelante, prosigue, puedes seguir, dale; go on, continue, carry on, keep going, go ahead | the whole message |
+  | `stop_phrases` | para todo, páralo todo, detén todo, deja todo parado, para todas las sesiones; stop everything, stop all work, halt everything, stop all sessions | in the message, with no «no», «not», «don't» nor «without» in the three words before (nor «sin») |
   | `thanks_phrases` | gracias, muchas gracias, perfecto gracias, vale gracias, hasta luego, hasta mañana; thanks, thank you, thanks a lot, bye | the whole message |
   | `closing_commands` | the command of this toolkit that closes a session, and those of the application that end or archive one | the command |
   | `closing_words` | cierra, ciérrala, cerrar, archiva, archívala, archivar; close, archive, wrap up | a word in the message, with «sesión», «session» or nothing else in it |
@@ -563,11 +586,92 @@
   | `publishing_commands` | `git push`, `gh pr merge`, `gh release`, `gh workflow run`, `npm publish`, `docker push`, and a program or script whose name has deploy, publish or release | the parsed command |
   | `texts_against_the_order` | the two forms of D26 | in the installed texts |
 
-  Compared without capitals, accents nor signs. «Please», «ok» and «vale» before or after a phrase are left out. The code had
-  a value for the first list only, and it was used when the configuration gave none. A test runs each control with the
-  configuration as it is installed. If the file is not there, the listing says which ones are not looked at; `closing_words`
-  does not need it, because of the third case of D33. Rejected: that the configuration replaces the value, because an empty
-  one turned the control off without a word.
+  Compared without capitals, accents nor signs, and without the blocks that the application marks as pasted. A stop by a
+  phrase stands until a later word of his, or until the reading of that same message says that it does not stop everything.
+  «Please», «ok» and «vale» before or after a phrase are left out. The code had a value for the first list only, and it was
+  used when the configuration gave none. A test runs each control with the configuration as it is installed. If the file is
+  not there, the listing says which ones are not looked at; `closing_words` does not need it, because of the third case of
+  D33. Rejected: that the configuration replaces the value, because an empty one turned the control off without a word.
+- D38 **No hook waits for a model.** A hook that waits longer than its entry is cancelled and lets the tool through (F10):
+  the wait turned off what it was waiting for, and the two controls beside it.
+
+  *The reading, apart.* The hook writes a job and starts a process of its own, in another session of the system and with
+  nothing of the hook open, and goes on. That process does two things side by side. It fills the ledger as soon as the
+  message is in the transcript, so a phrase of D37 acts in the whole supervision without waiting for a tool or for the
+  answer. And it makes the call, with its limit; at the limit it ends the call with everything it started, and makes it once
+  more. It takes the answer to the ledger itself, under the lock, when the message is known to be his (D40); if it is not
+  known yet, the next filling does.
+
+  *A job has an end that does not depend on its process.* It keeps when it began. Past the time of its two calls and ten
+  seconds, whoever looks at it takes it as failed. The jobs are private, in `~/.claude/state/orders/readings/`, where the
+  gate lets no session write, and go away when they are taken or thrown away.
+
+  *What the hook does in its time.* First it reads what is recorded: what is stopped, what holds, what is open. Then, with
+  what is left of 4 seconds, it takes the lock (1 second at most), brings the finished answers in and fills (2 seconds). Out
+  of time, it decides with what is recorded and says since when the list is old. It goes before the other two controls of its
+  entry, and leaves them more than half of it. A test reads the installed entries and adds the times. Rejected: a longer
+  limit for those entries, because each tool of each session would wait, and a slow day would pass it again.
+
+  *Limits.* Those of D12, counted in one file for the machine. Past one of them no call is made: the message is «not read»,
+  with the hour when it can be, and those that wait go together in the next one. `orders read` starts the call or joins the
+  one under way, waits outside any hook, prints what was read, and takes no answer. For the same message or text it makes
+  another call only after its period, so a session in a loop does not use up the hour.
+- D39 **What is not read goes in front.** The row of a new message is the last of `requests[]`, and no row moves, because
+  nobody knows yet what it says. But it is shown above the list, the newest one first: «not read, may go first», with his
+  words, and if its call is under way, failed or could not be made. It is not «the first» of D3, and does not hold.
+
+  A piece names it by its number, like any other. `may_begin` lets that piece through when the message is delivered and came
+  after the one that holds; it counts it, the listing puts the piece beside his words, and the line tells him. Everything
+  else is as before: the older requests are still held. When the message is read, its requests go to their places by D32, and
+  the piece is asked again at its next change, as if it had not begun.
+
+  Under `stopped` it is narrower, because that is the strongest thing he can say. While the call is under way the piece is
+  refused: one minute at most, with the values installed. When it failed twice or could not be made, the piece of that
+  message goes ahead, and only that one: he wrote it after he stopped everything, and a model that does not answer cannot be
+  the reason to refuse it. The message that stops everything passes its own stop only if it has more than the phrase and its
+  reading failed. A push or a deployment of that piece goes with it.
+
+  Rejected: to put it on top as a request, that would move what he marked first without a word of his; to hold everything
+  until it is read, that stops every session when there is no network; and to leave it last, as the text did, that refused
+  his newest order because a call had failed.
+- D40 **One reading for each message.** `message-triage` also asks a small model about each message of his. Two calls would
+  cost twice, cut the message in two ways and disagree. So there is one.
+
+  *Who owns it.* `global/scripts/lib/supervisor/reading.py`, of the module `supervision`: the job, the process, the
+  environment, the call, the limits and the message it belongs to. The ledger and any other piece are its callers, and none
+  calls a model for a message by itself. It names no caller.
+
+  *What the ledger asks, always.* The answer of D17 and nothing else: the stretches with their marks, the moves with rule and
+  phrase, the closed ones it opens, what the message asks for, whether it stops everything or says to go on, whether it
+  orders to close, and which requests each text answers. With the experiment off or gone, that is the whole form, and the
+  calls are those of OL30: none for a phrase, none with nothing to compare.
+
+  *What the other one adds, when it is on.* A module that is installed can leave one file in
+  `~/.claude/toolkit/reading-questions/<piece>.json`: its instructions, the form of its answer, which facts of a closed list
+  it needs (his last messages, the last text he got) and the key of its own configuration that turns it on. Then its
+  questions go in the same call, under its own name: the kind of the message, whether it only goes on with something open,
+  and the stretches that ask, that it takes from the ledger and does not ask twice. It can also ask for the call when the
+  ledger would make none. Off, damaged or without its configuration, the file is not looked at; the installer takes it away
+  with its module. Each part is checked by itself, and one that is wrong does not spoil the other. If the call with both
+  fails, the second try is with the questions of the ledger alone.
+
+  *Its further calls* (the stronger model that confirms, the comparison of a version) are its own, by the same program and in
+  the same limits, and are not made past three quarters of any of them: the experiment never takes a reading from the ledger.
+  The ledger does not look at the kind; that piece reads the ledger and does not write in it. If they differ (it says talk,
+  and here something is asked for), the request stays open: the strictest one stands.
+
+  *Whose message it is.* At the arrival nobody knows it (F9). The reading is kept with the session, the identifier, the
+  moment and the digest of the text, and is worth nothing until a record of the transcript takes it: the one with that
+  identifier, when the hook had not seen it before; or, for a message in the middle of a turn, the queued one with that text
+  and that moment. If its origin is his, the answer is taken with the id of the record, that is the one of D13 and the one
+  the other piece gets. With another origin, or without a record when the next turn ends, it is thrown away and counted. A
+  prompt that opens with a known mark of the application is not read. Nothing is lost by waiting: before that record that
+  session had no tool to hold. If the hook did not run, the filling that sees the message starts its reading.
+
+  *The two branches.* The code of that call is today in the other branch (`message_triage/judge.py`), with waits inside its
+  hooks. The first of the two to be integrated goes in as it is; whoever integrates the second one does task 4h. Rejected:
+  that the ledger uses the module of the experiment, that can be taken out; and that the experiment asks the ledger for its
+  place, because it has to work without it.
 
 ## Reuse
 
@@ -609,8 +713,16 @@
   close, or help to close a question. It can also ask him in a dialog in a way that favours one answer: what counts with no
   reading is only the text of the program. And it launches the acceptor, so it can launch another when the first says no:
   each one is counted, and the listing shows them.
-- A call that fails twice is not waited for, so with no network or no use left his «first this» stays last, seen and marked
-  «not read», and the work goes on without it. The other choice was to stop every session.
+- With no network or no use left nobody cuts his messages nor knows which one goes first: each one is above the list, as it
+  came, and its work passes the holds of before. The session chooses among them. What a message says of the others (leave
+  that, it is still not right) is not done until it is read.
+- To stop everything in words that no list has acts when it is read, some seconds later as a rule; if it cannot be read, it
+  does not act, and the list shows his words above everything. The opposite, a phrase of the list that meant something else,
+  stops until its reading or one word of his.
+- A session can name a message not read for another work, and pass a hold with it while calls fail. It is counted and shown
+  beside his words, and ends when it is read.
+- `message-triage` is an experiment. While it is on, its questions share the call, and could make the answers of the ledger
+  worse: 18e measures the form with them and without them, and with worse answers it makes its own call or stays out.
 - `orders leave` lets a session close with nothing read. It needs no permission: it leaves the request open, held by nobody
   and raised at once.
 - Until `independent-acceptance` is installed nothing that he asks to be done can be closed. The list grows, and says why (D34).
@@ -626,8 +738,8 @@
   program does with them; an independent judge orders the same sequences, without seeing what is expected, at the acceptance.
 - Whether a text answered the first request is known when a reader reads it, usually with his next message: later than the
   text. The judge reads a whole call.
-- A piece may wait for the reading of a message, a few seconds as a rule and never more than its time. A piece already begun
-  does not, unless he stops everything.
+- A piece can begin in the seconds between his message and its reading, although that message puts another one first. It is
+  told so once; the order acts from the reading on.
 - A right order does not make a good answer: a «why» badly explained is for the acceptor.
 - The assistant of the call decides what it delivers and what it says by itself. The ledger finds what it left out; it does not
   change what it says.

@@ -527,9 +527,10 @@ see the standing orders that reach it.
 
 ### Requirement: OL15 Each request has a place, given by his words
 Each thing he asks for and is open SHALL have one place in the list of its supervision, and SHALL keep the phrase of his
-that gave it. The program SHALL put a new message last, as one, until it is read. Only a reading (OL29) SHALL cut it and
-move requests, with a rule and a phrase of that message; what it does not name keeps its order. The program SHALL refuse a
-phrase that is not there and a move without its rule. A request that holds the list SHALL hold only what is below it.
+that gave it. Until it is read, a new message SHALL be one request that moves nothing (OL33). Only a reading (OL29) SHALL
+cut it and move requests, with a rule and a phrase of that message; what it does not name keeps its order. The program
+SHALL refuse a phrase that is not there and a move without its rule. A request that holds the list SHALL hold only what is
+below it.
 
 #### Scenario: Something goes first
 - **GIVEN** three open requests, and a message that asks for a new thing to be done first
@@ -568,8 +569,8 @@ phrase that is not there and a move without its rule. A request that holds the l
 
 #### Scenario: Without a place
 - **GIVEN** two open requests and a new message that says nothing of its order
-- **WHEN** the ledger is filled
-- **THEN** it is the third, before and after it is read
+- **WHEN** it is read
+- **THEN** it is the third; before it is read it is shown apart, as OL33 says, and the two keep their places
 
 #### Scenario: An invented phrase, or a request that is not there
 - **GIVEN** an answer of the reader with a phrase that is not in the message it read, although he said it in another, or that names a request that is not in the list
@@ -584,7 +585,7 @@ phrase that is not there and a move without its rule. A request that holds the l
 #### Scenario: Nobody reads it
 - **GIVEN** a message whose call failed twice, or could not be made
 - **WHEN** the list is shown
-- **THEN** its request is last, marked «not read» with the reason and his words in sight, and the supervisor is told; the list is never shown as sure
+- **THEN** it is above the list, marked «not read» with the reason and his words, no other request has moved, and the supervisor is told; the list is never shown as sure
 
 #### Scenario: A move that nobody explains
 - **GIVEN** an answer that moves one request with its rule, and another with none
@@ -666,6 +667,7 @@ the work, unless he stops everything or names what to leave.
 - **GIVEN** the same work and a message that says to stop everything
 - **WHEN** it is placed
 - **THEN** no change of the product is let through in that supervision, nor its publication, its deployment or the discarding of what is written; all are still in the list, and only later words of his lift it
+- **AND** with a phrase of the list (OL31) it stops at once, by program, before any reading; in other words, when it is read
 
 #### Scenario: He says to go on
 - **GIVEN** everything stopped and nothing else open, and a message of one word that says to go on, or of a few that say it in another way
@@ -725,15 +727,14 @@ same request.
 
 ### Requirement: OL18 The list is asked before beginning, answering and closing
 With each message, and after a compaction or a restart, any session he writes in, the supervisor's too, SHALL get the
-first of its list that need work or an answer, and count the others. What it tells him SHALL answer the first of them or a
-direct question; a later one that begins before it SHALL be named and counted. While a message is not read, both SHALL
-wait for its reading, in its time. A closing SHALL show what is open. A reading, not the session, SHALL say whether the
-text answered.
+first of its list that need work or an answer, and count the others. What it tells him SHALL answer the first of them, a
+message not read (OL33) or a direct question; a later one that begins before it SHALL be named and counted. Neither SHALL
+wait for a reading. A closing SHALL show what is open. A reading, not the session, SHALL say whether the text answered.
 
 #### Scenario: Not read yet
 - **GIVEN** two open requests and a message that has just come and says that something goes first
 - **WHEN** the session goes to answer, or to begin a piece, before the reader has answered
-- **THEN** the list shows the message as not read, with his words, and asks for no order; the piece waits for the reader, and a direct question does not
+- **THEN** the list shows the message above the two, as not read and with his words, and says that it may go first; a piece for it begins at once, and one for another is told so once and is held only by what was already recorded
 
 #### Scenario: He speaks to the supervisor
 - **GIVEN** a supervisor with two open requests that gets a message of his
@@ -967,7 +968,8 @@ itself SHALL refuse nothing but a closing.
 #### Scenario: He closes the session
 - **GIVEN** a session with an open request, and his last message there, or to who archives it, that orders to close it
 - **WHEN** the session is archived
-- **THEN** it is not refused, not even once: neither when it is a command or has one of the words of the list, nor when it says it in others and its reading says that it orders it, nor when that message could not be read; the request is open in the list of the project with who had it, and he is told which ones stay open
+- **THEN** with a command or a word of the list it is not refused, not even once; said in others, the session waits for its reading with `orders read` and archives in that same turn, and he repeats nothing; when that message could not be read, it is not refused
+- **AND** the request is open in the list of the project with who had it, and he is told which ones stay open
 
 #### Scenario: He gives thanks
 - **GIVEN** a session with nothing open, and a message that only gives thanks or says goodbye
@@ -1008,6 +1010,11 @@ itself SHALL refuse nothing but a closing.
 - **GIVEN** the list of the refusals that this change can give
 - **WHEN** each one is provoked and what its text says is done
 - **THEN** the same act goes ahead, with no other step
+
+#### Scenario: The text that he got is not read
+- **GIVEN** a session whose last text for him answers its request, and no reading of that text yet
+- **WHEN** it is archived
+- **THEN** it is refused at once, the reading is started apart, and the refusal names the command that waits for it; when that command ends the archive goes ahead, if the text answered
 
 ### Requirement: OL24 The list claims only what somebody can do today
 While nothing installed can record the verdict of an acceptor, no text of the toolkit SHALL say that a request is accepted
@@ -1172,7 +1179,7 @@ name only what it changes, and the program SHALL look for each quotation in his 
 #### Scenario: He writes and the session does nothing
 - **GIVEN** three open requests, and a message that puts another thing first
 - **WHEN** it arrives, and the session launches no agent and runs no command
-- **THEN** it is read and in its place; before the first change of a piece the gate waits for that call, within its time
+- **THEN** it is read and in its place, with nothing done by the session and no control waiting for it (OL32)
 
 #### Scenario: The session argues its case
 - **GIVEN** a session that proposes a request as answered with a long reason, and names other requests as the ones it answers
@@ -1197,13 +1204,13 @@ name only what it changes, and the program SHALL look for each quotation in his 
 #### Scenario: The call fails
 - **GIVEN** no network, no use left in the plan, or another control that holds that use
 - **WHEN** a message arrives
-- **THEN** it is tried once more, it stays last and «not read» with the reason, the work goes on without waiting for the whole time, and it is read with the next message or with `orders read`
+- **THEN** it is tried once more, it stays «not read» with the reason, above the list (OL33), the work goes on, and it is read with the next message or with `orders read`
 
 ### Requirement: OL30 What a program can decide costs no reading
 The program SHALL decide without a call whether a whole message is one of the phrases of a list, whether a quotation is
 his, whether a text was given to him after the request, and what he chose in a dialog of the program. A message SHALL cost
-at most one call, save what does not fit in it or is tried again, and a question none of its own once he writes again. The
-listing SHALL say how many calls there were, and their cost.
+at most one call, save what does not fit in it, is tried again or another piece asks besides (OL34), and a question none
+of its own once he writes again. The listing SHALL say how many calls there were, and their cost.
 
 #### Scenario: From the question to its end
 - **GIVEN** an open request, a question of his, its answer, and a new message of his
@@ -1226,14 +1233,14 @@ listing SHALL say how many calls there were, and their cost.
 - **THEN** no call is made, and it is refused because he has nothing yet
 
 ### Requirement: OL31 The lists of words come with a value
-Each list of words that a control looks for (to go on, to give thanks, to close, to say that something waits for him, to
-publish, and the sentences that go against his order) SHALL be installed with a value in the two languages of the toolkit.
-The configuration of the machine SHALL add to it and SHALL NOT empty it. When a list cannot be read, the listing SHALL say
-that this is not looked at, and SHALL NOT say that nothing was found.
+Each list of words that a control looks for (to go on, to stop everything, to give thanks, to close, to say that something
+waits for him, to publish, and the sentences that go against his order) SHALL be installed with a value in the two
+languages of the toolkit. The configuration of the machine SHALL add to it and SHALL NOT empty it. When a list cannot be
+read, the listing SHALL say that this is not looked at, and SHALL NOT say that nothing was found.
 
 #### Scenario: Nothing configured
 - **GIVEN** the configuration as it is installed, with nothing added
-- **WHEN** he types the command that closes the session, writes in a few words to close it, gives thanks, says to go on after a stop, a deployment is tried while everything is stopped, or a text says that it waits for his answer
+- **WHEN** he types the command that closes the session, writes in a few words to close it, gives thanks, says to stop everything, says to go on after a stop, a deployment is tried while everything is stopped, or a text says that it waits for his answer
 - **THEN** each one has its effect, in the two languages
 
 #### Scenario: An empty list in the configuration
@@ -1245,3 +1252,131 @@ that this is not looked at, and SHALL NOT say that nothing was found.
 - **GIVEN** the file of those values damaged or absent
 - **WHEN** the list is shown
 - **THEN** it names what is not looked at; his order to close is still obeyed by its reading, or without it
+
+### Requirement: OL32 No control waits for a model
+No hook SHALL make a reading or wait for one. It SHALL start it apart and decide at once, with what is recorded and what a
+program can tell. It SHALL look at what is recorded before it reads anything new, and SHALL end within half the time that
+its installed entry gives it. A call SHALL have a limit of time, SHALL be made again only once by itself, and SHALL count
+in a limit for each hour. Only a command that a session runs SHALL wait for a reading.
+
+#### Scenario: The call takes longer than the hook
+- **GIVEN** a recorded hold, everything stopped or a session with an open request, and a call that does not answer in a minute
+- **WHEN** a message arrives, a tool is used, the turn ends or the session is archived
+- **THEN** each hook answers within its time and refuses what is recorded as held, stopped or open, as it does with no call under way; none of those acts goes ahead because the host cancelled the hook
+
+#### Scenario: Stop everything, and the call hangs
+- **GIVEN** work under way in two sessions, a message with a phrase of the list to stop everything, and a call that never ends
+- **WHEN** any of the two changes the product, publishes or deploys
+- **THEN** it is refused from the moment the message is in the transcript, without the call; the phrase after a word that denies it stops nothing by program
+
+#### Scenario: A call that never ends
+- **GIVEN** a call that gives nothing back
+- **WHEN** its limit of time passes
+- **THEN** it is ended with everything it started, made once more, and then the message is «not read» with that reason; a reading whose process died is taken as failed after the same time, by whoever looks next
+
+#### Scenario: More messages than the limit
+- **GIVEN** the calls of the hour used
+- **WHEN** another message arrives
+- **THEN** no call is made, it is «not read» with that reason and the hour when it can be, and it goes with the next call, together with the others that wait
+
+#### Scenario: The ledger is busy, or the transcript is long
+- **GIVEN** a recorded hold, another program that keeps the ledger locked, and a transcript that cannot be read in the time of the hook
+- **WHEN** a piece below the hold changes the product
+- **THEN** it is refused within that time with what was recorded, and the text says since when the list is old
+
+#### Scenario: The limits that are installed
+- **GIVEN** the entries of the hooks as they are installed, and the times that the gate gives to each of its steps
+- **WHEN** a test adds the times and compares them with each entry that calls the gate
+- **THEN** it fails if they are more than half of any of them, or if an entry has no limit written
+
+#### Scenario: A session that asks again and again
+- **GIVEN** a session that runs `orders read` in a loop
+- **WHEN** the message, or the text, was already tried a moment ago
+- **THEN** no other call is made for it until its time passes, so a session alone cannot use up the hour
+
+### Requirement: OL33 What is not read goes in front
+A delivered message that is not read SHALL be shown above the list, as «not read, may go first», with his words, and SHALL
+move no request. No hold made before it SHALL refuse the work it asks for. Nothing that he wrote later SHALL be refused
+because its reading failed or could not be made. What was held before SHALL still be held for everything else. Once read,
+it SHALL go to its place, and its work SHALL be asked again there.
+
+#### Scenario: He holds, then puts another first, and every call fails
+- **GIVEN** a request that holds the list, a later message that puts another thing first, and calls that always fail
+- **WHEN** a session begins a piece that names that message, and another begins one that names an older request below the hold
+- **THEN** the first changes the product and the second is refused; the list shows the message above, as not read, and the one that holds in its place
+
+#### Scenario: He stops everything, then asks for something, and it cannot be read
+- **GIVEN** everything stopped, a later message that asks for a thing in words that no list has, and a reading of it that failed twice or could not be made
+- **WHEN** a piece that names that message changes the product, and another piece does
+- **THEN** the first goes ahead, is counted and is told to him in the line; the second is refused, and the refusal says the words that lift the stop
+
+#### Scenario: The same, and its reading is under way
+- **GIVEN** everything stopped and a later message whose call has not ended
+- **WHEN** a piece that names it changes the product
+- **THEN** it is refused at once, with the words that lift the stop and the command that waits for the reading; when the call ends, what he said decides, or it goes ahead if the call failed; that is never later than the limits of its two tries
+
+#### Scenario: Read at last
+- **GIVEN** a piece that passed a hold with a message that was not read
+- **WHEN** the message is read, and its request goes below the one that holds
+- **THEN** its next change is refused as that of any other below it, what it had changed stays, and the line says what was moved
+
+#### Scenario: Named for another work
+- **GIVEN** a session that names a message not read to pass a hold with a piece about another thing
+- **WHEN** it changes the product
+- **THEN** it goes ahead, it is counted as passed without a reading, the listing shows the piece beside his words, and it is asked again when the message is read
+
+#### Scenario: Came before the hold, or was not delivered
+- **GIVEN** a message not read that is older than the one that holds the list, and talk of a call that was not delivered
+- **WHEN** a piece names one of them
+- **THEN** it is held like the rest; both are shown as not read
+
+#### Scenario: Several that nobody read
+- **GIVEN** three messages of his that could not be read
+- **WHEN** the list is shown, and then a call can be made
+- **THEN** the three are above the list, the newest first; one call reads them, in the order he wrote them, and each one goes to its place
+
+### Requirement: OL34 One reading for each message
+In a supervision each message SHALL be read by one call of one program, with one form, one environment and one budget,
+whatever pieces need of it. The questions of the ledger SHALL always be in the form; a piece that is installed and turned
+on MAY add its own, and SHALL get their answers only. Without such a piece the form SHALL be that of the ledger alone. An
+answer SHALL count only once the transcript gives the message as his; until then it SHALL change nothing.
+
+#### Scenario: The experiment is on
+- **GIVEN** `message-triage` installed and turned on, to act or to observe
+- **WHEN** a message of his arrives
+- **THEN** one call is made, with the two sets of questions; the ledger takes its part, that piece takes the other, and the listing counts one call
+
+#### Scenario: The experiment is off, or is gone
+- **GIVEN** that piece turned off, taken out of the machine, or with a configuration that cannot be read
+- **WHEN** a message arrives
+- **THEN** the form, the instructions and the brief are, sign by sign, those of a machine that never had it, and everything of the ledger works; no file of the ledger nor of the call names that piece
+
+#### Scenario: One part is wrong
+- **GIVEN** an answer whose part for the other piece is missing or has not its form, or the opposite
+- **WHEN** the program checks it
+- **THEN** the good part is taken and the other one counts as failed for its owner alone; that of the ledger is made again once, without the questions of the other
+
+#### Scenario: The experiment asks for a second opinion
+- **GIVEN** a message whose kind that piece wants to confirm with another model
+- **WHEN** it makes that call
+- **THEN** it goes through the same program and counts in the same limits, it is not made once three quarters of any of them are used, and nothing of it changes the ledger
+
+#### Scenario: It was not his
+- **GIVEN** a prompt that opens with no mark of the application, that is read when it arrives, and that the transcript then gives as a notice or as of another session
+- **WHEN** the ledger is filled
+- **THEN** the answer is thrown away: no request, no move, no stop; its call is counted
+
+#### Scenario: In the middle of a turn
+- **GIVEN** a message sent while the session works, that arrives with the identifier of the one that opened the turn
+- **WHEN** its answer comes
+- **THEN** it is tied to the record that has its text and its moment, not to the one that opened the turn; if no record has them, it is thrown away and the message, when it is seen, is read as a new one
+
+#### Scenario: The hook did not run
+- **GIVEN** a message of his in the transcript for which no reading was started
+- **WHEN** any filling sees it
+- **THEN** it is started then, apart, and what a program can tell of it acts at once
+
+#### Scenario: Nothing to compare it with, and the experiment on
+- **GIVEN** a short message for which the ledger needs no call (OL30)
+- **WHEN** it arrives with that piece turned on, and with it off
+- **THEN** in the first case one call is made, with the two sets, and the ledger takes its part; in the second none is made
