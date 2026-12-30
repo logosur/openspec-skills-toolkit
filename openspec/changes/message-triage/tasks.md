@@ -52,12 +52,18 @@ happen, or with a throwaway session, a throwaway hook and invented text. Only sh
 - [x] 3.3 Judge: prompt, schema, second model, context (D3, D11). *Check: 2.2*
 - [x] 3.4 Command: `status`, `hydrate`, `show`, `answered`, `reason`, `brief`, `report`, `off`, `on`, `mode`, `purge`, `evaluate` (D4 to D7,
       D14). *Check: 2.3, 2.4, 2.6*
-- [x] 3.5 Hook: message, dialog, skill loaded, first acting call, end of the turn (D4, D8, D9, D12). *Check: 2.5; median of 150 ms or
+- [ ] 3.5 Hook: message, dialog, skill loaded, first acting call, end of the turn (D4, D8, D9, D12). *Check: 2.5; median of 150 ms or
       less for a call that is not held*
+      Open: the 150 ms bar is not met. 40 runs each on a 12-thread machine with load between 10 and 30: interpreter alone
+      45 ms; end of turn of a session with no record 70 ms; edit of a session with no record 275 ms; edit after its order
+      was hydrated 225 ms; a shell that only reads 208 ms (medians). Every call that is not held goes through the switch
+      guard first. To be measured again on an idle machine, and the guard made lighter if it still does not meet it.
 
 ## 4. The bar
 
-- [x] 4.1 An agent that has not seen the prompt writes and labels the invented messages and the pairs (MT18)
+- [ ] 4.1 An agent that has not seen the prompt writes and labels the invented messages and the pairs (MT18)
+      Open: the set exists (198 messages, 38 pairs) and is marked as labelled by somebody else, but nothing shows that
+      whoever wrote it had not seen the prompt. It is to be written again by an agent whose brief is MT18 alone, before 4.2.
 - [ ] 4.2 `message-triage evaluate` with the real models over that set, by hand, not in the suite. *Check: the bar of MT19*
       Open: not run. It makes several hundred real calls, above the cap of this work, and may need more than the default
       `max_usd_per_day`: raise it in the private override, then
