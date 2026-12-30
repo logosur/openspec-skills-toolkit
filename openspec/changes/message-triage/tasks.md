@@ -65,7 +65,7 @@ happen, or with a throwaway session, a throwaway hook and invented text. Only sh
 
 ## 5. Close in the repository
 
-- [ ] 5.1 Row in `README.md`, registered behaviours, `validate-toolkit.py`, `privacy-check.py`
+- [x] 5.1 Row in `README.md`, registered behaviours, `validate-toolkit.py`, `privacy-check.py`
 - [ ] 5.2 The affected suites in the cloud, with none skipped
 
 ## 6. Real use

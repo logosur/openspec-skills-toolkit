@@ -1,0 +1,205 @@
+# The triage of the developer's messages (experimental, off as shipped). See README.md here.
+contract: message-triage
+summary: An order of the developer is told apart from talk and hydrated before anybody acts on it.
+paths:
+- global/hooks/message-triage-hook
+- global/scripts/message-triage
+- global/scripts/lib/message_triage/*.py
+- global/settings/hooks.message-triage.json
+- global/config/message-triage.json
+- global/modules/message-triage.yaml
+- global/contracts/message-triage-hook.yaml
+behaviors:
+- id: MT-OFF-SHIPPED
+  statement: "The module is not a default one, ships off, and off it starts no model and writes nothing."
+  since: fd25dd98 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Shipped::test_the_module_is_not_one_of_the_default_ones_and_ships_off
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Shipped::test_installed_and_off_nothing_starts_and_nothing_is_written
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Shipped::test_the_limit_of_each_hook_entry_is_above_the_longest_wait_it_can_make
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Shipped::test_a_wait_out_of_range_is_brought_into_it
+- id: MT-JUDGE
+  statement: "Each message of a session under the skill is judged by a model started with no tools, hooks or settings; a judge that cannot answer leaves an order and a cause without words."
+  since: 999b2313 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Judged::test_in_time_the_session_gets_the_kind_and_the_stretches_beside_his_words
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Judged::test_a_slow_judge_lets_the_message_go_and_answers_later
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Judged::test_a_judge_that_cannot_answer_leaves_an_order_and_a_cause_without_words
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Judged::test_a_hung_judge_is_ended_with_what_it_started
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Judged::test_no_known_mark_of_the_app_is_judged
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Judged::test_any_other_prompt_is_judged_and_told_as_not_confirmed_as_his
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Judged::test_nothing_happens_outside_the_skill_or_in_a_subagent_or_a_headless_run
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Judged::test_a_command_of_a_skill_is_judged_by_the_text_behind_it
+  - scripts/toolkit/tests/pieces/test_message_triage.py::TheCall::test_what_a_model_is_started_with
+  - scripts/toolkit/tests/pieces/test_message_triage.py::TheCall::test_the_judge_does_not_judge_itself
+- id: MT-TALK-TWICE
+  statement: "Talk, a doubt and going on need the second model; a disagreement is an order."
+  since: 999b2313 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Chain::test_talk_needs_both_models_and_says_to_start_no_work
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Chain::test_a_disagreement_is_an_order
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Chain::test_a_doubt_of_the_small_model_is_not_cleared_by_one_yes
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Chain::test_a_short_order_is_direct_and_needs_one_model
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Chain::test_a_note_to_keep_is_direct
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Chain::test_a_stretch_that_is_not_in_the_message_is_dropped
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Chain::test_the_judge_gets_the_conversation_as_data
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Chain::test_the_first_message_of_a_session_goes_alone
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Chain::test_an_image_alone_is_an_order_and_asks_no_model
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Chain::test_go_on_with_nothing_accepted_is_an_order_and_asks_no_model
+  - scripts/toolkit/tests/pieces/test_message_triage.py::GoingOn::test_the_closed_list_needs_no_model
+  - scripts/toolkit/tests/pieces/test_message_triage.py::GoingOn::test_a_yes_is_left_to_the_two_models
+  - scripts/toolkit/tests/pieces/test_message_triage.py::GoingOn::test_one_cheap_yes_is_not_enough_to_go_on
+- id: MT-BOUNDS
+  statement: "Past the bound of the day, in a reserve episode or with three judges at work no model is called."
+  since: 999b2313 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Bounds::test_past_the_bound_of_the_day_no_model_is_called_and_it_is_said_once
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Bounds::test_in_an_episode_of_the_reserve_provider_nothing_goes_to_the_plan
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Bounds::test_at_most_three_judges_at_once
+- id: MT-VERSION
+  statement: "A hydrated version is accepted only with checked requirements that quote his words and leave none out."
+  since: 90f40931 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Versions::test_a_small_order_takes_one_requirement_and_its_check
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Versions::test_a_requirement_without_a_check_is_refused_and_named
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Versions::test_a_request_left_out_is_refused_and_shown
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Versions::test_words_he_did_not_say_are_refused
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Versions::test_a_word_heard_wrong_is_named_as_a_doubt
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Versions::test_a_change_of_openspec_has_to_exist
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Versions::test_with_no_model_at_all_a_complete_version_is_accepted_as_not_compared
+- id: MT-COMPARE
+  statement: "Another model compares the version with his words; a difference is shown and his words win."
+  since: 90f40931 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Comparison::test_a_difference_shows_both_stretches_and_that_his_words_win
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Comparison::test_an_addition_is_listed_and_a_faithful_version_is_not_questioned
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Comparison::test_an_answer_goes_to_the_strong_model_and_what_stays_different_is_listed
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Comparison::test_at_most_five_calls_for_one_message
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Comparison::test_to_give_the_order_to_another_session_the_words_and_the_version_come_together
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Shown::test_by_voice_it_asks_for_up_to_three_lines_without_waiting
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Shown::test_by_voice_with_a_reason_asks_for_the_same
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Shown::test_typed_asks_for_none_and_never_is_never_and_always_is_always
+- id: MT-HOLD
+  statement: "The first change for an order waits for its version or one written reason."
+  since: 65557d06 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Holds::test_straight_to_the_code_is_denied_each_time
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Holds::test_the_version_opens_it
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Holds::test_a_reason_opens_it_with_everything_down
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Holds::test_a_file_in_the_scratch_folder_counts_the_same
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Holds::test_one_reason_for_one_order
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Holds::test_what_counts_as_an_acting_call
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Holds::test_looking_first_and_the_paths_that_are_not_the_product_pass
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Holds::test_subagents_launched_after_the_order_are_held_and_the_others_are_not
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Holds::test_it_waits_for_a_judge_that_is_still_working
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Holds::test_left_from_the_turn_before_it_is_asked_at_the_next_change
+- id: MT-NEVER-HELD
+  statement: "Observe mode, a damaged state, a broken library, a delivery under way and an order that arrives in the middle of a turn hold nothing."
+  since: 65557d06 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::NeverHeld::test_an_order_that_arrives_in_the_middle_of_a_turn_denies_nothing
+  - scripts/toolkit/tests/pieces/test_message_triage.py::NeverHeld::test_merge_push_and_deploy_and_a_repository_in_the_middle_of_one
+  - scripts/toolkit/tests/pieces/test_message_triage.py::NeverHeld::test_a_damaged_record_an_unwritable_state_and_a_broken_library_hold_nothing
+  - scripts/toolkit/tests/pieces/test_message_triage.py::NeverHeld::test_observe_and_a_model_without_a_measure_tell_and_hold_nothing
+- id: MT-END-ONCE
+  statement: "The end of the turn asks once for every order without a version or a reason."
+  since: 65557d06 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Ending::test_an_end_with_words_is_held_once_and_names_every_order
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Ending::test_it_waits_for_the_second_model_before_it_lets_go
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Ending::test_a_reason_that_takes_it_back_or_says_it_was_talk_lets_it_end
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Ending::test_talk_holds_nothing
+- id: MT-SOURCE
+  statement: "Only a message the transcript gives as typed or spoken by him holds; answers of dialogs count."
+  since: 65557d06 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Senders::test_another_origin_is_dropped_and_the_session_told
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Senders::test_his_message_that_begins_with_a_mark_is_judged_at_the_first_acting_call
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Senders::test_with_no_record_or_no_origin_nothing_is_held
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Senders::test_a_message_in_the_middle_is_found_by_its_text_and_a_different_text_is_not
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Dialogs::test_an_answer_is_judged_with_its_question_and_asked_for_at_the_end
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Dialogs::test_a_dismissed_dialog_records_nothing
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Dialogs::test_the_message_that_loads_the_skill_is_judged_when_it_is_loaded
+- id: MT-VOTE
+  statement: "Feature or fix is what he said or what agents with the fixed brief voted; a voter that was told more, and agents launched after the count, count for nothing."
+  since: 2d4c40c0 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Votes::test_the_brief_is_fixed_and_the_same_when_asked_again
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Votes::test_two_against_one_is_accepted_with_the_agents_that_voted
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Votes::test_votes_that_nobody_cast_leave_it_a_feature_by_default
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Votes::test_a_brief_with_one_sentence_more_counts_for_nothing
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Votes::test_a_voter_that_was_sent_a_second_message_counts_for_nothing
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Votes::test_agents_launched_until_it_comes_out_do_not_count
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Votes::test_the_vote_and_the_proposal_of_the_judge_are_compared
+  - scripts/toolkit/tests/pieces/test_message_triage.py::RoleWords::test_he_said_it_and_no_vote_is_asked
+  - scripts/toolkit/tests/pieces/test_message_triage.py::RoleWords::test_words_that_the_transcript_does_not_give_as_his_say_nothing
+  - scripts/toolkit/tests/pieces/test_message_triage.py::RoleWords::test_quoting_the_order_itself_is_refused
+  - scripts/toolkit/tests/pieces/test_message_triage.py::RoleWords::test_a_no_cut_out_is_refused
+  - scripts/toolkit/tests/pieces/test_message_triage.py::RoleWords::test_a_question_and_a_pasted_block_say_nothing
+  - scripts/toolkit/tests/pieces/test_message_triage.py::RoleWords::test_words_of_another_order_are_refused_and_of_a_later_talk_count
+  - scripts/toolkit/tests/pieces/test_message_triage.py::RoleWords::test_by_voice_it_counts
+- id: MT-PRODUCT-VOTE
+  statement: "A product change under an order without a named change or a vote holds the end of the turn once."
+  since: 2d4c40c0 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::ProductChanged::test_under_a_reason_the_end_is_held_once_and_the_order_is_listed
+  - scripts/toolkit/tests/pieces/test_message_triage.py::ProductChanged::test_the_vote_that_comes_after_the_hold_lets_it_end
+  - scripts/toolkit/tests/pieces/test_message_triage.py::ProductChanged::test_a_named_change_or_a_vote_or_no_product_file_hold_nothing
+  - scripts/toolkit/tests/pieces/test_message_triage.py::ProductChanged::test_an_order_added_in_the_middle_is_held_for_itself
+  - scripts/toolkit/tests/pieces/test_message_triage.py::ProductChanged::test_a_reason_that_changes_nothing_asks_no_vote
+- id: MT-LEDGER
+  statement: "The open requests of a ledger go to the judge, and a ledger that fails changes nothing."
+  since: 2d4c40c0 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Ledger::test_the_open_requests_go_to_the_judge_and_the_record_takes_the_identifier
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Ledger::test_a_ledger_that_fails_or_hangs_changes_nothing
+- id: MT-SWITCH
+  statement: "Only his typed order or a terminal of his switches it; a session cannot run the switch or write its state, and a command that only mentions it is not held."
+  since: 696274b1 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Switch::test_the_order_that_holds_a_session_does_not_turn_it_off
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Switch::test_words_that_are_not_his_order_are_refused
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Switch::test_another_action_is_refused
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Switch::test_he_orders_it_and_nothing_is_judged_or_held_from_the_next_event
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Switch::test_a_judge_at_work_leaves_nothing_behind
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Switch::test_on_mode_and_purge_with_their_sentences
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Switch::test_without_its_session_variables_and_detached_it_is_refused
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Switch::test_a_terminal_of_his_needs_no_sentence_and_a_session_is_never_one
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Switch::test_a_sentence_of_another_session_orders_nothing_here
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Switch::test_a_quoted_action_is_denied_too
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Switch::test_the_switch_run_through_a_wrapper_is_denied
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Switch::test_a_command_that_only_mentions_the_switch_is_not_held
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Switch::test_his_own_override_is_edited_when_he_asks_for_it_and_the_records_never
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Switch::test_the_hook_denies_the_switch_from_the_app_terminal_and_writing_its_files
+- id: MT-RECORDS
+  statement: "His words stay in private files of 30 days, and what cannot be read is said by the status or the report."
+  since: 696274b1 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Records::test_his_words_are_only_in_private_records
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Records::test_a_record_of_31_days_ago_goes_with_the_next_write
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Records::test_the_report_has_what_happened_by_day
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Records::test_a_damaged_record_lets_everything_pass_and_the_report_says_it
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Records::test_a_count_of_the_day_that_cannot_be_read_calls_no_model_and_says_so
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Records::test_the_status_says_that_a_configuration_or_a_measure_cannot_be_read
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Records::test_past_its_date_the_status_says_to_try_without_it
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Records::test_the_status_says_why_a_model_without_a_measure_only_watches
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Records::test_a_paused_project_is_judged_like_any_other
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Records::test_talk_that_was_not_typed_is_not_given_to_the_judge
+- id: MT-REMOVABLE
+  statement: "No file of another piece names it, and taken out the home is as one that never had it."
+  since: 696274b1 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::TakenOut::test_no_file_of_another_piece_names_it
+  - scripts/toolkit/tests/pieces/test_message_triage.py::TakenOut::test_taken_out_the_home_is_as_one_that_never_had_it
+- id: MT-MEASURED
+  statement: "Act holds only for models and texts that met the bar in three runs over a set labelled by somebody else."
+  since: 993f63fd 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Evaluation::test_a_set_that_meets_the_bar_in_three_runs_lets_it_act
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Evaluation::test_the_set_of_the_repository_can_measure
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Evaluation::test_fewer_than_three_runs_measure_nothing
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Evaluation::test_one_order_taken_for_talk_fails_and_is_named
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Evaluation::test_a_planted_change_not_seen_fails
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Evaluation::test_labels_of_the_author_or_too_few_of_a_kind_are_refused
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Evaluation::test_his_real_messages_are_judged_and_stay_in_the_private_state
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Evaluation::test_it_stops_at_the_bound_of_the_day_and_does_not_pass
