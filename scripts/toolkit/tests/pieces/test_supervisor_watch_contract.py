@@ -403,7 +403,7 @@ class CloserTest(WatchBase):
 LIBRARY = os.path.join(os.path.dirname(tsl.ENTRY), 'lib')
 BOOTSTRAP = """import runpy, sys
 load = runpy.run_path({entry!r}, run_name='loaded')['_module']   # the package the command will run
-census, conditions, machine_queue = load('census'), load('conditions'), load('machine_queue')
+census, conditions, machine_queue, providers = load('census'), load('conditions'), load('machine_queue'), load('providers')
 def failing(*args, **kwargs):
     raise {error}('words of a conversation')
 calls = []
@@ -674,3 +674,68 @@ class OneClockTest(tsl.unittest.TestCase):
                 wakes.append((minute, chosen))
             marks.update(dict.fromkeys(chosen, minute * 60))
         self.assertEqual(wakes, [(120, ['a', 'b', 'c']), (240, ['a', 'b', 'c']), (360, ['a', 'b', 'c'])])
+
+
+class UnwritableTest(WatchBase):
+    """The whole state folder refuses every write, as a disk mounted read-only does."""
+
+    def setUp(self):
+        super().setUp()
+        self.take_lock()
+        self.session('local_sup', [said(10)])
+
+    def seal(self):
+        paths = [self.state] + [os.path.join(top, name) for top, dirs, files in os.walk(self.state) for name in dirs + files]
+        for path in paths:
+            mode = os.stat(path).st_mode
+            os.chmod(path, mode & ~0o222)
+            self.addCleanup(os.chmod, path, mode)
+
+    def guard(self, timeout='1.5'):
+        return self.watch('--exclude', 'local_box', '--waiting-after', '10', '--away-after', '600', guard=True,
+                          timeout=timeout)
+
+    def test_a_timeout_over_the_delay_prints_after_the_delay_and_names_the_failure(self):
+        self.session('local_w', [typed(900), called(800, 'AskUserQuestion')])
+        self.seal()
+        self.env['SUPERVISOR_UNWRITABLE_DELAY_S'] = '3'
+        started = time.monotonic()
+        got = self.guard(timeout='30')
+        self.assertGreaterEqual(time.monotonic() - started, 3)
+        self.assertLess(time.monotonic() - started, 25)
+        self.assertTrue([line for line in got if line.startswith('WAITING local_w ')], got)
+        self.assertIn('WATCHFAIL runner PermissionError', got)
+
+    def test_a_timeout_under_the_delay_prints_instead_of_timing_out(self):
+        self.session('local_w', [typed(900), called(800, 'AskUserQuestion')])
+        self.seal()
+        got = self.guard()
+        self.assertTrue([line for line in got if line.startswith('WAITING local_w ')], got)
+        self.assertNotIn('TIMEOUT 1.5s', got)
+
+    def test_a_session_cut_by_the_limit_is_still_told(self):
+        self.session('local_a', [typed(900), limit_cut(300)])
+        self.env['SUPERVISOR_USAGE'] = 'yes'
+        self.seal()
+        got = self.guard()
+        self.assertTrue([line for line in got if line.startswith('CUT local_a ')], got)
+
+
+class FailedSaveTest(WatchBase):
+    """The memory stops being writable between the start of the wait and the print."""
+
+    def test_the_line_is_out_the_exit_is_clean_and_the_failure_is_written_down(self):
+        self.take_lock()
+        self.session('local_sup', [said(10)])
+        self.session('local_w', [typed(900), said(800)])
+        announced = os.path.join(self.state, 'announced')
+
+        def seal():
+            os.makedirs(announced, exist_ok=True)
+            os.chmod(announced, 0o500)
+            self.addCleanup(os.chmod, announced, 0o700)
+            self.session('local_w', [typed(900), called(800, 'AskUserQuestion')])
+        got = self.watch('--exclude', 'local_box', '--waiting-after', '10', '--away-after', '600', during=seal)
+        self.assertTrue([line for line in got if line.startswith('WAITING local_w ')], got)
+        with open(os.path.join(self.state, 'wait-errors.log')) as fh:
+            self.assertIn('could not be saved', fh.read())
