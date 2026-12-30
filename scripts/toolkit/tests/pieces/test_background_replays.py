@@ -87,8 +87,10 @@ class December29Test(ReplayBase):
             w.moved = battery
 
         def scenario(w):
+            w.moved = None
             out = night(w, moves, 32)
-            w.moved.end(notify=True)
+            if w.moved:
+                w.moved.end(notify=True)
             w.run(90, None, range(33, 91))
             return out, w.told('supervisor')
         out, told = self.replay(scenario)

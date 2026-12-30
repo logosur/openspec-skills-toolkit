@@ -280,7 +280,7 @@ class World:
                 'queue': list(self.queue.values()), 'light': {'queue': [], 'jobs': []}}
 
     def command(self, name, command, worker='plain', session='cli-a', visible=True, thread=None):
-        return Work(self, name, command, WORKERS.get(worker, worker), session, visible, thread)
+        return Work(self, name, command, WORKERS[worker] if isinstance(worker, str) else worker, session, visible, thread)
 
     def took(self, minutes, times=3, kind='e2e'):
         """The history of `heavy-job`: finished jobs of that kind that ran for `minutes`."""
