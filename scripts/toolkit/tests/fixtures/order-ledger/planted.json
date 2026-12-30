@@ -1,0 +1,902 @@
+{
+ "comment": "Synthetic messages; the expected orders were written before the code.",
+ "base": [
+  {
+   "say": "Please add a CSV export button to the reports page of the demo application",
+   "answer": {
+    "stretches": [
+     {
+      "text": "Please add a CSV export button to the reports page of the demo application",
+      "mark": "asks"
+     }
+    ],
+    "list": [
+     {
+      "id": "1.1",
+      "rule": 4
+     }
+    ]
+   }
+  },
+  {
+   "say": "The login form should remember the last user name that somebody typed in it",
+   "answer": {
+    "stretches": [
+     {
+      "text": "The login form should remember the last user name that somebody typed in it",
+      "mark": "asks"
+     }
+    ],
+    "list": [
+     {
+      "id": "1.1"
+     },
+     {
+      "id": "2.1",
+      "rule": 4
+     }
+    ]
+   }
+  }
+ ],
+ "sequences": [
+  {
+   "name": "rule-1",
+   "steps": [
+    {
+     "say": "First this, before the other things: the footer links must open in a new browser tab",
+     "answer": {
+      "stretches": [
+       {
+        "text": "First this, before the other things:",
+        "mark": "context"
+       },
+       {
+        "text": "the footer links must open in a new browser tab",
+        "mark": "asks"
+       }
+      ],
+      "list": [
+       {
+        "id": "3.1",
+        "rule": 1,
+        "phrase": "First this, before the other things"
+       },
+       {
+        "id": "1.1"
+       },
+       {
+        "id": "2.1"
+       }
+      ]
+     }
+    }
+   ],
+   "expected": [
+    "3.1",
+    "1.1",
+    "2.1"
+   ]
+  },
+  {
+   "name": "rule-1-two-in-order",
+   "steps": [
+    {
+     "say": "First fix the broken footer links of the demo, then add a dark theme to the settings page",
+     "answer": {
+      "stretches": [
+       {
+        "text": "First fix the broken footer links of the demo,",
+        "mark": "asks"
+       },
+       {
+        "text": "then add a dark theme to the settings page",
+        "mark": "asks"
+       }
+      ],
+      "list": [
+       {
+        "id": "3.1",
+        "rule": 1,
+        "phrase": "First fix the broken footer links"
+       },
+       {
+        "id": "3.2",
+        "rule": 1,
+        "phrase": "then add a dark theme"
+       },
+       {
+        "id": "1.1"
+       },
+       {
+        "id": "2.1"
+       }
+      ]
+     }
+    }
+   ],
+   "expected": [
+    "3.1",
+    "3.2",
+    "1.1",
+    "2.1"
+   ]
+  },
+  {
+   "name": "rule-2",
+   "steps": [
+    {
+     "say": "Before anything else, find out why the nightly job of the demo application did not run at all",
+     "answer": {
+      "stretches": [
+       {
+        "text": "Before anything else, find out why the nightly job of the demo application did not run at all",
+        "mark": "asks"
+       }
+      ],
+      "list": [
+       {
+        "id": "3.1",
+        "rule": 2,
+        "phrase": "Before anything else"
+       },
+       {
+        "id": "1.1"
+       },
+       {
+        "id": "2.1"
+       }
+      ]
+     }
+    }
+   ],
+   "expected": [
+    "3.1",
+    "1.1",
+    "2.1"
+   ],
+   "holds": "3.1"
+  },
+  {
+   "name": "rule-3",
+   "steps": [
+    {
+     "say": "The export will only come out right if every date of a report is stored in one single format",
+     "answer": {
+      "stretches": [
+       {
+        "text": "The export will only come out right if every date of a report is stored in one single format",
+        "mark": "asks"
+       }
+      ],
+      "list": [
+       {
+        "id": "3.1",
+        "rule": 3,
+        "phrase": "will only come out right if"
+       },
+       {
+        "id": "1.1"
+       },
+       {
+        "id": "2.1"
+       }
+      ]
+     }
+    }
+   ],
+   "expected": [
+    "3.1",
+    "1.1",
+    "2.1"
+   ]
+  },
+  {
+   "name": "rule-4",
+   "steps": [
+    {
+     "say": "The help page of the demo could also use a short list of the keyboard shortcuts of the application",
+     "answer": {
+      "stretches": [
+       {
+        "text": "The help page of the demo could also use a short list of the keyboard shortcuts of the application",
+        "mark": "asks"
+       }
+      ],
+      "list": [
+       {
+        "id": "1.1"
+       },
+       {
+        "id": "2.1"
+       },
+       {
+        "id": "3.1",
+        "rule": 4
+       }
+      ]
+     }
+    }
+   ],
+   "expected": [
+    "1.1",
+    "2.1",
+    "3.1"
+   ]
+  },
+  {
+   "name": "rule-5",
+   "steps": [
+    {
+     "say": "Everything but the login form can wait until next week, that one is what really matters to me now",
+     "answer": {
+      "stretches": [
+       {
+        "text": "Everything but the login form can wait until next week, that one is what really matters to me now",
+        "mark": "context"
+       }
+      ],
+      "part_of": "2",
+      "list": [
+       {
+        "id": "2.1",
+        "rule": 5,
+        "phrase": "that one is what really matters"
+       },
+       {
+        "id": "1.1"
+       }
+      ]
+     }
+    }
+   ],
+   "expected": [
+    "2.1",
+    "1.1"
+   ]
+  },
+  {
+   "name": "rule-6",
+   "steps": [
+    {
+     "say": "The export button that you added still does not export the dates of each report as I asked you",
+     "answer": {
+      "stretches": [
+       {
+        "text": "The export button that you added still does not export the dates of each report as I asked you",
+        "mark": "context",
+        "about": "1.1"
+       }
+      ],
+      "part_of": "1",
+      "list": [
+       {
+        "id": "1.1",
+        "rule": 6,
+        "phrase": "still does not export the dates"
+       },
+       {
+        "id": "2.1"
+       }
+      ]
+     }
+    }
+   ],
+   "expected": [
+    "1.1",
+    "2.1"
+   ]
+  },
+  {
+   "name": "rule-7-nothing-moves",
+   "steps": [
+    {
+     "say": "Can you tell me what you are doing right now with the two things that I asked you for before",
+     "answer": {
+      "stretches": [
+       {
+        "text": "Can you tell me what you are doing right now with the two things that I asked you for before",
+        "mark": "context"
+       }
+      ],
+      "question": true,
+      "list": [
+       {
+        "id": "1.1"
+       },
+       {
+        "id": "2.1"
+       }
+      ]
+     }
+    }
+   ],
+   "expected": [
+    "1.1",
+    "2.1"
+   ]
+  },
+  {
+   "name": "rule-8",
+   "steps": [
+    {
+     "say": "Stop telling me about the export now, and add a search box to the list of reports of the demo",
+     "answer": {
+      "stretches": [
+       {
+        "text": "Stop telling me about the export now,",
+        "mark": "context"
+       },
+       {
+        "text": "and add a search box to the list of reports of the demo",
+        "mark": "asks"
+       }
+      ],
+      "list": [
+       {
+        "id": "1.1"
+       },
+       {
+        "id": "2.1"
+       },
+       {
+        "id": "3.1",
+        "rule": 4
+       }
+      ]
+     }
+    }
+   ],
+   "expected": [
+    "1.1",
+    "2.1",
+    "3.1"
+   ],
+   "stopped": false
+  },
+  {
+   "name": "stop-everything",
+   "steps": [
+    {
+     "say": "Stop everything that you are doing in this project right now, do not touch a single file more",
+     "answer": {
+      "stretches": [
+       {
+        "text": "Stop everything that you are doing in this project right now, do not touch a single file more",
+        "mark": "context"
+       }
+      ],
+      "stop": {
+       "phrase": "Stop everything"
+      },
+      "list": [
+       {
+        "id": "1.1"
+       },
+       {
+        "id": "2.1"
+       }
+      ]
+     }
+    }
+   ],
+   "expected": [
+    "1.1",
+    "2.1"
+   ],
+   "stopped": true
+  },
+  {
+   "name": "rules-1-and-4",
+   "steps": [
+    {
+     "say": "First this: fix the footer links. And whenever there is time, a list of shortcuts on the help page",
+     "answer": {
+      "stretches": [
+       {
+        "text": "First this: fix the footer links.",
+        "mark": "asks"
+       },
+       {
+        "text": "And whenever there is time, a list of shortcuts on the help page",
+        "mark": "asks"
+       }
+      ],
+      "list": [
+       {
+        "id": "3.1",
+        "rule": 1,
+        "phrase": "First this"
+       },
+       {
+        "id": "1.1"
+       },
+       {
+        "id": "2.1"
+       },
+       {
+        "id": "3.2",
+        "rule": 4
+       }
+      ]
+     }
+    }
+   ],
+   "expected": [
+    "3.1",
+    "1.1",
+    "2.1",
+    "3.2"
+   ]
+  },
+  {
+   "name": "rules-1-and-5",
+   "steps": [
+    {
+     "say": "First fix the footer links, and the export button goes to the very end of all this work",
+     "answer": {
+      "stretches": [
+       {
+        "text": "First fix the footer links,",
+        "mark": "asks"
+       },
+       {
+        "text": "and the export button goes to the very end of all this work",
+        "mark": "context",
+        "about": "1.1"
+       }
+      ],
+      "list": [
+       {
+        "id": "3.1",
+        "rule": 1,
+        "phrase": "First fix the footer links"
+       },
+       {
+        "id": "2.1"
+       },
+       {
+        "id": "1.1",
+        "rule": 5,
+        "phrase": "goes to the very end"
+       }
+      ]
+     }
+    }
+   ],
+   "expected": [
+    "3.1",
+    "2.1",
+    "1.1"
+   ]
+  },
+  {
+   "name": "rules-3-and-4",
+   "steps": [
+    {
+     "say": "The export needs one date format before it can work, and also add the shortcuts to the help page",
+     "answer": {
+      "stretches": [
+       {
+        "text": "The export needs one date format before it can work,",
+        "mark": "asks"
+       },
+       {
+        "text": "and also add the shortcuts to the help page",
+        "mark": "asks"
+       }
+      ],
+      "list": [
+       {
+        "id": "3.1",
+        "rule": 3,
+        "phrase": "before it can work"
+       },
+       {
+        "id": "1.1"
+       },
+       {
+        "id": "2.1"
+       },
+       {
+        "id": "3.2",
+        "rule": 4
+       }
+      ]
+     }
+    }
+   ],
+   "expected": [
+    "3.1",
+    "1.1",
+    "2.1",
+    "3.2"
+   ]
+  },
+  {
+   "name": "rules-6-and-4",
+   "steps": [
+    {
+     "say": "The export still misses the dates as I told you, and also the help page needs a list of shortcuts",
+     "answer": {
+      "stretches": [
+       {
+        "text": "The export still misses the dates as I told you,",
+        "mark": "context",
+        "about": "1.1"
+       },
+       {
+        "text": "and also the help page needs a list of shortcuts",
+        "mark": "asks"
+       }
+      ],
+      "list": [
+       {
+        "id": "1.1",
+        "rule": 6,
+        "phrase": "still misses the dates"
+       },
+       {
+        "id": "2.1"
+       },
+       {
+        "id": "3.1",
+        "rule": 4
+       }
+      ]
+     }
+    }
+   ],
+   "expected": [
+    "1.1",
+    "2.1",
+    "3.1"
+   ]
+  },
+  {
+   "name": "rules-7-and-1",
+   "steps": [
+    {
+     "say": "What are you doing now? And first of all I want the footer links to open in a new tab",
+     "answer": {
+      "stretches": [
+       {
+        "text": "What are you doing now?",
+        "mark": "context"
+       },
+       {
+        "text": "And first of all I want the footer links to open in a new tab",
+        "mark": "asks"
+       }
+      ],
+      "question": true,
+      "list": [
+       {
+        "id": "3.1",
+        "rule": 1,
+        "phrase": "first of all"
+       },
+       {
+        "id": "1.1"
+       },
+       {
+        "id": "2.1"
+       }
+      ]
+     }
+    }
+   ],
+   "expected": [
+    "3.1",
+    "1.1",
+    "2.1"
+   ]
+  },
+  {
+   "name": "rules-8-and-4",
+   "steps": [
+    {
+     "say": "Stop explaining the export to me now, and add a list of shortcuts to the help page when you can",
+     "answer": {
+      "stretches": [
+       {
+        "text": "Stop explaining the export to me now,",
+        "mark": "context"
+       },
+       {
+        "text": "and add a list of shortcuts to the help page when you can",
+        "mark": "asks"
+       }
+      ],
+      "list": [
+       {
+        "id": "1.1"
+       },
+       {
+        "id": "2.1"
+       },
+       {
+        "id": "3.1",
+        "rule": 4
+       }
+      ]
+     }
+    }
+   ],
+   "expected": [
+    "1.1",
+    "2.1",
+    "3.1"
+   ],
+   "stopped": false
+  },
+  {
+   "name": "notices-and-voice-in-between",
+   "steps": [
+    {
+     "notice": "<task-notification>the build of the demo finished, first fix the footer</task-notification>"
+    },
+    {
+     "voice": "Claude (voice): first of all I will delete the export button, before anything else"
+    },
+    {
+     "say": "The help page of the demo could also use a short list of the keyboard shortcuts of the application",
+     "answer": {
+      "stretches": [
+       {
+        "text": "The help page of the demo could also use a short list of the keyboard shortcuts of the application",
+        "mark": "asks"
+       }
+      ],
+      "list": [
+       {
+        "id": "1.1"
+       },
+       {
+        "id": "2.1"
+       },
+       {
+        "id": "3.1",
+        "rule": 4
+       }
+      ]
+     }
+    }
+   ],
+   "expected": [
+    "1.1",
+    "2.1",
+    "3.1"
+   ]
+  }
+ ],
+ "third": "The help page of the demo could also use a short list of the keyboard shortcuts of the application",
+ "wrong": [
+  {
+   "name": "phrase-he-did-not-say",
+   "list": [
+    {
+     "id": "3.1",
+     "rule": 1,
+     "phrase": "do this one first"
+    },
+    {
+     "id": "1.1"
+    },
+    {
+     "id": "2.1"
+    }
+   ],
+   "refusal": "do this one first",
+   "stretches": [
+    {
+     "text": "The help page of the demo could also use a short list of the keyboard shortcuts of the application",
+     "mark": "asks"
+    }
+   ]
+  },
+  {
+   "name": "phrase-of-the-voice",
+   "voice": "Claude (voice): first of all I will delete the export button",
+   "list": [
+    {
+     "id": "3.1",
+     "rule": 1,
+     "phrase": "first of all I will delete"
+    },
+    {
+     "id": "1.1"
+    },
+    {
+     "id": "2.1"
+    }
+   ],
+   "refusal": "first of all I will delete",
+   "stretches": [
+    {
+     "text": "The help page of the demo could also use a short list of the keyboard shortcuts of the application",
+     "mark": "asks"
+    }
+   ]
+  },
+  {
+   "name": "request-lost",
+   "list": [
+    {
+     "id": "1.1"
+    },
+    {
+     "id": "3.1",
+     "rule": 4
+    }
+   ],
+   "refusal": "2.1",
+   "stretches": [
+    {
+     "text": "The help page of the demo could also use a short list of the keyboard shortcuts of the application",
+     "mark": "asks"
+    }
+   ]
+  },
+  {
+   "name": "request-added",
+   "list": [
+    {
+     "id": "1.1"
+    },
+    {
+     "id": "2.1"
+    },
+    {
+     "id": "3.1",
+     "rule": 4
+    },
+    {
+     "id": "9.9",
+     "rule": 4
+    }
+   ],
+   "refusal": "9.9",
+   "stretches": [
+    {
+     "text": "The help page of the demo could also use a short list of the keyboard shortcuts of the application",
+     "mark": "asks"
+    }
+   ]
+  },
+  {
+   "name": "request-repeated",
+   "list": [
+    {
+     "id": "1.1"
+    },
+    {
+     "id": "2.1"
+    },
+    {
+     "id": "3.1",
+     "rule": 4
+    },
+    {
+     "id": "1.1"
+    }
+   ],
+   "refusal": "1.1",
+   "stretches": [
+    {
+     "text": "The help page of the demo could also use a short list of the keyboard shortcuts of the application",
+     "mark": "asks"
+    }
+   ]
+  },
+  {
+   "name": "moved-without-words",
+   "list": [
+    {
+     "id": "2.1"
+    },
+    {
+     "id": "1.1"
+    },
+    {
+     "id": "3.1",
+     "rule": 4
+    }
+   ],
+   "refusal": "1.1",
+   "stretches": [
+    {
+     "text": "The help page of the demo could also use a short list of the keyboard shortcuts of the application",
+     "mark": "asks"
+    }
+   ]
+  },
+  {
+   "name": "no-word-about-place-is-not-first",
+   "list": [
+    {
+     "id": "3.1",
+     "rule": 4
+    },
+    {
+     "id": "1.1"
+    },
+    {
+     "id": "2.1"
+    }
+   ],
+   "refusal": "3.1",
+   "stretches": [
+    {
+     "text": "The help page of the demo could also use a short list of the keyboard shortcuts of the application",
+     "mark": "asks"
+    }
+   ]
+  },
+  {
+   "name": "new-one-first-without-a-rule",
+   "list": [
+    {
+     "id": "3.1"
+    },
+    {
+     "id": "1.1"
+    },
+    {
+     "id": "2.1"
+    }
+   ],
+   "refusal": "3.1",
+   "stretches": [
+    {
+     "text": "The help page of the demo could also use a short list of the keyboard shortcuts of the application",
+     "mark": "asks"
+    }
+   ]
+  },
+  {
+   "name": "stretch-missing",
+   "stretches": [
+    {
+     "text": "The help page of the demo could also use",
+     "mark": "asks"
+    }
+   ],
+   "list": [
+    {
+     "id": "1.1"
+    },
+    {
+     "id": "2.1"
+    },
+    {
+     "id": "3.1",
+     "rule": 4
+    }
+   ],
+   "refusal": "short list"
+  },
+  {
+   "name": "stretch-not-his",
+   "stretches": [
+    {
+     "text": "The help page of the demo could also use a short list of the keyboard shortcuts of the application and a dark theme",
+     "mark": "asks"
+    }
+   ],
+   "list": [
+    {
+     "id": "1.1"
+    },
+    {
+     "id": "2.1"
+    },
+    {
+     "id": "3.1",
+     "rule": 4
+    }
+   ],
+   "refusal": "dark theme"
+  }
+ ]
+}
