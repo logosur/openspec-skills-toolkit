@@ -508,7 +508,7 @@ just proposed, and that no accepted version contains, SHALL be a new order. In a
 
 ### Requirement: MT16 One key turns it off
 The module SHALL NOT be in the default modules, and `enabled` SHALL be false as shipped: then nothing is judged, told, held or
-written. `mode: observe` SHALL judge and count, and tell and hold nothing. `message-triage off` SHALL work from the next event.
+written; only its own records older than 30 days still go. `mode: observe` SHALL judge and count, and tell and hold nothing. `message-triage off` SHALL work from the next event.
 After `review_after`, `status` SHALL say that it is time to try without it.
 
 #### Scenario: Installed and not switched on
@@ -601,7 +601,8 @@ episode of the reserve provider that the project follows.
 - **THEN** no call goes to the plan
 
 ### Requirement: MT21 Private, and with a report
-The records SHALL be readable only by the user, be removed after 30 days, and never be in a repository. A log SHALL NOT have
+The records SHALL be readable only by the user, be removed after 30 days (also while the piece is off, and also the ones put
+aside as damaged), and never be in a repository. A log SHALL NOT have
 words of his. `message-triage report` SHALL give by day: messages, kinds, not judged and why, time, cost, holds, orders worked
 with a reason or without a vote, and the differences between judge and vote, judge and session, and literal and version.
 
@@ -614,6 +615,11 @@ with a reason or without a vote, and the differences between judge and vote, jud
 - **GIVEN** a record of 31 days ago
 - **WHEN** the module next writes
 - **THEN** that record is gone
+
+#### Scenario: Old records while it is off
+- **GIVEN** the piece off, a record of 31 days ago and one put aside as damaged as long ago
+- **WHEN** he sends a message
+- **THEN** both are gone
 
 #### Scenario: The report
 - **GIVEN** a day with one message not judged, one order worked with a reason and one vote that differs from the proposal

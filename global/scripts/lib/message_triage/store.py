@@ -189,9 +189,22 @@ def prune(now=None):
         if not record['messages']:
             os.remove(session_path(data['session']))
     first = (datetime.date.today() - datetime.timedelta(days=KEEP_DAYS)).isoformat()
-    for name in ('log', 'days', 'jobs'):
+    for name in ('log', 'days'):
         where = os.path.join(root(), name)
         for one in os.listdir(where) if os.path.isdir(where) else ():
-            path = os.path.join(where, one)
-            if (name != 'jobs' and one[:10] < first) or (name == 'jobs' and os.path.getmtime(path) < now - 86400):
+            if one[:10] < first:
+                os.remove(os.path.join(where, one))
+    for name in ('jobs', 'judge-tokens'):
+        _drop_old(os.path.join(root(), name), now - 86400)
+    # what a session leaves beside its record: one put aside as damaged, a half write, its lock once the record is gone
+    _drop_old(os.path.join(root(), 'sessions'), limit, lambda one: not one.endswith('.json'))
+    _drop_old(root(), limit, lambda one: one.endswith(('.json', '.damaged', '.tmp')) or (
+        one.startswith('session-') and not os.path.exists(os.path.join(root(), 'sessions', one[8:-5] + '.json'))))
+
+
+def _drop_old(where, limit, wanted=lambda name: True):
+    for one in os.listdir(where) if os.path.isdir(where) else ():
+        path = os.path.join(where, one)
+        with contextlib.suppress(OSError):
+            if os.path.isfile(path) and wanted(one) and os.path.getmtime(path) < limit:
                 os.remove(path)

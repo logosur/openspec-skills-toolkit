@@ -4,7 +4,7 @@
 Why: an order given in few or dictated words is worked from a first impression. A small model tells talk from orders, and
 the session writes the hydrated version of an order before it changes anything. The logic is in lib/message_triage/.
 
-Switched off it only keeps its switch: no session turns it on or off. It never answers "allow", and it fails open: an
+Switched off it only keeps its switch (no session turns it on or off) and drops its records older than 30 days. It never answers "allow", and it fails open: an
 error is noted without any word of the developer and the call goes ahead. It runs without writing bytecode, so taking the module out
 leaves nothing behind.
 """
@@ -59,6 +59,10 @@ def main():
         out = None
         if cfg['enabled']:
             out = handled(payload, event, cfg)
+        elif event == 'UserPromptSubmit':
+            from message_triage import store
+            if os.path.isdir(store.root()):     # off, its old records still go after their 30 days
+                store.prune()
     except Exception as exc:
         try:
             from message_triage import store

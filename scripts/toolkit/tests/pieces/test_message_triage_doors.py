@@ -325,6 +325,21 @@ class Records(Door):
         when = time.time() - age_s
         os.utime(path, (when, when))
 
+    def test_old_records_go_while_it_is_off_too(self):
+        self.ordered()
+        record, old = self.state('sessions', 'cli-a.json'), time.time() - 31 * 86400
+        data = json.loads(self.read(record))
+        data['messages'][0]['at'] = old
+        self.write(record, data)
+        left = [self.state('sessions', 'cli-b.json.damaged'), self.state('switch.json')]
+        for path in left:
+            self.write(path, 'his words')
+            os.utime(path, (old, old))
+        os.remove(self.state('pruned'))
+        self.settings(enabled=False)
+        self.prompt('hello', session='cli-c', pid='p9')
+        self.assertEqual([path for path in [record] + left if os.path.exists(path)], [])
+
     def test_a_change_that_is_not_of_this_message_waives_no_vote(self):
         self.change('earlier', f'# Earlier\n> {self.TITLE}\n', age_s=3600)
         self.change('unrelated', '# Something else\n')
