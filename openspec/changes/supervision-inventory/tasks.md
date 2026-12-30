@@ -1,5 +1,9 @@
 # Tasks — supervision-inventory
 
+> **Next step** (paused on 2026-12-30, nothing running): the independent judge reads the narrowed specification and design. Then one
+> implementer takes 2.1 to 3.6 in order. The tests committed in `test_inventory_*.py` were written for an older text: they are
+> rewritten in 2.1 to 2.4 from the rows of `VERIFY.md`, not extended.
+
 - [x] 1. Proposal, specification, design, verification plan and independent gap analysis.
 
 ## First delivery: find what hangs, and raise it
