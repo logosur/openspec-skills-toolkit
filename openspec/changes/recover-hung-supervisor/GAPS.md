@@ -151,6 +151,19 @@ Notes, not counted:
 - If after an update a text of his carried an origin other than `human`, line 1 decides and putting a word before it would not help. `recover
   --release` is still the way out.
 
+## Seventh review (`0837a3b8..0c8692bb`)
+
+| ID | Severity | Gap | Evidence | What closes it |
+|----|----------|-----|----------|----------------|
+| G-35 | High | **The check of the list against the records cannot pass as written.** It takes «the automatic turns», «by `turnOrigin`», without saying which values are automatic. In the application, records of `turnOrigin: sdk` carry free text in plain words, which no list of phrases can cover and no session scheduled. Each one voids the result for 30 days, so where that kind of turn is usual nothing is ever stopped. If such a turn can arrive in an open session, it is also a way that opens a cold one without his yes, not a new phrase. | D22 «The list against the records», R12, T 3.4e. FACT: in 30 days of this machine, 57 such turns that are not one of the known phrases, 39 of them after an answer of the model; no origin, `promptSource: sdk` | Name the values that count. Count only turns that can reach a session already open. Find what delivers an `sdk` turn there: if it is a tool or another session, it is one more way of the probe, blocked by something other than a phrase, or nothing is stopped while it is open. |
+
+Judged and not counted:
+
+- D12.16 is a declared limit of a new guard: the hook can only block, and today nothing blocks at that point. It belongs in front of the owner as
+  one of the two exceptions of the acceptance line.
+- D12.15 in part and task 0.4: sound. Where nothing is stopped he is still told.
+- `replaced`: sound. Acceptance criterion 4 and D12.7 still promise minute 60, and D6 now gives 67 if a whole pass of the timer is lost: say so in both.
+
 ## Useful casuistics
 
 Cases that a test should reproduce before the provoked failure:
@@ -229,4 +242,4 @@ The two notes of the sixth review about a lost or a different origin have no obj
 
 ## Pending count
 
-gaps_pending: 0
+gaps_pending: 1
