@@ -9,9 +9,10 @@ session, process, unit or project: everything goes through replaced readers and 
 - [ ] 0.4 What is not seen yet, with the passive logger: a wake of plain words and one of a `/command` by each tool, a typed message, an image alone
   and a voice request in the application. **Before 3.4b**, because it fixes the forms of the lists. A way that does not come through the event goes
   back to the design
-- [ ] 0.5 A program that resumes a throwaway conversation from the CLI, started inside another session and by a timer: whether the event comes, with
-  what `entrypoint`, and what processes are above the hook (A26, A27). **Before 3.4b.** If it cannot be told from the application, it comes back to
-  the design
+- [ ] 0.5 A program that resumes a throwaway conversation from the CLI: started inside a session of the application, inside one of a terminal, and by
+  a timer, also with the `entrypoint` `cli` set. Whether the event comes, with what `entrypoint`, with or without a controlling terminal, and what
+  processes are above the hook (A26, A27). A person at a terminal is `cli`, with a controlling terminal and no other CLI above; what still passes is
+  D12.17. **Before 3.4b.** If it cannot be told from the application, it comes back to the design
 
 ## First delivery: the supervisor that hangs
 

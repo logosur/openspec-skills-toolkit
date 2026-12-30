@@ -339,8 +339,10 @@ change sends messages to targets, and would send one without a stop.
     are proven, and today they are not; after that, only for a supervisor with a wake of its own pending while that way is not proven.
 16. An automatic text that opens with plain words, is not in the list and was not scheduled by that session is taken for his. It wakes a cold
     supervisor once, without his yes. The same if the list of what was scheduled, or the processes, cannot be read at that moment. No field of the
-    event allows more. It
-    is found from the record after the first call, he is told what it cost, and no other stop is made until the list has it.
+    event allows more. It is found from the record after the first call, he is told what it cost, and no other stop is made until the list has it.
+17. **A program can pass as a person at a terminal.** The `entrypoint` `cli` is inherited and can be set by anybody, so it proves nothing by itself.
+    With a controlling terminal and no other CLI above, a program that resumes that very conversation with plain words is taken for him, and can wake
+    it cold without his yes. It is found afterwards only if its record does not say `human`.
 
 ## D13. Risks
 
@@ -392,7 +394,7 @@ same default; it is not written in the hook nor in the hold.
 
 | | It is |
 |---|---|
-| 1. The run is not of the application nor of a person at a terminal: going up from the hook, the first process of the CLI does not hang from the application (A27), and its `entrypoint` is not `cli` | not typed: a program resumed the conversation |
+| 1. The run is not of the application nor of a person at a terminal: going up from the hook, the first process of the CLI does not hang from the application (A27). A person at a terminal is all three: `entrypoint` `cli`, a controlling terminal, and no other CLI above | not typed: a program resumed the conversation |
 | 2. It equals a prompt that this session scheduled | not typed |
 | 3. It opens with one of the fixed phrases of the application: the list of `project-pause`, and those of A23 in a file that only this hook reads | not typed |
 | 4. It opens with a word, `/`, `!`, or one of the forms in which the records of the machine have shown his texts: pasted text, a command, the view of an artifact, a comment of HTML, the mark of an image | typed |

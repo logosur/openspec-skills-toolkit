@@ -410,9 +410,10 @@ written, nothing SHALL be stopped. Cold SHALL be read from the figure of the gat
 
 #### Scenario: A program resumes the conversation
 
-- **GIVEN** a held and cold session, and a run of the CLI that resumes it with free words: started inside another session, by a timer, and by a person at a terminal
+- **GIVEN** a held and cold session, and a run of the CLI that resumes it with free words: started inside another session of the application; inside
+  one of a terminal, with the `entrypoint` `cli` inherited; by a timer, with that value set and no terminal; and by a person at a terminal
 - **WHEN** its event comes
-- **THEN** the first two are blocked, though the first says the `entrypoint` of the application; the third passes
+- **THEN** the first three are blocked, and the last one passes
 
 #### Scenario: Plain words of the application
 

@@ -2,18 +2,20 @@
 
 > **Date:** 2026-12-30
 
-Verdict: **NOT READY** until G-35 is read
+Verdict: **READY** as a specification
 
-The seventh review found the parts written again after task 0.3 sound, but for one gap, G-35 (`GAPS.md`). The author has corrected it in the text.
-Only the reviewer can give the verdict back.
+Given by the eighth review of an independent reviewer, over `b3f90cf3`: `gaps_pending: 0` in `GAPS.md`. After it, only its note for task 0.5 was taken
+in (line 1 of D22, D12.17). It says that the text is ready, not that the recovery works: no product code exists, and nothing in `VERIFY.md` has been
+run.
 
-**No code yet.** Phase 3 starts when whoever coordinates says so.
+**Implementation has not started.** It waits for `supervision-inventory` in `main`, for the weekly usage of the plan, and for whoever coordinates to
+say so.
 
 ## Order of work
 
 | # | What | Tasks |
 |---|------|-------|
-| 1 | Done: what the event carries. Left: what has not been seen yet, with the passive logger, and a program that resumes a conversation from the CLI, before the hook is written | 0.3, 0.4, 0.5 |
+| 1 | Tasks of the probe. Done: what the event carries (0.3). Left: the ways not seen yet (0.4) and a program that resumes a conversation from the CLI (0.5). Before the hook is written, and **before any stop** | 0.3, 0.4, 0.5 |
 | 2 | First delivery: failing tests, then rules, facts, record and texts, then the pieces that touch what exists | 1.1–1.6, 2.1–2.5, 3.1–3.6 |
 | 3 | The probe on the machine. Until it passes, the mode stays in `look` | 6.2a |
 | 4 | First delivery in `look`, then a hung supervisor provoked in a throwaway project | 6.2 |
@@ -46,6 +48,8 @@ and `order-ledger` are not in `main`.
   its own pending.
 - **D12.16** An automatic text of plain words that nobody had seen, or a list of what was scheduled that cannot be read, wakes a cold supervisor once
   without his yes. It is found afterwards and stops every other attempt.
+- **D12.17** A program with the `entrypoint` `cli`, inherited or set, a controlling terminal and no other CLI above passes as a person, and can wake a cold
+  supervisor without his yes.
 
 The rest of D12 stays in force.
 
@@ -55,6 +59,8 @@ The rest of D12 stays in force.
   one of his. Then its whole conversation is read again without his yes, once. He is told what it cost, and nothing else is stopped until that text is
   known. It cannot be prevented without also blocking what he types. Today nothing blocks at that point, so it is no worse than now. By default:
   accepted, and the recovery stays as designed. The other choice: the recovery only tells him and never stops a supervisor.
+- **D12.17, with it.** A program that somebody starts at a terminal to resume that very conversation looks like him, and the same can happen. It takes
+  doing it on purpose. By default: accepted.
 
 ## The two notes of the sixth review, now
 

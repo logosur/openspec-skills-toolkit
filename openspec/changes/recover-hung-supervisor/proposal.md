@@ -98,9 +98,10 @@ The recovery kills no process; the relief ends only its own unit. No hook, permi
 3. A supervisor with a test, a merge or a deploy that works is not stopped.
 4. A recovery that fails, stays unknown or runs out of budget reaches the owner before minute 60, or by 67 if a whole pass of the timer is lost.
 5. Everything that was running before the stop is accounted for after it.
-   No conversation over the threshold of the gate of costs woke without the owner's yes, neither by a message nor by itself. Two exceptions are known and
-   declared: a machine so loaded that the hook does not end in 120 seconds, and an automatic text of plain words that nobody had seen before. If it
-   happens he is told, and nothing else is stopped.
+   No conversation over the threshold of the gate of costs woke without the owner's yes, neither by a message nor by itself. Three exceptions are known and
+   declared (design D12.12, D12.16, D12.17): a machine so loaded that the hook does not end in 120 seconds, an automatic text of plain words that
+   nobody had seen before, and a program that passes as a person at a terminal. If it
+   is seen he is told, and nothing else is stopped.
    What he typed in a stopped supervisor got in, whatever failed.
 6. Second delivery, on a throwaway project: with the application taken for missing, one relief moves its open order; when its supervisor
    returns it gets the post back, and at no moment did both act.
