@@ -16,6 +16,14 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-30: el trabajo en segundo plano tiene un límite y llega a ti al pasarlo
+
+1. Relee en `vigilancia.md` las filas `TASKREVIEW` y `TASKOVERDUE` y «Revisión de tareas en segundo plano». Motivo:
+   registrar una revisión bastaba para que algo atascado siguiera horas sin que lo supieras. Ahora el reloj es del
+   trabajo, `correcto` se compara con la máquina y a ti te llega a los 35 min y cada 15 hasta que cambie.
+2. Rearma el vigilante: el que tienes armado no trae `TASKOVERDUE`.
+3. Una vez ahora: `supervisor-lock review` con tus propias tareas y registra las que salgan `DUE`.
+
 ## 2026-12-30: cada sesión de trabajo es de apoyo o de feature, y una feature pasa por sus tres pasos
 
 Motivo: una feature contada con palabras se implementaba sin spec, sin revisión y sin nadie que lo viera. Ahora un hook lo
@@ -91,7 +99,7 @@ Motivo: cada una es otro proceso vivo que casi siempre espera, y en un equipo ju
 
 ## 2026-12-22: cada sesión revisa a los 15 min las tareas en segundo plano que lanza
 
-1. Lee en `vigilancia.md` «Revisión de tareas en segundo plano», las filas `TASKREVIEW`, `REVIEWLATE` y `WAITLOOP` y, en
+1. Lee en `vigilancia.md` «Revisión de tareas en segundo plano», las filas `TASKREVIEW` y `WAITLOOP` y, en
    «Parte», qué se mira antes de escribir que algo sigue en marcha. Motivo: las señales medían silencio, y un ayudante de
    una sesión hija que encadena esperas cortas nunca calla; y nadie estaba obligado a preguntarle.
 2. Rearma el vigilante: el que tienes armado no trae las señales nuevas.
