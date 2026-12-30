@@ -118,12 +118,12 @@ def find(records, message, used):
 
 
 def sender(record):
-    """'his', 'other' or 'unknown', from the origin that the transcript gives."""
+    """'his', 'other' or 'unknown', from the origin that the transcript gives: it decides, whatever the text says (MT2)."""
     holder = record.get('attachment') if record.get('type') == 'attachment' else record
     origin = holder.get('origin') if isinstance(holder.get('origin'), dict) else {}
-    if not origin.get('kind') and not holder.get('humanTurn'):
-        return 'unknown'
-    return 'his' if human_turns.human_input(record) else 'other'
+    if origin.get('kind'):
+        return 'his' if origin['kind'] == 'human' else 'other'
+    return 'his' if holder.get('humanTurn') is True else 'unknown'
 
 
 def voice_of(path, message):
@@ -141,9 +141,13 @@ def image(record):
     return isinstance(content, list) and any(isinstance(b, dict) and b.get('type') == 'image' for b in content)
 
 
-def _typed_by_him(record):
+def typed_by_him(record):
     return _is_prompt(record) and not record.get('isMeta') and human_turns.human_input(record) \
         and human_turns._typed(record)
+
+
+def text_of(record):
+    return human_turns.block_text(_content(record))[0]
 
 
 def context(path, text, count=3, now=None):
@@ -155,7 +159,7 @@ def context(path, text, count=3, now=None):
             answer = '\n'.join(b.get('text', '') for b in blocks
                                if isinstance(b, dict) and b.get('type') == 'text').strip() \
                 if isinstance(blocks, list) else ''
-        elif _typed_by_him(record):
+        elif typed_by_him(record):
             said = human_turns.human_text(record)
             stamp = util.parse_ts(record.get('timestamp') or '') or 0
             if said and not (_same(said, text) and (now or time.time()) - stamp < 5):

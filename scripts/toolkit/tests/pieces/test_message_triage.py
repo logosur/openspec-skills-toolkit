@@ -699,5 +699,282 @@ class Shown(Ordered):
         self.assertIn('tres líneas', self.accepted(show_understanding='always'))
 
 
+class Turn(Ordered):
+    """The helpers of the holds."""
+
+    TITLE = 'change the title'
+
+    def ordered(self, pid='p1', text=None, **more):
+        return self.order(text or self.TITLE, [text or self.TITLE], pid=pid, **more)
+
+    def prompt_of_talk(self, pid):
+        self.judge_says(small=answer('conversation'), strong=answer('conversation'))
+        told = self.prompt('thanks', pid=pid)
+        self.human('thanks', pid)
+        return told
+
+
+class Holds(Turn):
+    """MT10 and MT28: no change until a version or a reason."""
+
+    def test_straight_to_the_code_is_denied_each_time(self):
+        mid = self.ordered()
+        for _ in range(4):
+            reason = self.tool()
+            self.assertIsNotNone(reason)
+        for piece in (mid, f'hydrate {mid}', f'reason {mid}', f'{mid}.version.json', f'{mid}.reason.txt'):
+            self.assertIn(piece, reason)
+
+    def test_the_version_opens_it(self):
+        mid = self.ordered()
+        self.assertIsNotNone(self.tool())
+        self.judge_says(mode='nologin')
+        self.hydrate(mid, self.version(self.TITLE))
+        self.assertIsNone(self.tool())
+
+    def test_a_reason_opens_it_with_everything_down(self):
+        mid = self.ordered()
+        self.settings(enabled=True, mode='act', max_usd_per_day=0)
+        os.remove(os.path.join(self.bin, 'claude'))
+        self.assertEqual(self.command('reason', mid, '--why', 'it is already so').returncode, 0)
+        self.assertIsNone(self.tool())
+        self.assertEqual(self.messages()[0]['reason'], 'it is already so')
+
+    def test_a_file_in_the_scratch_folder_counts_the_same(self):
+        mid = self.ordered()
+        reason = self.tool()
+        drop = os.path.join(self.pad, 'message-triage', f'{mid}.reason.txt')
+        self.assertIn(drop, reason)
+        self.assertIsNone(self.tool('Write', tool_input={'file_path': drop}))
+        self.write(drop, 'it was talk')
+        self.assertIsNone(self.tool())
+        self.end()
+        mid = self.ordered('p2', 'change the footer')
+        drop = os.path.join(self.pad, 'message-triage', f'{mid}.version.json')
+        self.write(drop, {'requirements': [{'quote': 'change the footer', 'requirement': 'new footer'}]})
+        self.assertIn('no tiene comprobación', self.tool())
+        self.write(drop, self.version('change the footer'))
+        self.assertIsNone(self.tool())
+
+    def test_one_reason_for_one_order(self):
+        first = self.ordered()
+        second = self.ordered('p2', 'change the footer')
+        self.end()
+        self.end(active=True)           # the turn is over: the one of its middle is held from now on
+        self.command('reason', first, '--why', 'already so')
+        self.assertIn(second, self.tool())
+
+    def test_what_counts_as_an_acting_call(self):
+        self.ordered()
+        for name, given in (
+                ('Write', {'file_path': os.path.join(self.repo, 'notes.md')}),
+                ('NotebookEdit', {'notebook_path': os.path.join(self.repo, 'x.ipynb')}),
+                ('Bash', {'command': 'echo x > src.txt'}), ('Bash', {'command': 'git commit -am "x"'}),
+                ('Monitor', {'command': 'date >> log.txt'}),
+                ('mcp__ccd_session__start_session', {'prompt': 'do it', 'title': 't'}),
+                ('mcp__ccd_session__hand_off_to_session', {'remaining_plan': 'do it', 'title': 't'})):
+            self.assertIsNotNone(self.tool(name, tool_input=given), (name, given))
+
+    def test_looking_first_and_the_paths_that_are_not_the_product_pass(self):
+        self.ordered()
+        for name, given in (
+                ('Read', {'file_path': os.path.join(self.repo, 'a.py')}), ('Bash', {'command': 'git status && ls'}),
+                ('Bash', {'command': 'python3 -m unittest x > /dev/null 2>&1'}),
+                ('Agent', {'prompt': 'look'}), ('AskUserQuestion', {}), ('Skill', {'skill': 'html'}),
+                ('mcp__ccd_session_mgmt__send_message', {'session_id': 'x', 'message': 'go'}),
+                ('Write', {'file_path': os.path.join(self.repo, 'openspec/changes/x/proposal.md')}),
+                ('Write', {'file_path': os.path.join(self.pad, 'v.json')}),
+                ('Bash', {'command': f'echo x > {self.pad}/v.json'}),
+                ('Bash', {'command': 'message-triage show m1'})):
+            self.assertIsNone(self.tool(name, tool_input=given), (name, given))
+
+    def test_subagents_launched_after_the_order_are_held_and_the_others_are_not(self):
+        self.record({'type': 'user', 'message': {'role': 'user', 'content': 'x'}}, session='cli-a/subagents/agent-old',
+                    ago=600)
+        self.ordered()
+        time.sleep(1.1)
+        self.record({'type': 'user', 'message': {'role': 'user', 'content': 'x'}}, session='cli-a/subagents/agent-new')
+        self.assertIsNotNone(self.tool(agent_id='new'))
+        self.assertIsNone(self.tool(agent_id='old'))
+        self.assertIsNone(self.tool(agent_id='unseen'))
+
+    def test_it_waits_for_a_judge_that_is_still_working(self):
+        self.settings(enabled=True, mode='act', wait_s=1, total_s=10)
+        self.judge_says(small=answer('conversation'), strong=answer('conversation'), delay=1.5)
+        self.prompt('the build felt slow')
+        self.human('the build felt slow', 'p1')
+        started = time.time()
+        self.assertIsNone(self.tool())
+        self.assertGreater(time.time() - started, 0.5)
+        self.assertEqual(self.messages()[0]['kind'], 'conversation')
+
+    def test_left_from_the_turn_before_it_is_asked_at_the_next_change(self):
+        first = self.ordered()
+        self.assertIsNotNone(self.end())
+        self.assertIsNone(self.end(active=True))
+        told = self.prompt_of_talk('p2')
+        self.assertIn(first, told)
+        self.assertIn(first, self.tool())
+
+
+class NeverHeld(Turn):
+    """MT13."""
+
+    def test_an_order_that_arrives_in_the_middle_of_a_turn_denies_nothing(self):
+        mid = self.ordered()
+        self.hydrate(mid, self.version(self.TITLE))
+        self.judge_says(small=answer('direct', 'change the footer'))
+        self.prompt('change the footer', pid='p1')
+        self.queued('change the footer')
+        self.assertIsNone(self.tool())
+        self.assertIn(self.messages()[-1]['id'], self.end())
+
+    def test_merge_push_and_deploy_and_a_repository_in_the_middle_of_one(self):
+        self.ordered()
+        for command in ('git merge origin/main', 'git commit -am x && git push origin HEAD', 'make deploy',
+                        './scripts/deploy.sh > deploy.log', 'git rebase --continue'):
+            self.assertIsNone(self.tool('Bash', tool_input={'command': command}), command)
+        self.write(os.path.join(self.repo, '.git/MERGE_HEAD'), 'x\n')
+        self.assertIsNone(self.tool())
+        self.assertIsNone(self.tool('Bash', tool_input={'command': 'git commit -am resolved'}))
+        self.assertIsNone(self.end())
+
+    def test_a_damaged_record_an_unwritable_state_and_a_broken_library_hold_nothing(self):
+        self.ordered()
+        self.write(self.state('sessions', 'cli-a.json'), '{not json')
+        self.assertIsNone(self.tool())
+        self.assertIsNone(self.end())
+        self.ordered('p2')
+        os.chmod(self.state('sessions'), 0o500)
+        self.addCleanup(os.chmod, self.state('sessions'), 0o700)
+        self.assertIsNone(self.tool())
+        self.assertIsNone(self.end())
+        self.assertIn('PermissionError', ''.join(self.read(p) for p in glob.glob(self.state('log', '*'))))
+
+    def test_observe_and_a_model_without_a_measure_tell_and_hold_nothing(self):
+        for settings in ({'mode': 'observe'}, {'mode': 'act', 'models': [SMALL, 'claude-other-1']}):
+            self.settings(enabled=True, **settings)
+            session = 'cli-' + str(len(settings))
+            self.judge_says(small=answer('direct', self.TITLE))
+            self.assertEqual(self.prompt(self.TITLE, session=session), '')
+            self.human(self.TITLE, 'p1', session=session)
+            self.assertIsNone(self.tool(session=session))
+            self.assertIsNone(self.end(session=session))
+            logs = ''.join(self.read(p) for p in glob.glob(self.state('log', '*')))
+            self.assertIn('would hold', logs)
+
+
+class Ending(Turn):
+    """MT11."""
+
+    def test_an_end_with_words_is_held_once_and_names_every_order(self):
+        first = self.ordered()
+        second = self.ordered('p2', 'change the footer')
+        reason = self.end()
+        for piece in (first, second, '«change the title»', 'hydrate', 'reason'):
+            self.assertIn(piece, reason)
+        self.assertIsNone(self.end(active=True))
+        self.assertIsNone(self.end())
+
+    def test_it_waits_for_the_second_model_before_it_lets_go(self):
+        self.settings(enabled=True, mode='act', wait_s=1, total_s=10)
+        self.judge_says(small=answer('conversation'), strong=answer('direct', 'wake it up'),
+                        **{'delay_' + STRONG: 1.5})
+        self.assertIn('sin confirmar', self.prompt('wake it up'))
+        self.human('wake it up', 'p1')
+        self.assertIn('«wake it up»', self.end())
+
+    def test_a_reason_that_takes_it_back_or_says_it_was_talk_lets_it_end(self):
+        mid = self.ordered()
+        self.command('reason', mid, '--why', 'it asked for nothing')
+        self.assertIsNone(self.end())
+        self.assertEqual(self.messages()[0]['kind'], 'direct')
+
+    def test_talk_holds_nothing(self):
+        self.judge_says(small=answer('conversation'), strong=answer('conversation'))
+        self.prompt('the build felt slow')
+        self.human('the build felt slow', 'p1')
+        self.assertIsNone(self.end())
+        self.assertIsNone(self.tool())
+
+
+class Senders(Turn):
+    """MT2: what the transcript says of who sent it."""
+
+    def test_another_origin_is_dropped_and_the_session_told(self):
+        self.judge_says(small=answer('direct', 'wake up'))
+        self.prompt('<brand-new-mark>wake up</brand-new-mark>')
+        self.human('<brand-new-mark>wake up</brand-new-mark>', 'p1', origin='task-notification')
+        out = self.hook('PreToolUse', tool_name='Edit', tool_input={'file_path': os.path.join(self.repo, 'a.py')})
+        self.assertIn('no aplica', self.says(out))
+        self.assertNotEqual(out['hookSpecificOutput'].get('permissionDecision'), 'deny')
+        self.assertEqual(self.messages(), [])
+        self.assertIn('<brand-new-mark', ''.join(self.read(p) for p in glob.glob(self.state('log', '*'))))
+
+    def test_his_message_that_begins_with_a_mark_is_judged_at_the_first_acting_call(self):
+        self.judge_says(small=answer('direct', 'fix this'))
+        text = '<task-notification>copied</task-notification> fix this'
+        self.assertEqual(self.prompt(text), '')
+        self.human(text, 'p1')
+        self.assertIsNotNone(self.tool())
+        self.assertEqual(self.messages()[0]['sender'], 'his')
+
+    def test_with_no_record_or_no_origin_nothing_is_held(self):
+        self.judge_says(small=answer('direct', self.TITLE))
+        self.prompt(self.TITLE)
+        self.assertIsNone(self.tool())
+        self.human(self.TITLE, 'p1', origin=None)
+        self.assertIsNone(self.tool())
+        self.assertIsNone(self.end())
+        self.assertEqual(self.messages()[0]['sender'], 'unknown')
+
+    def test_a_message_in_the_middle_is_found_by_its_text_and_a_different_text_is_not(self):
+        mid = self.ordered()
+        self.hydrate(mid, self.version(self.TITLE))
+        self.judge_says(small=answer('direct', 'change the footer'))
+        self.prompt('change the footer', pid='p1')
+        self.queued('change the footer, please')
+        self.assertIsNone(self.end())
+        self.assertEqual(self.messages()[-1]['sender'], 'unknown')
+
+
+class Dialogs(Turn):
+    """MT23."""
+
+    def dialog(self, answers, session='cli-a'):
+        questions = [{'question': 'What next?', 'options': [{'label': 'Add the export'}, {'label': 'Stop here'}]}]
+        return self.says(self.hook('PostToolUse', session, tool_name='AskUserQuestion',
+                                   tool_input={'questions': questions}, prompt_id='p1',
+                                   tool_response={'questions': questions, 'answers': answers}))
+
+    def test_an_answer_is_judged_with_its_question_and_asked_for_at_the_end(self):
+        self.judge_says(small=answer('direct', 'Add the export'))
+        told = self.dialog({'What next?': 'Add the export'})
+        self.assertIn('«Add the export»', told)
+        message, = self.messages()
+        self.assertEqual((message['via'], message['sender'], message['order']), ('dialog', 'his', True))
+        self.assertIn('What next?', json.loads(self.calls()[0]['stdin'].split('\n', 1)[1])
+                      ['last_answer_of_the_assistant'])
+        self.assertIsNone(self.tool())
+        self.assertIn(message['id'], self.end())
+
+    def test_a_dismissed_dialog_records_nothing(self):
+        self.dialog({})
+        self.assertEqual((self.messages(), self.calls()), ([], []))
+
+    def test_the_message_that_loads_the_skill_is_judged_when_it_is_loaded(self):
+        other = self.repository('other')
+        self.assertEqual(self.prompt('supervise this and rename it', cwd=other), '')
+        self.human('supervise this and rename it', 'p1')
+        self.judge_says(small=answer('direct', 'rename it'))
+        told = self.says(self.hook('PostToolUse', cwd=other, tool_name='Skill', prompt_id='p1',
+                                   tool_input={'skill': 'supervisa-sesiones'}, tool_response={'success': True}))
+        self.assertIn('«rename it»', told)
+        self.assertEqual(self.messages()[0]['sender'], 'his')
+        self.hook('PostToolUse', cwd=other, tool_name='Skill', prompt_id='p1',
+                  tool_input={'skill': 'supervisa-sesiones'}, tool_response={'success': True})
+        self.assertEqual(len(self.messages()), 1)
+
+
 if __name__ == '__main__':
     unittest.main()

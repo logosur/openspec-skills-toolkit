@@ -1,9 +1,12 @@
 """What each event of the hook does. It returns the JSON to print, or None."""
 import time
+from types import SimpleNamespace
 
 from supervisor import child_skills
 
-from . import judge, orders, source, store, texts
+from . import acting, config, drop, judge, orders, source, store, texts
+
+ASKED = 'AskUserQuestion'
 
 
 def context_of(event, lines):
@@ -25,7 +28,7 @@ def judged_text(prompt, cwd):
     return rest, source.app_mark(rest)
 
 
-def classify(data, message, cfg, project, transcript):
+def classify(data, message, cfg, project, transcript, before=None):
     """Decide what needs no model, and start the judge for the rest."""
     text = message['text']
     if not text:
@@ -40,11 +43,11 @@ def classify(data, message, cfg, project, transcript):
             message.update(status='not-judged', cause=cause, stretches=[text])
             return
         mine, answer = source.context(transcript, text)
-        message.update(status='judging', until=message['at'] + cfg['total_s'], stretches=[text])
+        message.update(status='judging', until=max(message['at'], time.time() - 1) + cfg['total_s'], stretches=[text])
         judge.start(orders.job_name(data, message), {
             'project': project, 'message': text, 'until': message['until'],
             'data': {'message': text, 'earlier_messages_of_the_developer': mine,
-                     'last_answer_of_the_assistant': answer}})
+                     'last_answer_of_the_assistant': before or answer}})
 
 
 def on_prompt(payload, cfg):
@@ -64,7 +67,7 @@ def on_prompt(payload, cfg):
         data['project'] = project
         data['transcript'] = payload.get('transcript_path')
         orders.absorb(data)
-        earlier = [one for one in data['messages'] if orders.waiting(one) and one.get('turn_over')]
+        earlier = [one for one in data['messages'] if orders.held(one) and one.get('turn_over')]
         if text is None:
             return None
         message = orders.new(data, prompt_id=payload.get('prompt_id'), typed=prompt, text=text, middle=middle,
@@ -74,8 +77,13 @@ def on_prompt(payload, cfg):
             return None
         classify(data, message, cfg, project, payload.get('transcript_path'))
     store.prune()
+    return tell(sid, message, cfg, 'UserPromptSubmit', earlier)
+
+
+def tell(sid, message, cfg, event, earlier=()):
+    """Wait up to `wait_s` for the judge and tell the session what is known."""
     if message['status'] == 'judging':
-        judge.wait(orders.job_name(data, message), message['at'] + cfg['wait_s'])
+        judge.wait(f'{sid}.{message["id"]}', message['at'] + cfg['wait_s'])
     with store.session(sid) as data:
         orders.absorb(data)
         message = orders.get(data, message['id'])
@@ -84,13 +92,175 @@ def on_prompt(payload, cfg):
             say_cause, data['bound_said'] = data.get('bound_said') != store.today(), store.today()
         message['told'] = [message['kind'], message['order'], message['confirmed']]
         store.event('message', session=sid, id=message['id'], status=message['status'])
-    if cfg['mode'] != 'act':
+    if config.effective_mode(cfg) != 'act':
         return None
-    return context_of('UserPromptSubmit', [texts.about(message, say_cause),
-                                          texts.still_open(earlier) if earlier else ''])
+    return context_of(event, [texts.about(message, say_cause), texts.still_open(earlier) if earlier else ''])
 
 
-HANDLERS = {'UserPromptSubmit': on_prompt}
+def settle_senders(data, cfg, transcript):
+    """Who sent what, and what the judges said: run by every event that may hold. Returns the notes for the session."""
+    dropped, late = orders.resolve(data, transcript)
+    for message in late:                        # it began like a notice and it is his: judged now (MT2)
+        message.update(status='judged', order=True)
+        classify(data, message, cfg, data.get('project'), transcript)
+    changed = orders.absorb(data)
+    notes = [texts.dropped(one) for one in dropped if one['status'] != 'skipped']
+    for message in changed:
+        if message['status'] != 'judging' and message.get('told') not in (
+                None, [message['kind'], message['order'], message['confirmed']]):
+            message['told'] = [message['kind'], message['order'], message['confirmed']]
+            notes.append(texts.about(message))
+    return notes
+
+
+def launched_after(payload, message):
+    """True for a subagent that the transcripts show was launched after the order; in doubt, False (MT10)."""
+    from supervisor import transcripts, work_role
+    sid, cwd, agent = payload.get('session_id'), payload.get('cwd'), payload.get('agent_id')
+    name = f'agent-{agent}.jsonl'
+    if not any(one.endswith('/' + name) for one in transcripts.session_files(sid, cwd)[1]):
+        return False
+    return not work_role.at_work_since({'order_at': message['at']}, SimpleNamespace(cli=sid), cwd, agent)
+
+
+def wait_for(sid, messages):
+    for message in messages:
+        if message['status'] == 'judging':
+            judge.wait(f'{sid}.{message["id"]}', message['until'])
+
+
+def on_tool(payload, cfg):
+    sid = payload.get('session_id')
+    seen = store.read_session(sid) if sid else None
+    if not seen or not any(orders.waiting(one) or one['sender'] == 'pending' for one in seen['messages']):
+        return None
+    scratch = payload.get('scratchpad_dir')
+    if not acting.acting(payload.get('tool_name') or '', payload.get('tool_input'), payload.get('cwd'), scratch):
+        return None
+    mode, transcript = config.effective_mode(cfg), payload.get('transcript_path')
+    with store.session(sid) as data:
+        notes = settle_senders(data, cfg, transcript)
+        watched = [one for one in data['messages'] if orders.held(one) and orders.opened_a_turn(one)]
+        if payload.get('agent_id'):
+            watched = [one for one in watched if launched_after(payload, one)]
+    if mode == 'act':
+        wait_for(sid, watched)
+    wrong, held = [], []
+    with store.session(sid) as data:
+        notes += [one for one in settle_senders(data, cfg, transcript) if one not in notes]
+        ids = {one['id'] for one in watched}
+        for message in [one for one in data['messages'] if one['id'] in ids and orders.held(one)]:
+            wrong += drop.take(data, message, scratch, payload.get('cwd'))
+            if orders.held(message):
+                held.append(message)
+        if held and mode != 'act':
+            for message in held:
+                if not message.get('would_hold'):
+                    message['would_hold'] = True
+                    store.event('would hold', session=sid, id=message['id'], where='change')
+        elif held:
+            for message in held:
+                message['holds'] = message.get('holds', 0) + 1
+            store.event('hold', session=sid, ids=[one['id'] for one in held], where='change')
+    if mode != 'act':
+        return None
+    if not held:
+        return context_of('PreToolUse', notes)
+    reason = texts.denied(held, [drop.paths(scratch, sid, one['id']) for one in held[:3]], wrong)
+    return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                   'permissionDecisionReason': '\n'.join(notes + [reason])}}
+
+
+def on_stop(payload, cfg):
+    sid, cwd = payload.get('session_id'), payload.get('cwd')
+    if not sid or store.read_session(sid) is None:
+        return None
+    mode, transcript = config.effective_mode(cfg), payload.get('transcript_path')
+    with store.session(sid) as data:
+        settle_senders(data, cfg, transcript)
+        pending = [one for one in data['messages'] if orders.held(one)]
+    if mode == 'act':
+        wait_for(sid, pending)
+    with store.session(sid) as data:
+        settle_senders(data, cfg, transcript)
+        for message in [one for one in data['messages'] if orders.held(one)]:
+            drop.take(data, message, payload.get('scratchpad_dir'), cwd)
+        held = [one for one in data['messages'] if orders.held(one) and not one.get('held_end')]
+        if held and not acting.mid_operation(cwd):
+            for message in held:
+                message['held_end'] = True
+            store.event('hold' if mode == 'act' else 'would hold', session=sid, ids=[one['id'] for one in held],
+                        where='end')
+            if mode == 'act':
+                return {'decision': 'block', 'reason': texts.end_held(held)}
+        close_turn(data)
+    return None
+
+
+def close_turn(data):
+    data['turn'] = {'open': False}
+    for message in data['messages']:
+        message['turn_over'] = True
+        if message['sender'] == 'pending' and message['status'] != 'skipped':
+            message['sender'] = 'unknown'
+
+
+def on_dialog(payload, cfg, data_of):
+    """His answer in a dialog is a message of his, with the question as context (MT23)."""
+    result = payload.get('tool_response')
+    answers = result.get('answers') if isinstance(result, dict) else None
+    if not isinstance(answers, dict):
+        return None
+    given = [str(one).strip() for one in answers.values() if str(one).strip()]
+    if not given:
+        return None
+    asked = '\n'.join(str(question) for question in answers)
+    sid, project = data_of
+    with store.session(sid) as data:
+        data.update(project=project, transcript=payload.get('transcript_path'))
+        message = orders.new(data, prompt_id=payload.get('prompt_id'), via='dialog', sender='his', middle=True,
+                             text='\n'.join(given), typed='\n'.join(given))
+        classify(data, message, cfg, project, payload.get('transcript_path'), before=asked)
+    return tell(sid, message, cfg, 'PostToolUse')
+
+
+def on_skill_loaded(payload, cfg, data_of):
+    """The message whose turn loads the skill is judged when the load ends (MT23)."""
+    sid, project = data_of
+    transcript, pid = payload.get('transcript_path'), payload.get('prompt_id')
+    seen = store.read_session(sid)
+    if seen and any(one.get('prompt_id') == pid for one in seen['messages']):
+        return None
+    record = next((one for one in source.tail(transcript)
+                   if one.get('promptId') == pid and source.typed_by_him(one)), None)
+    if record is None:
+        return None
+    prompt = source.clean(source.text_of(record))
+    text, mark = judged_text(prompt, payload.get('cwd'))
+    if not text or mark:
+        return None
+    with store.session(sid) as data:
+        data.update(project=project, transcript=transcript, turn={'open': True, 'since': time.time()})
+        message = orders.new(data, prompt_id=pid, typed=prompt, text=text, middle=False, sender='his',
+                             mark=source.opening(prompt), voice=source.voice(record))
+        classify(data, message, cfg, project, transcript)
+    return tell(sid, message, cfg, 'PostToolUse')
+
+
+def on_tool_end(payload, cfg):
+    sid, cwd, tool = payload.get('session_id'), payload.get('cwd'), payload.get('tool_name')
+    given = payload.get('tool_input') if isinstance(payload.get('tool_input'), dict) else {}
+    loaded = tool == 'Skill' and orders.loads_the_skill(str(given.get('skill') or given.get('command') or ''))
+    if not sid or not (loaded or tool == ASKED):
+        return None
+    seen = store.read_session(sid)
+    project = (seen or {}).get('project') or orders.project_of(cwd) or (cwd if loaded else None)
+    if not project:
+        return None
+    return (on_skill_loaded if loaded else on_dialog)(payload, cfg, (sid, project))
+
+
+HANDLERS = {'UserPromptSubmit': on_prompt, 'PreToolUse': on_tool, 'PostToolUse': on_tool_end, 'Stop': on_stop}
 
 
 def handle(payload, cfg):

@@ -45,6 +45,17 @@ def load():
     return cfg
 
 
+def effective_mode(cfg):
+    """'act' only when the configured models and texts have a measure that met the bar (MT19), else 'observe'."""
+    if cfg['mode'] != 'act':
+        return 'observe'
+    from . import prompts, store
+    measured = store.read_json(os.path.join(store.root(), 'measure.json'), {})
+    ok = isinstance(measured, dict) and measured.get('passed') is True \
+        and measured.get('fingerprint') == prompts.fingerprint(cfg['models'])
+    return 'act' if ok else 'observe'
+
+
 def past_review(cfg, today=None):
     try:
         limit = datetime.date.fromisoformat(cfg['review_after'])

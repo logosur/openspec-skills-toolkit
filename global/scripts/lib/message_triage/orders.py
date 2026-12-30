@@ -9,7 +9,7 @@ import time
 
 from supervisor import child_skills, util
 
-from . import judge, store
+from . import judge, source, store
 
 _YES = re.compile(r'^(ok|vale|si|yes|adelante)\W*$')
 
@@ -94,7 +94,49 @@ def absorb(data):
     return changed
 
 
+def is_order(message):
+    """While its judge works, a message counts as an order: a mistake falls on that side (MT5)."""
+    return message['status'] == 'judging' or bool(message['order'])
+
+
 def waiting(message):
-    """True for an order with neither a version nor a reason."""
-    return bool(message['order'] and message['sender'] != 'other' and not message.get('version')
+    """True for an order with neither a version nor a reason, that may be his."""
+    return bool(is_order(message) and message['sender'] != 'other' and not message.get('version')
                 and not message.get('reason'))
+
+
+def held(message):
+    """True for one that a change or an end waits for: confirmed as his and waiting."""
+    return message['sender'] == 'his' and waiting(message)
+
+
+def opened_a_turn(message):
+    """False for one that arrived in the middle of a turn that has not ended: its work is never held (MT13)."""
+    return not message.get('middle') or bool(message.get('turn_over'))
+
+
+def resolve(data, transcript):
+    """Ask the transcript who sent each message that is still without a sender (MT2). Returns (the ones of another
+    origin, that are dropped, and his that carried a mark of the app and have not been judged)."""
+    pending = [one for one in data['messages'] if one['sender'] == 'pending']
+    if not pending:
+        return [], []
+    records, used = source.tail(transcript), data.get('used', [])
+    dropped, late = [], []
+    for message in pending:
+        found = source.find(records, message, set(used))
+        if not found:
+            continue
+        key, record = found
+        used.append(key)
+        message['sender'] = source.sender(record)
+        if message['sender'] == 'his':
+            message.update(voice=source.voice(record), image=source.image(record))
+            if message['status'] == 'skipped':
+                late.append(message)
+        elif message['sender'] == 'other':
+            data['messages'].remove(message)
+            store.event('not his', session=data['session'], id=message['id'], mark=message.get('mark', ''))
+            dropped.append(message)
+    data['used'] = used[-400:]
+    return dropped, late

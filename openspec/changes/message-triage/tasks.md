@@ -30,12 +30,12 @@ happen, or with a throwaway session, a throwaway hook and invented text. Only sh
 
 ## 2. Red tests, with a false CLI in the place of the judge
 
-- [ ] 2.1 MT1, MT2, MT23, MT24: in time, late, missing, hung, without login, bad JSON; senders; dialogs; commands; what the call has
+- [x] 2.1 MT1, MT2, MT23, MT24: in time, late, missing, hung, without login, bad JSON; senders; dialogs; commands; what the call has
 - [x] 2.2 MT3, MT4, MT5, MT15, MT22: context, stretches, agreement, disagreement, going on, a yes to a proposal, a note to keep
 - [ ] 2.3 MT6, MT14, MT26, MT27, MT29: with and without the vote piece, votes invented, changed brief, extra agents; with and without the ledger; the role quoted from the order,
       with its «not» cut out, and of another order; product changed under a reason, under nothing, and with an order added in the middle
 - [ ] 2.4 MT7, MT8, MT9, MT12: versions refused and accepted, comparison, no model at all
-- [ ] 2.5 MT10, MT11, MT13, MT28: denied each time until a version or a reason, subagents, end held once, merge, push and deploy, middle of a turn, supervisor, everything broken at once
+- [x] 2.5 MT10, MT11, MT13, MT28: denied each time until a version or a reason, subagents, end held once, merge, push and deploy, middle of a turn, supervisor, everything broken at once
 - [ ] 2.6 MT16, MT17, MT20, MT21, MT25: off, observe, who turns it, taken out against a home that never had it, bounds, words in logs
 
 ## 3. The piece
@@ -46,7 +46,7 @@ happen, or with a throwaway session, a throwaway hook and invented text. Only sh
 - [x] 3.3 Judge: prompt, schema, second model, context (D3, D11). *Check: 2.2*
 - [ ] 3.4 Command: `status`, `hydrate`, `show`, `answered`, `reason`, `brief`, `report`, `off`, `on`, `mode`, `purge`, `evaluate` (D4 to D7,
       D14). *Check: 2.3, 2.4, 2.6*
-- [ ] 3.5 Hook: message, dialog, skill loaded, first acting call, end of the turn (D4, D8, D9, D12). *Check: 2.5; median of 150 ms or
+- [x] 3.5 Hook: message, dialog, skill loaded, first acting call, end of the turn (D4, D8, D9, D12). *Check: 2.5; median of 150 ms or
       less for a call that is not held*
 
 ## 4. The bar

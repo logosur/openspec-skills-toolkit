@@ -46,7 +46,32 @@ def about(message, say_cause=True):
             f'{how(message["id"])}')
 
 
+def dropped(message):
+    return f'{HEAD} La nota anterior sobre {message["id"]} no aplica: no era un mensaje de él.'
+
+
+def listing(messages):
+    return '; '.join(f'{one["id"]} {quote(one["stretches"])[:200]}' for one in messages)
+
+
+def denied(messages, drop_paths, wrong):
+    """Why a change is denied, and the two ways to open it."""
+    first = messages[0]['id']
+    lines = [f'{HEAD} Sin versión ni razón: {listing(messages)}. Antes de cambiar archivos, hacer commit o abrir una '
+             f'sesión con tarea: `{COMMAND} hydrate {first}` (la versión en JSON por la entrada estándar) o `{COMMAND} '
+             f'reason {first} --why "<motivo>"`, una por cada orden.']
+    lines += [f'Sin poder ejecutar órdenes: deja la versión en {version} o la razón en {reason}.'
+              for version, reason in drop_paths]
+    lines += [f'La versión que dejaste no se aceptó: {one}' for one in wrong]
+    return '\n'.join(lines)
+
+
+def end_held(messages):
+    return (f'{HEAD} El turno acaba con órdenes sin versión ni razón: {listing(messages)}. Escribe la versión '
+            f'(`{COMMAND} hydrate <id>`) o la razón (`{COMMAND} reason <id> --why "<motivo>"`) de cada una, y díselo '
+            f'en una línea si es una razón.')
+
+
 def still_open(messages):
-    listed = '; '.join(f'{one["id"]} {quote(one["stretches"])[:200]}' for one in messages)
-    return (f'{HEAD} Siguen abiertas sin versión ni razón: {listed}. Se piden antes del siguiente cambio '
+    return (f'{HEAD} Siguen abiertas sin versión ni razón: {listing(messages)}. Se piden antes del siguiente cambio '
             f'(`{COMMAND} hydrate <id>` o `reason <id>`).')
