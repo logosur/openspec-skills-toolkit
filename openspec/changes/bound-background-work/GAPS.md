@@ -246,3 +246,33 @@ Written by the author of the amendment, and not closed until somebody else has r
 |---|---|---|---|
 | U-01 | R16 (it only records), R16b (the records switch it on), design D15, tasks 15, 17 and 18 | R16.1 to R16.7 | D9.15: nothing is protected by it until the check passes; notices for reviews that nobody answers are not measured before that |
 | U-02 | delta of the queue, "The signal of the queue is never silenced", which replaces "One signal for one job" | R8.7, "Both ask, each at its minute" | — |
+
+## Fifth round — independent review
+
+Text only, `git diff bb77cabf cc7bb841 -- openspec`. Verdict: **NOT READY**. U-01 and U-02 are closed by the text: the check can be
+passed or failed on new records and nothing switches on by itself (R16, R16b); `QUEUESTALL` is left alone (R8.7, "Both ask").
+
+| ID | Where | Pending | Seen | What closes it |
+|---|---|---|---|---|
+| V-01 | R16, R16.1, design D9.15 and D15 | "It SHALL tell nobody" also holds back notices that need no measurement. For 7 days, and for good if a ceiling is not met (by hand, 18 lines against 8), the same hung work goes through as today | read | R16 lets the certain class below be told from installation, with a scenario of each while the change only records; R16.1 says so |
+
+**Certain class**, true by what the program reads, whatever the work printed:
+
+| Notice | Requirements |
+|---|---|
+| A try whose end left no notice and no record; one cut with the process of its session; a helper that ended with an error of the provider, an interruption or an empty text | R1c (that clause), R1.9, R7c, R7.7, R7.8, told by R9 |
+| A wait for a job that does not exist, or that finished `task_review_min` minutes ago | R2e, R2.16 |
+| Work older than `task_max_min` (a service, `service_max_min`), whatever was answered, a test included | R1, R2, R5 (past the most), R9 |
+| A look that fails twice | R13 |
+
+The third row is the backstop of the owner's case, work that sat for hours while every review was answered. It is rare: of 6,539
+background commands that ended with 0 in 14 days, 53 passed 120 minutes, about 4 a day in all projects (9 passed 240). It is a true
+notice also when the work is healthy: only the supervisor may let it go on. A helper that closed while its background command goes on
+(R7.13) and what the owner stopped (R7.6) are not in this class: either may be meant.
+
+**Waits for the check:** the limit of 30 on work without a counter (R2, R9), time passed on to the next command (R1d), a test past its
+own limit below 120 (R2b), a service below its most (R2d), progress and loops with their refusals (R4 to R4d, R5), reviews and lines of
+queued work (R3, R8, R8b), loose processes (R0d), the third try (R15). "No output, no processor time, no child" is no certain sign and
+no requirement uses it: a healthy wait looks the same, and R4b gives processor time no weight.
+
+Pending of this round: 1.
