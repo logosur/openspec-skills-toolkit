@@ -86,7 +86,6 @@
     "observer acts watch: beat_owner",
     "observer acts watch: record_apierr_wake",
     "silent-except backlog",
-    "single writer announced: cloud",
     "single writer announced: questions_wake",
     "single writer announced: stalls",
     "single writer announced: subprojects",
@@ -131,6 +130,12 @@
     "single writer locks: lock_store"
    ],
    "reason": "the lock folder moved from lock to its home, lock_store: the entry changed name, the count did not"
+  },
+  {
+   "entries": [
+    "single writer announced: told"
+   ],
+   "reason": "the folder of told marks moved from cloud to its home, told: the entry changed name, the count did not"
   }
  ],
  "measures": {
@@ -773,7 +778,6 @@
    "watch: record_apierr_wake": 1
   },
   "second-home": {
-   "announced files: cloud": 1,
    "announced files: questions_wake": 1,
    "announced files: stalls": 1,
    "announced files: subprojects": 1,
@@ -857,10 +861,10 @@
    "watchdog": 3
   },
   "single writer": {
-   "announced: cloud": 1,
    "announced: questions_wake": 1,
    "announced: stalls": 1,
    "announced: subprojects": 1,
+   "announced: told": 1,
    "announced: waits": 1,
    "announced: watch": 1,
    "backlog: backlog": 1,

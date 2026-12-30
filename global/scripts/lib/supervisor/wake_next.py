@@ -18,7 +18,7 @@ import json
 import os
 import time
 
-from . import census, projects, resume_admit, subprojects, util, wake_budget, watch
+from . import census, projects, resume_admit, subprojects, told, util, wake_budget
 from helper_policy import retired_ids   # scripts/lib: settings puts it on the path
 
 WAIT_MAX_S = 100   # one call waits at most this inside: under a Bash call's 2 minutes
@@ -33,7 +33,7 @@ def state_path(project):
 def episode_of(project):
     """(episode, ended) of the last episode this project's watcher knew of, or (None, False): `ended` is False while it
     is still running (nothing to hand out yet)."""
-    marker = util.read_json(watch.fallback_watch_path(project['key']), {})
+    marker = util.read_json(told.fallback_watch_path(project['key']), {})
     if not isinstance(marker, dict) or marker.get('episode') is None:
         return None, False
     return marker['episode'], marker.get('active') is False
@@ -45,7 +45,7 @@ def held_sessions(project, episode):
     own = subprojects.held_scope_fn(project)
     counts, order = {}, []
     try:
-        with open(os.path.join(watch.fallback_root(), f'held-{episode}.jsonl')) as fh:
+        with open(os.path.join(told.fallback_root(), f'held-{episode}.jsonl')) as fh:
             for line in fh:
                 try:
                     row = json.loads(line)

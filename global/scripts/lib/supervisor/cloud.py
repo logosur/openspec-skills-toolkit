@@ -8,6 +8,7 @@ import sys
 import time
 
 from . import closable, lock as lock_mod, projects, providers, settings, subprojects, util
+from .told import announce_once   # its home; callers of the watchers still ask `cloud` for it
 
 
 CLOUD_CACHE_TTL_S = 300        # one API listing per 5 min for every supervisor together
@@ -326,28 +327,6 @@ def cmd_cloud_send(args):
     tail = ' | '.join(l.strip() for l in out.splitlines() if l.strip() and not l.startswith('Script '))[-300:]
     print(f'FAILED {row["id"]}: {tail or "sin salida"}')
     return 1
-
-
-def announce_once(key, name, items, reannounce_s, now=None):
-    """Lines for the items not announced yet, or announced more than `reannounce_s` ago and still there. `items` is
-    [(pair, line)]; the pairs live in <home>/announced/<key>.<name>.json (48 h). Unlike a quiet level, an item already
-    true when the wait starts is announced, so a lingering session is never ignored."""
-    now = time.time() if now is None else now
-    path = os.path.join(util.home(), 'announced', f'{key}.{name}.json')
-    lines = []
-    with lock_mod.Store():
-        data = util.read_json(path, {})
-        data = {k: v for k, v in (data if isinstance(data, dict) else {}).items()
-                if util.num(v) is not None and now - v < closable.HOLD_HISTORY_S}
-        changed = False
-        for pair, line in items:
-            if pair not in data or now - data[pair] >= reannounce_s:
-                data[pair] = now
-                lines.append(line)
-                changed = True
-        if changed:
-            util.write_json_atomic(path, data)
-    return lines
 
 
 def cloud_events(project, now=None):

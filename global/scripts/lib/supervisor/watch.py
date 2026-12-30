@@ -12,8 +12,8 @@ from . import (
     lint, lock as lock_mod, machine_queue, projects, providers, questions_wake,
     rc, recycle, reports, resume_admit, revival, subprojects, transcripts, settings, unshown, util, verdicts, wake_budget, wakes,
 )
-
 from .signals import GUARD_EVENTS, SIGNALS
+from .told import fallback_root, fallback_watch_path
 
 
 def registry_big_line(project, owner_id, limit):
@@ -104,14 +104,6 @@ def hold_while_paused(project, interval):
         time.sleep(max(5.0, float(interval or 30)))
     emit(f'RESUMED {project["key"]} (pausa levantada; estaba en pausa desde {marker.get("paused_at")})')
     return True
-
-
-def fallback_watch_path(key):
-    return os.path.join(util.home(), 'fallback', f'{key}.json')
-
-
-def fallback_root():
-    return os.environ.get('FALLBACK_MODE_HOME') or os.path.expanduser('~/.claude/state/fallback-mode')
 
 
 def project_runs(project):

@@ -6,7 +6,7 @@
         deliberate violation for each.
 - [x] 2. Pins of `wait` and `wait-closer` at the command line, green on the code before the change. (R3)
 - [ ] 3. Isolation and memory. (R4)
-  - [ ] 3.1 `lock_store.py`, `signals.py` and `told.py` (`announce_once` moves there with its format, and the two paths of the
+  - [x] 3.1 `lock_store.py`, `signals.py` and `told.py` (`announce_once` moves there with its format, and the two paths of the
         reserve mode). No change of behaviour.
   - [ ] 3.2 `conditions.py`: each condition is a function. No change of behaviour.
   - [ ] 3.3 `detectors.py`: runner, `WATCHFAIL`, failed census, table of signals, failures that were swallowed, `REGISTRY_BIG`

@@ -5,7 +5,7 @@ import os
 import time
 from datetime import datetime
 
-from . import census, closing, interrupted, lock as lock_mod, projects, settings, transcripts, unshown, util, verdicts
+from . import census, closing, interrupted, lock as lock_mod, projects, settings, told, transcripts, unshown, util, verdicts
 
 
 # ---------------------------------------------------------------- finished sessions (F4b, mechanical)
@@ -56,7 +56,7 @@ def read_holds(key, now=None, expired=False):
             if isinstance(v, dict) and (expired or (util.num(v.get('until_epoch')) or 0) > now)}
 
 
-HOLD_HISTORY_S = 48 * 3600  # an expired hold is remembered this long: holding it again counts as a renewal
+HOLD_HISTORY_S = told.HISTORY_S  # an expired hold is remembered this long: holding it again counts as a renewal
 
 
 def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=None):
