@@ -6,6 +6,7 @@ logged, and he (a desktop notice) and the supervisor of the project (a line at i
 process of the same user can still forge both files: what is stopped here is the easy way, and what is detected, the
 rest."""
 import contextlib
+import glob
 import json
 import os
 import subprocess
@@ -47,6 +48,7 @@ def chosen(key, value):
     if record is None or record.get('damaged'):
         record = {'enabled': cfg['enabled'], 'mode': cfg['mode']}
     record[key] = value
+    record.pop('told', None)
     write(_of(dict(cfg, mode=record['mode']), record))
     return {'enabled': record['enabled'], 'mode': record['mode']}
 
@@ -78,9 +80,17 @@ def applied(cfg):
     if out['enabled'] and out['mode'] == 'act':
         _keep_acting(cfg, out, record, differs)
     if not differs:
-        with contextlib.suppress(OSError):
-            os.remove(os.path.join(store.root(), TOLD))
+        _forget_told()
     return out, differs
+
+
+def _forget_told():
+    with contextlib.suppress(OSError):
+        os.remove(os.path.join(store.root(), TOLD))
+    record = read()
+    if record and 'told' in record:
+        record.pop('told')
+        write(record)
 
 
 def _keep_acting(cfg, out, record, differs):
@@ -124,9 +134,13 @@ def _notice(text):
 
 
 def tell(differs, payload):
-    """Log it and tell him once; the line for the supervisor, once, at a message of its own session."""
+    """Log it and tell him once; the line for the supervisor, once, at a message of its own session. What was told is
+    kept in the record of his choice, so that no other file written beforehand swallows the notice."""
+    record = read()
+    kept = record if record and not record.get('damaged') else None
     where = os.path.join(store.folder(), TOLD)
-    told, signature = store.read_json(where, {}), json.dumps(differs, sort_keys=True)
+    told = kept.get('told') if kept else store.read_json(where)
+    signature = json.dumps(differs, sort_keys=True)
     text = ('message-triage: su configuración no es la que él dejó con el interruptor. Vale lo que él dejó. Si el cambio '
             'es suyo, se hace con `message-triage off|on|mode`.')
     if not isinstance(told, dict) or told.get('signature') != signature:
@@ -138,5 +152,33 @@ def tell(differs, payload):
         with contextlib.suppress(Exception):
             if _owns(payload.get('session_id'), payload.get('cwd')):
                 line, told['supervisor'] = text, True
-    store.write_json(where, told)
+    if kept:
+        write(dict(kept, told=told))
+    else:
+        store.write_json(where, told)
     return line
+
+
+def damaged_line(payload):
+    """The line about the damaged records found since the supervisor of their project last spoke, once, at a message of
+    its own session; '' for anybody else."""
+    waiting = glob.glob(os.path.join(glob.escape(store.root()), 'untold', '*.json'))
+    if not waiting or not _owns(payload.get('session_id'), payload.get('cwd')):
+        return ''
+    from supervisor import lock
+    locks = lock.all_lock_files()
+    mine = (lock.lock_containing(payload.get('cwd'), locks) or {}).get('session_id')
+    named = []
+    for path in sorted(waiting):
+        one = store.read_json(path)
+        one = one if isinstance(one, dict) else {}
+        theirs = lock.lock_containing(one.get('cwd'), locks) if one.get('cwd') else None
+        if theirs and theirs.get('session_id') != mine:
+            continue
+        named.append(str(one.get('what') or os.path.basename(path)[:-5]))
+        with contextlib.suppress(OSError):
+            os.remove(path)
+    if not named:
+        return ''
+    return (f'message-triage: había un registro dañado y se apartó ({", ".join(named)}). Las órdenes que tenía '
+            'pendientes ya no se retienen: míralas en su conversación.')

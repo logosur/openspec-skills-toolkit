@@ -43,8 +43,9 @@ def main():
         if not isinstance(payload, dict):
             return
         event = payload.get('hook_event_name')
+        from message_triage import store
+        store.here = payload.get('cwd')
         if event == 'UserPromptSubmit':
-            from message_triage import store
             store.hurry(0.5)                        # his message waits for nobody
         cfg, differs = owner.applied(config.load())
         if event == 'PreToolUse':
@@ -62,6 +63,8 @@ def main():
             except Exception as exc:            # the message is still judged
                 store.failed('arrivals', exc)
         told = owner.tell(differs, payload) if differs else ''
+        if event == 'UserPromptSubmit' and not payload.get('agent_id'):
+            told = '\n'.join(filter(None, (told, owner.damaged_line(payload))))
         out = None
         if cfg['enabled']:
             out = handled(payload, event, cfg)

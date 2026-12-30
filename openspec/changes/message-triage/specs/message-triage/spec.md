@@ -394,7 +394,9 @@ repository is in the middle of one, `Skill`, `ToolSearch`, `AskUserQuestion`, a 
 task of its own, the command of this piece, and the work under way when an order arrives in the middle of a turn. A command
 counts as a release only when every part of it releases or only reads, never because a message or a comment has the word;
 the output of a release may go to a `.log` file. An error of the module SHALL lift
-its hold. It SHALL never answer «allow».
+its hold. It SHALL never answer «allow». A damaged record that had to be put aside SHALL be told once to the supervisor of
+the project, at its next message. The note of what was already told about a switch that differs SHALL be kept with the
+record of his choice, so that no other file written beforehand swallows the notice.
 
 #### Scenario: A message in the middle of work
 - **GIVEN** a session in the middle of a turn that edits files for an earlier order

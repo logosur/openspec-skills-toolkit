@@ -332,6 +332,38 @@ class HisOrder(Door):
         self.assertEqual(self.readings(), [])
 
 
+class Told(Door):
+    """What the supervisor of the project is told, once, and no file written beforehand can swallow."""
+
+    def supervisor(self, pid):
+        return self.says(self.hook('UserPromptSubmit', 'local_sup', prompt='hola', prompt_id=pid))
+
+    def test_a_note_of_having_told_written_beforehand_swallows_nothing(self):
+        count = self.notices()
+        self.quiet()
+        self.write(self.state('told.json'), {'signature': json.dumps({'enabled': True}), 'supervisor': True})
+        self.a_program_writes(enabled=False)
+        self.assertIn('interruptor', self.supervisor('s1'))
+        self.assertNotIn('interruptor', self.supervisor('s2'))
+        self.assertEqual(count(), 1)
+
+    def test_a_damaged_record_of_a_session_is_told_once_to_the_supervisor(self):
+        self.ordered()
+        self.write(self.state('sessions', 'cli-a.json'), '{broken')
+        self.tool()
+        told = self.supervisor('s1')
+        self.assertIn('dañado', told)
+        self.assertIn('cli-a', told)
+        self.assertNotIn('dañado', self.supervisor('s2'))
+
+    def test_damaged_arrivals_are_told_once_to_the_supervisor(self):
+        self.quiet()
+        self.write(self.state('arrivals.json'), '[1]')
+        self.prompt('apaga message-triage', pid='p1')
+        self.assertIn('dañado', self.supervisor('s1'))
+        self.assertNotIn('dañado', self.supervisor('s2'))
+
+
 class NeverDelayed(Door):
     """MT1, decision 11: his message waits for no other process."""
 

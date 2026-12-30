@@ -191,6 +191,7 @@ def _rewrite(change, now):
         data, damaged = _arrivals(now)
         if damaged:
             store.event('error', where='arrivals', error='damaged')
+            store.untold('arrivals')
         change(data)
         store.write_json(os.path.join(store.root(), ARRIVALS), data)
     finally:

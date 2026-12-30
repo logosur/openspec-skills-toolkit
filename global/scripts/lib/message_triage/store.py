@@ -68,6 +68,15 @@ def session_path(sid):
     return os.path.join(root(), 'sessions', safe(sid) + '.json')
 
 
+here = None         # the folder of the event being handled: whose supervisor hears of what is damaged
+
+
+def untold(what):
+    """Note that a damaged record was found, for the supervisor of the project to be told once."""
+    with contextlib.suppress(OSError):
+        write_json(os.path.join(folder('untold'), safe(what) + '.json'), {'what': what, 'cwd': here})
+
+
 def read_session(sid):
     """The record of a session, None when there is none. A damaged one is put aside and logged: it holds nothing (MT13)."""
     path = session_path(sid)
@@ -78,6 +87,7 @@ def read_session(sid):
         with contextlib.suppress(OSError):
             os.replace(path, path + '.damaged')
             event('error', where='record', session=sid)
+            untold(f'sesion-{sid}')
     return None
 
 

@@ -249,6 +249,10 @@ the project and of the folder of the session). A change that was there is accept
 him, and waives nothing; with no note (a message taken in late, an older record) none does, and the vote is the way out. Not
 seen: who created a new change, another session or a merge in the meantime included.
 
+**What is damaged is told.** A record that cannot be read is put aside (or, for the arrivals, rebuilt) and noted in
+`untold/`; the supervisor of the project hears of it once. What was told about a restored switch lives in the record of his
+choice, not in a file of its own.
+
 ## Limits
 
 - No program can prove that the session thinks from the hydrated version. It proves that the version exists before the first
