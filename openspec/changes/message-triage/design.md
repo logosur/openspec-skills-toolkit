@@ -1,23 +1,24 @@
 # Design — message-triage
 
 FACT was read in the code or measured. INFERENCE follows from facts. HYPOTHESIS and UNKNOWN name the task that settles them.
-Paths without a folder are in `global/scripts/lib/supervisor/`.
+Paths without a folder are in `global/scripts/lib/supervisor/`. What was seen in the app, and by whom: `evidence/hook-in-the-app.md`.
 
 ## Facts
 
 | # | What | State |
 |---|------|-------|
 | F1 | `UserPromptSubmit` can add context or block. A block drops the message. Past its timeout the hook is cancelled and its output lost | FACT: https://code.claude.com/docs/en/hooks.md |
-| F2 | It fires for messages of the owner, and also for scheduled tasks, reports of subagents and messages of other sessions. No field tells who sent it. The app opens the prompt of a scheduled task with `<scheduled-task` | FACT: docs, `evidence/pilot.md`, `global/hooks/fallback-gate` |
+| F2 | It fires for messages of the owner, and also for scheduled tasks, reports of subagents and messages of other sessions. Its input has no origin and no source, in the app too. Only the text tells: automatic prompts open with a tag of the app (656 of 659 in a month). It is text, not a field to trust | FACT: docs, `evidence/` |
 | F3 | A hook of type `prompt` answers only yes or no, and a no ends the turn. It cannot give a kind | FACT: same docs |
 | F4 | `PreToolUse`, `PostToolUse` and `Stop` can add context too, and `PreToolUse` and `Stop` carry the `prompt_id` of the message | FACT: docs and pilot |
-| F5 | In the transcript, a message of the owner has `origin.kind: human`, or is a queued command with `humanTurn: true`. The talk of a call is a system record marked as not typed. `human_turns.py` already tells them apart, but its list of openings, used when a record has no origin, lacks the one of scheduled tasks | FACT |
-| F6 | A voice message begins with a note of the app saying that it came from a call, was transcribed, and may join several things | FACT in the transcript. That the hook gets the note in `prompt`: UNKNOWN, task 1.1 |
-| F7 | The hook ran for some messages sent in the middle of a turn in the desktop app. That it runs for all: HYPOTHESIS, task 1.1 | — |
+| F5 | When that hook runs, the transcript does not have the message yet, and in a new session there is no file. By the first tool call of the turn it is there, with `promptId` equal to the `prompt_id` of the hook and its origin: `human`, `task-notification`, `peer` | FACT: `evidence/` |
+| F6 | The record of a message sent in the middle of a turn is a queued command with an origin and **no** prompt identifier | FACT: 138 human ones in local transcripts |
+| F7 | A request by voice has the marks of a typed one. Its record begins with a note of the app that says that it came from a call; the other mark is a separate system record, before or after it. `human_turns.human_text` takes that note out, so `typed_since` gives a voice request as typed | FACT: the note in 46 requests of local transcripts. If the hook gets the note: UNKNOWN, task 1.1 |
+| F19 | That the hook runs in the app for a typed message, a voice one, one in the middle of a turn and a wake inside a session | HYPOTHESIS, task 1.1. In a headless run it ran in the middle of a turn |
 | F8 | The small model answers in 2.6 s (median), 4.6 s at most, for about 0.001 USD at list price | FACT, 16 invented messages |
 | F9 | What the present control of the skill leaves out is now in the change `skill-every-session` | see its design |
-| F10 | The answer of a dialog comes as the result of `AskUserQuestion`, with `questions` and `answers` | FACT: 99 answers in local transcripts, only their shape was read. That no `UserPromptSubmit` runs for it: INFERENCE, task 1.1 |
-| F11 | The words he typed in the calling session can be read back: `human_turns.typed_since` gives only what the app marks as typed, without dialogs. `work_role_cmd.py` already asks that a quote be in them and name the role. `developer_presence.py` only proves that he wrote, and is not enough here | FACT |
+| F10 | The answer of a dialog comes as the result of `AskUserQuestion`, with `questions` and `answers` | FACT: 99 answers in local transcripts, only their shape was read. It is a result inside the open turn: no new prompt |
+| F11 | The words he typed in the calling session can be read back: `human_turns.typed_since` gives only what the app marks as human, without dialogs; it does not leave out voice (F7). `work_role_cmd.py` already asks that a quote be in them and name the role. `developer_presence.py` only proves that he wrote, and is not enough here | FACT |
 | F12 | An uninstall cleans compiled caches; an install that leaves a module out removes its files one by one, and a `__pycache__` beside them would stay | FACT: `apply.py` |
 | F13 | The app hook: which login, account and environment a headless call from it has. The pilot ran outside it, with every `CLAUDE*` variable removed | UNKNOWN, task 1.3 |
 | F14 | With `session_roles` on, a product change waits for a declared role, and a feature for its OpenSpec steps. Any message that is not "go on" asks for the role again | FACT: `work_gate.py` |
@@ -67,7 +68,9 @@ the voters, because it would lean them. Afterwards the program compares the two 
   program finds in the transcripts the agents, that exact text, their votes and the majority. With no valid vote: feature.
 - The vote hangs from the change of the product, not from what the session wrote down. With a version, with a reason or with
   nothing, a changed product needs the vote, his words, or its OpenSpec change (MT14). A reason opens the edit (MT10), so
-  the session is never stuck; it does not spare the vote. The end is held once for this and once at most for MT11, each with its own
+  the session is never stuck; it does not spare the vote. An order that arrives in the middle of a turn has its record at the
+  end, so each change made until then counts for it too. That can flag it for a change of the first order: one extra hold, and
+  the list says so. The end is held once for this and once at most for MT11, each with its own
   mark in the record of the order, and an error lifts both.
 - What that does not enforce, and until the vote piece acts in that project: that the voters did not see an opinion somewhere
   else in the repository; and that the change stops while it is worked as direct without a vote (the end is held once and it is
@@ -120,8 +123,8 @@ then counts as "in the middle", which only removes the hold.
 
 **D9. Showing him what was understood.** `show_understanding`: `voice` (default), `always` or `never`. Dictation is where words
 arrive changed, so there he gets up to three lines before the work, with the doubts. It never waits for his answer. He has not
-confirmed the default; it is one key. If the hook does not get the note of the call, `hydrate` looks for it in the transcript,
-where it is (F6) and where the message already is by then.
+confirmed the default; it is one key. `hydrate` looks for the note of the call in the record of the message, which is there by
+then (F5, F7), so this does not hang from what the hook gets.
 
 **D10. The skill is not here.** That every session of a project under the skill loads it is permanent, and this is an experiment. It
 is a change of its own, `skill-every-session`, in the piece that already holds the sessions. A separate change and not a part of this one,
@@ -139,14 +142,26 @@ message. A dialog he answered is his: it is a tool result, has no origin, and ne
 that made the session load the skill, when `Skill` ends. In a command of a skill, the text behind it is the message.
 
 Not: subagents, headless runs, notices, scheduled tasks, messages of other sessions, commands of the app, talk of a call. The
-hook gets no sender, so it goes in two steps. A known opening is dropped at once. The rest is judged, but it holds and counts as his
-only when the transcript gives it a human origin. When that cannot be seen, nothing is held. That a machine text is never
+hook gets no sender and the transcript does not have the message yet (F2, F5), so it goes in two steps:
+
+| | When the prompt arrives | From the first acting call, or at the end of the turn |
+|---|---|---|
+| What is known | the text, and the conversation up to the turn before | the origin, the note of voice, the image |
+| Known opening of the app | not judged | if the origin is human after all, it is judged then |
+| Anything else | judged, and told as "not confirmed as his" | human: his. Another origin: dropped, and the session is told. None: nothing held, listed |
+| What is held | nothing | MT10, MT11, MT14 |
+| Commands | the text says it: a typed command of a skill counts as its load | a load by the `Skill` tool |
+
+The record is found by its prompt identifier, or by its text and its time when it came in the middle of a turn (F6). Nothing is lost
+by waiting: nothing was held before the first acting call anyway. That a machine text is never
 taken as his order weighs more here than one order without its reminder, and the report lists each case.
 
 **D16. What proves that he turned the switch.** Recent words are not enough: the order that holds a session is always recent. The
 sentence has to name the piece and the action, in a text the app marks as typed, without what was pasted. If the app
 leaves no mark on a pasted block (task 1.1), only a message that is nothing but that order counts. By voice it cannot be
-done: he has his terminal, or the next typed message.
+done: he has his terminal, or the next typed message. A voice request has the marks of a typed one, so the check looks for the
+note of the call in the raw record, before `typed_since` takes it out (F7). If a version of the app stops writing that note, a
+sentence he says by voice would count: it would still be his, and task 1.1 looks at it.
 
 **D13. Bounds.** At most 5 calls for a message, 3 judges at once and `max_usd_per_day` (3 USD at list price). Beyond that, "not
 judged". INFERENCE: 175 messages, the highest day counted, cost between 0.5 and 2.2 USD, depending on how warm the cache of the
@@ -201,6 +216,9 @@ No project was found that tells talk from orders in a coding session and asks fo
 - After plain talk, the control of roles still asks for the role again (`work_gate.py`). It is of another piece and stays so.
 - The checks on who runs the switch see the command, its session and the terminal it hangs from. A program written to
   deceive them, by a session with the same user, is not stopped; it is a trace, not a lock.
+- **It cannot be built:** to know who sent a prompt when it arrives, or that it came by voice or with an image. So until the first
+  acting call, an automatic prompt with an opening we do not know costs a call to the judge and leaves a note, corrected later,
+  and a turn that only answers gets its sender at the end. No requirement needs more than that.
 - If the app does not run the hook for a message, that message is not judged. `report` counts them from the transcript.
 - A message with an image is judged by its text; an image alone is an order.
 - The two judges are of the same family and can share a mistake. The bar of MT19 measures them together.
@@ -209,7 +227,7 @@ No project was found that tells talk from orders in a coding session and asks fo
 
 | # | What | State | Settled by |
 |---|------|-------|-----------|
-| U1 | What the hook gets for voice, in the middle of a turn, in a scheduled task, with a pasted block and when a skill loads | UNKNOWN | task 1.1 |
+| U1 | If the hook runs in the app for a typed, a voice and a middle-of-a-turn message; if a pasted block has a mark; if the record is there at the end of a turn with no tool call; what comes when a skill loads | UNKNOWN | task 1.1 |
 | U2 | If the bar is met with real messages | HYPOTHESIS | task 6.2, local, not committed |
 | U3 | Time of the judge on a machine under more load | UNKNOWN | task 6.1, `observe` |
 | U4 | If he wants the lines of D9 always, only by voice or never | his choice | one key; default `voice` |
@@ -230,7 +248,7 @@ decides if each one is closed.
 | G-05 | `skill-every-session` SE1; here MT13 |
 | G-06 | MT5, MT11 |
 | G-07 | MT15, MT19; D3 |
-| G-08 | MT14 (version, reason or neither), MT29, MT27; D5, with what is not enforced |
+| G-08 | MT14 (version, reason or neither; in the middle of a turn), MT29, MT27; D5, with what is not enforced |
 | G-09 | MT2; D12; task 1.1 |
 | G-10 | MT24, MT12; D2, D9; tasks 1.2 and 1.3 |
 | G-11 | `skill-every-session` SE4; MT17; D10 |
@@ -244,13 +262,13 @@ decides if each one is closed.
 
 | Requirement | Rests on |
 |-------------|----------|
-| MT1, MT2, MT23 | F1, F2, F4, F5, F8, F10; D2, D12 |
+| MT1, MT2, MT23 | F1, F2, F4, F5, F6, F8, F10, F19; D2, D12 |
 | MT3, MT4, MT5, MT15, MT22 | F8, pilot; D3, D4 |
 | MT6, MT14, MT27, MT29 | F11, F14, F18; D5 |
 | MT7, MT8, MT9 | pilot; D6, D7 |
 | MT10, MT11, MT13, MT28 | F4, F15; D8 |
-| MT12 | F6; D9 |
-| MT16, MT17, MT25 | F11, F12, F16, F17; D14, D16 |
+| MT12 | F5, F7; D9 |
+| MT16, MT17, MT25 | F7, F11, F12, F16, F17; D14, D16 |
 | MT18, MT19, MT20, MT21 | pilot; D13, D15 |
 | MT24 | F13; D2 |
 | MT26 | F18; D11 |

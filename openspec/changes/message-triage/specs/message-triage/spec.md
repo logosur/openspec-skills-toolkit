@@ -40,20 +40,36 @@ told that it is not judged and counts as an order.
 - **THEN** that message is judged like any other, and nothing else of the project runs because of it
 
 ### Requirement: MT2 Only what he typed or said counts as his
-A prompt that begins with a known mark of the app (notice, scheduled task, report of a subagent, message of another session,
-resume or report of the supervision) SHALL NOT be judged. Any other result SHALL count as his only when the transcript marks
-that message as human; until then it SHALL hold nothing. Talk of a call that the app marks as not typed SHALL NOT be judged,
-be given to the judge, or be an order. Subagents and headless runs SHALL be left alone.
+When a prompt arrives, one that opens with a known mark of the app SHALL NOT be judged, and any other SHALL be judged and told
+as «not confirmed as his», with nothing held. From the first acting call on, and at the end of the turn, the origin that the
+transcript gives to that message SHALL decide: human is his; any other, or none, holds nothing. Talk of a call marked as not
+typed SHALL NOT be judged, given to the judge, or be an order. Subagents and headless runs SHALL be left alone.
 
 #### Scenario: A scheduled task
 - **GIVEN** a scheduled task that wakes the supervisor of a project, with the mark `<scheduled-task`
 - **WHEN** its prompt arrives
 - **THEN** no judge is called, and nothing is told or held
 
+#### Scenario: The sender is known at the first acting call
+- **GIVEN** an order judged when it arrived, with no record of it in the transcript yet
+- **WHEN** the session makes its first acting call and the record is there with the same prompt identifier and a human origin
+- **THEN** it counts as his from that call on, and MT10 applies to it
+
+#### Scenario: He begins with a mark himself
+- **GIVEN** a message of his that begins with text copied from a notice
+- **WHEN** the first acting call finds that its origin is human
+- **THEN** it is judged then, and counts as his
+
+#### Scenario: In the middle of a turn
+- **GIVEN** a message of his that arrived in the middle of a turn, whose record has no prompt identifier
+- **WHEN** the next event looks for it
+- **THEN** it is found by its text among the records after its arrival, each one used once, and its human origin counts
+
 #### Scenario: A mark nobody knew
 - **GIVEN** an automatic prompt with a new mark, that the transcript records with an origin that is not human
 - **WHEN** the session works and ends the turn
-- **THEN** nothing is held, its record is dropped, and the report names the unknown mark
+- **THEN** nothing is held, the session is told that the earlier note does not apply, its record is dropped, and the report names
+  the unknown mark
 
 #### Scenario: The transcript cannot tell
 - **GIVEN** a prompt whose record cannot be found or has no origin
@@ -100,6 +116,11 @@ asking a model, and its version MAY quote «image» in the place of a stretch.
 - **GIVEN** a message of one word and a session that has just proposed a change
 - **WHEN** the judge is called
 - **THEN** what it receives has that proposal
+
+#### Scenario: The first message of a session
+- **GIVEN** a new session, whose transcript does not exist when the first message arrives
+- **WHEN** it is judged
+- **THEN** the judge gets the message alone, and nothing fails
 
 #### Scenario: An image alone
 - **GIVEN** a message with an image and no text
@@ -262,7 +283,7 @@ is not one. While the judge works it SHALL wait up to `total_s` seconds since th
 ### Requirement: MT11 The end of the turn is asked once
 When a turn ends and an order of the session has neither a version nor a reason, that end SHALL be held once, with the
 requests and the command. While a judge or its confirmation is pending, the end SHALL wait for it up to `total_s` seconds
-since the message, and then count it as an order. A second end SHALL pass, and the order SHALL be listed, named with the next
+since the message, and then count it as an order. The next end SHALL NOT be held for this again; the order SHALL be listed, named with the next
 message and stay open for MT10. An order that only continues (MT15) SHALL hold nothing.
 
 #### Scenario: Answered with words
@@ -293,11 +314,11 @@ message and stay open for MT10. An order that only continues (MT15) SHALL hold n
 ### Requirement: MT12 He can see what was understood
 With `show_understanding` in `voice`, the default, the session SHALL be told to show him, before it works on an order given by
 voice, up to three lines with what it understood and its doubts, and to go on without waiting. `always` SHALL do it for every
-order and `never` for none. It SHALL NOT open a question because of this. A message with no sign of voice SHALL be taken as
-typed.
+order and `never` for none. It SHALL NOT open a question because of this. The sign of voice SHALL be the note of the call in the
+record of the message, read when the version is recorded; without it the message SHALL be taken as typed.
 
 #### Scenario: By voice
-- **GIVEN** the default and an order given by voice
+- **GIVEN** the default, and an order whose record begins with the note of the call although the hook did not get it
 - **WHEN** its version is accepted
 - **THEN** the answer of the command has the lines to show, and says not to wait
 
@@ -365,10 +386,20 @@ names its OpenSpec change. With none, the end of the turn SHALL be held once for
 - **THEN** the end passes, and the list says that the vote came after the change
 
 #### Scenario: Which order a change belongs to
-- **GIVEN** two orders in one turn, the first with a vote for direct and the second with a reason
-- **WHEN** a product file changes before the reason is recorded, and another one after it
-- **THEN** the first change counts for the first order and the other one for the second; with no record yet, a change counts for
-  the order that opened the turn
+- **GIVEN** an order that opened the turn, and another one that arrived in the middle of it
+- **WHEN** a product file changes
+- **THEN** the change counts for the order recorded last before it or, with none, for the one that opened the turn; and also for
+  every order that had already arrived and had no record yet
+
+#### Scenario: Added in the middle of a turn
+- **GIVEN** a first order with its vote for direct, and a second one that arrives in the middle of the turn
+- **WHEN** the session edits a product file, records the second one as direct or with a reason, and ends the turn with no vote for it
+- **THEN** the end is held once for the second one, and it is listed as «direct without a vote»
+
+#### Scenario: The change was of the first one
+- **GIVEN** the same two orders, where the second one only asks to find something out
+- **WHEN** the session edits a product file for the first one, records the second one and ends the turn twice
+- **THEN** there is one extra hold at most, the turn ends, and the list says that the change came before the record of that order
 
 #### Scenario: A reason that changes nothing
 - **GIVEN** an order with the reason that it was talk
@@ -621,7 +652,8 @@ configuration another way. A terminal of his that hangs from no session SHALL ne
 - **THEN** it is refused; if the app does not mark what was pasted, only a message that says nothing but that order counts
 
 #### Scenario: Words from somewhere else
-- **GIVEN** the exact sentence in a file, a notice, a message of another session, or the record of a call
+- **GIVEN** the exact sentence in a file, a notice, a message of another session, the record of a call, or a request by voice, whose
+  record begins with the note of the call
 - **WHEN** the session quotes it
 - **THEN** it is refused
 

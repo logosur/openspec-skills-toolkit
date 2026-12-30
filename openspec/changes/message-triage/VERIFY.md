@@ -6,9 +6,9 @@ apart. States: `pending`, `passed`, `failed`, `blocked`.
 | Requirement | Proof | State |
 |-------------|-------|-------|
 | MT1 | judge at 2 s, 12 s, never; CLI missing, without login, out of usage, bad JSON; one with no record is listed; his text is byte for byte the same; no exit that blocks; time limits of the installed entries; paused project | pending |
-| MT2 | scheduled task, notice, report of a subagent, another session, resume, command of the app, headless; unknown opening with an origin that is not human, and with none: nothing held; talk of a call marked in the transcript and in the ledger | pending |
+| MT2 | no record at the prompt, then one with the same identifier; middle of a turn, found by text, the same text twice; known opening with a human origin; note corrected; scheduled task, notice, report of a subagent, another session, resume, command of the app, headless; unknown opening with an origin that is not human, and with none: nothing held; talk of a call marked in the transcript and in the ledger | pending |
 | MT3 | recorded answers: a short order, a reflection, a dictation with three things; a stretch that is not in the message; schema; largest kind | pending |
-| MT4 | what the judge receives; an image alone calls nobody and its version is accepted | pending |
+| MT4 | what the judge receives; no transcript yet; an image alone calls nobody and its version is accepted | pending |
 | MT5 | agreement, disagreement after being told, second call that fails, doubts or is late, requests listed with kind conversation | pending |
 | MT6 | text for direct; result of the vote different; role said by him; order without change of product | pending |
 | MT7 | one requirement; doubt; feature without a change, and with one | pending |
@@ -18,7 +18,7 @@ apart. States: `pending`, `passed`, `failed`, `blocked`.
 | MT11 | no version, version, reason, taken back; judge pending, and past `total_s`; second end; two orders; named with the next message | pending |
 | MT12 | the three values, by voice and typed; note only in the transcript | pending |
 | MT13 | merge, rebase, cherry-pick, revert, push, deploy, and an edit in the middle of each; middle of a turn; `Skill`, `ToolSearch`, `AskUserQuestion`; supervisor to a session; damaged record, full disk and exception pass at the first try; no output with «allow» in any test | pending |
-| MT14 | product changed under a direct version, a reason and neither, each with no vote: held once, second end passes with every model down, listed; vote after the hold; reason with no change; his words; OpenSpec change; two orders, the change counts for the last recorded; vote piece present: this one does not act | pending |
+| MT14 | product changed under a direct version, a reason and neither, each with no vote: held once, second end passes with every model down, listed; vote after the hold; reason with no change; his words; OpenSpec change; two orders, the change counts for the last recorded and for each one that waits for its record; second order added in the middle, with a vote only for the first; vote piece present: this one does not act | pending |
 | MT29 | no agents; two valid; changed brief; three, four and five, tie; extra agents; agents launched before the order | pending |
 | MT15 | closed list with and without a version open; one yes of the small model; a yes to a proposal | pending |
 | MT16 | installed and off; `observe`; a past date | pending |
@@ -30,7 +30,7 @@ apart. States: `pending`, `passed`, `failed`, `blocked`.
 | MT22 | recorded answers for a note to keep, a rule of one line, something to find out | pending |
 | MT23 | dialog typed, chosen, dismissed; command with and without text; message that loads the skill | pending |
 | MT24 | false CLI that writes down command, folder, environment and input; hung with a child of its own; the judge's prompt judged by nobody | pending |
-| MT25 | each command. Refused: no quote, the order that holds it, a pasted block, with and without a mark, a file, a notice, another session, the record of a call, a dialog, 21 minutes ago, a question, a negation, another action. Done: his typed sentence; terminal outside a session; without variables, detached, terminal of the app; writing the state by hand | pending |
+| MT25 | each command. Refused: no quote, the order that holds it, a pasted block, with and without a mark, a file, a notice, another session, the record of a call, a voice request, a dialog, 21 minutes ago, a question, a negation, another action. Done: his typed sentence; terminal outside a session; without variables, detached, terminal of the app; writing the state by hand | pending |
 | MT27 | each form of the list in both languages; the order itself; «not» cut out; question; pasted; another order; by voice; by talk not delivered | pending |
 | MT28 | command and file; empty; one for two orders; with every model down; told to him; in the list while the record lasts | pending |
 | MT26 | false ledger command: two requests, error, missing, hung; the ledger is the same before and after | pending |
@@ -48,7 +48,7 @@ No order lost among 90 orders still allows a real rate of about 3 % (95 % confid
 
 | What | How | State |
 |------|-----|-------|
-| What the hook gets in the app | tasks 1.1 and 1.2 | pending, before any code |
+| What the hook gets in the app | tasks 1.1 and 1.2 | in part: `evidence/hook-in-the-app.md`. The rest, before any code |
 | The judge started by the app's hook | task 1.3: login, account, no tools, no recursion | pending, before any code |
 | Time and cost | two days in `observe` | pending |
 | His real messages | at least 200, labelled by two agents apart and settled by a third one; result not committed | pending |
