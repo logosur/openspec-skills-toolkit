@@ -1,0 +1,23 @@
+# Experimental. To take it out of the toolkit, delete the files listed here, its row in README.md and its name in
+# examples/override-full/override.yaml:
+#   global/modules/message-triage.yaml            global/config/message-triage.json
+#   global/settings/hooks.message-triage.json     global/contracts/message-triage-hook.yaml
+#   global/hooks/message-triage-hook              global/scripts/message-triage
+#   global/scripts/lib/message_triage/            scripts/toolkit/tests/pieces/test_message_triage.py
+#   scripts/toolkit/tests/fixtures/message_triage/
+# Off and out of one machine: openspec/changes/message-triage/design.md, D14.
+name: message-triage
+summary: each message of the developer is told apart (talk or order), and an order is hydrated before the work (experimental, ships off)
+depends: [core, supervision]
+requires:
+  commands: [python3, git]
+files:
+  - {src: global/hooks/message-triage-hook, dest: hooks/message-triage-hook, mode: "0755"}
+  - {src: global/scripts/message-triage, dest: scripts/message-triage, mode: "0755"}
+  - {src: global/scripts/lib/message_triage/, dest: scripts/lib/message_triage/}
+config: [message-triage]
+hooks:
+  - global/settings/hooks.message-triage.json
+notes:
+  - "message-triage ships off: nothing is judged, told, held or written until `message-triage on`"
+  - "message-triage holds nothing until `message-triage evaluate` passed for the configured models"

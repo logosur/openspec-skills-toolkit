@@ -1,0 +1,29 @@
+# The hook ships switched off and then leaves on its first read; switched on, it fails open. What it judges and holds is
+# covered by scripts/toolkit/tests/pieces/test_message_triage.py, with a false CLI in the place of the models.
+piece: message-triage-hook
+dest: hooks/message-triage-hook
+kind: hook
+event: PreToolUse
+config: message-triage
+probes:
+  - name: switched off, an acting call passes in silence
+    repo: demo
+    config_json: {enabled: false}
+    stdin: {hook_event_name: PreToolUse, session_id: cli-a, cwd: "{repo}", tool_name: Write, tool_input: {file_path: "{repo}/src/app.py", content: x}}
+    exit: [0]
+    stdout: empty
+  - name: switched on, a session with no message passes in silence
+    repo: demo
+    config_json: {enabled: true, mode: act}
+    stdin: {hook_event_name: PreToolUse, session_id: cli-b, cwd: "{repo}", tool_name: Write, tool_input: {file_path: "{repo}/src/app.py", content: x}}
+    exit: [0]
+    stdout: empty
+  - name: a corrupt config is off
+    corrupt_config: true
+    stdin: {hook_event_name: PreToolUse, session_id: cli-c, cwd: /, tool_name: Bash, tool_input: {command: ls}}
+    exit: [0]
+    stdout: empty
+  - name: unparseable stdin fails open
+    stdin_raw: "{not json"
+    exit: [0]
+    stdout: empty

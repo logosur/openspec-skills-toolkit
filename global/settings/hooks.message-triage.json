@@ -1,0 +1,48 @@
+{
+  "UserPromptSubmit": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "~/.claude/hooks/message-triage-hook",
+          "timeout": 20
+        }
+      ]
+    }
+  ],
+  "PreToolUse": [
+    {
+      "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|Monitor|mcp__.+__run_in_terminal|mcp__ccd_session__start_session|mcp__ccd_session__hand_off_to_session",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "~/.claude/hooks/message-triage-hook",
+          "timeout": 40
+        }
+      ]
+    }
+  ],
+  "PostToolUse": [
+    {
+      "matcher": "AskUserQuestion|Skill",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "~/.claude/hooks/message-triage-hook",
+          "timeout": 40
+        }
+      ]
+    }
+  ],
+  "Stop": [
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "~/.claude/hooks/message-triage-hook",
+          "timeout": 40
+        }
+      ]
+    }
+  ]
+}

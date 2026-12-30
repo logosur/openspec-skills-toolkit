@@ -1,0 +1,11 @@
+{
+  "enabled": false,
+  "mode": "observe",
+  "wait_s": 6,
+  "total_s": 20,
+  "models": ["claude-haiku-5-5", "claude-sonnet-5-6"],
+  "show_understanding": "voice",
+  "max_usd_per_day": 3,
+  "review_after": "2027-02-01",
+  "ledger_command": []
+}

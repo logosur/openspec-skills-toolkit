@@ -1,0 +1,11 @@
+#!/usr/bin/env python3
+"""The command of the piece message-triage (experimental). `message-triage --help` lists what it does."""
+import os
+import sys
+
+sys.dont_write_bytecode = True
+
+if __name__ == '__main__':
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib'))
+    from message_triage import cli
+    sys.exit(cli.main(sys.argv[1:]))

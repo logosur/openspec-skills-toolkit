@@ -1,0 +1,46 @@
+#!/usr/bin/env python3
+"""UserPromptSubmit, PreToolUse, PostToolUse and Stop hook of the piece message-triage (experimental, ships off).
+
+Why: an order given in few or dictated words is worked from a first impression. A small model tells talk from orders, and
+the session writes the hydrated version of an order before it changes anything. The logic is in lib/message_triage/.
+
+Switched off it reads its configuration and leaves. It never answers "allow", and it fails open: an error is noted
+without any word of the developer and the call goes ahead. It runs without writing bytecode, so taking the module out
+leaves nothing behind.
+"""
+import json
+import os
+import sys
+
+sys.dont_write_bytecode = True
+MARK = 'MESSAGE_TRIAGE_JUDGE'     # set on the calls of the judge: no second judge starts inside one
+
+
+def main():
+    if os.environ.get(MARK):
+        return
+    here = os.path.dirname(os.path.realpath(__file__))
+    sys.path.insert(0, os.path.join(os.path.dirname(here), 'scripts', 'lib'))
+    try:
+        from message_triage import config
+        cfg = config.load()
+        if not cfg['enabled']:
+            return
+        payload = json.load(sys.stdin)
+        if not isinstance(payload, dict):
+            return
+        from message_triage import events
+        out = events.handle(payload, cfg)
+    except Exception as exc:
+        try:
+            from message_triage import store
+            store.failed('hook', exc)
+        except Exception:
+            pass
+        return
+    if out:
+        print(json.dumps(out))
+
+
+if __name__ == '__main__':
+    main()
