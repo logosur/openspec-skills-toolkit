@@ -73,3 +73,16 @@ over a synthetic machine. All green.
   it reads, and the test writes them in the same instant.
 - The complete suite and `behavior_check run` in the cloud, the review of the code, the installation and real sessions:
   group 9.
+
+## Delivery check, 2026-12-30 (main 08130228)
+
+- 9.1: two independent reviews of the controls; every finding fixed with a test or listed in `design.md` as a limit.
+  Full suite in the cloud: run 20261230-023951-b1f7, 7499 tests, 0 failures.
+- 9.2: merged, installed and the private copies ported; the drift check is clean.
+- 9.3: every running supervisor reloaded after the installation, and the work sessions active since then show a role.
+  One paused project gets its reload notice from the reanimation task.
+- 9.4: the six scenarios in real CLI sessions on a scratch project with its own lock, judged by `hook.log` and the
+  records on disk. Limits: they were not desktop app sessions; `claude -p` is exempt from the role control by design;
+  the step files were fixtures; scenario 6 was run for a skill that is not installed (a skill only a person can start
+  is covered by the repository test only); spawned-child attribution and a new CLI id under the same app id were not
+  tried.

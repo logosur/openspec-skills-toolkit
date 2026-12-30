@@ -34,3 +34,10 @@
 - The control in a real session: nothing is installed.
 - The wording changes made after the second round of readers: no reader has seen them.
 - What a hook cannot know: `design.md`, «Limits».
+
+## Delivery check, 2026-12-30 (main 08130228)
+
+- 9: full suite in the cloud, run 20261230-023951-b1f7, 7499 tests, 0 failures.
+- 11: installed, with the private versions of the rules changed too. The question gate denied and then allowed in a
+  real CLI session on a scratch project. No dialog of a desktop app session had been judged yet, and the cross-project
+  gate was not seen denying in a real session.

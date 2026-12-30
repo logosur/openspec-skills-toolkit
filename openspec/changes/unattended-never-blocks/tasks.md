@@ -10,9 +10,9 @@
 - [x] 7. First round of fresh readers: the exception inside question 1, a hard limit by a named sign, one definition of
   presence, three early questions everywhere, no invented legal or contact datum, case 15 corrected.
 - [x] 8. The retry after a denied cross-project send needs a yes that names the recipient, with tests that fail before.
-- [ ] 9. Full suite in the cloud.
+- [x] 9. Full suite in the cloud.
 - [x] 10. Second round, five new readers without the answers: the same answers in the 15 cases, the text judged clear. Their
   wording remarks are fixed, and the retry accepts the project's name written with other separators.
 - [x] 12. Review of the gates: one exact option opens the send, one dialog one recipient, the line stands alone, the kill switch
   frees the supervisor, and a log that cannot be written no longer repeats the «once» denial. A test for each.
-- [ ] 11. Installed, with the personal versions of the rules changed too, and the control seen working in a real session.
+- [x] 11. Installed, with the personal versions of the rules changed too, and the control seen working in a real session.

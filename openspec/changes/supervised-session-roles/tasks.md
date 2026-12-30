@@ -122,16 +122,16 @@ Checks written `Class` run as `python3 -m unittest scripts.toolkit.tests.pieces.
 
 ## 9. Delivery — outside the implementation session where it says so
 
-- [ ] 9.1 [opus] Independent review of the code, with attempts to pass the control (shell forms, identity, override,
+- [x] 9.1 [opus] Independent review of the code, with attempts to pass the control (shell forms, identity, override,
   subagents). Check: each finding fixed with a test, or listed in `design.md` as a limit. Then the complete suite green
   in the cloud for the commit to integrate.
-- [ ] 9.2 By whoever integrates: merge, install, and the private copies of the machine (supervision references and the
+- [x] 9.2 By whoever integrates: merge, install, and the private copies of the machine (supervision references and the
   playbook of `multiagente`, whose route for a task in words must send a feature to the change flow; the installed
   commands prepara-tarea, repasa-spec and run-spec, which today are not the steps, F5). Check: installed files equal the
   merged ones; the drift check is clean.
-- [ ] 9.3 By whoever integrates: reload. Supervisors get the skill-reload notice, paused projects included, without
+- [x] 9.3 By whoever integrates: reload. Supervisors get the skill-reload notice, paused projects included, without
   resuming them; each supervisor sends its open work sessions one message with the marker of their role and the order to
   read `sesion-supervisada.md` again. Check: `supervisor-lock sessions` of
   each project shows a role for every session that changed files after the installation.
-- [ ] 9.4 `[prod-verify]` On the machine, in a scratch project with a lock: the six acceptance scenarios with real
+- [x] 9.4 `[prod-verify]` On the machine, in a scratch project with a lock: the six acceptance scenarios with real
   sessions. Check: denials in `hook.log` and records on disk, written in `VERIFY.md`.
