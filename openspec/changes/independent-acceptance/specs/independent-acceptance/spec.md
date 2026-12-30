@@ -39,12 +39,19 @@ after the accepted commit existed, it is not a fork, nobody else wrote to it, an
 
 ### Requirement: IA2 The cases come from the order, before the tests
 The acceptor SHALL register its cases before it uses anything but the acceptance command and the file of its cases. The
-cases registered SHALL be the ones answered: none can be dropped or changed afterwards.
+cases registered SHALL be the ones answered: none can be dropped or changed afterwards. Every item SHALL have at least one case where the
+result works and one where something goes wrong, and an order with two or more conditions SHALL have cases that combine
+them; an item without one of these SHALL say why, and the reason is kept.
 
 #### Scenario: The acceptor looks first
 - **GIVEN** an acceptor that read a file of the repository before it registered its cases
 - **WHEN** the gate checks the record
 - **THEN** it is refused
+
+#### Scenario: Only the good path
+- **GIVEN** an item whose cases all describe success, with no reason
+- **WHEN** the cases are registered
+- **THEN** they are refused and the item is named
 
 #### Scenario: A case disappears
 - **GIVEN** three registered cases
@@ -244,3 +251,48 @@ agent, and the record, the brief and the listings SHALL say so.
 - **GIVEN** a text given as his that is in no message of his
 - **WHEN** an acceptance is asked for
 - **THEN** it is refused as his order, and may be asked for as a task
+
+### Requirement: IA12 Every level has somebody who checks it
+Each level SHALL answer to another one: the order to the supervisor, the supervisor's split to the acceptor through the
+literal order, the implementer to the acceptor, the acceptor to the gate, and the supervisor's own work to an acceptor like
+any other. One acceptor SHALL serve one ordered piece, not each of its small tasks. An acceptance that was asked for and got
+no verdict in the configured time SHALL be raised to the supervisor like pending work, until it is answered or withdrawn
+with a reason. A withdrawn one SHALL accept nothing.
+
+#### Scenario: The acceptor does not answer
+- **GIVEN** a request without a verdict past its time
+- **WHEN** the pending work of the project is listed
+- **THEN** it comes out with the piece and how to launch another acceptor
+
+#### Scenario: An order nobody asked to accept
+- **GIVEN** commits on a branch and no request
+- **WHEN** they are integrated
+- **THEN** the gate refuses: silence is never an acceptance
+
+#### Scenario: A rejected commit is offered to another acceptor
+- **GIVEN** a commit rejected by one acceptor
+- **WHEN** another acceptance is asked for it, or for an empty commit on top with the same files
+- **THEN** it is refused: only a change in the files opens a new one
+
+### Requirement: IA13 The record says what was not proven
+Every record and every listing SHALL say what stays unproven: figures not measured or taken from a sample, items pending,
+survivors, authors that could not be found. No text of this control SHALL state that tests guarantee the absence of faults.
+
+#### Scenario: A sample of faults
+- **GIVEN** a measure that injected 120 of 900 possible faults
+- **WHEN** the record is shown
+- **THEN** it says 120 of 900 next to the percentage
+
+### Requirement: IA14 A heavy measure runs where the project runs its heavy work
+The measure SHALL be possible on another machine and its result SHALL come back bound to the commit. A result of another
+commit, or of a run that failed, SHALL not count. The gate itself SHALL never start a measure.
+
+#### Scenario: Measured in the cloud
+- **GIVEN** a finished cloud run of the strength suite on the accepted commit
+- **WHEN** the acceptor takes its result
+- **THEN** the three figures and the survivors are those of the run
+
+#### Scenario: Measured on another commit
+- **GIVEN** a green run of the commit before
+- **WHEN** the acceptor takes its result
+- **THEN** it is refused and names both commits
