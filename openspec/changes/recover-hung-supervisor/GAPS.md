@@ -212,6 +212,21 @@ The count stays at one until the reviewer has read this.
 
 **To be known before phase 3:** the documentation of the event names no origin (A21). If that is so in fact, (a) means that nothing is ever stopped.
 
+## Changed after the sixth review, with what task 0.3 found
+
+The verdict of the sixth review was over a text where the event could name the origin. It does not (A21, A22). What changed, for the reviewer:
+
+| Changed | Where |
+|---------|-------|
+| typed or not is told only by the text and by what was scheduled; the origin is no longer a condition, and is read afterwards by `promptId` | D22, D12.13, R11, R13 |
+| a way is proven by the line that blocks it; the list is checked against the records each day | D22, A23, R12, T 3.4e |
+| «only told» in part: the whole machine until the common ways are proven, then only a supervisor with its own wake pending | D12.15, D22, R12 |
+| the new residual: an automatic text of plain words that nobody had seen; the list of what was scheduled unreadable | D12.16, acceptance line |
+| a notice does not use up the yes given for the message | D22, R11 |
+| from `main`: the transfer to a new session, `replaced`, `former`; the limit of the timer; the host of the lock | A24, A25, D5, D6, D9, D17, D20, D21, R9, L2, T 3.4f, V-43 |
+
+The two notes of the sixth review about a lost or a different origin have no object now: the first is D12.16, the second cannot happen.
+
 ## Pending count
 
 gaps_pending: 0

@@ -5,16 +5,18 @@ session, process, unit or project: everything goes through replaced readers and 
 
 - [x] 0.1 Evidence of the application, proposal, design, specifications and plan of proof
 - [x] 0.2 Independent gap review, its 26 gaps closed in the text, and those of the later reviews corrected (`GAPS.md`)
-- [ ] 0.3 **Before any code:** what the event of `UserPromptSubmit` carries, in a throwaway session: a typed text, an image alone, a notice, a wake of
-  plain words and one of a `/command`. Without an origin the probe cannot pass (D12.15), and it comes back to the design
+- [x] 0.3 What the event of `UserPromptSubmit` carries: nothing that says who opened the turn (A21, A22). D22 was redone with that
+- [ ] 0.4 What is not seen yet, with the passive logger: a wake of plain words and one of a `/command` by each tool, a typed message, an image alone
+  and a voice request in the application. **Before 3.4b**, because it fixes the forms of the lists. A way that does not come through the event goes
+  back to the design
 
 ## First delivery: the supervisor that hangs
 
 **For whoever writes it:** about one in six transcripts of the waking task has a reminder of the system before the tag, and the notices can have it
 too. So neither the tag of the task (3.4) nor the form of a notice (3.4b) can be asked to be at the start of the text: take the reminders out first
 (`human_turns.strip_reminders`) and look at the start of what is left. A tag quoted further down does not count. Each test has both forms. Some events
-of the application are one reminder and nothing else: what is left is empty, and without the origin it counts as not typed. An image alone is told by
-what the event carries as attached.
+of the application are one reminder and nothing else: what is left is empty, and it counts as not typed
+unless the event carries something attached.
 
 - [ ] 1.1 Failing tests of `rules`: findings and their order, outcomes, budget, success, and the clock with its three periods and every offset (R1, R3, R5, R6)
 - [ ] 1.2 Failing tests of the attempt: a run that dies after each step, stop once, message owed and each thing that holds it, one held and another hung,
@@ -42,9 +44,13 @@ what the event carries as attached.
 - [ ] 3.4b Hook `recovery-hold` in two parts: the first tells what is typed and lets it pass before anything that can fail; the second with a limit of
   30 seconds, the entry with 120; in `global/settings/hooks.supervision.json` and its install step; the file of the hold in step 3, with what the
   session scheduled; the kept notices in the message (R11)
-- [ ] 3.4c `recover --probe`, its result by machine, CLI, application and digest of the hook, read again at `--begin`, the origin in every way;
+- [ ] 3.4c `recover --probe`, its result by machine, CLI, application and digest of the hook, read again at `--begin`, each way with the line that decided;
   `unasked` in the timer (R12)
 - [ ] 3.4d `recover --release` (R13)
+- [ ] 3.4e The file with the phrases of A23, which only the hook reads; `project-pause` is not edited; its check against the records, in the probe and
+  once a day in the
+  timer (R11, R12)
+- [ ] 3.4f The outcome `replaced`; `former` in the transfer by a ticket (R9, P1)
 - [ ] 3.5 Configuration `recovery` with its limits; shipped in `look` (R8)
 - [ ] 3.6 Text of the task `reanimar-supervisoras`, supervision skill, behaviour contracts, help of the command
 
@@ -54,7 +60,7 @@ what the event carries as attached.
 - [ ] 5.1 `relief/rules.py`: conditions, turn, result, rest
 - [ ] 5.2 `relief/facts.py`: application and its first absence, desktop, lingering, order, unit
 - [ ] 5.2b `resume-approval estimate --fresh`, and `relief.on_wait` as a key that concedes; an approval starts no shift (L5, L7)
-- [ ] 5.3 `lock.py`: the field `relief`, take and return under the lock file; `acquire` and `reclaim` while it lasts (L2)
+- [ ] 5.3 `lock.py`: the field `relief`, take and return under the lock file; `acquire`, `reclaim` and the transfer while it lasts (L2)
 - [ ] 5.4 `relief/shift.py`: unit, gated entry with its identifier, start of the CLI, fixed text, soft end; its first process stays and never cuts
   protected work (L2, L3, L4, L6)
 - [ ] 5.5 `relief/run.py`, `supervisor-lock relief` (`--end`, `--return`, `--list`) and the calls of the timer and of `revive`, which ask `relief` before

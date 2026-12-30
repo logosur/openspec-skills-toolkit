@@ -2,18 +2,18 @@
 
 > **Date:** 2026-12-30
 
-Verdict: **READY** for the specification
+Verdict: **NOT READY** until the parts changed after the sixth review are read
 
-Given by the sixth review of an independent reviewer, over `35cb80a7`: `gaps_pending: 0` in `GAPS.md`. It says that the text is ready, not that the
-recovery works: no product code exists, and nothing in `VERIFY.md` has been run.
+The sixth review said READY over `35cb80a7`, for a text where the event could name who opened the turn. Task 0.3 found that it does not. The parts
+that this breaks were written again, and `main` came in. The list of what changed is at the end of `GAPS.md`. The rest keeps its verdict.
 
-**No code yet.** Phase 3 starts when whoever coordinates sends the result of task 0.3.
+**No code yet.** Phase 3 starts when whoever coordinates says so.
 
 ## Order of work
 
 | # | What | Tasks |
 |---|------|-------|
-| 1 | What the real event of `UserPromptSubmit` carries. Another agent does it, on a throwaway session | 0.3 |
+| 1 | Done: what the event carries. Left: what has not been seen yet, with the passive logger, before the hook is written | 0.3, 0.4 |
 | 2 | First delivery: failing tests, then rules, facts, record and texts, then the pieces that touch what exists | 1.1–1.6, 2.1–2.5, 3.1–3.6 |
 | 3 | The probe on the machine. Until it passes, the mode stays in `look` | 6.2a |
 | 4 | First delivery in `look`, then a hung supervisor provoked in a throwaway project | 6.2 |
@@ -22,7 +22,7 @@ recovery works: no product code exists, and nothing in `VERIFY.md` has been run.
 | 7 | Its proof, and an agreed restart of the machine | 6.3, 6.4 |
 | 8 | Suite in the cloud and check against `VERIFY.md`, for each delivery | 7.1, 7.2 |
 
-**If the event of 0.3 names no origin,** the probe cannot pass and nothing would ever be stopped (D12.15). Then it comes back to the design before any code.
+**What it can do today:** only tell the owner. A stop needs the ways that any supervisor has proven on the machine (D12.15).
 
 ## What has to be integrated before
 
@@ -32,20 +32,24 @@ recovery works: no product code exists, and nothing in `VERIFY.md` has been run.
 | the second delivery | `order-ledger` | it says if there is an order that somebody can move; without its file the relief does nothing |
 | the second delivery | the host of the lock written again on resume and heartbeat | already in `main`, `c8a744f0` |
 
-This branch started before `c8a744f0`, which also changes files that this change reads or touches. `main` comes in before phase 3, and what the design says of
-those files is read again.
+`c8a744f0` is in this branch, and what the design says of the files it changes was read again (A24, A25, D5, D9, D20, D21). `supervision-inventory`
+and `order-ledger` are not in `main`.
 
 ## Declared limits of the hold
 
 - **D12.12** A machine so loaded that a line of shell does not end in 120 seconds lets the prompt go on.
-- **D12.13** Without an origin, some texts of the owner cannot be told from a notice and are blocked while the supervisor is held and cold. A word before them, and they pass.
-- **D12.14** A supervisor already held when the application or the CLI is updated is covered only by what is seen afterwards, when the turn has been paid.
-- **D12.15** If the real event has no origin, the recovery stays in `look`: the owner is told and nobody recovers.
+- **D12.13** The hook has only the text: some texts of the owner cannot be told from a notice and are blocked while the supervisor is held and cold. A
+  word before them, or `recover --release`, and they get in.
+- **D12.14** A supervisor already held when the application or the CLI is updated is covered only by what is seen afterwards, when the turn has been
+  paid.
+- **D12.15** He is only told, and nobody recovers: today, on the whole machine; once the common ways are proven, only for a supervisor with a wake of
+  its own pending.
+- **D12.16** An automatic text of plain words that nobody had seen, or a list of what was scheduled that cannot be read, wakes a cold supervisor once
+  without his yes. It is found afterwards and stops every other attempt.
 
 The rest of D12 stays in force.
 
-## Notes of the reviewer, not counted as gaps
+## The two notes of the sixth review, now
 
-- **Two failures together.** If the shell part cannot compare with what the session scheduled, and the origin has also been lost after a probe that required it, a wake of plain
-  words passes. `unasked` sees it afterwards.
-- **His text with an origin that is not `human`,** after an update. It is blocked, and a word before it does not help. Only `recover --release` does.
+- **A failed comparison** no longer needs a second failure to let a wake of plain words in: it is part of D12.16.
+- **His text with an origin that is not `human`** cannot be blocked for that: the event has no origin.

@@ -66,7 +66,8 @@ the end of the relief is proven.
 #### Scenario: The application's supervisor wakes while the relief works
 
 - **GIVEN** a relief that works
-- **WHEN** the supervisor of the application changes a file, commits, launches a helper, writes to a session, integrates or takes the lock, also if the
+- **WHEN** the supervisor of the application changes a file, commits, launches a helper, writes to a session, integrates or takes the lock, by a
+  ticket too, also if the
   owner has just written there
 - **THEN** each one is refused, reading passes, and the text says how to get the post back
 

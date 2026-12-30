@@ -347,6 +347,19 @@ yes SHALL serve for one wake.
 - **WHEN** the gate is asked as if it were stopped, only to look
 - **THEN** the answer is never more permissive than today's, the approval is still there and no question was added to his batch
 
+#### Scenario: Another session has to go on
+
+- **GIVEN** a hung supervisor over the size from which the gate asks for a new session, warm and cold
+- **WHEN** it is stopped, and in the cold one he says yes
+- **THEN** the warm one gets its message; the cold one gets none, the new session takes the post, the attempt ends as `replaced` and what was kept is
+  there for it
+
+#### Scenario: Replaced in between
+
+- **GIVEN** an open attempt, before the stop or with the message owed, and another session that takes the post
+- **WHEN** the task runs
+- **THEN** the old one is not stopped, nothing is sent to it, and it is refused the acts of the post
+
 ### Requirement: R10 What a stop writes is not activity
 
 After a stop, and until the model answers again, whether that session is cold SHALL be read from the last answer of the model before the stop, by every
@@ -387,8 +400,20 @@ written, nothing SHALL be stopped. Cold SHALL be read from the figure of the gat
 #### Scenario: A wake that the session set for itself
 
 - **GIVEN** a held session that had scheduled a prompt of plain words and a `/command`, one of them after step 3 and before the stop
-- **WHEN** each one arrives without an origin, also with a reminder before or with other spaces, and the command in its tag
+- **WHEN** each one arrives, also with a reminder before or with other spaces, and the command in its tag
 - **THEN** all are blocked and kept; other words, and another command, pass as typed
+
+#### Scenario: A notice does not use the yes
+
+- **GIVEN** a held session, a decision of the gate 1 minute ago, and the notice of a command that arrives before the message
+- **WHEN** both arrive
+- **THEN** the notice is blocked and kept, and the message passes
+
+#### Scenario: Plain words of the application
+
+- **GIVEN** a held session and each fixed phrase of the list, such as that the application was closed or that a limit was hit
+- **WHEN** it arrives
+- **THEN** it is blocked and kept
 
 #### Scenario: What was scheduled cannot be known
 
@@ -434,9 +459,9 @@ written, nothing SHALL be stopped. Cold SHALL be read from the figure of the gat
 
 ### Requirement: R12 Without a proven hold nothing is stopped
 
-The recovery SHALL stop a supervisor only if the probe of design D22 has passed with what is in use at that moment: the machine, the CLI of that
-supervisor and the one that would open it again, the application, and the hook with its entry. A way of opening a turn that skips the hold, or was not
-proven, SHALL make the probe fail, and so SHALL one where the event does not say who opened the turn. A cold conversation that wakes without his yes SHALL void it.
+The recovery SHALL stop a supervisor only if the probe of design D22 has passed with the machine, the CLI, the application and the hook in use. A way
+that any supervisor has and is not proven SHALL prevent every stop; the wake that a session sets for itself, only that of a supervisor with one
+pending. An automatic turn of the records that would be taken for typed, or a cold one that wakes without his yes, SHALL void the result.
 
 #### Scenario: Each result of the probe
 
@@ -445,11 +470,19 @@ proven, SHALL make the probe fail, and so SHALL one where the event does not say
 - **WHEN** the task runs with the mode `on` and a hung supervisor
 - **THEN** only the first gives an attempt; the others act as `look`, the list says why and the owner is told of that supervisor
 
-#### Scenario: The event does not say who opened the turn
+#### Scenario: A way not seen yet
 
-- **GIVEN** a probe where every way was blocked, and in one of them, a wake of plain words or of a `/command` included, the event had no origin or said `human`
-- **WHEN** its result is written
-- **THEN** it has not passed, nothing is stopped on that machine, and the list names the way
+- **GIVEN** a probe with all proven except the wake that a session sets for itself, or with a `/command` only, and three hung supervisors: one with
+  that wake pending, one with it over, one that never set any
+- **WHEN** the task runs
+- **THEN** the first is not stopped, the list names the way and the owner is told; the other two are
+
+#### Scenario: A phrase that the list does not have
+
+- **GIVEN** a probe that passed, and in any session of the machine an automatic turn, by its record, that opens with plain words, is not in the list
+  and was not scheduled
+- **WHEN** the timer checks the records
+- **THEN** the result is void, he is told with its first words, and nothing is stopped until the list has it; the same if the check is two days old
 
 #### Scenario: Two versions at once
 
@@ -466,8 +499,8 @@ proven, SHALL make the probe fail, and so SHALL one where the event does not say
 
 #### Scenario: One that escapes
 
-- **GIVEN** a held and cold session where the model answers without a text of the owner nor a wake let go; the same after plain words whose record has no
-  origin; and the same in one that was held before the application was updated
+- **GIVEN** a held and cold session where the model answers without a text of the owner nor a wake let go; the same after plain words whose record is not
+  of a person, or has no origin; and the same in one that was held before the application was updated
 - **WHEN** the timer passes
 - **THEN** the owner is told with what it cost, the probe is void and the next hung supervisor is not stopped
 
@@ -484,15 +517,15 @@ hold that needs neither the hook nor an answer of the model, only by his order.
 
 #### Scenario: What he sends does not open with a word
 
-- **GIVEN** a held session, with and without the origin in the event
-- **WHEN** he sends a command, a pasted text, the view of an artifact and an image alone that the event carries as attached
+- **GIVEN** a held session
+- **WHEN** he sends a command, a pasted text, the view of an artifact, a comment of HTML and an image alone that the event carries as attached
 - **THEN** all pass
 
 #### Scenario: It cannot be told from a notice
 
 - **GIVEN** a held session, and a text of his that opens with the tag of a notice, or that equals a prompt that the session scheduled
-- **WHEN** he sends it with the origin; without it; and then with a word before
-- **THEN** the first passes; the second is blocked and the reason says what to do; the third passes
+- **WHEN** he sends it, and then with a word before
+- **THEN** the first is blocked and the reason says what to do; the second passes
 
 #### Scenario: Release
 
