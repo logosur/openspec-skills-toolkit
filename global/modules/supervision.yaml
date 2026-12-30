@@ -65,7 +65,8 @@ notes:
     host holds a supervisor lock of a project that is not paused and the user has an active local graphical session:
     after after_min minutes (3) it relaunches the app's desktop entry with gtk-launch inside a transient scope of its
     own (systemd-run --user --scope), never a second instance, at most max_per_hour (3) times in any 60 minutes, then
-    one desktop notification. `app-relaunch --hold <min> --reason <text>` keeps it closed on purpose; `app-relaunch
+    one desktop notification. A lock names the host of its owner's last resume or heartbeat; when a relaunch is due and
+    every lock names another host, one notification per outage says so. `app-relaunch --hold <min> --reason <text>` keeps it closed on purpose; `app-relaunch
     status` says when it died and came back. Off in the toolkit (config piece app-relaunch, enabled false): until the
     override turns it on, `services` writes no unit and the script does nothing.
   - >-

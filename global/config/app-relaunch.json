@@ -14,5 +14,7 @@
   "notify_state_text": "No se puede escribir su estado ({why}) desde las {since}, así que no relanza la app aunque se cierre. Libera espacio o permisos en la carpeta de estado.",
   "notify_oomd_title": "La app de Claude se cerró por falta de memoria",
   "notify_oomd_text": "La app se cerró a las {at} porque el equipo se quedó sin memoria ({count_24h} en las últimas 24 horas). Se vuelve a abrir sola y las sesiones vuelven poco a poco.",
+  "notify_foreign_title": "La app de Claude está cerrada y no se reabre sola",
+  "notify_foreign_text": "Las supervisiones guardadas figuran en otro equipo, así que no se relanza. Si se trabaja en este, ábrela a mano: cada supervisión lo corrige al reanudarse.",
   "notify_text": "Se ha relanzado {count} veces en la última hora y ha vuelto a cerrarse. No se relanza más hasta las {until}. Ábrela a mano cuando puedas y revisa la memoria del equipo."
 }

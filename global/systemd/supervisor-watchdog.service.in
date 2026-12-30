@@ -3,6 +3,10 @@ Description=Supervisor watchdog: warn when a /supervisa-sesiones supervisor died
 
 [Service]
 Type=oneshot
+# A oneshot has no start timeout by default: one hung read would keep the unit active and the timer would start no other
+# pass. The limit is per ExecStart. A whole pass takes seconds (under 40 s at most in a day of journal); the slowest
+# honest step waits out several network and helper timeouts (the nudge alone 120 s). 10 min is one timer period.
+TimeoutStartSec=10min
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/usr/bin/env python3 @CLAUDE_DIR@/scripts/supervisor-lock watchdog --notify --nudge
 @CLOUD_TESTS_SWEEP@

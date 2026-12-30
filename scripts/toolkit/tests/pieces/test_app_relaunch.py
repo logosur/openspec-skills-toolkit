@@ -314,6 +314,99 @@ class Detector(Relaunch):
         code, out = self.check()
         self.assertTrue(out.startswith('RELAUNCHED'), out)
 
+    # ------------------------------------------------------------ only locks that name another host
+
+    def only_a_foreign_lock(self, checkout=None):
+        os.remove(os.path.join(self.locks, 'locks', 'demo.json'))
+        self.lock('elsewhere', host='other-host', checkout=checkout)
+
+    def notices(self):
+        return [line for line in self.recorded() if line.startswith('notify-send')]
+
+    def test_only_foreign_locks_are_told_once_per_outage(self):
+        self.only_a_foreign_lock()
+        self.missing_long_enough()
+        code, out = self.check()
+        self.assertEqual(code, 0, out)
+        self.assertIn('NO-SUPERVISION', out)
+        self.assertIn('FOREIGN', out)
+        self.assertEqual(len(self.notices()), 1, self.recorded())
+        self.assertIn('-a app-relaunch -u critical La app de Claude está cerrada y no se reabre sola', self.notices()[0])
+        self.clock += 60
+        code, out = self.check()
+        self.assertIn('NO-SUPERVISION', out)
+        self.assertNotIn('FOREIGN', out)
+        self.assertEqual(len(self.notices()), 1)
+        self.assertEqual(self.launches(), [])
+
+    def test_the_next_outage_is_told_again(self):
+        self.only_a_foreign_lock()
+        self.missing_long_enough()
+        self.check()
+        self.app_alive()
+        self.clock += 60
+        self.check()
+        self.app_gone()
+        self.clock += 60
+        self.check()
+        self.clock += 181
+        code, out = self.check()
+        self.assertIn('FOREIGN', out)
+        self.assertEqual(len(self.notices()), 2, self.recorded())
+
+    def test_foreign_locks_are_not_told_before_a_relaunch_would_be_due(self):
+        self.only_a_foreign_lock()
+        self.write_state({'missing_since': self.clock - 60, 'session_since': self.clock - 60, 'launches': []})
+        code, out = self.check()
+        self.assertIn('NO-SUPERVISION', out)
+        self.assertEqual(self.notices(), [])
+
+    def test_no_notice_when_the_foreign_lock_would_not_count_anyway(self):
+        self.only_a_foreign_lock(checkout=os.path.join(self.tmp, 'gone'))
+        self.missing_long_enough()
+        self.check()
+        self.lock('elsewhere', host='other-host')
+        with open(os.path.join(self.pauses, 'demo.json'), 'w') as fh:
+            json.dump({'key': 'demo', 'checkout': self.checkout}, fh)
+        self.check()
+        os.remove(os.path.join(self.locks, 'locks', 'elsewhere.json'))
+        code, out = self.check()
+        self.assertIn('NO-SUPERVISION', out)
+        self.assertEqual(self.notices(), [])
+
+    def test_a_lock_of_this_host_beside_a_foreign_one_relaunches_without_a_notice(self):
+        self.lock('abroad', host='other-host')        # read first: it must not hide the lock of this host
+        self.missing_long_enough()
+        code, out = self.check()
+        self.assertTrue(out.startswith('RELAUNCHED'), out)
+        self.assertIn('lock demo', out)
+        self.assertEqual(self.notices(), [])
+
+    def test_a_dry_run_only_says_it_would_tell(self):
+        self.only_a_foreign_lock()
+        code, out = self.check('--dry-run', '--missing-for', '9999')
+        self.assertIn('NO-SUPERVISION', out)
+        self.assertIn('would notify once', out)
+        self.assertEqual(self.notices(), [])
+        self.assertFalse(os.path.exists(os.path.join(self.state, 'state.json')))
+
+    def test_without_a_sender_the_notice_is_recorded_as_not_sent_and_not_retried(self):
+        os.remove(os.path.join(self.bin, 'notify-send'))
+        self.only_a_foreign_lock()
+        self.missing_long_enough()
+        code, out = self.check()
+        self.assertIn('notified=no', out)
+        self.clock += 60
+        code, out = self.check()
+        self.assertNotIn('FOREIGN', out)
+
+    def test_a_mark_from_the_future_does_not_silence_the_notice(self):
+        self.only_a_foreign_lock()
+        self.write_state({'missing_since': self.clock - 600, 'session_since': self.clock - 600, 'launches': [],
+                          'foreign_notified_at': self.clock + 86400})
+        self.check()
+        self.assertEqual(len(self.notices()), 1, self.recorded())
+
     def test_a_stale_lock_still_counts(self):
         self.missing_long_enough()
         self.lock('demo', heartbeat='1999-01-01T00:00:00+00:00')
