@@ -146,7 +146,14 @@ rewrite a message in an automatic turn. What was written before the hook first s
 #### Scenario: QT4.3 A supervisor breaks it
 
 - **GIVEN** the session that breaks it is the supervisor itself
-- **THEN** it hears its own count, and `quiet-turns count` shows its notices of the last 24 hours
+- **THEN** it hears its own count, and `quiet-turns count` counts it like any other session
+
+#### Scenario: QT4.5 Every notice leaves a record for others
+
+- **WHEN** a session of any role, supervisor included, is told about its breaches
+- **THEN** one line is added to `~/.claude/state/quiet-turns/breaches.jsonl`, with the time, the session, its folder, its role, the
+  count by kind and the notices of the last 24 hours, that any process of the user can read without this library
+- **AND** `quiet-turns count` lists apart the sessions of the period that have nobody above
 
 #### Scenario: QT4.4 An English closing in an automatic turn
 

@@ -20,6 +20,7 @@ command as a process; where a row says «reads», it only reads a text and prove
 | QT3.1 | fixtures of the two nights, as they were and without noise | 62 and 27; 0 breaches | T, `TwoNights` |
 | QT3.2–3.4 | one word between tools; no order; files before and after | breach; turn without order; identical | T |
 | QT4.1–4.3 | breach, notice, silence, breach again; supervisor | one notice each; the supervisor hears it once | T |
+| QT4.5 | notices of a worker, a supervisor and a session on its own | one line each in the record, with its role; the last two listed apart | T |
 | QT4.4 | English closing × opener | ends, or is sent back in his turn | X |
 | QT5.1, QT5.2, QT5.4 | real Stop payloads | obligation kept, no line offered | X |
 | QT5.3, scheduled tasks | — | reads | X |

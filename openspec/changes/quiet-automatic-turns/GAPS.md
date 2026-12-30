@@ -20,6 +20,7 @@ Gaps pending (mejora + apply): 0
 | 4a | Read-only count per session and period, with the exceptions | QT3, QT3.4 |
 | 4b | Told at the next automatic turn, with the count | QT4.1 |
 | 4c | Repeated breaches reach the supervisor | QT4.2 |
+| 4e | Added later: the supervisor is counted too, and its breaches leave a record another process can read | QT4.3, QT4.5 |
 | 4d | No Stop blocked to rewrite a message | QT4.4 |
 | 5a | Every text of ours that asks for a visible line | QT5, design D8 |
 | 5b | Keep the answer to him and the ordered report | QT5.1, QT5.4 |
@@ -47,11 +48,12 @@ Gaps pending (mejora + apply): 0
 | G-13 | med | An opener beyond the tail had no defined behaviour | INFERENCE | QT1.9 |
 | G-14 | low | Breaches from before the installation would be charged to the session | INFERENCE | QT4 |
 | G-16 | low | An unarchived change still asks for «what comes next» in every message (`reuse-panel-brevity`, `developer-brevity`) | FACT | QT5, D8: this change supersedes that sentence |
+| G-17 | med | A breach of the supervisor was visible only to whoever ran the count | FACT | QT4.5 |
 | G-15 | low | No record of the search for reuse | FACT | design, Reuse |
 
 ## Still weaker than the brief, and why
 
 - **Obedience.** The brief asks that a session writes nothing; a hook orders, counts and insists. Nothing here prevents a text.
-- **A supervisor that breaks it** has no supervisor. The count shows it; nobody is told.
+- **A supervisor that breaks it** has no supervisor. The record and the count show it; nothing reads them by itself yet.
 - **Fixtures** fail before because the hook and the count do not exist. They do not show a model changing.
 - **Stop hooks outside this repository** do not get QT1.7.

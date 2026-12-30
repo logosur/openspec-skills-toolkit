@@ -39,6 +39,10 @@ read from its tail, and what could not be read is not blamed on the session.
 The breach is written to a file with the lock it belongs to; the supervisor's own hook reads it at its next automatic turn. It
 wakes nobody: a wake costs more than the noise.
 
+A supervisor has nobody above, so every notice, whatever the role, is also added to `breaches.jsonl`: one JSON object per line
+(`at`, `session`, `cwd`, `role`, `between`, `closing`, `long`, `notices_24h`), the newest 1,000 kept. It is the interface for
+any other process; the count lists from it the breaches of sessions with nobody above.
+
 ## D7. Errors
 
 Every error goes to `errors.log` next to the state. `count` prints how many there were in the period and the last one, and the
@@ -68,7 +72,7 @@ The ending of QT1.7 is added in one place, where the supervision hook composes i
 - A hook can order and count; it cannot stop a text already written.
 - A Stop hook that is not in this repository does not add the ending of QT1.7.
 - A background command that failed while its notice says «completed» is not seen as a failure.
-- A supervisor has nobody above; only the count shows it.
+- A supervisor has nobody above: its breaches are in the record and in the count, and no process reads them by itself yet.
 - The app's own reminder to say something after a silence has no documented switch.
 
 ## Reuse
