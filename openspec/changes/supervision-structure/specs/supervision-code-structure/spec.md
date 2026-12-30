@@ -3,9 +3,9 @@
 ## ADDED Requirements
 
 ### Requirement: The structure of the supervision code is measured against a saved baseline
-The catalog validator SHALL measure the supervision package and the Python hooks (known by their first line): imports that
-are part of a cycle, functions over 60 lines or 15 branches, handlers that swallow everything, and questions answered
-outside their one home. It SHALL fail on any entry that is new or worse than the versioned baseline.
+The catalog validator SHALL measure the supervision package and the Python hooks, known by their first line, and SHALL
+fail on any entry that is new or worse than the versioned baseline. It SHALL measure: imports that are part of a cycle,
+functions over 60 lines or 15 branches, handlers that swallow everything, and questions answered outside their one home.
 
 #### Scenario: The tree as it is saved
 - **GIVEN** a tree that measures the same as its baseline
@@ -31,6 +31,20 @@ outside their one home. It SHALL fail on any entry that is new or worse than the
 - **GIVEN** a file that adds a handler that swallows everything, or its own answer to a question that has a home
 - **WHEN** the validator runs
 - **THEN** it fails and names the file
+
+### Requirement: Every module states one job
+Each module of the package SHALL begin its documentation with `Job:` and one sentence that joins nothing: no "and" and
+no semicolon. A module that lacks it, or joins two jobs, SHALL be an entry of the baseline; a new one SHALL fail.
+
+#### Scenario: A new module without its job
+- **GIVEN** a new module whose documentation does not begin with `Job:`
+- **WHEN** the validator runs
+- **THEN** it fails and names the module
+
+#### Scenario: Two jobs in one sentence
+- **GIVEN** a module that declares `Job: reads the queue and tells the supervisor.`
+- **WHEN** the validator runs
+- **THEN** it fails and names the module
 
 ### Requirement: An exception that no longer applies fails
 The validator SHALL fail when an entry of the baseline has improved or gone and the baseline still holds the old figure, so
