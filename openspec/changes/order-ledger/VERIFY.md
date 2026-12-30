@@ -36,7 +36,7 @@
 | OL32 | each hook, with a call of a minute, one that hangs, a dead process, the ledger locked and a long transcript: it ends in its time and refuses what is recorded; stopped by a phrase with no call; the hour used; the installed limits compared; the command in a loop | pending |
 | OL33 | every call fails: a hold and a newer order that passes; a stop and a later one that waits, under way and failed; the older one still held; read at last; named for another work; older than the hold; talk not delivered; three at once; no row moves | pending |
 | OL34 | with a false second piece: on, observing, off, gone, damaged; one part wrong; its second opinion; a notice; the middle of a turn; the hook that did not run; nothing to compare | pending |
-| OL35 | each phrase of the list as a message, a sentence and before a comma; in the middle, denied, asked, pasted; sentences with «para todo» as «for»; the reading made to fail in each way under a stop, with a change, a push, a deployment and a discard; one phrase lifts it | pending |
+| OL35 | each phrase of the list as a message, a sentence and before a comma; in the middle, denied, asked, pasted; sentences with «para todo» as «for»; the reading made to fail in each way under a stop, with a change, a push, a deployment and a discard; one phrase lifts it; each whole message that stops, with its reading failed, and well read as a stop, a doubt and the answer to a question | pending |
 
 **Planted sequences.** Synthetic messages in a fixture, none of his: at least one for each rule of D17, one that joins two rules
 in each pair that can meet (1 with 4, 1 with 5, 3 with 4, 6 with 4, 7 with 1, 8 with 4), one in which nothing should move, and

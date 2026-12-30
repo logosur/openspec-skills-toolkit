@@ -2,11 +2,11 @@
 
 > **Date:** 2026-12-30
 
-Verdict: **NOT READY**, until an agent that did not write this amendment reviews it and closes G-82 and G-83 in `GAPS.md`.
+Verdict: **NOT READY**, until an agent that did not write this amendment reviews it and closes G-84 in `GAPS.md`.
 
 The first code was refuted (24 faults, all seen again) and rejected (15 of 20 requirements). The text was amended and
-reviewed three times more: G-73 to G-81 are closed, and for the last two, G-82 and G-83, it was amended again. It has 35
-requirements, 240 scenarios and the decisions D27 to D40. No code was written for it. The code in the branch is that of
+reviewed four times more: G-73 to G-83 are closed, and for the last one, G-84, it was amended again. It has 35
+requirements, 242 scenarios and the decisions D27 to D40. No code was written for it. The code in the branch is that of
 before, and is not to be integrated nor installed as it is.
 
 ## Order
@@ -64,6 +64,7 @@ Readings of ours that change what he sees. Each one is applied as written unless
 - What he puts before something that he had asked for «before anything else» is worked on at once.
 - If his message cannot be read, it is shown above everything and its work is not held. After he stopped everything it waits,
   until he says one of the phrases to go on.
-- «Para todo», said alone, stops when it is read and not at once, because it also means «for everything».
+- «Para», «para todo» or «stop», said alone, stop everything at once. If it was the answer to a question, its reading lifts
+  the stop and he is told.
 - If his message cannot be read and somebody closes that session, it is closed: nothing is lost from the list.
 - Until the acceptance by others is installed, his list shows what was delivered as answered and not accepted.

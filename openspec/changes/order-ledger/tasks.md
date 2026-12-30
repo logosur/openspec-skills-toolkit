@@ -1,7 +1,7 @@
 # Tasks — order-ledger
 
 > **State on 2026-12-30: NOT READY.** The first code (tasks 1 to 5) was refuted by two agents and rejected by a judge. The
-> specification was amended for it (`GAPS.md`, «Eighth review» to «Eleventh review»), and nothing of tasks 8 to 18 begins
+> specification was amended for it (`GAPS.md`, «Eighth review» to «Twelfth review»), and nothing of tasks 8 to 18 begins
 > before an independent review
 > of that text. A task without its evidence is not ticked: 2e, 2f, 2g and 3b were, and are not now. Nothing is installed.
 > The rest waits for other changes or their owners (3d, 4b to 4f) or for an installation (6, 7).
@@ -176,8 +176,11 @@ caller.
 - [ ] 13a `exits::Stop::test_a_phrase_stops_with_no_reading`, `test_only_as_a_sentence_that_orders_it`,
   `test_for_everything_stops_nothing`, `test_what_the_configuration_adds_has_the_same_form` (G-83),
   `test_no_failed_reading_lifts_it` (failed, hour used, places taken, process ended; change, push, deployment, discard),
-  `test_its_own_reading_does_not_lift_it`, `test_a_go_on_that_is_not_in_his_message` (G-82), `test_a_word_to_go_on`,
-  `test_other_short_words_are_read`, `test_a_notice_does_not_lift_it`, `test_nothing_else_open` (R2.6)
+  `test_its_own_reading_does_not_lift_a_sentence`, `test_a_whole_message_stops_at_once` (each one of `stop_messages`, with
+  capitals, accents, signs and spaces), `test_a_whole_message_stands_when_its_reading_fails`,
+  `test_the_answer_to_a_question_is_lifted_by_its_reading` (G-84), `test_a_go_on_that_is_not_in_his_message` (G-82),
+  `test_a_word_to_go_on`, `test_other_short_words_are_read`, `test_a_notice_does_not_lift_it`, `test_nothing_else_open`
+  (R2.6)
 - [ ] 13b `exits::Stop::test_push_and_deploy`, `test_throwing_work_away`, `test_commit_that_ends_a_merge`,
   `test_a_piece_half_made` (R2.h, R2.h1, 16.11)
 - [ ] 13c `exits::Piece::test_its_request_is_accepted`, `test_told_once_and_goes_ahead`, `test_a_hold_still_refuses` (R2.7)

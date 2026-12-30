@@ -271,7 +271,8 @@
   6. A complaint or a repetition opens the request it speaks of and puts it on top, below those he marked first and has not
      closed, unless it is one of them. It makes no other.
   7. A direct question is answered at once and moves nothing. To find out why is a request.
-  8. «Stop» stops what is being told, not the work, unless he stops everything or names what to leave.
+  8. «Stop» stops what is being told, not the work, unless he stops everything or names what to leave. A message that is only
+     the word is an order to stop everything (D37).
 
   «Order» is three things: what begins, what is answered and what is told. Work side by side is allowed when it does not delay
   the first one nor is told before it. That the second of «first this, then that» also goes before the older ones, and that
@@ -579,6 +580,7 @@
   |------|----------------------------------------------------------|----------|
   | `go_on_phrases` | sigue, continúa, adelante, prosigue, puedes seguir, dale; go on, continue, carry on, keep going, go ahead | the whole message |
   | `stop_phrases` | páralo todo, paradlo todo, detén todo, detenlo todo, deja todo parado; stop everything, stop all work, stop all sessions, halt everything | a sentence: at its start, and after it only the end of the sentence or a comma; never in a question |
+    | `stop_messages` | para, para ya, para todo, para todo ya, para todas las sesiones; stop, stop now, stop all, stop it all, stop everything now, halt | the whole message, whatever its signs |
   | `thanks_phrases` | gracias, muchas gracias, perfecto gracias, vale gracias, hasta luego, hasta mañana; thanks, thank you, thanks a lot, bye | the whole message |
   | `closing_commands` | the command of this toolkit that closes a session, and those of the application that end or archive one | the command |
   | `closing_words` | cierra, ciérrala, cerrar, archiva, archívala, archivar; close, archive, wrap up | a word in the message, with «sesión», «session» or nothing else in it |
@@ -588,14 +590,20 @@
 
   Compared without capitals, accents nor signs, and without the blocks that the application marks as pasted. A sentence
   begins with the message, a line, or after a full stop, a semicolon, or a sign of exclamation or question; one dictated with
-  no signs has one beginning. «Para todo» and «para todas las sesiones» are not in the list, not even as a whole message:
-  they are also «for everything» and «for all the sessions», and a whole one can be the answer to a question. They are left
-  to the reading. What a configuration adds is looked for in the same way. A stop stands until later words of his; the
-  reading of the same message does not lift it. «Please», «ok» and «vale» before or after a phrase are left out. The code had
-  a value for the first list only, and it was used when the configuration gave none. A test runs each control with the
-  configuration as it is installed. If the file is not there, the listing says which ones are not looked at; `closing_words`
-  does not need it, because of the third case of D33. Rejected: that the configuration replaces the value, because an empty
-  one turned the control off without a word.
+  no signs has one beginning. «Para todo» and «para todas las sesiones» are not in `stop_phrases`, because inside a longer
+  message they are also «for everything» and «for all the sessions»: there they are left to the reading. As the whole message
+  they are in `stop_messages`, and stop at once, by program. A stop that is missed lets pushes and deployments go on after he
+  said to stop; a false one costs him one phrase. What a configuration adds is looked for in the way of its list.
+
+  A stop stands until later words of his. Only one made by `stop_messages` can be lifted by the reading of its own message,
+  because it can be the answer to a question, that is in the brief: the reading has to end well and say that he ordered no
+  stop. That he meant only what was being told is not that, and neither is a doubt. A reading that failed, passed a limit or
+  was ended lifts nothing. That reading is always made, also with nothing to compare (OL30), and the line tells him when it
+  lifts the stop. «Please», «ok» and «vale» before or after a phrase are left out. The code had a value for the first list
+  only, and it was used when the configuration gave none. A test runs each control with the configuration as it is installed.
+  If the file is not there, the listing says which ones are not looked at; `closing_words` does not need it, because of the
+  third case of D33. Rejected: that the configuration replaces the value, because an empty one turned the control off without
+  a word.
 - D38 **No hook waits for a model.** A hook that waits longer than its entry is cancelled and lets the tool through (F10):
   the wait turned off what it was waiting for, and the two controls beside it.
 
@@ -617,10 +625,11 @@
   limit for those entries, because each tool of each session would wait, and a slow day would pass it again.
 
   *Limits.* Those of D12, counted in one file for the machine. With the places taken, the process waits for one, and the
-  message is still «under way». Past the limit of the hour or of the day no call is made: the message is «not read», with the
-  hour when it can be, and those that wait go together in the next one. `orders read` starts the call or joins the one under
-  way, waits outside any hook, prints what was read, and takes no answer. For the same message or text it makes another call
-  only after its period, so a session in a loop does not use up the hour.
+  message is still «under way»; the time of the job runs meanwhile, and at its end the process gives up and the reading has
+  failed. Past the limit of the hour or of the day no call is made: the message is «not read», with the hour when it can be,
+  and those that wait go together in the next one. `orders read` starts the call or joins the one under way, waits outside
+  any hook, prints what was read, and takes no answer. For the same message or text it makes another call only after its
+  period, so a session in a loop does not use up the hour.
 - D39 **What is not read goes in front.** The row of a new message is the last of `requests[]`, and no row moves, because
   nobody knows yet what it says. But it is shown above the list, the newest one first: «not read, may go first», with his
   words, and if its call is under way, failed or could not be made. It is not «the first» of D3, and does not hold.
@@ -723,9 +732,11 @@
   came, and its work passes the holds of before, not a stop. The session chooses among them. What a message says of the
   others (leave that, it is still not right) is not done until it is read.
 - To stop everything in words that no list has acts when it is read, some seconds later as a rule; if it cannot be read, it
-  does not act, and the list shows his words above everything. «Para todo» is one of them. The opposite, a sentence of the
-  list that meant something else, stops until one phrase of his. And a later order of his in other words, that cannot be
-  read, waits under the stop for that phrase.
+  does not act, and the list shows his words above everything. «Para todo» inside a longer message is one of them. The
+  opposite, a sentence of the list that meant something else, stops until one phrase of his. A whole message such as «para
+  todo» can be lifted by its own reading, and a session wrote the question that it answers: it could word it so that the
+  reading errs. The line tells him. And a later order of his in other words, that cannot be read, waits under the stop for
+  that phrase.
 - A session can name a message not read for another work, and pass a hold with it while calls fail. It is counted and shown
   beside his words, and ends when it is read.
 - `message-triage` is an experiment. While it is on, its questions share the call, and could make the answers of the ledger

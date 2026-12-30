@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-30
 > **Mode:** A
-> **Real status:** reviewed seven times, coded, refuted and rejected; amended four times; the fourth amendment, that answers the «Eleventh review», has no independent review yet
+> **Real status:** reviewed seven times, coded, refuted and rejected; amended five times; the fifth amendment, that answers the «Twelfth review», has no independent review yet
 
 ## Review objective
 
@@ -391,12 +391,12 @@ Legend: **FACT** (pending) | **HYDRATED** | **ALREADY** | **INFERENCE** | **REJE
 
 | Metric | Count |
 |--------|------:|
-| Amended, waiting for an independent review (G-82, G-83) | 2 |
+| Amended, waiting for an independent review (G-84) | 1 |
 | FACT pending hydrate (`/mejora-tarea`) | 0 |
-| HYDRATED (spec OK; `/aplica-tarea` only) | 66 |
+| HYDRATED (spec OK; `/aplica-tarea` only) | 67 |
 | Non-blocking (INFERENCE / REJECTED / ALREADY / UNKNOWN) | 2 |
 
-Gaps pending (mejora + apply): 2
+Gaps pending (mejora + apply): 1
 
 ## Ninth review
 
@@ -628,3 +628,13 @@ gives up then.
 | G-84 | **His plainest stop order may never stop.** «Para todo», alone, is left to the reading (D37, OL35): the work goes on while it is read, and for good if it cannot be read. It is not acceptable. A false stop costs one phrase of his, and he is told; a missed one lets changes, pushes and deployments go on after he said to stop. A whole message has no other words that make «para» a preposition, and none of the 2,890 counted is one of these, so no false stop is known | D37, OL35, scenario «For everything» | As a whole message, by program and at once: «para todo», «para todo ya», «para», «para ya», «para todas las sesiones», «stop», besides the sentences of the list. Because these can answer a question («for everything»), the successful reading of that same message may lift this one stop when it says, with its words, that he did not order it; a failed one lifts nothing |
 
 Gaps pending after the twelfth review: 1 (G-84).
+
+### What closes them
+
+By the author of the amendment, on the commit of the review. Not reviewed.
+
+- **G-84:** OL35 «Two words and nothing else», «It was the answer to a question»; D37 (`stop_messages`); 13a
+  `test_a_whole_message_stops_at_once`, `test_a_whole_message_stands_when_its_reading_fails`,
+  `test_the_answer_to_a_question_is_lifted_by_its_reading`.
+- **G-82** and **G-83** stay closed: no failed reading lifts any stop, and inside a longer message the rule is the same.
+- The note on the call that waits for a place is in D38: the time of the job runs meanwhile, and then it has failed.
