@@ -17,7 +17,7 @@ import os
 import re
 import time
 
-from . import human_turns, settings, transcripts, util, waitparse, waits
+from . import human_turns, settings, told as told_memory, transcripts, util, waitparse, waits
 
 LIVE_FILE_S = 3 * 3600          # an agent silent for longer is not looked at (the horizon of SUBAGENT_SILENT)
 HORIZON_S = 2 * 3600            # how far back the newest progress is searched
@@ -494,7 +494,7 @@ def poll(project, owner_id, rows, now=None, snap=None, ask=None):
     key = project['key']
     state = read_state(key)
     before = json.dumps(state, sort_keys=True)
-    lines, machine = [], Machine(snap, ask)
+    lines, due, machine = [], [], Machine(snap, ask)
     for row, thread, verdict in survey(rows, now, machine, state['worked']):
         path = thread['path']
         if row['id'] == owner_id or thread['agent'] != MAIN:
@@ -505,13 +505,23 @@ def poll(project, owner_id, rows, now=None, snap=None, ask=None):
         told = state['told'].get(path)
         if verdict['state'] == 'stalled' and (told is None or verdict['since'] > told) \
                 and not waits.driven_by_developer(row, now):
-            state['told'][path] = now
+            due.append(path)
             lines.append(stalled_line(row, thread, verdict, now))
     state = {name: {k: v for k, v in table.items() if now - v < KEEP_S} for name, table in state.items()}
     if json.dumps(state, sort_keys=True) != before:
         with lock_mod.Store():
             util.write_json_atomic(state_path(key), state)
+    if due:
+        told_memory.after(lambda: mark_told(key, due, now))
     return lines
+
+
+def mark_told(key, paths, now):
+    from . import lock as lock_mod
+    with lock_mod.Store():
+        state = read_state(key)
+        state['told'].update(dict.fromkeys(paths, now))
+        util.write_json_atomic(state_path(key), state)
 
 
 def progress_lines(rows, key, now=None):

@@ -115,6 +115,19 @@ class WatcherTest(StallBase):
         self.assertIn('until curl', line)
         self.assertEqual(self.stalled(self.watch(timeout='1')), [])       # re-armed: the same episode is not told again
 
+    def test_a_line_that_did_not_come_out_is_due_again(self):
+        self.main_transcript(self.waiting(40))
+        self.running(101, POLL, age=60)
+        rows = [{'id': 'local_a', 'cli': 'cli-a', 'cwd': self.repo_dir, 'live': True, 'transcript': None}]
+        said = self.py('''
+            from supervisor import stalls, told
+            poll = lambda: len(stalls.poll({'key': 'demo'}, 'local_sup', %r, NOW))
+            with told.deferring([]):   # a round that prints nothing: what it kept to save is dropped
+                lost = poll()
+            result = [lost, poll(), poll()]
+            ''' % (rows,))
+        self.assertEqual(said, [1, 1, 0])
+
     def test_the_agents_listing_gives_the_last_progress(self):
         self.agent('waits', self.waiting(20))
         self.agent('writes', [(5, 0.1, 'Write', {'file_path': '/x/b.py'}), (0.5, None, 'Read', {'file_path': '/x'})])
