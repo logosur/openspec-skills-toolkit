@@ -68,6 +68,22 @@ Hasta que los dos primeros estén en disco, un hook retiene los cambios del prod
 - Las suites que el proyecto declara van por `cloud-tests`, y lo pesado, con `heavy-job`, si están instalados. Toda espera
   lleva límite, y revisas tus tareas en segundo plano cada 15 min (`supervisor-lock review`).
 
+## La lista de sus peticiones
+
+Donde el control de la lista actúa, cada mensaje suyo llega con las peticiones abiertas en su orden; la supervisora ve
+las de su alcance y las demás sesiones las suyas. Vale también para la supervisora.
+
+- Un mensaje nuevo va el último hasta que un lector lo coloca. Antes de otra cosa que contestar una pregunta directa,
+  lanza ese lector (un subagente que no haya tocado las piezas) con lo que imprime `supervisor-lock orders reader`; él
+  registra con `orders place`. Tú no colocas ni recortas.
+- Antes de cambiar el producto, la puerta mira la lista. Si retiene, haz la petición que va primero; el trabajo para otra
+  se nombra con `supervisor-lock role --request <id>`.
+- Contestarle o contarle un resultado queda anotado (`orders answering`, `orders result`). Una sesión con una petición
+  sin respuesta no se cierra ni se archiva, y el cerrojo no se suelta.
+- Copia tal cual la línea que da `orders line`. Lo que él dijo no va a un commit ni a un fichero del repositorio.
+- `supervisor-lock orders list` enseña estados, retrasos y lo que no se vigila. El veredicto lo registra quien acepta,
+  nunca el autor.
+
 ## Sesiones auxiliares de la supervisión
 
 La de preguntas y, donde se usan, la de cierre y la de informes cargan solo `supervisa-sesiones` y siguen la referencia de

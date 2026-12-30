@@ -1,0 +1,110 @@
+# The ledger of the developer's requests. One behaviour per requirement of the change order-ledger. See README.md here.
+contract: order-ledger
+summary: Each request of the developer is recorded by a program, placed by a reader and not dropped by a closing.
+paths:
+- global/scripts/lib/supervisor/order_*.py
+- global/scripts/lib/supervisor/orders*.py
+- global/scripts/lib/supervisor/rollout.py
+- global/scripts/lib/supervisor/refusal.py
+- global/scripts/acceptance
+- global/config/acceptance.json
+- global/hooks/supervised-skills-gate
+- global/contracts/supervised-skills-gate.yaml
+- scripts/toolkit/guards.py
+behaviors:
+- id: OL-ORDERS
+  statement: "What he typed, said or answered is one order each; notices, other sessions and hook texts are not; the public file holds no words and is private."
+  since: 201b664f 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_order_ledger.py::WhatIsAnOrder::test_typed_spoken_and_mid_turn_messages_are_orders
+  - scripts/toolkit/tests/pieces/test_order_ledger.py::WhatIsAnOrder::test_the_file_holds_no_words_and_is_private
+  - scripts/toolkit/tests/pieces/test_order_ledger.py::WhatIsAnOrder::test_notices_other_sessions_summaries_and_hook_texts_are_not
+  - scripts/toolkit/tests/pieces/test_order_ledger.py::WhatIsAnOrder::test_two_writers_lose_and_repeat_nothing
+  - scripts/toolkit/tests/pieces/test_order_ledger.py::WhatIsAnOrder::test_in_its_time_the_session_that_asks_is_read_first_and_the_rest_at_the_next_one
+- id: OL-CLAUSES
+  statement: "A cut covers the whole message, is never made by the author and context that asks becomes a clause."
+  since: 201b664f 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_order_ledger.py::Clauses::test_the_cut_covers_the_message_and_one_accepted_piece_leaves_the_order_open
+  - scripts/toolkit/tests/pieces/test_order_ledger.py::Clauses::test_a_cut_that_leaves_words_out_or_adds_them_is_refused
+  - scripts/toolkit/tests/pieces/test_order_ledger.py::Clauses::test_the_author_of_the_piece_cannot_cut_it
+  - scripts/toolkit/tests/pieces/test_order_ledger.py::Clauses::test_context_that_asks_becomes_a_clause_and_never_the_other_way
+- id: OL-CLAIMS
+  statement: "What may be said of a piece of work is the worst state of its orders, and unknown when the ledger cannot be trusted."
+  since: 201b664f 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_order_ledger.py::Claims::test_open_observing_accepted_none_and_unknown
+  - scripts/toolkit/tests/pieces/test_order_ledger.py::Claims::test_one_accepted_and_another_open_answers_open
+  - scripts/toolkit/tests/pieces/test_order_ledger.py::Claims::test_a_damaged_missing_or_newer_file_answers_unknown
+- id: OL-CHECKS
+  statement: "A pending check of real use has a deadline, is raised when late and refuses the release."
+  since: 201b664f 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_order_ledger_signals.py::Checks::test_a_deadline_beyond_the_limit_or_none_refuses_the_verdict
+  - scripts/toolkit/tests/pieces/test_order_ledger_signals.py::Checks::test_the_release_is_refused_over_a_pending_check_and_forced_keeps_it
+  - scripts/toolkit/tests/pieces/test_order_ledger_signals.py::Checks::test_a_late_check_is_raised_once_and_again_after_its_period
+- id: OL-SILENCE
+  statement: "An order nobody took, one left halfway and an acceptance without a verdict are raised."
+  since: 201b664f 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_order_ledger_signals.py::Silence::test_nobody_took_it
+  - scripts/toolkit/tests/pieces/test_order_ledger_signals.py::Silence::test_left_halfway_after_a_fact
+  - scripts/toolkit/tests/pieces/test_order_ledger_signals.py::Silence::test_an_acceptance_without_a_verdict_is_raised_and_a_withdrawn_one_accepts_nothing
+- id: OL-OBSERVATION
+  statement: "While an installation is on trial, a lock that has the proven texts is told of nothing new."
+  since: 201b664f 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_order_ledger_signals.py::Observation::test_another_project_that_has_the_proven_version_is_not_told
+  - scripts/toolkit/tests/pieces/test_order_ledger_signals.py::Observation::test_one_that_owes_more_or_never_loaded_is_told
+  - scripts/toolkit/tests/pieces/test_order_ledger_signals.py::Observation::test_when_every_check_passes_the_record_closes_and_the_others_are_told
+  - scripts/toolkit/tests/pieces/test_order_ledger_controls.py::Installing::test_a_change_of_a_reloaded_text_names_its_check_or_installs_nothing
+- id: OL-ROLLOUT
+  statement: "An unproven control acts only in the listed projects; a proven one everywhere."
+  since: 201b664f 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_order_ledger_controls.py::Rollout::test_only_in_the_projects_of_the_list_until_proven
+  - scripts/toolkit/tests/pieces/test_order_ledger_controls.py::Rollout::test_proven_acts_everywhere_also_when_the_list_is_gone_and_failed_does_not
+- id: OL-NAMED-REFUSALS
+  statement: "A refusal holds only under a declared name, and a file that refuses on its own is listed by its content."
+  since: 201b664f 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_order_ledger_controls.py::Refusals::test_a_declared_name_acts_and_a_plain_text_or_an_unknown_name_holds_nobody
+  - scripts/toolkit/tests/pieces/test_order_ledger_controls.py::Refusals::test_with_neither_file_readable_every_named_refusal_acts
+  - scripts/toolkit/tests/pieces/test_order_ledger_controls.py::Refusals::test_every_control_is_declared_and_the_repository_has_no_new_refusal_of_its_own
+  - scripts/toolkit/tests/pieces/test_order_ledger_controls.py::SearchByForm::test_a_listed_file_may_only_change_when_its_contract_says_so
+- id: OL-PLACE
+  statement: "A reader places each request by what he said; the author cannot, and the planted sequences keep their order."
+  since: 201b664f 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_order_ledger_place.py::Planted::test_the_expected_order_of_every_planted_sequence
+  - scripts/toolkit/tests/pieces/test_order_ledger_place.py::Planted::test_wrong_answers_are_refused_and_name_what_is_wrong
+  - scripts/toolkit/tests/pieces/test_order_ledger_place.py::Place::test_the_author_and_who_launched_it_cannot_place
+  - scripts/toolkit/tests/pieces/test_order_ledger_place.py::Place::test_a_message_goes_last_before_it_is_read
+- id: OL-HOLD
+  statement: "A request that holds the list, an unread message and a stop refuse a change of another request."
+  since: 201b664f 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_order_ledger_place.py::Hold::test_a_piece_of_another_request_and_one_that_names_none_are_refused
+  - scripts/toolkit/tests/pieces/test_order_ledger_place.py::Hold::test_the_hold_ends_when_a_reader_saw_the_answer_and_not_by_the_word_of_the_session
+  - scripts/toolkit/tests/pieces/test_order_ledger_place.py::Order::test_stop_everything_refuses_every_change_until_later_words_lift_it
+  - scripts/toolkit/tests/pieces/test_order_ledger_place.py::Gate::test_a_change_is_refused_while_the_message_is_not_read
+- id: OL-LIST-SHOWN
+  statement: "Each message of his comes with the list, the owner of a lock included, and one said mid-turn with the next tool."
+  since: 201b664f 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_order_ledger_place.py::Gate::test_every_message_gets_the_list_the_supervisor_too
+  - scripts/toolkit/tests/pieces/test_order_ledger_place.py::Gate::test_a_message_in_the_middle_of_a_turn_comes_with_the_next_tool
+  - scripts/toolkit/tests/pieces/test_order_ledger_place.py::Gate::test_outside_the_list_and_without_a_supervisor_nothing_is_asked
+- id: OL-TALK
+  statement: "What was said on a call and not delivered is in the list once."
+  since: 201b664f 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_order_ledger_place.py::Talk::test_what_was_said_and_not_delivered_is_in_the_list_and_the_voice_is_not
+  - scripts/toolkit/tests/pieces/test_order_ledger_place.py::Talk::test_delivered_later_whole_or_joined_it_is_one_request
+- id: OL-ANSWER
+  statement: "A session with a request without an answer is not offered for closing."
+  since: 201b664f 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_order_ledger_signals.py::Closing::test_a_session_with_an_unanswered_request_cannot_close
+  - scripts/toolkit/tests/pieces/test_order_ledger_signals.py::Closing::test_the_closable_report_keeps_that_session_out
+  - scripts/toolkit/tests/pieces/test_order_ledger_place.py::Answering::test_the_end_of_the_turn_asks_once_which_request_the_text_answers
