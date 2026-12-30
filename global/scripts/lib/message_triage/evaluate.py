@@ -1,6 +1,6 @@
 """How often the judge and the comparison are right (MT18, MT19). Run by hand, never by a hook.
 
-The set is JSON: `labelled_by`, `prompt_author`, `messages` (id, text, kind, requests, going_on, tags, tuning, last_answer,
+The set is JSON: `labelled_by`, `prompt_author`, `labeller_saw_prompt` (false, a declaration of who wrote it), `messages` (id, text, kind, requests, going_on, tags, tuning, last_answer,
 open_work) and `pairs` (id, literal, version, planted: null | missing | added | changed). With `--real` the messages are
 his, the counts are not asked for and nothing but a private result is written."""
 import datetime
@@ -32,6 +32,9 @@ def missing(data, real):
         out.append(f'the labels must be written by somebody who did not write the prompt (labelled_by {labeller!r}, '
                    f'prompt_author {author!r})')
     messages, pairs = data.get('messages') or [], data.get('pairs') or []
+    if not real and data.get('labeller_saw_prompt') is not False:
+        out.append('nothing says that whoever wrote and labelled the set had not seen the prompt: it is written again by '
+                   'somebody who has not (task 4.1), who then sets "labeller_saw_prompt": false')
     if real:
         return out if messages else out + ['no message']
     for name, least, test in NEEDED:

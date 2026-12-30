@@ -1714,8 +1714,8 @@ class Evaluation(Base):
         pairs = [{'id': f'p{n}', 'literal': f'keep {n} {"planted" if n < 20 else "faithful"}', 'planted':
                   'missing' if n < 20 else None, 'version': {'requirements': [], 'not_asked': [], 'doubts': []}}
                  for n in range(30)]
-        data = dict({'labelled_by': 'labeller', 'prompt_author': 'author', 'messages': messages, 'pairs': pairs},
-                    **change)
+        data = dict({'labelled_by': 'labeller', 'prompt_author': 'author', 'labeller_saw_prompt': False,
+                     'messages': messages, 'pairs': pairs}, **change)
         path = os.path.join(self.tmp, 'set.json')
         self.write(path, data)
         return path
@@ -1756,7 +1756,10 @@ class Evaluation(Base):
             sys.path.pop(0)
         with open(REPO_ROOT / 'scripts/toolkit/tests/fixtures/message_triage/set.json', encoding='utf-8') as fh:
             data = json.load(fh)
-        self.assertEqual(evaluate.missing(data, False), [])
+        short = evaluate.missing(data, False)       # it has the counts, and waits for a blind labeller (task 4.1)
+        self.assertEqual([one for one in short if 'labeller_saw_prompt' not in one], [])
+        self.assertEqual(len(short), 1)
+        self.assertEqual(evaluate.missing(dict(data, labeller_saw_prompt=False), False), [])
         for case in data['messages']:
             for request in case['requests']:
                 self.assertIn(request, case['text'], case['id'])
@@ -1783,6 +1786,8 @@ class Evaluation(Base):
     def test_labels_of_the_author_or_too_few_of_a_kind_are_refused(self):
         self.plays()
         for change, said in (({'labelled_by': 'author'}, 'author'), ({'messages': []}, 'conversation'),
+                             ({'labeller_saw_prompt': None}, 'seen the prompt'),
+                             ({'labeller_saw_prompt': True}, 'seen the prompt'),
                              ({'pairs': []}, 'pair')):
             code, out = self.evaluate(self.invented(**change))
             self.assertEqual(code, 1, out)

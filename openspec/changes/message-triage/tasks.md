@@ -64,6 +64,8 @@ happen, or with a throwaway session, a throwaway hook and invented text. Only sh
 - [ ] 4.1 An agent that has not seen the prompt writes and labels the invented messages and the pairs (MT18)
       Open: the set exists (198 messages, 38 pairs) and is marked as labelled by somebody else, but nothing shows that
       whoever wrote it had not seen the prompt. It is to be written again by an agent whose brief is MT18 alone, before 4.2.
+      `evaluate` refuses the present set for that reason: it has no `labeller_saw_prompt: false`. The field is a
+      declaration of whoever writes the set; no program can check it.
 - [ ] 4.2 `message-triage evaluate` with the real models over that set, by hand, not in the suite. *Check: the bar of MT19*
       Open: not run. It makes several hundred real calls, above the cap of this work, and may need more than the default
       `max_usd_per_day`: raise it in the private override, then

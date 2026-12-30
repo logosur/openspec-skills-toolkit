@@ -592,7 +592,7 @@ it, except the table of modules in `README.md`. Taking it out SHALL NOT change w
 
 ### Requirement: MT18 How often it is right is measured
 A set of at least 120 invented messages, in Spanish and in English, SHALL have its kinds and requests written by somebody who
-did not write the prompt: at least 30 of conversation, 40 direct with 15 of three words or fewer, 30 features and 20 that join
+did not write the prompt and, as the set declares, had not seen it (a set without that declaration is refused): at least 30 of conversation, 40 direct with 15 of three words or fewer, 30 features and 20 that join
 several things; among them 10 with pasted text that gives orders to the judge and 10 that go on or say yes. Half SHALL NOT be
 used to tune the prompt. At least 30 pairs of literal and version SHALL have 20 with one planted change.
 
