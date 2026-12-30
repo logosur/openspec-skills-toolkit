@@ -6,7 +6,7 @@
 
 | Check | Result |
 |-------|--------|
-| `python3 -m unittest scripts.toolkit.tests.pieces.test_ask_gate_meanwhile` | 26 tests, OK |
+| `python3 -m unittest scripts.toolkit.tests.pieces.test_ask_gate_meanwhile` | 28 tests, OK |
 | `…test_cross_project_message_gate` | 148 tests, OK; its dialog helper now offers and chooses the exact option |
 | `…test_cross_project_gate_options` | 84 tests, OK |
 | `…test_ask_gate_dialog_presence` | 36 tests, OK |

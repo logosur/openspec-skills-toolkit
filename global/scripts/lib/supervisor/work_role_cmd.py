@@ -13,6 +13,7 @@ from developer_presence import ordered_here   # scripts/lib: settings puts it on
 EXIT_REFUSED = 3
 READERS = types.SimpleNamespace(session_files=transcripts.session_files, last_human_input=human_turns.last_human_input)
 MIN_QUOTE = 3           # words: a shorter quote counts only when it is all he wrote
+SAYS_SUPPORT = {'apoyo', 'soporte', 'support'}      # words of his that name the role
 NAMES = {work_role.FEATURE: 'feature', work_role.SUPPORT: 'apoyo'}
 
 
@@ -99,6 +100,9 @@ def _declare(args, caller):
         if not here:
             raise Refused(f'{reason}. Con --order solo vale lo que el desarrollador haya escrito en la sesión que ejecuta '
                           f'la orden en los últimos {settings.PRESENCE_MIN:g} min')
+        if role == work_role.SUPPORT and not SAYS_SUPPORT & set(_words(order)):
+            raise Refused('esas palabras no nombran el papel. Para pasar a apoyo, la cita del desarrollador tiene que decir '
+                          'apoyo, soporte o support')
         if not _wrote(order, caller):
             raise Refused(f'esas palabras no aparecen en lo que el desarrollador ha escrito en esta sesión en los últimos '
                           f'{settings.PRESENCE_MIN:g} min. --order lleva una cita literal suya sobre este papel, de '

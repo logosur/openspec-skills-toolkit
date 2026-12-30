@@ -77,8 +77,8 @@ the checkout that holds the file, not those of the folder where the session was 
 ### Requirement: SR4 Changes made through the shell count
 The control SHALL recognise the files that a command of Bash, Monitor or a terminal tool changes by redirection, with
 the usual file commands or with the git commands that write the tree (the list is in `design.md`, D6), following `cd`,
-`git -C`, nested shells and substitutions. A target that cannot be resolved SHALL pass; the check at the end of the turn
-covers it.
+`git -C`, nested shells and substitutions. A target that cannot be resolved SHALL pass, except in a commit (SR5); the check
+at the end of the turn covers it.
 
 #### Scenario: Redirection after a cd
 - **WHEN** a session without a role runs `cd <worktree>/src && printf x > a.py`
@@ -93,10 +93,10 @@ covers it.
 - **THEN** the call is denied and names that file
 
 ### Requirement: SR5 A commit is judged by what it would commit
-`git commit` SHALL be denied when the product files it would commit could not be changed by that session. Commands that
-only bring in work already committed (fetch, merge, pull, rebase, switch) SHALL pass. The commit that ends a merge SHALL
-be judged only by the files that differ from both parents, and an amend by what it adds. What `git add` or `git stage`
-adds earlier in the same command SHALL count as part of the commit.
+`git commit` SHALL be denied when the session could not change the product files it would commit, with those that `git add`
+or `git stage` adds earlier in the same command. Files that cannot be fully resolved from the command SHALL count as every
+changed file it could take, and the denial SHALL ask for the paths. The commit that ends a merge SHALL be judged only by
+the files that differ from both parents, and an amend by what it adds. Commands that only bring in committed work SHALL pass.
 
 #### Scenario: Ending a merge with conflicts
 - **GIVEN** a feature session without its steps, in the middle of a merge of the integration branch
@@ -112,6 +112,16 @@ adds earlier in the same command SHALL count as part of the commit.
 - **GIVEN** a feature session without its steps and a product file written by a program, not staged
 - **WHEN** it runs `git add -A && git commit -m <text>`
 - **THEN** the call is denied and names the file
+
+#### Scenario: Files the command does not name
+- **GIVEN** a feature session without its steps and a changed product file
+- **WHEN** it runs `git add $(git ls-files -m) && git commit -m <text>`, the same through `xargs git add`, or `git add src/* &&
+  git commit -m <text>` where that file is the 80th of `src/`
+- **THEN** the call is denied; with the path of a file under `openspec/changes/` instead, it passes
+
+#### Scenario: Files the command does not name, without a supervisor
+- **WHEN** the same command runs in a folder of a project without a supervisor
+- **THEN** it passes and the control starts no program
 
 #### Scenario: Updating a branch
 - **WHEN** a session without a role runs `git fetch`, `git merge origin/main` or `git switch`
@@ -166,10 +176,10 @@ NOT declare one. A slug SHALL name a new change or one with an open task, `[prod
 - **THEN** the command refuses
 
 ### Requirement: SR9 Who releases a wrong feature
-Turning a feature into support SHALL be possible only for the owner of the project's lock (`--session`, `--why`), or on a
-quote of what the developer typed in the calling session within `presence_min` minutes (`--order`). The record SHALL keep
-who, when, why and the signals released; one that appears later SHALL force again. A support given by the supervisor or
-the developer SHALL release the branch signal in advance, never the new-change signal.
+Only the owner of the project's lock (`--session`, `--why`) SHALL turn a feature into support, or a quote (`--order`) that
+names support and that the app marks as typed by the developer in the calling session within `presence_min` minutes. The
+record SHALL keep who, when, why and the signals released; one that appears later SHALL force again. A support they give
+SHALL release the branch signal in advance, never the new-change signal.
 
 #### Scenario: The supervisor releases a wrong one
 - **GIVEN** a session forced to feature by its branch
@@ -189,6 +199,11 @@ the developer SHALL release the branch signal in advance, never the new-change s
 - **GIVEN** a feature session in which the developer has just typed about something else
 - **WHEN** it runs `role support --order <text>` with words that are in none of his recent messages
 - **THEN** the command refuses and its role stays feature; the same with fewer than three words in a row of a longer message
+
+#### Scenario: Words that do not give support
+- **GIVEN** a feature session in which the developer typed «Haz la feature» and then interrupted a turn
+- **WHEN** it runs `role support --order` with those words, or with the text the app wrote for the interruption
+- **THEN** the command refuses, says which words name support (apoyo, soporte, support), and its role stays feature
 
 #### Scenario: Support given on a feature branch
 - **GIVEN** a brief of the supervisor that declares support with its reason
@@ -272,8 +287,8 @@ tree holds the file the steps SHALL NOT be demanded, and that SHALL be shown.
 ### Requirement: SR13 A subagent works under the role of its session
 A change to a product file by a subagent SHALL be judged with the role and steps of the session that launched it. The
 denial SHALL tell the subagent to end and report it. A subagent SHALL NOT be asked for a role nor for skills, and
-launching one SHALL NOT be held. A new order that waits for the declaration of the session SHALL NOT stop a subagent
-already at work.
+launching one SHALL NOT be held. A new order that waits for the declaration of the session SHALL NOT stop a subagent that
+was at work when it came, and SHALL hold one launched, or sent to work again, after it.
 
 #### Scenario: Delegated around the control
 - **GIVEN** a feature session without its steps
@@ -284,6 +299,11 @@ already at work.
 - **GIVEN** a support session with a subagent at work
 - **WHEN** a new order reaches the session and the subagent writes a source file
 - **THEN** the call passes, and a change by the session itself is still denied until it declares its role again
+
+#### Scenario: A subagent launched after the order
+- **GIVEN** a support session with an order that waits for its declaration
+- **WHEN** it launches a subagent and that one writes a source file
+- **THEN** the call is denied, and passes once the session declares support again
 
 #### Scenario: Subagent of the supervisor
 - **WHEN** a subagent of the supervisor writes a source file
@@ -367,7 +387,7 @@ sessions and the calls without a text SHALL pass, and so SHALL a call that opens
 A session SHALL get its role from the marker of its first message: given by the supervisor when the owner of the lock
 opened it, by the brief otherwise. A marker in a later message SHALL count by its sender. Only one written by the
 supervisor or the developer SHALL turn a feature into support. A support given by a feature session SHALL be judged by
-that session's steps.
+that session's steps, and only a marker of that session, the supervisor or the developer SHALL change it.
 
 #### Scenario: Around the control through a child
 - **GIVEN** a feature session without its steps
@@ -388,6 +408,11 @@ that session's steps.
 - **GIVEN** a feature session
 - **WHEN** a session that is not the supervisor sends it a message with the support marker
 - **THEN** its role stays feature
+
+#### Scenario: A marker from a session that did not give the support
+- **GIVEN** a child whose support was given by a feature session without its steps
+- **WHEN** another session sends it a marker, of support or of feature
+- **THEN** the child stays under the first one: its change is denied, also after it declares support again
 
 ### Requirement: SR20 A role covers the work it was declared for
 A new order (typed by the developer or sent by another session, and not one of the automatic notices) SHALL leave a

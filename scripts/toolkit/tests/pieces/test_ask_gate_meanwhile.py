@@ -221,6 +221,29 @@ class DuplicateTest(MeanwhileBase):
         self.assertDenied(self.ask(records, tool_input=dialog(question=wrapped + '\n\n¿Azul?')))
         self.assertEqual(self.last_decision()[2], 'deny-duplicate')
 
+    def test_context_glued_under_the_line_belongs_to_the_question(self):
+        wrapped = 'sigue la revisión de los tests del módulo de pagos,\ny la documentación del cambio, la limpieza y la subida.'
+        contexts = ('Hay dos diseños: uno azul con foto grande y otro verde con lista.',
+                    'Hay dos textos de bienvenida: el corto de siempre y uno que explica el precio.')
+        for line in ('Mientras tanto: sigue la web', 'Mientras tanto: ' + wrapped):
+            asked = [f'{line}\n{context}\n¿Cuál prefieres?' for context in contexts]
+            records = self.answered(asked[0]) + [self.typed(1.5)] + self.agent(1) + self.busy()
+            with self.subTest(line):
+                self.assertIsNone(self.ask(records, tool_input=dialog(question=asked[1])))
+                self.assertDenied(self.ask(records, tool_input=dialog(question=asked[0])))
+                self.assertEqual(self.last_decision()[2], 'deny-duplicate')
+                other = asked[0].replace(line, 'Mientras tanto: preparo la versión de prueba')
+                self.assertDenied(self.ask(records, tool_input=dialog(question=other)))
+                self.assertEqual(self.last_decision()[2], 'deny-duplicate')
+
+    def test_the_context_counts_when_only_one_of_the_two_has_the_line(self):
+        context = 'Hay dos diseños: uno azul con foto grande y otro verde con lista.\n¿Cuál prefieres?'
+        records = self.answered(context) + [self.typed(1)]
+        self.assertDenied(self.ask(records, tool_input=dialog(question=NOTHING + '\n' + context)))
+        self.assertEqual(self.last_decision()[2], 'deny-duplicate')
+        records = self.answered('¿Cuál prefieres?') + [self.typed(1)]
+        self.assertIsNone(self.ask(records, tool_input=dialog(question=NOTHING + '\n' + context)))
+
     def test_the_same_line_does_not_make_two_questions_look_alike(self):
         self.assertIsNone(self.ask(self.answered('¿Azul?\n\n' + NOTHING) + [self.typed(1)], tool_input=dialog(NOTHING, '¿Rojo?')))
 

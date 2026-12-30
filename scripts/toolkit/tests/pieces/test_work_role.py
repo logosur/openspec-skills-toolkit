@@ -597,21 +597,47 @@ class RoleCommandTest(RoleBase):
 
     def test_the_words_of_the_developer(self):
         self.ok('feature')
-        self.assertIn('no encuentro', self.refused('support', '--order', 'es un arreglo'))
-        self.typed('Esto es un arreglo', ago_s=3 * 3600)
-        self.refused('support', '--order', 'es un arreglo')
-        self.typed('Oye: esto  es un\narreglo, no una feature. Sigue')
-        self.ok('support', '--order', 'Es un arreglo, no una feature')
-        self.assertEqual((self.record()['by'], self.record()['why']), ('developer', 'Es un arreglo, no una feature'))
+        self.assertIn('no encuentro', self.refused('support', '--order', 'es de apoyo'))
+        self.typed('Esto es de apoyo', ago_s=3 * 3600)
+        self.refused('support', '--order', 'es de apoyo')
+        self.typed('Oye: esto  es de\napoyo, no una feature. Sigue')
+        self.ok('support', '--order', 'Es de apoyo, no una feature')
+        self.assertEqual((self.record()['by'], self.record()['why']), ('developer', 'Es de apoyo, no una feature'))
 
     def test_words_he_did_not_write_are_not_his(self):
         self.ok('feature')
-        self.typed('Haz la feature completa de facturas, y ok')
-        for words in ('es un arreglo pequeño', 'ok', 'facturas, y', 'feature de facturas', 'la feature completa de factura', '…'):
+        self.typed('Haz la feature completa de facturas con soporte de PDF, y ok')
+        for words in ('es de apoyo', 'soporte', 'soporte de', 'con soporte PDF', 'facturas con soporte de PD', 'apoyo …'):
             self.assertIn('no aparecen', self.refused('support', '--order', words), words)
         self.assertEqual(self.record()['role'], 'feature')
         self.typed('Es apoyo.')                     # a short quote is his when it is all he wrote
         self.ok('support', '--order', 'es apoyo')
+
+    def test_words_that_do_not_name_support_grant_none(self):
+        self.ok('feature')
+        self.typed('Haz la feature. Es un arreglo pequeño')
+        for words in ('Haz la feature', 'es un arreglo pequeño', 'Haz la feature. Es un arreglo pequeño', '…'):
+            self.assertIn('apoyo, soporte o support', self.refused('support', '--order', words), words)
+        self.assertEqual(self.record()['role'], 'feature')
+        self.ok('feature', '--order', 'haz la feature')
+        for said in ('Pásala a soporte ya', 'make it support now'):
+            self.typed(said)
+            self.ok('support', '--order', said)
+            self.ok('feature')
+
+    def test_what_the_app_writes_is_not_his(self):
+        self.ok('feature')
+        self.typed('hola')                          # he is here
+        path = work_role_cmd().transcripts.session_files('cli-a', self.repo)[0]
+        stamp = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - 5))
+        texts = ('[Request interrupted by user]', '[Request interrupted by user for tool use]', 'A brief: this is support work')
+        with open(path, 'a', encoding='utf-8') as fh:
+            for text in texts:                      # none of them says that a person typed it
+                fh.write(json.dumps({'type': 'user', 'timestamp': stamp, 'uuid': text, 'sessionId': 'cli-a',
+                                     'message': {'role': 'user', 'content': [{'type': 'text', 'text': text}]}}) + '\n')
+        for text in texts:
+            self.refused('support', '--order', text)
+        self.assertEqual(work_role_cmd().human_turns.typed_since(path, time.time() - 60), ['hola'])
 
     def test_the_words_may_be_in_an_older_message_of_the_window(self):
         self.ok('feature')
@@ -619,10 +645,10 @@ class RoleCommandTest(RoleBase):
         path = work_role_cmd().transcripts.session_files('cli-a', self.repo)[0]
         stamp = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(time.time() - 5))
         with open(path, 'a', encoding='utf-8') as fh:
-            for origin, text in (({'kind': 'human'}, '¿cómo vas?'), ({'kind': 'peer'}, 'the supervisor says it is a small fix')):
+            for origin, text in (({'kind': 'human'}, '¿cómo vas?'), ({'kind': 'peer'}, 'the supervisor says it is support work')):
                 fh.write(json.dumps({'type': 'user', 'timestamp': stamp, 'uuid': text, 'origin': origin, 'sessionId': 'cli-a',
                                      'message': {'role': 'user', 'content': text}}) + '\n')
-        self.refused('support', '--order', 'it is a small fix')
+        self.assertIn('no aparecen', self.refused('support', '--order', 'it is support work'))
         self.ok('support', '--order', 'pásala a apoyo')
 
     def test_who_needs_none_and_who_cannot_be_told(self):

@@ -369,12 +369,58 @@ def signals(rec, place):
 # --------------------------------------------------------------------------------------------------------- transitions
 
 def new_order(rec, stamp=None):
-    """Other work arrived: support has to be declared again, and so has a feature whose change is finished."""
+    """Other work arrived: support has to be declared again, and so has a feature whose change is finished. `order_at` is when
+    the first order that still waits came."""
+    if not order_pending(rec) or not rec.get('order_at'):
+        rec['order_at'] = time.time()
     rec['order'] = stamp or f'{util.now_iso()} {time.time_ns() % 10 ** 9}'
 
 
 def order_pending(rec):
     return bool(rec.get('order')) and rec.get('order') != rec.get('confirmed_order')
+
+
+def at_work_since(rec, session, cwd, agent):
+    """True when the transcript of a subagent shows it at work when the order that waits came: it has something older, and
+    nobody has sent it to work again after it ended. What cannot be seen does not count as proof."""
+    from . import human_turns, transcripts
+    since, name, told = util.num(rec.get('order_at')), f'agent-{agent}.jsonl', False
+    path = next((one for one in transcripts.session_files(session.cli, cwd)[1] if os.path.basename(one) == name), None)
+    if not path or not since:
+        return False
+    try:
+        for line in human_turns.iter_lines_reverse(path):
+            if b'"user"' not in line and b'"assistant"' not in line:
+                continue
+            try:
+                one = json.loads(line)
+            except ValueError:
+                continue
+            kind = one.get('type') if isinstance(one, dict) else None
+            if kind not in ('user', 'assistant') or one.get('isCompactSummary'):
+                continue
+            if told and kind == 'assistant':
+                return False                    # it had ended, and that message set it to work again
+            stamp = util.parse_ts(one.get('timestamp') or '')
+            if stamp and stamp < since:
+                return True
+            told = kind == 'user' and _instructs(one)
+    except OSError:
+        pass
+    return False
+
+
+def _instructs(rec):
+    """True when a user record of a subagent is an instruction somebody gave it, not a result or a notice of the app."""
+    if any(isinstance(one, dict) and one.get('type') == 'tool_result' for one in _blocks(rec)):
+        return False
+    origin = rec.get('origin') if isinstance(rec.get('origin'), dict) else {}
+    return origin.get('kind') != 'task-notification' and bool(origin.get('kind') or not rec.get('isMeta'))
+
+
+def _blocks(rec):
+    content = (rec.get('message') or {}).get('content')
+    return content if isinstance(content, list) else []
 
 
 def change_finished(rec, *trees):
@@ -458,7 +504,7 @@ def _standing(state, why='', slug=None, steps=(), options=(), forced=None, under
 def judge(rec, place, depth=0, subagent=False):
     """The Standing of a session, given its record, in one checkout. It edits the record with what it finds: a role forced
     by a signal, the change that is the only new one, and the changes already seen. An order that waits for its declaration
-    is for the session to answer: a `subagent` already at work goes on under the role it was launched with."""
+    is for the session to answer: a `subagent` that was at work when it came goes on under the role it was launched with."""
     role, forced = rec.get('role') if subagent else role_of(rec, place.tree), None
     if role is None and rec.get('role') == FEATURE:
         spent = copy.deepcopy(rec)          # its finished feature no longer counts, whatever is declared next

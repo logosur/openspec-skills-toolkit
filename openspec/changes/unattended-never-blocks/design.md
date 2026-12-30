@@ -32,8 +32,11 @@ it demands the line, which makes the session look for independent work and tells
   check cannot see never traps the session. The supervisor is exempt: its work runs in its child sessions.
 - The questions session is exempt: asking is its only work.
 - Failures, a scan over budget and a missing transcript let the question through.
-- The line is removed before two questions are compared, or the same line would make different questions look alike. It goes
-  on until a blank line, because a long one wraps; a line with a question mark ends it too, so no question is lost.
+- The line is removed before two questions are compared, or the same line would make different questions look alike. A long
+  one wraps, so it goes on while its sentence does: the line before ends in a comma, or without closing punctuation and the
+  next begins in lower case. Anything else glued under it is the context of the question and counts. That is a guess, so two
+  questions that both carry the line must also look alike without the whole paragraph, up to a blank line or a question.
+  When in doubt the question is not a duplicate: asking twice costs less than a question that cannot be asked.
 
 ## D5. The retry after a denied cross-project send needs one exact option
 

@@ -147,7 +147,14 @@ class CommandTest(Base):
             yield from ['/x/y'] * 10000
             raise AssertionError('too much was read')
         with mock.patch.object(shell_writes.glob, 'iglob', endless):
-            self.assertEqual(self.paths('rm *'), ['/x/y'])
+            self.assertEqual(self.paths('rm *'), ['*', '/x/y'])
+
+    def test_a_pattern_with_too_many_files_stands_for_them_all(self):
+        for n in range(70):
+            self.file(f'many/f{n:02}.txt')
+        found = self.paths('rm many/*')
+        self.assertIn('many/*', found)
+        self.assertLessEqual(len(found), shell_writes.MAX_ALTERNATIVES)
 
     def test_wrappers_and_nested_shells(self):
         self.check([(f'{before} tee src/a.py', ['src/a.py']) for before in (
@@ -268,10 +275,47 @@ class CommitTest(Base):
                 ('git add docs && git commit -i -m x src/a.py', ['docs/new.md', 'src/a.py']),
                 ('bash -c "git add docs" && git commit -m x', ['docs/new.md']),
                 ('git add -n . && git commit -m x', []), ('git add && git commit -m x', []), ('git add -A', []),
-                ('git commit -m x && git add -A', []), ('git add $UNKNOWN_NAME_X && git commit -m x', []),
+                ('git commit -m x && git add -A', []), ('git add $UNKNOWN_NAME_X && git commit -m x', every),
                 ('git add -A && git commit --dry-run', [])):
             with self.subTest(command=command):
                 self.assertEqual(self.commits(command), expected)
+
+    def test_a_set_that_cannot_be_resolved_is_everything_it_could_hold(self):
+        for n in range(90):
+            self.file(f'many/f{n:02}.txt')
+        self.git('add', '-A')
+        self.git('commit', '-qm', 'many')
+        self.file('many/f79.txt', '2\n'), self.file('src/a.py', '2\n'), self.file('src/new.py')
+        some, every, known = ['many/f79.txt'], ['many/f79.txt', 'src/a.py', 'src/new.py'], ['many/f79.txt', 'src/a.py']
+        for command, expected in (
+                ('git add many/* && git commit -m x', some), ('git add -- many/*.txt; git commit -m x', some),
+                ('git commit -m x many/*', some), ('git add many/{f,g}* && git commit -m x', some),
+                ('for f in many/*; do git add "$f"; done; git commit -m x', some),
+                ('git add $(git ls-files -m) && git commit -m x', every), ('git add `cat list` && git commit -m x', every),
+                ('git add -u $(cat list) && git commit -m x', known), ('git add src/a.py "$X_NOT_SET" && git commit -m x', every),
+                ('git ls-files -m | xargs git add && git commit -m x', every), ('xargs -a list git add; git commit -m x', every),
+                ('git ls-files -m | xargs -I{} git add {} && git commit -m x', every),
+                ('git ls-files -m | xargs -I % sh -c "git add %" && git commit -m x', every),
+                ('git ls-files -m | xargs --replace git add {} && git commit -m x', every),
+                ("git ls-files -m | xargs sh -c 'git add \"$@\"' _ && git commit -m x", every),
+                ('f=docs; git ls-files -m | while read -r f; do git add "$f"; done; git commit -m x', every),
+                ('git add --pathspec-from-file=list && git commit -m x', every),
+                ('git add --pathspec-from-file list && git commit -m x', every),
+                ('git diff --name-only | git add --pathspec-from-file=- && git commit -m x', every),
+                ('find src -name "*.py" -exec git add {} + && git commit -m x', every[1:]),
+                ('git -C "$X_NOT_SET" add -A && git commit -m x', every),
+                ('git commit -m x $(git ls-files -m)', known), ('git commit -m x --pathspec-from-file=list', known),
+                ('git ls-files -m | xargs git commit -m x', known),
+                ('git add docs && git commit -m "$(cat message)"', []), ('git commit -m"$(cat message)"', []),
+                ('git commit --message="$(cat message)"', []), ('git ls-files -m | xargs git add', []),
+                ('git ls-files -m | xargs grep x; git commit -m x', [])):
+            with self.subTest(command=command):
+                self.assertEqual(self.commits(command), expected)
+
+    def test_it_says_when_a_commit_cannot_be_resolved(self):
+        for command, vague in (('git add $(cat l) && git commit -m x', True), ('git commit -m x $(cat l)', True),
+                               ('git add -A && git commit -m x', False), ('git add src/* && git commit -m x', False)):
+            self.assertIs(shell_writes.changes(command, str(self.root)).commits[0].vague, vague, command)
 
     def test_what_is_added_to_another_repository_is_not_in_this_commit(self):
         with tempfile.TemporaryDirectory() as other:

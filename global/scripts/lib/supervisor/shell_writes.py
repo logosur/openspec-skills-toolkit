@@ -4,7 +4,9 @@
 file commands, the commits it makes, the OpenSpec changes it creates and the `supervisor-lock` calls it holds. It
 follows `cd`, assignments, wrappers, nested shells, substitutions and heredocs a shell reads. It never runs anything
 but read-only git, never raises on odd input, and a target it cannot resolve is left out: the caller denies on what is
-found, so a doubt must not become a finding. What a program writes by itself (`python3 build.py`) is not seen here.
+found, so a doubt must not become a finding. A commit is the exception: when the files it takes cannot be known from the
+text, it stands for every changed file it could take (`vague`). What a program writes by itself (`python3 build.py`) is not
+seen here.
 
 It stands alone (standard library, no other module of the package) and is imported before every shell call of a
 supervised machine, so it stays small. `heavy_job_classifier` reads shell too, but it drops the redirections and costs
@@ -24,10 +26,11 @@ MAX_MATCHES = 2000          # files read for one pattern before the first ones a
 MAX_PATCH = 1 << 21
 
 # paths: the pathspecs of the command as written, or (); include: they go with what is staged, not instead of it; added:
-# what the same command added to the index before
-Commit = namedtuple('Commit', 'folder all amend paths include added', defaults=(False, ()))
-# paths: as in Commit, () for the whole checkout; tracked: only files git already has; forced: ignored ones too
-Added = namedtuple('Added', 'folder paths tracked forced')
+# what the same command added to the index before; vague: the text does not say which files, so it counts all it could take
+Commit = namedtuple('Commit', 'folder all amend paths include added vague', defaults=(False, (), False))
+# folder: None when not known; paths: as in Commit, () for the whole checkout; tracked: only files git already has; forced:
+# ignored ones too; vague: as in Commit
+Added = namedtuple('Added', 'folder paths tracked forced vague', defaults=(False,))
 OPERATORS = ('&>>', '<<<', '<<-', ';;&', '&>', '>>', '>|', '>&', '<&', '<>', '<<', '&&', '||', '|&', ';;', ';&', '>', '<',
              '|', '&', ';', '(', ')', '\n')
 WRITING = {'>', '>>', '>|', '&>', '&>>', '<>', '>&'}
@@ -47,9 +50,10 @@ WRAPPERS = {
     'builtin': (set(), 0), 'exec': ({'-a'}, 0), 'time': ({'-f', '--format', '-o', '--output'}, 0),
     'sudo': ({'-u', '-g', '-h', '-p', '-C', '-D', '-R', '-T', '-U', '--user', '--group', '--host', '--chdir'}, 0),
     'flock': ({'-w', '--timeout', '-E', '--conflict-exit-code'}, 1), 'chronic': (set(), 0),
-    'xargs': ({'-n', '-L', '-P', '-I', '-d', '-E', '-s', '-a', '--max-args', '--max-lines', '--max-procs',
-               '--delimiter', '--eof', '--max-chars', '--arg-file', '--replace'}, 0),
     'xvfb-run': ({'-e', '-f', '-n', '-p', '-s', '-w'}, 0)}
+
+
+XARGS_TAKES = {'--max-args', '--max-procs', '--delimiter', '--max-chars', '--arg-file'}
 
 
 class Found:
@@ -328,11 +332,12 @@ class _Walk:
                 if part[0] == 'run':
                     self.text(part[1])
                 adds = self._folder_of(part)
-            values = [None if a is None or b is None else a + b for a in values for b in adds][:MAX_ALTERNATIVES]
+            values = _few([None if a is None or b is None else a + b for a in values for b in adds])
         if parts and parts[0][0] == 'text' and not parts[0][2] and parts[0][1].startswith('~'):
             values = [value and os.path.expanduser(value) for value in values]
         if globs:
-            values = list(itertools.islice((one for value in values for one in self._patterns(value)), MAX_ALTERNATIVES))
+            values = _few(list(itertools.islice((one for value in values for one in self._patterns(value)),
+                                                MAX_ALTERNATIVES + 1)))
         return values if later else self.matched(values)
 
     def _folder_of(self, part):
@@ -356,11 +361,13 @@ class _Walk:
 
     def matched(self, values):
         """These values with each pattern replaced by the files it matches. `**` is a plain `*`, as in a shell that was not
-        told otherwise: following it down reads the whole disk below."""
+        told otherwise: following it down reads the whole disk below. With too many files, the pattern itself stands for
+        those that are not named: git takes it as it is."""
         out = []
         for value in values:
             path = self.path(value) if isinstance(value, _Pattern) else None
-            out += path and sorted(itertools.islice(glob.iglob(path), MAX_MATCHES))[:MAX_ALTERNATIVES] or [value]
+            files = sorted(itertools.islice(glob.iglob(path), MAX_MATCHES)) if path else []
+            out += [*files[:MAX_ALTERNATIVES - 1], value] if len(files) > MAX_ALTERNATIVES else files or [value]
         return out
 
     def path(self, word):
@@ -395,8 +402,7 @@ class _Walk:
             return
         first = _plain(words[0])
         if first == 'for' and len(words) > 2 and _plain(words[2]) == 'in':
-            self.vars[_plain(words[1]) or ''] = [v for parts in words[3:] for v in self.expand(parts)][:MAX_ALTERNATIVES] \
-                or [None]
+            self.vars[_plain(words[1]) or ''] = _few([v for parts in words[3:] for v in self.expand(parts)]) or [None]
             return
         while words and _plain(words[0]) in KEYWORDS:
             words = words[1:]
@@ -409,7 +415,7 @@ class _Walk:
             value = [None] if said[1][match.end():].startswith('(') else self.expand(rest)
             self.vars[match.group(1)] = value
             words = words[1:]
-        argv = [value for parts in words for value in self.expand(parts, later=True)]
+        argv = [_option(parts) if value is None else value for parts in words for value in self.expand(parts, later=True)]
         if argv:
             self.argv(argv, inputs)
 
@@ -443,6 +449,9 @@ class _Walk:
                 if '--' not in args or not args or args[0] not in ('run', 'hold'):
                     return
                 argv = args[args.index('--') + 1:]
+                continue
+            if prog == 'xargs':
+                argv = _xargs(args)
                 continue
             if prog not in WRAPPERS:
                 break
@@ -509,6 +518,12 @@ class _Walk:
                 self.vars[match.group(1)] = [word[match.end():]]
 
     do_declare = do_local = do_readonly = do_typeset = do_export
+
+    def do_read(self, args, _):
+        """What it reads is not in the text."""
+        for word in _operands(args, {'-a', '-d', '-i', '-n', '-N', '-p', '-t', '-u'}):
+            if word:
+                self.vars[word] = [None]
 
     def do_tee(self, args, _):
         self.changed(*_operands(args))
@@ -759,7 +774,7 @@ class _Walk:
 
     def git_add(self, args, _):
         """Nothing changes yet, but a commit of the same command will record it: at that time it is not staged."""
-        paths, whole, tracked, forced, i = [], False, False, False, 0
+        paths, whole, tracked, forced, vague, i = [], False, False, False, False, 0
         while i < len(args):
             arg = args[i]
             i += 1
@@ -776,16 +791,18 @@ class _Walk:
             tracked = tracked or arg in ('--update', '--renormalize', '--patch', '--interactive', '--edit') \
                 or bool(letters & set('upie'))
             forced = forced or arg == '--force' or 'f' in letters
-        known = _pathspecs(paths)
-        if self.cwd and (known or not paths and (whole or tracked)):
-            self.added.append(Added(self.cwd, known, tracked, forced))
+            if arg.split('=')[0] == FROM_FILE:
+                vague, i = True, i + (arg == FROM_FILE)
+        if paths or whole or tracked or vague:
+            vague = vague or not self.cwd or None in paths
+            self.added.append(Added(self.cwd, () if vague else _pathspecs(paths), tracked, forced and not vague, vague))
 
     git_stage = git_add
 
     def git_commit(self, args, _):
         takes = {'-m', '--message', '-F', '--file', '-C', '--reuse-message', '-c', '--reedit-message', '--author', '--date', '-t',
-                 '--template', '--fixup', '--squash', '--trailer', '--cleanup', '--pathspec-from-file'}
-        everything, amend, include, paths, i = False, False, False, [], 0
+                 '--template', '--fixup', '--squash', '--trailer', '--cleanup', FROM_FILE}
+        everything, amend, include, vague, paths, i = False, False, False, False, [], 0
         while i < len(args):
             arg = args[i]
             i += 1
@@ -799,6 +816,7 @@ class _Walk:
                     return
                 everything, amend = everything or arg == '--all', amend or arg == '--amend'
                 include = include or arg == '--include'
+                vague = vague or arg.split('=')[0] == FROM_FILE
                 i += arg in takes
             else:
                 for n, letter in enumerate(arg[1:], 2):
@@ -808,8 +826,51 @@ class _Walk:
                         break
                     if letter in 'uS':
                         break
+        if vague or None in paths:
+            everything, vague, paths = True, True, []
         if self.cwd:
-            self.found.commits.append(Commit(self.cwd, everything, amend, _pathspecs(paths), include, tuple(self.added)))
+            vague = vague or (include or not paths) and any(one.vague for one in self.added)
+            self.found.commits.append(Commit(self.cwd, everything, amend, _pathspecs(paths), include, tuple(self.added), vague))
+
+
+FROM_FILE = '--pathspec-from-file'
+
+
+def _few(values):
+    """These values, or the first ones and a None that says there were more."""
+    return values if len(values) <= MAX_ALTERNATIVES else values[:MAX_ALTERNATIVES - 1] + [None]
+
+
+def _option(parts):
+    """An option whose value is not known (`-m"$(cat text)"`) is still an option, with a value that names nothing. None for
+    any other word."""
+    head = ''.join(part[1] for part in itertools.takewhile(lambda part: part[0] == 'text', parts))
+    return head + '\0' if head.startswith('-') else None
+
+
+def _xargs(args):
+    """The command `xargs` runs, with None where the names it reads go."""
+    mark, i = None, 0
+    while i < len(args) and args[i] and args[i].startswith('-') and args[i] != '--':
+        arg = args[i]
+        i += 1
+        short = re.fullmatch(r'-[0rtpxo]*([nLPIdEsa])(.*)', arg, re.S)
+        value = short.group(2) if short else ''
+        if arg in XARGS_TAKES or short and not value:
+            value = args[i] if i < len(args) else None
+            i += 1
+        if short and short.group(1) == 'I':
+            mark = value or '{}'
+        elif re.match(r'-[0rtpxo]*i', arg):
+            mark = arg.partition('i')[2] or '{}'
+        elif arg.split('=')[0] == '--replace':
+            mark = arg.partition('=')[2] or '{}'
+    argv = args[i + (args[i:i + 1] == ['--']):]
+    if not mark:
+        return argv and [*argv, None]
+    if any(word and os.path.basename(word) in SHELLS for word in argv):
+        return [word and word.replace(mark, '$?') for word in argv]     # in a script: a value the shell alone knows
+    return [None if word and mark in word else word for word in argv]
 
 
 def _pathspecs(words):
@@ -884,7 +945,8 @@ def committed(commit):
     head = 'HEAD' if _git(commit.folder, 'rev-parse', '-q', '--verify', 'HEAD') else _EMPTY_TREE
     added, fresh = set(), set()
     for one in commit.added:
-        if one.folder != commit.folder and (_git(one.folder, 'rev-parse', '--show-toplevel') or '').strip() != top:
+        if one.folder not in (None, commit.folder) \
+                and (_git(one.folder, 'rev-parse', '--show-toplevel') or '').strip() != top:
             continue
         folder = one.folder if one.paths else top
         added |= names(head, '--', *one.paths, folder=folder)

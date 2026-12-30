@@ -180,14 +180,42 @@ class GateShellTest(GateBase):
         self.write(os.path.join(self.repo, 'openspec/changes/old/tasks.md'), '- [x] 1\n- [ ] 3\n')
         self.assertEqual(self.shell('git add openspec && git commit -m x'), '')
 
+    def test_files_the_command_does_not_name_count_as_product(self):
+        self.role('feature')
+        for n in range(90):
+            self.write(os.path.join(self.tree, f'src/many/f{n:02}.py'), '1\n')
+        self.commit('many', cwd=self.tree)
+        self.write(os.path.join(self.tree, 'src/many/f79.py'), 'by a program\n')
+        self.assertIn('f79.py', self.shell('git add src/many/* && git commit -m x', cwd=self.tree))
+        for command in ('git add $(git ls-files -m) && git commit -m x', 'git ls-files -m | xargs git add && git commit -m x'):
+            for extra in ({}, {'agent_id': 's'}):
+                reason = self.shell(command, cwd=self.tree, **extra)
+                self.assertIn('f79.py', reason, command)
+                self.assertIn('escribe sus rutas', reason, command)
+        # the way out for a session that only wants its own change in
+        self.write(os.path.join(self.tree, 'openspec/changes/old/tasks.md'), '- [x] 1\n- [ ] 3\n')
+        self.assertEqual(self.shell('git add openspec/changes/old/tasks.md && git commit -m x', cwd=self.tree), '')
+        self.git('checkout', '-q', '--', 'src', cwd=self.tree)
+        self.assertEqual(self.shell('git add $(git ls-files -m) && git commit -m x', cwd=self.tree), '')
+
+    def test_a_product_file_behind_many_others_is_found(self):
+        self.role('feature')
+        for n in range(work_gate.MAX_PATHS + 5):
+            self.write(os.path.join(self.tree, f'openspec/changes/old/notes/{n}.md'), '1\n')
+        self.assertEqual(self.shell('git add -A && git commit -m x', cwd=self.tree), '')
+        self.write(os.path.join(self.tree, 'src/z.py'), '1\n')
+        self.assertIn('src/z.py', self.shell('git add -A && git commit -m x', cwd=self.tree))
+
     def test_a_commit_in_a_project_without_supervisor_runs_no_git(self):
         subprocess.run(['git', 'init', '-q', self.elsewhere], check=True)
         self.write(os.path.join(self.elsewhere, 'a.py'), '1')
         self.assertTrue(work_gate.child_skills.lock_names())
         with mock.patch('subprocess.run', side_effect=AssertionError('a program was started')):
-            self.assertEqual(work_gate._before_tool({
-                'tool_name': 'Bash', 'session_id': 'cli-a', 'cwd': self.elsewhere,
-                'tool_input': {'command': 'git add -A && git commit -am x'}}), '')
+            for command in ('git add -A && git commit -am x', 'git add $(git ls-files -m) && git commit -m x',
+                            'git ls-files -m | xargs git add && git commit -m x'):
+                self.assertEqual(work_gate._before_tool({
+                    'tool_name': 'Bash', 'session_id': 'cli-a', 'cwd': self.elsewhere,
+                    'tool_input': {'command': command}}), '')
 
     def test_the_commit_that_ends_a_merge(self):
         tree = self.feature_tree(verify=False)
@@ -229,6 +257,22 @@ class GateShellTest(GateBase):
 
 
 class GateSubagentTest(GateBase):
+    def agent(self, *rows, name='s'):
+        """The transcript of a subagent: (seconds ago, type, content, more of the record)."""
+        folder = ''.join(c if c.isalnum() else '-' for c in self.repo)
+        lines = []
+        for ago, kind, content, *more in rows:
+            stamp = time.strftime('%Y-%m-%dT%H:%M:%S', time.gmtime(time.time() - ago)) + '.000Z'
+            lines.append(json.dumps({'type': kind, 'timestamp': stamp, 'isSidechain': True, 'agentId': name,
+                                     'message': {'role': kind, 'content': content}, **(more[0] if more else {})}))
+        self.write(os.path.join(self.env['SUPERVISOR_PROJECTS_DIR'], folder, 'cli-a', 'subagents', f'agent-{name}.jsonl'),
+                   '\n'.join(lines) + '\n')
+
+    def ordered(self, ago):
+        """An order that came `ago` seconds ago and waits."""
+        self.say('otra cosa: cambia el color')
+        work_role.change(['local_a'], lambda rec: rec.update(order_at=time.time() - ago))
+
     def test_it_works_under_the_role_of_its_session(self):
         path = os.path.join(self.repo, 'src/a.py')
         self.assertIn('Termina', self.file(path, agent_id='s'))
@@ -242,12 +286,43 @@ class GateSubagentTest(GateBase):
     def test_an_order_that_waits_does_not_stop_the_one_that_runs(self):
         path = os.path.join(self.repo, 'src/a.py')
         self.role('support', '--why', 'small')
+        self.agent((60, 'user', 'Do it'))
         for order in (lambda: self.sent('Received. Tell me when you end.'), lambda: self.say('¿cómo vas?')):
             order()
             self.assertEqual(self.file(path, agent_id='s'), '')
             self.assertEqual(self.shell('echo x > src/a.py', agent_id='s'), '')
             self.assertIn('decláralo otra vez', self.file(path))       # its session still has to say it
         self.assertIn('prepara-tarea', self.file(os.path.join(self.feature_tree(verify=False), 'src/a.py'), agent_id='s'))
+
+    def test_one_launched_after_the_order_waits_for_the_role(self):
+        path = os.path.join(self.repo, 'src/a.py')
+        self.role('support', '--why', 'small')
+        self.ordered(ago=100)
+        self.agent((30, 'user', 'Do the new thing'))
+        for reason in (self.file(path, agent_id='s'), self.shell('echo x > src/a.py', agent_id='s'),
+                       self.file(path, agent_id='unknown')):
+            self.assertIn('Termina', reason)
+            self.assertIn('trabajo nuevo', reason)
+        self.say('y otra más')                      # it runs when this one arrives, but the first still waits
+        self.assertTrue(self.file(path, agent_id='s'))
+        self.assertEqual(self.role('support', '--why', 'the new thing').returncode, 0)
+        self.assertEqual(self.file(path, agent_id='s'), '')
+        self.say('y otra')                          # now it was running under a role that stood
+        self.assertEqual(self.file(path, agent_id='s'), '')
+
+    def test_one_that_had_ended_and_is_sent_to_work_again_is_a_new_one(self):
+        path = os.path.join(self.repo, 'src/a.py')
+        self.role('support', '--why', 'small')
+        self.ordered(ago=100)
+        begun, result = (300, 'user', 'Do it'), [{'type': 'tool_result', 'tool_use_id': 't', 'content': 'ok'}]
+        told = {'isMeta': True, 'origin': {'kind': 'coordinator'}}
+        ended = (200, 'assistant', [{'type': 'text', 'text': 'Done.'}])
+        self.agent(begun, ended, (50, 'user', 'Now the new thing', told))
+        self.assertIn('trabajo nuevo', self.file(path, agent_id='s'))
+        self.agent(begun, (60, 'user', result), (50, 'user', 'How is it going?', told))      # still at work: a message
+        self.assertEqual(self.file(path, agent_id='s'), '')
+        self.agent(begun, ended, (50, 'user', '<task-notification>', {'isMeta': True, 'origin': {'kind': 'task-notification'}}))
+        self.assertEqual(self.file(path, agent_id='s'), '')                                  # its own command ended
 
     def test_the_one_of_the_supervisor(self):
         self.assertEqual(self.file(os.path.join(self.repo, 'src/a.py'), session='cli-sup', agent_id='s'), '')
@@ -440,6 +515,23 @@ class MarkerTest(GateBase):
             self.assertIn('local_a', self.file(path, session='cli-c'))
             self.sent('and this', session='cli-c')
         self.role('support', '--session', 'local_c', '--why', 'checked', session='cli-sup')
+        self.assertEqual(self.file(path, session='cli-c'), '')          # the supervisor does take it away
+
+    def test_only_its_parent_changes_whose_support_it_is(self):
+        self.role('feature')
+        self.child(parent='local_a')
+        self.session('cli-b', 'local_b', self.repo)
+        path = os.path.join(self.repo, 'src/a.py')
+        self.say(f'{MARK} apoyo: a piece', session='cli-c')
+        for role in ('apoyo', 'feature old'):
+            self.sent(f'{MARK} {role}: go on with it', sender='local_b', session='cli-c')
+            self.assertEqual((self.record('local_c')['role'], self.record('local_c')['under']), ('support', 'local_a'))
+            self.assertTrue(self.file(path, session='cli-c'))
+            self.assertEqual(self.role('support', '--why', 'a piece', session='cli-c').returncode, 0)     # it can answer
+            self.assertIn('local_a', self.file(path, session='cli-c'))
+        self.sent(f'{MARK} apoyo: another piece', sender='local_a', session='cli-c')
+        self.assertEqual((self.record('local_c')['why'], self.record('local_c')['under']), ('another piece', 'local_a'))
+        self.sent(f'{MARK} apoyo: checked', session='cli-c')
         self.assertEqual(self.file(path, session='cli-c'), '')          # the supervisor does take it away
 
     def test_a_fork_starts_with_its_own_brief(self):

@@ -237,9 +237,18 @@ def last_human_input(path, cutoff, with_text=False):
     return None
 
 
+def _typed(rec):
+    """True when the app itself says that a person typed this record. What it writes in his place («[Request interrupted by
+    user]», a brief) has no origin, and `human_input` cannot always tell it apart."""
+    att = rec.get('attachment') if rec.get('type') == 'attachment' else None
+    origin = (att if isinstance(att, dict) else rec).get('origin')
+    return isinstance(origin, dict) and origin.get('kind') == 'human' or isinstance(att, dict) and att.get('humanTurn') is True
+
+
 def typed_since(path, cutoff):
-    """The texts the developer typed in a transcript at or after `cutoff`, newest first. The answers to dialogs are not
-    among them. Reads backwards under the budget of `last_human_input` (TimeoutError past it)."""
+    """The texts the developer typed in a transcript at or after `cutoff`, newest first: only those the app marks as typed,
+    because they are taken as his words. The answers to dialogs are not among them. Reads backwards under the budget of
+    `last_human_input` (TimeoutError past it)."""
     deadline = time.monotonic() + ask_gate.ASK_GATE_BUDGET_S
     seen, texts, horizon = 0, [], Horizon(cutoff - 300)
     for line in iter_lines_reverse(path):
@@ -257,7 +266,7 @@ def typed_since(path, cutoff):
             rec = json.loads(line)
         except ValueError:
             continue
-        if isinstance(rec, dict) and human_input(rec):
+        if isinstance(rec, dict) and human_input(rec) and _typed(rec):
             texts.append(human_text(rec))
     return texts
 

@@ -52,7 +52,7 @@ over a synthetic machine. All green.
 
 | Check | Result |
 |-------|--------|
-| `test_work_gate`, `test_work_role`, `test_work_steps`, `test_shell_writes`, `test_supervised_skills_gate` | 230 tests, green |
+| `test_work_gate`, `test_work_role`, `test_work_steps`, `test_shell_writes`, `test_supervised_skills_gate` | 240 tests, green |
 | `test_supervised_roles_texts`, `test_supervised_roles_e2e` | 11 and 7 tests, green |
 | `test_installer`, `test_supervisor_coverage_lint`, `test_supervisor_subprojects_s7` | 69 tests, green |
 | Probes of `global/contracts/supervised-skills-gate.yaml` in an isolated installation | 15 probes, green |

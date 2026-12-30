@@ -30,6 +30,7 @@ OWES = f'Hasta prepara-tarea y repasa-spec no se toca el producto. Los pasos sal
 MAX_TREES = 5              # linked worktrees watched in a turn
 MAX_DIRTY = 5000           # a worktree with more changed files than this is not watched
 MAX_PATHS = 500            # files of one command looked at
+MAX_COMMITTED = 5000       # and of its commits, those of `openspec/changes/` last
 FIRST_LINES = 1 << 20      # how much of a transcript is read to know whether the session has answered yet
 
 
@@ -78,11 +79,16 @@ def _choice(standing):
             f'`{COMMAND} role support --why "<motivo concreto>"`\nEn caso de duda, feature.')
 
 
-def denial(standing, session, place, paths, subagent=False, commit=False):
-    """Why a change to the product is denied, and what to do."""
+def denial(standing, session, place, paths, subagent=False, commit=False, vague=False):
+    """Why a change to the product is denied, and what to do. `vague`: the command does not say which files it commits."""
     what = ('Commit con ficheros del producto: ' if commit else 'Cambio del producto: ') + _named(paths, place.top) + '.'
+    if commit and vague:
+        what += (' La orden no dice qué ficheros entran, así que cuentan todos los cambiados: si solo quieres algunos, '
+                 'escribe sus rutas.')
     if subagent:
-        reason = ('la sesión que te lanzó no ha declarado su papel' if standing.state == 'none' else
+        reason = ('la sesión que te lanzó ha recibido trabajo nuevo y no ha vuelto a declarar su papel'
+                  if standing.state == 'none' and standing.why == 'order' else
+                  'la sesión que te lanzó no ha declarado su papel' if standing.state == 'none' else
                   f'la sesión que te lanzó lleva una feature y {_lacks(standing)}')
         return (f'{what} No se puede todavía: {reason}. No lo intentes de otra forma ni declares el papel por ella. Termina '
                 f'ahora y devuélvele este motivo tal cual.')
@@ -133,8 +139,8 @@ def _on_somewhere(known):
 class _Change:
     """The files one call changes, by checkout."""
 
-    def __init__(self, session, paths, commits=()):
-        self.session, self.commits, self.groups, self.created = session, set(commits), {}, []
+    def __init__(self, session, paths, commits=(), vague=False):
+        self.session, self.commits, self.vague, self.groups, self.created = session, set(commits), vague, {}, []
         for path in paths:
             place = work_role.place_of(path, session.locks)
             if place is None or not session.concerns(place.lock):
@@ -153,9 +159,15 @@ class _Change:
                 yield places[first], [one.path for one in places[first:] if work_role.is_product(one, True)]
 
 
-def _judge_change(change, subagent):
+def _goes_on(session, payload):
+    """True for a subagent that may finish under the role it was launched with, although an order waits."""
+    rec = work_role.read(*session.ids) or {}
+    return work_role.order_pending(rec) and work_role.at_work_since(rec, session, payload.get('cwd'), payload['agent_id'])
+
+
+def _judge_change(change, payload):
     """The denial of a change, or ''."""
-    session = change.session
+    session, subagent = change.session, bool(payload.get('agent_id'))
     if change.created:
         def note(rec):
             for place, slug in change.created:
@@ -172,9 +184,9 @@ def _judge_change(change, subagent):
                     rec['touched'] = [*rec.get('touched', ()), *fresh][:work_role.MAX_TOUCHED]
             else:
                 rec.update(denied=rec.get('denied', 0) + 1, last=place.top)
-        standing = work_role.settle(session, place, after, subagent)
+        standing = work_role.settle(session, place, after, subagent and _goes_on(session, payload))
         if standing.state not in work_role.FREE:
-            return denial(standing, session, place, files, subagent, files[0] in change.commits)
+            return denial(standing, session, place, files, subagent, files[0] in change.commits, change.vague)
     return ''
 
 
@@ -236,7 +248,7 @@ def _before_tool(payload):
         return ''
     if tool.endswith(tuple(OPENERS)):
         return _brief(payload, tool)
-    cwd, found, commits = payload.get('cwd'), None, []
+    cwd, found, commits, vague = payload.get('cwd'), None, [], False
     if tool in FILE_TOOLS:
         path = given.get(FILE_TOOLS[tool])
         if not isinstance(path, str) or not path.strip():
@@ -264,11 +276,13 @@ def _before_tool(payload):
         if refused:
             return refused
     if found and (found.commits or found.created) and not session.outside:
-        commits = [one for commit in found.commits if _supervised(session, commit.folder)
-                   for one in shell_writes.committed(commit)][:MAX_PATHS]
+        judged = [commit for commit in found.commits if _supervised(session, commit.folder)]
+        vague = any(commit.vague for commit in judged)
+        commits = sorted((one for commit in judged for one in shell_writes.committed(commit)),
+                         key=lambda one: work_steps.change_of(one) is not None)[:MAX_COMMITTED]
         paths += commits + [os.path.join(os.path.realpath(folder), work_steps.CHANGES, name, 'proposal.md')
                             for folder, name in found.created]
-    return _judge_change(_Change(session, paths, commits), subagent)
+    return _judge_change(_Change(session, paths, commits, vague), payload)
 
 
 # ----------------------------------------------------------------------------------------------------- a message
@@ -318,7 +332,8 @@ def _hear(rec, session, place, who, sender, body):
     marker = work_role.marker_in(body)
     boss = who == 'developer' or bool(work_role.speaks_for([sender], place, session.locks))
     by = 'developer' if who == 'developer' else 'supervisor' if boss else 'brief'
-    if marker:
+    # a support given in a brief answers to who gave it: from any other session a marker is only more work
+    if marker and (boss or rec.get('under') in (None, sender)):
         role, slug, why = marker
         if role == work_role.FEATURE:
             if slug and place and work_steps.finished(work_role.holding(place, slug) or place.tree or '', slug):
@@ -387,7 +402,7 @@ def start_context(payload):
         return ''
     if payload.get('source') == 'clear' and rec['role'] == work_role.SUPPORT:
         work_role.change(session.ids, lambda one: [one.pop(key, None) for key in (
-            'role', 'by', 'by_id', 'why', 'at', 'under', 'order', 'confirmed_order')])
+            'role', 'by', 'by_id', 'why', 'at', 'under', 'order', 'order_at', 'confirmed_order')])
         return ''
     place = work_role.home_place(rec, session.locks, payload.get('cwd'))
     if place and not session.concerns(place.lock):

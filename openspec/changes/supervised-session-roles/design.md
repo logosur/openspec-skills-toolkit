@@ -79,7 +79,7 @@ because parallel calls run parallel hooks.
 ```json
 {"role": "feature", "slug": "x", "by": "self|brief|supervisor|developer|signal", "by_id": "…", "why": "…", "at": "…",
  "signal": {"kind": "branch|change", "value": "…"}, "released": [{"kind": "…", "value": "…", "by": "…", "why": "…", "at": "…"}],
- "confirmed_order": "…", "order": "…", "created_changes": ["…"], "seen": {"<tree>": ["…"]},
+ "confirmed_order": "…", "order": "…", "order_at": 0, "created_changes": ["…"], "seen": {"<tree>": ["…"]},
  "home": {"top": "…", "tree": "…", "linked": true, "branch": "…", "main": "…"}, "last": "…", "under": "…", "held_for": "…", "denied": 0, "touched": ["…"], "history": []}
 ```
 
@@ -118,7 +118,7 @@ Recognised: `>`, `>>`, `&>`, `>|`; `tee`, `sed -i`, `perl -i`, `cp`, `mv`, `rm`,
 `dd of=`, `patch`; `git apply`, `am`, `cherry-pick`, `rm`, `mv`; and `git commit`, judged by what it would commit. The
 walk follows `cd`, `git -C`, assignments, wrappers, `bash -c`, `eval`, substitutions and heredocs a shell reads. `global/scripts/lib/heavy_job_classifier.py` and `actions_launch_detect.py` read shell too, but both drop the
 redirections and the first costs 30 ms to import, so the reader is new and stands alone. `find … -exec` and `-delete`
-count as a change in the folder they start from; the names `xargs` receives are not known and are left out. Tried on
+count as a change in the folder they start from; the names `xargs` gives to a command that writes are left out. Tried on
 8000 real commands of one machine: no error, 2 ms at the 99th percentile.
 
 It answers a list of paths. What it cannot resolve is left out and never denied: denying on doubt would hold reading and
@@ -132,9 +132,18 @@ they add, and at the call it is not staged yet. So the walk keeps their pathspec
 changed files against HEAD, plus the untracked ones (ignored ones only with `--force`). An added file that git would
 refuse to add is not told apart.
 
+A commit whose files cannot be known from the text is the one doubt that denies. An operand from a substitution, an unset
+variable, `read` or `xargs`, a `--pathspec-from-file`, a loop over too many names or a folder that is not known make it
+count every changed file it could take: untracked ones too when the doubt is in `git add`. Otherwise
+`git add $(git ls-files -m) && git commit` was the way around. If no product file is changed it still passes, and the
+denial says how to go on: write the paths. An ignored file added by force that way is not seen. Git resolves the set with
+the rest of the commit, so a folder without a supervisor starts no program. Up to 5000 files of the commits are looked at, those
+under `openspec/changes/` last, so that many notes hide no code.
+
 A pattern of file names is looked up only for a command that may change what it names, one level per `*`: `**` is read as
 the plain `*` of a shell without `globstar`, because following it down reads the whole disk below. At most 2000 matches are
-read. The walk also recognises `supervisor-lock role`, `acquire` and `reclaim`, and writes to the record folder.
+read. With more than 60 the pattern itself stands for those left out, and git reads it as a pathspec, which also goes down
+into folders and takes hidden files. The walk also recognises `supervisor-lock role`, `acquire` and `reclaim`, and writes to the record folder.
 
 ### D7. Declaring and releasing
 
@@ -149,7 +158,10 @@ unattended session wrongly forced, with nobody to release it, does the steps: in
 are looked for in the session that runs the command, also when `--session` names another one. Presence alone proved
 nothing: after any message of his, invented words released a feature. So the quote has to be in what he typed, compared
 without case, accents or punctuation. Fewer than three words count only as the whole message, or a common word would do.
-That the quote is about the role is not checked: the record keeps it for whoever reviews.
+To make a session support, the quote has to name it (apoyo, soporte, support): a piece of the order that asked for the
+feature is not a release. Only a message the app marks as typed by a person counts; `[Request interrupted by user]` and a
+brief carry no such mark. What the quote means is not checked («no es de apoyo» names it too): the record keeps it for
+whoever reviews. A session that is refused still has its supervisor and its steps.
 
 A session that declares again a support given by a feature keeps `under`. Dropping it let the child of a held feature free
 itself with one command. A support given by the supervisor or the developer does drop it.
@@ -225,7 +237,9 @@ The marker is looked for in every line of the text, once the reminder blocks are
 The child records its role from its own first message (F8), so a card that the developer accepts days later works the
 same. It is «the supervisor's» when `spawnedFrom` names the lock owner. A fork copies the transcript of its parent but
 has its own app id, so it does not inherit the role. A support given by a feature session is judged by the steps of that
-session, as a subagent is: otherwise opening a child would be the way around. A text that starts with
+session, as a subagent is: otherwise opening a child would be the way around. For the same reason that support answers only
+to the session recorded in `under`: a marker of any other one, whatever its role, is only more work, which the session
+answers by declaring support again and stays under the same one. The supervisor and the developer do change it. A text that starts with
 `/supervisa-sesiones` opens a supervisor and needs no marker.
 
 The sender of a later message is the id of the app's frame (`from-session`, else `from`); a frame that is not exact has
@@ -239,8 +253,13 @@ message is first taken out of its frame with `session_message.unframed`; what is
 starts with a configured marker or with a prefix of `human_turns.NOT_HUMAN_PREFIXES`, minus the two of a message from
 another session, which would exempt the supervisor's orders. A message that only says to go on
 (`developer._RE_JUST_GO_ON`) is no order. An answer of the supervisor to a question does count: it cannot be told apart
-from new work, and costs one command. A subagent does not see the pending order: it was launched for the order before, it
-cannot declare, and denying it would lose its work. The session still has to declare before its own next change. An order that reaches an unfinished feature is covered by it, also once it is finished.
+from new work, and costs one command.
+
+A subagent at work when the order came does not see it: it was launched for the order before, it cannot declare, and
+denying it would lose its work. One launched later works on the new order, so it waits for the role as its session does.
+`order_at` keeps when the first order that still waits came. The transcript of the subagent tells them apart: it has to
+hold something older than that, and no instruction after its last answer, which would mean that it had ended and was sent
+to work again. Without that proof it is denied, ends, and its session declares. It is read only while an order waits. The session still has to declare before its own next change. An order that reaches an unfinished feature is covered by it, also once it is finished.
 
 ### D13. Skills that cannot be loaded
 `_loadable` looks at the skill and the command of that name, global and of the project, and returns the reason when none
@@ -297,8 +316,9 @@ a support session, a prepared feature or a supervisor, the subagent notices noth
 - The supervisor's own session, a project in fallback mode, headless runs, and a project whose lock was released.
 - That the change named is the right one: a session can name another prepared change with open tasks. The listing shows
   it.
-- A path that the shell only knows when it runs (what `xargs` reads, a computed variable, `--pathspec-from-file`, `**` with
-  `globstar`): the same as a program.
+- A path that the shell only knows when it runs, in a command that writes files (what `xargs` reads, a computed variable, `**`
+  with `globstar`): the same as a program. In a commit it counts (D6), unless the folder of the `git commit` itself is
+  the one that is not known.
 - An order that starts with the prefix of an automatic notice: it is taken as a notice and asks for no new declaration.
 - Code written in a clone outside every checkout and brought in by a merge.
 - A session without a role that takes the supervision lock instead of declaring one. The takeover is visible.

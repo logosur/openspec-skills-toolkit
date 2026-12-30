@@ -148,8 +148,8 @@ def build_parser():
     p.add_argument('--slug', help='with feature: the OpenSpec change of this work, new or with an open task')
     p.add_argument('--why', help='with support: the concrete reason')
     p.add_argument('--session', metavar='ID', help="another session's role: only for the supervisor of its project")
-    p.add_argument('--order', help="the developer's words, quoted, that make it support; refused, exit 3, unless he typed in "
-                   'the calling session within `presence_min` minutes')
+    p.add_argument('--order', help="the developer's words, quoted, that name the role (apoyo, soporte or support); refused, "
+                   'exit 3, unless he typed them in the calling session within `presence_min` minutes')
     p = add('steps', work_role_cmd.cmd_steps, json_out=True, directory=False)
     p.add_argument('--session', metavar='ID', help='the session to look at (default: this one). Exit 0 for support, or for '
                    'a feature with every step; 1 otherwise')
