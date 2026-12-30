@@ -2,7 +2,8 @@
 
 > **Date:** 2026-12-30
 > **Mode:** A (the specification against the orders, their cases, the neighbouring changes and the code of `origin/main`)
-> **Real status:** 38 found, 38 hydrated, 0 pending
+> **Real status:** first round, 38 found and hydrated; second round, 39 findings classified and written into the specification, without an
+> independent review
 
 The reader took no part in writing the change. The draft under `global/` was neither judged nor used as evidence. The exclusions
 the supervisor of this work had already settled were not reopened.
@@ -100,7 +101,65 @@ are those of `origin/main`; `reviews`, `waits` and `stalls.py` are in `global/sc
 - "Reuse": the other rows have their search and their reason; nothing comes from another repository.
 - `openspec validate --strict` accepts this change and `detect-stalled-child-agents`.
 
+## Second round: the first delivery, judged and attacked
+
+The code was compared with this specification by somebody who wrote neither, and attacked by another. Both rejected it. The author of the
+specification ran the attacks and probes again on the same tip, with the same result, and read the lines of the findings marked "read".
+**S**: the specification was wrong or silent. **C**: it was right, and the code or a test was missing. **W**: left for later by design.
+**X**: not a fault. Findings that both made are one row. The amendment has had **no independent review yet**.
+
+| ID | Class | Finding | Seen | Where it is now, or why it is no fault |
+|---|---|---|---|---|
+| F-01 | S | Three equal orders at the start stop a helper's progress for ever | run | R4d, R4.11 |
+| F-02 | S | Chains of waits that end with 0 and any line are "results" and start the clock again | run | R1d, R4c, R1.10 |
+| F-03 | S | A loop left behind with `nohup` is on no list | run | R0d, R0.7 |
+| F-04 | C | A program beside a watcher, joined with one `&`, is left out with it | run | R0b, R0.3 |
+| F-05 | C | Helpers of a workflow, two folders below, are not seen | run | R0, R0.4 |
+| F-06 | C | A helper silent for 48 hours leaves the list as a result | run | R0e, R0.2 |
+| F-07 | C | So does one whose record is deleted or half overwritten | run | R0e, R0.9 |
+| F-08 | S | The same error from orders written differently, and polls that answer `pending`, are progress until 120 | run | R4c, R4d, R4.9, R4.12 |
+| F-09 | S | A clock that goes back three hours silences everything for three hours | run | R1e, R1.12 |
+| F-10 | S | Silent `behat` and `bats` are not known as tests | run | R2c, D12, R2.13 |
+| F-11 | X | A `pytest` that advances, without history, is told at its limit | run | the limit ordered for a test nobody knows. Its session gives it time with the progress measured (R6), and nothing is stopped |
+| F-12 | X | What held: one new word a minute, a silent chain, the session that dies, approvals until 120, two supervisors, a silent `pytest` of 7 minutes | run | no fault. The first is now told at 30 instead of 45 |
+| F-13 | S | One record that cannot be read breaks the whole look of the session | run | R13, R13.4 |
+| F-14 | S | Two texts in turns are accepted without end | run | R5, R5.6. The verdict still rests on what was measured |
+| F-15 | X | The queue may call a healthy silent test of 7 minutes "stalled" | read | it cannot: `vitals_verdict` says `unknown` until the job has run for 600 seconds, and also without a real window of processor time. Outside this change |
+| F-16 | W | Errors of the provider and their causes | read | task 20. Nothing claimed them |
+| F-17 | W | A helper that ended without a result is recorded as one | run | it did claim more than was true: `SV-WORK-CASE` says that what was cut stays open. Brought to the first delivery (R7c, R7.8) |
+| F-18 | S | R2.5, R2.6 and R6.5 say one minute and R9 another | run | one rule, D2; every scenario with its minute |
+| F-19 | S | A command that hangs below a helper that writes reaches the supervisor at 125; so does one moved to the background | run | R0c, R0.5, R0.6 |
+| F-20 | C | The case of a session that ended goes silent when its file is cleaned after 48 hours | run | R7b, R7.10 |
+| F-21 | C | An argument makes a test: `python3 wait_forever.py jest` | run | R2c, R2.3 |
+| F-22 | C | A busy file (`TimeoutError`) is never counted as a look that failed | read | R13, R13.3 |
+| F-23 | S | One line at the start is worth 15 minutes | run | R4, R4b, R4.8 |
+| F-24 | C | R2b: the most that a test may last, without a test | read | R2.12 |
+| F-25 | C | R2d: the most that a service may declare, without a test | read | R2.14 |
+| F-26 | C | R4: "unmeasured", without a test | read | R4.7 |
+| F-27 | C | R5: no processes left, without a test | read | R5.5 |
+| F-28 | C | R6: the most that may be declared, without a test | read | R6.7 |
+| F-29 | C | R6b: the supervisor gives time to a service, without a test | read | R6.8 |
+| F-30 | C | R7e: a generic reason, and nobody above, without a test | read | R7.11, R7.12 |
+| F-31 | C | R8: its end after `queued_exit_renew_min`, without a test | read | R8.3 |
+| F-32 | C | R9b: what launched it is gone, without a test | read | R9.8 |
+| F-33 | S | R1c leaves helpers out of "waited by the clock", and its test passes without the rule | read | R1d, R1.7 |
+| F-34 | S | `SV-REVIEW-OWNER` lost its period, and declared services lost their review; parked work too | read | R2d, R3, R8, D14 |
+| F-35 | S | `SV-REVIEW-BACKUP` lost the review that nobody attends below the limit | read | R9, R9.7, D14 |
+| F-36 | X | `SV-REVIEW-EXEMPT` was reworded | read | it asks for more than before |
+| F-37 | S | The proposal of `detect-stalled-child-agents` gives a grace that is not the default | read | corrected; its last requirement too |
+| F-38 | C | Tasks 1, 9 and 12 ticked without their proof | read | unticked; tasks 1, 12 and 13 ask for the output |
+| F-39 | W | Real records of a stop, real `/proc`, a hook that wakes a session, a real `Monitor`, limits of several hours | read | `VERIFY.md` had them as pending. Nobody claimed them |
+
+| Class | Count |
+|---|------:|
+| S | 15 |
+| C | 17 |
+| W | 3 |
+| X | 4 |
+
 ## Pending count
+
+The first round. The rows of the second one are all in the specification, and none is in the code.
 
 | Metric | Count |
 |--------|------:|
