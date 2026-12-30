@@ -6,5 +6,9 @@ Wants=network-online.target
 [Service]
 Type=oneshot
 # Each routine runs in its own transient unit (routine-<id>); this unit only decides what is due.
+# A oneshot has no start timeout by default, and a hung tick would stop the timer for good. A tick takes under a second;
+# its own waits add up to about 80 s (auth status 60 s, network probe 10 s, notification 10 s). The limit cannot cut a
+# routine: none runs inside this unit.
+TimeoutStartSec=5min
 Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
 ExecStart=/usr/bin/env python3 @CLAUDE_DIR@/scripts/routines tick

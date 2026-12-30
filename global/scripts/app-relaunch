@@ -30,7 +30,9 @@ back. `check` relaunches it when ALL of these hold:
   2. the user has an active local graphical session (loginctl: Type x11|wayland, Class user, Active yes, Remote no; a
      locked screen counts);
   3. this host holds a supervisor lock of a project that is not paused (the lock file, not a fresh heartbeat: the
-     app's death makes every owner stale);
+     app's death makes every owner stale). The lock names the host of its owner's last resume or heartbeat; when the
+     relaunch is due and every such lock names another host, ONE desktop notification per outage says so (trail
+     `FOREIGN`);
   4. no hold is active, no relaunch is starting (less than `after_min` ago), and the brake allows it: at most
      `max_per_hour` relaunches in any sliding 60 minutes; the next one sends ONE desktop notification and nothing more
      until a slot frees.
@@ -54,13 +56,13 @@ shows it, and it goes away with the first tick that can write again. A process t
 (UNKNOWN, or every process listed and none readable) is told once, the same way, to the developer.
 
 Outcome words (first word of the line): OFF, ALIVE, HELD, NO-SESSION, NO-SUPERVISION, WAIT, STARTING, BRAKE, DEFER, UNKNOWN,
-NO-STATE, NO-ENTRY, NO-ENV, NO-LAUNCHER, RELAUNCHED, FAILED (trail only: MISSING, KILLED, GONE, RETURNED, AFTER-RETURN); with --dry-run the launch becomes `would relaunch with: <command>`
+NO-STATE, NO-ENTRY, NO-ENV, NO-LAUNCHER, RELAUNCHED, FAILED (trail only: MISSING, KILLED, GONE, FOREIGN, RETURNED, AFTER-RETURN); with --dry-run the launch becomes `would relaunch with: <command>`
 and nothing is launched, notified or written. --missing-for (dry run only) pretends the app has been missing S seconds.
 
 Config piece `app-relaunch` (off in the toolkit): enabled, after_min, max_per_hour, max_memory_pressure_pct,
 pressure_defer_max_min, hold_max_min, desktop_id, process_name,
 notify_title, notify_text, notify_state_title, notify_state_text, notify_unknown_title, notify_unknown_text,
-notify_oomd_title, notify_oomd_text ({at}, {count_24h}). State and log: $APP_RELAUNCH_HOME (default ~/.claude/state/app-relaunch).
+notify_oomd_title, notify_oomd_text ({at}, {count_24h}), notify_foreign_title, notify_foreign_text. State and log: $APP_RELAUNCH_HOME (default ~/.claude/state/app-relaunch).
 Environment (tests): APP_RELAUNCH_HOME, APP_RELAUNCH_PROC_ROOT, APP_RELAUNCH_NOW (epoch), APP_RELAUNCH_HOST,
 APP_RELAUNCH_JOURNALCTL (journalctl binary), APP_RELAUNCH_MEMINFO (MemTotal source), APP_RELAUNCH_HEAVY_JOB,
 SUPERVISOR_LOCK_HOME, PROJECT_PAUSE_BIN, CLAUDE_TOOLKIT_CONFIG_DIR, XDG_RUNTIME_DIR (the state-trouble mark).
@@ -109,6 +111,9 @@ DEFAULTS = {
     'notify_oomd_title': 'La app de Claude se cerró por falta de memoria',
     'notify_oomd_text': ('La app se cerró a las {at} porque el equipo se quedó sin memoria ({count_24h} en las últimas 24 '
                          'horas). Se vuelve a abrir sola y las sesiones vuelven poco a poco.'),
+    'notify_foreign_title': 'La app de Claude está cerrada y no se reabre sola',
+    'notify_foreign_text': ('Las supervisiones guardadas figuran en otro equipo, así que no se relanza. Si se trabaja en '
+                            'este, ábrela a mano: cada supervisión lo corrige al reanudarse.'),
     'notify_text': ('Se ha relanzado {count} veces en la última hora y ha vuelto a cerrarse. No se relanza más hasta '
                     'las {until}. Ábrela a mano cuando puedas y revisa la memoria del equipo.'),
 }
@@ -502,11 +507,13 @@ def paused(checkout) -> bool:
         return False        # project-pause failing counts as not paused: relaunching the app wakes nothing by itself
 
 
-def supervision_lock() -> str:
-    """The key of a supervisor lock of this host whose project is not paused, or ''. The file counts, not its
-    heartbeat: when the app dies every owner goes stale, and those are the supervisions that need it back."""
+def supervision_lock() -> tuple[str, bool]:
+    """(key, elsewhere): the key of a supervisor lock of this host whose project is not paused, or ''; and, with no such
+    key, whether some lock would count but for naming another host. The file counts, not its heartbeat: when the app
+    dies every owner goes stale, and those are the supervisions that need it back."""
     lock_home = os.path.expanduser(os.environ.get('SUPERVISOR_LOCK_HOME', '~/.claude/supervisor'))
     host = os.environ.get('APP_RELAUNCH_HOST') or socket.gethostname()
+    elsewhere = False
     for path in sorted(glob.glob(os.path.join(lock_home, 'locks', '*.json'))):
         try:
             with open(path, encoding='utf-8') as fh:
@@ -515,15 +522,16 @@ def supervision_lock() -> str:
             continue
         if not isinstance(owner, dict):
             continue
-        if owner.get('host') and owner.get('host') != host:
-            continue
         checkout = owner.get('checkout')
         if isinstance(checkout, str) and checkout and not os.path.isdir(os.path.expanduser(checkout)):
             continue                    # the project's checkout is gone: nobody supervises anything there
         if paused(checkout):
             continue
-        return str(owner.get('key') or os.path.basename(path)[:-5])
-    return ''
+        if owner.get('host') and owner.get('host') != host:
+            elsewhere = True
+            continue
+        return str(owner.get('key') or os.path.basename(path)[:-5]), False
+    return '', elsewhere
 
 
 # ---------------------------------------------------------------- action
@@ -583,6 +591,28 @@ def notify(cfg: dict, count: int, until: float) -> bool:
         text = cfg['notify_text']
     r = _run([sender, '-a', 'app-relaunch', '-u', 'critical', cfg['notify_title'], text])
     return bool(r and r.returncode == 0)
+
+
+def notify_foreign(cfg: dict) -> bool:
+    sender = shutil.which('notify-send')
+    if not sender:
+        return False
+    r = _run([sender, '-a', 'app-relaunch', '-u', 'critical', cfg['notify_foreign_title'], cfg['notify_foreign_text']])
+    return bool(r and r.returncode == 0)
+
+
+def tell_foreign(st: State, cfg: dict, t: float, write: bool) -> None:
+    """A relaunch is due and every lock that would ask for it names another host (a lock names the machine of its owner's
+    last resume or heartbeat): the app stays closed, so say it, once per outage."""
+    if st.data.get('foreign_notified_at'):
+        return
+    if not write:
+        print('would notify once: the supervisor locks name another host')
+        return
+    st.data['foreign_notified_at'] = t
+    st.save()                         # remembered BEFORE the notification: a second tick never notifies again
+    sent = notify_foreign(cfg)
+    log('FOREIGN', f'every supervisor lock names another host, so nothing is relaunched; notified={"yes" if sent else "no"}', t)
 
 
 # ---------------------------------------------------------------- the death record
@@ -701,6 +731,7 @@ def returned(st: State, pids: list[int], t: float, write: bool, units=None) -> N
     d['missing_since'] = None
     d['defer_since'] = None
     d['brake_notified_at'] = None         # the next episode's brake tells the developer again
+    d.pop('foreign_notified_at', None)    # and so does its «every lock names another host»
     seen = d.get('last_seen_alive')
     if not isinstance(seen, (int, float)) or t - seen >= ALIVE_REFRESH_S or was_missing:
         d['last_seen_alive'] = t          # not on every tick: a quiet tick must not rewrite the state file
@@ -722,7 +753,7 @@ def sanitize(d: dict, t: float, cfg: dict) -> None:
     d['launches'] = [x for x in d['launches'] if stamp_ok(x) and t - x < KEEP_S]
     prune_deaths(d, t)
     for key in ('missing_since', 'session_since', 'last_launch', 'last_seen_alive', 'brake_notified_at', 'defer_since',
-                'proc_unknown_since'):
+                'proc_unknown_since', 'foreign_notified_at'):
         if d.get(key) is not None and not stamp_ok(d[key]):
             d[key] = None
     hold = d.get('hold')
@@ -880,13 +911,15 @@ def run_check(args) -> int:
             return 0
         if not d.get('session_since'):
             d['session_since'] = t
-        lock = supervision_lock()
+        lock, elsewhere = supervision_lock()
+        due_from = max(d['missing_since'], d['session_since'])
         if not lock:
             d['defer_since'] = None
             st.save()
             print('NO-SUPERVISION no supervisor lock of an unpaused project on this host')
+            if elsewhere and t - due_from >= after_s:
+                tell_foreign(st, cfg, t, write)
             return 0
-        due_from = max(d['missing_since'], d['session_since'])
         if t - due_from < after_s:
             st.save()
             print(f'WAIT missing for {span(t - d["missing_since"])}; relaunch due in {span(after_s - (t - due_from))}')
