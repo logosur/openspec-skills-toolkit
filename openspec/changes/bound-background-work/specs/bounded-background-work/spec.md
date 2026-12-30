@@ -2,9 +2,8 @@
 
 ### Requirement: R0 What counts as background work
 
-The tasks of a session SHALL be its helpers; its commands and those its live helpers left in the background; its waits; and the detached
-jobs and cloud runs whose record names it, with or without a wait. A helper SHALL leave the list only when its end is seen. Only a
-command that runs a watcher of the supervision and nothing else SHALL be left out.
+The tasks of a session SHALL be its helpers, at any depth of its folder of helpers; every command that it or a helper of it runs; its waits;
+its loose processes (R0d); and the detached jobs and cloud runs whose record names it, with or without a wait.
 
 #### Scenario: R0.1 A detached job nobody waits for
 
@@ -12,17 +11,74 @@ command that runs a watcher of the supervision and nothing else SHALL be left ou
 - **WHEN** 15 minutes pass in the queue
 - **THEN** its review is due like that of a command
 
-#### Scenario: R0.2 A helper silent for four hours
+#### Scenario: R0.4 A helper of a workflow
 
-- **GIVEN** a helper without a record for four hours and without an end
-- **WHEN** the watchers look
-- **THEN** it is on the list, past its limit
+- **GIVEN** a helper whose record is two folders below those of the others, and that hangs
+- **WHEN** 15 and 30 minutes pass, and its session answers
+- **THEN** its session is told and then its supervisor, as with any other
+
+### Requirement: R0b What is left out
+
+Only a command that is, whole, one watcher of the supervision SHALL be left out, after a `cd` or variables of its own at most. Any other program
+in it, however it is joined (`&`, `;`, `&&`, `||`, `|`, a new line, a substitution), SHALL make it a task.
 
 #### Scenario: R0.3 A watcher with company
 
-- **GIVEN** a command that runs `supervisor-lock wait` and then another program
+- **GIVEN** a command that runs `supervisor-lock wait` and another program, once for each way of joining them
 - **WHEN** the watchers look
-- **THEN** it is a task
+- **THEN** every one is a task, and the watcher alone is not
+
+### Requirement: R0c The commands of a helper
+
+A command that a helper runs, in its own turn or in the background, SHALL be a task of its own, with its clock, its limit, its answers and its
+notices, asked of the session that launched the helper. What the helper produces meanwhile SHALL NOT count for it. When it ends while its
+helper lives, it SHALL leave no case.
+
+#### Scenario: R0.5 It hangs below a helper that writes
+
+- **GIVEN** a helper that goes on writing files, approved every time, while a command in its own turn hangs
+- **WHEN** that command is 15, 20 and 30 minutes old
+- **THEN** the session is told of the command at 15 and 20, and the supervisor at 30
+
+#### Scenario: R0.6 Moved to the background
+
+- **GIVEN** a command that a helper began in its turn and that the application moved to the background after 10 minutes
+- **WHEN** 20 more minutes pass and its session answers
+- **THEN** the supervisor is told, with 30 minutes
+
+### Requirement: R0d Loose processes
+
+A process that a command of a live session started and that no longer hangs from that session (`nohup`, `setsid`, `&`) SHALL be a task of it, as
+old as the process. The programs of `window_programs`, opened for the owner to see, and what a detached job already covers SHALL NOT.
+
+#### Scenario: R0.7 A loop left behind
+
+- **GIVEN** a loop launched with `nohup` whose parent is now the first process of the machine
+- **WHEN** 15 and 30 minutes pass, and its session answers
+- **THEN** its session is told and then its supervisor
+
+#### Scenario: R0.8 A window for the owner
+
+- **GIVEN** a browser that a session opened for the owner
+- **WHEN** two hours pass
+- **THEN** nobody is told anything
+
+### Requirement: R0e A helper leaves when its end is seen
+
+A helper SHALL leave the list only with the notice of its end or with a record of its own that closes it. One whose record is missing, cut,
+unreadable or silent, for however long, SHALL stay with its age, unmeasured, and the text SHALL say that it cannot be read.
+
+#### Scenario: R0.2 Silent for two days
+
+- **GIVEN** a helper without a record for 49 hours and without an end
+- **WHEN** the watchers look
+- **THEN** it is on the list, past its limit, and its supervisor goes on being told
+
+#### Scenario: R0.9 Its record is lost
+
+- **GIVEN** three helpers of 10 minutes whose record is deleted, overwritten with half a line, or made unreadable
+- **WHEN** 20 more minutes pass and their session answers
+- **THEN** the session was told of the three, and the supervisor hears of them at 30
 
 ### Requirement: R1 The clock belongs to the work
 
@@ -32,7 +88,7 @@ in between SHALL.
 
 #### Scenario: R1.2 Another session goes on with it
 
-- **GIVEN** a command that was killed after 20 minutes
+- **GIVEN** a command approved at 15 that was killed at 20
 - **WHEN** another session launches it in the same worktree, and 10 minutes pass
 - **THEN** the supervisor is told, with 30 minutes and 2 tries
 
@@ -61,8 +117,8 @@ wait; or, for a helper, its title, or an order alike to that of one the same ses
 
 ### Requirement: R1c What did not end
 
-A try SHALL count as cut, whatever its exit code, when it ended while its review was owed without anything new in its output, or when it
-only waited by the clock and what it waited for has not come.
+A try SHALL count as cut, whatever its exit code, when its end left no notice and no record; when it ended while its review was owed without
+news since then; or when, without a test in it, it failed with the same error as the try before.
 
 #### Scenario: R1.6 Killed inside a pipe
 
@@ -70,11 +126,52 @@ only waited by the clock and what it waited for has not come.
 - **WHEN** the watchers look
 - **THEN** it is an open case
 
+#### Scenario: R1.8 The same failure again and again
+
+- **GIVEN** a program that fails after 14 minutes with the same error, and is launched again every time
+- **WHEN** the fourth try begins and gets to 30 minutes of age
+- **THEN** the supervisor is told then, at the latest
+
+#### Scenario: R1.9 Nobody saw the end
+
+- **GIVEN** a command past its review whose process is gone, without a notice nor a result
+- **WHEN** the watchers look
+- **THEN** it is an open case, and no result is recorded
+
+### Requirement: R1d Waits by the clock
+
+A command that waits by the clock (`sleep`, a loop with a limit of time or of turns) SHALL end with a result only when it brings news (R4c), or
+when the condition it waited for was its only way out. Otherwise its time SHALL be added to the next wait by the clock of the same session
+or helper that begins within `task_review_min` minutes, whatever it looks at, each minute once. It SHALL NOT count as a try.
+
 #### Scenario: R1.7 Waits in pieces
 
-- **GIVEN** a helper that chains waits of five minutes for the same thing
-- **WHEN** 15 minutes pass
-- **THEN** its review is due, and at 30 its supervisor is told
+- **GIVEN** a helper that chains waits of five minutes, each with other words
+- **WHEN** 15 minutes pass, and then 15 more with its session answering
+- **THEN** its review is due, and then its supervisor is told
+
+#### Scenario: R1.10 It ends well and says nothing new
+
+- **GIVEN** three sessions, each launching one of these again every 14 minutes: `sleep` and a file that is not there, `sleep` and `echo not yet`, and a loop that ends by its limit of time
+- **WHEN** 30 minutes pass, and each session answers
+- **THEN** each session was told at 15, and the supervisor hears of the three at 30
+
+#### Scenario: R1.11 A server that starts
+
+- **GIVEN** a loop that ends when a server answers, two minutes each time, ten times in an hour
+- **WHEN** the watchers look
+- **THEN** nobody is told anything
+
+### Requirement: R1e The clock of the machine goes back
+
+When the clock of the machine goes back, every time kept SHALL go back with it: no age SHALL become smaller, and no notice SHALL wait for the
+clock to reach its old value.
+
+#### Scenario: R1.12 Three hours back
+
+- **GIVEN** a command that hangs, told to its session and its supervisor, and a clock that goes back three hours at minute 46
+- **WHEN** 60 more minutes pass
+- **THEN** both go on being told every 15 minutes, with the age that has really passed
 
 ### Requirement: R2 Everything has a limit
 
@@ -84,9 +181,9 @@ in either.
 
 #### Scenario: R2.6 A healthy helper
 
-- **GIVEN** a helper that advances and is approved at 15, 30 and 45
-- **WHEN** 50 minutes pass
-- **THEN** its supervisor was told nothing; at 120 it is
+- **GIVEN** a helper that advances and is approved every 15 minutes
+- **WHEN** 120 minutes pass, and then 10 more
+- **THEN** its session is told of the limit at 120, and its supervisor, for the first time, at 130
 
 #### Scenario: R2.7 A test, then work
 
@@ -102,15 +199,15 @@ three good runs are known.
 
 #### Scenario: R2.1 A long good test beside a hung one
 
-- **GIVEN** a suite that usually takes 40 minutes and has run for 50, and another that usually takes 5 and has hung for 20
+- **GIVEN** a suite that usually takes 40 minutes and has run for 50, and another that usually takes 5 and has hung for 25
 - **WHEN** the watchers look
-- **THEN** only the second one is told
+- **THEN** only the second one is told to the supervisor
 
 #### Scenario: R2.2 A test nobody knows
 
 - **GIVEN** a test without earlier runs
-- **WHEN** it has executed for 30 minutes, and then for 35
-- **THEN** its session is told first and its supervisor after, and nobody was before
+- **WHEN** it executes for 40 minutes
+- **THEN** its session is told at 30 and its supervisor at 40, and nobody before
 
 #### Scenario: R2.8 A long queue first
 
@@ -121,18 +218,25 @@ three good runs are known.
 #### Scenario: R2.9 Hung again
 
 - **GIVEN** a test killed after hanging for 29 minutes and launched again
-- **WHEN** 6 more minutes pass
-- **THEN** the supervisor is told
+- **WHEN** 11 more minutes pass
+- **THEN** the supervisor is told then
+
+#### Scenario: R2.12 The longest one
+
+- **GIVEN** a suite that usually takes 100 minutes
+- **WHEN** it executes for 130
+- **THEN** its session is told at 120 and its supervisor at 130
 
 ### Requirement: R2c Only what executes makes a test
 
-A runner or a compiler SHALL be a process known as one, below whatever launched it. A name, a label, a file name or a declared kind SHALL
-give nothing. What waits in a queue, here or in the cloud, SHALL be queued work.
+A runner or a compiler SHALL be told by the program that a process executes, or by the script or module that its interpreter runs, among those
+of design D12 and of `test_runners`, below whatever launched it. Any other argument, a name, a label, a file or a declared kind SHALL give
+nothing. What waits in a queue, here or in the cloud, SHALL be queued work.
 
 #### Scenario: R2.3 Called a test
 
-- **GIVEN** a detached job with the kind `test`, or an `npm test`, whose processes only sleep
-- **WHEN** it is 15 minutes old
+- **GIVEN** a detached job with the kind `test`, an `npm test` whose processes only sleep, `python3 wait_forever.py jest` and `node poll.js tsc`
+- **WHEN** each is 15 minutes old
 - **THEN** its review is due
 
 #### Scenario: R2.4 Queued first
@@ -143,21 +247,27 @@ give nothing. What waits in a queue, here or in the cloud, SHALL be queued work.
 
 #### Scenario: R2.10 Queued in the cloud
 
-- **GIVEN** a cloud run that has been queued for 30 minutes
+- **GIVEN** a cloud run that has been queued for 30 minutes, whose session answers
 - **WHEN** the watchers look
 - **THEN** the supervisor is told
 
+#### Scenario: R2.13 A runner that says nothing
+
+- **GIVEN** a `behat` run by its interpreter, and a `bats` below `make`, both silent and healthy for 29 minutes
+- **WHEN** the watchers look
+- **THEN** nobody was asked anything
+
 ### Requirement: R2d Services and held slots
 
-A held slot of the queue, and a program that listens on a port while no test executes, SHALL have the limit that is declared for them, at
-most `service_max_min`, and the common one without a declaration. Anything else that is declared as a service SHALL need the
-supervisor.
+A held slot of the queue, and a program that listens on a port while no test executes, SHALL have the limit that is declared for them, at most
+`service_max_min`, and the common one without a declaration. Its reviews SHALL go on being due, and `correcto` SHALL need only that it still
+listens or holds. Anything else that is declared as a service SHALL need the supervisor.
 
 #### Scenario: R2.5 A server and a held slot
 
-- **GIVEN** a server and a `heavy-job hold`, one of each declared for 90 minutes and one of each not declared
-- **WHEN** 30 minutes pass
-- **THEN** the two that were not declared are told to the supervisor, and the others at 90
+- **GIVEN** a server and a `heavy-job hold`, one of each declared for 90 minutes and one of each not, whose session answers
+- **WHEN** 100 minutes pass
+- **THEN** it is asked for all of them every 15 minutes; the supervisor hears of the two without a declaration at 40, and of the others at 100
 
 #### Scenario: R2.11 A service in name only
 
@@ -165,17 +275,29 @@ supervisor.
 - **WHEN** its own session declares it as a service
 - **THEN** it is refused
 
+#### Scenario: R2.14 Too long
+
+- **GIVEN** a server
+- **WHEN** its session declares 241 minutes
+- **THEN** it is refused
+
 ### Requirement: R3 Who launched it answers first
 
-A review SHALL be due `task_review_min` minutes after the goal was asked for and after each approval with progress, `task_recheck_min` after
-an approval without it, and at once past the limit. A running test and a declared service SHALL only be due past their limit or when
-they repeat themselves.
+A review SHALL be due `task_review_min` minutes after the goal was asked for and after each accepted answer, whether or not the work advanced;
+`task_recheck_min` after an approval without progress; and at once at the limit. Only a running test within its own limit SHALL be exempt,
+unless it repeats itself.
 
 #### Scenario: R3.2 Approved with nothing to show
 
 - **GIVEN** a command that hangs, approved at 15
-- **WHEN** 10 more minutes pass
+- **WHEN** 5 more minutes pass
 - **THEN** the session is told again, before the limit
+
+#### Scenario: R3.6 It advances
+
+- **GIVEN** a helper that advances, approved at 15
+- **WHEN** 15 more minutes pass
+- **THEN** its review is due again
 
 ### Requirement: R3b The session is told until it answers
 
@@ -196,15 +318,15 @@ be held a bounded number of times, also when all that is left is a case whose ta
 
 ### Requirement: R3c What the text says
 
-It SHALL give the age, the tries, the last measured progress, what the task does now, the commands inside a helper that are past their own
-limit, and the answers that are accepted. Before anything is stopped it SHALL ask to look for a usage limit, an open dialog, a long tool,
-a merge or a deploy in progress, and to save what only exists in the task.
+It SHALL give the age, the tries, the last measured progress or that nothing could be measured, what the task does now, and the answers that are
+accepted. Before anything is stopped it SHALL ask to look for a usage limit, an open dialog, a long tool, a merge or a deploy in progress, and
+to save what only exists in the task.
 
-#### Scenario: R3.4 A hung command below a helper that writes
+#### Scenario: R3.4 A helper and its command
 
-- **GIVEN** a helper that goes on writing while a command of its own hangs
-- **WHEN** that command is 15 minutes old
-- **THEN** the session is told of that command
+- **GIVEN** a helper and a command in its turn, both with their review due
+- **WHEN** the session is told
+- **THEN** one text names the two, each with its own age
 
 #### Scenario: R3.5 Before stopping
 
@@ -214,9 +336,9 @@ a merge or a deploy in progress, and to save what only exists in the task.
 
 ### Requirement: R4 Progress is what the program measured
 
-Progress SHALL be output with a line not seen before once its numbers are taken out, or with a counter higher than ever; and, for a helper or
-a session, a product (new content written, or an order that did work and ended) or something read for the first time. The output of a
-command SHALL include the files its processes hold open for writing. What never had a line SHALL be said to be unmeasured.
+Progress SHALL be only: a counter of finished work higher than ever, in the output or in a file the processes hold open for writing; the
+result of another test, while a runner executes; and, for a helper or a session, new content written, something read for the first time, or an
+order that brought news (R4c). What never gave any of them SHALL be said to be unmeasured.
 
 #### Scenario: R4.2 A counter
 
@@ -236,17 +358,52 @@ command SHALL include the files its processes hold open for writing. What never 
 - **WHEN** it is approved at 15 and 30
 - **THEN** both are accepted and its supervisor hears nothing
 
+#### Scenario: R4.7 Nothing to measure
+
+- **GIVEN** a command that never printed anything
+- **WHEN** its session is told
+- **THEN** the text says that nothing could be measured, and not that it did not advance
+
 ### Requirement: R4b Activity is not progress
 
-None of these SHALL be progress: lines about errors, retries, waiting or queues; the same counter with other words; content already written;
-processor time; a place in a queue; a review, a note or an order of the supervision; and anything after the third time running that an
-order gives the same error, or, with nothing written in between, the same result.
+None of these SHALL be progress: words without a counter, a first line included; an exit code; lines about errors, retries, waiting, queues or
+time; the same counter with other words; content already written; processor time; a place in a queue; a review, a note or an order of the
+supervision.
 
 #### Scenario: R4.1 A loop that writes
 
 - **GIVEN** a command that prints a line with another time, or another attempt, every few seconds
 - **WHEN** its progress is asked for
 - **THEN** there is none
+
+#### Scenario: R4.8 A line at the start
+
+- **GIVEN** a command that prints `server starting` and hangs, approved at 15
+- **WHEN** 15 more minutes pass
+- **THEN** the next `correcto` was refused at 20, and the supervisor is told at 30
+
+### Requirement: R4c What is news in the end of an order
+
+An order SHALL bring news when it did not fail and its output has a line that no order of that thread gave before, once numbers, times and
+identifiers are taken out; that is not written in the order itself; and that does not speak of an error or of waiting.
+
+#### Scenario: R4.9 It asks and it has not come
+
+- **GIVEN** a helper that does nothing but ask addresses that vary, and each one answers `pending`
+- **WHEN** its session answers `correcto` at 15 and at 20
+- **THEN** the second is refused, and the supervisor is told at 30
+
+#### Scenario: R4.10 Orders that work
+
+- **GIVEN** a helper whose orders end well, each with another result
+- **WHEN** it is approved at 15 and 30
+- **THEN** both are accepted and its supervisor hears nothing
+
+### Requirement: R4d A repetition, and its end
+
+The same error for the third time in whatever orders, or the same result of the same order three times running, SHALL be a loop, and nothing
+SHALL be progress while it goes on. One of results SHALL end when something is written or an order brings news. One of an error SHALL end when
+the order that gave it ends well, or the error has not come back in `task_review_min` minutes. What was produced since it began SHALL count then.
 
 #### Scenario: R4.3 A helper that repeats a failure
 
@@ -260,17 +417,29 @@ order gives the same error, or, with nothing written in between, the same result
 - **WHEN** it is reviewed
 - **THEN** it is not a loop and its progress counts
 
+#### Scenario: R4.11 Three times, and then work
+
+- **GIVEN** a helper that runs `git status` three times in its first minutes and then does other work
+- **WHEN** an hour passes and its session answers
+- **THEN** its four reviews are accepted and its supervisor hears nothing
+
+#### Scenario: R4.12 The same error with other orders
+
+- **GIVEN** a helper that gets the same missing module from an order written differently each minute
+- **WHEN** its first review says `correcto`
+- **THEN** it is refused as a loop, and the supervisor is told at 25, or at 30 when the session recorded `bucle`
+
 ### Requirement: R5 An answer is compared with the machine
 
-`correcto` SHALL be refused when the task is past its limit, when nothing advanced since the review before, when it repeats itself, when its
-processes are gone, and when the only progress since two reviews is new words without a counter, a product or something read. Any other
-verdict SHALL be recorded and SHALL leave the review owed.
+`correcto` SHALL be refused when the task is past its limit, when it repeats itself, when its processes are gone, when nothing advanced since
+the review before (the first one may have nothing to show), and when its text was already used for that goal. Any other verdict SHALL be
+recorded and SHALL leave the review owed.
 
 #### Scenario: R5.1 Seventeen approvals
 
 - **GIVEN** a task without progress whose session writes another concrete sentence and `correcto` every time
 - **WHEN** the second one arrives
-- **THEN** it is refused, and the supervisor is told at the limit although a review was recorded
+- **THEN** it is refused, and the supervisor is told at 30 although a review was recorded
 
 #### Scenario: R5.2 Says it goes well
 
@@ -282,13 +451,25 @@ verdict SHALL be recorded and SHALL leave the review owed.
 
 - **GIVEN** a review with the verdict `bucle` and no action
 - **WHEN** the next look comes
-- **THEN** the review is still owed, and the supervisor hears at the limit
+- **THEN** the review is still owed, and the supervisor hears at 30
 
 #### Scenario: R5.4 A loop with new words
 
 - **GIVEN** a command that prints a different sentence every minute and no counter
-- **WHEN** it is approved at 15 and answered again at 30
-- **THEN** the second is refused, and the supervisor hears at 45
+- **WHEN** it is approved at 15 and answered again at 20
+- **THEN** the second is refused, and the supervisor hears at 30
+
+#### Scenario: R5.5 No process left
+
+- **GIVEN** a task of which only the shell is alive
+- **WHEN** its first review says `correcto`
+- **THEN** it is refused
+
+#### Scenario: R5.6 Two texts in turns
+
+- **GIVEN** a helper that writes, whose session answers with two texts in turns
+- **WHEN** the first text comes back
+- **THEN** it is refused, and it is accepted with what was seen this time
 
 ### Requirement: R6 More time is given only for new progress
 
@@ -300,7 +481,7 @@ advanced for `task_hard_limit_min`, or when the test ends.
 
 - **GIVEN** a build at 30 minutes whose counter grows
 - **WHEN** its session declares 70
-- **THEN** nobody is told until 70, and there a second extension needs progress after the first
+- **THEN** its session is told next at 70, where a second extension needs progress after the first, and its supervisor at 80
 
 #### Scenario: R6.2 A test that hung
 
@@ -311,8 +492,14 @@ advanced for `task_hard_limit_min`, or when the test ends.
 #### Scenario: R6.4 It hangs after the extension
 
 - **GIVEN** a build extended to 120 at minute 30 that stops at 35
-- **WHEN** minute 65 comes
-- **THEN** its session is told, and its supervisor after
+- **WHEN** minutes 65 and 75 come
+- **THEN** its session is told at the first, and its supervisor at the second
+
+#### Scenario: R6.7 More than the most
+
+- **GIVEN** a build that advances
+- **WHEN** its session declares 121 minutes
+- **THEN** it is refused
 
 ### Requirement: R6b What only another party can give
 
@@ -328,15 +515,21 @@ session supervises it, the session itself SHALL be able to do it once for each g
 
 #### Scenario: R6.5 A helper of 150 minutes
 
-- **GIVEN** a helper that advances and reaches 120
-- **WHEN** its supervisor gives it more time
-- **THEN** it goes on, and is told again at 150
+- **GIVEN** a helper that advances and reaches 130
+- **WHEN** its supervisor gives it until 150
+- **THEN** its session is told at 150 and its supervisor at 160
 
 #### Scenario: R6.6 Nobody above
 
 - **GIVEN** a session without a supervisor, with a silent healthy test
 - **WHEN** it declares more time twice
 - **THEN** the first is recorded and the second refused
+
+#### Scenario: R6.8 A server for longer
+
+- **GIVEN** a server at its declared limit
+- **WHEN** its session declares more time, and then its supervisor does
+- **THEN** the first is refused and the second recorded
 
 ### Requirement: R7 A case ends with an action that is seen
 
@@ -351,13 +544,13 @@ task ends by itself, is parked (R8), has a new limit (R6) or advances after that
 
 ### Requirement: R7b Stopping it is not the end
 
-A task cut while its review was owed SHALL stay as an open case of its session, and of its supervisor from the next step, until the same goal
-is alive again, its replacement is seen, or it is recorded why nobody needs it. The record of that end SHALL be kept with the goal, as the
-only one, for whoever asks.
+A task cut while its review was owed SHALL stay as an open case of its session, and of its supervisor, until the same goal is alive again, its
+replacement is seen, or it is recorded why nobody needs it. Neither time, nor the end of its session, nor the loss of its files SHALL close it.
+The record of that end SHALL be kept with the goal, as the only one.
 
 #### Scenario: R7.1 Killed and not redone
 
-- **GIVEN** a task killed at 31 minutes with its case open
+- **GIVEN** a task told at 30 and killed at 31
 - **WHEN** 14 and 29 more minutes pass
 - **THEN** the supervisor is told both times
 
@@ -373,10 +566,17 @@ only one, for whoever asks.
 - **WHEN** the watchers look
 - **THEN** the case closes by itself and says so
 
+#### Scenario: R7.10 Three days later
+
+- **GIVEN** a session that ended with an open case, whose files of the supervision were cleaned
+- **WHEN** three days pass
+- **THEN** the supervisor is told at every step, and closing the case ends it
+
 ### Requirement: R7c What ended without a result
 
-A task that was cut by the end of the process of its session SHALL be an open case whether or not a review was owed, except a service. So SHALL a
-helper that ended with an error of the provider, with an interruption, without a final text, or with its own background work alive.
+A task cut by the end of the process of its session SHALL be an open case whether or not a review was owed, except a service: owed when its
+session is alive again, or `task_recheck_min` after the cut. So SHALL a helper that ended with an error of the provider, an interruption, no
+final text, or its own background work alive.
 
 #### Scenario: R7.7 The application restarts
 
@@ -384,11 +584,11 @@ helper that ended with an error of the provider, with an interruption, without a
 - **WHEN** it is alive again and ends its turn, or 15 minutes pass without it
 - **THEN** it is held with both, or its supervisor is told
 
-#### Scenario: R7.8 A helper cut by the provider
+#### Scenario: R7.8 A helper that was cut
 
-- **GIVEN** a helper whose last record is an error of the provider
+- **GIVEN** a helper whose last record is an error of the provider, and one that was interrupted
 - **WHEN** the watchers look
-- **THEN** it is an open case, and one that ended by explaining such an error is not
+- **THEN** both are open cases, and one that ended by explaining such an error is not
 
 ### Requirement: R7d What replaces it
 
@@ -418,11 +618,23 @@ the session of the task it SHALL only stop asking that session, and the supervis
 - **WHEN** its session says why nobody needs it
 - **THEN** the supervisor gets that reason, and the case closes when it confirms it
 
+#### Scenario: R7.11 A sentence for anything
+
+- **GIVEN** an open case
+- **WHEN** it is closed with a generic reason
+- **THEN** it is refused
+
+#### Scenario: R7.12 Nobody above
+
+- **GIVEN** an open case of a session without a supervisor
+- **WHEN** it says why nobody needs it
+- **THEN** the case closes
+
 ### Requirement: R8 Other work counts while it is done
 
-Parking (`--exit park`) SHALL be accepted only for queued work, once for each goal, and only when the session that launched it, or a helper of it,
-gave a product in something else in the last `other_work_idle_min` minutes. It SHALL stop counting as soon as that is no longer true, and in
-any case after `queued_exit_renew_min`.
+Parking (`--exit park`) SHALL be accepted only for queued work, once for each goal, and only when its session, or a helper of it, gave a product in
+something else in the last `other_work_idle_min` minutes. While that is true, and for `queued_exit_renew_min` at most, the supervisor SHALL NOT be
+told; the session SHALL still be asked, and its `correcto` SHALL be accepted.
 
 #### Scenario: R8.1 Nobody works
 
@@ -432,15 +644,15 @@ any case after `queued_exit_renew_min`.
 
 #### Scenario: R8.2 The work stops
 
-- **GIVEN** a parked task whose session worked until minute 31
-- **WHEN** 15 minutes pass
-- **THEN** the supervisor is told, and parking it again is refused
+- **GIVEN** a task parked at 15 whose session works until minute 40 and answers
+- **WHEN** 25 more minutes pass
+- **THEN** the supervisor is told then, at 65, and parking it again is refused
 
 #### Scenario: R8.3 Real work goes on
 
-- **GIVEN** a parked task and a helper that writes files
-- **WHEN** two hours pass
-- **THEN** nobody is told before
+- **GIVEN** a task parked at 15, a helper that writes files, and a session that answers
+- **WHEN** 130 more minutes pass
+- **THEN** the session was asked every 15 minutes, and the supervisor hears at 145 and not before
 
 #### Scenario: R8.4 A hung command
 
@@ -448,17 +660,27 @@ any case after `queued_exit_renew_min`.
 - **WHEN** it is parked
 - **THEN** it is refused
 
-### Requirement: R9 The supervisor hears at the limit, until something changes
+### Requirement: R9 The supervisor hears in time, until something changes
 
-The watcher of the supervision SHALL emit `TASKOVERDUE` for a session with work past its limit whose review has been owed for
-`task_review_grace_min` minutes: in that poll the first time, and again every `task_review_min` until the program sees that the case closed. The
-lines of one session in one poll SHALL be one. `REVIEWLATE` SHALL be retired.
+The watcher of the supervision SHALL emit `TASKOVERDUE` in the first poll in which a review has been owed for `task_review_grace_min` minutes
+and either the work is past its limit or no answer was recorded since it became due; and again every `task_review_min`, until the program sees
+it answered below its limit or closed. The time owed SHALL follow from the age of the work. `REVIEWLATE` SHALL be retired.
 
 #### Scenario: R9.1 The night of the queue
 
 - **GIVEN** a job queued for 225 minutes whose session answers every review, and nothing else
 - **WHEN** that night is replayed minute by minute
-- **THEN** the session is told at 15, 25 and every 15 minutes after, only the review at 15 is accepted, and the supervisor hears at 30 and every 15 minutes until the end
+- **THEN** the session is told at 15, 20 and every 15 minutes after, only the review at 15 is accepted, and the supervisor hears at 30 and every 15 minutes until the end
+
+#### Scenario: R9.7 Nobody answers
+
+- **GIVEN** a helper that advances and whose review at 15 is not answered until minute 42
+- **WHEN** an hour passes
+- **THEN** the supervisor hears at 25 and at 40, and nothing after the answer
+
+### Requirement: R9a One line for a session
+
+The tasks of one session that are due in one poll SHALL be told in one line, and a task SHALL NOT wait for the step of another.
 
 #### Scenario: R9.2 One step, one line
 
@@ -482,6 +704,12 @@ when, and whether what launched it is gone.
 - **GIVEN** a job at its limit in the queue, behind a job of another project
 - **WHEN** the line is emitted
 - **THEN** it says that it is queued, since when, and which project holds the slot
+
+#### Scenario: R9.8 What launched it is gone
+
+- **GIVEN** a detached job that queues, and whose session has ended
+- **WHEN** the line is emitted
+- **THEN** it says so
 
 ### Requirement: R9c The turn of the supervisor is held
 
@@ -530,9 +758,9 @@ otherwise, and the signals for idle sessions SHALL apply.
 
 ### Requirement: R13 A look that fails is told
 
-When the work of a session cannot be looked at in two polls in a row, the supervisor SHALL get a `TASKOVERDUE` line that says so, with the
-error, under the same repetition. A folder outside any repository SHALL be looked at like any other. An error SHALL NOT hold a turn nor
-wake a session.
+When the work of a session cannot be looked at in two polls in a row, for whatever error, a busy file included, the supervisor SHALL get a
+`TASKOVERDUE` line with the error, under the same repetition. One task that cannot be read SHALL NOT stop the look at the others. A folder outside any
+repository SHALL be looked at like any other. An error SHALL NOT hold a turn nor wake a session.
 
 #### Scenario: R13.1 A record that cannot be read
 
@@ -545,6 +773,18 @@ wake a session.
 - **GIVEN** a session in a folder without a repository, with a wait for a cloud run
 - **WHEN** its watcher looks
 - **THEN** it works, and its limits apply
+
+#### Scenario: R13.3 A busy file
+
+- **GIVEN** a session whose review file stays locked for two polls
+- **WHEN** the watcher polls
+- **THEN** one line names the session
+
+#### Scenario: R13.4 One unreadable among two
+
+- **GIVEN** a session with a helper whose record cannot be read and a command that hangs
+- **WHEN** its own watcher looks
+- **THEN** it is told of both
 
 ### Requirement: R14 Quiet when there is nothing to say
 
