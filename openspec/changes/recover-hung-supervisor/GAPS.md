@@ -120,6 +120,20 @@ and it stops further stops. D12 and the acceptance line of the proposal should n
 the writer of `recovery-hold`: some events of the application are one reminder of the system and nothing else, so taking the
 reminders out leaves an empty text; it has to count as not typed (add it to V-39).
 
+## Fifth review (`855a3167..faeef8f4`)
+
+Only G-31, G-32 and G-33. **All three are closed** in the text. G-32: the declared remainder (D12.13) is acceptable, because
+the owner can put a word first or release the hold from any other session, with neither the model nor the second part. G-31: no
+way was found from a stale result to a new stop. One gap comes with the new rule of what is typed.
+
+| ID | Sev | What is wrong | Evidence | What the text should say |
+|----|-----|---------------|----------|--------------------------|
+| G-34 | High | **A wake that the session set for itself counts as typed.** It arrives as the plain words, or the `/command`, that the session wrote, and without an origin D22 lets both through: a cold turn without his yes, against R11 and the own table of D22. The transcripts of this machine record such wakes with no origin and opening with a word. «The event gives the origin» is only written down by the probe, it is not a condition to pass, and a probe whose wake opens with a tag passes. `unasked` would read the same text as his. | D22 «Typed or not», «The probe»; FACT: arrivals of `ScheduleWakeup`/`CronCreate` prompts in the transcripts (`promptSource: system`, no `origin`); A19 | Plain words are not proof by themselves. Either the hook also blocks what equals a prompt that the session scheduled (its own calls in the transcript, saved at step 3 and read again), or, without a proven origin for every way, nothing is stopped. The probe sets its wake once with plain words and once with a `/command`, and V-39 has both. |
+
+**Notes, not pending.** «The probe» asks that an image alone passes, and D22 blocks it without an origin: say which. If it
+stays as a condition, a machine whose event gives no origin never passes (safe, but nothing is ever stopped). An update of the
+application after a stop leaves the sessions already held on a version that nobody probed; only `unasked` covers them.
+
 ## Useful casuistics
 
 Cases that a test should reproduce before the provoked failure:
@@ -170,4 +184,4 @@ The count stays at three until the reviewer has read this.
 
 ## Pending count
 
-gaps_pending: 3
+gaps_pending: 1
