@@ -17,7 +17,7 @@ Paths without a folder are in `global/scripts/lib/supervisor/`.
 | F8 | The small model answers in 2.6 s (median), 4.6 s at most, for about 0.001 USD at list price | FACT, 16 invented messages |
 | F9 | What the present control of the skill leaves out is now in the change `skill-every-session` | see its design |
 | F10 | The answer of a dialog comes as the result of `AskUserQuestion`, with `questions` and `answers` | FACT: 99 answers in local transcripts, only their shape was read. That no `UserPromptSubmit` runs for it: INFERENCE, task 1.1 |
-| F11 | The proof that he typed in the calling session a moment ago exists: `lib/developer_presence.py`, used by `project-pause resume` | FACT |
+| F11 | The words he typed in the calling session can be read back: `human_turns.typed_since` gives only what the app marks as typed, without dialogs. `work_role_cmd.py` already asks that a quote be in them and name the role. `developer_presence.py` only proves that he wrote, and is not enough here | FACT |
 | F12 | An uninstall cleans compiled caches; an install that leaves a module out removes its files one by one, and a `__pycache__` beside them would stay | FACT: `apply.py` |
 | F13 | The app hook: which login, account and environment a headless call from it has. The pilot ran outside it, with every `CLAUDE*` variable removed | UNKNOWN, task 1.3 |
 | F14 | With `session_roles` on, a product change waits for a declared role, and a feature for its OpenSpec steps. Any message that is not "go on" asks for the role again | FACT: `work_gate.py` |
@@ -68,7 +68,8 @@ the voters, because it would lean them. Afterwards the program compares the two 
 - What that does not enforce, and until the vote piece acts in that project: that the voters did not see an opinion somewhere
   else in the repository; and that the change stops while it is worked as direct without a vote (the end is held once and it is
   listed, the edit is not held). A brief asked twice for one order gives the first text again.
-- His own words on the role win over the vote and the judge, if they are in a message of his.
+- His own words on the role win over the vote and the judge, when they name it (MT27). The program reads the whole sentence of his
+  message, because a quote can leave out the «not». A verb such as «fix» in an order names no role.
 - An order that changes no product file (wake a session, find out why) needs no vote, as in that change.
 
 **D6. The active session hydrates.** It has the whole conversation, the code and the open work, and its cache is warm. The
@@ -87,29 +88,31 @@ compares literal and hydrated. A difference goes back to the session, that corre
 model says who is right about an answer. If it still differs, the work goes on with the literal words and the difference is
 told. The comparison never holds anything: a version is accepted by the program alone, and "not compared" is a valid state.
 
-**D8. A check at the end of the turn, and one stop before the first change.** The first draft held every change until the version was
-accepted. It is dropped. A tool call does not say which order it serves, so that hold could cut a merge, a deploy or the work
-of an earlier order, and with a judge that was wrong or a version that could not be accepted it had no way out.
+**D8. No change before the version or a reason.** The first draft held until a version was *accepted*, and had no way out. The second
+let the same call pass when repeated, and that made hydration optional every time, which is not what was ordered. Now an acting
+call is denied until one of two records exists. Both are written by the session and checked by program:
 
-What stays is a check when the turn ends: the version, or a reason, exists; if not, that end is held **once**. And one stop at the first
-acting call, because a version written after the work helps nobody: that call is denied **once**, with the command to run, and
-the same call passes the second time. Only for an order that opened the turn: one that arrives in the middle is asked for at the end.
+| What opens it | Needs a model | Can be refused |
+|---------------|---------------|----------------|
+| the version | no | only if it is incomplete, and the text says what is missing |
+| a reason, one for each order | no | only if it is empty |
 
-| It ends by | Needs a model | Needs a judge |
-|------------|---------------|---------------|
-| the version, checked by program | no | no |
-| a reason of the session | no | no |
-| repeating the call, or ending the turn again | no | no |
+So nothing gets stuck, and the reason costs more than it saves: it is said to him in one line and listed beside his words (MT28).
+Both can also be left as a file in the scratch folder, for a session that may not run the command. A session that may
+write no file at all has no change to be held.
+
+Only for an order that opened the turn. One that arrives in the middle of work is asked for at the end, because a call does not say
+which order it serves. That end is held once: a turn that cannot end burns tokens, and the order stays open, so the first
+change of his next message meets it again. A subagent launched after the order is held like the session, or delegating would be the
+way round; `work_role.at_work_since` tells it from one already at work, and in doubt it is not held.
 
 Never held or delayed: a merge, rebase, push or deploy, anything while the repository is in the middle of one (`recycle.py`
-already lists the marks), `Skill`, `ToolSearch`, `AskUserQuestion`, messages between sessions, subagents. The price: a session that
-insists works without a version. It is listed and named with the next message; it is not prevented. We choose that over a
-session stopped for good. The hook never answers "allow", so no other control is relaxed.
+already lists the marks), `Skill`, `ToolSearch`, `AskUserQuestion`, messages between sessions, launching agents, and the command
+of this piece. An error of the module lifts its hold. The hook never answers "allow", so no other control is relaxed.
 
-"Once" is kept in the record of the order, not read from `stop_hook_active`: another control may have held that end before. With
-that flag set and no record that can be read, ours lets the turn end.
-
-A turn that he interrupts leaves no end. The next message then counts as "in the middle", which only removes the stop.
+"Once", at the end, is kept in the record of the order, not read from `stop_hook_active`: another control may have held that end before. With
+that flag set and no record that can be read, ours lets the turn end. A turn that he interrupts leaves no end: the next message
+then counts as "in the middle", which only removes the hold.
 
 **D9. Showing him what was understood.** `show_understanding`: `voice` (default), `always` or `never`. Dictation is where words
 arrive changed, so there he gets up to three lines before the work, with the doubts. It never waits for his answer. He has not
@@ -128,13 +131,18 @@ was not delivered to the ledger. Its reader cuts and places; this judge only giv
 messages from the transcript.
 
 **D12. Which messages.** Those of a session of a project under the skill, the supervisor's too, and in a paused project only that
-message. Three ways in: the prompt; the answer of a dialog, at `PostToolUse` of `AskUserQuestion`, typed or chosen; and the message
+message. A dialog he answered is his: it is a tool result, has no origin, and needs none. Three ways in: the prompt; the answer of a dialog, at `PostToolUse` of `AskUserQuestion`, typed or chosen; and the message
 that made the session load the skill, when `Skill` ends. In a command of a skill, the text behind it is the message.
 
 Not: subagents, headless runs, notices, scheduled tasks, messages of other sessions, commands of the app, talk of a call. The
 hook gets no sender, so it goes in two steps. A known opening is dropped at once. The rest is judged, but it holds and counts as his
 only when the transcript gives it a human origin. When that cannot be seen, nothing is held. That a machine text is never
 taken as his order weighs more here than one order without its reminder, and the report lists each case.
+
+**D16. What proves that he turned the switch.** Recent words are not enough: the order that holds a session is always recent. The
+sentence has to name the piece and the action, in a text the app marks as typed, without what was pasted. If the app
+leaves no mark on a pasted block (task 1.1), only a message that is nothing but that order counts. By voice it cannot be
+done: he has his terminal, or the next typed message.
 
 **D13. Bounds.** At most 5 calls for a message, 3 judges at once and `max_usd_per_day` (3 USD at list price). Beyond that, "not
 judged". INFERENCE: 175 messages, the highest day counted, cost between 0.5 and 2.2 USD, depending on how warm the cache of the
@@ -144,7 +152,7 @@ second model is. In an episode of the reserve provider no call goes to the plan.
 
 | What | How | Effect |
 |------|-----|--------|
-| Off | `{"enabled": false}` in the private override, `config/message-triage.json`, and `install`. At once: `message-triage off`, by him or with his words quoted (F11) | Next event. The hook leaves on its first read |
+| Off | `{"enabled": false}` in the private override, `config/message-triage.json`, and `install`. At once: `message-triage off`, from his terminal, or with a typed sentence of his that asks for it (D16) | Next event. The hook leaves on its first read |
 | Watch only | `"mode": "observe"` | Judges and counts. Says nothing, holds nothing |
 | Out of the machine | take `message-triage` out of `modules` in the override, and `install`; `message-triage purge` before it deletes the records | Files, configuration and hook entries gone. No `__pycache__` stays: hook and command run without writing one (F12) |
 | Out of the toolkit | delete the files listed in the header of the module, and its row in `README.md` | The tests that go need the waiver of F17, that is, his order |
@@ -165,7 +173,7 @@ in a Claude Code hook returned nothing; the hook projects below came from the we
 | Whose message it is | domain | here: `human_turns.py` | use |
 | Which files a command changes | common | here: `shell_writes.py` | use |
 | If a project is under the skill | domain | here: `lock.py`; `child_skills.py` after `skill-every-session` | use, not edited |
-| If he typed it here a moment ago | domain | here: `developer_presence.py` | use |
+| What he typed here a moment ago | domain | here: `human_turns.typed_since`, and the pattern of `work_role_cmd.py` | use |
 | Off by default, private override, removal | domain | here: modules and `toolkit_config`; `resume-approval` is the pattern | use |
 | Hydration method | domain | here: `20-openspec-hydrate-spec` | use |
 | Judge inside a hook | common | platform: hook of type `prompt` | no: F3 |
@@ -183,8 +191,9 @@ No project was found that tells talk from orders in a coding session and asks fo
 - No program can prove that the session thinks from the hydrated version. It proves that the version exists before the first
   change, and what the comparison said.
 - A program that a command runs can change files that its text does not show (F15).
-- The version is asked before changes. Reading, answering and handing work to a subagent can start from the raw words; a subagent
-  that edits is not stopped, and the end of the turn shows it.
+- The version is asked before changes to files, commits and new sessions. Reading and answering start from the raw words. So does an
+  order carried out in a browser, by publishing, by a connector or by a message to a session: there it is asked at the end.
+- A reason can be a bad one. The program does not judge it; he does, in the list.
 - After plain talk, the control of roles still asks for the role again (`work_gate.py`). It is of another piece and stays so.
 - The checks on who runs the switch see the command, its session and the terminal it hangs from. A program written to
   deceive them, by a session with the same user, is not stopped; it is a trace, not a lock.
@@ -196,33 +205,35 @@ No project was found that tells talk from orders in a coding session and asks fo
 
 | # | What | State | Settled by |
 |---|------|-------|-----------|
-| U1 | What the hook gets for voice, in the middle of a turn and in a scheduled task | UNKNOWN | task 1.1 |
+| U1 | What the hook gets for voice, in the middle of a turn, in a scheduled task, with a pasted block and when a skill loads | UNKNOWN | task 1.1 |
 | U2 | If the bar is met with real messages | HYPOTHESIS | task 6.2, local, not committed |
 | U3 | Time of the judge on a machine under more load | UNKNOWN | task 6.1, `observe` |
 | U4 | If he wants the lines of D9 always, only by voice or never | his choice | one key; default `voice` |
 | U5 | If a headless call works from the app's hook | UNKNOWN | task 1.3; without it nothing here is built |
-| U6 | How often a session insists and works without a version | UNKNOWN | task 6.3; if it is often, the design of D8 is not enough |
+| U6 | How often a session gives a reason in place of a version | UNKNOWN | task 6.3; if it is often, D8 is not enough |
 
-## The review of 30 December
+## The reviews of 30 December
 
 Numbers of `GAPS.md` against the requirements of today. MT13, MT14 and MT15 there are of the first version. The reviewer
 decides if each one is closed.
 
 | Gap | Where it is answered |
 |-----|----------------------|
-| G-01 | MT10, MT11 (held once; reason; he takes it back), MT13; D8 |
+| G-01 | MT28 (a reason always opens), MT11, MT13; D8 |
 | G-02 | MT3 (stretches checked), MT4 (image), MT8 (accepted by program, "not compared"); D7 |
 | G-03 | MT10, MT13 (middle of a turn, merge, supervisor); D8 |
-| G-04 | MT25; F11 |
+| G-04 | MT25; F11, D16 |
 | G-05 | `skill-every-session` SE1; here MT13 |
 | G-06 | MT5, MT11 |
 | G-07 | MT15, MT19; D3 |
-| G-08 | MT14; D5, with what is not enforced |
+| G-08 | MT14, MT27; D5, with what is not enforced |
 | G-09 | MT2; D12; task 1.1 |
 | G-10 | MT24, MT12; D2, D9; tasks 1.2 and 1.3 |
 | G-11 | `skill-every-session` SE4; MT17; D10 |
 | G-12 | MT23; F10 |
 | G-13 | MT23; D12 |
+| G-14 | MT10, MT28; D8 |
+| N-2, N-14, N-15, N-16 of the second | task 6.4 · MT23, D12 · tasks 1.1 and 1.4 · Limits |
 | N-1 to N-13 | MT22 · D6 and Limits · Limits · MT1 · SE2 · MT17 · MT18 · MT19 · MT6 · MT22, MT14 · MT2 · MT9 · MT1 |
 
 ## Evidence map
@@ -231,11 +242,11 @@ decides if each one is closed.
 |-------------|----------|
 | MT1, MT2, MT23 | F1, F2, F4, F5, F8, F10; D2, D12 |
 | MT3, MT4, MT5, MT15, MT22 | F8, pilot; D3, D4 |
-| MT6, MT14 | F14, F18; D5 |
+| MT6, MT14, MT27 | F11, F14, F18; D5 |
 | MT7, MT8, MT9 | pilot; D6, D7 |
-| MT10, MT11, MT13 | F4, F15; D8 |
+| MT10, MT11, MT13, MT28 | F4, F15; D8 |
 | MT12 | F6; D9 |
-| MT16, MT17, MT25 | F11, F12, F16, F17; D14 |
+| MT16, MT17, MT25 | F11, F12, F16, F17; D14, D16 |
 | MT18, MT19, MT20, MT21 | pilot; D13, D15 |
 | MT24 | F13; D2 |
 | MT26 | F18; D11 |

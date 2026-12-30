@@ -31,9 +31,9 @@ the active session alone decides what it was, and it fails in three ways:
   as the order deserves. The literal words stay beside it and win. A model that did not write it compares the two.
 - Small fix or feature is still decided by three to five agents. The cheap model only proposes, and the two are compared.
 - Where the vote piece does not act, a program reads in the transcripts that the agents were launched and what they voted.
-- The version is asked for once before the first change and once at the end of the turn. Nothing here can stop a session for
-  good, nor touch a merge, a push or a deploy.
-- One key turns all of it off, and only he turns it. Leaving out one module takes it out of the machine.
+- No file is changed for an order until its version exists, or a reason that the session writes and he sees. The end of the
+  turn asks once. Neither needs a model. Nothing here can stop a session for good, nor touch a merge, a push or a deploy.
+- One key turns all of it off, and only he turns it: in his terminal, or with a typed sentence that asks for it. Leaving out one module takes it out of the machine.
 
 ## In scope
 
@@ -53,15 +53,15 @@ One module, `message-triage`: a hook, a command, a library, a settings fragment,
 - A message waits up to 6 seconds for its kind, and then goes on without it. The pilot took 2.6 s in the median.
 - About one thousandth of a dollar at list price for each message, and up to about two hundredths when the stronger model is
   asked. It is paid with the usage of the plan. There is a daily bound.
-- The first change of an order is denied once, until the session writes what it understood or repeats the call.
+- The first change of an order waits until the session has written what it understood, or why not.
 
 ## Risks
 
 | Risk | What limits it |
 |------|----------------|
 | An order is taken as talk | Two models have to agree on "conversation"; the end of the turn is held once; the bar is zero in the labelled set |
-| Talk is taken as an order | It costs tokens, not work: one stop and one hold at most, and a reason closes it |
-| A session insists and works without a version | It is listed and named with the next message; the real use counts it (U6) |
+| Talk is taken as an order | It costs tokens, not work: a one-line reason opens it |
+| A session gives reasons by habit to skip the version | Each one is said to him and listed beside his words; the real use counts them (U6) |
 | A machine text is taken as his order | Known openings are dropped; the rest holds only with a human origin in the transcript |
 | The judge is slow, down or out of usage | The message goes on, marked "not judged", and counts as an order |
 | Hydration changes the meaning | A comparison by another model; the literal words win |

@@ -9,22 +9,26 @@ With a throwaway session of the desktop app, a throwaway hook and invented text.
 
 - [ ] 1.1 What the hook gets, and what the transcript keeps, for: a typed message, one in the middle of a turn, a voice message, one in the
       middle of a turn by voice, a scheduled task, a notice, a message of another session, a skill command with text behind,
-      an image alone, and a dialog answered by choosing and by typing. For each: if the hook runs, how the text begins, if the
+      an image alone, a message with a pasted block, a dialog answered by choosing and by typing (if a prompt event runs
+      too), and the end of `Skill` when a session loads one. For each: if the hook runs, how the text begins, if the
       note of the call is there, and which origin the transcript gives and when. *Check: `evidence/hook-in-the-app.md`*
 - [ ] 1.2 Which text `PreToolUse`, `PostToolUse` and `Stop` can bring to the session in the app, and that a second `Stop` passes. *Check: same file*
 - [ ] 1.3 The call of MT24 started from that hook, by the app: if it logs in, with which account (the one in use, told by a count
       of usage, without writing its name), that it had no tools, that no hook ran in it, that it left no session, its time, and the
       same after a change of account. *Check: `evidence/judge-from-the-app.md`*
-- [ ] 1.4 If a message in the middle of a turn has no hook, or the call cannot log in, the design changes and goes back to review.
-      *Check: the two files say, one by one, which facts of the design they confirm or deny*
+- [ ] 1.4 Each fact that the probe denies, whichever it is, sends the design back to review before any code: a way in without a hook, an
+      origin that is not there yet when the hold needs it, a text that does not reach the session, a pasted block without
+      a mark, a flag of MT24 that does nothing, a login that fails. *Check: the two files say, one by one, which facts, decisions and
+      requirements they confirm or deny, and none is left out*
 
 ## 2. Red tests, with a false CLI in the place of the judge
 
 - [ ] 2.1 MT1, MT2, MT23, MT24: in time, late, missing, hung, without login, bad JSON; senders; dialogs; commands; what the call has
 - [ ] 2.2 MT3, MT4, MT5, MT15, MT22: context, stretches, agreement, disagreement, going on, a yes to a proposal, a note to keep
-- [ ] 2.3 MT6, MT14, MT26: with and without the vote piece, votes invented, changed brief, extra agents; with and without the ledger
+- [ ] 2.3 MT6, MT14, MT26, MT27: with and without the vote piece, votes invented, changed brief, extra agents; with and without the ledger; the role quoted from the order,
+      with its «not» cut out, and of another order
 - [ ] 2.4 MT7, MT8, MT9, MT12: versions refused and accepted, comparison, no model at all
-- [ ] 2.5 MT10, MT11, MT13: once and not twice, merge, push and deploy, middle of a turn, supervisor, everything broken at once
+- [ ] 2.5 MT10, MT11, MT13, MT28: denied each time until a version or a reason, subagents, end held once, merge, push and deploy, middle of a turn, supervisor, everything broken at once
 - [ ] 2.6 MT16, MT17, MT20, MT21, MT25: off, observe, who turns it, taken out against a home that never had it, bounds, words in logs
 
 ## 3. The piece
@@ -54,5 +58,6 @@ With a throwaway session of the desktop app, a throwaway hook and invented text.
 - [ ] 6.2 [prod-verify] Local evaluation with at least 200 of his real messages: two agents label apart, a third one settles. An order
       that ended as conversation goes back to 3.3. Nothing of it is committed (U2)
 - [ ] 6.3 [prod-verify] `mode: act`. An agent that is not the author reads ten real orders, five of them by voice, against their
-      hydrated version and against what was done; and counts the orders worked without a version (U6)
-- [ ] 6.4 Tell him how to turn it off and take it out, and the date of `review_after`
+      hydrated version and against what was done; and counts the reasons (U6)
+- [ ] 6.4 Tell him how to turn it off and take it out, the date of `review_after`, and that a direct order gets a private record,
+      not an OpenSpec change

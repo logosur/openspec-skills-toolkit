@@ -5,7 +5,7 @@
 ### Requirement: SE1 Every tool that acts waits for the skill
 Where `supervised-session-skills` holds a session until it loads its skills, it SHALL hold every tool except those of a written
 list that only read or are needed to load, to ask or to stop: the reading tools, `Skill`, `ToolSearch`, `AskUserQuestion`, plan
-mode, the task list and stopping its own tasks. A tool that nobody listed SHALL be held.
+mode, the to-do list and stopping its own tasks. `Task` and `Agent` start agents and SHALL be held. A tool that nobody listed SHALL be held.
 
 #### Scenario: A browser before the skill
 - **GIVEN** a session of a supervised project that has not loaded the skill
@@ -30,12 +30,12 @@ mode, the task list and stopping its own tasks. A tool that nobody listed SHALL 
 #### Scenario: The matcher and the code
 - **GIVEN** the installed hook entry
 - **WHEN** it is compared with the list of the code
-- **THEN** every tool that the code would hold reaches the hook
+- **THEN** every tool that the code would hold reaches the hook, and so does `Skill`, whose call is the proof
 
 ### Requirement: SE2 The skill active in one session, without a lock
 A project where a session loaded one of the required skills, with no lock that still supervises, SHALL count as under that skill for
 24 hours after the last message of that session. Its other sessions SHALL be told to load that skill, for their own order and
-without taking a lock or pending work, and be held like in SE1 until they do. `skill_without_lock: false` SHALL turn this off.
+without taking a lock or pending work, and be held like in SE1, and once at the end of the turn, until they do. `skill_without_lock: false` SHALL turn this off.
 
 #### Scenario: Active without a lock
 - **GIVEN** a project without a lock where one session loaded the multi-agent skill an hour ago
@@ -59,13 +59,18 @@ without taking a lock or pending work, and be held like in SE1 until they do. `s
 
 ### Requirement: SE3 It never cuts work nor closes the way out
 A session that is in the middle of a turn when its project starts to count SHALL be held only from its next message. A skill
-that cannot be loaded there SHALL NOT be asked for. After the session calls `Skill` for what it lacks it SHALL NOT be held again for it.
+that cannot be loaded there SHALL NOT be asked for. After the session calls `Skill` for what it lacks it SHALL NOT be held again for it until `/clear`.
 An error SHALL let the call pass and be logged.
 
 #### Scenario: In the middle of a deploy
 - **GIVEN** a session that is merging and deploying in a project without a lock
 - **WHEN** another session loads the skill
 - **THEN** the first one ends its turn without being held
+
+#### Scenario: Cleared
+- **GIVEN** a session that loaded the skill
+- **WHEN** it is cleared with `/clear`, and another one is compacted
+- **THEN** the first one is held until it loads it again, and the second one is not
 
 #### Scenario: Not installed
 - **GIVEN** a required skill that is not installed or that only a person can call

@@ -10,14 +10,14 @@ apart. States: `pending`, `passed`, `failed`, `blocked`.
 | MT3 | recorded answers: a short order, a reflection, a dictation with three things; a stretch that is not in the message; schema; largest kind | pending |
 | MT4 | what the judge receives; an image alone calls nobody and its version is accepted | pending |
 | MT5 | agreement, disagreement after being told, second call that fails, doubts or is late, requests listed with kind conversation | pending |
-| MT6 | text for direct; result of the vote different; role said by him, and invented by the session; order without change of product | pending |
+| MT6 | text for direct; result of the vote different; role said by him; order without change of product | pending |
 | MT7 | one requirement; doubt; feature without a change, and with one | pending |
 | MT8 | without check; quote that is not his; one of three left out, and named as not done; accepted with every model down | pending |
 | MT9 | same, missing, added, changed; an answer given; still different holds nothing; text for another session | pending |
-| MT10 | edit, commit in a shell, opening a session, terminal: denied at the first try and passed at the second; reading, tests, agent, question; `openspec/changes/` and scratch; judge that answers while it waits | pending |
+| MT10 | edit, commit in a shell, opening a session, terminal: denied four times, and passed after a version and after a reason, with every model down; subagent launched before and after; left from the turn before; reading, tests, agent, question; `openspec/changes/` and scratch; judge that answers while it waits | pending |
 | MT11 | no version, version, reason, taken back; judge pending, and past `total_s`; second end; two orders; named with the next message | pending |
 | MT12 | the three values, by voice and typed; note only in the transcript | pending |
-| MT13 | merge, rebase, cherry-pick, revert, push, deploy, and an edit in the middle of each; middle of a turn; `Skill`, `ToolSearch`, `AskUserQuestion`; supervisor to a session; no judge, damaged record, full disk and exception, each one with two tries; no output with «allow» in any test | pending |
+| MT13 | merge, rebase, cherry-pick, revert, push, deploy, and an edit in the middle of each; middle of a turn; `Skill`, `ToolSearch`, `AskUserQuestion`; supervisor to a session; damaged record, full disk and exception pass at the first try; no output with «allow» in any test | pending |
 | MT14 | no agents; two valid; changed brief; three, four and five, tie; extra agents; agents launched before the order; vote piece present: this one does not read | pending |
 | MT15 | closed list with and without a version open; one yes of the small model; a yes to a proposal | pending |
 | MT16 | installed and off; `observe`; a past date | pending |
@@ -29,7 +29,9 @@ apart. States: `pending`, `passed`, `failed`, `blocked`.
 | MT22 | recorded answers for a note to keep, a rule of one line, something to find out | pending |
 | MT23 | dialog typed, chosen, dismissed; command with and without text; message that loads the skill | pending |
 | MT24 | false CLI that writes down command, folder, environment and input; hung with a child of its own; the judge's prompt judged by nobody | pending |
-| MT25 | each command: no quote, quote from a file, from a notice, of 21 minutes ago, his; terminal outside a session; without variables, detached, terminal of the app; writing the state by hand | pending |
+| MT25 | each command. Refused: no quote, the order that holds it, a pasted block, with and without a mark, a file, a notice, another session, the record of a call, a dialog, 21 minutes ago, a question, a negation, another action. Done: his typed sentence; terminal outside a session; without variables, detached, terminal of the app; writing the state by hand | pending |
+| MT27 | each form of the list in both languages; the order itself; «not» cut out; question; pasted; another order; by voice; by talk not delivered | pending |
+| MT28 | command and file; empty; one for two orders; with every model down; told to him; in the list until seen | pending |
 | MT26 | false ledger command: two requests, error, missing, hung; the ledger is the same before and after | pending |
 
 ## With real models, over invented messages
@@ -56,7 +58,7 @@ No order lost among 90 orders still allows a real rate of about 3 % (95 % confid
 
 - That the session thinks from the version and not from its first impression. It is only seen by reading the work (third and
   fourth rows).
-- That a session writes the version before it works. It is asked, not forced (D8); the real use counts how often it is not.
+- That a reason given in place of a version is a good one. He sees each one; the real use counts them (D8).
 - That the voters saw no opinion before voting, where the vote piece does not act (D5).
 - That every session loads the skill: `skill-every-session` has its own proof.
 

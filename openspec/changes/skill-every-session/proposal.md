@@ -17,7 +17,7 @@ it is a change of its own, in the piece that already does the rest.
 ## What Changes
 
 - `supervised-skills-gate` holds every tool that acts, not a list of them. What it never holds is written instead.
-- A project counts as under the skill also when one of its sessions loaded it in the last 24 hours, without a lock.
+- A project counts as under the skill also when one of its sessions loaded it in the last 24 hours, without a lock. The 24 hours are our value, not his.
 - One key, `skill_without_lock`, in the `supervision` piece, on as shipped, for the second part.
 
 ## What does not change

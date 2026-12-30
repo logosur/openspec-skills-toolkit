@@ -21,7 +21,8 @@ name begins with one of a few verbs (`get`, `list`, `read`, `search`, `find`, `s
 twice and could disagree.
 
 **D3. Without a lock, by the evidence.** Each load of a required skill is recorded by project, lock or no lock, and that session
-renews it with each message. The project counts for 24 hours, the same time a lock without beats does. The others are asked
+renews it with each message. The project counts for 24 hours. That number is a value of this author, not of his order: it copies
+the time a lock without beats still counts, and it is one constant. The others are asked
 only for the skill that is active there, not for both. INFERENCE from his words, that speak of a session with the skill active
 and not of a lock.
 
@@ -37,4 +38,8 @@ piece is domain, and it is an extension of one that exists.
 
 - What counts is the call to `Skill`, not that the session follows it.
 - The program does not see a tool for which the app runs no hook.
+- A session that loaded the skill before the install is not recorded until it loads it again.
+- After a lock is released, the other sessions are asked for that skill for those 24 hours.
+- Without a lock, the skills themselves lead to taking the lock or pending work; only the text of the hook says not to. It is tested as text.
+- A project may turn `skill_without_lock` off only as a key that grants, that is, with the approval of the owner.
 - Without a lock there is no supervisor to read the census: the proof is asked with `supervisor-lock sessions` by hand.

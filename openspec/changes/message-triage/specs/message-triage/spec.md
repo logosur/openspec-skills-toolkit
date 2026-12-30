@@ -129,7 +129,7 @@ fails or disagrees, the message SHALL count as an order.
 ### Requirement: MT6 The vote decides between full flow and direct
 The kind given by the judge SHALL NOT replace, skip or open the vote of three to five agents, and SHALL NOT be offered to the
 voters. When an order would change the product, the session SHALL be told that the vote decides. Words of his that state the
-role SHALL win over both. When the result is known, the program SHALL compare it with the kind and list where they differ.
+role, as MT27 reads them, SHALL win over both. When the result is known, the program SHALL compare it with the kind and list where they differ.
 
 #### Scenario: The judge says direct
 - **GIVEN** a message judged as direct that needs a change in the product
@@ -142,9 +142,9 @@ role SHALL win over both. When the result is known, the program SHALL compare it
 - **THEN** the feature stands, and the report shows the difference
 
 #### Scenario: He said it
-- **GIVEN** a message where he says that it is a small fix
+- **GIVEN** an order where he says that it is a small fix
 - **WHEN** the version quotes those words
-- **THEN** no vote is asked; if the quoted words are not in a message of his, it is
+- **THEN** no vote is asked, and the record keeps the words
 
 #### Scenario: An order without a change of product
 - **GIVEN** an order to find out why something was slow
@@ -222,21 +222,27 @@ listed. It SHALL hold nothing.
 - **WHEN** it asks for the text to give
 - **THEN** the command gives the literal words and the version together, with the identifier of the order
 
-### Requirement: MT10 The first change is held once
-When an order that opened the turn has no version, the first acting call of the session SHALL be denied once, with the exact
-command to write it. The same call, or any other, SHALL pass the next time, with no answer of a model and no command. An
-acting call changes a file, makes a commit or starts a session with a task; writing under `openspec/changes/` or in the
-scratch folder is not one. While the judge works it SHALL wait, up to `total_s` seconds since the message, 20 by default.
+### Requirement: MT10 No change before the version or a reason
+When an order that opened the turn has neither an accepted version nor a recorded reason, each acting call of the session, and
+of a subagent launched after the order, SHALL be denied until one of the two exists, however often it is repeated. An acting
+call changes a file, makes a commit or starts a session with a task; writing under `openspec/changes/` or in the scratch folder
+is not one. While the judge works it SHALL wait up to `total_s` seconds since the message, 20 by default.
 
 #### Scenario: Straight to the code
 - **GIVEN** an order without its version
-- **WHEN** the session edits a source file
-- **THEN** it is denied once, and the text says how to write the version
+- **WHEN** the session edits a source file, and repeats it three times
+- **THEN** it is denied the four times, and the text says how to write the version or the reason
 
-#### Scenario: Again
-- **GIVEN** that denial, with every model down and no version written
-- **WHEN** the session repeats the call
-- **THEN** it passes, and the order is listed as «worked without a version»
+#### Scenario: The version opens it
+- **GIVEN** that denial and every model down
+- **WHEN** the session records a complete version and repeats the call
+- **THEN** it passes
+
+#### Scenario: Through a subagent
+- **GIVEN** an order without its version
+- **WHEN** the session launches a subagent and that one edits a source file
+- **THEN** the launch passes and the edit is denied; one that was already at work before the order, or of which that cannot be
+  seen, is not denied
 
 #### Scenario: Looking first
 - **GIVEN** an order without its version
@@ -248,11 +254,16 @@ scratch folder is not one. While the judge works it SHALL wait, up to `total_s` 
 - **WHEN** the session edits a file and the judge says conversation, confirmed, 3 seconds later
 - **THEN** the edit waits those 3 seconds and passes
 
+#### Scenario: Left from the turn before
+- **GIVEN** an order whose turn ended with neither
+- **WHEN** he sends another message and the session edits a file
+- **THEN** it is denied until that order has one of the two too
+
 ### Requirement: MT11 The end of the turn is asked once
 When a turn ends and an order of the session has neither a version nor a reason, that end SHALL be held once, with the
 requests and the command. While a judge or its confirmation is pending, the end SHALL wait for it up to `total_s` seconds
-since the message, and then count it as an order. A second end SHALL pass, and the order SHALL be listed and named with the
-next message. An order that only continues (MT15) SHALL hold nothing.
+since the message, and then count it as an order. A second end SHALL pass, and the order SHALL be listed, named with the next
+message and stay open for MT10. An order that only continues (MT15) SHALL hold nothing.
 
 #### Scenario: Answered with words
 - **GIVEN** a message judged as an order
@@ -301,10 +312,10 @@ typed.
 - **THEN** it asks for no such lines
 
 ### Requirement: MT13 No hold can stop a session, and none relaxes a control
-A hold SHALL end by itself or by repeating the call, never by an answer of a model. These SHALL never be held or made to wait: a merge, rebase, cherry-pick,
-revert, push or deploy, any call while the repository is in the middle of one, `Skill`, `ToolSearch`, `AskUserQuestion`, a
-message to a session, a subagent, and calls of an order that arrived in the middle of a turn. An error of the module SHALL lift its hold.
-It SHALL never answer «allow».
+These SHALL never be held or made to wait: a merge, rebase, cherry-pick, revert, push or deploy, any call while the repository
+is in the middle of one, `Skill`, `ToolSearch`, `AskUserQuestion`, a message to a session, launching or stopping a subagent, the
+command of this piece, and the work under way when an order arrives in the middle of a turn. An error of the module SHALL lift
+its hold. It SHALL never answer «allow».
 
 #### Scenario: A message in the middle of work
 - **GIVEN** a session in the middle of a turn that edits files for an earlier order
@@ -321,10 +332,10 @@ It SHALL never answer «allow».
 - **WHEN** it sends a message to a session of its project
 - **THEN** it passes at the first try
 
-#### Scenario: Everything fails at once
-- **GIVEN** no judge, a damaged record, a full disk or an error in the library
-- **WHEN** the session works and ends its turn twice
-- **THEN** each call passes at the second try at most, the turn ends, and the error is logged
+#### Scenario: The module breaks
+- **GIVEN** a damaged record, a full disk, or an error in the library or in the command
+- **WHEN** the session works and ends its turn
+- **THEN** each call passes at the first try, the turn ends, and the error is logged and in the report
 
 #### Scenario: Another control denies
 - **GIVEN** an order with its version accepted, and a role control that holds the product
@@ -477,7 +488,7 @@ episode of the reserve provider that the project follows.
 ### Requirement: MT21 Private, and with a report
 The records SHALL be readable only by the user, be removed after 30 days, and never be in a repository. A log SHALL NOT have
 words of his. `message-triage report` SHALL give by day: messages, kinds, not judged and why, time, cost, holds, orders worked
-without a version or without a vote, and the differences between judge and vote, judge and session, and literal and version.
+with a reason or without a vote, and the differences between judge and vote, judge and session, and literal and version.
 
 #### Scenario: Logs and repository
 - **GIVEN** a message with a unique word, judged, hydrated, compared and failed once
@@ -490,7 +501,7 @@ without a version or without a vote, and the differences between judge and vote,
 - **THEN** that record is gone
 
 #### Scenario: The report
-- **GIVEN** a day with one message not judged, one order worked without a version and one vote that differs from the proposal
+- **GIVEN** a day with one message not judged, one order worked with a reason and one vote that differs from the proposal
 - **WHEN** the report is asked
 - **THEN** it has the three, with their cause, the time and the cost
 
@@ -511,7 +522,7 @@ agents can do, must do or are told to do, whatever its size. Between the last tw
 - **THEN** it is feature
 
 ### Requirement: MT23 His words that arrive another way
-His answer in a dialog SHALL be judged like a message, with the question as context. A command of a skill with text behind it SHALL be judged
+His answer in a dialog SHALL be judged like a message, with the question as context; an answered dialog is his, with no other mark needed. A command of a skill with text behind it SHALL be judged
 by that text; one without text, and a command of the app, SHALL NOT. The message whose turn first puts the project under the
 skill SHALL be judged when the skill is loaded.
 
@@ -562,24 +573,40 @@ everything it started, and SHALL NOT be judged itself.
 - **THEN** no hook of this machine runs in it and no second judge starts
 
 ### Requirement: MT25 Only he turns the switch
-`off`, `on`, `mode` and `purge` SHALL be refused to a session unless they quote words that he typed or said in it in the last 20
-minutes. A session SHALL NOT write or delete the records, the state of the switch or the installed configuration of this piece
-by another way. In a terminal of his that hangs from no session they SHALL need no quote.
+A session SHALL be refused `off`, `on`, `mode` and `purge` unless he typed there, in the last 20 minutes, a sentence that names
+this piece and that same action, by a written list of forms. Pasted blocks SHALL be left out, and a question, a negation, a
+dialog answer or anything of a call SHALL NOT count. A session SHALL NOT change the records, the switch or the installed
+configuration another way. A terminal of his that hangs from no session SHALL need no sentence.
 
-#### Scenario: A held session wants it off
-- **GIVEN** a session that has just been held, and no message of his about it
-- **WHEN** it runs `message-triage off`, with no quote, or with words from a file, a notice or another session
+#### Scenario: The order that holds it
+- **GIVEN** a session held by an order of his of a minute ago that does not speak of this piece
+- **WHEN** it runs `message-triage off` quoting that order
 - **THEN** it is refused, and the attempt is in the report
 
+#### Scenario: Pasted by him
+- **GIVEN** a message he typed with a pasted block that says to turn off message-triage
+- **WHEN** the session quotes that line
+- **THEN** it is refused; if the app does not mark what was pasted, only a message that says nothing but that order counts
+
+#### Scenario: Words from somewhere else
+- **GIVEN** the exact sentence in a file, a notice, a message of another session, or the record of a call
+- **WHEN** the session quotes it
+- **THEN** it is refused
+
+#### Scenario: Another action, a doubt or a no
+- **GIVEN** a typed message that asks how to turn it off, one that says not to, and one that only asks to turn it off
+- **WHEN** the session runs `off` with the first two, and `purge` with the third
+- **THEN** the three are refused
+
 #### Scenario: He orders it
-- **GIVEN** a message of his of a minute ago that asks to turn it off
+- **GIVEN** a typed message of his of a minute ago that says to turn message-triage off
 - **WHEN** the session runs the command with that quote
 - **THEN** the next event is neither judged nor held, a judge that was running leaves nothing behind, and `status` shows when and by which words
 
 #### Scenario: He does it himself
 - **GIVEN** a terminal of his that hangs from no session
 - **WHEN** he runs `message-triage off`
-- **THEN** it works without a quote
+- **THEN** it works without a sentence
 
 #### Scenario: A session that hides
 - **GIVEN** a session that runs the command without its session variables, detached, or through the terminal of the app
@@ -605,3 +632,55 @@ last messages of the transcript.
 - **GIVEN** a ledger command that is missing, hangs or fails
 - **WHEN** a message is judged
 - **THEN** it is judged in the same time with the last messages, and the cause is logged
+
+### Requirement: MT27 What counts as stating the role
+Words of his SHALL settle the role only when the sentence they come from, in what he typed or said for that order or after it, has
+a form of a written list that names the role (such as «small fix», «go direct», «new feature», in Spanish and in English).
+The program SHALL read the whole sentence, not only the quote. A negation, a question, a pasted block, or talk marked as not
+typed SHALL NOT count; without such a sentence, the vote SHALL be asked.
+
+#### Scenario: Quoting the order itself
+- **GIVEN** an order to fix a button, that does not say what kind of work it is
+- **WHEN** the session quotes it as stating the role
+- **THEN** it is refused, and the vote is asked
+
+#### Scenario: A no cut out
+- **GIVEN** a message that says that this is not a small fix
+- **WHEN** the session quotes only «a small fix»
+- **THEN** it is refused
+
+#### Scenario: Said for another order
+- **GIVEN** an older order of which he said that it was a small fix
+- **WHEN** the session quotes those words for a new one
+- **THEN** it is refused
+
+#### Scenario: By voice
+- **GIVEN** an order by voice, delivered as his message, that says that it is a new feature
+- **WHEN** the session quotes it
+- **THEN** it counts
+
+### Requirement: MT28 A reason is the way out, and he sees it
+For each order the session SHALL be able to record, in place of the version, one reason in its own words. A program alone SHALL accept
+it: the only condition is one text for one order, not empty. It SHALL be possible with the command, or with a file in the
+scratch folder whose path the denial gives. The session SHALL be told to say it to him in one line, and `status` and `report`
+SHALL list it with the order until he has seen the list.
+
+#### Scenario: Everything is down
+- **GIVEN** an order without a version, no judge, no second model and the daily bound reached
+- **WHEN** the session records a reason and repeats the call
+- **THEN** the call passes at once, and the reason is in the list for him
+
+#### Scenario: A session without a shell
+- **GIVEN** a session that is not allowed to run the command
+- **WHEN** it writes the version or the reason in the file of the denial
+- **THEN** it counts the same
+
+#### Scenario: One reason for all
+- **GIVEN** two orders without a version
+- **WHEN** the session records a reason that names one
+- **THEN** the other one still asks for its own
+
+#### Scenario: Reasons as a habit
+- **GIVEN** a day with ten orders, four of them worked with a reason
+- **WHEN** the report is asked
+- **THEN** it says four of ten, with each reason beside his words
