@@ -605,3 +605,26 @@ review says of a stop.
   installed.
 - **G-81** stays closed: with every call failing, his newer order passes the hold (OL33, first scenario). Only a stop makes
   it wait, and that is his own word.
+
+## Twelfth review
+
+> **Date:** 2026-12-30. By an agent that wrote none of the text. Read: `git diff eb96ac73 0599d4f4` of this change. Counted
+> on this machine, by program: typed messages that are, whole, a short stop phrase (none of 2,890). No suite run.
+
+| ID | Closed | Where |
+|----|--------|-------|
+| G-82 | yes | OL35, OL33, D39; D33. No failure, place or hour lifts a stop, and the way out is a phrase of his by program |
+| G-83 | yes | OL35 «For everything», «The sentence that stops»; D37. What it does to a whole message is G-84 |
+| G-78, G-79, G-81 | still closed | OL15/D32; OL31 (both languages keep a value); OL33 first scenario |
+
+**A call that waits for a place** is never inside a hook (D38, the process apart; OL32), and ends with its job, that has a
+limit of time of its own. Not counted: D38 does not say that the time of the job runs while it waits, nor that the process
+gives up then.
+
+### Pending
+
+| ID | What | Where | What closes it |
+|----|------|-------|----------------|
+| G-84 | **His plainest stop order may never stop.** «Para todo», alone, is left to the reading (D37, OL35): the work goes on while it is read, and for good if it cannot be read. It is not acceptable. A false stop costs one phrase of his, and he is told; a missed one lets changes, pushes and deployments go on after he said to stop. A whole message has no other words that make «para» a preposition, and none of the 2,890 counted is one of these, so no false stop is known | D37, OL35, scenario «For everything» | As a whole message, by program and at once: «para todo», «para todo ya», «para», «para ya», «para todas las sesiones», «stop», besides the sentences of the list. Because these can answer a question («for everything»), the successful reading of that same message may lift this one stop when it says, with its words, that he did not order it; a failed one lifts nothing |
+
+Gaps pending after the twelfth review: 1 (G-84).
