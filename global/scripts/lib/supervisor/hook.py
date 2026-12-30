@@ -197,6 +197,9 @@ def _hook_decide(raw):
     where = (f'{owner.get("project")} (cerrojo {owner.get("key")}, fase {owner.get("phase") or "-"}, '
              f'ronda {owner.get("round")}')
     if event == 'PreToolUse':
+        if ask_gate.ask_gate_disabled():    # the switch frees the supervisor too, as in ask_gate_decide
+            ask_gate.ask_gate_log(session, 'allow-off', payload.get('tool_name'), 'kill switch, owner')
+            return ''
         # An owner the developer is driving in person (writing in it right now, or asking to be asked, or giving an
         # order another gate wants confirmed in a dialog) may ask exactly as a supervised session may
         # (present_verdict); otherwise every question is denied, and a plan or an offer card still waits for nobody.

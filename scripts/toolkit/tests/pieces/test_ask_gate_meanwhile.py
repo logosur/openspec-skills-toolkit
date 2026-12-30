@@ -68,6 +68,12 @@ class DeclarationTest(MeanwhileBase):
             with self.subTest(line=line):
                 self.assertUndeclared(self.asks(self.agent(1), line))
 
+    def test_a_mention_inside_a_sentence_is_no_line(self):
+        self.assertUndeclared(self.ask([self.typed(1.5)] + self.agent(1), tool_input=dialog(question='¿Azul? ' + WORK)))
+
+    def test_the_line_may_come_first(self):
+        self.assertIsNone(self.ask([self.typed(1.5)] + self.agent(1), tool_input=dialog(question=WORK + '\n\n¿Azul?')))
+
     def test_nothing_with_its_reason_passes(self):
         for line in (NOTHING, 'Meanwhile: nothing, because every open task needs the answer.',
                      '**Mientras tanto:** nada, porque no hay más trabajo.'):
@@ -102,6 +108,10 @@ class DeclarationTest(MeanwhileBase):
 class EvidenceTest(MeanwhileBase):
     def test_a_claim_with_nothing_launched_is_denied_once(self):
         self.assertUnlaunched(self.asks([], WORK))
+        self.assertIsNone(self.asks([], WORK))
+
+    def test_without_a_log_to_remember_it_the_claim_passes(self):
+        os.mkdir(os.path.join(self.gate_dir, 'decisions.log'))      # a log that cannot be written
         self.assertIsNone(self.asks([], WORK))
 
     def test_what_counts_as_running(self):
@@ -161,6 +171,13 @@ class RolesTest(MeanwhileBase):
         self.assertIsNone(self.asks([], WORK, session='cli-sup'))
         self.assertEqual(self.last_decision()[2], 'allow-present-owner')
 
+    def test_the_kill_switch_frees_the_supervisor_too(self):
+        self.supervise()
+        away = [self.typed(60)] + self.busy()
+        self.assertDenied(self.ask(away, session='cli-sup', tool_input=dialog()))
+        self.assertIsNone(self.ask(away, session='cli-sup', tool_input=dialog(), env={'ASK_GATE': 'off'}))
+        self.assertEqual(self.last_decision()[2], 'allow-off')
+
     def test_the_questions_session_needs_neither(self):
         self.supervise()
         with open(os.path.join(self.cli, 'cli-box.json'), 'w') as fh:
@@ -181,6 +198,19 @@ class DuplicateTest(MeanwhileBase):
                        tool_input=dialog(NOTHING, '¿Pinto la portada de azul?'))
         self.assertDenied(out)
         self.assertEqual(self.last_decision()[2], 'deny-duplicate')
+
+    def test_a_repeated_question_with_the_line_first_is_caught(self):
+        for asked in ('Mientras tanto:\n¿Pinto la portada de azul?', NOTHING + '\n¿Pinto la portada de azul?',
+                      NOTHING + ' ¿Pinto la portada de azul?'):
+            with self.subTest(asked):
+                self.assertDenied(self.ask(self.answered(asked) + [self.typed(1)], tool_input=dialog(question=asked)))
+                self.assertEqual(self.last_decision()[2], 'deny-duplicate')
+
+    def test_the_words_inside_a_sentence_do_not_make_a_new_question_look_answered(self):
+        text = '¿Qué hago con la portada? Mientras tanto: sigue la web. ¿La pinto de {} o la dejo como está ahora mismo?'
+        out = self.ask(self.answered(text.format('un azul muy oscuro')) + [self.typed(1)],
+                       tool_input=dialog(NOTHING, text.format('amarillo limón y con letras grandes')))
+        self.assertIsNone(out)
 
     def test_the_same_line_does_not_make_two_questions_look_alike(self):
         self.assertIsNone(self.ask(self.answered('¿Azul?\n\n' + NOTHING) + [self.typed(1)], tool_input=dialog(NOTHING, '¿Rojo?')))

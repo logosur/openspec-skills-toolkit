@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-30
 
-**APPLIED on the branch; not published, not installed.** Tasks 1 to 8 and 10 are done. Open: 9 (full suite in the
+**APPLIED on the branch; not published, not installed.** Tasks 1 to 8, 10 and 12 are done. Open: 9 (full suite in the
 cloud) and 11 (installation, personal versions and a check in a real session).
 
 ## Order for what is left

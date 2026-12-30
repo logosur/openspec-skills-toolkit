@@ -36,10 +36,18 @@ asked, when something he ordered there needs his yes, or for an early question o
 - **THEN** the other work was launched first, and only what he ordered waits for the answer
 
 ### Requirement: A dialog says what goes on while it waits
-The ask gate SHALL deny an `AskUserQuestion` it would otherwise allow when none of its questions carries a line
+The ask gate SHALL deny an `AskUserQuestion` it would otherwise allow when none of its questions carries, on a line of its own,
 `Mientras tanto: …` or `Meanwhile: …` that names work, or that says nothing goes on and gives a reason. The denial SHALL say
 to check that the question is his, to launch or finish independent work, and to repeat the question with the line. The
 questions session, the kill switch and a call without question text SHALL NOT be held. The gate SHALL fail open.
+
+#### Scenario: The words inside a sentence
+- **WHEN** a question says "¿Azul? Mientras tanto: sigue la web" on one line
+- **THEN** it is denied, because that is no line of its own
+
+#### Scenario: The kill switch and the supervisor
+- **WHEN** the ask gate is switched off and the supervisor asks
+- **THEN** the dialog opens, as in any other session
 
 #### Scenario: No line
 - **WHEN** a session he is typing in opens a dialog without the line
@@ -69,6 +77,10 @@ in the last two hours that has not ended, the gate SHALL deny the dialog once, a
 - **WHEN** the line says that work goes on and the session launched nothing
 - **THEN** the first dialog is denied and logged `deny-unlaunched`, and its retry opens
 
+#### Scenario: The log cannot be written
+- **WHEN** the same happens and the denial cannot be recorded
+- **THEN** the dialog opens, because the retry could not be told from the first time
+
 #### Scenario: An agent is running
 - **WHEN** the session launched an agent that has not reported its end
 - **THEN** the dialog opens
@@ -92,3 +104,7 @@ The line SHALL be ignored when a question is compared with the ones already answ
 #### Scenario: Two different questions with the same line
 - **WHEN** a short question was answered and a different one carries the same line
 - **THEN** the second is not denied as a duplicate
+
+#### Scenario: The same question with the line first
+- **WHEN** a question already answered is asked again, with the line before it
+- **THEN** it is denied as a duplicate
