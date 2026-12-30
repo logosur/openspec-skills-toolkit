@@ -112,8 +112,8 @@ renewed does not bring it back.
 the memory lasts. The table is one constant in `conditions.py`, not a key of the configuration: `queued_reannounce_min`
 stays about the queue.
 
-`HUNG`, `CLOSABLE`, `SUBAGENT_SILENT` and `NOWAKE` keep what they do. A panel decided it: the inventory of tasks replaces
-them, and polishing them would delay everybody. `ALLIDLE`, `CUT` and the verdicts keep their own rules.
+`HUNG`, `CLOSABLE`, `SUBAGENT_SILENT` and `NOWAKE` keep what they do: polishing them here would delay
+everybody. Which of them are retired, and when, is decided by the change on the inventory with its own evidence. `ALLIDLE`, `CUT` and the verdicts keep their own rules.
 
 ### D6. Pins before the knife
 `test_supervisor_watch_contract.py` runs the real command and looks at the exit code, the lines and the files. It is

@@ -20,9 +20,9 @@
 
 | Id | Requirement | Proof | Task | State |
 |---|---|---|---|---|
-| V-01 | Measured against a saved baseline | structure: each violation alone, and a clean tree; the two disguised handlers; the affected suite selects it | 1.1, 1.2 | first part done: 12 of 12 on 2026-12-30 |
-| V-02 | Every module states one job | structure: no job, two jobs | 1.2 | pending |
-| V-03 | An observer never acts; each state file has a single writer | structure: a signal, a lock write, a look; a second path, an only path | 1.2 | pending |
+| V-01 | Measured against a saved baseline | structure: each violation alone, and a clean tree; the two disguised handlers; the affected suite selects it | 1.1, 1.2 | done: 25 of 25 on 2026-12-30; each rule switched off turned a test red |
+| V-02 | Every module states one job | structure: no job, two jobs | 1.2 | done, same run |
+| V-03 | An observer never acts; each state file has a single writer | structure: a signal, a lock write, a look; a second path, an only path | 1.2 | done, same run |
 | V-04 | An exception that no longer applies fails | structure | 1.1 | done, same run |
 | V-05 | Recording never accepts worse by itself | structure | 1.1 | done, same run |
 | V-06 | A detector that fails never silences the others | contract: each row of the table made to raise, one at a time; one session among two; one condition among two; `SystemExit` | 3.3 | pending |

@@ -4,7 +4,7 @@
     python3 -m scripts.catalog.structure --record              save the improvements; refuses anything new or worse
     python3 -m scripts.catalog.structure --record --accept WHY save also what is new or worse, with its reason
 
-The validator runs the first form. Change `supervision-structure`, design D1 and D2.
+The validator runs the first form. Change `supervision-structure`, design D1, D2 and D9.
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import ast
 import json
 import re
 import sys
+from collections import Counter
 from pathlib import Path
 
 from .model import Report
@@ -24,7 +25,15 @@ SKIPPED = {'selftest'}   # a script of cases, not product code
 MAX_LINES = 60
 MAX_BRANCHES = 15
 BRANCHES = (ast.If, ast.For, ast.While, ast.ExceptHandler, ast.IfExp, ast.comprehension, ast.BoolOp)
-TRACES = ('log', 'Raise', 'traceback', 'stderr', 'fail_open')   # a handler with one of these leaves a trace
+BROAD = ('Exception', 'BaseException')
+TRACES = ('log', 'Raise', 'traceback', 'stderr', 'fail_open')   # a handler that names one of these leaves a trace
+# the modules that find out what is happening: each of their calls that acts is counted (design D9)
+OBSERVERS = ('watch', 'conditions', 'detectors', 'census', 'transcripts', 'human_turns', 'machine_queue', 'cloud',
+             'interrupted', 'verdicts', 'closable', 'questions_wake', 'askdue', 'backlog', 'waits', 'stalls', 'reviews',
+             'unshown', 'actions', 'rc', 'recycle')
+ACTING = ('notify', 'record_apierr_wake', 'adopt_one', 'beat_owner')
+ADMISSIONS = ('admit', 'admit_one')   # they spend unless asked to only look (`peek=True`)
+LOCK_OWNER = 'lock'   # the one module that writes a lock
 # question: (how its answer looks in the code, the module that answers it). A match anywhere else is counted.
 HOMES = {
     'every lock on disk': (r"'locks', '\*\.json'", 'lock_store'),
@@ -84,18 +93,110 @@ def cycle_imports(graph: dict[str, set[str]]) -> dict[str, int]:
     return {f'{a} -> {b}': 1 for a in graph for b in graph[a] if a in reached[b]}
 
 
+def name_of(node: ast.AST) -> str:
+    """The identifier a node names; for any other node its kind, so that a `raise` reads `Raise`."""
+    if isinstance(node, ast.Name):
+        return node.id
+    return node.attr if isinstance(node, ast.Attribute) else type(node).__name__
+
+
 def is_silent(handler: ast.ExceptHandler) -> bool:
-    broad = handler.type is None or isinstance(handler.type, ast.Name) and handler.type.id in ('Exception', 'BaseException')
-    body = ast.dump(ast.Module(handler.body, []))
-    return broad and not any(word in body for word in TRACES)
+    kinds = handler.type.elts if isinstance(handler.type, ast.Tuple) else [handler.type]
+    broad = any(kind is None or name_of(kind) in BROAD for kind in kinds)
+    names = {name_of(node) for statement in handler.body for node in ast.walk(statement)}
+    return broad and not any(f'_{trace}_' in f'_{name}_' for name in names for trace in TRACES)
+
+
+def has_one_job(tree: ast.Module) -> bool:
+    doc = ast.get_docstring(tree) or ''
+    if not doc.startswith('Job:'):
+        return False
+    sentence = re.split(r'\.(?=\s+[A-Z]|\s*$)|\n\n', doc[len('Job:'):])[0]
+    return bool(sentence.strip()) and not re.search(r'\band\b|;', sentence, re.IGNORECASE)
+
+
+def is_lock_store(node: ast.AST) -> bool:
+    return isinstance(node, ast.Call) and name_of(node.func) == 'Store'
+
+
+def lock_changes(tree: ast.AST) -> list[str]:
+    """`lock write` or `lock delete` for each such call on a lock store, however the module holds it."""
+    held = {'store', 'locked', 'st'}   # the names a store keeps when a function receives it
+    for node in ast.walk(tree):
+        if isinstance(node, ast.withitem) and is_lock_store(node.context_expr) and node.optional_vars:
+            held.add(name_of(node.optional_vars))
+        elif isinstance(node, ast.Assign) and is_lock_store(node.value):
+            held |= {name_of(target) for target in node.targets}
+    return [f'lock {node.func.attr}' for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+            and node.func.attr in ('write', 'delete') and (is_lock_store(node.func.value) or name_of(node.func.value) in held)]
+
+
+def only_looks(call: ast.Call) -> bool:
+    """Signal 0 asks whether a process exists; a peek asks what an admission would answer."""
+    if ast.unparse(call.func) in ('os.kill', 'os.killpg'):
+        return len(call.args) > 1 and isinstance(call.args[1], ast.Constant) and call.args[1].value == 0
+    return any(word.arg == 'peek' and isinstance(word.value, ast.Constant) and word.value.value is True
+               for word in call.keywords)
+
+
+def acting_calls(tree: ast.AST) -> list[str]:
+    """One name per call that stops a process, writes a lock, notifies a person or spends something."""
+    found = lock_changes(tree)
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        if ast.unparse(node.func) in ('os.kill', 'os.killpg'):
+            if not only_looks(node):
+                found.append(ast.unparse(node.func))
+        elif name_of(node.func) in ADMISSIONS:
+            if not only_looks(node):
+                found.append(name_of(node.func))
+        elif name_of(node.func) in ACTING:
+            found.append(name_of(node.func))
+    return found
+
+
+def state_names(tree: ast.Module) -> set[str]:
+    """The first name of every path the module joins onto the state folder, written there or in a module constant."""
+    constants = {name_of(target): node.value.value for node in tree.body
+                 if isinstance(node, ast.Assign) and isinstance(node.value, ast.Constant) for target in node.targets}
+    found = set()
+    for node in ast.walk(tree):
+        if (isinstance(node, ast.Call) and ast.unparse(node.func) == 'os.path.join' and len(node.args) > 1
+                and isinstance(node.args[0], ast.Call) and ast.unparse(node.args[0].func) in ('home', 'util.home')):
+            part = node.args[1]
+            first = part.value if isinstance(part, ast.Constant) else constants.get(name_of(part))
+            if isinstance(first, str):
+                found.add(first)
+    return found
+
+
+def single_writer(trees: dict[str, ast.Module]) -> dict[str, int]:
+    """`<state name>: <module>` for each builder of a name that has several, and each lock written away from its owner."""
+    builders: dict[str, list[str]] = {}
+    for module, tree in trees.items():
+        for name in state_names(tree):
+            builders.setdefault(name, []).append(module)
+    found = {f'{name}: {module}': 1 for name, modules in builders.items() if len(modules) > 1 for module in modules}
+    for module, tree in trees.items():
+        if module != LOCK_OWNER:
+            for change, count in Counter(lock_changes(tree)).items():
+                found[f'{change}: {module}'] = count
+    return found
 
 
 def measure(root: Path) -> dict[str, dict[str, int]]:
     texts = sources(root)
     trees = {name: ast.parse(text) for name, text in texts.items()}
-    modules = {name for name in trees if '/' not in name}
+    package = {name: tree for name, tree in trees.items() if '/' not in name}
+    modules = set(package)
     out = {'cycle': cycle_imports({name: sibling_imports(trees[name], modules) - {name} for name in modules}),
-           'lines': {}, 'branches': {}, 'silent-except': {}, 'second-home': {}}
+           'lines': {}, 'branches': {}, 'silent-except': {}, 'second-home': {}, 'single writer': single_writer(package),
+           'job': {name: 1 for name, tree in package.items()
+                   if not has_one_job(tree) and (name != '__init__' or texts[name].strip())},
+           'observer acts': {f'{name}: {call}': count for name in OBSERVERS if name in package
+                             for call, count in Counter(acting_calls(package[name])).items()}}
 
     def note(check: str, key: str, value: int, limit: int = 0) -> None:
         if value > limit:

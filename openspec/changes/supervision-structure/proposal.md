@@ -62,7 +62,8 @@ the structure check; the signal table of the supervision skill; behaviour contra
 **Excluded:**
 
 - `HUNG`, `NOWAKE`, `CLOSABLE` and `SUBAGENT_SILENT`: only isolated. What each one says and when does not change, so the first,
-  the third and the fourth stay muted when they already hold at the start. The inventory of tasks replaces them.
+  the third and the fourth stay muted when they already hold at the start. Whether any of them is retired is decided by the
+  change on the inventory.
 - What happened between two waits and is only a difference between two polls: a session that stopped at a permission
   prompt (`AWAITING`), that lost its process (`GONE`) or that crashed (`CRASH`). It is the inventory's as well.
 - Telling again a line that came out and that the supervisor never acted on. The place is ready (design, D4).

@@ -6,13 +6,16 @@ Run: python3 -m unittest scripts/toolkit/tests/test_structure_check.py
 import ast
 import contextlib
 import io
+import json
 import shutil
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from scripts.catalog import structure
 from scripts.catalog.model import Report
+from scripts.toolkit.tests.pieces.test_cloud_tests import load_module
 
 ROOT = Path(__file__).resolve().parents[3]
 LONG = '\n\ndef grown(x):\n' + '    x += 1\n' * 70 + '    return x\n'
@@ -52,6 +55,12 @@ class StructureCheckTests(unittest.TestCase):
         for start in starts:
             self.assertTrue(any(message.startswith(start) for message in found), (start, found))
 
+    def found_about(self, measure):
+        return [message for message in self.findings() if measure in message]
+
+    def module(self, name, doc):
+        (self.package / f'{name}.py').write_text(f'"""{doc}"""\n', encoding='utf-8')
+
     def test_the_saved_tree_passes(self):
         self.assertEqual(self.findings(), [])
 
@@ -74,6 +83,71 @@ class StructureCheckTests(unittest.TestCase):
     def test_a_question_answered_outside_its_home(self):
         self.append(self.package / 'fairness.py', '\n\ndef up(pid):\n    return pid_alive(pid)\n')
         self.assert_finds('worse: second-home is a pid alive: fairness (')
+
+    def test_handlers_that_only_look_careful(self):
+        def silent_in_watch():
+            return structure.measure(self.root)['silent-except']['watch']
+        before = silent_in_watch()
+        self.append(self.package / 'watch.py',
+                    '\n\ndef careful():\n    try:\n        pass\n    except (Exception, SystemExit):\n        pass\n'
+                    '    try:\n        pass\n    except Exception:\n        dialog = None\n')
+        self.assertEqual(silent_in_watch(), before + 2)
+        self.assert_finds(f'worse: silent-except watch ({before} -> {before + 2})')
+
+    def test_an_observer_that_stops_a_process(self):
+        self.append(self.package / 'watch.py',
+                    '\n\ndef stop(pid, how):\n    os.kill(pid, 15)\n    os.killpg(pid, how)\n')
+        self.assert_finds('worse: observer acts watch: os.kill (new, 1)',
+                          'worse: observer acts watch: os.killpg (new, 1)')
+
+    def test_an_observer_that_writes_a_lock(self):
+        self.append(self.package / 'watch.py',
+                    '\n\ndef take(key, owner):\n    with lock_mod.Store() as held:\n        held.write(key, owner)\n'
+                    '\n\ndef drop(store, key):\n    store.delete(key)\n')
+        self.assert_finds('worse: observer acts watch: lock write (new, 1)',
+                          'worse: observer acts watch: lock delete (new, 1)',
+                          'worse: single writer lock write: watch (new, 1)',
+                          'worse: single writer lock delete: watch (new, 1)')
+
+    def test_looking_is_not_acting(self):
+        self.append(self.package / 'watch.py',
+                    '\n\ndef look(pid, fh):\n    os.kill(pid, 0)\n    os.killpg(pid, 0)\n'
+                    "    resume_admit.admit_one('a', pid, peek=True)\n    resume_admit.admit('a', [pid], peek=True)\n"
+                    '    fh.write(pid)\n')
+        self.assertEqual(self.found_about('observer acts'), [])
+        self.assertEqual(self.found_about('lock write'), [])
+
+    def test_a_second_module_that_builds_the_path_of_a_state_file(self):
+        self.append(self.package / 'watch.py',
+                    "\n\ndef theirs():\n    return os.path.join(util.home(), 'queue', 'x')\n")
+        self.assert_finds('worse: single writer queue: fairness (new, 1)',
+                          'worse: single writer queue: watch (new, 1)')
+
+    def test_a_path_named_by_a_module_constant_is_the_same_path(self):
+        self.append(self.package / 'watch.py',
+                    "\nFOLDER = 'queue'\n\n\ndef theirs():\n    return os.path.join(util.home(), FOLDER)\n")
+        self.assert_finds('worse: single writer queue: watch (new, 1)')
+
+    def test_a_state_file_with_one_owner(self):
+        self.append(self.package / 'fairness.py',
+                    "\n\ndef mine():\n    return os.path.join(util.home(), 'mine.json')\n")
+        self.assertEqual(self.findings(), [])
+
+    def test_a_new_module_without_its_job(self):
+        self.module('fresh', 'Reads the queue.')
+        self.assert_finds('worse: job fresh (new, 1)')
+
+    def test_two_jobs_in_one_sentence(self):
+        self.module('joined', 'Job: reads the queue and tells the supervisor.')
+        self.module('listed', 'Job: reads the queue; tells the supervisor.')
+        self.module('wrapped', 'Job: reads the queue, e.g. the one of jobs\nand tells the supervisor.')
+        self.assert_finds('worse: job joined (new, 1)', 'worse: job listed (new, 1)', 'worse: job wrapped (new, 1)')
+
+    def test_one_job_said_in_one_sentence(self):
+        self.module('single', 'Job: says which commands of the queue stand.\n\nMore about it; and then some.')
+        self.module('followed', 'Job: reads the queue. It is read and never written; see the lock.')
+        (self.package / '__init__.py').write_text('', encoding='utf-8')
+        self.assertEqual(self.findings(), [])
 
     def test_a_known_exception_one_line_longer(self):
         path = self.package / 'fairness.py'
@@ -119,6 +193,19 @@ class StructureCheckTests(unittest.TestCase):
         self.assertEqual(self.findings(), [])
 
 
+class AffectedSuiteTests(unittest.TestCase):
+    def test_a_change_of_the_package_alone_runs_this_file(self):
+        cloud_tests = load_module('cloud_tests_for_structure')
+        recipe = json.loads((ROOT / '.claude/cloud-tests.json').read_text(encoding='utf-8'))
+        # a module no test names, so that only the recipe itself can bring this file in
+        changed = [f'{structure.PACKAGE}/not_yet_written.py']
+        with mock.patch.object(cloud_tests, 'changed_paths', return_value=changed):
+            selection = cloud_tests.select_affected(str(ROOT), recipe, base='HEAD')
+        self.assertEqual(selection['scope'], 'affected', selection['reasons'])
+        here = Path(__file__).resolve().relative_to(ROOT).as_posix()
+        self.assertTrue(any(here in step.split() for step in selection['steps']), selection['steps'])
+
+
 class MeasureTests(unittest.TestCase):
     def test_what_counts_as_silent(self):
         def silent(body, kind='Exception'):
@@ -129,6 +216,26 @@ class MeasureTests(unittest.TestCase):
         self.assertFalse(silent('hook_log("f", "x")'))
         self.assertFalse(silent('raise'))
         self.assertFalse(silent('pass', 'OSError'))
+        self.assertTrue(silent('pass', '(Exception, SystemExit)'))
+        self.assertTrue(silent('pass', '(OSError, BaseException)'))
+        self.assertFalse(silent('pass', '(OSError, ValueError)'))
+        for body in ('dialog = None', 'catalog(logging)', "note = 'see the log'"):
+            self.assertTrue(silent(body), body)
+        for body in ('log(x)', 'util.hook_log("f", "x")', 'fail_open()', 'traceback.print_exc()',
+                     'print(x, file=sys.stderr)'):
+            self.assertFalse(silent(body), body)
+
+    def test_each_kind_of_acting_call(self):
+        code = ('providers.notify(t, x)\nwake_budget.admit_one(a, b)\nadmit(rows, peek=False)\n'
+                'revival.record_apierr_wake(c, d)\nreports.adopt_one(o)\nlock_mod.beat_owner(p, o)\n'
+                'lock_mod.Store().write(k, o)\n')
+        self.assertEqual(sorted(structure.acting_calls(ast.parse(code))),
+                         ['admit', 'admit_one', 'adopt_one', 'beat_owner', 'lock write', 'notify', 'record_apierr_wake'])
+
+    def test_the_module_of_the_locks_may_write_them(self):
+        code = 'with Store() as store:\n    store.write(k, o)\n    store.delete(k)\n'
+        trees = {name: ast.parse(code) for name in ('lock', 'other')}
+        self.assertEqual(structure.single_writer(trees), {'lock write: other': 1, 'lock delete: other': 1})
 
 
 if __name__ == '__main__':
