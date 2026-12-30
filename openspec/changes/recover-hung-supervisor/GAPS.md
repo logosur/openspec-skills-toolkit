@@ -164,6 +164,17 @@ Judged and not counted:
 - D12.15 in part and task 0.4: sound. Where nothing is stopped he is still told.
 - `replaced`: sound. Acceptance criterion 4 and D12.7 still promise minute 60, and D6 now gives 67 if a whole pass of the timer is lost: say so in both.
 
+## Eighth review (`1c8771ab..b3f90cf3`)
+
+Narrow: G-35 only. **G-35 is closed.** The values that count and the turns that can reach an open session are named. FACT, read again on this
+machine: of the free-text `sdk` turns after an answer, the only one in a session that the application has a record of is of `sdk-cli`; and the
+process of a session of the application hangs from it with one in between (A27). Nothing closed before is open again. T 0.5 and P-08 prove
+line 1 before any stop.
+
+Note, not counted, for T 0.5: line 1 also asks that the `entrypoint` is not `cli`, and that value is inherited and can be set (A26). A program
+started inside a terminal session, or one that sets it, would pass as a person. It takes a program that resumes that very conversation on purpose
+or from a terminal session. Closer: a person at a terminal is `cli`, with a controlling terminal and no other CLI above it.
+
 ## Useful casuistics
 
 Cases that a test should reproduce before the provoked failure:
@@ -254,4 +265,4 @@ The count stays at one until the reviewer has read this.
 
 ## Pending count
 
-gaps_pending: 1
+gaps_pending: 0
