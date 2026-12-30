@@ -958,29 +958,72 @@ the age and SHALL NOT count as a try. A cause that is not known SHALL count.
 
 ### Requirement: R16 It records before it speaks
 
-Until the check of R16b passes, this change SHALL only record. Each notice and refusal it would give SHALL go, with its minute, to a file of its
-own, with what was seen (counter, new lines, processes, state of the job) and how the task ended. It SHALL tell nobody, refuse nothing and hold
-no turn, and every control that exists without it SHALL work as before. A review it would ask for SHALL count as answered, and time as given,
-wherever R5 and R6b would accept it.
+Until the check of R16b passes, what R16a does not name SHALL only be recorded: each notice and refusal, with its minute, in a file of its own,
+with what was seen (counter, new lines, processes, state of the job) and how the task ended. For those it SHALL tell nobody, refuse nothing and
+hold no turn. Every control that exists without this change SHALL work as before. A review it would ask for SHALL count as answered, and time as
+given, wherever R5 and R6b would accept it.
 
-#### Scenario: R16.1 A hung command, in silence
+#### Scenario: R16.1 A hung command, below the most
 
-- **GIVEN** a command that hangs for 60 minutes, whose session approves it every time it is asked
-- **WHEN** the change only records
-- **THEN** its file has the notice of minute 30 with what was seen, and the session and the supervisor get exactly what they get without the change
+- **GIVEN** a command that hangs for 110 minutes, whose session approves it every time it is asked
+- **WHEN** the check has not passed
+- **THEN** the file has the notice of minute 30 and those after it, with what was seen, and the session and the supervisor get exactly what they get without the change
 
 #### Scenario: R16.2 The file cannot be written
 
 - **GIVEN** a disk that refuses the file
 - **WHEN** the watchers look
-- **THEN** the controls that existed work as before, and that day does not count as measured
+- **THEN** the controls that existed and the notices of R16a work as before, and that day does not count as measured
+
+### Requirement: R16a What is told from the first day
+
+Each notice SHALL have one class. The certain ones, with what answers and closes them (R5 to R7e, R9 to R9c), SHALL work from installation, whatever
+the check says.
+
+| Notice | Class |
+|---|---|
+| an end nobody saw, a task cut with its session, a failed helper (R1c, R7c) | certain |
+| a wait for a job that finished or does not exist (R2e) | certain |
+| work older than `task_max_min`; a service, `service_max_min` | certain |
+| a look that fails (R13) | certain |
+| any other | recorded |
+
+#### Scenario: R16.8 Ends without a result
+
+- **GIVEN** a command whose process is gone without a notice nor a record, one cut with its session, and a helper that ended with an error of the provider
+- **WHEN** the check has not passed
+- **THEN** their session and their supervisor are told of the three, as with the check passed, and closing them asks for what R7b to R7e ask
+
+#### Scenario: R16.9 A wait for nothing
+
+- **GIVEN** the two waits of R2.16
+- **WHEN** the check has not passed and 30 minutes pass
+- **THEN** the supervisor is told of the two
+
+#### Scenario: R16.10 Hours of approvals
+
+- **GIVEN** a command, a job in a queue that moves and a test, each for 225 minutes, whose session approves every review; and a server for 250
+- **WHEN** the check has not passed
+- **THEN** the supervisor hears of the job at 120, of the command and of the test at 130 and of the server at 250, and every 15 minutes after; its session cannot approve them any more
+
+#### Scenario: R16.11 The look fails
+
+- **GIVEN** a session that cannot be looked at in two polls
+- **WHEN** the check has not passed
+- **THEN** the supervisor gets the line with the error
+
+#### Scenario: R16.12 What only looks old
+
+- **GIVEN** a chain of waits that adds up to 150 minutes (R1d) and a loose process of 16 hours
+- **WHEN** the check has not passed
+- **THEN** both are only recorded
 
 ### Requirement: R16b The records switch it on
 
 `supervisor-lock limits-check` SHALL exit 0 only when the records of this version of the rule cover `limits_days_min` measured days and
 `limits_tasks_min` ended tasks, hold at its minute the notice of every hang provoked for it, and are under every ceiling of design D15. Otherwise it
 SHALL fail and say what is missing or over. Notices SHALL be on only after it passed for that version; a setting alone SHALL NOT switch them on, and
-the check and the list of tasks SHALL say that it only records.
+the check and the list of tasks SHALL say which are only recorded.
 
 #### Scenario: R16.3 Too few records
 
@@ -992,12 +1035,12 @@ the check and the list of tasks SHALL say that it only records.
 
 - **GIVEN** enough records, with one task over the 5 % or one line over the 8
 - **WHEN** the check runs
-- **THEN** it fails with the figure, the ceiling and the tasks that count, nothing is switched on, and the records are kept
+- **THEN** it fails with the figure, the ceiling and the tasks that count, nothing is switched on, the records are kept, and the notices of R16a go on
 
 #### Scenario: R16.5 A setting alone
 
 - **GIVEN** the setting that asks for notices, without a check that passed, or with one of another version of the rule
-- **WHEN** the watchers look at a hung command
+- **WHEN** the watchers look at a command that has hung for 40 minutes
 - **THEN** it is only recorded, and the list of tasks says so
 
 #### Scenario: R16.6 A rule that never speaks
@@ -1011,3 +1054,22 @@ the check and the list of tasks SHALL say that it only records.
 - **GIVEN** enough records, under every ceiling, with the notice of every provoked hang
 - **WHEN** the check runs, and then a command hangs
 - **THEN** it exits 0, and the session and the supervisor are told at their minutes
+
+### Requirement: R16c A certain notice that proves false
+
+A certain notice SHALL be recorded as the others are, with what was read. It SHALL be marked false when a later look, or the record of the task, shows
+that what it said was not so: the end was seen, the job was alive, the age was less, or the look worked. A healthy task that is past the most SHALL
+NOT make it false. Each false one is a defect of the program: `limits-check` SHALL count them, show both facts and fail, and the notices of R16a SHALL
+go on.
+
+#### Scenario: R16.13 The end was seen later
+
+- **GIVEN** a command told as an end nobody saw, whose notice, dated before that, is read afterwards
+- **WHEN** the check runs, with everything else in order
+- **THEN** it fails, counts one false certain notice and shows what was read each time, and another end that nobody saw is still told
+
+#### Scenario: R16.14 Healthy and very long
+
+- **GIVEN** a build that advances and is told at 130
+- **WHEN** it ends with 0 at 150
+- **THEN** it is counted as a line about healthy work, and not as a false one

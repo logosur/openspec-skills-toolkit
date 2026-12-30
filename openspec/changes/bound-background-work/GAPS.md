@@ -276,3 +276,11 @@ queued work (R3, R8, R8b), loose processes (R0d), the third try (R15). "No outpu
 no requirement uses it: a healthy wait looks the same, and R4b gives processor time no weight.
 
 Pending of this round: 1.
+
+### Where it is now
+
+Written by the author of the amendment, and not closed until somebody else has read it.
+
+| ID | Requirement | Scenario that can fail | Left as a limit |
+|---|---|---|---|
+| V-01 | R16a (the table of classes), R16 (the rest is recorded), R16c (a certain one that proves false), design D9.15 and D15 | R16.1, R16.8 to R16.14 | below 120 minutes, what hangs with its process alive waits for the check. The yes of the owner to the contracts is needed before installing |

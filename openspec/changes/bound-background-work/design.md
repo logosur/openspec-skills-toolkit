@@ -171,7 +171,8 @@ arrives as an argument, so the import cycle of the package does not grow. The in
 13. **A wait for a run of another place** (the service of the runs itself, or a program that the queue and the cloud do not know) has no record to look at:
     it is a command like any other, told at 30, whatever limit it declares.
 14. **Two quiet commands in a row of the same program**, healthy both, add their minutes: the second may be asked about early.
-15. **Until the check of R16b passes, nothing here protects anybody.** It only records (D15).
+15. **Until the check of R16b passes, only the certain notices protect** (R16a, D15). Work that hangs and leaves its process alive is told to its supervisor
+    at 130 minutes and not at 30; in between, only the controls of today look at it. The order asks for 30, so it is not met until the check passes.
 
 ## D10. The border with the inventory
 
@@ -301,18 +302,24 @@ ten; at most 5 % of the `correcto` of helpers that ended well refused; no line a
 hand on purpose, and are never raised to pass.
 
 The old records cannot say whether they are met: what those commands printed is gone, so no replay of them sees a counter. The first delivery
-therefore installs in a mode that only records (R16), and the ceilings are measured on what it writes:
+therefore installs with two classes of notices (R16, R16a). The certain ones say something that the program reads and that is true whatever the work printed,
+so they speak from the first day. The others only go to a file, and the ceilings are measured on it:
 
 | Matter | Decision |
 |---|---|
-| Mode | `limits_mode`: `record` by default, `on` only counts with a check that passed for the same version of the rule |
+| Mode | `limits_mode`, for the class that is recorded: `record` by default, `on` only counts with a check that passed for the same version of the rule |
 | How much | `limits_days_min` 7 days in which every look could be written; `limits_tasks_min` 1,000 ended tasks. In the 14 days there were some 2,280 a week, 436 of them longer than 30 minutes and well ended |
 | File | in the folder of the state of the supervision, one a day, kept 30 days or until the check passes. Numbers, kinds, states and identifiers of tasks; no line of an output, no command |
 | Provoked hangs | one that stops, one that loops and one that waits for ever, at least, each in a trial project, named to the check with `--provoked <task>`. Without the three it fails: a rule that says nothing would be under any ceiling |
-| Meanwhile | `TASKREVIEW`, `REVIEWLATE`, `QUEUESTALL`, `queue-exit` and `review` work as they do without this change; what R5 to R9 and the delta of the queue would refuse or retire is only written. The three contracts of D14 do not change until the switch |
+| Certain: the age | the tries that were seen cut, and nothing that R1d passes on. For a test, only the time executed. For queued work, from when it was asked for: told at 120 (R8b), and `QUEUESTALL` at 60 as always. What listens on a port is a service, declared or not. Loose processes have no certain age |
+| Certain: the ends | of R1c, only its first clause. A helper that closed and left a command running (R7.13) and what the owner stopped (R7.6) are recorded: either may be meant |
+| Certain: how many | of 6,539 commands that ended with 0 in 14 days, 53 passed 120 minutes and 9 passed 240 (the review): some 4 a day in all the projects. Their lines count in the ceiling of 8 |
+| Certain: false ones | a defect, with its evidence (R16c). None is accepted, and there is no ceiling for them |
+| Meanwhile, the others | `TASKREVIEW`, `REVIEWLATE`, `QUEUESTALL`, `queue-exit` and `review` work as they do without this change; what R5 to R9 and the delta of the queue would refuse or retire is only written, except for a task with a certain notice. One past the most may be named by `REVIEWLATE` and by `TASKOVERDUE` |
+| Contracts | the certain notice of work past the most already breaks two statements of today: that the supervisor hears nothing while the session attends, and that a test is exempt. The yes of the owner to D14 is needed **before installing**, not at the switch |
 | If it fails | the rule goes back to the specification with those records as the proof |
 | A new version | when what is told changes, the number of the rule changes, and it records again before it speaks |
 
 What it cannot measure: notices that come because a session did not answer. While it records, nobody is asked at the new minutes, so each review counts as
-answered. Those notices are true ones, but they add lines; the same check goes on reading the records once it speaks, and shows them apart. The project
-stays with the controls of today, which are known to be weak, until the check passes.
+answered. Those notices are true ones, but they add lines; the same check goes on reading the records once it speaks, and shows them apart. Below
+the most, the project stays with the controls of today, which are known to be weak, until the check passes.

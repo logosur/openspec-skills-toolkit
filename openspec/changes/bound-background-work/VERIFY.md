@@ -2,7 +2,7 @@
 
 State is `pending` until the proof exists and has been run on the code that is delivered. A simulated clock proves the logic; it does
 not prove the orders: those need the last table. The ceilings of healthy work are never raised to pass: above them, back to the specification.
-While the check has not passed the change is installed only to record, and no order is met by it.
+While the check has not passed only the certain notices are told (R16a), and the order of 30 minutes is not met.
 
 ## Requirements
 
@@ -59,7 +59,9 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R15 | R1.4, R15.1 | pending; R15.1 second delivery |
 | R15b | R15.2 | pending |
 | R16 | R16.1, R16.2 | pending |
+| R16a | R16.8, R16.9, R16.10, R16.11, R16.12 | pending |
 | R16b | R16.3, R16.4, R16.5, R16.6, R16.7 | pending |
+| R16c | R16.13, R16.14 | pending |
 | fairness | the scenarios of its delta, `test_supervisor_fairness` | pending |
 
 Combinations, generated: kind of task × state × answers so far × below or above each limit × who it belongs to, with the rules of the
@@ -71,7 +73,8 @@ orders as the judge and not the code. Impossible ones are listed with the reason
 |---|---|---|
 | Red before the code | output of the replays on `origin/main` | pending: the output of task 1, test by test. Of the first delivery only the counts were kept (78 run, 71 failed) |
 | Nothing hides | the attacks of the second round, and new ones, by somebody else | pending |
-| It only records until it is shown | `test_background_share` (R16, R16b), and on the machine: what sessions and supervisors get before and after installing it | pending |
+| Certain notices are told, the rest only recorded | `test_background_share` (R16 to R16c), and on the machine: what sessions and supervisors get before and after installing it | pending |
+| No certain notice is false | output of `limits-check`: how many there were, and 0 false; each false one is a defect with its evidence | pending: no records yet |
 | Healthy work is left in peace: tasks | output of `limits-check` on the records of 7 days of real use, 1,000 ended tasks or more: of those that ended with 0, **of any length**, at most 5 % told to a supervisor as hung | pending: no records yet. By hand, without the counters, at most 6.1 % |
 | Healthy work is left in peace: lines | the same output: lines about them for one project and day, at most 8 in nine days of ten | pending: no records yet. By hand, 18 |
 | Healthy work is left in peace: answers | the same output: at most 5 % of the `correcto` of helpers that ended well refused | pending: no records yet |
