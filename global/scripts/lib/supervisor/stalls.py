@@ -222,14 +222,14 @@ def meta_of(path):
     return hit[1], mtime
 
 
-def threads(row, now, cli_start=None):
+def threads(row, now, cli_start=None, silent_s=LIVE_FILE_S):
     """The live threads of a session: [{path, agent, title, scan}]. An agent the CLI marked finished, one whose last
     record closes its turn, and one that was writing before the CLI process started (it died with the old process) are out."""
     main, subs = transcripts.session_files(row.get('cli'), row.get('cwd'))
     out = []
     for path in subs + ([main] if main else []):
         mtime = util.file_mtime(path)
-        if not mtime or now - mtime > LIVE_FILE_S or (cli_start and mtime < cli_start):
+        if not mtime or now - mtime > silent_s or (cli_start and mtime < cli_start):
             continue
         meta = {}
         if path != main:
@@ -333,7 +333,11 @@ def cloud_runs(command, cwd):
     from . import projects
     if 'cloud-tests' not in command:
         return {}
-    ledger = util.read_json(os.path.join(waits.cloud_state_dir(), projects.resolve(cwd)['key'] + '.json'), {})
+    try:
+        key = projects.resolve(cwd)['key']
+    except SystemExit:                      # a folder without a repository has no runs of its own
+        return {}
+    ledger = util.read_json(os.path.join(waits.cloud_state_dir(), key + '.json'), {})
     runs = ledger.get('runs') if isinstance(ledger, dict) else None
     flying = {run: e['state'] for run, e in (runs if isinstance(runs, dict) else {}).items()
               if isinstance(e, dict) and e.get('state') in ('queued', 'sent')}

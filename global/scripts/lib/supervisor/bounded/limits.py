@@ -19,28 +19,37 @@ def usual_limit(found):
 
 
 def measure(found, start, now, mode, tested, advanced, loop=''):
-    """{mode, age, counted, limit, past, due, tries} of the try that started at `start` and has executed tests for
+    """{mode, age, counted, limit, past, due, owed, tries} of the try that started at `start` and has executed tests for
     `tested` seconds. `counted` is what the limit is compared with: for a running test only the time it executed, over
-    all its tries; for the rest the age without the tests that stayed within their own limit."""
+    all its tries; for the rest the age without the tests that stayed within their own limit. `owed` is the moment from
+    which the review has been owed: it follows from the age, not from who looked when."""
     before, clock = goals.earlier(found, start), found['clock']
     age = sum(c['seconds'] for c in before) + now - start
     executed = sum(c['tested'] for c in before) + tested
-    declared = clock.get('expect')
+    declared, expired = clock.get('expect'), None
     if mode == 'test':
         counted, limit = executed, usual_limit(found)
         # time declared for a test ends when nothing advanced for a whole common limit
-        if declared and now - max(advanced or 0, clock.get('expect_at', 0)) < cap(settings.TASK_HARD_LIMIT_MIN):
-            limit = max(limit, declared)
+        if declared:
+            silent = now - max(advanced or 0, clock.get('expect_at', 0)) - cap(settings.TASK_HARD_LIMIT_MIN)
+            if silent < 0:
+                limit = max(limit, declared)
+            else:
+                expired = silent
     else:
         counted = age - min(executed, usual_limit(found))
         limit = declared if mode == 'service' and declared else clock.get('limit') or cap(settings.TASK_HARD_LIMIT_MIN)
     past = counted >= limit or goals.too_many(found)
+    over = max(0, counted - limit) if past else 0
+    if expired is not None:                             # not owed before the declared time ended
+        over = min(over, expired)
     if past or mode == 'test' or (mode == 'service' and declared):
         due = past or bool(loop)
     else:
-        every = settings.TASK_RECHECK_MIN if clock.get('weak') else settings.TASK_REVIEW_MIN
-        due = counted - clock.get('since', 0) >= cap(every)
-    return {'mode': mode, 'age': age, 'counted': counted, 'limit': limit, 'past': past, 'due': due,
+        every = cap(settings.TASK_RECHECK_MIN if clock.get('weak') else settings.TASK_REVIEW_MIN)
+        due = counted - clock.get('since', 0) >= every
+        over = max(0, counted - clock.get('since', 0) - every)
+    return {'mode': mode, 'age': age, 'counted': counted, 'limit': limit, 'past': past, 'due': due, 'owed': now - over,
             'tries': goals.tries(found, start)}
 
 

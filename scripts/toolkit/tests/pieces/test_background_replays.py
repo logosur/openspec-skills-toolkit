@@ -640,7 +640,8 @@ class AnswerTest(ReplayBase):
             self.build(w, 72, stops)
             return w.told('session'), w.told('supervisor'), codes(w)
         self.assertEqual(self.replay(scenario, 999), ([30, 70], [], [0, 0]))
-        self.assertEqual(self.replay(scenario, 40), ([30, 70], [], [0, 2]))
+        # it stops at 45: at 70 its last progress is too old for a second extension
+        self.assertEqual(self.replay(scenario, 45), ([30, 70], [], [0, 2]))
 
     def test_r6_2_a_test_that_hung(self):
         def scenario(w):
@@ -949,6 +950,7 @@ class SupervisorLineTest(ReplayBase):
             w.run(30)
             w.now = w.case.now = w.start + 70 * 60
             if ends:
+                work.print('listo: informe escrito')   # ending with nothing new while owed would be a cut (R1c)
                 work.end(notify=True)
             return w.stop()
         self.assertIn('orden piece', self.replay(scenario, False))

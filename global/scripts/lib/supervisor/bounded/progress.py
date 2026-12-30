@@ -167,12 +167,14 @@ def ended(seen, name, args, started, item, at):
 
 
 def written(seen, mark, at):
-    """Something was written: the same result of an order may be news again, the same error is not."""
+    """Something was written. When it is new, the same result of an order may be news again; the same error is not."""
+    if not fresh(seen, 'written', mark):
+        return
     for order in seen.get('orders', {}).values():
         if not order[2]:
             order[1] = 0
     note_loop(seen)
-    if not seen.get('stuck') and fresh(seen, 'written', mark):
+    if not seen.get('stuck'):
         advance(seen, at, product=True)
 
 
@@ -197,5 +199,6 @@ def note_loop(seen, command=''):
     if not looping:
         seen.pop('stuck', None)
     elif command and not seen.get('stuck'):
-        what = 'el mismo error' if looping[0][2] else 'la misma orden, o casi'
-        seen['stuck'] = f'repite {looping[0][1]} veces {what} («{util.clip(command, 60)}»)'
+        times, shown = looping[0][1], util.clip(command, 60)
+        what = f'el mismo error {times} veces' if looping[0][2] else f'repite {times} veces la misma orden, o casi'
+        seen['stuck'] = f'posible bucle: {what} («{shown}»)'

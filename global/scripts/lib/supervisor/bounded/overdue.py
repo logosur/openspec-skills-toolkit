@@ -16,8 +16,9 @@ def due(found, past, case, now):
     """True when the next notice about this work is due: past its limit with the review owed for the grace, then every
     `task_review_min`. A case whose task is gone is told from the next step."""
     clock = found['clock']
+    open_ = case or past or clock.get('bad')
     if clock.get('told'):
-        return now - clock['told'] >= every()
+        return bool(open_) and now - clock['told'] >= every()
     grace = settings.TASK_REVIEW_GRACE_MIN * 60
     if case:
         if goals.too_many(found):
@@ -35,7 +36,7 @@ def line(session, row, items, now):
         clock.update(told=now, n=clock.get('n', 0) + 1)
         clock.pop('held', None)
         tries = f', {item["tries"]} intentos' if item['tries'] > 1 else ''
-        text = f'{item["name"]}: {util.span(item["age"])} de trabajo{tries}, aviso {clock["n"]}; {item["facts"]}.'
+        text = f'{item["name"]}: {int(item["age"] // 60)} min de trabajo{tries}, aviso {clock["n"]}; {item["facts"]}.'
         clock.update(session=session, line=f'TASKOVERDUE {row} {text}')
         told.append(text)
     return (f'TASKOVERDUE {row} {len(items)} tarea(s) por encima de su límite: {" ".join(told)} '
