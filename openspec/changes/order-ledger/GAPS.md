@@ -638,3 +638,26 @@ By the author of the amendment, on the commit of the review. Not reviewed.
   `test_the_answer_to_a_question_is_lifted_by_its_reading`.
 - **G-82** and **G-83** stay closed: no failed reading lifts any stop, and inside a longer message the rule is the same.
 - The note on the call that waits for a place is in D38: the time of the job runs meanwhile, and then it has failed.
+
+## Thirteenth review
+
+> **Date:** 2026-12-30. By an agent that wrote none of the text. Read: `git diff 201fc0ca 806e5f6d` of this change. The
+> tenth to the thirteenth reviews read each amendment, not the whole text again. No suite run.
+> **Verdict:** READY. Nothing from G-60 on is open. The look of task 10l in the application still comes before any code of
+> the readings, as the text says.
+
+| ID | Closed | Where |
+|----|--------|-------|
+| G-84 | yes | OL35 «Two words and nothing else», «It was the answer to a question»; D37 (`stop_messages`); D38 also says now when a waiting job fails |
+
+- **«Para» or «stop» alone stops all the work.** It follows his order: it is the plainest thing he can say, and «stop» as
+  what is being told was a reading of ours, not words of his (D17).
+- **A question mark does not exclude it.** A dictated message has its signs by chance. A false stop is lifted by its reading,
+  or by one phrase of his; a missed one is not undone after a push.
+- **The declared limit, not counted.** For the judged session to lift a stop, he has to answer it with one of those words, the
+  small model has to end well and say that there is no stop at all (a doubt keeps it), he is told, and «páralo todo» as a
+  sentence is never lifted by its own reading (D37). A reading that does not see the text of the session would not help: that
+  text is the question. A program can narrow it, if wanted: lift only «para todo» and «para todas las sesiones», the two
+  that can answer a question, and never the same stop said again after a lift.
+- Not counted: OL35 says «one made by a whole message» and D37 «only one made by `stop_messages`». A whole «páralo todo» is
+  both a whole message and a phrase of the list; the requirement should name `stop_messages`.
