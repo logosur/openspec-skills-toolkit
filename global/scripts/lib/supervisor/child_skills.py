@@ -298,6 +298,7 @@ def _note_load(session, cwd, name):
         _forget_old_projects()
 
 
+@_fails_open(None)                        # a damaged note of the project must not stop the message being judged
 def _renew(session, cwd):
     """A message of a session that brought a skill to its project: the project counts for 24 hours from now."""
     folder = _folder(session)
@@ -305,8 +306,10 @@ def _renew(session, cwd):
         return
     with open(os.path.join(folder, 'project')) as fh:
         key = fh.read().strip()
+    if not re.fullmatch(r'[0-9a-f]{16}', key):
+        raise ValueError(f'{session}/project does not name a project')
     names = loaded(session) & set(required(cwd))
-    if re.fullmatch(r'[0-9a-f]{16}', key) and names:
+    if names:
         _count(key, session, names)
 
 

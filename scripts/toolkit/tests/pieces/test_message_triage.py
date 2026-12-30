@@ -1518,6 +1518,35 @@ class Records(Turn):
         self.assertNotIn('zorblat', self.calls()[0]['stdin'])
 
 
+class SkillsUntouched(Base):
+    """SE4 of skill-every-session: this piece neither turns the skills control off nor changes what it says."""
+
+    def skills_gate(self, event, session, **payload):
+        done = subprocess.run([sys.executable, str(GLOBAL / 'hooks/supervised-skills-gate')], capture_output=True,
+                              text=True, timeout=60, env=self.env, input=json.dumps(dict(
+                                  {'hook_event_name': event, 'session_id': session, 'cwd': self.repo}, **payload)))
+        self.assertEqual((done.returncode, done.stderr), (0, ''))
+        return done.stdout
+
+    def test_the_skills_are_held_with_the_same_text_with_it_on_observing_off_or_left_out(self):
+        self.write(os.path.join(self.home, '.claude/skills/multiagente/SKILL.md'), '---\nname: multiagente\n---\n')
+        path = os.path.join(self.config, 'message-triage.json')
+        texts = []
+        for number, keys in enumerate(({'enabled': True, 'mode': 'act'}, {'enabled': True, 'mode': 'observe'},
+                                       {'enabled': False}, None)):
+            if keys is None:
+                os.unlink(path)
+            else:
+                self.settings(**keys)
+            session = f'cli-e{number}'
+            texts.append((self.skills_gate('UserPromptSubmit', session, prompt='arregla'),
+                          self.skills_gate('PreToolUse', session, tool_name='Edit', tool_input={})))
+        self.assertIn('multiagente', texts[0][0])
+        self.assertIn('"deny"', texts[0][1])
+        self.assertEqual(texts, [texts[0]] * 4)
+        self.assertFalse(os.path.exists(os.path.join(self.sup, 'hook-errors.log')))
+
+
 class TakenOut(unittest.TestCase):
     """MT17."""
 

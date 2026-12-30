@@ -203,3 +203,8 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_message_triage.py::Evaluation::test_labels_of_the_author_or_too_few_of_a_kind_are_refused
   - scripts/toolkit/tests/pieces/test_message_triage.py::Evaluation::test_his_real_messages_are_judged_and_stay_in_the_private_state
   - scripts/toolkit/tests/pieces/test_message_triage.py::Evaluation::test_it_stops_at_the_bound_of_the_day_and_does_not_pass
+- id: MT-SKILLS-UNTOUCHED
+  statement: "The piece neither turns off nor changes the control that asks each session of a project for its skills."
+  since: 6d169439 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage.py::SkillsUntouched::test_the_skills_are_held_with_the_same_text_with_it_on_observing_off_or_left_out

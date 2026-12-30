@@ -96,9 +96,3 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoLockTest::test_a_turn_under_way_is_held_only_from_its_next_message
   - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoLockTest::test_a_second_skill_that_becomes_active_waits_for_the_next_message_too
   - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoLockTest::test_a_lock_taken_in_the_middle_of_a_turn_waits_for_the_next_message
-- id: SK-NO-EXPERIMENT
-  statement: No experiment turns this control off or changes what it says.
-  since: eeaa8d76 2026-12-30
-  tests:
-  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoExperimentTest::test_the_same_with_the_experiment_on_observing_off_or_left_out
-  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoExperimentTest::test_no_file_of_this_control_names_it

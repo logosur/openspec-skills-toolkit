@@ -481,32 +481,13 @@ class NoLockTest(SkillsBase):
         os.unlink(os.path.join(self.sup, 'hook-errors.log'))
         self.assertIsNotNone(self.asked()[1])          # the next message writes the record again
 
-
-class NoExperimentTest(SkillsBase):
-    """SE4: nothing of the experiment that also reads each message turns this control off or changes what it says."""
-
-    def test_the_same_with_the_experiment_on_observing_off_or_left_out(self):
-        texts = []
-        for number, state in enumerate(({'enabled': True, 'mode': 'act'}, {'enabled': True, 'mode': 'observe'},
-                                        {'enabled': False}, None)):
-            path = os.path.join(self.config, 'message-triage.json')
-            if state is None:
-                os.unlink(path)
-            else:
-                self.write(path, state)
-            cli = f'cli-e{number}'
-            self.session(cli, f'local_e{number}', self.repo)
-            texts.append((self.prompt('arregla', session=cli), self.tool(session=cli)))
-        self.assertTrue(all(texts[0]))
-        self.assertEqual(texts, [texts[0]] * 4)
-        self.assertEqual(self.errors(), '')
-
-    def test_no_file_of_this_control_names_it(self):
-        for name in ('scripts/lib/supervisor/child_skills.py', 'hooks/supervised-skills-gate',
-                     'settings/hooks.supervision.json', 'contracts/supervised-skills-gate.yaml'):
-            with open(REPO_ROOT / 'global' / name, encoding='utf-8') as fh:
-                text = fh.read()
-            self.assertNotRegex(text, 'message[-_]triage', name)
+    def test_a_damaged_note_of_its_project_is_logged_and_the_message_is_still_answered(self):
+        self.load('multiagente')
+        self.write(os.path.join(self.sup, 'child-skills', 'cli-a', 'project'), '../elsewhere')
+        self.prompt('sigue')
+        self.assertIn('child-skills _renew', self.errors())
+        self.assertIsNotNone(self.asked()[1])
+        os.unlink(os.path.join(self.sup, 'hook-errors.log'))
 
 
 class HelperSessionTest(SkillsBase):

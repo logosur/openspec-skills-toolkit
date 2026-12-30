@@ -4,7 +4,7 @@
 #   global/settings/hooks.message-triage.json     global/contracts/message-triage-hook.yaml
 #   global/hooks/message-triage-hook              global/scripts/message-triage
 #   global/scripts/lib/message_triage/            scripts/toolkit/tests/pieces/test_message_triage.py
-#   scripts/toolkit/tests/fixtures/message_triage/
+#   scripts/toolkit/tests/fixtures/message_triage/ scripts/toolkit/behaviors/message-triage.yaml
 # Off and out of one machine: openspec/changes/message-triage/design.md, D14.
 name: message-triage
 summary: each message of the developer is told apart (talk or order), and an order is hydrated before the work (experimental, ships off)
