@@ -46,7 +46,7 @@ the limit of the inventory is a hung one. No expensive conversation is woken wit
 - **Whoever lost the post does not act for it.** A replaced supervisor, and a helper left behind by a recovery, keep their work
   and do not integrate, deploy or write to sessions.
 - **A cold supervisor stays asleep until the owner says yes.** A new hook blocks what would open a turn in it by itself, and its message delivers
-  what was blocked. Nothing is stopped on a machine where a probe has not shown that nothing gets round it.
+  what was blocked. Nothing is stopped where a probe has not shown, with the versions and the hook in use, that nothing gets round it.
 - **A switch of its own**, `recovery.mode`: `off`, `look` (shipped), `on`.
 
 **Second delivery**
@@ -94,6 +94,8 @@ The recovery kills no process; the relief ends only its own unit. No hook, permi
 3. A supervisor with a test, a merge or a deploy that works is not stopped.
 4. A recovery that fails, stays unknown or runs out of budget reaches the owner before minute 60.
 5. Everything that was running before the stop is accounted for after it.
-   No conversation over the threshold of the gate of costs woke without the owner's yes, neither by a message nor by itself.
+   No conversation over the threshold of the gate of costs woke without the owner's yes, neither by a message nor by itself. One exception is known and
+   declared: a machine so loaded that the hook does not end in 120 seconds. If it happens he is told, and nothing else is stopped.
+   What he typed in a stopped supervisor got in, whatever failed.
 6. Second delivery, on a throwaway project: with the application taken for missing, one relief moves its open order; when its supervisor
    returns it gets the post back, and at no moment did both act.

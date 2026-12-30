@@ -4,13 +4,15 @@ Each one ends with its own check. In brackets, the requirements. Tests first, se
 session, process, unit or project: everything goes through replaced readers and temporary folders.
 
 - [x] 0.1 Evidence of the application, proposal, design, specifications and plan of proof
-- [x] 0.2 Independent gap review, its 26 gaps closed in the text, and those of the second and third reviews corrected (`GAPS.md`)
+- [x] 0.2 Independent gap review, its 26 gaps closed in the text, and those of the later reviews corrected (`GAPS.md`)
 
 ## First delivery: the supervisor that hangs
 
 **For whoever writes it:** about one in six transcripts of the waking task has a reminder of the system before the tag, and the notices can have it
 too. So neither the tag of the task (3.4) nor the form of a notice (3.4b) can be asked to be at the start of the text: take the reminders out first
-(`human_turns.strip_reminders`) and look at the start of what is left. A tag quoted further down does not count. Each test has both forms.
+(`human_turns.strip_reminders`) and look at the start of what is left. A tag quoted further down does not count. Each test has both forms. Some events
+of the application are one reminder and nothing else: what is left is empty, and without the origin it counts as not typed. An image alone looks the
+same.
 
 - [ ] 1.1 Failing tests of `rules`: findings and their order, outcomes, budget, success, and the clock with its three periods and every offset (R1, R3, R5, R6)
 - [ ] 1.2 Failing tests of the attempt: a run that dies after each step, stop once, message owed and each thing that holds it, one held and another hung,
@@ -20,6 +22,8 @@ too. So neither the tag of the task (3.4) nor the form of a notice (3.4b) can be
 - [ ] 1.4 Failing tests of `admit --as-stopped`, and of the reader of stopped sessions after a stop, asked by each of its callers (R9, R10)
 - [ ] 1.5 Failing tests of the hold: each kind of prompt, with and without a reminder of the system before; warm and cold; error, slow disk; result of
   the probe (R11, R12)
+- [ ] 1.6 Failing tests of the way in: typed texts with each piece of the hold broken; release; one list of phrases and one figure, compared with those of
+  `project-pause` and of the gate (R11, R13)
 - [ ] 2.1 `recovery/rules.py`
 - [ ] 2.2 `recovery/facts.py`; the readers of `fallback-gate` loaded from its file, without editing it; `recycle.py` lists open git operations by checkout
 - [ ] 2.2b `resume-approval admit --as-stopped` (R9)
@@ -33,9 +37,11 @@ too. So neither the tag of the task (3.4) nor the form of a notice (3.4b) can be
 - [ ] 3.4 `lock.py`: `former` (P1); `recovery/post.py` and its call in `supervised-skills-gate`, the stop of the task included, its runs known by
   the tag and by the record, not by the folder; `stop_session` in the matcher
   of `global/settings/hooks.supervision.json` (P1, P2, P3, R2)
-- [ ] 3.4b Hook `recovery-hold` in two parts, the second with a limit of 30 seconds and the entry with 120, in
-  `global/settings/hooks.supervision.json` and its install step; the file of the hold in step 3; the kept notices in the message (R11)
-- [ ] 3.4c `recover --probe`, its result by machine and version, and the finding `unasked` in the timer (R12)
+- [ ] 3.4b Hook `recovery-hold` in two parts: the first tells what is typed and lets it pass before anything that can fail; the second with a limit of
+  30 seconds, the entry with 120; in `global/settings/hooks.supervision.json` and its install step; the file of the hold in step 3; the kept notices
+  in the message (R11)
+- [ ] 3.4c `recover --probe`, its result by machine, CLI, application and digest of the hook, read again at `--begin`; `unasked` in the timer (R12)
+- [ ] 3.4d `recover --release` (R13)
 - [ ] 3.5 Configuration `recovery` with its limits; shipped in `look` (R8)
 - [ ] 3.6 Text of the task `reanimar-supervisoras`, supervision skill, behaviour contracts, help of the command
 

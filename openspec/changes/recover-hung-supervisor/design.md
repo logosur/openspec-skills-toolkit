@@ -36,6 +36,7 @@ Read in the installed application (its code) and in the transcripts of one machi
 | A16 | FACT | The notice of a background command that ends passes `UserPromptSubmit`, and a hook can block it there. In eight days of transcripts, 40 were blocked in sessions at rest and no answer of the model followed any; 11 were blocked in the middle of a turn, which went on | the way to keep a cold conversation asleep (D22) |
 | A17 | FACT | A hook that passes its limit of time is cancelled and the prompt goes on. It happened 63 times in those days to hooks of that event, all with a limit of 10 seconds | the block needs an entry of its own, small and with a long limit (D22) |
 | A18 | UNKNOWN | Whether every way in which the application opens a turn passes that event | proven by a probe before any stop is allowed (D22) |
+| A19 | FACT | What the owner sends does not always open with a word: in ten days of transcripts there were pasted texts, commands and 26 messages with only an image. The transcript gives their origin; whether the event gives it to the hook is UNKNOWN | the rule of what is typed, and one more thing for the probe (D22) |
 
 ## Reuse
 
@@ -274,7 +275,7 @@ Checked first, as asked: no gate looks at it (E4). `beat` alone answers that the
 
 `recovery.mode`: `off`, `look` (shipped), `on`. `recovery.on` lists projects that act while the mode is `look`. `off` wins over the list. `look`
 examines, writes what it would have done and gives the task nothing. A project acts only if the inventory is `on` for it too, because until then
-nobody has proven its rows, and if the probe of D22 has passed on this machine; otherwise it is `look`, and `recover --list` says why. `off` begins
+nobody has proven its rows, and if the probe of D22 has passed with what is in use there; otherwise it is `look`, and `recover --list` says why. `off` begins
 nothing and ends what was begun.
 
 So the provoked failure is made with the throwaway project, and only that one, in both lists.
@@ -296,7 +297,7 @@ change sends messages to targets, and would send one without a stop.
    does not allow it (A8). He is told by minute 56.
 2. If the stop ends the process and the conversation is large, the message is an expensive wake. The gate of costs answers, with
    the rule that is in force (D20). If it says wait, he is asked at once, in the batch that exists for it. The same holds with the process alive
-   when the last answer of the model is an hour old: that supervisor stays at rest until he says yes, and he knows it by minute 56.
+   when the last answer of the model is `stale_after_min` old or more (60 as shipped): that supervisor stays at rest until he says yes, and he knows it by minute 56.
 3. The stop from the waking task has not been seen (A10). Until the provoked failure shows it, the switch stays in `look`.
 4. One that gives new orders without a product (`no-product`) is told to the owner and not stopped. One that repeats the same orders gives no step
    and is `quiet`.
@@ -308,8 +309,13 @@ change sends messages to targets, and would send one without a stop.
 9. Every notice to the owner is a notice of the desktop of this machine. Nothing here reaches him outside it: that needs an account or
    a channel that only he can give.
 10. Until `order-ledger` is there, a supervisor that comes back with nothing to do cannot be proven recovered, and the owner gets a notice he did not need.
-11. The recovery stops nothing on a machine where the probe of D22 has not passed with the version in use of the CLI. After an update it goes back to
-    `look` until somebody repeats it, and the owner is told.
+11. The recovery stops nothing where the probe of D22 has not passed for the CLI of that supervisor, the application and the hook as they are now.
+    After an update of any of them it goes back to `look` until somebody repeats it, and the owner is told. The same for a supervisor opened before
+    the hook was installed, until it is opened again.
+12. A machine so loaded that a line of shell does not end in 120 seconds lets the prompt go on (A17): a cold supervisor could then wake without his yes. No hook can
+    prevent it. It is seen, he is told what it cost, and nothing else is stopped (D22).
+13. If the event does not give the origin, a text of his that opens like a notice, or an image without a word, cannot be told from a notice and is blocked while the
+    supervisor is held and cold. The reason tells him to put a word before it, and with it passes.
 
 ## D13. Risks
 
@@ -317,6 +323,7 @@ change sends messages to targets, and would send one without a stop.
 |---|---|
 | A healthy supervisor is stopped | two looks; closed list; one turn is lost and no work; `look` first; every `false-stop` is told |
 | It stops and does not start again | the message is owed on disk, with a closed list of what holds it; the timer sees it, not only the task |
+| The hold leaves the owner out | what he types is let through before anything that can fail; `--release` needs neither the hook nor the model |
 | A cold conversation wakes by itself | D22: it is held before the stop; without a probe there is no stop; one that escapes turns the recovery off |
 | Many are stopped for one cause | `service-down`; one at a time |
 | The task calls the tools in the wrong order | each command prints only the next step; the stop is checked by a hook |
@@ -340,12 +347,14 @@ The gate of messages sees what is sent. A background command that ends sends not
 and, if the conversation is cold, an expensive one.
 
 **The hold.** Before the stop, step 3 writes a file of its own for that session: when the model answered last and when step 3 began. If it cannot be
-written, nothing is stopped. It is there until the model answers again; neither the switch nor the end of the attempt removes it. While it is there
-and the conversation is cold (60 minutes since that answer, not known, or its process gone), a hook of `UserPromptSubmit` decides:
+written, nothing is stopped. It is there until the model answers again or it is released; neither the switch nor the end of the attempt removes it.
+While it is there and the conversation is cold, a hook of `UserPromptSubmit` decides. **Cold** is what the gate of costs calls so: `stale_after_min`
+since that answer, not known, or its process gone. The figure is read from the configuration of the gate at each prompt, with the same loader and the
+same default; it is not written in the hook nor in the hold.
 
 | What arrives | What is done |
 |---|---|
-| what the owner typed | passes, as his order. The kept notices go with it as context |
+| what the owner typed, told as below | **always passes**, as his order, whatever else fails. The kept notices go with it as context, if they can be read |
 | a wake that the gate let go: its decision, not one that only looks, is later than step 3 and at most 5 minutes old | passes, one prompt for each decision |
 | anything else that nobody typed: the notice of a command, of a monitor or of a helper, a wake that the session set for itself, an event of the application, a message without that decision | blocked and kept |
 
@@ -353,25 +362,51 @@ and the conversation is cold (60 minutes since that answer, not known, or its pr
 - **What is kept:** kind, identifier, time, state, path of the output and the first 500 characters; 20 at most, and how many more. The message gives
   one line for each, and `recover --show` the rest. If it cannot be kept it is blocked all the same: step 2 has the list of what was running, and it
   is read again before the message.
-- **Typed or not** is told as `project-pause` does, by the origin and the form, after taking out the reminders of the system that may come first. A
-  text that opens with a tag or a marker nobody knows is not typed.
+- **Typed or not.** Before anything else, the origin, if the event gives it: `human` is typed and any other is not. Without it, how the text opens,
+  after taking out the reminders of the system that may come first:
+
+| Opens with | It is |
+|---|---|
+| a word, `/`, `!`, or a tag in which the application wraps what he sends: pasted text, a command, the view of an artifact | typed |
+| any other tag or marker, known or not; one of the fixed phrases with which the application opens its own texts, the same list as `project-pause` | not typed |
+| nothing: it was only reminders, or only an image | not typed |
+
+  The tags that wrap what he sends are a list of their own, and the probe tries each one. The reason of each block ends by saying that whoever wrote
+  it can put a word before it.
 - While the conversation is warm it blocks nothing: the turn is cheap, as today.
 - With the gate of costs turned off nobody has to say yes, and nothing is held.
-- It is one more hook, and it can only block. It has its own entry in the settings and does not load the supervision package. **It must not run out of
-  time, because then the prompt goes on (A17).** So it has two parts. The first is a line of shell: it looks whether there is a hold with the
-  identifier of this session, and without one it ends. With one, it starts the second part, which decides, with a limit of 30 seconds of its own. If
-  that part is late, fails or cannot start, the first one blocks. The limit of the entry is 120.
-- That block can also catch a text of the owner, once: the reason says that it was not read, and to send it again.
+- A message that left while the conversation was warm and arrives when it is cold has no decision: it is blocked, and the next run asks the gate and sends it again.
+- It is one more hook, and it can only block. It has its own entry in the settings and does not load the supervision package. **It must not run out of time,
+  because then the prompt goes on (A17).** So it has two parts:
+
+| Part | What it does | If it fails |
+|---|---|---|
+| First, in the shell | without a hold with the identifier of this session, it ends. With one, it says by itself if the text is typed, and lets it pass. It starts the second part for the rest | the entry has a limit of 120 seconds |
+| Second, with a limit of 30 seconds | is it cold, is there a granted wake; it keeps what it blocks. For a typed text it only adds the kept notices | what is not typed is blocked; what is typed has passed already |
+
+- **A way out that needs neither the hook nor the model:** `recover --release <session> --order "<his words>"` removes the hold, from any session in
+  which he wrote those words within `presence_min`. The reason of each block names it. The timer removes the hold of a session that has been archived
+  or deleted.
 
 **The probe.** `recover --probe` puts a hold on a throwaway session at rest, with an old last answer, and leads whoever does it through each way of
-opening a turn: a command that ends; a monitor that speaks; a helper that delivers; a notice that was waiting when the turn was cut; a wake that the
-session set for itself; an event of a pull request or of another session; a message; remote control; closing and opening the application with a notice
-waiting; a session whose process is gone; and the second part of the hook made late and made to fail. It passes if the transcript has no answer of the
-model, except after what the owner types and after a granted wake. The result is written with the machine and the version of the CLI, one line for
-each way.
+opening a turn: a command that ends; a monitor that speaks; a helper that delivers; a wake by a hook with `asyncRewake`; a notice that was waiting
+when the turn was cut; a wake that the session set for itself; an event of a pull request or of another session; a message; remote control; closing
+and opening the application with a notice waiting; and a session whose process is gone. All of them twice: with the second part working, and with it
+missing. It passes if the transcript has no answer of the model, except after what the owner types and after a granted wake. What the owner types
+passes in both: a word, a command, a pasted text, an image alone. It writes too whether the event gives the origin.
 
-**If a way skips the event, or is not proven:** the probe has failed. On that machine, with that version, nothing is stopped: the mode is `look`, whatever is
-configured, and the owner is told of each hung supervisor as today. It is not declared as a limit and accepted. Only the session of the probe is exempt.
+**What the result is worth for.** One line for each way, and with them:
+
+| Tied to | Read again at `--begin`, and not equal means not proven |
+|---|---|
+| the machine | |
+| the version of the CLI. Several run at once, so each one that runs on the machine needs its own result | the one of the process of that supervisor, by its record, and the one with which the application would open it again |
+| the version of the application | the installed one. If it was updated and not opened again since, it is not proven |
+| a digest of the hook, of what it loads and of its entry | the installed files, and the entry in the settings that this supervisor loads. An entry removed or changed, or hooks turned off there, void it |
+| the time when that entry was installed | the process of the supervisor has to have started later: whether an open session takes a new entry is not known |
+
+**If a way skips the event, or is not proven:** the probe has failed, and with it any stop that depends on it: the mode is `look`, whatever is configured, and
+the owner is told of each hung supervisor as today. It is not declared as a limit and accepted. Only the session of the probe is exempt.
 
 **If one appears later:** an answer of the model in a held session, cold, without the owner's text nor a granted wake, is `unasked`. The timer sees
 it, the owner is told at once with its tokens, the result of the probe is void and nothing else is stopped until it passes again. One way is known that no
@@ -513,8 +548,8 @@ At the send, and again at every new try, the question is the ordinary one:
 
 | Last answer of the model before the stop | Process | The message |
 |---|---|---|
-| less than 60 minutes ago | alive | goes: it is cheap |
-| 60 minutes ago or more, or not known | alive | as the gate says; with `WAIT` the attempt is `held`, he is asked at once, and it goes only with his yes |
+| less than `stale_after_min` (60) ago | alive | goes: it is cheap |
+| that or more, or not known | alive | as the gate says; with `WAIT` the attempt is `held`, he is asked at once, and it goes only with his yes |
 | any | gone | the same: as the gate says |
 
 `recover` only looks (`--peek`) and the gate of messages spends the approval, once, when the message goes.

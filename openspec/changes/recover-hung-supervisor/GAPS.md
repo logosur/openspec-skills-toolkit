@@ -156,6 +156,18 @@ The count stays at one until the reviewer has read this.
 | G-30 | CORRECTED | a hook of its own blocks every prompt that nobody typed while the session is held and cold, keeps it, and the message delivers it. A probe of each way of opening a turn comes before any stop: if one skips the event, or is not tried, nothing is stopped on that machine. The limit D12.11 is withdrawn. A16 to A18, D5, D10, D22, R11, R12, T 1.5, 3.4b, 3.4c, 6.2a, V-39 to V-41, P-08 |
 | tag | CORRECTED | the match takes the reminders out first and does not ask for the tag at the start of the raw text. Note in `tasks.md`, V-07 |
 
+## Answer of the author to the fourth review
+
+The count stays at three until the reviewer has read this.
+
+| ID | Status | Where |
+|----|--------|-------|
+| G-31 | CORRECTED | the result is worth only for the machine, each CLI that runs, the application and a digest of the hook with its entry; all read again at `--begin`. A supervisor older than the entry is not stopped. `asyncRewake` is in the list. D10, D12.11, D22, R12, T 3.4c, V-41, P-08 |
+| G-32 | CORRECTED | the first part tells what is typed and lets it pass before anything that can fail; `recover --release` ends the hold by his order. The rest that cannot be told apart, without the origin, is declared in D12.13. A19, D13, D22, R13, T 1.6, 3.4b, 3.4d, V-42 |
+| G-33 | CORRECTED | the hook reads `stale_after_min` as the gate does, at each prompt; D12.2 and D20 name the key too. D12.2, D20, D22, R11, V-39 |
+| residual | DECLARED | 120 seconds: D12.12 and the acceptance line of the proposal |
+| note | ADDED | a text that is only reminders is not typed, unless the origin says so, because an image alone looks the same: D22, `tasks.md`, V-39 |
+
 ## Pending count
 
 gaps_pending: 3

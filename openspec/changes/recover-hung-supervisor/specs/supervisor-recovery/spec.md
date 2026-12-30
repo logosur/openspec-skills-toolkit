@@ -368,7 +368,7 @@ reader that asks if a session is stopped. An error of the service SHALL NOT coun
 
 From before the stop until the model answers again, and while the conversation is cold, a prompt that nobody typed SHALL be blocked before it reaches
 the model, unless it is a wake that the gate of costs let go. What it said SHALL be kept and SHALL go with the held message. If the hold cannot be
-written, nothing SHALL be stopped.
+written, nothing SHALL be stopped. Cold SHALL be read from the figure of the gate of costs.
 
 #### Scenario: A command that ends after the stop
 
@@ -379,8 +379,8 @@ written, nothing SHALL be stopped.
 #### Scenario: What passes and what does not
 
 - **GIVEN** a held session, and one by one: a text of the owner; a wake let go by the gate 1 minute ago; a second prompt after it; the notice of a
-  command, of a monitor and of a helper; the same with a reminder of the system before; a text with a marker nobody knows; a notice when he has said
-  yes and the message has not gone
+  command, of a monitor and of a helper; the same with a reminder of the system before; a reminder and nothing else; a text with a marker nobody
+  knows; a notice when he has said yes and the message has not gone
 - **WHEN** each one arrives
 - **THEN** the first two pass, the first with the kept notices; the others are blocked and kept
 
@@ -398,29 +398,85 @@ written, nothing SHALL be stopped.
 
 #### Scenario: The hook is late or fails
 
-- **GIVEN** a held session and one that is not, and a decision that takes more than its limit, fails or cannot start
+- **GIVEN** a held session and one that is not, and a second part of the hook that takes more than its limit, fails or is missing
 - **WHEN** a notice arrives at each one
 - **THEN** in the held one it is blocked before the limit of the entry; in the other it passes as today
+
+#### Scenario: The gate changes its figure
+
+- **GIVEN** a held session whose last answer is 45 minutes old, and `stale_after_min` changed to 30 and to 90 after the stop, or not readable
+- **WHEN** a notice arrives, and the message of the recovery is sent
+- **THEN** the hook and the gate agree in the three cases; with 30 the notice is blocked and the message asks, with 90 and with the default both pass
+
+#### Scenario: It became cold on the way
+
+- **GIVEN** a message sent while warm that arrives when it is cold
+- **WHEN** it is blocked and the task runs again
+- **THEN** the gate is asked, and it goes as it says
 
 #### Scenario: The switch is turned off meanwhile
 
 - **GIVEN** a held session and `recovery.mode` changed to `off`
 - **WHEN** a notice arrives
-- **THEN** it is blocked, until the model answers with his yes or after what he types
+- **THEN** it is blocked, until the model answers with his yes or after what he types, or the hold is released
 
 ### Requirement: R12 Without a proven hold nothing is stopped
 
-The recovery SHALL stop a supervisor only on a machine where the probe of design D22 has passed for the version in use of the CLI. A way of opening a
-turn that skips the hold, or that was not proven, SHALL make the probe fail. A cold conversation that wakes without his yes SHALL void it.
+The recovery SHALL stop a supervisor only if the probe of design D22 has passed with what is in use at that moment: the machine, the CLI of that
+supervisor and the one that would open it again, the application, and the hook with its entry. A way of opening a turn that skips the hold, or was not
+proven, SHALL make the probe fail. A cold conversation that wakes without his yes SHALL void it.
 
 #### Scenario: Each result of the probe
 
-- **GIVEN** a probe that passed; one with a way that skipped the hold; one with a way not proven; one of another version or machine; none; one that cannot be read
+- **GIVEN** a probe that passed; one with a way that skipped the hold; one with a way not proven; one of another
+  machine, or of another version of the application; none; one that cannot be read
 - **WHEN** the task runs with the mode `on` and a hung supervisor
 - **THEN** only the first gives an attempt; the others act as `look`, the list says why and the owner is told of that supervisor
+
+#### Scenario: Two versions at once
+
+- **GIVEN** two versions of the CLI on the machine, only one with its result, and a hung supervisor of each
+- **WHEN** the task runs
+- **THEN** only the one of the proven version is stopped, and only if the application would open it again with a proven one
+
+#### Scenario: The hook is not the one that was proven
+
+- **GIVEN** a probe that passed, and then one of: the hook changed; its entry removed, or changed; hooks turned off in the settings of that project; a
+  supervisor whose process started before the entry was installed; the change made between the plan and `--begin`
+- **WHEN** the attempt begins
+- **THEN** there is no order to stop, and the list says why
 
 #### Scenario: One that escapes
 
 - **GIVEN** a held and cold session where the model answers without a text of the owner nor a wake let go
 - **WHEN** the timer passes
 - **THEN** the owner is told with what it cost, the probe is void and the next hung supervisor is not stopped
+
+### Requirement: R13 The owner always gets in
+
+What the owner types in a held session, told as design D22 says, SHALL reach the model whatever fails in the hold. There SHALL be a way to end the
+hold that needs neither the hook nor an answer of the model, only by his order.
+
+#### Scenario: Everything of the hold is broken
+
+- **GIVEN** a held session, and one of: the second part missing, late or failing; the file of the hold unreadable; the configuration of the gate unreadable; no disk
+- **WHEN** he types twice, once with a reminder of the system before
+- **THEN** both pass, and a notice between them is blocked
+
+#### Scenario: What he sends does not open with a word
+
+- **GIVEN** a held session, with and without the origin in the event
+- **WHEN** he sends a command, a pasted text and the view of an artifact
+- **THEN** all pass
+
+#### Scenario: It cannot be told from a notice
+
+- **GIVEN** a held session, and a text of his that opens with the tag of a notice, or an image alone
+- **WHEN** he sends it with the origin; without it; and then with a word before
+- **THEN** the first passes; the second is blocked and the reason says what to do; the third passes
+
+#### Scenario: Release
+
+- **GIVEN** a held session where the model cannot answer
+- **WHEN** an agent releases it with words he did not type; he orders it from another session; a notice arrives
+- **THEN** the first is refused; the second removes the hold; the notice passes as today

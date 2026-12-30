@@ -45,9 +45,10 @@ Tests in `scripts/toolkit/tests/pieces/`: `rules` = `test_recovery_rules`, `run`
 | V-36 | R9: any session, `--as-stopped --peek` / compared with today / never more permissive, no approval spent, no question added | wiring | pending |
 | V-38 | R9, R10: hung 40 and 90 minutes, process alive and gone, last answer not known, file of attempts unreadable; a record of the stop one minute old; becomes cold while owed / recovery, `revive`, change of account, message of another session / goes only the warm one; the others with his yes, spent once | run, wiring | pending |
 | V-37 | L1: `app-relaunch` off; lingering off; supervisor on guard; order file old, order waiting for a verdict / as said | relief, shift | pending |
-| V-39 | R11: each kind of prompt of the table of D22, with and without a reminder before; warm, cold, answered, untouched; 25 notices; disk that fails; mode `off` / hook / passes or is blocked as said; what was kept is in the message | wiring, run | pending |
+| V-39 | R11: each kind of prompt of the table of D22, with and without a reminder before, and a reminder alone; the figure of the gate at 30, 60, 90 and unreadable; warm, cold, answered, untouched; 25 notices; disk that fails; mode `off` / hook / passes or is blocked as said; what was kept is in the message | wiring, run | pending |
 | V-40 | R11: hold that cannot be written before the stop; second part late, failing and missing, with the session held and with another one / as said / nothing stopped; blocked before the limit of the entry; passes | run, wiring | pending |
-| V-41 | R12: six results of the probe; an answer in a held session without a yes / task and timer / attempt only with the first; void and the owner told | run, wiring | pending |
+| V-41 | R12: each result of the probe; two versions of the CLI; application updated; hook or entry changed, removed or turned off, also after the plan; process older than the entry; an answer in a held session without a yes / task and timer / attempt only with what is in use and proven; void and the owner told | run, wiring | pending |
+| V-42 | R13: each piece of the hold broken / he types twice, with a notice between / both pass, the notice is blocked. A command, a pasted text, an image alone and a pasted notice, with and without the origin; release by an agent and by him / as said | wiring, run | pending |
 
 ## Proof on a working machine
 
@@ -62,7 +63,7 @@ Prepared by somebody who did not write the code. What is accepted is what was ob
 | P-05 | Throwaway project, application taken for missing in that project only | one relief moves the open order; the register tells it | pending |
 | P-06 | The same, and its supervisor returns | gets the post back; no act of both in the same interval, by the transcripts | pending |
 | P-07 | An agreed restart, nobody signs in | a relief works within 40 minutes; after signing in, the post goes back | pending |
-| P-08 | Throwaway session, held and cold; each way of opening a turn of D22, one by one, **before any stop** | by its transcript, no answer of the model except after what the owner types and after a granted wake. One that fails or is not tried: no stop on this machine | pending |
+| P-08 | Throwaway session, held and cold; each way of opening a turn of D22, one by one, with the second part of the hook and without it, for each version of the CLI that runs, **before any stop** | by its transcript, no answer of the model except after what the owner types and after a granted wake. One that fails or is not tried: no stop with that version | pending |
 
 ## Not verifiable here
 
