@@ -240,6 +240,10 @@ in a Claude Code hook returned nothing; the hook projects below came from the we
 
 No project was found that tells talk from orders in a coding session and asks for the hydrated order before the work.
 
+**His message waits for nobody.** The hook of the prompt waits half a second at most for all its locks together; a
+message it cannot write into the record is left beside it and taken in by the next event that holds the record, unjudged,
+so as an order. A desktop notice is sent by a detached process that nothing waits for.
+
 ## Limits
 
 - No program can prove that the session thinks from the hydrated version. It proves that the version exists before the first

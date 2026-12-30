@@ -10,6 +10,11 @@ message, and no hook SHALL wait for that model, in any mode: the reading runs in
 there the session SHALL be told that it is under way and counts as an order, and what it says SHALL be told at the next call
 of the session.
 
+#### Scenario: A record another process holds
+- **GIVEN** the lock of the record of the session held by a stuck process, or a command of desktop notices that hangs
+- **WHEN** he sends a message
+- **THEN** the hook of the prompt returns within a second, and the message counts as an order from the next call on
+
 #### Scenario: Judged
 - **GIVEN** a judge that answers in 2 seconds
 - **WHEN** he sends a message

@@ -9,6 +9,7 @@
 import contextlib
 import datetime
 import fcntl
+import glob
 import json
 import os
 import re
@@ -80,11 +81,62 @@ def read_session(sid):
     return None
 
 
+class Busy(Exception):
+    """Another process holds a lock and this one may not wait for it."""
+
+
+_until = None
+
+
+def hurry(seconds):
+    """From here on this process waits no longer than that for any lock, all of them together: his message is never
+    delayed."""
+    global _until
+    _until = time.time() + seconds
+
+
 @contextlib.contextmanager
-def locked(name):
+def locked(name, wait=None):
+    until = _until if wait is None else min(time.time() + wait, _until or time.time() + wait)
     with os.fdopen(os.open(os.path.join(folder(), safe(name) + '.lock'), os.O_WRONLY | os.O_CREAT, 0o600), 'w') as fh:
-        fcntl.flock(fh, fcntl.LOCK_EX)
+        while True:
+            try:
+                fcntl.flock(fh, fcntl.LOCK_EX if until is None else fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError:
+                if until is None:
+                    raise
+                if time.time() >= until:
+                    raise Busy(name) from None
+                time.sleep(0.02)
         yield
+
+
+def take_late(sid):
+    """Take in the messages that waited outside the record of a session, if any."""
+    if sid and glob.glob(os.path.join(glob.escape(root()), 'late', glob.escape(safe(sid)) + '-*.json')):
+        with session(sid):
+            pass
+
+
+def late(sid, fields):
+    """Keep a message that could not be written into the record of its session: the next one to hold the record takes
+    it in, as an order."""
+    write_json(os.path.join(folder('late'), f'{safe(sid)}-{time.time_ns()}.json'), fields)
+
+
+def _take_late(data, sid):
+    """The files of the late messages added to `data`, to be removed once the record is written."""
+    taken = []
+    for path in sorted(glob.glob(os.path.join(glob.escape(root()), 'late', glob.escape(safe(sid)) + '-*.json'))):
+        fields = read_json(path)
+        taken.append(path)
+        if not isinstance(fields, dict) or not isinstance(fields.get('message'), dict):
+            continue
+        from . import orders
+        orders.new(data, **fields['message'])
+        data.update({key: fields[key] for key in ('project', 'transcript') if fields.get(key)})
+    return taken
 
 
 @contextlib.contextmanager
@@ -96,10 +148,14 @@ def session(sid):
         if data is None:
             data = {'session': sid, 'messages': []}
         before = json.dumps(data, sort_keys=True)
+        taken = _take_late(data, sid)
         yield data
         del data['messages'][:-MAX_MESSAGES]
         if json.dumps(data, sort_keys=True) != before:
             write_json(session_path(sid), data)
+        for path in taken:
+            with contextlib.suppress(OSError):
+                os.remove(path)
 
 
 def today():

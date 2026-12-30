@@ -8,6 +8,8 @@ rest."""
 import contextlib
 import json
 import os
+import shlex
+import subprocess
 
 from . import config, prompts, store
 
@@ -112,6 +114,16 @@ def _owns(sid, cwd):
     return bool(owner) and (sid == owner or sid in census.session_aliases(owner))
 
 
+def _notice(text):
+    """A desktop notice that nothing waits for: a command of notices that hangs delays no message."""
+    command = os.environ.get('SUPERVISOR_NOTIFY', '~/.claude/scripts/routines notify')
+    with contextlib.suppress(OSError, ValueError):
+        argv = [os.path.expanduser(part) for part in shlex.split(command)]
+        if argv:
+            subprocess.Popen(argv + ['message-triage', text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                             stderr=subprocess.DEVNULL, start_new_session=True)
+
+
 def tell(differs, payload):
     """Log it and tell him once; the line for the supervisor, once, at a message of its own session."""
     where = os.path.join(store.folder(), TOLD)
@@ -121,9 +133,7 @@ def tell(differs, payload):
     if not isinstance(told, dict) or told.get('signature') != signature:
         told = {'signature': signature, 'supervisor': False}
         store.event('switch differs', keys=sorted(differs))
-        with contextlib.suppress(Exception):
-            from supervisor import providers
-            providers.notify('message-triage', text)
+        _notice(text)
     line = ''
     if payload.get('hook_event_name') == 'UserPromptSubmit' and not told.get('supervisor'):
         with contextlib.suppress(Exception):

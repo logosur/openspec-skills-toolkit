@@ -43,6 +43,9 @@ def main():
         if not isinstance(payload, dict):
             return
         event = payload.get('hook_event_name')
+        if event == 'UserPromptSubmit':
+            from message_triage import store
+            store.hurry(0.5)                        # his message waits for nobody
         cfg, differs = owner.applied(config.load())
         if event == 'PreToolUse':
             from message_triage import switch
@@ -82,6 +85,9 @@ def main():
 
 
 def handled(payload, event, cfg):
+    if event != 'UserPromptSubmit':
+        from message_triage import store
+        store.take_late(payload.get('session_id'))
     if event == 'Stop' or (event == 'PreToolUse' and not any(
             name in str(payload.get('tool_input')) for name in ('message-triage', 'message_triage'))):
         from message_triage import store

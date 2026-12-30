@@ -62,6 +62,34 @@ def on_prompt(payload, cfg):
     if not project or not sid:
         return None
     text, mark = judged_text(prompt, cwd)
+    try:
+        message, earlier = _note_prompt(payload, cfg, project, text, mark, command)
+        if message is None:
+            return None
+        store.prune()
+        return tell(sid, message, cfg, 'UserPromptSubmit', earlier)
+    except store.Busy as busy:
+        store.event('busy', lock=str(busy))
+        if not _noted(sid, payload) and text is not None and not mark:
+            prompt_fields = {'prompt_id': payload.get('prompt_id'), 'typed': prompt, 'text': text, 'middle': False,
+                             'mark': source.opening(prompt), 'via': 'command' if command else 'prompt',
+                             'offset': source.size(payload.get('transcript_path')) or 0, 'at': time.time(),
+                             'status': 'not-judged', 'cause': 'the record was busy', 'stretches': [text]}
+            store.late(sid, {'message': prompt_fields, 'project': project,
+                             'transcript': payload.get('transcript_path')})
+        return None
+
+
+def _noted(sid, payload):
+    """True when the record already has this message: the lock was taken after it was written."""
+    data = store.read_session(sid) or {}
+    return any(one.get('prompt_id') == payload.get('prompt_id') and one.get('typed') == source.clean(payload.get('prompt'))
+               for one in data.get('messages') or [])
+
+
+def _note_prompt(payload, cfg, project, text, mark, command):
+    """(the message of this prompt as written into the record, the orders still open), (None, []) with none."""
+    sid, prompt = payload.get('session_id'), source.clean(payload.get('prompt'))
     with store.session(sid) as data:
         turn, pid = data.get('turn') or {}, payload.get('prompt_id')
         # a message that arrives while a turn runs carries the identifier of the one that opened it; another identifier
@@ -76,16 +104,15 @@ def on_prompt(payload, cfg):
         orders.absorb(data)
         earlier = [one for one in data['messages'] if orders.held(one) and one.get('turn_over')]
         if text is None:
-            return None
+            return None, []
         message = orders.new(data, prompt_id=pid, typed=prompt, text=text, middle=middle,
                              mark=source.opening(prompt), via='command' if command else 'prompt',
                              offset=source.size(payload.get('transcript_path')) or 0)
         if mark:
             message.update(status='skipped', order=False)
-            return None
+            return None, []
         classify(data, message, cfg, project, payload.get('transcript_path'))
-    store.prune()
-    return tell(sid, message, cfg, 'UserPromptSubmit', earlier)
+    return message, earlier
 
 
 def tell(sid, message, cfg, event, earlier=()):

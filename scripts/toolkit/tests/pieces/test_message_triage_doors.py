@@ -3,6 +3,7 @@ the holds (MT1, MT7, MT9, MT10, MT12, MT14, MT15, MT21, MT23, MT25). Each case w
 write the piece. All the messages here are invented."""
 from __future__ import annotations
 
+import fcntl
 import glob
 import json
 import os
@@ -54,7 +55,10 @@ class Door(base.Turn):
         self.write(script, f'#!/bin/sh\necho x >> {path}\n')
         os.chmod(script, 0o755)
         self.env['SUPERVISOR_NOTIFY'] = script
-        return lambda: len(self.read(path).splitlines()) if os.path.exists(path) else 0
+        def sent():
+            time.sleep(0.6)                         # the notice goes out on its own
+            return len(self.read(path).splitlines()) if os.path.exists(path) else 0
+        return sent
 
 
 class Switching(Door):
@@ -310,6 +314,48 @@ class HisOrder(Door):
         self.human('apaga message-triage', 'p9')            # no prompt hook ever saw it arrive
         self.assertEqual(self.off(), 1)
         self.assertEqual(self.readings(), [])
+
+
+class NeverDelayed(Door):
+    """MT1, decision 11: his message waits for no other process."""
+
+    def held_lock(self, name):
+        handle = open(self.state(name), 'w')
+        fcntl.flock(handle, fcntl.LOCK_EX)
+        self.addCleanup(handle.close)
+        return handle
+
+    def timed(self, text, pid):
+        started = time.time()
+        self.prompt(text, pid=pid, arrive=False)
+        return time.time() - started
+
+    def test_a_held_record_of_the_session_delays_no_message_and_it_counts_as_an_order(self):
+        self.settings(enabled=True, mode='act')
+        self.quiet()
+        handle = self.held_lock('session-cli-a.lock')
+        self.assertLess(self.timed('arregla el login', 'p1'), HOLD_S)
+        handle.close()
+        self.human('arregla el login', 'p1')
+        self.assertIsNotNone(self.tool())
+        self.assertEqual([one['text'] for one in self.messages()][-1], 'arregla el login')
+
+    def test_a_held_record_of_arrivals_delays_no_message_and_keeps_his_order(self):
+        self.quiet()
+        self.held_lock('arrivals.lock')
+        self.assertLess(self.timed('apaga message-triage', 'p1'), HOLD_S)
+        self.human('apaga message-triage', 'p1')
+        self.assertEqual(self.command('off').returncode, 0)
+
+    def test_a_notice_that_hangs_delays_no_message(self):
+        self.settings(enabled=True, mode='act')
+        self.quiet()
+        slow = os.path.join(self.bin, 'slow')
+        self.write(slow, '#!/bin/sh\nsleep 12\n')
+        os.chmod(slow, 0o755)
+        self.env['SUPERVISOR_NOTIFY'] = slow
+        self.a_program_writes(enabled=False)
+        self.assertLess(self.timed('arregla el login', 'p1'), HOLD_S)
 
 
 class Votes(base.Voting):

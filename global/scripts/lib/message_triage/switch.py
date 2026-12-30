@@ -182,12 +182,20 @@ def _arrivals(now):
 def _rewrite(change, now):
     """Change the record of arrivals, rebuilding it from what can be read."""
     store.folder()
-    with store.locked('arrivals'):
+    try:
+        held = store.locked('arrivals', wait=0.5)
+        held.__enter__()
+    except (store.Busy, OSError):
+        held = None                     # a stuck holder loses an entry at worst; without one his order is lost
+    try:
         data, damaged = _arrivals(now)
         if damaged:
             store.event('error', where='arrivals', error='damaged')
         change(data)
         store.write_json(os.path.join(store.root(), ARRIVALS), data)
+    finally:
+        if held:
+            held.__exit__(None, None, None)
 
 
 def arrived(payload, now=None):
