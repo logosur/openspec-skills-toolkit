@@ -1,26 +1,74 @@
 # Design — supervision-inventory
 
-## D1. Two pieces, one line between them
+## D1. The shape
 
-`bound-background-work` judges the work a live session has in the background, minute by minute, with that session as the
-first to answer. This change holds the set: it knows that the work exists, and it covers what has no session, what nobody
-foresaw, the sessions themselves and the pieces that watch. It copies no rule of the other: it sees the same command, gives
-it a row, and tells about it only when the time in which the other had to solve it is over (D7).
+One record of everything alive or owed. Four jobs that do not mix:
 
-## D2. Where it runs
+1. **Observe.** Each source says what exists and what was measured on it. No judgement.
+2. **Decide.** Rules without clock, files or processes say the owner, the deadline, the reason of an alarm and who has to hear.
+3. **Remember.** What must survive between passes: first sight, last step and product, tries, who was told, what is owed.
+4. **Tell.** The readers that already exist show it. Nobody here acts on a listed thing.
 
-In the timer of the machine, every 10 minutes, inside the command that already runs there, wrapped so that neither can
-break the other. Not in a watcher: a watcher belongs to a supervisor and dies or hangs with it. Not in a session: it would
-need the thing it has to watch.
+Three layers watch, and none is watched by itself alone:
 
-A pass reads the sources, updates the rows, computes alarms and who to tell, and writes one file. Whoever tells reads that
-file: the watcher of the supervisor, the end of a turn, the task that wakes supervisors. The pass itself only sends the
-desktop notice of the owner.
+| Layer | What it is | What it does | Who notices that it stopped |
+|---|---|---|---|
+| pass | a program in the timer of the machine | observes and decides, for every project | the waking task and every supervisor's watcher, by the time of the last complete pass |
+| triage | the existing task that wakes supervisors, a new conversation each time | gets only the rows at its step, does one thing of a closed list | the pass, by the time of its last run |
+| supervisor | the long-lived session of a project | solves its rows | the pass, by its own steps; its watcher is a row too |
 
-**Between two passes.** Every deadline is in the file. The watcher of a supervisor that finds one passed since the last pass,
-in any project, makes a pass then, under a lock that only one of them gets and at most once a minute. A row that advanced
-gets a new deadline and does not call again; one in alarm does not either. So with one supervisor alive on the machine the
-first notice leaves a minute after the deadline, and the timer is what remains when nobody watches.
+## D2. Evidence
+
+Read only, on one machine, 2026-12-30.
+
+| Id | Kind | What | Where |
+|---|---|---|---|
+| E1 | FACT | 8,383 wakes of supervisors gave 6 `HUNG`, 2 `WAITLOOP`, 1 `REVIEWLATE`, no `CRASH` nor `MODELSTALL` | logs of the watchers |
+| E2 | FACT | of 577 processes of the user, 54 in projects and outside sessions, 12 unexplained: 3 things | `/proc` |
+| E3 | FACT | the reader of helpers drops one silent for over 3 hours | `stalls.threads`, `LIVE_FILE_S` |
+| E4 | FACT | the watcher renews the `heartbeat` of its supervisor, and with it the lock | `watch.py` calls `lock.beat_owner` in each poll |
+| E5 | FACT | the waking task leaves out a supervisor whose process says *busy* | `revival.stalled_supervisors` |
+| E6 | FACT | the waking task gives up after 3 tries, and that stays in its own file | `REVIVE_MAX_ATTEMPTS`; `revive.json` |
+| E7 | FACT | each run of the waking task is a new conversation | one record of the application per run |
+| E8 | FACT | the end of a turn is the only moment in which a session can be told without waking it | `hook.py` |
+| E9 | FACT | waking a supervisor reads its whole conversation again | `supervisor-wake-economy` |
+| E10 | FACT | `/proc` that cannot be read gives an empty snapshot, without an error | `waits.Snapshot` |
+| E11 | INFERENCE | a pass takes seconds: the same readers run today in each poll of each watcher | to measure, V-31 |
+| E12 | UNKNOWN | how many alarms a real day gives | the trial answers it, D11 |
+
+## Reuse
+
+| Piece | Domain or common | Where it was searched and what was found | Decision |
+|---|---|---|---|
+| Which work is owed, who answers, when it climbs | domain | — | own |
+| Steps, open orders and loops of a transcript | domain | here: `stalls.scan` | reuse; add a digest of the arguments of each order |
+| Which work is the same; new output | domain | here: `bounded/goals.py`, `bounded/progress.py` (`bound-background-work`) | reuse; that change is integrated first |
+| Orders and their facts | domain | here: change `order-ledger` | reuse its file as a source, D5 |
+| List of processes with parent, start, environment | common | here: `waits.Snapshot`; platform: `/proc`; library: psutil, on the system and not a dependency | reuse ours, and make it fail when it cannot read (E10) |
+| Running containers | common | platform: the `docker` command; library: docker SDK, not installed | the command, `docker ps --format json` |
+| Jobs, cloud runs, cloud sessions | domain | here: `providers`, `cloud.cloud_active` | reuse |
+| Something that runs every few minutes | common | here: `supervisor-watchdog.timer` | reuse |
+| Desktop notice | common | here: `providers.notify` | reuse |
+| Atomic write, lock file | common | here: `util.write_json_atomic`, `lock.Store` | reuse |
+| "Is it alive?" service (Healthchecks.io, deadcron, monit) | common | outside: they know that a signal stopped, not whose the work is, what it waits for nor its progress; monit restarts | left out: does not fit, and a service more to watch |
+| Watchers of agents (tracon, claudectl, stallguard, batty) | mixed | outside: per session or per command, with a screen or a model that judges | one idea of tracon, below; the rest left out |
+| Orchestrators of agents (paperclip, gastown, agent-orchestrator) | mixed | outside, read in the source | four ideas, below. As a base, no: each brings its own way of running agents and does not see the sessions of the application |
+
+### What is taken from other repositories
+
+No code, rules, data or tests are copied: ideas, written again in Python. No notice has to be kept.
+
+- **Source:** https://github.com/paperclipai/paperclip, MIT, `c2987ef4cf217ef53114d9b47e86332d6544d5e1`
+- **Source:** https://github.com/OrchestratorInc/agent-orchestrator, Apache-2.0, `65a985b3bbc826c05b905b05559061a9674a44ce`
+- **Source:** https://github.com/gastownhall/gastown, MIT, `c781c1204077a55db0f0a5413293d518ca69ee43`
+- **Source:** https://github.com/phalladar/tracon, MIT, `2a0edd9b405c87377816b2cdf6f9a86b76f4ac03`
+
+| Outside file | Taken | Left out, and why | Where it goes here |
+|---|---|---|---|
+| paperclip `server/src/services/recovery/assigned-work-invariant.ts` | idea: open work has, always, something that runs, something that will run it, or a wait of a closed list; the usage limit is a wait only while its renewal is known; facts in, verdict out | its automatic continuation and its cap: here nothing is relaunched, and a cap may not end a climb; a block of 7 days reported only: here it climbs | `rules.py`, the waits |
+| agent-orchestrator `backend/internal/observe/reaper/reaper.go` | ideas: the observer writes facts only; a look that fails is neither alive nor dead; many deaths in one pass are one outage | its breaker leaves the board as it was, without telling anybody: here it is an alarm that stays until each one is accounted for; its cycle of 5 seconds | `sources/__init__.py`, `rules.py` |
+| gastown `docs/design/escalation.md`, `docs/design/dog-infrastructure.md`, `docs/concepts/heartbeats.md` | ideas: repeat what nobody acknowledged; a short triage with an empty context between the program and the long-lived agent; never judge by one sign of life | its maximum of 2 repetitions; the heartbeat that each agent writes for itself, and its three stores; severities | `rules.py`, the waking task |
+| tracon `tracon/signals.py`, `tracon/probe.py` | ideas: an order of the kind that ends at once, open and without a process, waits for an approval; what hangs from a terminal is the user's | its screen, its model that judges, the advice to stop | `rules.py`, `sources/processes.py` |
 
 ## D3. Modules
 
@@ -28,209 +76,226 @@ first notice leaves a minute after the deadline, and the timer is what remains w
 
 | Module | Its job, in one sentence |
 |---|---|
-| `model.py` | Says what a source reports (`Thing`) and what is kept (`Row`). |
-| `sources/<kind>.py` | Reports the things of one type that exist now. |
-| `registry.py` | Lists the sources. |
-| `gather.py` | Runs every source with its time limit and turns its failure into a row. |
-| `owners.py` | Says who answers for a thing. |
-| `state.py` | Says the deadline of a row and why it is in alarm. |
-| `ladder.py` | Says which party has to be told now. |
-| `ledger.py` | Keeps what must survive between passes. |
-| `output.py` | Writes the texts. |
-| `run.py` | Makes a pass. |
-| `tell.py` | Gives each reader its part of the file. |
-| `cli.py` | Serves the command. |
+| `sources/__init__.py` | Says what a source reports and lists the sources. |
+| `sources/<kind>.py` | Reports the things of one type: `sessions`, `helpers`, `processes`, `containers`, `jobs`, `cloud`, `orders`, `watch`. |
+| `rules.py` | Says the owner, the deadline, the alarm and the party of a row. |
+| `memory.py` | Keeps what survives between passes. |
+| `output.py` | Writes the texts, the listing and what each reader gets. |
+| `run.py` | Makes a pass, and serves the command. |
 
-`owners`, `state` and `ladder` are functions of their arguments: no clock, no file, no process. The time is a parameter.
-Sources import `model` and the readers of the package that already exist (`waits.Snapshot`, `census`, `stalls.scan`,
-`providers`), never another source or a rule. A test reads the imports and fails on any other.
+`rules` are functions of their arguments, the time included. A source imports `sources` and the readers of the package that
+already exist, never another source, `rules` or `memory`. A test reads the imports.
 
-A source is a module with `NAME` and `read(ctx) -> Report(things, skipped, bad)`. `ctx` has the snapshot of processes, the
-time and the settings, so that all of them see the same moment. A new type is one file and one line in the registry; if it
-reports a kind without limits, its rows are alarms until somebody writes them (`unknown-kind`).
+A source has `NAME`, `find(ctx)`, which lists cheaply what exists, and `measure(ref, ctx)`, which looks at one thing.
+`run.py` calls `measure` for each one in a small pool, with `row_budget_s`; so the isolation of each row is written once and
+no source can forget it. A new type is one file and one line in the list. `ctx` has the snapshot of processes, the time and
+the settings: all see the same moment. A thread that never returns is abandoned and dies with the pass, which is a process of
+its own in the timer.
+
+One call each in `watchdog.py` (the pass), `watch.py` (the watcher's part), `hook.py` (the end of a turn) and `revival.py`
+(the waking task's part). `lock.py` changes in D6.
 
 ## D4. What a source reports
 
-`Thing`: `id`, `kind`, `state`, `label`, `folder`, `claims` (session, helper, process that launched it), `started`,
-`result_at` (dated by the thing itself), `marks` (values whose change means activity: processor time, size of the output),
-`waits_for`, `due` (a deadline the record brings), `gone_wrong` (`dead`, `unknown-state`).
+`Thing`: `id`, `kind`, `state`, `label`, `folder`, `parent`, `started`, `step_at` and `product_at` (dated by the thing itself),
+`marks` (values whose change is activity), `waits` (one of the closed list, with its end), `due` (a date its record brings),
+`end` (how it ended, when its record says so), `evidence`.
 
 | Source | What it lists | Identity | Progress |
 |---|---|---|---|
-| `sessions` | every session of the application or the command line that is not archived; the supervisor is one more | application id, else session id | last result in its **own** transcript |
-| `helpers` | every helper whose transcript has no end and whose session process is the one that launched it; after a restart, those cut in the last 24 hours, as `dead` | helper id | last result in its transcript |
-| `commands` | the commands below the process of a session | process id and its start | processor time and output |
-| `processes` | top of each tree of the user outside every session that is in a project, or carries a session | process id and its start | processor time and output |
-| `containers` | running containers, one row per compose folder, else per container | folder or id | that of its owner |
-| `jobs` | detached jobs and holders of the heavy-work queue | job id | its log and processor time |
-| `cloud_runs` | runs of the ledgers that are queued or sent | run id | the times of the record |
-| `cloud_sessions` | cloud sessions of the last listing | session id | last event of the session |
+| `sessions` | sessions of the application or the command line not archived; the supervisor is one; a supervision without its session is `vacant` | application id, else session id | its **own** transcript |
+| `helpers` | helpers without an end; those cut since the last complete pass, however long ago that was | helper id | its transcript |
+| `processes` | the commands below a session; the top of each other tree in a project or with a session in its environment | process id and start | processor time, output |
+| `containers` | running containers, one row per compose folder, else each | folder or id | last start or use |
+| `jobs` | jobs of the heavy-work queue, queued, running or holding | job id | its log and processor time |
+| `cloud` | cloud runs of the ledgers; cloud sessions | run or session id | its record; last event |
+| `orders` | orders not accepted, checks not proven, acceptances without a verdict | id of the ledger | its last fact |
+| `watch` | the watchers, the waking task, the trial, the caps that were reached | role and key | last poll or run |
 
-**Two traps, both measured.** The reader of helpers that exists drops those silent for more than three hours; the source
-uses the scanner below it, so that a helper silent for 15 hours is still a row. The heartbeat of a supervisor is written by
-its watcher; it is shown and is never progress.
+**Use of a container** is an order of a session that names it or its folder and is not a look (`ps`, `logs`, `inspect`,
+`stats`); `ctx` offers the orders already read by `sessions` through one shared reader, so that no source reads another.
 
-**What is left out.** Processes in no project, without a session variable and below no session: counted. Known classes
-that support the application or the queue, such as its terminal or its pumps: a list in the configuration, `ignored`, each
-with a pattern and a reason, counted by class. Everything else is a row. Of 577 processes measured, 12 were unexplained and
-were 3 things: the noise is small enough to demand an answer for each.
+**A session that watches itself wake.** A stretch of work begins after 60 minutes without steps; turns that a session starts
+by itself every few minutes are one stretch, and its total limit goes on.
 
-Commands are kept as program, first words and folder. Words after an option, with `=`, or that look like a key are dropped.
+**Left out and counted:** processes in no project, without a session variable, below no session; the classes of `ignored`.
+Commands are kept as program, first words and folder; words after an option, with `=`, or that look like a key are dropped.
 
-## D5. Clock and progress
+## D5. What the ledger of orders has to give
 
-The ledger compares `marks` with those of the pass before. A change dates *activity* at this pass; `result_at` dates a
-*result*. The first time a thing is seen, its activity is the later of its start and the last write of its output.
+The change `order-ledger` keeps its file and the reading of the transcripts, and drops its own signals: this is the only place
+that raises an order. Besides the fields of its D3, each order needs `progress_at` (its last fact), `held_by` (the session
+that has it, or null), `asked_at` (an acceptance without a verdict) and `checks` with `id` and `due`. An order without
+`progress_at` is `unknown-state`, an alarm. The words of the owner are not in the file, so they are not in a row: the label is
+the identifier and the date, and the listing says how to read them.
 
-- quiet deadline = last result or activity + `quiet` of the kind
-- total deadline = last result, else start, + `total` of the kind
-- the deadline is the earlier; a deadline of the record (`due`) replaces the total when it is earlier
+## D6. The sign of life
 
-Processor time under `cpu_min_pct` of one core since the last pass is not activity: a loop that sleeps and asks uses less.
+Today one field, `heartbeat`, says two things: that the post is held, and that its supervisor works. The watcher renews it,
+so the second is false (E4).
 
-Everything is a moment, so a relay, an account change, a sleep or a late pass moves nothing. The ledger belongs to the
-machine, not to a supervisor: there is nothing to inherit.
+- `beat_owner` writes `watcher_at`, and no longer touches `heartbeat`.
+- **The post is held** while the newest of the two is within the time of the lock, as today. A supervisor at rest behind its
+  watcher does not lose it.
+- **It works** is its row: the last own step in its transcript. `status`, the reports and `stalled_supervisors` read the row
+  where the inventory is `on`. In the other projects they read the newest of the two fields, so nothing changes there.
 
-**What counts as a result of a session.** The reader that exists counts only orders that change something; a session that
-reads for an hour would look hung. Here a result is the end of any order that is not a wait and was not run before, with the
-same arguments, in the last two hours; numbers are ignored in the orders of the shell. The start of the turn counts as the
-first one. So reading new files is progress and going round the same three orders is not.
+## D7. Limits
 
-**Waiting is not hanging.** A thing with `waits_for` (a session with an open command or helper, a session at rest with work
-running) is in time while a matching row is in time, and gives no alarm of its own when that row is in alarm. If nothing
-matches, it is judged alone: a call to an external tool that never returns is found that way.
+Minutes, in `supervision.json`, key `inventory.limits`. Read by `rules.py` and nobody else.
 
-## D6. Limits
-
-Minutes; one table in `supervision.json`, key `inventory.limits`, read only by `state.py`.
-
-| Kind | quiet | total | Why |
+| Kind and state | quiet | total | Why |
 |---|---|---|---|
-| `session` with an open turn | 14 | none | a result renews it; with the minute of the watcher, told at 15 |
-| `supervisor` with an open turn | 14 | none | same; nobody is exempt |
+| `session` in a turn | 14 | 60 since its last product | told at 15; an hour without a product is the limit of a session, for this change and for `bound-background-work` |
+| `supervisor` in a turn | 14 | 120 since the turn began or its last product | deciding leaves no product; nobody is exempt |
 | `session` at rest, supervised | 60 | – | half of the two hours in which what is finished has to be closed |
-| `session` at rest, unsupervised | none | none | nobody is in charge of closing it; what it left running has its own row |
-| `session` in a dialog | 120 | – | then its supervisor looks; the owner is not told here |
-| `helper`, `command`, `process` | 14 | 120 | the 120 of `bound-background-work` |
-| `test` | 30 | 120 | a compiler or runner that executes now |
-| `watcher` | none | none | its end is what matters: the supervisor's row is then in alarm |
-| `container`, `service` | 60 | – | they give no result; their owner does |
-| `job` queued | – | 60 | the queue has its own signals before |
+| `session` at rest, unsupervised | 1440 | – | then one line of the grouped notice |
+| `approval`, dialog | 14 / 60 | – | an approval is nobody's thinking; a dialog may need reading |
+| `helper`, `command`, `process` | 14 | 120 | as in `bound-background-work` |
+| `test` (what executes is one) | 30 | 120 | same |
+| `terminal` | 10080 | – | the owner's; after a week, one line for the owner |
+| `container`, `service` | 60 after the last step of its session | 240 since last start or use | they give no result |
+| `watcher` | 14 since its last poll | its own limit and 5 more; 130 without one | – |
+| `job` queued | – | 60 | – |
 | `job` running | 14 | 120 | as a command |
-| `cloud-run` | – | its record | the ledger already writes a deadline |
-| `cloud-session` working / at rest | 14 / 60 | – | as a local one; its listing can be 5 minutes old |
+| `cloud-run` | – | its record, else 120 | – |
+| `cloud-session` working / at rest | 14 / 60 | – | as a local one |
+| `order` that nobody took | – | 60 | – |
+| `order` begun | – | 120 since its last fact | – |
+| `order` sent to be accepted | – | 60 | ASSUMED; the trial measures it |
+| `check` | – | its date | the ledger limits it |
+| `wake-task` / `timer` | 45 / 30 | – | three runs of each |
 
-`none` needs a reason next to it in the table of the configuration. A kind that is not there is an alarm.
+The deadline is the earliest that applies. A wait with an end puts it off until that end and never beyond the total; the end of
+the usage limit does put off the total, because nothing can be done before, and leaves 15 minutes more. Everything is a moment:
+a relay, a change of account, a sleep or a late pass moves nothing.
 
-## D7. The ladder
+**One limit for a session without progress.** Its 60 lives here. `bound-background-work` takes its R11 out and, to refuse an
+answer (its R5), asks this package.
 
-Age is counted from the alarm: the deadline that passed or, for `no-owner`, `unknown-*`, `dead` and a failed source, the
-first sight. Those last ones are told from their second pass, so that something in the middle of being created or closed is
-not noise; that pass is due two minutes later.
+## D8. The ladder
+
+The age counts from the deadline that passed, or from the first sight. What has no deadline (`no-owner`, `unknown-*`, `unread`,
+`dead`, `outage`, a failed source) is told from the second pass, which is due two minutes after the first.
 
 | Age | Party | How it hears | Skipped when |
 |---|---|---|---|
-| 0 | the session that owns it | the end of its turn is held once with the list | it is in alarm, has no process, already ended its turn, or the row is the session itself |
-| 10 | the supervisor of the project | `UNACCOUNTED` in its watcher, again every 15 minutes; the end of its turn | there is none, or it is in alarm |
-| 20 | the task that wakes supervisors | its list, without its own wait of 45 minutes | there is no live supervisor |
-| 45 | the owner | one grouped notice, once a day for each row | never |
+| 0 | the session that owns it | the end of its turn, held once | in alarm, without a process, at rest, or the row is the session itself |
+| 10 | the supervisor | `UNACCOUNTED` in its watcher; a new row at once, the same ones every `repeat_min` (120) | none, or in alarm, or its watcher is |
+| 20 | the waking task | its list, without a wait of its own | the row is a dialog; the task is in alarm; in a fallback episode |
+| 45 | the owner | one grouped notice, every `owner_repeat_min` (240) until acknowledged, then after `ack_h` (24) | never |
 
-A skipped party passes the row on at once. So an alarm whose launcher is dead reaches the supervisor in the pass that sees
-it; with the supervisor in alarm too, the task that wakes supervisors in that same pass. Without a supervisor the owner is
-told at 45, not before.
+A skipped party passes the row on in the same pass. Rows in the background of a live session add `backstop_min` (20) to the
+steps of the session and the supervisor, unless the review has already told them, in which case those two are skipped; the
+other two steps are 30 and 45.
 
-Rows of the background of a live session (`command`, `test`, `helper`, `job`) add `backstop_min` (20) to every step, unless
-they are `dead`. The notice of the owner is written down only when the desktop took it.
+| Case, in minutes since the last progress | Told |
+|---|---|
+| hung session | supervisor at 15 |
+| hung command, the review works / is broken | session at 15 / supervisor at 45 |
+| leftover without owner | supervisor at 13 since it was left: 10 to be seen, 3 to be confirmed |
+| supervisor hung | waking task between 15 and 30; owner at 60 |
+| the timer dead | supervisors at 31; without them the waking task by 45, and the owner in that moment |
 
-**Worst cases**, in minutes since the last progress, with a watcher on the machine (without one, up to 10 more) and the wake
-task every 15:
+**The first notice does not wait for the timer.** Every deadline and every step of the ladder is a moment in the file. A
+watcher that finds one passed makes a pass, under a lock with the time it was taken; one older than twice `pass_budget_s` (20)
+is taken over. A row in alarm calls again only for its next step.
 
-| Case | Limit | Told |
+**Triage.** The waking task gets its rows, each with its evidence, and records one action for each: `wake`, `recover`,
+`tell-session`, `owner`. After `triage_max` (3) for one row it is a `brake`, and the owner's. Its list is empty when nothing is
+at its step, and then it spends one call.
+
+**Acknowledging.** `supervisor-lock inventory ack <row>... --order '<words>'` is accepted only where the owner wrote in the last
+`presence_min`, with the same check that resuming a project uses.
+
+## D9. Closing
+
+- Ended by itself, and its record says so: closed.
+- Gone after an alarm, without that: `ended`, and after `outcome_min` (30) an alarm again. It closes when the same work is seen
+  again (R1b of `bounded-background-work`), or with `outcome <row> --replaced-by <row|commit|run>`, which is looked up, or
+  `--not-needed --purpose --cause --saved`, refused from the session that owned it.
+- A new try takes over the first start and the age.
+- The third alarm in 24 hours of the same work, or of the things of the same owner, goes to the supervisor at once and asks for
+  the cause.
+
+**The command that ends it** is written by `output.py` from the kind: `kill <pid>`, after a check of its start time;
+`docker compose --project-directory <folder> stop` or `docker stop <id>`; for a job or a run, the order of its own tool. It is
+shown and never run.
+
+## D10. A supervisor that hangs
+
+`supervisor-lock inventory --hung --json` gives a list; each element:
+
+```
+{"format": 1, "row", "project", "app_session", "cli_session", "pid", "pid_started",
+ "reason": "quiet|no-product|approval|dead|vacant", "since", "last_step": {"at", "kind"},
+ "open_order": {"kind", "since", "has_process"}, "watcher": {"pid", "polled_at", "state"},
+ "limit_until", "background": [rows], "told": [{"party", "at"}], "tries": [{"action", "at"}]}
+```
+
+`background` is what would be lost if its process ended. The change `recover-hung-supervisor`, by another author, reads this and
+writes its tries through `inventory.output.tried(row, action)`. E5 goes away for a supervisor in alarm: *busy* is what it says.
+
+## D11. The trial and the old signals
+
+`inventory.mode`: `off`, `shadow` (shipped), `on`; `inventory.on` lists projects that go first.
+`inventory.trial`: `until`, written by the first pass (48 hours later), and `answers`, the project whose supervisor answers for
+it; without one, the owner.
+
+It ends well when **all** of this holds, written down with its figures by somebody who is not the author:
+
+1. every alarm of the 48 hours was read, and at least 9 of 10 were true;
+2. a thing of each kind was planted on the machine, a hung supervisor among them, and every one was in alarm in its time;
+3. no supervisor would have had more than one signal an hour;
+4. no legitimate work was among the rows that reached the step of the owner.
+
+If one fails it is corrected and the trial has another 48 hours, with its date written again. Then `on` in one project, and
+seven days later in all.
+
+| Signal | Covered by | Retired on |
 |---|---|---|
-| hung command of a session, review working | – | at 15 by the review |
-| the same, review broken | 14 | supervisor at 45; at 35 if its session is hung or at rest |
-| hung session | 14 | supervisor at 15 |
-| process or container nobody owns, dead holder of the queue | 0 | supervisor at 13: up to 10 to be seen, 3 to be confirmed |
-| process that a session in its turn left apart | 14 | that session, when its turn ends; supervisor at 25 |
-| finished session | 60 | supervisor at 61 |
-| session and what it launched, both hung | 14 | supervisor at 15, for the session |
-| supervisor hung | 14 | wake task at 15 + 15; owner at 60 |
+| `HUNG`, `MODELSTALL` | session, quiet | 2027-01-15 |
+| `SUBAGENT_SILENT` | helper, quiet | 2027-01-15 |
+| `GONE` | session, dead; outage | 2027-01-15 |
+| `WAITLOOP` | a wait is no step | 2027-01-31 |
+| `CLOUD` | cloud session | 2027-01-31 |
 
-**A supervisor that is busy and hung.** Today the task that wakes supervisors leaves out one whose process says *busy*. For
-a supervisor whose row is in alarm that exemption goes: *busy* is what it says, the row is what was measured. The message
-waits in its queue until the turn ends; a turn that never ends does not read it. Only ending that turn from outside fixes
-it, and this change ends nothing: the change `recover-hung-supervisor` does it from that same task. Until it exists the
-owner is told at 60 minutes, and that is weaker than what was asked.
+The date is in `inventory.retire`. If it arrives and the project is not `on`, the signal stays and that is an alarm.
 
-**The command that removes it.** `output.py` writes it from the kind: `kill <pid>` for the top of a tree, with its start time
-to check that it is still the same one; `docker compose --project-directory <folder> stop` or `docker stop <id>`;
-`heavy-job` and `cloud-tests` with their own order for a job or a run. For a session, what to do with it, not a command. The
-tool shows it and never runs it.
-
-## D8. Closing
-
-A row that disappears and was never told above its session is dropped. If it was told to a supervisor it becomes `ended`,
-owes an outcome, and after `outcome_min` (30) is in alarm like the others, addressed to the supervisor. The command
-`outcome` writes to its own file, which the pass reads: each file has one writer. The outcome of who recorded it is a claim
-and the listing says "says". Checking it belongs to `independent-acceptance`.
-
-The same work (project, kind, label without numbers) that gives a third alarm in 24 hours skips the first step, and its
-text asks for the cause.
-
-## D9. When a source or the inventory fails
-
-`gather.py` gives each source `source_budget_s` (5) in its own thread. An error, a time-out or an unreadable answer is a row
-`source:<name>`, kind `source`. Its rows stay as they were with `stale_since`; they keep their alarm and cannot close. A
-corrupt record is a row of kind `record`; the rest of the source is used. A source that never answered and says it is not
-installed is `absent`; one that worked and is now not installed is a failure.
-
-The file has `at`, `complete` and `error`. `tell.py` never gives the rows of a file older than `stale_after_min` (30) as
-current: its answer is then one line, that the inventory is stopped, with the time. A project without a supervisor has no
-watcher; for it the timer service of the system is the only witness, and D12 says so.
-
-## D10. Modes
-
-`inventory.mode`: `off`, `shadow` (shipped), `on`. In shadow every notice goes to a journal with party, row and time.
-`supervisor-lock inventory --would` sums it up: how many each party would have had each day, and which rows. It passes to
-`on` when 48 hours of shadow show that each supervisor would have had at most one signal an hour, and that whoever reads the
-rows finds no legitimate work among the alarms. That decision is written with its figures.
-
-While the piece is in shadow, a stopped inventory is not told either; the listing shows it.
-
-## D11. Not told
-
-Paused project, fallback episode, standby machine: listed, silent. The deadline does not move, so what is still there when
-the project goes on is told in the first pass. The session the owner drives has no alarm for its own turn during
-`presence_min`.
+Not retired, because they are something else: `IDLE`, `CLOSABLE`, `NOWAKE` (closing and handing over what is finished),
+`QUEUED`, `QUEUESTALL`, `SLOTHELD` (decisions about the queue), `DEADWAIT`, `TASKREVIEW`, `TASKOVERDUE` (the first ones to tell
+the session about its own tasks), `BACKLOG` (documented work that is no order).
 
 ## D12. Weaker than asked, declared
 
-1. A supervisor that hangs in the middle of a turn is detected, and not recovered (D7).
-2. A leftover is told, with its command, until somebody removes it; the tool removes nothing. An automatic removal could
-   destroy work that only lives in that process or folder.
-3. The outcome of ended work is what somebody says.
-4. In a paused project the leftovers stay until it goes on.
-5. Another machine, and sessions of the cloud when its listing cannot be read: the second is an alarm, the first is not
-   seen.
-6. If the timer dies on a machine without any supervisor, nobody notices until somebody asks for the listing.
-7. A thing that lives less than 10 minutes between two passes has no row.
-8. Activity is dated by the pass that sees it, up to 10 minutes late; a result is dated by itself.
-9. A supervisor that works and is wrong gives results: that is judged by other changes.
-10. On a machine where no supervisor watches, a deadline is seen up to 10 minutes late.
-11. Where there is no supervisor, only the owner can be told: a leftover there stays until the owner sees the notice.
+1. A leftover is told, with its command, until somebody removes it. An automatic removal could destroy work that lives only
+   there. Without a supervisor, only the owner can act.
+2. That no replacement is needed is what somebody says; it is shown as said.
+3. A hung supervisor is found here and recovered by another change. Until that one is integrated, the owner is told at 60.
+4. Another machine is not seen. The listing says so.
+5. In a paused project the leftovers stay until it goes on.
+6. A thing that lives less than 10 minutes between two passes has no row, unless it leaves something.
+7. Without any watcher on the machine, everything is up to 10 minutes later.
+8. A session that works, leaves products and does the wrong thing is judged by `independent-acceptance`.
+9. If the timer and the application both stop, nobody is told until one comes back. The first pass then tells it.
+10. An order of a project without supervision is not in the ledger, and so has no row.
 
-## D13. Left for other changes
+## D13. Risks
 
-- **`inventory-order-rows`**: a row for each order of the owner and each documented piece of work, with the evidence that
-  closes it. It needs a reader of orders with its own mistakes and its own tests; a source here once it exists.
-- **`retire-covered-signals`**: with the figures of the shadow period, retire one by one the signals that the row state
-  covers: `HUNG`, `MODELSTALL`, `NOWAKE`, `SUBAGENT_SILENT`, `WAITLOOP`, `DEADWAIT`, `SLOTHELD`, `QUEUED`, `CLOUD`, `GONE`,
-  `CLOSABLE`. Not before: two nets for some weeks are cheaper than a hole.
-- **`recover-hung-supervisor`**: see D7.
+| Risk | Answer |
+|---|---|
+| Noise: the notices are ignored again | shadow, with a measure that includes true alarms; one signal; `repeat_min` |
+| It adds load where there is little | one snapshot for all, no model, `pass_budget_s`, a pass between timers only for something due |
+| Two readers of one thing disagree | one limit and one definition of the same work, with one reader each |
+| The lock is lost by the change of D6 | the post is held by the newest of the two fields; test with both old and new files |
+| Its order of integration | `bound-background-work`, then this, then `order-ledger`: without its file the source is *not present* |
+| `watch.py` is being divided by another change | one call, in one line |
 
 ## D14. Alternatives left out
 
-- **More signals.** Each one covers one case and hides that the rest is not looked at. It is what there is now.
-- **A service of its own.** One more thing to watch; the timer exists and its failures are already seen.
-- **Judging with a model.** It costs on every pass, and its answer would be one more claim.
-- **Stopping what is in alarm.** The one mistake it makes destroys the work it was there to protect.
+- **More signals.** Each covers one case and hides that the rest is not looked at. It is what there is now.
+- **A service of its own.** One more thing to watch.
+- **One of the outside orchestrators as a base.** See Reuse.
+- **Judging each row with a model.** It costs on every pass and gives one more claim. Only the triage uses one, on what is due.
+- **Stopping what is in alarm.** Its one mistake destroys the work it was there to protect.
+- **A written reason that extends a deadline.** It was in the first text. It is how a hung task was approved 17 times.
