@@ -775,8 +775,8 @@ def cmd_self_test(args):
     cli('local_w3', sessionId='cli-w3')
     write_jsonl(tpath('cli-w3'), [tool_rec(100, 'AskUserQuestion', 'q3'), result_rec(90, 'q3')])
     code, lines = timed('--waiting-after', '5', mutate=lambda: write_jsonl(tpath('cli-w2'), [text_rec(100), tool_rec(100, 'AskUserQuestion', 'q2')]))
-    check('wait: WAITING when a session newly blocks on a human; already blocked at start and answered ones are not reported',
-          code == 0 and len(lines) == 1 and re.fullmatch(r'WAITING local_w2 AskUserQuestion \d+s', lines[0]) is not None)
+    check('wait: WAITING for a session blocked on a human, also one already blocked at start; answered ones are not reported',
+          code == 0 and [line.split(' ')[:3] for line in lines] == [['WAITING', f'local_w{n}', 'AskUserQuestion'] for n in (1, 2)])
 
     reset()
     cli('local_m1', sessionId='cli-m1', status='busy')
@@ -794,11 +794,11 @@ def cmd_self_test(args):
             write_jsonl(tpath(f'cli-m{n}'), [tool_rec(900, 'Bash', 'b'), result_rec(800, 'b')])
 
     code, lines = timed('--model-stall-after', '5', mutate=stall)
-    check('wait: MODELSTALL for a busy session that newly stalls (not at start, not idle, not with a live subagent)',
-          code == 0 and len(lines) == 1 and re.fullmatch(r'MODELSTALL local_m2 \d+s', lines[0]) is not None)
+    check('wait: MODELSTALL for a busy session that stalls, also one stalled at start (not idle, not with a live subagent)',
+          code == 0 and [line.split(' ')[:2] for line in lines] == [['MODELSTALL', f'local_m{n}'] for n in (1, 2)])
 
     reset()
-    fixture('local_p1', permissionMode='auto')  # already out of bypass at start: the census shows it, wait stays quiet
+    fixture('local_p1', permissionMode='auto')  # already out of bypass at start: told in the first poll
     cli('local_p1')
     fixture('local_p2', permissionMode='bypassPermissions')
     cli('local_p2')
@@ -812,8 +812,8 @@ def cmd_self_test(args):
         fixture('local_p4', permissionMode='plan')
 
     code, lines = timed(mutate=drop_modes)
-    check('wait: MODE for a live session that leaves bypass (not at start, not a dead one, not plan)',
-          code == 0 and lines == ['MODE local_p2 acceptEdits'])
+    check('wait: MODE for a live session out of bypass, also one already out at start (not a dead one, not plan)',
+          code == 0 and lines == ['MODE local_p1 auto', 'MODE local_p2 acceptEdits'])
 
     reset()
     fixture('local_q1', permissionMode='bypassPermissions')

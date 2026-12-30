@@ -94,7 +94,7 @@ def cmd_wait(args):
 def registry_lines(args):
     """Print the advisory REGISTRY_BIG line, or the failure to find it out."""
     project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.owner)
-    found = detectors.Round(project['key'])
+    found = detectors.Round(project['key'], args.owner)
     found.add('registry', lambda: registry_big_line(project, args.owner, args.registry_max))
     deliver(found, found.finish())
 
@@ -454,12 +454,6 @@ def allidle_line(key, rows, now, base_s, cap_s, started, blocked=None):
 NOWAKE_REANNOUNCE_S = settings.QUEUED_REANNOUNCE_MIN * 60
 
 
-def nowake_minute(r):
-    """The minute of a row's last activity, the same in every re-armed wait while the session stays silent."""
-    last = r.get('last_activity')
-    return int(last) // 60 if last is not None else int(time.time() - (r.get('idle_s') or 0)) // 60
-
-
 def backlog_lines(project):
     """A guard with documented work left is woken for it (a park that expired, a change that appeared)."""
     if providers.pause_of(project.get('checkout')):
@@ -540,6 +534,23 @@ def hung_lines(after, quiet, hung_after):
     return events
 
 
+def silent_once(found, key, current, rows):
+    """NOWAKE is announced once per (session, last activity) and again every NOWAKE_REANNOUNCE_S while it lasts, also
+    when it already held at the start of the wait. The key is the recorded time of the last activity: one rebuilt as
+    now - idle_s (whole seconds) drifted across a minute between two re-arms and announced the same silence again."""
+    silent = [(f'{subject}@{conditions.last_minute(rows[subject])}', line)
+              for (kind, subject), line in current.items() if kind == 'NOWAKE' and subject in rows]
+    if silent:
+        found.add('nowake', lambda: cloud.announce_once(key, 'nowake', silent, NOWAKE_REANNOUNCE_S))
+
+
+def stand(found, key, owner, current, rows):
+    """Hand the standing conditions of this census to the round."""
+    conditions_now = found.run('standing', lambda: conditions.standing_items(key, owner, current, rows, closable.read_holds(key)))
+    if conditions_now is not None:
+        found.stand(conditions_now)
+
+
 def session_levels(rnd, out, sid, r, now, args):
     """The level conditions of one session, each run by itself."""
     rnd.one(out, ('MODE', sid), 'mode', lambda: conditions.mode_line(sid, r))
@@ -581,7 +592,7 @@ def levels(rnd, rows, visible, now, args):
 def wait_events(args):
     """Block until something worth waking the supervisor happens; print one line per event."""
     project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.owner)
-    rnd = detectors.Round(project['key'])   # what fails before the first poll is told by it
+    rnd = detectors.Round(project['key'], args.owner)   # what fails before the first poll is told by it
     if rnd.run('pause', lambda: hold_while_paused(project, args.interval)):
         return 0
     if rnd.run('fallback', lambda: hold_while_fallback(project, args.interval, args.owner)):
@@ -694,14 +705,16 @@ def wait_events(args):
     before, quiet, quiet_levels, heads_before = None, set(), set(), rnd.run('refs', heads)
 
     def baseline(rows, found):
-        """What the first census that could be read is compared against. Sessions already past the hung threshold are
-        not reported, nor is any level condition already true now: a MODE already true is in the census (`sessions`,
-        column mode=), and staying quiet here avoids a wait that returns at once every round."""
+        """What the first census that could be read is compared against, and the levels it holds. Sessions already past
+        the hung threshold are not reported, nor is a helper gone silent or a finished session already there now. Standing
+        conditions are not muted: their memory says when each is due."""
         nonlocal before
         due = found.run('closable', lambda: closable_cache(rows), {}) if args.owner else {}
         before = visible(rows)
         quiet.update(i for i, r in before.items() if r['idle_s'] is not None and r['idle_s'] >= args.hung_after)
-        quiet_levels.update(set(levels(found, rows, before, time.time(), args)) | set(due))
+        current = levels(found, rows, before, time.time(), args)
+        quiet_levels.update(set(current) | set(due))
+        return current
 
     first = rnd.run('census', everyone)
     if first is not None:
@@ -860,16 +873,10 @@ def wait_events(args):
         found.add('hung', lambda: hung_lines(after, quiet, args.hung_after))
         current = {**levels(found, rows, after, time.time(), args), **due}
         quiet_levels.intersection_update(current)  # a condition that went away may fire again later
-        found.lines.extend(line for key, line in current.items() if key not in quiet_levels and key[0] != 'NOWAKE')
-        # NOWAKE is announced once per (session, last activity) and again every NOWAKE_REANNOUNCE_S while it lasts,
-        # also when it already held at the start of the wait: a quiet level would never name a session that went
-        # silent before the supervisor re-armed, and a plain level would end every wait at once. The key is the
-        # recorded time of the last activity: one rebuilt as now - idle_s (whole seconds, read before this poll's
-        # work) drifted across a minute between two re-arms and announced the same silence again.
-        silent = [(f'{key[1]}@{nowake_minute(after[key[1]])}', line)
-                  for key, line in current.items() if key[0] == 'NOWAKE' and key[1] in after]
-        if silent:
-            found.add('nowake', lambda: cloud.announce_once(project['key'], 'nowake', silent, NOWAKE_REANNOUNCE_S))
+        found.lines.extend(line for key, line in current.items()
+                           if key not in quiet_levels and key[0] not in ('NOWAKE', *conditions.STANDING))
+        silent_once(found, project['key'], current, after)
+        stand(found, project['key'], args.owner, current, after)
         if args.owner and cut_now:
             found.add('cuts', cut_lines)
         if args.owner and verdict_now:
@@ -881,7 +888,8 @@ def wait_events(args):
         """One look at everything; the lines that may wake this supervisor."""
         found.add('cuts', lambda: self_apierr(rows, time.time()) if rows is not None else None)
         if rows is not None and before is None:
-            baseline(rows, found)   # the first census that could be read: nothing is new against it
+            current = baseline(rows, found)   # the first census that could be read: nothing is new against it
+            stand(found, project['key'], args.owner, current, before)
         elif rows is not None:
             session_events(found, rows)
         machine_events(found, rows)
@@ -910,7 +918,7 @@ def wait_events(args):
             return 0
         time.sleep(max(0.0, min(poll_pause(late, args.interval), remaining)))
         late = False
-        rnd = rnd or detectors.Round(project['key'])
+        rnd = rnd or detectors.Round(project['key'], args.owner)
         if rnd.run('fallback', lambda: hold_while_fallback(project, args.interval, args.owner)):
             return 0
         if args.owner and time.monotonic() - last_beat >= args.beat_every:

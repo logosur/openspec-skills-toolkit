@@ -88,6 +88,31 @@ def remember(path, pairs, now):
     after(save)
 
 
+def standing_path(key):
+    return os.path.join(util.home(), 'announced', f'{key}.standing.json')
+
+
+def marks(path):
+    """{mark: when it was told} of a memory that forgets only what stopped holding."""
+    data = util.read_json(path, {})
+    return {k: v for k, v in (data if isinstance(data, dict) else {}).items() if util.num(v) is not None}
+
+
+def stamp(path, told_now, holding, now):
+    """Mark `told_now`; a mark older than HISTORY_S is dropped unless it is in `holding` (None: nothing is dropped)."""
+    with lock_store.Store():
+        kept = {k: v for k, v in marks(path).items() if holding is None or k in holding or now - v < HISTORY_S}
+        util.write_json_atomic(path, {**kept, **dict.fromkeys(told_now, now)})
+
+
+def forget(path, prefixes):
+    """Drop at once the marks that start with one of `prefixes`: an observation, not an announcement."""
+    if not any(k.startswith(tuple(prefixes)) for k in marks(path)):
+        return
+    with lock_store.Store():
+        util.write_json_atomic(path, {k: v for k, v in marks(path).items() if not k.startswith(tuple(prefixes))})
+
+
 def announce_once(key, name, items, reannounce_s, now=None):
     """Lines for the items not announced yet, or announced more than `reannounce_s` ago and still there. `items` is
     [(pair, line)]; the pairs live in <home>/announced/<key>.<name>.json (48 h). Unlike a quiet level, an item already

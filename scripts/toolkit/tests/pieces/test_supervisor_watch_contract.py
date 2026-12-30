@@ -576,3 +576,101 @@ class GuardMemoryTest(tsl.unittest.TestCase):
                      'reportdue', 'waits', 'backlog', 'askdue', 'unshown', 'actions', 'answered', 'fallback'):
             woken = {signal in signals.GUARD_EVENTS for signal in signals.DETECTORS[name]}
             self.assertEqual(len(woken), 1, name)
+
+
+class StandingTest(WatchBase):
+    """A condition that lasts: told when first seen, also if it was there before the wait, and not at every re-arm."""
+
+    def setUp(self):
+        super().setUp()
+        self.take_lock()
+        self.session('local_sup', [said(10)])
+
+    def guard(self, owner='local_sup'):
+        got = self.watch('--exclude', 'local_box', '--exclude', 'local_sup', '--waiting-after', '10', '--away-after', '600',
+                         '--hung-after', '99999', '--model-stall-after', '600', owner=owner, guard=True)
+        return sorted(line.split(' ')[0] + ' ' + line.split(' ')[1] for line in got
+                      if line.split(' ')[0] in ('WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE', 'MODE'))
+
+    def five(self):
+        self.session('local_w', [typed(900), called(800, 'AskUserQuestion')])
+        self.session('local_m', [called(900), answered(800)], status='busy')
+        self.session('local_h', [typed(900), said(800, HANDING_BACK)])
+        self.session('local_i', [typed(900), said(800)])
+        self.session('local_o', [typed(100), said(90)], permissionMode='default')
+
+    FIVE = ['HANDOFF local_h', 'IDLE local_i', 'MODE local_o', 'MODELSTALL local_m', 'WAITING local_w']
+
+    def aged(self, minutes):
+        """Every mark as if it had been made `minutes` ago."""
+        path = glob.glob(os.path.join(self.state, 'announced', '*.standing.json'))[0]
+        with open(path) as fh:
+            marks = json.load(fh)
+        with open(path, 'w') as fh:
+            json.dump({mark: time.time() - minutes * 60 for mark in marks}, fh)
+
+    def hold(self, sid):
+        r = self.run_cli('hold', '--target', sid, '--dir', self.repo_dir, '--session', 'local_sup', '--reason', 'on purpose')
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+    def test_each_of_the_five_is_told_though_it_was_there_before_the_wait(self):
+        self.five()
+        self.assertEqual(self.guard(), self.FIVE)
+        for _ in range(3):
+            self.assertEqual(self.guard(), [])
+
+    def test_another_supervisor_is_told_again(self):
+        self.five()
+        self.guard()
+        self.assertEqual(self.guard(owner='local_next'), self.FIVE)
+
+    def test_after_two_hours_the_three_that_are_faults_come_back_together(self):
+        self.five()
+        self.guard()
+        self.aged(121)
+        self.assertEqual(self.guard(), ['HANDOFF local_h', 'MODELSTALL local_m', 'WAITING local_w'])
+
+    def test_a_new_episode_does_not_wait(self):
+        self.session('local_w', [typed(900), called(800, 'AskUserQuestion')])
+        self.assertEqual(self.guard(), ['WAITING local_w'])
+        self.session('local_w', [typed(900), called(700, 'AskUserQuestion')])
+        self.assertEqual(self.guard(), ['WAITING local_w'])
+
+    def test_a_mode_seen_good_and_lost_again_is_told_again(self):
+        records = [typed(100), said(90)]
+        for mode, told in (('default', ['MODE local_o']), ('default', []), ('bypassPermissions', []),
+                           ('default', ['MODE local_o'])):
+            self.session('local_o', records, permissionMode=mode)
+            self.assertEqual(self.guard(), told, mode)
+
+    def test_a_record_without_a_time_is_one_episode(self):
+        record = called(800, 'AskUserQuestion')
+        del record['timestamp']
+        self.session('local_w', age=800)
+        self.transcript(self.folder('local_w') + '.jsonl', [record], age=800)
+        self.assertEqual(self.guard(), ['WAITING local_w'])
+        self.assertEqual(self.guard(), [])
+
+    def test_what_is_held_is_told_once(self):
+        for name in ('local_h', 'local_k'):
+            self.session(name, [typed(900), said(800, HANDING_BACK)])
+        self.hold('local_h')
+        self.assertEqual(self.guard(), ['HANDOFF local_h', 'HANDOFF local_k'])
+        for minutes in (121, 49 * 60):
+            self.aged(minutes)
+            self.assertEqual(self.guard(), ['HANDOFF local_k'], minutes)
+
+
+class OneClockTest(tsl.unittest.TestCase):
+    def test_conditions_told_at_different_minutes_share_the_wakes_of_their_repetitions(self):
+        sys.path.insert(0, LIBRARY)
+        self.addCleanup(sys.path.remove, LIBRARY)
+        from supervisor import standing
+        marks, began, wakes = {}, {'a': 0, 'b': 40, 'c': 80}, []
+        for minute in range(6 * 60 + 1):
+            items = [(name, standing.GROUP_S, False) for name, start in began.items() if minute >= start]
+            chosen = standing.due(marks, items, minute * 60)
+            if any(name in marks for name in chosen):
+                wakes.append((minute, chosen))
+            marks.update(dict.fromkeys(chosen, minute * 60))
+        self.assertEqual(wakes, [(120, ['a', 'b', 'c']), (240, ['a', 'b', 'c']), (360, ['a', 'b', 'c'])])

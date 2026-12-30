@@ -4,7 +4,21 @@ A condition holds until someone fixes it; each function answers for one, with it
 how often, is decided by the watcher."""
 import os
 
-from . import detectors, human_turns, providers, transcripts, util
+import time
+
+from . import detectors, human_turns, providers, standing, told, transcripts, util
+
+
+# The conditions that last until somebody fixes them, with the seconds after which each is told again. A failure of a
+# detector repeats with them. IDLE says a turn ended, which is no fault, and MODE can be the developer's choice.
+STANDING = {'WAITING': standing.GROUP_S, 'MODELSTALL': standing.GROUP_S, 'HANDOFF': standing.GROUP_S,
+            'IDLE': 48 * 3600, 'MODE': 48 * 3600}
+
+
+def last_minute(row):
+    """The minute of a row's last activity, the same in every re-armed wait while the session stays silent."""
+    last = row.get('last_activity')
+    return int(last) // 60 if last is not None else int(time.time() - (row.get('idle_s') or 0)) // 60
 
 
 def mode_line(sid, r):
@@ -118,3 +132,23 @@ def nowake_line(sid, r, found, now, quiet_s):
         detectors.raise_or_log('conditions.nowake_line')
         return None
     return f'NOWAKE {sid} {int(r["idle_s"])}s'
+
+
+def episode(kind, row):
+    """What the machine recorded about a standing condition, never a figure rebuilt from the clock."""
+    if kind == 'MODE':
+        return row['mode']
+    if kind == 'IDLE':
+        return last_minute(row)
+    records = transcripts.conv_records(row['transcript'])
+    return int(records[-1]['_ts']) if records else 'none'
+
+
+def standing_items(key, owner, current, rows, holds):
+    """[(line, mark, repeat_s, held)] of the standing conditions among `current`, {(kind, session): line}. A mode seen good
+    on a live session is forgotten at once, so that losing it again is a new episode."""
+    owner = owner or '-'
+    good = [sid for sid, row in rows.items() if row['live'] and row.get('mode') and ('MODE', sid) not in current]
+    told.forget(told.standing_path(key), [f'{owner}|MODE:{sid}@' for sid in good])
+    return [(line, f'{owner}|{kind}:{sid}@{episode(kind, rows[sid])}', STANDING[kind], sid in holds)
+            for (kind, sid), line in current.items() if kind in STANDING]

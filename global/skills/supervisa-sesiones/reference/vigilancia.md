@@ -158,6 +158,11 @@ empiezo la escalera.
 | `WATCHFAIL <detector> <clase>` (también de guardia) | Un detector del vigilante falló: los demás siguen, pero lo que ese detector mira no se está vigilando. Se repite cada 2 h mientras falle igual | Lee la traza en `wait-errors.log` de la carpeta de estado, mira a mano lo que ese detector vigilaba y arregla la causa o anótala como tarea del toolkit |
 | `REGISTRY_BIG <fichero> <bytes> (…)` | El registro del supervisor supera `--registry-max`. Solo acompaña a otro despertar | Mueve el historial cerrado a su `HISTORIAL-*.md` y deja en el registro las secciones de estado |
 
+**Lo que ya estaba al armar.** `WAITING`, `MODELSTALL`, `HANDOFF`, `IDLE` y `MODE` salen en la primera pasada aunque vengan
+de antes, y se guarda que te los dijo: al rearmar no se repiten. Si nada cambia, las tres primeras y los `WATCHFAIL`
+vuelven juntos cada 2 h; `IDLE` y `MODE`, cada 48 h; lo que está bajo `hold`, una sola vez. Un diálogo nuevo o una parada
+nueva es otro episodio y sale en el acto. Otra supervisora los recibe de nuevo.
+
 ### Workflows automáticos: la declara la supervisora y la aprueba el desarrollador
 
 Que un workflow de tu proyecto conserve un disparador automático lo propones tú (sin supervisora, la propia sesión) y lo

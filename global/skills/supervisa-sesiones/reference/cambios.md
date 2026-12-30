@@ -8,6 +8,12 @@ compactar. Si un cambio de la skill pide que una supervisora en marcha haga algo
 repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arriba:
 
 ```markdown
+## 2026-12-30: el vigilante avisa de lo que ya estaba atascado, y de sus propios fallos
+
+1. Lee en `vigilancia.md` el párrafo «Lo que ya estaba al armar» y las filas `WATCHFAIL` y `REGISTRY_BIG`.
+2. Rearma el vigilante. El primer despertar puede traer de golpe varias líneas `WAITING`, `MODELSTALL`, `HANDOFF`, `IDLE`
+   o `MODE` de sesiones que llevaban así: atiéndelas; la que dejes a propósito, con `$L hold`.
+
 ## <versión o fecha del cambio>: <título corto>
 
 1. <qué leer de nuevo y dónde>

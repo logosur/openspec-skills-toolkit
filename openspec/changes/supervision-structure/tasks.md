@@ -12,7 +12,7 @@
   - [x] 3.3 `detectors.py`: runner, `WATCHFAIL`, failed census, table of signals, failures that were swallowed, `REGISTRY_BIG`
         in the list. (`watcher-detector-isolation`, `developer-question-batches`, `questions-session-top-level`)
   - [x] 3.4 Told after printed, in every line of `wait` and `wait-closer`; the unwritable folder. (`watcher-told-memory`)
-- [ ] 4. Standing conditions: memory, one clock for the repetitions; self-test, signal table and reload notes of the
+- [x] 4. Standing conditions: memory, one clock for the repetitions; self-test, signal table and reload notes of the
       skill. (`watcher-standing-conditions`; R1, R2, R7)
 - [ ] 5. Behaviour contracts of 3 and 4, and the deliberate undoings of `VERIFY.md`.
 - [ ] 6. Complete suite in the cloud. (whoever integrates)
@@ -28,17 +28,13 @@ Later, written and not started:
 
 ## Next step
 
-Task 3.1, a move without change of behaviour, one commit for each module:
+Tasks 3 and 4 are written, with contracts in `test_supervisor_watch_contract.py`. Task 5 is next: go through `VERIFY.md`
+rows V-06 to V-16 and V-20, add the contracts that are missing there (each row of the table made to raise one at a time, a
+reserve run with the output closed, a line the gate would hold, the three observations, `CUT` with an unwritable folder, a
+save that fails after printing) and undo each fix by hand to see its test turn red. Then task 6, the complete suite in the
+cloud: it has not run.
 
-1. `lock_store.py`: `Store` with what it needs from `lock`; it imports only `util`. `lock.Store` stays as a name. The check
-   names `lock` as the module that writes locks (`LOCK_OWNER` in `scripts/catalog/structure.py`): it must still pass.
-2. `signals.py`: `GUARD_EVENTS` and `SIGNALS` as they are; `lint` imports them from there; `watch.SIGNALS` and
-   `watch.GUARD_EVENTS` stay as names. The table by detector comes with 3.3.
-3. `told.py`: `announce_once` with its format, and the two paths of the reserve mode; `cloud.announce_once`,
-   `watch.fallback_root` and `watch.fallback_watch_path` stay as names. It imports `util` and `lock_store` only.
-
-Done when the 23 pins pass unchanged, `watch` is out of the import cycle, no measure of the check is higher and the baseline
-is recorded lower. Every new module begins with `Job:`.
+The self-test changed on purpose in three checks: `WAITING`, `MODELSTALL` and `MODE` true at the start are now told.
 
 Apart, not part of this change: `verdicts.close_verdict` returns nothing when a typed message stands right before the closing
 words, with no tool call in between, so that session is offered for closing only after two hours of quiet. The loop that

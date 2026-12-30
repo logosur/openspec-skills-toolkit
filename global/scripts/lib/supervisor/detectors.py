@@ -4,12 +4,12 @@ A detector is a plain function that returns its line, its lines or nothing. One 
 becomes `WATCHFAIL <detector> <error class>`, never silence. The line carries no text of the error, which may quote a
 conversation. `KeyboardInterrupt` is not caught: it is the way to stop the watcher."""
 import sys
+import time
 import traceback
 
-from . import signals, told, util
+from . import signals, standing, told, util
 
 
-REPEAT_S = 120 * 60   # a failure that lasts is told again this often
 _RUNNING = []         # (detector, round) of each detector now running, innermost last
 
 
@@ -38,9 +38,10 @@ def raise_or_log(what):
 
 
 class Round:
-    def __init__(self, key):
-        self.key, self.lines, self.failures = key, [], {}
+    def __init__(self, key, owner=None):
+        self.key, self.owner, self.lines, self.failures = key, owner or '-', [], {}
         self.saves, self.origin = {}, {}
+        self.conditions, self.at, self.mark_of, self.holding = None, 0, {}, None
 
     def log_failure(self, name, error):
         trace = ''.join(traceback.format_exception(type(error), error, error.__traceback__)).rstrip()
@@ -81,17 +82,38 @@ class Round:
             self.origin[line] = name
             levels[key] = line
 
+    def stand(self, conditions):
+        """The standing conditions of this round, [(line, mark, repeat_s, held)]; those due go where the round is now."""
+        self.conditions, self.at = conditions, len(self.lines)
+
+    def due_lines(self, items, now):
+        """The lines of `items`, [(line, mark, repeat_s, held)], that are due."""
+        path = told.standing_path(self.key)
+        chosen = set(standing.due(told.marks(path), [item[1:] for item in items], now))
+        self.mark_of = {line: mark for line, mark, _, _ in items if mark in chosen}
+        if self.conditions is not None:
+            self.holding = {mark for _, mark, _, _ in items}
+        return list(self.mark_of)
+
     def finish(self):
         """Every line of the round, the failures last."""
-        items = [(f'{name} {kind}', f'WATCHFAIL {name} {kind}') for name, kind in self.failures]
-        if items:
-            before = len(self.lines)
-            self.add('runner', lambda: told.announce_once(self.key, 'watchfail', items, REPEAT_S))
-            if ('runner', ) in {(name,) for name, _ in self.failures}:   # without a memory it is told rather than lost
-                self.lines[before:] = [line for _, line in items]
+        failures = [(f'WATCHFAIL {name} {kind}', f'{self.owner}|WATCHFAIL:{name}@{kind}', standing.GROUP_S, False)
+                    for name, kind in self.failures]
+        items = list(self.conditions or []) + failures
+        if not items:
+            return self.lines
+        due = self.run('runner', lambda: self.due_lines(items, time.time()))
+        if due is None:   # without a memory it is told rather than lost
+            due = [item[0] for item in items] + [f'WATCHFAIL runner {kind}' for name, kind in self.failures if name == 'runner']
+        told_failures = [line for line in due if line.startswith('WATCHFAIL ')]
+        self.lines[self.at:self.at] = [line for line in due if line not in told_failures]
+        self.lines.extend(told_failures)
         return self.lines
 
     def printed(self, lines):
         """These lines are out: what their detectors had to remember is saved."""
         for name in {self.origin.get(line) for line in lines}:
             told.commit(self.saves.pop(name, []))
+        out = [self.mark_of[line] for line in lines if line in self.mark_of]
+        if out:
+            told.commit([lambda: told.stamp(told.standing_path(self.key), out, self.holding, time.time())])
