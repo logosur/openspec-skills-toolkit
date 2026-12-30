@@ -32,3 +32,16 @@ Until then these requirements are not met, and nobody may say so.
 - [ ] 17. Causes: errors of the provider, errors that no retry heals, a cut of the environment by a limit or an account (rest of R15
       and R15b); meanwhile only the end of the session's process is known as one
 - [ ] 18. A helper that ended without a result, and what the owner stopped himself (rest of R7c, R7.6)
+
+## Next step (stopped here, by order)
+
+The code of the first delivery is written and its related suites pass on a simulated clock. It is not accepted. To go on, in this order:
+
+1. The author of the specification reads the code against it; this has not been done. First doubt: R9.1 says that the supervisor hears at 30
+   of a job that only queues, and the replay of that night says 45, because its first part advanced and was approved. Check that a job
+   that queues from its start has its own test with 15, 25 and 30, and correct the scenario or the replay so that they say the same.
+2. Review the readings the implementer chose: 125 instead of 120 and 95 instead of 90 (the grace), and old queue records without a session,
+   valid until they expire.
+3. Bring in `origin/main`, which has moved, and repeat the related suites.
+4. Tasks 10 and 11, then 13 and 14.
+5. The reworded statements of `SV-REVIEW-OWNER`, `SV-REVIEW-BACKUP` and `SV-REVIEW-EXEMPT` have to be seen by the owner.
