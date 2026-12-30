@@ -257,6 +257,8 @@ Every key belongs to one of five classes:
 | `supervision.json` | `free_messages` | grant | its sessions may write to any session without a dialog |
 | `supervision.json` | `subprojects` | declare | how its repository is divided among supervisors: `{id: {...}}` (wins over the machine's entry for it) |
 | `supervision.json` | `reports_sections` | declare | a section it adds to the supervision reports: `{"heading": "<text>", "argv": ["<program>", "<arg>", ...]}`; only a file git tracks at HEAD runs |
+| `supervision.json` | `session_roles` | grant | whether its work sessions need a support or feature role before they change a product file (`false` turns the control off there) |
+| `supervision.json` | `session_role_free_paths` | grant | globs, from the root of the checkout, of the files a session may change without a role or its steps: `["docs/notes/*"]` |
 | `supervision.json` | `wait_max_bound_min` | grant | the longest bound, in minutes, a background poll loop or hand-made wait of its sessions may have (a whole number, longer than the machine's) |
 | `supervision.json` | `wait_max_canonical_bound_min` | grant | the longest bound, in minutes, a background `heavy-job wait` or `cloud-tests wait` of its sessions may have (a whole number, longer than the machine's) |
 | `test-account.json` | `forbidden` | restrict | no test-account file is ever written inside it |

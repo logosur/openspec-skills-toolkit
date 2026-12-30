@@ -311,8 +311,8 @@ class OpenGateTest(CloserBase):
         super().setUp()
         self.load('supervisa-sesiones', 'multiagente')
 
-    def opens(self, title=TITLE, session='cli-sup', **extra):
-        return self.tool(START, session=session, tool_input={'title': title, 'prompt': 'x'}, **extra)
+    def opens(self, title=TITLE, session='cli-sup', prompt='x', **extra):
+        return self.tool(START, session=session, tool_input={'title': title, 'prompt': prompt}, **extra)
 
     def test_nobody_opens_one_while_they_are_off(self):
         self.assertIsNone(self.opens())
@@ -324,9 +324,11 @@ class OpenGateTest(CloserBase):
         reason = self.opens(REPORTS_TITLE)
         self.assertIn('Las sesiones de informes están desactivadas en demo', reason)
         self.assertIn('supervisor-lock reports-session on --order', reason)
-        self.assertIsNone(self.opens('Informes de ventas de demo'))
+        # work sessions with a title that looks like theirs: their brief says their role, as that of every work session
+        brief = '[rol de la sesión] apoyo: cuadrar las ventas\nx'
+        self.assertIsNone(self.opens('Informes de ventas de demo', prompt=brief))
         self.assertIsNone(self.opens('Preguntas de la supervisión de demo'))
-        self.assertIsNone(self.opens('Arregla el cierre de la caja'))
+        self.assertIsNone(self.opens('Arregla el cierre de la caja', prompt=brief))
         self.assertIsNone(self.opens(cwd=self.elsewhere, session='cli-elsewhere'))    # no supervision there
         self.order('on')
         self.assertIsNone(self.opens())
