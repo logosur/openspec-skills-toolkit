@@ -1,6 +1,4 @@
 """The lock of a project: one supervisor, its heartbeat, its release and its listing."""
-import fcntl
-import glob
 import json
 import os
 import socket
@@ -8,52 +6,12 @@ import sys
 import time
 from datetime import datetime
 
-from . import backlog, census, lint, projects, providers, session_roles, settings, subprojects, util, workmode
+from . import backlog, census, lint, lock_store, projects, providers, session_roles, settings, subprojects, util, workmode
+from .lock_store import Store
 from helper_policy import CLOSER, REPORTS, enabled as helper_on   # scripts/lib: settings puts it on the path
 
 
 TTL = {'running': 1800, 'paused': 7200}
-
-
-# ---------------------------------------------------------------- lock storage
-
-class Store:
-    """Exclusive flock on <home>/.flock for the whole read-modify-write."""
-
-    def __enter__(self):
-        os.makedirs(os.path.join(util.home(), 'locks'), exist_ok=True)
-        self.fh = open(os.path.join(util.home(), '.flock'), 'w')
-        fcntl.flock(self.fh, fcntl.LOCK_EX)
-        return self
-
-    def __exit__(self, *exc):
-        fcntl.flock(self.fh, fcntl.LOCK_UN)
-        self.fh.close()
-
-    @staticmethod
-    def path(key):
-        return os.path.join(util.home(), 'locks', key + '.json')
-
-    def read(self, key):
-        try:
-            with open(self.path(key)) as fh:
-                return json.load(fh)
-        except (FileNotFoundError, ValueError):
-            return None
-
-    def write(self, key, owner):
-        path = self.path(key)
-        tmp = path + '.tmp'
-        with open(tmp, 'w') as fh:
-            json.dump(owner, fh, indent=2, sort_keys=True)
-            fh.write('\n')
-        os.replace(tmp, path)
-
-    def delete(self, key):
-        try:
-            os.remove(self.path(key))
-        except FileNotFoundError:
-            pass
 
 
 def is_stale(owner):
@@ -702,7 +660,7 @@ def cmd_list(args):
     rows = []
     lost_cache = {}
     with Store() as store:
-        for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
+        for path in lock_store.paths():
             owner = store.read(os.path.basename(path)[:-5])
             if owner and (selected is None or owner.get('key') == selected['key']):
                 shown = _display_scope(owner)
@@ -743,7 +701,7 @@ STALE_LOCK_SUPERVISED_S = 86400  # a stale, unreleased lock still supervises (as
 def read_locks():
     """{owner local id: lock} of every lock file that names an owner session."""
     locks = {}
-    for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
+    for path in lock_store.paths():
         owner = Store().read(os.path.basename(path)[:-5])
         if owner and owner.get('session_id'):
             locks[owner['session_id']] = owner
@@ -754,7 +712,7 @@ def all_lock_files():
     """Every lock file as a dict (live or stale), in file-name order."""
     store = Store()
     return [lock for lock in (store.read(os.path.basename(path)[:-5])
-                              for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json')))) if isinstance(lock, dict)]
+                              for path in lock_store.paths()) if isinstance(lock, dict)]
 
 
 def lock_containing(cwd, locks, session=None):

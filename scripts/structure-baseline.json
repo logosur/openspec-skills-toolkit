@@ -108,7 +108,6 @@
     "single writer lock write: titles",
     "single writer lock write: watchdog",
     "single writer locks: child_skills",
-    "single writer locks: lock",
     "single writer locks: recycle_hook",
     "single writer locks: reports",
     "single writer locks: revival",
@@ -126,6 +125,12 @@
     "single writer lock write: handoff"
    ],
    "reason": "modules that reached the main branch while this change was being written"
+  },
+  {
+   "entries": [
+    "single writer locks: lock_store"
+   ],
+   "reason": "the lock folder moved from lock to its home, lock_store: the entry changed name, the count did not"
   }
  ],
  "measures": {
@@ -815,7 +820,6 @@
    "announced files: subprojects": 1,
    "announced files: waits": 1,
    "announced files: watch": 1,
-   "every lock on disk: lock": 3,
    "every lock on disk: recycle_hook": 1,
    "every lock on disk: reports": 1,
    "every lock on disk: revival": 5,
@@ -917,7 +921,7 @@
    "lock write: titles": 1,
    "lock write: watchdog": 2,
    "locks: child_skills": 1,
-   "locks: lock": 1,
+   "locks: lock_store": 1,
    "locks: recycle_hook": 1,
    "locks: reports": 1,
    "locks: revival": 1,
