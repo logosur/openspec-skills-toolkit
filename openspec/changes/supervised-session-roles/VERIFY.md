@@ -68,5 +68,8 @@ over a synthetic machine. All green.
 - The 100 ms of D15 by the clock on a busy machine: met in processor time and by the median, not by the p95.
 - `supervisor-lock skill-lint` prints the same findings as the base with the configuration of the machine; with its own
   configuration, in `test_supervisor_coverage_lint`, it is green.
+- `test_supervisor_lock`: 287 of 288 green. The other one, `LineageRuleTest`, is not of this change: on an untouched copy
+  of the base it passed once and failed three times. Likely cause, not proved: the record index stops at the first record
+  it reads, and the test writes them in the same instant.
 - The complete suite and `behavior_check run` in the cloud, the review of the code, the installation and real sessions:
   group 9.
