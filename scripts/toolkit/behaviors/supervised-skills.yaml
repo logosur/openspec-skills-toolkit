@@ -96,3 +96,17 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoLockTest::test_a_turn_under_way_is_held_only_from_its_next_message
   - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoLockTest::test_a_second_skill_that_becomes_active_waits_for_the_next_message_too
   - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoLockTest::test_a_lock_taken_in_the_middle_of_a_turn_waits_for_the_next_message
+- id: SK-PROOF
+  statement: "A skill counts only by its exact name and once its call succeeded, a tool is free only when it is known to read, and a damaged or missing state holds."
+  since: c094f494 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::ProofTest::test_only_the_exact_name_counts
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::ProofTest::test_a_call_that_never_succeeded_proves_nothing
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::ProofTest::test_a_write_verb_anywhere_holds_a_connector_tool
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::ProofTest::test_a_child_cannot_detach_itself_before_loading
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::ProofTest::test_a_damaged_or_missing_note_of_what_was_asked_holds
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::ProofTest::test_a_damaged_lock_holds
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::ProofTest::test_work_without_messages_keeps_the_project_counting
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoLockTest::test_a_damaged_record_of_what_was_asked_holds_and_is_logged
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::EvidenceTest::test_a_typed_one_counts_and_another_of_the_same_last_name_does_not
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::EvidenceTest::test_a_plugin_skill_and_a_typed_one_count

@@ -208,3 +208,65 @@ behaviors:
   since: 6d169439 2026-12-30
   tests:
   - scripts/toolkit/tests/pieces/test_message_triage.py::SkillsUntouched::test_the_skills_are_held_with_the_same_text_with_it_on_observing_off_or_left_out
+- id: MT-NO-SESSION-SWITCH
+  statement: "No session switches it: writes that reach its files are refused where seen, a change made by a program is undone and told, and only a sentence that orders the switch counts."
+  since: 8d05f582 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Switching::test_a_program_that_turns_it_off_is_undone_and_told
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Switching::test_a_program_that_puts_it_to_observe_is_undone
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Switching::test_a_program_that_removes_the_measure_is_undone
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Switching::test_no_program_turns_it_on_either
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Switching::test_a_damaged_installed_configuration_does_not_turn_it_off
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Switching::test_writes_to_the_switch_and_the_records_are_denied_however_spelled
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Switching::test_the_back_door_is_shut_when_off
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Switching::test_a_line_written_into_the_transcript_is_not_his_order
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Switching::test_no_tool_writes_transcripts_or_helpers
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Switching::test_only_a_sentence_that_orders_the_switch_counts
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Switching::test_a_sentence_about_something_else_opens_no_setting
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Switching::test_the_mark_of_the_judge_opens_nothing
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Switching::test_settings_that_name_the_mark_are_not_written
+- id: MT-HELD-BY-DEFAULT
+  statement: "While an order is not hydrated whatever can act is held, however it is spelled; reading, releases and the writes of hydrating are not."
+  since: 8f2a1f3d 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Reading::test_what_acts_is_held_however_it_is_made
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Reading::test_releases_reading_and_hydrating_are_never_held
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Reading::test_only_the_agents_of_the_vote_are_launched_before_hydrating
+- id: MT-NO-WAIT
+  statement: "No hook waits for the model, and a message whose reading or sender is not known counts as an order."
+  since: f22ab3c5 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Reading::test_no_hook_waits_for_the_model
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Reading::test_a_long_read_does_not_lose_the_sender
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Reading::test_an_unreadable_sender_counts_as_an_order
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Reading::test_after_an_interrupted_turn_the_next_order_is_held
+- id: MT-VOTE-LAUNCHED
+  statement: "A vote counts only from an agent whose launch the hook saw."
+  since: 9bfd0dfb 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Votes::test_files_of_agents_nobody_launched_do_not_vote
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Votes::test_the_launched_agents_of_the_brief_vote
+- id: MT-OF-THE-MESSAGE
+  statement: "A named change waives a vote only when written for that message, a judged feature needs one, a direct order is kept in OpenSpec form, and going on needs a version."
+  since: 310a09e8 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Records::test_a_change_that_is_not_of_this_message_waives_no_vote
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Records::test_a_change_made_for_the_message_quotes_it_and_waives_the_vote
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Records::test_a_judged_feature_needs_its_change
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Records::test_a_direct_order_is_recorded_in_openspec_form
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Records::test_going_on_needs_the_last_order_to_be_open
+- id: MT-EVERY-DOOR
+  statement: "A child in another folder, the load of either supervision skill and a version left as a file are treated like any other."
+  since: 089281fd 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Records::test_a_child_of_the_supervisor_in_another_folder_is_judged
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Records::test_the_other_skill_judges_its_message_too
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Records::test_a_version_left_as_a_file_is_shown_and_compared
+- id: MT-RECORDS-LEAVE
+  statement: "Old records go also while it is off, and taking the module out deletes its records and only those."
+  since: 90683829 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Records::test_old_records_go_while_it_is_off_too
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Records::test_old_damaged_records_go_also_while_off
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Switching::test_removing_the_module_deletes_its_records
+  - scripts/toolkit/tests/pieces/test_message_triage_doors.py::Switching::test_only_records_under_state_can_be_listed_for_removal
