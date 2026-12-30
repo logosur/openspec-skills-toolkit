@@ -1,0 +1,27 @@
+piece: quiet-turns
+dest: hooks/quiet-turns
+kind: hook
+event: UserPromptSubmit
+probes:
+  - name: a turn that nobody typed gets the order of silence, with the duty to tell a failure
+    stdin: {hook_event_name: UserPromptSubmit, prompt: "<task-notification>x</task-notification>", session_id: probe}
+    exit: [0]
+    stdout: json
+    contains: "callarlo es peor que el ruido"
+  - name: a turn of the developer gets the order to answer him in full
+    stdin: {hook_event_name: UserPromptSubmit, prompt: hello, session_id: probe}
+    exit: [0]
+    stdout: json
+    contains: "contéstale entero"
+  - name: a subagent gets no order
+    stdin: {hook_event_name: UserPromptSubmit, prompt: hello, session_id: probe, agent_id: a1}
+    exit: [0]
+    stdout: empty
+  - name: a session that starts gets no order
+    stdin: {hook_event_name: SessionStart, source: startup, session_id: probe}
+    exit: [0]
+    stdout: empty
+  - name: unparseable stdin fails open
+    stdin_raw: "{not json"
+    exit: [0]
+    stdout: empty

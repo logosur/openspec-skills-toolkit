@@ -203,7 +203,7 @@ class WhoOpened(Base):
             self.assertHis(got)
             self.assertIn('más corto', got)
         # the words of a call inside an automatic notice do not make it his
-        self.assertSilent(self.prompt(NOTICE + ' came from a voice call'))
+        self.assertSilent(self.prompt(NOTICE + ' came from a voice call', self.new('call')))
 
     def test_a_list_of_blocks_is_read_too(self):
         self.assertSilent(self.prompt([{'type': 'text', 'text': NOTICE}]))
@@ -440,12 +440,13 @@ class Count(Base):
 class TwoNights(Base):
     """The two sessions that were rejected: what each wrote, and what the hook would have told it."""
 
-    def replay(self, name, quiet=False, on_open=lambda text: None):
+    def replay(self, name, quiet=False, on_open=lambda text, log: None):
         with open(NIGHTS) as fh:
             events = json.load(fh)[name]
         start = time.time() - 6 * 3600
         log, asked = self.new(name), False
         # the shape starts inside an automatic turn
+        on_open(NOTICE, log)
         log.opened(at=start - 1)
         for at, kind, *rest in events:
             at += start

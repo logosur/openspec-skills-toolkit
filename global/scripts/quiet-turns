@@ -1,0 +1,58 @@
+#!/usr/bin/env python3
+"""Count what sessions wrote in turns the developer did not open. Only reads.
+
+  quiet-turns count [--since 12h] [--until 1h] [--session ID|FILE] [--json]
+
+A period is `30m`, `12h` or `2d` ago, or an ISO date. Columns: visible texts; one-word closings; declared exceptions
+(finished/failure/decision); texts a Stop hook asked for; breaches (between tools/closing/too long); automatic turns and
+those without the hook's order; turns of a failed task closed in silence; texts between tools in his own turns."""
+import argparse
+import json
+import os
+import sys
+import time
+
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib'))
+import quiet_turns  # noqa: E402
+
+
+def show(got):
+    row = '{:<38} {:>8} {:>8} {:>11} {:>7} {:>13} {:>12} {:>9} {:>6}'
+    print(row.format('SESIÓN', 'VISIBLES', 'PALABRA', 'DECLARADOS', 'PEDIDOS', 'FALTAS', 'TURNOS/SIN', 'F.CALLADO', 'SUYOS'))
+    for s in got['sessions']:
+        d, b = s['declared'], s['breaches']
+        print(row.format(s['session'][:38], s['visible'], s['one_word'], f'{d["done"]}/{d["failure"]}/{d["decision"]}',
+                         s['asked'], f'{b["total"]} ({b["between"]}/{b["closing"]}/{b["long"]})',
+                         f'{s["automatic_turns"]}/{s["without_order"]}', s['failed_silent'], s['his_between']))
+    total = got['totals']
+    print(f'TOTAL visibles {total["visible"]}, declarados {total["declared"]}, faltas {total["breaches"]}')
+    if got['nobody_above']:
+        print('SIN NADIE POR ENCIMA: ' + '; '.join(
+            f'{r.get("session")} ({r.get("role")}, {r.get("notices_24h")} avisos en 24 h)' for r in got['nobody_above']))
+    if got['errors']['count']:
+        print(f'ERRORES del control: {got["errors"]["count"]}; el último: {got["errors"]["last"]}')
+
+
+def main():
+    parser = argparse.ArgumentParser(prog='quiet-turns', description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    command = parser.add_subparsers(dest='command', required=True).add_parser('count', help='count visible texts')
+    command.add_argument('--since', default='24h')
+    command.add_argument('--until', default='0m')
+    command.add_argument('--session')
+    command.add_argument('--json', action='store_true')
+    args, now = parser.parse_args(), time.time()
+    try:
+        since, until = quiet_turns.moment(args.since, now), quiet_turns.moment(args.until, now)
+    except ValueError:
+        parser.error('a period is 30m, 12h, 2d or an ISO date')
+    got = quiet_turns.count(since, until, args.session)
+    if args.json:
+        print(json.dumps(got, ensure_ascii=False, indent=1))
+    else:
+        show(got)
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

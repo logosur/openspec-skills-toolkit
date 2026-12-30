@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""UserPromptSubmit and SessionStart(compact): tell the session how to speak in the turn that opens.
+
+He opened it: a full answer without commentary, shorter if he spoke. Anybody else did: silence, with its three exceptions.
+The logic, the state and the limits are in lib/quiet_turns.py. Never stops a prompt: an error adds no order and leaves a line
+in ~/.claude/state/quiet-turns/errors.log, which `quiet-turns count` shows and a supervisor hears about."""
+import json
+import os
+import sys
+import time
+
+
+def record(error):
+    """The same line that `quiet_turns.log_error` writes: this one also works when that library cannot be loaded."""
+    line = json.dumps({'at': time.time(), 'error': error[-600:]}, ensure_ascii=False) + '\n'
+    for path in ('~/.claude/state/quiet-turns/errors.log', '~/.claude/quiet-turns-errors.log'):
+        path = os.path.expanduser(path)
+        try:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, 'a', encoding='utf-8') as fh:
+                fh.write(line)
+            return
+        except OSError:
+            continue
+
+
+def main():
+    try:
+        sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'scripts', 'lib'))
+        import quiet_turns
+        payload = json.loads(sys.stdin.read())
+        text = quiet_turns.respond(payload)
+        if text:
+            print(json.dumps({'hookSpecificOutput': {'hookEventName': payload['hook_event_name'],
+                                                     'additionalContext': text}}, ensure_ascii=False))
+    except Exception as error:
+        record(f'hook: {error!r}')
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

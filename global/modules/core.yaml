@@ -4,7 +4,8 @@ summary: >-
   agent-model gate (no subagent or session on an expensive model without a reason),
   mail-send gate (agents read and draft mail, never send or change it; the local test mailer is allowed),
   worktree placement, the machine role (`machine-role`: two machines with the same install and override never run the
-  automation that acts outside the machine twice), the per-piece config helper, the project's own override
+  automation that acts outside the machine twice), what a session may write in a turn the developer did not open
+  (`quiet-turns`: an order at the start of each turn, and a count of what broke it), the per-piece config helper, the project's own override
   (`project-override`: what one project needs changed is declared inside that project, never in the toolkit), the rules that explain each of them and the
   decision panel that replaces questions in unattended work.
 requires:
@@ -33,6 +34,9 @@ files:
   - {src: global/scripts/worktree-location, dest: scripts/worktree-location, mode: "0755"}
   - {src: global/scripts/machine-role, dest: scripts/machine-role, mode: "0755"}
   - {src: global/scripts/lib/machine_role.py, dest: scripts/lib/machine_role.py, mode: "0755"}
+  - {src: global/scripts/lib/quiet_turns.py, dest: scripts/lib/quiet_turns.py, mode: "0755"}
+  - {src: global/hooks/quiet-turns, dest: hooks/quiet-turns, mode: "0755"}
+  - {src: global/scripts/quiet-turns, dest: scripts/quiet-turns, mode: "0755"}
   - {src: global/rules/autoria-commits.md, dest: rules/autoria-commits.md}
   - {src: global/rules/matar-procesos-solo-propios.md, dest: rules/matar-procesos-solo-propios.md}
   - {src: global/rules/subagentes-con-modelo-explicito.md, dest: rules/subagentes-con-modelo-explicito.md}

@@ -1,0 +1,18 @@
+piece: quiet-turns-count
+dest: scripts/quiet-turns
+kind: cli
+probes:
+  - name: help names the command
+    args: [--help]
+    exit: [0]
+    stdout: any
+    contains: "quiet-turns count"
+  - name: a machine without transcripts counts nothing
+    args: [count, --since, 1h, --json]
+    exit: [0]
+    stdout: json
+    contains: "breaches"
+  - name: a period it cannot read is refused
+    args: [count, --since, yesterday]
+    exit: [2]
+    stdout: empty
