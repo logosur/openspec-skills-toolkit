@@ -3,16 +3,8 @@
 ### Requirement: R1 The clock belongs to the work
 
 The age of a background task SHALL count from the first time its goal was asked for in the project, adding every try that was
-cut (stopped, killed, timed out or left without its turn). A goal SHALL be its command without what changes from one try to the
-next (numbers, identifiers, folder, label, queue options, redirections), the target of a wait, or the title of a helper. Another
-session, another label or an edit in between SHALL NOT start it again; a try that ended by itself SHALL. No review, queue, wait
-or signal SHALL change an age.
-
-#### Scenario: R1.1 Requeued under another label
-
-- **GIVEN** a queued command that its session cancels at minute 14 and queues again under another label
-- **WHEN** one more minute passes
-- **THEN** its review is due and the age shown is 15 minutes
+cut: stopped, killed, timed out or left without its turn. A try that ended by itself SHALL start the clock again. No review, queue,
+wait, signal, other session or edit in between SHALL.
 
 #### Scenario: R1.2 Another session goes on with it
 
@@ -32,15 +24,34 @@ or signal SHALL change an age.
 - **WHEN** an hour passes
 - **THEN** the supervisor hears of one case, whose count of tries and of notices grows
 
+### Requirement: R1b What is the same work
+
+A goal SHALL be, inside one project, the command without what changes from one try to the next (numbers, identifiers, folder, label,
+queue options, redirections), the target of a wait, or the title of a helper.
+
+#### Scenario: R1.1 Requeued under another label
+
+- **GIVEN** a queued command that its session cancels at minute 14 and queues again under another label
+- **WHEN** one more minute passes
+- **THEN** its review is due and the age shown is 15 minutes
+
 ### Requirement: R2 Everything has a limit
 
-Work SHALL be past its limit at `task_hard_limit_min` minutes of age. While a test runner or a compiler executes in its
-processes, or its cloud run is in flight, the limit SHALL instead count the time it has been executing, and SHALL be twice its
-usual duration, between `task_review_min` and `task_max_min`, or `task_hard_limit_min` when fewer than three finished runs are
-known. A program that stays up by design and a held slot of the queue SHALL have the limit declared for them, at most
-`service_max_min`, and the common one without a declaration. Except for those, work SHALL be past its limit at `task_max_min`
-minutes of age whatever was declared. A name, a label or a declared kind SHALL give nothing, and a queued test SHALL be queued
-work.
+Work SHALL be past its limit at `task_hard_limit_min` minutes of age, and at `task_max_min` whatever was declared. A program that
+stays up by design and a held slot of the queue SHALL instead have the limit declared for them, at most `service_max_min`, and the
+common one without a declaration.
+
+#### Scenario: R2.5 A server and a held slot
+
+- **GIVEN** a server and a `heavy-job hold`, one of each declared for 90 minutes and one of each not declared
+- **WHEN** 30 minutes pass
+- **THEN** the two that were not declared are told to the supervisor, and the others at 90
+
+### Requirement: R2b A running test has its own limit
+
+While a test runner or a compiler executes in its processes, or its cloud run is in flight, the limit SHALL count the time it has
+been executing. It SHALL be twice its usual duration, between `task_review_min` and `task_max_min`, or `task_hard_limit_min` when fewer
+than three finished runs are known.
 
 #### Scenario: R2.1 A long good test beside a hung one
 
@@ -54,6 +65,10 @@ work.
 - **WHEN** the watchers look
 - **THEN** its session and the supervisor are told, and nobody was before
 
+### Requirement: R2c Only what executes makes a test
+
+A name, a label or a declared kind SHALL give nothing, and a test that waits in a queue SHALL be queued work.
+
 #### Scenario: R2.3 Called a test
 
 - **GIVEN** a detached job with the kind `test` whose processes only sleep
@@ -66,32 +81,29 @@ work.
 - **WHEN** the watchers look
 - **THEN** nothing is asked, and the age shown is 45 minutes
 
-#### Scenario: R2.5 A server and a held slot
-
-- **GIVEN** a server and a `heavy-job hold`, one of each declared for 90 minutes and one of each not declared
-- **WHEN** 30 minutes pass
-- **THEN** the two that were not declared are told to the supervisor, and the others at 90
-
 ### Requirement: R3 Who launched it answers first
 
 A review SHALL be due `task_review_min` minutes after the goal was asked for and after each approval, `task_recheck_min` after an
-approval of work whose progress was not measured, and at once past the limit. A running test and a declared service SHALL only
-be due past their limit or in a loop. The watcher of the session SHALL tell it, and SHALL tell it again every `task_review_min`
-while the review is owed; the end of its turn SHALL be held a bounded number of times, also when the only thing left is a case
-whose task is no longer alive. The text SHALL give the age, the tries, the last measured progress, what it does now and the
-answers that are accepted.
-
-#### Scenario: R3.1 A command that hangs
-
-- **GIVEN** a command that hangs from its start in a session whose turn is over
-- **WHEN** 15 minutes pass
-- **THEN** the session is woken with its age and the supervisor hears nothing yet
+approval of work whose progress was not measured, and at once past the limit. A running test and a declared service SHALL only be due
+past their limit or in a loop.
 
 #### Scenario: R3.2 Approved with nothing to show
 
 - **GIVEN** that command, approved at 15
 - **WHEN** 10 more minutes pass
 - **THEN** the session is told again, before the limit
+
+### Requirement: R3b The session is told until it answers
+
+The watcher of the session SHALL tell it a review that is due, and again every `task_review_min` while it is owed. The end of its turn
+SHALL be held a bounded number of times, also when all that is left is a case whose task is no longer alive. The text SHALL give the
+age, the tries, the last measured progress, what the task does now and the answers that are accepted.
+
+#### Scenario: R3.1 A command that hangs
+
+- **GIVEN** a command that hangs from its start in a session whose turn is over
+- **WHEN** 15 minutes pass
+- **THEN** the session is woken with its age and the supervisor hears nothing yet
 
 #### Scenario: R3.3 Nothing alive and a case open
 
@@ -101,23 +113,27 @@ answers that are accepted.
 
 ### Requirement: R4 Progress is what the program measured
 
-Progress SHALL be: output with a line not seen before once its numbers are taken out, or with a counter or percentage higher than
-ever; for a helper or a session, a file written or an order that did work and ended. None of these SHALL be progress: lines about
-errors, retries, waiting or queues; the same counter with other words; the same order again; anything while the same error keeps
-coming back; processor time; a place in a queue; a review, a note or an order of the supervision. What cannot be read SHALL be said
-to be unmeasured and SHALL NOT be taken as progress.
-
-#### Scenario: R4.1 A loop that writes
-
-- **GIVEN** a command that prints a line with another time, or another attempt, every few seconds
-- **WHEN** its progress is asked for
-- **THEN** there is none
+Progress SHALL be output with a line not seen before once its numbers are taken out, or with a counter or percentage higher than ever;
+and, for a helper or a session, a file written or an order that did work and ended. What cannot be read SHALL be said to be
+unmeasured and SHALL NOT be taken as progress.
 
 #### Scenario: R4.2 A counter
 
 - **GIVEN** a command that prints `12/90` and later `40/90`
 - **WHEN** its progress is asked for
 - **THEN** there is, and there is none while it stays at `40/90`
+
+### Requirement: R4b Activity is not progress
+
+None of these SHALL be progress: lines about errors, retries, waiting or queues; the same counter with other words; the same order
+again; anything while the same error keeps coming back; processor time; a place in a queue; a review, a note or an order of the
+supervision.
+
+#### Scenario: R4.1 A loop that writes
+
+- **GIVEN** a command that prints a line with another time, or another attempt, every few seconds
+- **WHEN** its progress is asked for
+- **THEN** there is none
 
 #### Scenario: R4.3 A helper that repeats a failure
 
@@ -152,15 +168,8 @@ SHALL leave the review due until the program sees a change.
 ### Requirement: R6 More time is given only for new progress
 
 `--expect-min N` SHALL set the limit to N minutes in all, only when progress was measured in the last `task_review_min` minutes and
-after the extension before. It SHALL reach at most `task_max_min` for a running test, and `task_hard_limit_min` more than its present
-age for other work. When progress cannot be measured, only the supervisor of that session SHALL be able to give it. The first limit
-of a service SHALL need no progress, and only the supervisor SHALL extend it. Time given to a test SHALL end with the test.
-
-#### Scenario: R6.1 A build that advances
-
-- **GIVEN** a build at 30 minutes whose counter grows
-- **WHEN** its session declares 70
-- **THEN** nobody is told until 70, and there a second extension needs progress after the first
+after the extension before. When progress cannot be measured, only the supervisor of that session SHALL be able to give it. Time given
+to a test SHALL end with the test.
 
 #### Scenario: R6.2 A test that hung
 
@@ -174,13 +183,40 @@ of a service SHALL need no progress, and only the supervisor SHALL extend it. Ti
 - **WHEN** its own session declares more time, and then its supervisor does
 - **THEN** the first is refused and the second is recorded
 
+### Requirement: R6b How far an extension reaches
+
+An extension SHALL reach at most `task_max_min` for a running test, and `task_hard_limit_min` more than its present age for other work.
+The first limit of a service SHALL need no progress, and only the supervisor SHALL extend it.
+
+#### Scenario: R6.1 A build that advances
+
+- **GIVEN** a build at 30 minutes whose counter grows
+- **WHEN** its session declares 70
+- **THEN** nobody is told until 70, and there a second extension needs progress after the first
+
 ### Requirement: R7 A case ends with an action that is seen
 
-A case SHALL be open from the moment a review is owed past an answer, a bad verdict or a limit. It SHALL close only when the task
-ended by itself; or its cloud run is in flight; or, after it was cut, the same goal is alive again, a named replacement exists
-(`--exit replaced --by`), or it is written why nobody needs it (`--exit not-needed --reason`, refused when generic). A replacement
-SHALL inherit the age. A task that was cut while its review was owed SHALL stay as a case of its session and of its supervisor. The
-text SHALL ask to keep what only exists in the task before stopping it.
+A case SHALL be open while a review is owed after a bad verdict, a refused answer or a limit. It SHALL close only when the task ended by
+itself, its cloud run is in flight, it is parked (R8) or it has a new limit (R6). The text SHALL ask to keep what only exists in the
+task before stopping it.
+
+#### Scenario: R7.4 Killed before anybody asked
+
+- **GIVEN** a command killed at minute 10
+- **WHEN** the watchers look
+- **THEN** there is no case; its minutes count if it is launched again
+
+#### Scenario: R7.5 A text with what to keep
+
+- **GIVEN** a task past its limit
+- **WHEN** its session is told
+- **THEN** the text says to save what only exists in the task before stopping it
+
+### Requirement: R7b Stopping it is not the end
+
+A task that was cut while its review was owed SHALL stay as an open case of its session and of its supervisor until the same goal is
+alive again, a named replacement exists (`--exit replaced --by`), or it is written why nobody needs it (`--exit not-needed --reason`,
+refused when generic). A replacement SHALL inherit the age.
 
 #### Scenario: R7.1 Killed and not redone
 
@@ -199,12 +235,6 @@ text SHALL ask to keep what only exists in the task before stopping it.
 - **GIVEN** a case closed with a replacement
 - **WHEN** the replacement does not advance
 - **THEN** it is told with the age of the whole goal
-
-#### Scenario: R7.4 Killed before anybody asked
-
-- **GIVEN** a command killed at minute 10
-- **WHEN** the watchers look
-- **THEN** there is no case; its minutes count if it is launched again
 
 ### Requirement: R8 Other work counts while it is done
 
@@ -232,11 +262,9 @@ longer true, and in any case after `queued_exit_renew_min`.
 
 ### Requirement: R9 The supervisor hears at the limit, until something changes
 
-The watcher of the supervision SHALL emit one `TASKOVERDUE` line for each session with work past its limit, and again every
-`task_review_min` minutes until the program sees that it ended, moved, advanced within a new limit or was parked. The line SHALL
-name each task with its age, tries, state, last progress and count of notices, and for queued work who holds the slot. While a case
-is open, the end of the supervisor's turn SHALL be held at most `waits_stop_blocks_max` times for each of those steps. `REVIEWLATE`
-SHALL be left for a review that is late below the limit.
+The watcher of the supervision SHALL emit one `TASKOVERDUE` line for each session with open work past its limit, and again every
+`task_review_min` minutes until the program sees that the case closed. `REVIEWLATE` SHALL be left for a review that is late below the
+limit.
 
 #### Scenario: R9.1 The night of the queue
 
@@ -250,6 +278,20 @@ SHALL be left for a review that is late below the limit.
 - **GIVEN** a session with three tasks past their limit
 - **WHEN** the watcher polls every minute for 15
 - **THEN** there is one line, with the three
+
+### Requirement: R9b What the line says
+
+The line SHALL name each task with its age, tries, state, last progress and count of notices, and for queued work who holds the slot.
+
+#### Scenario: R9.4 Behind another project
+
+- **GIVEN** a job at its limit in the queue, behind a job of another project
+- **WHEN** the line is emitted
+- **THEN** it says that it is queued, since when, and which project holds the slot
+
+### Requirement: R9c The turn of the supervisor is held
+
+While a case is open, the end of the supervisor's turn SHALL be held at most `waits_stop_blocks_max` times for each notice.
 
 #### Scenario: R9.3 The turn of the supervisor
 
