@@ -20,7 +20,23 @@ Para contextos largos guarda en el registro solo el estado necesario para contin
 
 Para exigir Sonnet en las reanudaciones costosas, configura `required_sonnet` en la copia privada de `resume-approval.json` con el identificador de Sonnet disponible en la aplicación. Vacío mantiene la política anterior. El selector usa la versión numérica más alta entre ese mínimo y las versiones de Sonnet observadas en los registros de uso. No consulta un catálogo externo. El diálogo muestra el modelo previsto. Tras la elección humana, la sesión de preguntas debe confirmar el modelo con `get_session` y cambiarlo con `set_session_model` si hace falta. Se comprueba de nuevo antes de gastar la aprobación. Una sesión sin modelo confirmado queda pendiente. Esto no concede permisos ni cambia el modelo de sesiones activas.
 
+### Relevo en Claude Desktop
+
+Con `resume-approval.enabled` activo, configura `fresh_context_tokens` y `required_sonnet` en el override privado. Cero desactiva el relevo. El umbral incluye las lecturas y escrituras de caché. El gancho de mensajes humanos usa la última medida y el mínimo de Sonnet guardado por el estimador. En el siguiente turno disponible pide `start_session` con el último Sonnet disponible. La aplicación puede procesar ese turno con el contexto original. Los avisos automáticos, las respuestas a diálogos pendientes y los subagentes no deben abrir sesiones en cadena.
+
+En una parada, el sí del usuario autoriza preparar una sesión nueva. La sesión de preguntas sigue las instrucciones de `resume-approval answer` durante el turno humano. La original sigue pendiente y sin permiso de reanudación. Si Desktop impide abrir la nueva, el pase expira en diez minutos. Una vez aceptada, la nueva conserva el proyecto, subproyecto y responsabilidad del origen. El registro del original permanece intacto. Los pases privados guardan identidades y estado sin el cuerpo de mensajes o notas.
+
+Solo el destinatario verificado recibe el resumen operativo, la primera entrada fechada del Estado de Obsidian vinculado al repositorio (hasta 900 caracteres) y, para una parada, fragmentos de texto del final de la transcripción (últimos 64 KiB, hasta 800 caracteres por interlocutor). El hilo activo aporta un resumen de hasta 1600 caracteres. Hay que contrastar decisiones y comprobar cualquier laguna concreta antes de seguir. Las instrucciones globales y de proyecto siguen ocupando contexto.
+
+### Coordinación de un IDE local con Claude
+
+Desde el checkout o su worktree, `~/.claude/scripts/supervisor-lock coordinate --send "estado breve"` devuelve una referencia privada para el IDE emisor. Admite `--subproject` y `--session` para precisar el destino. Solo la supervisora que tenía ese ámbito recibe el texto una vez en su siguiente `beat` ordinario, junto con el comando de respuesta. El IDE consulta `coordinate --read <referencia>`. El estado `offered` solo indica que el comando lo imprimió. Una respuesta confirma recepción. Si cambia la responsable, el aviso queda sin entregar a la nueva.
+
+Intercambia solo datos de coordinación sin secretos ni permisos. Las notas no autorizan acciones. El canal usa ficheros privados de la cuenta local, sin red ni turnos de modelo adicionales para sondear. No autentica a personas distintas que compartan la cuenta del sistema. Cada mensaje y su respuesta admiten 480 caracteres. Caducan a las 24 horas y se purgan en la siguiente escritura del ámbito.
+
 Para que las sesiones que paró el propio cierre de la aplicación se reanuden sin preguntar aunque sean caras, configura `app_close_grace_min` en la copia privada de `resume-approval.json` con unos minutos. El valor 0 lo apaga y es el del toolkit. Solo vale para una sesión que trabajó dentro de esos minutos antes del cierre y no ha vuelto a trabajar desde que la aplicación se abrió. Vale una vez por cierre y queda anotado con su coste. Una negativa anterior sigue negando, un coste desconocido sigue preguntando y, si no se puede saber cuándo se cerró la aplicación o cuándo trabajó la sesión, se pregunta como siempre.
+
+El relevo en sesión nueva tiene prioridad sobre esta excepción y sobre el reciclado que vacía el hilo. Se conserva el historial del original.
 
 ## Export
 
