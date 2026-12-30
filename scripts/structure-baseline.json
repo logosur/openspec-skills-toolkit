@@ -136,6 +136,13 @@
     "single writer announced: told"
    ],
    "reason": "the folder of told marks moved from cloud to its home, told: the entry changed name, the count did not"
+  },
+  {
+   "entries": [
+    "second-home is the developer present: conditions",
+    "silent-except conditions"
+   ],
+   "reason": "the conditions of the watcher moved from watch to conditions: the two entries changed name, their counts did not"
   }
  ],
  "measures": {
@@ -293,8 +300,7 @@
    "wake_budget.admit": 19,
    "watch.allidle_line": 21,
    "watch.hold_while_fallback": 21,
-   "watch.wait_events": 192,
-   "watch.wait_events.levels": 29,
+   "watch.wait_events": 176,
    "watch.wait_events.machine_events": 37,
    "watchdog.cmd_watchdog": 56,
    "work_gate._before_tool": 28,
@@ -766,7 +772,7 @@
    "waits.classify": 82,
    "waits.gate_check": 64,
    "watch.hold_while_fallback": 71,
-   "watch.wait_events": 493,
+   "watch.wait_events": 465,
    "watch.wait_events.machine_events": 108,
    "watchdog.cmd_watchdog": 104
   },
@@ -794,9 +800,9 @@
    "is a pid alive: recycle": 1,
    "is a pid alive: revival": 1,
    "is a pid alive: watchdog": 1,
+   "is the developer present: conditions": 2,
    "is the developer present: human_turns": 1,
    "is the developer present: waits": 1,
-   "is the developer present: watch": 2,
    "is the developer present: work_role_cmd": 1,
    "is the project held: actions": 2,
    "is the project held: backlog": 2,
@@ -833,6 +839,7 @@
    "census": 1,
    "child_skills": 1,
    "cloud": 1,
+   "conditions": 1,
    "guard_report": 2,
    "hook": 1,
    "hooks/ask-queue-prompt": 11,
@@ -857,7 +864,7 @@
    "subprojects": 1,
    "supervised": 2,
    "titles": 3,
-   "watch": 7,
+   "watch": 6,
    "watchdog": 3
   },
   "single writer": {

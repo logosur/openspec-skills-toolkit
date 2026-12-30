@@ -8,10 +8,11 @@ import time
 import traceback
 
 from . import (
-    actions, askdue, backlog, census, closable, cloud, human_turns, interrupted,
+    actions, askdue, backlog, census, closable, cloud, conditions, interrupted,
     lint, lock as lock_mod, machine_queue, projects, providers, questions_wake,
     rc, recycle, reports, resume_admit, revival, subprojects, transcripts, settings, unshown, util, verdicts, wake_budget, wakes,
 )
+from .conditions import nowake_line
 from .signals import GUARD_EVENTS, SIGNALS
 from .told import fallback_root, fallback_watch_path
 
@@ -419,29 +420,6 @@ def nowake_minute(r):
     return int(last) // 60 if last is not None else int(time.time() - (r.get('idle_s') or 0)) // 60
 
 
-def nowake_line(sid, r, found, now, quiet_s):
-    """`NOWAKE <id> <idle>` for a live session that is idle and has been silent for `quiet_s` s with nothing that would
-    wake the supervisor: not busy, no dialog (WAITING), no hand-back (HANDOFF) or on-guard IDLE already reported for it,
-    and no subagent transcript written to inside that window. Such a session stopped waiting for something that may
-    never come (a job that died, a watcher nobody armed), and no other event is due for it."""
-    if not r['live'] or not r.get('transcript') or r['status'] == 'busy' or (r.get('idle_s') or 0) < quiet_s:
-        return None
-    if any((kind, sid) in found for kind in ('WAITING', 'HANDOFF', 'IDLE')):
-        return None
-    if r.get('awaiting'):
-        return None
-    try:
-        recs = transcripts.conv_records(r['transcript'])
-        if transcripts.waiting_on_human(recs, now) or (transcripts.closing_text(recs) and providers.handoff_fragment(
-                transcripts.closing_text(recs))):
-            return None
-        if any(now - util.file_mtime(path) < quiet_s for path in transcripts.session_files(r['cli'], r['cwd'])[1]):
-            return None
-    except Exception:
-        return None
-    return f'NOWAKE {sid} {int(r["idle_s"])}s'
-
-
 def wait_events(args):
     """Block until something worth waking the supervisor happens; print one line per event."""
     project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.owner)
@@ -479,69 +457,40 @@ def wait_events(args):
     def tick(value):
         return f'{value:g}'
 
-    def driving(r, now):
-        """True while the developer has written in this session within --away-after s (unknown counts as away, like
-        the ask gate: a dialog there was only allowed after a successful scan)."""
-        if args.away_after <= 0:
-            return False
-        try:
-            return human_turns.human_seen_since(r['transcript'], now - args.away_after) is not None
-        except TimeoutError:
-            return False
-
     def levels(rows, now):
         """Conditions that hold until someone fixes them: (kind, subject) -> event line."""
         out = {}
         for sid, r in sorted(visible(rows).items()):
-            if r['live'] and r.get('mode') and r['mode'] not in ('bypassPermissions', 'plan'):
-                # a session the developer opened by hand is born in their default mode and stops at permission
-                # prompts while nobody watches; the supervisor learns it (whether a mode may be raised is the
-                # developer's choice). plan is a mode picked on purpose, so it is left alone
-                out[('MODE', sid)] = f'MODE {sid} {r["mode"]}'
+            line = conditions.mode_line(sid, r)
+            if line:
+                out[('MODE', sid)] = line
             if not r['live'] or not r.get('transcript'):
                 continue
             recs = transcripts.conv_records(r['transcript'])
             hit = transcripts.waiting_on_human(recs, now)
-            if hit and hit[1] > args.waiting_after and not driving(r, now):
-                # a dialog in a session the developer is driving is for them, and they are in front of it; it
-                # becomes WAITING once they have not written there for --away-after s
-                out[('WAITING', sid)] = f'WAITING {sid} {hit[0]} {hit[1]}s'
-            stall = transcripts.model_stall_age(recs, now) if r['status'] == 'busy' else None
-            if stall is not None and stall > args.model_stall_after:
-                subs = transcripts.session_files(r['cli'], r['cwd'])[1]
-                if all(now - util.file_mtime(path) > args.model_stall_after for path in subs):
-                    out[('MODELSTALL', sid)] = f'MODELSTALL {sid} {stall}s'
+            line = conditions.waiting_line(sid, r, hit, now, args.waiting_after, args.away_after)
+            if line:
+                out[('WAITING', sid)] = line
+            line = conditions.stall_line(sid, r, recs, now, args.model_stall_after)
+            if line:
+                out[('MODELSTALL', sid)] = line
             if args.away_after > 0 and not hit and r['status'] != 'busy':
-                # a closing message that hands work back to the developer («cuando me confirmes, sigo») leaves a
-                # session idle, and prose is no WAITING; this level fires once the developer has not written there
-                # for --away-after s, so a session they are driving is left alone while they are in front of it
-                closing = transcripts.closing_text(recs)
-                fragment = providers.handoff_fragment(closing) if closing else None
+                fragment = conditions.handed_back(recs)
                 if fragment:
-                    try:
-                        seen_input = human_turns.human_seen_since(r['transcript'], now - args.away_after)
-                    except TimeoutError:
-                        seen_input = now  # unknown: counted as present, so nothing fires on a guess
-                    if seen_input is None:
-                        out[('HANDOFF', sid)] = f'HANDOFF {sid} «{fragment}»'
-                elif args.guard and not r.get('awaiting') and (r.get('idle_s') or 0) >= args.away_after:
-                    # on guard TURN is filtered out, so a hand-back the patterns miss, or a session that simply
-                    # stopped, would stay invisible until TIMEOUT. Once per idle stretch, without any pattern: idle_s
-                    # counts the developer's messages too, so this is also --away-after s without their input
-                    out[('IDLE', sid)] = f'IDLE {sid} {int(r["idle_s"])}s'
+                    line = conditions.handoff_line(sid, r, fragment, now, args.away_after)
+                    if line:
+                        out[('HANDOFF', sid)] = line
+                elif args.guard:
+                    line = conditions.idle_line(sid, r, args.away_after)
+                    if line:
+                        out[('IDLE', sid)] = line
         nowake_s = settings.NOWAKE_MIN * 60
         for sid, r in sorted(visible(rows).items()):
             line = nowake_line(sid, r, out, now, nowake_s)
             if line:
                 out[('NOWAKE', sid)] = line
         owner_row = rows.get(args.owner) if args.owner else None
-        if owner_row and owner_row.get('cli'):
-            from . import reviews
-            for path in transcripts.session_files(owner_row['cli'], owner_row['cwd'])[1]:
-                silent = transcripts.subagent_silent_age(path, now)
-                if silent is not None and silent > args.subagent_silent_after \
-                        and not reviews.covers(owner_row['cli'], os.path.basename(path)[:-len('.jsonl')], now):
-                    out[('SUBAGENT_SILENT', path)] = f'SUBAGENT_SILENT {os.path.basename(path)} {silent}s'
+        out.update(conditions.silent_helpers(owner_row, now, args.subagent_silent_after))
         return out
 
     queue_check = {'at': -1e9, 'queued': False}
@@ -623,8 +572,7 @@ def wait_events(args):
             return {}  # advisory for the Stop hook: never changes what wait reports
         if not args.guard:
             return {}
-        return {('CLOSABLE', e['id']): f'CLOSABLE {e["id"]} {util.hours(e["idle_s"])}'
-                for e in candidates if e['id'] not in excluded}
+        return {('CLOSABLE', e['id']): conditions.closable_line(e) for e in candidates if e['id'] not in excluded}
 
     deadline = time.monotonic() + args.timeout  # counts the first snapshot, which resolves every cwd once
     first = everyone()
@@ -880,8 +828,10 @@ def wait_events(args):
             idle = r['idle_s']
             if idle is None or idle < args.hung_after:
                 quiet.discard(sid)
-            elif sid not in quiet and r['live'] and r['status'] == 'busy':
-                events.append(f'HUNG {sid} idle_s={idle}')
+            elif sid not in quiet:
+                line = conditions.hung_line(sid, r)
+                if line:
+                    events.append(line)
         current = {**levels(rows, time.time()), **due}
         quiet_levels &= set(current)  # a condition that went away may fire again later
         events.extend(line for key, line in current.items() if key not in quiet_levels and key[0] != 'NOWAKE')
