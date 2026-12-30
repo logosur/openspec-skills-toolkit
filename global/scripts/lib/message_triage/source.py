@@ -112,7 +112,7 @@ def find(records, message, used):
             return key, record
         stamp = util.parse_ts(record.get('timestamp') or '')
         if fallback is None and message.get('middle') and stamp and stamp >= message['at'] - 2 \
-                and _same(human_turns.block_text(_content(record))[0], message['typed']):
+                and _same(clean(human_turns.block_text(_content(record))[0]), message['typed']):
             fallback = key, record
     return fallback
 
@@ -124,6 +124,12 @@ def sender(record):
     if not origin.get('kind') and not holder.get('humanTurn'):
         return 'unknown'
     return 'his' if human_turns.human_input(record) else 'other'
+
+
+def voice_of(path, message):
+    """True when the record of a message begins with the note of the call (MT12), None when there is no record."""
+    found = find(tail(path), message, set())
+    return voice(found[1]) if found else None
 
 
 def voice(record):

@@ -1,6 +1,7 @@
 """message-triage: the messages of the developer, told apart, and the hydrated version of each order.
 
   message-triage hydrate <id> [--file PATH]     record the hydrated version of an order (JSON by standard input)
+  message-triage answered <id> --why "<text>"  answer the differences that another model saw
   message-triage reason <id> --why "<text>"     record why there is no version
   message-triage show [<id>]                    the literal words and the version, together
 """
@@ -9,7 +10,7 @@ import json
 import os
 import sys
 
-from . import config, judge, orders, store, version as versions
+from . import compare, config, judge, orders, source, store, texts, version as versions
 
 VERSION_SHAPE = ('{"requirements": [{"quote": "<sus palabras>", "requirement": "…", "check": "…"}], '
                  '"not_asked": ["…"], "doubts": [{"quote": "…", "assumed": "…"}], '
@@ -34,29 +35,58 @@ def message_of(data, mid):
     return message
 
 
+def show_to_him(cfg, sid, mid):
+    """The line that asks the session to show him what it understood, or '' (MT12)."""
+    if cfg['show_understanding'] == 'never':
+        return ''
+    with store.session(sid) as data:
+        message = message_of(data, mid)
+        message['voice'] = bool(source.voice_of(data.get('transcript'), message))
+        if cfg['show_understanding'] == 'voice' and not message['voice']:
+            return ''
+    return texts.SHOW
+
+
 def cmd_hydrate(args, cfg):
     raw = open(args.file, encoding='utf-8').read() if args.file else sys.stdin.read()
     try:
         version = json.loads(raw)
     except ValueError:
         raise Refused(f'la versión no es JSON. Forma: {VERSION_SHAPE}')
-    with store.session(session_of(args)) as data:
+    sid = session_of(args)
+    with store.session(sid) as data:
         orders.absorb(data)
         message = message_of(data, args.id)
+        project = data.get('project')
         found = versions.accept(data, message, version, os.getcwd())
     if found:
         raise Refused('Versión no aceptada:\n- ' + '\n- '.join(found) + f'\nForma: {VERSION_SHAPE}')
-    print(f'Versión de {message["id"]} aceptada.\nSus palabras, que mandan: {message["text"]}')
+    print(f'Versión de {args.id} aceptada.\nSus palabras, que mandan: {message["text"]}')
+    for line in (compare.compare(cfg, sid, args.id, project), show_to_him(cfg, sid, args.id)):
+        if line:
+            print(line)
+
+
+def cmd_answered(args, cfg):
+    sid = session_of(args)
+    with store.session(sid) as data:
+        message_of(data, args.id)
+        project = data.get('project')
+    print(compare.answered(cfg, sid, args.id, args.why, project))
 
 
 def cmd_reason(args, cfg):
-    with store.session(session_of(args)) as data:
+    sid = session_of(args)
+    with store.session(sid) as data:
         orders.absorb(data)
         message = message_of(data, args.id)
         wrong = versions.give_reason(data, message, args.why)
     if wrong:
         raise Refused(wrong)
-    print(f'Razón de {message["id"]} anotada. Díselo en una línea.')
+    print(f'Razón de {args.id} anotada. Díselo en una línea.')
+    line = show_to_him(cfg, sid, args.id)
+    if line:
+        print(line)
 
 
 def cmd_show(args, cfg):
@@ -79,6 +109,9 @@ def parser():
     one = commands.add_parser('hydrate')
     one.add_argument('id')
     one.add_argument('--file')
+    one = commands.add_parser('answered')
+    one.add_argument('id')
+    one.add_argument('--why', required=True)
     one = commands.add_parser('reason')
     one.add_argument('id')
     one.add_argument('--why', required=True)

@@ -62,6 +62,7 @@ def on_prompt(payload, cfg):
         middle = bool(turn.get('open'))
         data['turn'] = {'open': True, 'since': turn.get('since') if middle else time.time()}
         data['project'] = project
+        data['transcript'] = payload.get('transcript_path')
         orders.absorb(data)
         earlier = [one for one in data['messages'] if orders.waiting(one) and one.get('turn_over')]
         if text is None:

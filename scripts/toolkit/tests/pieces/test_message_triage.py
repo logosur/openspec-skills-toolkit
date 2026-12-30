@@ -535,6 +535,169 @@ class Bounds(Base):
         time.sleep(1.5)
         self.assertEqual(len(self.calls()), 3)
 
+VOICE = '<system-reminder>\nThe next line came from a voice call.\n</system-reminder>\n'
+
+
+class Ordered(Base):
+    """A judged order of the session `cli-a`, with its record in the transcript."""
+
+    TEXT = 'make the header blue, add an export button and tell me why the build was slow'
+    STRETCHES = ('make the header blue', 'add an export button', 'tell me why the build was slow')
+
+    def order(self, text=None, stretches=None, pid='p1', record=None, session='cli-a'):
+        text = text or self.TEXT
+        self.judge_says(small=answer('direct', *(stretches or self.STRETCHES)))
+        self.prompt(text, pid=pid, session=session)
+        self.human(record or text, pid, session=session)
+        return self.messages(session)[-1]['id']
+
+    def version(self, *quotes, **more):
+        return dict({'requirements': [{'quote': q, 'requirement': f'it does: {q}', 'check': 'a test says so'}
+                                      for q in quotes]}, **more)
+
+    def hydrate(self, mid, version, session='cli-a'):
+        done = self.command('hydrate', mid, stdin=json.dumps(version), session=session)
+        return done.returncode, done.stdout + done.stderr
+
+
+class Versions(Ordered):
+    """MT7 and MT8: what the program alone accepts and refuses."""
+
+    def test_a_small_order_takes_one_requirement_and_its_check(self):
+        mid = self.order('change the title', ['change the title'])
+        code, out = self.hydrate(mid, self.version('change the title'))
+        self.assertEqual(code, 0, out)
+        self.assertIn('change the title', out)
+        self.assertTrue(self.messages()[0]['version'])
+
+    def test_a_requirement_without_a_check_is_refused_and_named(self):
+        mid = self.order('change the title', ['change the title'])
+        code, out = self.hydrate(mid, {'requirements': [{'quote': 'change the title', 'requirement': 'new title'}]})
+        self.assertEqual(code, 1)
+        self.assertIn('«new title» no tiene comprobación', out)
+        self.assertNotIn('version', self.messages()[0])
+
+    def test_a_request_left_out_is_refused_and_shown(self):
+        mid = self.order()
+        code, out = self.hydrate(mid, self.version(*self.STRETCHES[:2]))
+        self.assertEqual(code, 1)
+        self.assertIn('«tell me why the build was slow»', out)
+        code, out = self.hydrate(mid, self.version(*self.STRETCHES[:2], not_done=[
+            {'quote': self.STRETCHES[2], 'why': 'no access to the logs'}]))
+        self.assertEqual(code, 0, out)
+
+    def test_words_he_did_not_say_are_refused(self):
+        mid = self.order('change the title', ['change the title'])
+        code, out = self.hydrate(mid, self.version('change the title', 'and delete the footer'))
+        self.assertEqual(code, 1)
+        self.assertIn('and delete the footer', out)
+
+    def test_a_word_heard_wrong_is_named_as_a_doubt(self):
+        mid = self.order('make the hader blue', ['make the hader blue'])
+        code, out = self.hydrate(mid, self.version('make the hader blue', doubts=[
+            {'quote': 'hader', 'assumed': 'header'}]))
+        self.assertEqual(code, 0, out)
+
+    def test_a_change_of_openspec_has_to_exist(self):
+        mid = self.order('add an export button', ['add an export button'])
+        code, out = self.hydrate(mid, self.version('add an export button', change='add-export'))
+        self.assertEqual(code, 1)
+        self.assertIn('add-export', out)
+        self.write(os.path.join(self.repo, 'openspec/changes/add-export/proposal.md'), '# x\n')
+        code, out = self.hydrate(mid, self.version('add an export button', change='add-export'))
+        self.assertEqual(code, 0, out)
+
+    def test_with_no_model_at_all_a_complete_version_is_accepted_as_not_compared(self):
+        mid = self.order('change the title', ['change the title'])
+        self.settings(enabled=True, mode='act', max_usd_per_day=0)
+        code, out = self.hydrate(mid, self.version('change the title'))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.messages()[0]['compared'], 'not compared')
+        self.assertEqual(len(self.calls()), 1)
+
+
+class Comparison(Ordered):
+    """MT9: another one compares, and his words win. MT20: five calls for a message at most."""
+
+    DIFFERENCE = {'what': 'changed', 'literal': 'tell me what would happen', 'version': 'do it'}
+
+    def setUp(self):
+        super().setUp()
+        self.mid = self.order('tell me what would happen', ['tell me what would happen'])
+
+    def says_compare(self, *differences, **more):
+        self.judge_says(**dict({'compare_' + SMALL: {'differences': list(differences)}}, **more))
+
+    def test_a_difference_shows_both_stretches_and_that_his_words_win(self):
+        self.says_compare(self.DIFFERENCE)
+        code, out = self.hydrate(self.mid, self.version('tell me what would happen'))
+        self.assertEqual(code, 0, out)
+        for piece in ('«tell me what would happen»', '«do it»', 'sus palabras mandan', f'answered {self.mid}'):
+            self.assertIn(piece, out)
+        call = self.calls()[-1]
+        self.assertEqual((call['model'], call['stdin'].split('\n')[0]), (SMALL, 'compare'))
+        self.assertIn('tell me what would happen', call['stdin'])
+        self.assertEqual(self.messages()[0]['compared'], 'differs')
+
+    def test_an_addition_is_listed_and_a_faithful_version_is_not_questioned(self):
+        self.says_compare({'what': 'added', 'literal': '', 'version': 'and send a mail'})
+        _, out = self.hydrate(self.mid, self.version('tell me what would happen'))
+        self.assertIn('añadido', out)
+        self.says_compare()
+        _, out = self.hydrate(self.mid, self.version('tell me what would happen'))
+        self.assertNotIn('Diferencias', out)
+        self.assertEqual(self.messages()[0]['compared'], 'same')
+
+    def test_an_answer_goes_to_the_strong_model_and_what_stays_different_is_listed(self):
+        self.says_compare(self.DIFFERENCE, settle={'differs': True, 'why': 'it still acts'})
+        self.hydrate(self.mid, self.version('tell me what would happen'))
+        done = self.command('answered', self.mid, '--why', 'doing it shows what happens')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('sigue sus palabras literales', done.stdout)
+        self.assertEqual(self.calls()[-1]['model'], STRONG)
+        self.assertIn('doing it shows what happens', self.calls()[-1]['stdin'])
+        self.assertEqual(self.messages()[0]['compared'], 'still differs')
+
+    def test_at_most_five_calls_for_one_message(self):
+        self.says_compare(self.DIFFERENCE, settle={'differs': True, 'why': 'x'})
+        for _ in range(4):
+            self.hydrate(self.mid, self.version('tell me what would happen'))
+            self.command('answered', self.mid, '--why', 'no')
+        self.assertEqual(len(self.calls()), 5)
+
+    def test_to_give_the_order_to_another_session_the_words_and_the_version_come_together(self):
+        self.says_compare()
+        self.hydrate(self.mid, self.version('tell me what would happen'))
+        out = self.command('show', self.mid).stdout
+        for piece in (self.mid, 'tell me what would happen', 'it does: tell me what would happen'):
+            self.assertIn(piece, out)
+
+
+class Shown(Ordered):
+    """MT12: what was understood, shown to him when the order came by voice."""
+
+    def accepted(self, record=None, **settings):
+        self.settings(enabled=True, mode='act', **settings)
+        mid = self.order('change the title', ['change the title'], record=record)
+        _, out = self.hydrate(mid, self.version('change the title'))
+        return out
+
+    def test_by_voice_it_asks_for_up_to_three_lines_without_waiting(self):
+        out = self.accepted(VOICE + 'change the title')
+        self.assertIn('tres líneas', out)
+        self.assertIn('sin esperar', out)
+        self.assertTrue(self.messages()[0]['voice'])
+
+    def test_by_voice_with_a_reason_asks_for_the_same(self):
+        mid = self.order('change the title', ['change the title'], record=VOICE + 'change the title')
+        out = self.command('reason', mid, '--why', 'it is already so').stdout
+        self.assertIn('tres líneas', out)
+
+    def test_typed_asks_for_none_and_never_is_never_and_always_is_always(self):
+        self.assertNotIn('tres líneas', self.accepted())
+        self.assertNotIn('tres líneas', self.accepted(VOICE + 'change the title', show_understanding='never'))
+        self.assertIn('tres líneas', self.accepted(show_understanding='always'))
+
 
 if __name__ == '__main__':
     unittest.main()

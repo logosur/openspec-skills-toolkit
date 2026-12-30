@@ -11,6 +11,10 @@ CAUSES = {'daily bound': 'se alcanzó el tope del día', 'reserve provider': 'ha
           'no answer in time': 'no contestó a tiempo'}
 
 
+SHOW = ('Antes de trabajar, enséñale en hasta tres líneas lo que has entendido y tus dudas, y sigue sin esperar '
+        'respuesta.')
+
+
 def quote(stretches):
     return ', '.join(f'«{one[:300]}»' for one in stretches)
 
