@@ -8,12 +8,14 @@ every subagent they launch: `supervised-session-roles` says so on purpose (SR13,
 of a supervised project can be written that way.
 
 Checked in this repository: of 41 changes created since 2026-12-02, 34 have none of `VERIFY.md`, `GAPS.md` and
-`READY-TO-APPLY.md`, and one has the three. A synthetic project shows the same: a subagent of the supervisor writes a source
+`READY-TO-APPLY.md`, and one has the three. Nobody has classified which of the 41 were features, so this does not say how
+many should have had them; it says that nothing asked. A synthetic project shows the same: a subagent of the supervisor writes a source
 file of a feature without steps and nothing is said.
 
 ## What Changes
 
-- A change to the product needs the same steps whoever makes it: the supervisor, a helper session or a subagent of either.
+- A feature needs the same steps whoever makes it, and a small fix needs none, whoever makes it. Which of the two it is comes
+  from `feature-or-fix-by-vote`. That holds for the supervisor, a helper session or a subagent of either.
 - For them the role belongs to the checkout, not to the session: one supervisor has several pieces at work at once, each
   in its own worktree.
 - `supervisor-lock integrate` refuses to bring in a change whose steps are missing.

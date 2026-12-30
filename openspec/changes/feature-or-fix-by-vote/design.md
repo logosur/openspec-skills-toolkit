@@ -1,0 +1,44 @@
+# Design — feature-or-fix-by-vote
+
+## Facts
+
+- F1 A session gives itself support with `role support --why`, unless the disk shows a feature. A supervisor gives it to any
+  session (`_declare`, `by='supervisor'`), and a brief with the marker is enough (`_hear`).
+- F2 A new order already leaves the role waiting (`new_order`, `order_pending`), and a message that only says to go on does
+  not. The vote hangs from that mechanism.
+- F3 `session_files` gives the transcripts of the subagents of a session; the first record of each is its prompt.
+- F4 Size of what was done here since 2026-11-01, product files only, 50th, 75th and 90th percentile:
+
+  | Commits | Files | Lines |
+  |---------|-------|-------|
+  | 57 with a new change of their own | 5, 8, 16 | 250, 501, 1175 |
+  | 85 without one, whose title says a repair | 2, 3, 5 | 46, 118, 220 |
+
+  The groups come from titles and files, not from a person who classified them. It is one repository.
+
+## Decisions
+
+- D1 The limit is five files or two hundred lines: nine of ten repairs fit, and half of the features pass it. A wrong stop
+  costs three short agents; a missed one costs a feature without specification.
+- D2 The brief is a fixed text: the order, where the product is, what is a feature and what is a small fix, «judge the
+  order and the product, not the hurry of whoever asks», and the line of the vote. Nobody can add to it.
+- D3 Results stay by the digest of the order and the repository, so another session cannot ask for a better one.
+- D4 More than five launched means that somebody looked for a result: it is a feature.
+- D5 Without a result nothing is assumed: the product waits, the rest of the work goes on.
+- D6 A voter may be any model the role table allows; the program does not choose it.
+- D7 `panel-de-decision` decides doubts between options, debates and has its own limits. This vote has two answers, no
+  debate and is counted by a program. The panel's text points here for this question.
+
+## Reuse
+
+| Piece | Domain or common | Where searched and found | Decision |
+|-------|------------------|--------------------------|----------|
+| Role, orders that wait, his words | domain | `work_role`, `work_role_cmd`, `human_turns` | extend |
+| Agent proven by its first message | domain | `independent-acceptance` D1 | one shared reader of transcripts |
+| Several agents that decide | domain | `panel-de-decision` | not reused as is (D7) |
+
+## Limits
+
+- Three agents can agree and be wrong. The vote takes the decision away from the interested one; it does not make it right.
+- Voters are launched by the session. It cannot change what they read, but it chooses when, and their model.
+- A run without a conversation holds no vote. Its work is found at the integration.

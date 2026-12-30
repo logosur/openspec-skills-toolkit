@@ -59,16 +59,28 @@
   accepted range, be a clean merge, bookkeeping or an exemption.
 - D5 **The verdict is computed.** The acceptor gives lines; accepted, accepted with pending checks, or rejected comes out.
   A verdict that is refused for its form is not a rejection and may be sent again.
-- D6 **A test counts when it notices a fault.** Only those raise the figures: coverage and scenarios are taken from tests that
-  made at least one injected fault fail. That discards tests without assertions without reading their source.
-- D7 **A project gives one command.** It gets the base, the commit and a folder, and leaves `coverage.lcov` or
-  `cobertura.xml`, `mutation.json`, and the outcome of the changed tests. The toolkit does the sums on the changed lines.
+- D6 **A test counts when it notices a fault.** Only those raise the figures. That discards tests without assertions without
+  reading their source. The acceptor names the tests of each item and scenario; the report says what they noticed.
+- D7 **A project gives one command.** It gets the base, the commit and a folder, and leaves `mutation.json` and the coverage
+  (`coverage.lcov` or `cobertura.xml`) **of the tests that noticed a fault**, and the toolkit does the sums on the changed
+  lines. A merged report cannot be split by test, so the toolkit crosses the two: a line said to be run whose faults no
+  counting test reached is not counted.
+- D12 **What moves a branch is recognised in the command, and what escapes is found by looking at the branch.** The first is a
+  short list (IA8). For the second, the tips of the integration branches are noted at the installation and at every check:
+  local commits without acceptance come out as pending work, whatever program made them. Published ones of other machines are
+  only counted, because records stay on the machine that made them (D3).
+- D13 **The host lets a call pass when a hook dies.** So the check stops by itself before that time and refuses, and an error
+  in it refuses; only for the commands of the list.
+- D14 **The result of a cloud run travels as test lines** (F5): the measure writes a JUnit file with one line for each figure
+  and survivor, that the runner already publishes. `cloud-tests` does not change.
+- D15 **A text for agents is not proven by reading it.** That is how a rule was closed without anybody seeing it work. Either
+  an agent uses it, or the item is pending with a deadline.
 - D8 **Red run in a clean copy**: the tests of the commit over the product of the base. It proves that the tests need the
   change. It does not prove that they were written first; the record says whether a commit with only tests came before.
 - D9 **Raising a late check through the pending work (F4)**: the watcher then raises it with no change of its own, the guard
   is refused over it, and it cannot be parked.
 - D10 **A control that closes work fails closed**, and only on the few commands that close work. Everything else passes.
-- D11 **Interpretations taken**: ticks, `RUN-LOOP.md` and the move to the archive do not void an acceptance; a merge whose
+- D11 **Interpretations taken**: ticks, the state column of `VERIFY.md`, `RUN-LOOP.md` and the move to the archive do not void an acceptance; a merge whose
   conflicts were solved by hand needs its own.
 
 ## Limits

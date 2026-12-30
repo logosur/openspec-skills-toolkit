@@ -37,6 +37,16 @@ after the accepted commit existed, it is not a fork, nobody else wrote to it, an
 - **WHEN** the gate checks the record
 - **THEN** it is refused
 
+#### Scenario: An acceptor is stopped and another launched
+- **GIVEN** an acceptor that registered its cases and gave no verdict, and a second one that accepts
+- **WHEN** the record is shown
+- **THEN** it names both, with the cases of the first
+
+#### Scenario: Nobody can be found as the author
+- **GIVEN** a commit that no transcript of the machine shows being made
+- **WHEN** the record is shown
+- **THEN** it says that the author was not found, and the independence of the acceptor is still proven by its own transcript
+
 ### Requirement: IA2 The cases come from the order, before the tests
 The acceptor SHALL register its cases before it uses anything but the acceptance command and the file of its cases. The
 cases registered SHALL be the ones answered: none can be dropped or changed afterwards. Every item SHALL have at least one case where the
@@ -59,7 +69,8 @@ them; an item without one of these SHALL say why, and the reason is kept.
 - **THEN** the verdict is refused and names the missing one
 
 ### Requirement: IA3 Every item of the order is answered
-The verdict SHALL have one line per item, each with a literal fragment of the order, and met, not met or not proven. Every
+The verdict SHALL have one line per item, each with a literal fragment of the order, and met, not met or not proven. Evidence
+SHALL be a command run on a copy of the accepted commit, with the exit it should have and a text that came out. Every
 sentence of the order SHALL be answered by an item or be declared, with a reason, not to be a requirement. The result SHALL
 be computed from the lines and never be declared.
 
@@ -79,13 +90,29 @@ be computed from the lines and never be declared.
 - **THEN** it is refused because nobody used the result
 
 #### Scenario: Evidence that never happened
-- **GIVEN** an item whose evidence cites a command that is not in the acceptor's transcript, or that failed there
+- **GIVEN** an item whose evidence cites a command that is not in the acceptor's transcript, or a text that did not come out
 - **WHEN** it is recorded
 - **THEN** it is refused
 
+#### Scenario: A refusal is the right result
+- **GIVEN** a case that expects a command to be refused with exit 3
+- **WHEN** the command ended with 3
+- **THEN** it is valid evidence, and with any other exit it is not
+
+#### Scenario: Evidence from another version
+- **GIVEN** a command that ran the installed version, or that only prints the text it is cited for
+- **WHEN** it is recorded
+- **THEN** it is refused
+
+#### Scenario: An instruction for agents
+- **GIVEN** a change that only edits instructions
+- **WHEN** its only evidence is that the text says it
+- **THEN** the item is not met; it can be used by an agent, or stay pending with a deadline
+
 ### Requirement: IA4 The record belongs to one commit
 A record SHALL be bound to a full commit. A later commit SHALL not be covered by it, except one that only does the
-bookkeeping of the change: ticks in its `tasks.md`, its `RUN-LOOP.md`, or its move to the archive.
+bookkeeping of the change: ticks in its `tasks.md`, the state column of its `VERIFY.md`, its `RUN-LOOP.md`, or its move to
+the archive. Files identical to those of a commit already integrated SHALL need no new acceptance.
 
 #### Scenario: A later commit
 - **GIVEN** an accepted commit and one more commit that changes a product file
@@ -112,9 +139,15 @@ bookkeeping of the change: ticks in its `tasks.md`, its `RUN-LOOP.md`, or its mo
 - **WHEN** the gate checks it
 - **THEN** it is refused as altered
 
+#### Scenario: A revert in an incident
+- **GIVEN** a commit that returns the files to those of a commit already integrated
+- **WHEN** it is pushed
+- **THEN** it goes ahead
+
 ### Requirement: IA5 The tests fail without the change
 The changed tests SHALL be run on the product as it was before the change, and SHALL fail there; and on the accepted commit,
-where they SHALL pass. The tool SHALL do it: a run told by somebody does not count.
+where they SHALL pass. The tool SHALL do it: a run told by somebody does not count. Tests that fail there because they could
+not be loaded SHALL be told apart in the record.
 
 #### Scenario: Tests that pass without the code
 - **GIVEN** a change whose new tests pass on the old product
@@ -126,21 +159,15 @@ where they SHALL pass. The tool SHALL do it: a run told by somebody does not cou
 - **WHEN** the strength is measured
 - **THEN** the reason says that no test of the change was found
 
+#### Scenario: Same behaviour, other code
+- **GIVEN** a change that the acceptor declares, with a reason, to change no behaviour
+- **WHEN** the tests pass before and after it and notice the faults of the changed lines
+- **THEN** no red run is needed and the record says so
+
 ### Requirement: IA6 Three figures on what changed
-Strength SHALL be measured only on changed behaviour: scenarios of the change exercised by a test that runs changed code
-(100 %), changed lines and branches run (95 % or more) and injected faults noticed (95 % or more). A fault that survives
-SHALL be listed with a reason and answered by the acceptor. A test without an assertion, and a test that runs none of the
-changed code, SHALL raise no figure.
-
-#### Scenario: A test that only reads a text
-- **GIVEN** a scenario whose only test reads a file and runs no changed code
-- **WHEN** the strength is measured
-- **THEN** the scenario is not exercised
-
-#### Scenario: Tests without assertions
-- **GIVEN** tests that call every changed line and assert nothing
-- **WHEN** the strength is measured
-- **THEN** none of the three figures goes up
+Strength SHALL be measured only on changed behaviour: items of the order and scenarios of the change exercised by a test
+that the acceptor names for each and that notices a fault in the changed code (100 %), changed lines and branches run (95 % or more) and injected faults noticed (95 % or more). A fault that survives
+SHALL be listed with a reason and answered by the acceptor.
 
 #### Scenario: A survivor nobody explained
 - **GIVEN** 97 % of the faults noticed and a survivor without a reason
@@ -152,10 +179,21 @@ changed code, SHALL raise no figure.
 - **WHEN** the verdict is recorded
 - **THEN** the piece is rejected, whatever the items say
 
+#### Scenario: Code that runs as another process
+- **GIVEN** a script that its test starts as a command
+- **WHEN** the strength is measured in this repository
+- **THEN** its lines count as run and its faults as noticed
+
+#### Scenario: An item without a test
+- **GIVEN** an item met by real use for which no test is named
+- **WHEN** the verdict is recorded
+- **THEN** the first figure is below 100 % and the piece is rejected
+
 ### Requirement: IA7 No tool is never a pass, and never a silent block
 A project that declares no tool SHALL be told «strength not measured» in the record, in the gate and in the register, and
 SHALL be able to deliver with the rest of the acceptance. A tool that is declared and is missing, fails, does not finish or
-writes a report that cannot be read SHALL stop the acceptance with its reason.
+writes a report that cannot be read SHALL stop the acceptance with its reason. The declaration and the runner SHALL be those
+of the commit before the piece; a piece that declares them for the first time SHALL say so in its record.
 
 #### Scenario: No tool declared
 - **GIVEN** a project without a declaration
@@ -167,10 +205,16 @@ writes a report that cannot be read SHALL stop the acceptance with its reason.
 - **WHEN** the strength is measured
 - **THEN** the piece is not accepted, and the reason gives the command and the end of its output
 
+#### Scenario: The piece changes its own measure
+- **GIVEN** a piece that deletes the declaration, or edits the runner
+- **WHEN** the strength is measured
+- **THEN** the ones from before the piece are used
+
 ### Requirement: IA8 Work closes only when it was accepted
-In a supervised project, `supervisor-lock integrate`, a merge or a push to an integration branch, and the archive of a
-change SHALL be refused while a commit they bring is covered by no valid acceptance, whoever asks, the supervisor included.
-A check that cannot be made SHALL refuse and say why.
+In a supervised project, whatever moves an integration branch or archives a change SHALL be refused while a commit it brings
+is covered by no valid acceptance, whoever asks, the supervisor included. Commits already published on an integration
+branch, or older than the installation, are not brought by anybody. A check that fails or does not end in time SHALL refuse
+and say why. Movements that could not be read before SHALL be found after and raised as pending work.
 
 #### Scenario: A branch without acceptance
 - **GIVEN** a feature branch with one commit and no record
@@ -202,6 +246,36 @@ A check that cannot be made SHALL refuse and say why.
 - **WHEN** it is integrated
 - **THEN** it goes ahead and the line says that the project is excluded; without that approval the exclusion does not count
 
+#### Scenario: Other ways to move the branch
+- **WHEN** a session merges a pull request, turns on its automatic merge, pushes another branch onto the integration one, or
+  moves it with `branch -f`, `reset` or `update-ref`
+- **THEN** it is refused like a merge
+
+#### Scenario: A script that merges
+- **GIVEN** `integrate` with a program that cannot be read
+- **WHEN** it leaves unaccepted commits on an integration branch
+- **THEN** `integrate` ends with an error, and the commits come out as pending work until they are accepted
+
+#### Scenario: Bringing what others published
+- **GIVEN** published commits of another machine, without a record here
+- **WHEN** they are pulled, or one integration branch is merged into another
+- **THEN** it goes ahead
+
+#### Scenario: The check fails
+- **GIVEN** a check that raises an error, or that takes longer than its time
+- **WHEN** a session merges
+- **THEN** the merge is refused with the reason, and commands that close nothing still pass
+
+#### Scenario: Letting the supervision go
+- **GIVEN** unaccepted commits on the integration branch
+- **WHEN** the supervision is released
+- **THEN** it is refused; forced, the reason is kept and the commits are raised to the next supervision
+
+#### Scenario: Ticks close nothing
+- **GIVEN** a change with every task ticked and no acceptance
+- **WHEN** the supervisor's heartbeat or the pending work is listed
+- **THEN** the change is still open, for lack of an acceptance
+
 ### Requirement: IA9 The exemption is narrow and counted
 A trivial change SHALL be exempt only by a recorded declaration with a reason, for few lines, in files that are neither
 code, configuration, tests nor instructions for agents, outside an OpenSpec change, and a limited number of times a week.
@@ -223,20 +297,15 @@ The limits SHALL apply to everything exempt that is integrated together.
 - **THEN** it is refused with the count
 
 ### Requirement: IA10 A pending real-use check keeps its order open
-An item that can only be proven after the delivery SHALL be recorded as pending, with what has to be seen and a deadline
-no longer than the configured one. The piece MAY then be integrated and SHALL stay open: it is not archived, a supervision
-is not released over it, and every listing calls it open. Past its deadline it SHALL be raised, and SHALL be raised again
-until somebody proves it. Only a new acceptor SHALL close it. The supervisor's own pieces follow the same rule.
+An item that can only be proven after the delivery SHALL be recorded as pending, with the reason why it cannot be proven
+now, what has to be seen and a deadline no longer than the configured one. The piece MAY then be integrated and SHALL stay
+open: it is not archived, a supervision is not released over it, and every listing calls it open. The supervisor's own
+pieces follow the same rule.
 
 #### Scenario: Delivered and not yet seen in use
 - **GIVEN** a piece accepted with one pending check
 - **WHEN** its change is archived, or the supervisor releases the project
 - **THEN** it is refused and names the check and its deadline
-
-#### Scenario: The deadline passes
-- **GIVEN** a pending check whose deadline has passed
-- **WHEN** the pending checks are listed
-- **THEN** it comes out as overdue, with the piece and what has to be seen, and it still does the next time
 
 #### Scenario: A deadline is pushed away
 - **GIVEN** a pending check
@@ -244,7 +313,8 @@ until somebody proves it. Only a new acceptor SHALL close it. The supervisor's o
 - **THEN** the verdict is refused
 
 ### Requirement: IA11 The order is his, or says that it is not
-The order SHALL be compared with what the developer typed. One that is not found SHALL be recorded as a task given by an
+The order SHALL be compared with what the developer typed, and the whole message where it was found SHALL be kept, so that
+what is left out has to be declared. One that is not found SHALL be recorded as a task given by an
 agent, and the record, the brief and the listings SHALL say so.
 
 #### Scenario: Words he never wrote
@@ -252,17 +322,20 @@ agent, and the record, the brief and the listings SHALL say so.
 - **WHEN** an acceptance is asked for
 - **THEN** it is refused as his order, and may be asked for as a task
 
+#### Scenario: Half an order
+- **GIVEN** a message of his with three sentences and a request that quotes one
+- **WHEN** the acceptance is asked for
+- **THEN** the acceptor receives the three
+
+#### Scenario: An order turned into a task
+- **GIVEN** a piece that already has an order of his on record
+- **WHEN** it is asked for again as a task
+- **THEN** it is refused
+
 ### Requirement: IA12 Every level has somebody who checks it
 Each level SHALL answer to another one: the order to the supervisor, the supervisor's split to the acceptor through the
 literal order, the implementer to the acceptor, the acceptor to the gate, and the supervisor's own work to an acceptor like
-any other. One acceptor SHALL serve one ordered piece, not each of its small tasks. An acceptance that was asked for and got
-no verdict in the configured time SHALL be raised to the supervisor like pending work, until it is answered or withdrawn
-with a reason. A withdrawn one SHALL accept nothing.
-
-#### Scenario: The acceptor does not answer
-- **GIVEN** a request without a verdict past its time
-- **WHEN** the pending work of the project is listed
-- **THEN** it comes out with the piece and how to launch another acceptor
+any other. One acceptor SHALL serve one ordered piece, not each of its small tasks.
 
 #### Scenario: An order nobody asked to accept
 - **GIVEN** commits on a branch and no request
@@ -296,3 +369,56 @@ commit, or of a run that failed, SHALL not count. The gate itself SHALL never st
 - **GIVEN** a green run of the commit before
 - **WHEN** the acceptor takes its result
 - **THEN** it is refused and names both commits
+
+### Requirement: IA15 Silence is raised
+An acceptance that was asked for and got no verdict in the configured time SHALL be raised to the supervisor as pending
+work, until it is answered or withdrawn with a reason. A withdrawn one SHALL accept nothing.
+
+#### Scenario: The acceptor does not answer
+- **GIVEN** a request without a verdict past its time
+- **WHEN** the pending work of the project is listed
+- **THEN** it comes out with the piece and how to launch another acceptor
+
+### Requirement: IA16 The figures cannot be raised without checking
+A test that notices no fault SHALL raise no figure. What the reports leave out SHALL count against: a changed file that is
+missing, a changed line with a mark that excludes it, an ignored fault. A change without executable lines SHALL say «not
+applicable».
+
+#### Scenario: A test that only reads a text
+- **GIVEN** a scenario whose only test reads a file and runs no changed code
+- **WHEN** the strength is measured
+- **THEN** the scenario is not exercised
+
+#### Scenario: Tests without assertions
+- **GIVEN** tests that call every changed line and assert nothing
+- **WHEN** the strength is measured
+- **THEN** none of the three figures goes up
+
+#### Scenario: Lines hidden from the measure
+- **GIVEN** a changed line marked to be left out of the coverage, or a changed file that no report names
+- **WHEN** the strength is measured
+- **THEN** those lines count as not run
+
+#### Scenario: A sample too small
+- **GIVEN** a report with fewer faults than the lower of 100 and a third of the changed executable lines
+- **WHEN** the strength is measured
+- **THEN** it is refused, unless the report says that no more are possible
+
+### Requirement: IA17 A late check is raised until somebody proves it
+A pending check past its deadline SHALL be raised by the watcher of the supervision, and SHALL be raised again until a new
+acceptor proves it. Nobody SHALL be able to park it.
+
+#### Scenario: The deadline passes
+- **GIVEN** a pending check whose deadline has passed
+- **WHEN** the pending checks are listed
+- **THEN** it comes out as overdue, with the piece and what has to be seen, and it still does the next time
+
+#### Scenario: Seen in use at last
+- **GIVEN** a delivered piece with a pending check
+- **WHEN** another acceptor proves it on the delivered commit
+- **THEN** the piece closes; if it is not met, the piece stays open and is raised at once
+
+#### Scenario: The project is paused
+- **GIVEN** an overdue check in a paused project
+- **WHEN** the pending checks are listed
+- **THEN** it is still overdue; it wakes nobody until the project goes on

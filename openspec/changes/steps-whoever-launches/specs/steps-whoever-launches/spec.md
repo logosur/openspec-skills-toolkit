@@ -4,7 +4,8 @@
 
 ### Requirement: SW1 The steps are owed by the work, not by who does it
 A change to a product file by the owner of a supervision, by one of its helper sessions, or by a subagent of any of them
-SHALL be judged as the same change by a session it opened: the same signals, the same steps, the same free paths.
+SHALL be judged as the same change by a session it opened: the same vote, the same signals, the same steps for a feature and
+none for a small fix, the same free paths.
 
 #### Scenario: A helper of the supervisor without the steps
 - **GIVEN** a worktree whose new change lacks a step
@@ -23,7 +24,8 @@ SHALL be judged as the same change by a session it opened: the same signals, the
 
 ### Requirement: SW2 Each checkout answers for itself
 For those callers the role, the change and what was released SHALL be kept by checkout. What is declared for one checkout
-SHALL NOT free another.
+SHALL NOT free another. A support declared there SHALL end with a new order of the developer, with another branch in that
+checkout, or after twelve hours.
 
 #### Scenario: Two helpers at once
 - **GIVEN** two worktrees, one with its steps and one without
@@ -31,9 +33,14 @@ SHALL NOT free another.
 - **THEN** the first passes, the second is denied, and the first still passes afterwards
 
 #### Scenario: A small fix
-- **GIVEN** a worktree without a signal of a feature
-- **WHEN** the supervisor declares support with a reason from that worktree
-- **THEN** its subagents can change the product there, and in no other checkout
+- **GIVEN** a worktree without a signal of a feature, and an order voted as a small fix for it
+- **WHEN** the subagents of the supervisor work
+- **THEN** they can change the product there without steps, and in no other checkout
+
+#### Scenario: An old support
+- **GIVEN** a support declared by the supervisor for the main checkout
+- **WHEN** the developer orders something else, the checkout changes branch, or twelve hours pass
+- **THEN** the next change to the product there is held until the role is declared again
 
 ### Requirement: SW3 The supervisor does not free itself
 The owner of a supervision SHALL NOT turn into support a checkout that a signal makes a feature. Only words the developer
@@ -44,6 +51,11 @@ typed there a moment ago SHALL do it, as for any session. A subagent SHALL decla
 - **WHEN** the supervisor declares support for it
 - **THEN** it is refused, and a subagent of the supervisor is still held there
 
+#### Scenario: Through the name of a helper
+- **GIVEN** the same worktree
+- **WHEN** the supervisor declares support with `--session` of its questions, closing or reports session
+- **THEN** it is refused in the same way
+
 ### Requirement: SW4 Coordinating needs no steps
 Reading, testing, launching agents, writing under `openspec/changes/` and every `supervisor-lock` command SHALL be asked
 nothing of the supervisor.
@@ -53,9 +65,9 @@ nothing of the supervisor.
 - **THEN** no call is held and no role is asked for
 
 ### Requirement: SW5 A change without its steps is not integrated
-`supervisor-lock integrate` SHALL refuse, before it starts the command, a merge or a push that brings files of a change in
-progress whose prepara-tarea or repasa-spec is not done in the commit that arrives, and SHALL name the change and what is
-missing. A git that cannot answer SHALL refuse with its reason.
+`supervisor-lock integrate` SHALL refuse, before it starts the command, a merge or a push that brings product files when a
+step that would hold their edit is not done in the commit that arrives, and SHALL name the change and what is missing. That
+includes a branch with neither a change nor a vote for a small fix, and a change archived on the way. A git that cannot answer SHALL refuse with its reason.
 
 #### Scenario: A branch with a bare change
 - **GIVEN** a branch with product files and a change that only has its proposal
@@ -66,6 +78,21 @@ missing. A git that cannot answer SHALL refuse with its reason.
 - **GIVEN** a change whose review exists on disk but not in the commit
 - **WHEN** the branch is integrated
 - **THEN** it is refused: only what arrives counts
+
+#### Scenario: A feature branch without a change
+- **GIVEN** a branch with product files, no OpenSpec change and no vote for a small fix
+- **WHEN** it is integrated
+- **THEN** it is refused: this is how the work of a run without a conversation is found
+
+#### Scenario: Archived on the way
+- **GIVEN** a branch that adds a bare change and archives it
+- **WHEN** it is integrated with its product files
+- **THEN** it is refused
+
+#### Scenario: Only a proposal
+- **GIVEN** a branch that only brings files under `openspec/changes/`
+- **WHEN** it is integrated
+- **THEN** its missing steps do not stop it
 
 ### Requirement: SW6 Nothing is loosened for the sessions of a supervisor
 The verdict for a session that a supervisor opened, and for its subagents, SHALL stay the same in every case.

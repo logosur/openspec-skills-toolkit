@@ -22,7 +22,7 @@ A control was closed that way with a green suite and failed in real use. Checked
 - **A chain with an owner at every level**, on top of the roles that exist, that also covers the supervisor's own commits.
 - **A gate that reads facts.** `acceptance check` decides from git, from the transcripts and from the reports of the
   project's own tools. What a record says of itself never counts. It is asked where work closes: `supervisor-lock
-  integrate`, a merge or push to an integration branch, the archive of a change, and the release of a supervision.
+  integrate`, whatever else moves an integration branch, the archive of a change, and the release of a supervision.
 - **Test strength on what changed**, with three figures: ordered scenarios exercised, changed lines and branches run, and
   injected faults noticed.
 - **A pending real-use check has a deadline**, is raised, and keeps its order open.
@@ -38,7 +38,10 @@ A control was closed that way with a green suite and failed in real use. Checked
   control, no new registration), `supervisor/integration.py`, `supervisor/lock.py` (release), `project_override.py`,
   `scripts/strength/` and `.claude/cloud-tests.json`; the flow texts in both trees and one reference of the supervision
   skill.
-- After installation, a branch already in progress needs an acceptance before it is integrated.
+- After installation, a branch already in progress needs an acceptance before it is integrated. What was integrated before
+  does not.
+- Beside it, two changes it leans on: `steps-whoever-launches` and `feature-or-fix-by-vote`. A small fix needs no steps and
+  needs its acceptance.
 
 ## Out of scope
 
