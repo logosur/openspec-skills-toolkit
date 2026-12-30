@@ -3,7 +3,8 @@
 ### Requirement: The session that launched a task reviews it
 
 Each live helper or background command that is not really running a test or a build SHALL become due for review
-`task_review_min` minutes after it started or was last reviewed, whether or not it advanced. The session that launched it
+`task_review_min` minutes after its goal was first asked for, whether or not it advanced, and again as
+`bounded-background-work` says; a running test or build is audited there too, later. No review restarts its age. The session that launched it
 SHALL be told, with one text for every task due at once: time alive, minutes in waits, newest progress, what it does now,
 and hints of a loop or a dead task. `0` SHALL turn it off.
 
@@ -21,9 +22,9 @@ and hints of a loop or a dead task. `0` SHALL turn it off.
 
 #### Scenario: Long test
 
-- **GIVEN** a helper that has been running a test for 40 minutes
+- **GIVEN** a helper that has been running a test for 40 minutes, audited at 30 with measured progress
 - **WHEN** the session's watcher and the supervisor's look
-- **THEN** nobody is told anything
+- **THEN** nobody is told anything until 60; without that audit the session is told at 30
 
 #### Scenario: The same order in a loop
 
@@ -33,8 +34,9 @@ and hints of a loop or a dead task. `0` SHALL turn it off.
 
 ### Requirement: Waiting is not running a test
 
-A machine queue and a wait SHALL NOT count as a test or a build. The watchers of the toolkit SHALL NOT be tasks; a helper
-that chains them SHALL be one.
+A machine queue and a wait SHALL NOT count as a test or a build. The watchers of the supervision (`supervisor-lock wait`,
+`wait-closer` and `review --watch`) SHALL NOT be judged by age; a helper that chains them, and a wait through `heavy-job
+wait` or `cloud-tests wait`, SHALL be a task.
 
 #### Scenario: Helper queued for a slot
 
@@ -45,7 +47,8 @@ that chains them SHALL be one.
 ### Requirement: A review is recorded with content
 
 `supervisor-lock review --task` SHALL ask for what the task is doing, whether it is what was ordered, a verdict
-(`correcto`, `bucle`, `zombi`, `atascada`) and what was done, and SHALL refuse empty, generic or repeated text. Without
+(`correcto`, `bucle`, `zombi`, `atascada`) and what was done, and SHALL refuse empty, generic or repeated text, and any
+answer the machine or a lack of progress contradicts (`bounded-background-work`). Without
 `--task` it SHALL list the live tasks and change no clock.
 
 #### Scenario: Generic record
@@ -73,12 +76,13 @@ it end after `waits_stop_blocks_max` times. An error of the hook SHALL neither h
 
 ### Requirement: The supervisor is the backup
 
-The supervision watcher SHALL emit `REVIEWLATE <session>` once when a session left a review unattended for
-`task_review_grace_min` more minutes, addressed to that session, and `TASKREVIEW` for the supervisor's own tasks.
+The supervision watcher SHALL emit `REVIEWLATE <session>` when a session left a review unattended for
+`task_review_grace_min` more minutes, addressed to that session, once per `task_signal_repeat_min` until an action is
+recorded, and `TASKREVIEW` for the supervisor's own tasks.
 
 #### Scenario: Child that does not attend
 
-- **GIVEN** a review of a child session that has been due for 10 minutes
+- **GIVEN** a review of a child session that has been due for 15 minutes
 - **WHEN** the supervisor's watcher polls twice
 - **THEN** one line names that session, and none appears if the review was recorded in time
 

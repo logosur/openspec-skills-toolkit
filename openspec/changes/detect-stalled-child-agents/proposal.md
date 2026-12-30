@@ -21,7 +21,7 @@ then the machine queue) and nobody notices:
 - New hook `task-review`: `watch` sleeps in the background without spending tokens and wakes the session when a review is
   due (`asyncRewake`); `gate` holds the end of a turn with a review due, or with live work and no watcher, twice at most.
 - The supervisor is the backup: `TASKREVIEW` for its own tasks through its own `wait`, and `REVIEWLATE` for a session that
-  left a review unattended for `task_review_grace_min` (10) more minutes.
+  left a review unattended for `task_review_grace_min` (15) more minutes.
 - `WAITLOOP`: a session whose own thread only chains waits, which cannot review itself.
 - `supervisor-lock waits --agents` lists every live thread with its newest progress and what it waits for.
 - `heavy-job-gate` denies a `timeout` around `heavy-job run|hold`, also through a script, and names where the limit goes.
