@@ -37,7 +37,8 @@ def launch(w, kind, state, session):
     if kind == 'helper':
         helper = w.helper(name, 'comparar las capturas', session)
         if state == 'silent':
-            w.call(helper, 'Bash', {'command': 'node shots.js'}, None)
+            # a command of its own that hangs: it has a live process, so the helper is silent and not dead
+            w.command('shots', 'node shots.js', ['node', 'shots.js'], session, visible=False, thread=helper).run()
             return lambda minute: None
         return lambda minute: w.call(helper, 'Write', {'file_path': f'/x/{minute}.md', 'content': f'parte {minute}'})
     work = w.command(name, 'bash run_suite.sh' if kind == 'test' else 'python3 crawl.py',
