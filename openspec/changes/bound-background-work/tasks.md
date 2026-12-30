@@ -19,7 +19,7 @@ Order: red test, smallest code, next one. Nothing under `global/` is accepted ye
 - [x] 9. Older tests that asserted the opposite: same names, corrected bodies; what needs the approval of the owner, listed
 - [ ] 10. Coverage of the changed lines and injected faults, with every survivor listed
 - [ ] 11. Recorded reviews of real sessions replayed: the share of false alarms
-- [ ] 12. Related suites, `validate-toolkit`, `privacy-check`, `behavior_check`; `VERIFY.md` filled in
+- [x] 12. Related suites, `validate-toolkit`, `privacy-check`, `behavior_check`; `VERIFY.md` filled in
 - [ ] 13. Full suite in the cloud (the supervisor)
 - [ ] 14. Provoked failures in a trial project and seven days of observation, by somebody who wrote none of this
 
