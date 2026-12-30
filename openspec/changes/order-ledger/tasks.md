@@ -4,8 +4,13 @@
 - [ ] 2 Red tests: pending checks, late, silence, announcement (OL4 to OL7)
 - [ ] 2c Red tests: left halfway, closed as a question, work from before (OL12, OL13)
 - [ ] 2b Red tests: repeated, replaced, contradicted; one project first (OL9 to OL11)
+- [ ] 2d Red tests: dialog, image, copy of a conversation, filling that stops, two orders and one claim, reach (OL1, OL3, OL14)
+- [ ] 2e Red tests: the cut, what is left out, context that asks, dictated, made by the author (OL2); `results` (OL3); an
+  image, two supervisors, two writers, an answer nobody reviews (OL1); a module that declares nothing (OL11)
 - [ ] 3 Library, format and command
-- [ ] 4 Pending work, release, digest for other projects
+- [ ] 4 Who fills it (D11), release, record of an installation under observation in `lint` (D5), `rollout.acts` (D14), the installer (D16)
+- [ ] 4b With `supervision-inventory`: the same fields, read by its source from a file written by this change
+- [ ] 4c With `quiet-automatic-turns`: its reader against the same file. OL3 is not ticked before
 - [ ] 5 Contract, module, behaviour registry; reference of the supervision
 - [ ] 6 [prod-verify] Owner: the supervisor of this project. One review by an outside agent of the orders delivered before the
   installation (OL13)

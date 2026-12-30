@@ -17,7 +17,9 @@ one.
 - A change of the toolkit is announced to other projects only when its real test here is recorded as passed.
 - What is outside the control is listed and told once. The orders delivered before the installation are reviewed once, by an
   agent from outside.
-- An order that was started and left alarms by the time without progress.
+- An order is cut into clauses by a reader from outside, and a program checks that no word of it was left out.
+- For each order, who has it and its last fact. `supervision-inventory` reads that and raises what is late: one place alarms.
+- An order for always is accepted when something carries it to every session, and is seen from any project.
 - An order he has to give again is a failure that the program shows: the earlier one opens again.
 - When two orders disagree the last one stands, and the earlier one is marked in the ledger.
 - The new controls act first in one project, chosen by the owner of the machine, and in the others only after they were seen
@@ -47,3 +49,27 @@ one.
 
 - A message that is no order stays open and makes noise. It is closed in one line, and several at once.
 - A repetition of an order closed long ago may be missed.
+
+## Answers
+
+Clauses are numbered in the private ledger: K1 to K4 of «somebody independent checks that all is met», T1 to T4 of «given
+once, it holds always and everywhere», P1 to P3 of «proven here first, then the rest». No words of his are here.
+
+| Requirement | Clauses | Mark |
+|-------------|---------|------|
+| OL1 every order is in the ledger | K1, K2, T3 | paraphrase |
+| OL2 no clause is left behind | K1, K2 | literal |
+| OL3 saying that it is done without an acceptance | K2 | paraphrase |
+| OL4, OL5 the real test pending, and late | P3, T2 | paraphrase |
+| OL6 proven here before it is announced | P1, P2 | literal |
+| OL7, OL12 silence, left halfway | T2 | paraphrase |
+| OL8 what is not watched is said | — | added: says where the rest does not reach |
+| OL9 given again is a failure | T1, T2, T3 | literal |
+| OL10 the last order stands | T4 | paraphrase |
+| OL11 a new control starts in one project | P1 | paraphrase |
+| OL13 what was delivered before | T1 | paraphrase |
+| OL14 for always, everywhere | T4, T1 | paraphrase |
+
+K3 (more checks by others) and K4 (that they discuss critically) are answered in `independent-acceptance`, IA5 and IA13.
+Out of scope, and what allows it: judging whether an order was understood is in `independent-acceptance` and in
+`steps-whoever-launches` (SW12); turning old notes into orders is not asked for.

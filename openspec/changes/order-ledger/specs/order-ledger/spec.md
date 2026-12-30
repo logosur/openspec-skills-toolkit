@@ -3,10 +3,10 @@
 ## ADDED Requirements
 
 ### Requirement: OL1 Every order of his is in the ledger
-In a supervised project each message of the developer, typed, spoken on a call or written in the middle of a turn, SHALL be
-in a ledger the program fills from the transcripts. It SHALL stay open until an acceptance is recorded, a commit or none: an
-audit, an explanation or a cleaning is an order too (`independent-acceptance`, IA14). A message that only asks MAY be
-closed as answered, which an outside checker SHALL review. One that only says to go on belongs to the order before it.
+In a supervised project each message of the developer, whatever way he gives it, SHALL be in a ledger the program fills from
+the transcripts. It SHALL stay open until an acceptance is recorded, with a commit or without one: an audit, an explanation
+or a cleaning is an order too (`independent-acceptance`, IA14). One that only asks MAY be closed as answered, which an
+outside checker SHALL review by a deadline. One that only says to go on belongs to the order before it.
 
 #### Scenario: An order without a commit
 - **GIVEN** an order to audit something, answered in the chat
@@ -29,17 +29,82 @@ closed as answered, which an outside checker SHALL review. One that only says to
 
 #### Scenario: Nobody took it
 - **GIVEN** an order that is open after the configured time with no piece, vote or acceptance
-- **WHEN** the watcher of the supervision looks
-- **THEN** it is raised as pending work
+- **WHEN** the inventory of the supervision reads the ledger
+- **THEN** it finds the order without a holder and with the date of its last fact, and raises it
+
+#### Scenario: Answered in a dialog
+- **GIVEN** a dialog where he chooses an option, or writes his own
+- **WHEN** the ledger is filled
+- **THEN** the question and his answer are one order; a dialog that was dismissed or denied is none
+
+#### Scenario: Only an image
+- **GIVEN** a message with an image and no text, or written in the middle of a turn
+- **WHEN** the ledger is filled
+- **THEN** it is an order like any other, and the private file says where the image is
+
+#### Scenario: Nobody reviews an answer
+- **GIVEN** an order closed as answered, whose review has not come by its deadline
+- **WHEN** the ledger is read
+- **THEN** it is an overdue check of that order, and the order is not closed
+
+#### Scenario: Two supervisors in one repository
+- **GIVEN** a repository with two subprojects, each with its supervisor
+- **WHEN** each one lists its orders
+- **THEN** it sees those of its subproject, and those of none are seen by both
+
+#### Scenario: Two programs write at once
+- **WHEN** two commands fill the ledger at the same moment, or one dies in the middle
+- **THEN** no order is lost nor repeated, and the file is whole
+
+#### Scenario: A copy of a conversation
+- **GIVEN** a fork that carries the messages of its parent
+- **WHEN** the ledger is filled
+- **THEN** each message is one order, of the session where he wrote it, and not a repetition
+
+#### Scenario: The filling stops
+- **GIVEN** a transcript that cannot be read, or a ledger filled for the last time longer ago than its limit
+- **WHEN** somebody reads it
+- **THEN** what is missing is named and the answer is «unknown»: no open orders is never shown as good news
 
 ### Requirement: OL2 Half an order is not delivered
-The clauses of an order SHALL be answered one by one. While one is open, not proven or not met, the order SHALL stay open
-and SHALL be listed with what is left, although the rest is integrated.
+Each clause of an order SHALL be a stretch of his own words. A reader with no part in the piece SHALL cut it, before the
+specification of a feature and at the acceptance of the rest, and the program SHALL check that the clauses, with what is
+marked as context, cover the whole message. Each clause SHALL be answered on its own. While one is open, not proven or not
+met, the order SHALL stay open, although the rest is integrated.
 
 #### Scenario: One of two pieces
 - **GIVEN** a message with a fix and a feature, and only the fix accepted
 - **WHEN** the ledger is listed
 - **THEN** the order is open and names the feature
+
+#### Scenario: Something is left out of the cut
+- **GIVEN** a cut that skips a sentence of the message, or that tells it in other words
+- **WHEN** it is recorded
+- **THEN** it is refused, and the text shows the stretch that is missing or that is not his
+
+#### Scenario: An order marked as context
+- **GIVEN** a stretch marked as context that asks for something
+- **WHEN** the acceptor, or a critic, finds it
+- **THEN** it becomes a clause and is open; nobody can turn a clause into context afterwards
+
+#### Scenario: Dictated without a full stop
+- **GIVEN** a long spoken message without punctuation
+- **WHEN** it is cut
+- **THEN** each thing it asks is one stretch, wherever it begins and ends, and the whole message is covered
+
+#### Scenario: The author cuts it
+- **GIVEN** a cut made by an agent that wrote part of the piece or by the one that launched the author
+- **WHEN** it is recorded
+- **THEN** it is refused
+
+#### Scenario: Not cut yet
+- **WHEN** the ledger is read before anybody cut the order
+- **THEN** the whole message is one open clause
+
+#### Scenario: A part voted by itself
+- **GIVEN** a voted small fix that is one stretch of a message
+- **WHEN** the ledger is read
+- **THEN** that stretch is one clause and the rest of the message is another, open
 
 #### Scenario: He takes a clause back
 - **GIVEN** an open clause
@@ -61,6 +126,11 @@ developer that a piece is finished when it was not accepted. What cannot be read
 - **WHEN** it is told as finished
 - **THEN** the ledger answers «observing»: what can be said is that it is installed and under observation
 
+#### Scenario: One accepted and another open
+- **GIVEN** a session that worked on two orders, one accepted and one open
+- **WHEN** it says that it is finished without saying which
+- **THEN** the ledger answers «open» and names it
+
 #### Scenario: The supervisor tells it
 - **GIVEN** the order of another session of the project, accepted
 - **WHEN** the supervisor says so
@@ -70,16 +140,21 @@ developer that a piece is finished when it was not accepted. What cannot be read
 - **WHEN** the file is missing, cannot be read or has another format
 - **THEN** the answer is «unknown» and nothing fails
 
+#### Scenario: What was accepted is what is told
+- **GIVEN** an accepted order, with the sentences its acceptor wrote to tell it
+- **WHEN** the session tells him something else as finished
+- **THEN** a reader of the ledger can see that the text is not the accepted one, without reading his words nor the sentences
+
 ### Requirement: OL4 A pending real-use check keeps its order open
 An item that can only be proven after the delivery SHALL be recorded as pending, with the reason why it cannot be proven
 now, what has to be seen and a deadline no longer than the configured one. The piece MAY then be integrated and SHALL stay
-«installed, under observation»: it is not archived, a supervision is not released over it, and every listing calls it open. The supervisor's own
-pieces follow the same rule.
+«installed, under observation»: not archived, and open in every listing. A supervision SHALL be released over it only
+forced, with the reason kept, as in `independent-acceptance` (IA8). The supervisor's own pieces follow the same rule.
 
 #### Scenario: Delivered and not yet seen in use
 - **GIVEN** a piece accepted with one pending check
 - **WHEN** its change is archived, or the supervisor releases the project
-- **THEN** it is refused and names the check and its deadline
+- **THEN** it is refused and names the check and its deadline; a forced release goes ahead and leaves the check to the next supervision
 
 #### Scenario: A deadline is pushed away
 - **GIVEN** a pending check
@@ -87,56 +162,73 @@ pieces follow the same rule.
 - **THEN** the verdict is refused
 
 ### Requirement: OL5 A late check is raised until somebody proves it
-A pending check past its deadline SHALL be raised by the watcher of the supervision, and SHALL be raised again until a new
-acceptor proves it. Nobody SHALL be able to park it.
+The ledger SHALL give each pending check with its deadline, and it SHALL stay there until a new acceptor proves it. The
+inventory of the supervision SHALL raise it (`supervision-inventory`), and nothing here SHALL raise it a second time. It
+SHALL NOT block the wait nor the turn of a supervisor, and nobody SHALL be able to take it out of the ledger.
 
 #### Scenario: The deadline passes
 - **GIVEN** a pending check whose deadline has passed
-- **WHEN** the pending checks are listed
+- **WHEN** the ledger is read
 - **THEN** it comes out as overdue, with the piece and what has to be seen, and it still does the next time
 
 #### Scenario: Seen in use at last
 - **GIVEN** a delivered piece with a pending check
-- **WHEN** another acceptor proves it on the delivered commit
-- **THEN** the piece closes; if it is not met, the piece stays open and is raised at once
+- **WHEN** another acceptor proves it on what is installed from the delivered commit
+- **THEN** the piece closes; if it is not met, the order is open again
 
 #### Scenario: The project is paused
 - **GIVEN** an overdue check in a paused project
-- **WHEN** the pending checks are listed
+- **WHEN** the ledger is read
 - **THEN** it is still overdue; it wakes nobody until the project goes on
 
+#### Scenario: A supervisor with nothing else to do
+- **GIVEN** a check that needs days of use
+- **WHEN** the supervisor goes back to its wait
+- **THEN** it is not refused
+
 ### Requirement: OL6 Proven here before it is announced elsewhere
-A change of what the toolkit installs SHALL NOT be announced to the supervisors of other projects while its real test in this
-one is pending. The sessions of this project SHALL get it at once. When the test is recorded as passed, the announcement
-SHALL go out by itself.
+While the real test of what was installed is pending in this project, supervisors of other projects SHALL NOT be told to
+load it. The sessions of this project SHALL get it at once. When the test is recorded as passed, the announcement SHALL go
+out by itself. A change of the rules or the configuration of the machine that is not part of that installation SHALL be
+announced as always.
 
 #### Scenario: Another project while it is under observation
 - **GIVEN** a change of the supervision texts, installed, with its real test pending
-- **WHEN** the supervisor of another project is looked at
+- **WHEN** the supervisor of another project is looked at, by the time of the files or by their digest
 - **THEN** it is not told to load it again
+
+#### Scenario: It loaded the new text by itself
+- **GIVEN** a supervisor of another project that started again during the observation
+- **WHEN** the test passes
+- **THEN** it is not told again what it already loaded
+
+#### Scenario: A rule of the machine changes meanwhile
+- **GIVEN** an installation under observation, and a rule changed by its owner afterwards
+- **WHEN** another project is looked at
+- **THEN** it is told
 
 #### Scenario: The test passes
 - **GIVEN** the same change
 - **WHEN** an acceptor proves it here
 - **THEN** the others are told, and those that have not loaded it can be listed
 
-#### Scenario: The test fails
-- **WHEN** the acceptor finds it not met
-- **THEN** nobody else is told, and the order is raised here
+#### Scenario: The test fails, or nobody does it
+- **WHEN** the acceptor finds it not met, or its deadline passes
+- **THEN** nobody else is told, and the order is open and overdue here
 
-#### Scenario: Nobody recorded a test
-- **GIVEN** a change installed from a commit without an acceptance
-- **WHEN** another project is looked at
-- **THEN** it is not told, and the reason is in the pending work of this one
-
-### Requirement: OL7 Silence is raised
-An acceptance that was asked for and got no verdict in the configured time SHALL be raised to the supervisor as pending
-work, until it is answered or withdrawn with a reason. A withdrawn one SHALL accept nothing.
+### Requirement: OL7 Silence stays in sight
+An acceptance that was asked for SHALL be in the ledger with the moment it was asked, until it has a verdict or is withdrawn
+with a reason; the inventory raises it by that moment. A withdrawn one SHALL accept nothing.
 
 #### Scenario: The acceptor does not answer
 - **GIVEN** a request without a verdict past its time
-- **WHEN** the pending work of the project is listed
-- **THEN** it comes out with the piece and how to launch another acceptor
+- **WHEN** the ledger is read
+- **THEN** it gives the piece, since when, and how to launch another acceptor
+
+#### Scenario: Withdrawn
+- **GIVEN** a request withdrawn by the session that made it
+- **WHEN** the ledger is read
+- **THEN** the order is open, with the reason of who withdrew it
 
 ### Requirement: OL8 What is not watched is said
 The listing SHALL name the projects without supervision, the work made on another machine and what was integrated before the
@@ -167,10 +259,21 @@ when there is no vote. The session that does the work SHALL NOT decide it.
 - **WHEN** somebody asks for an order by some of its words
 - **THEN** the ledger answers where and when he said it, its state, who accepted it and with what evidence
 
+#### Scenario: Said again before it was accepted
+- **GIVEN** an order still open, or under observation, or closed as answered, that he says again
+- **WHEN** the voters name it
+- **THEN** the count of times goes up and it stays open, or opens; within the same hour it is a reminder and is not counted as a failure
+
+#### Scenario: In another session, and the session denies it
+- **GIVEN** an order repeated in a session that never saw the first one
+- **WHEN** that session says that it is another thing
+- **THEN** its word changes nothing: the voters decide
+
 ### Requirement: OL10 The last order stands
-When a new order contradicts an earlier one, the earlier SHALL be marked as replaced by it, in the clauses that change and
-not in the rest. An acceptance SHALL be refused while what the earlier order made is still in force somewhere the piece
-covers.
+Each voter SHALL also say which of the earlier orders the new one replaces, and the majority decides
+(`feature-or-fix-by-vote`, RV9); the acceptor when there is no vote. The earlier one SHALL be «replaced», with the order
+that does it, in the clauses that change and not in the rest. An acceptance SHALL be refused while what it made is still in
+force somewhere the piece covers.
 
 #### Scenario: Both live together
 - **GIVEN** a new order that changes a rule, and one text that still says the old one
@@ -182,11 +285,16 @@ covers.
 - **WHEN** the ledger is listed
 - **THEN** the first clause is still required
 
+#### Scenario: He goes back to the first
+- **GIVEN** an order replaced by a second one
+- **WHEN** he asks for the first again
+- **THEN** the first is open, the second is replaced, and it is not counted as an order given twice
+
 ### Requirement: OL11 A new control starts in one project
-The controls of these changes SHALL act only in the projects that the configuration of the machine names while they are
-being proven, and in the rest as before. When their real test there is recorded as passed they SHALL act everywhere without
-another edit. A list that cannot be read SHALL be reported and SHALL leave them acting in no other project. A piece that
-cannot be limited to one project SHALL be named as such before it is installed.
+Each control of the toolkit that asks for something new SHALL ask by its name whether it acts in this project. While it is
+being proven it SHALL act only in the projects the configuration of the machine names for it, and elsewhere as before; when
+its real test is recorded as passed, everywhere, without another edit. A piece that cannot be limited SHALL be named before
+it is installed, and tried first in a home of its own.
 
 #### Scenario: A project outside the list
 - **GIVEN** the controls installed and proven nowhere yet
@@ -205,27 +313,47 @@ cannot be limited to one project SHALL be named as such before it is installed.
 
 #### Scenario: It fails while it is being proven
 - **WHEN** the real test is recorded as not met
-- **THEN** no other project gets them, and the order is raised here
+- **THEN** no other project gets them, and the order is open here
 
-### Requirement: OL12 An order left halfway alarms
-An order that was voted or started and has had no progress in the configured time SHALL be raised, with the time without
-progress and where it stopped, and again until it moves, is accepted or he takes it back. Only facts SHALL count as
-progress; that somebody says that it goes on SHALL NOT.
+#### Scenario: No list, or one that cannot be read
+- **GIVEN** a new control and a machine without a list, or with a damaged one
+- **WHEN** a session works
+- **THEN** without a list it acts nowhere; with a damaged one it acts where it last did; both are said in the listing
+
+#### Scenario: A later change that says nothing
+- **GIVEN** a later change of the toolkit that adds a control and does not say if it can start in one project
+- **WHEN** it is installed
+- **THEN** the installation is refused and names the control
+
+### Requirement: OL12 An order left halfway is seen
+The ledger SHALL give for each order who has it, its last fact and when. Only these SHALL be facts: his message, a vote, a
+request, a verdict, and a commit or a change of the product in the checkout of its piece that leaves it as it had never been.
+That somebody says that it goes on SHALL NOT. The inventory raises it by that time.
 
 #### Scenario: Voted and left
 - **GIVEN** an order voted hours ago, with no file changed since
-- **WHEN** the pending work is listed
-- **THEN** it comes out with the hours without progress and the session that had it
+- **WHEN** the ledger is read
+- **THEN** its last fact is the vote, with the session that had it
 
 #### Scenario: The session says that it goes on
-- **GIVEN** the same order, and a session that answers that it is at it
-- **WHEN** no file, commit, request or verdict appears
-- **THEN** the time goes on counting
+- **GIVEN** the same order, and a session that answers that it is at it, or that makes and undoes the same edit
+- **WHEN** the ledger is read
+- **THEN** the last fact has not changed
+
+#### Scenario: Work of another order in the same checkout
+- **GIVEN** two orders and one checkout, where only the piece of the second changes
+- **WHEN** the ledger is read
+- **THEN** the first keeps its last fact
 
 #### Scenario: Its session no longer exists
 - **GIVEN** an order whose session was archived before its acceptance
-- **WHEN** the pending work is listed
-- **THEN** the order is still open and is raised to the supervisor, who gives it to somebody
+- **WHEN** the ledger is read
+- **THEN** the order is open and nobody has it
+
+#### Scenario: A wait that is legitimate
+- **GIVEN** an order that waits for a run in the cloud or for somebody outside
+- **WHEN** the wait is recorded with what it waits for and its end
+- **THEN** the ledger gives that end; without an end it is no wait
 
 ### Requirement: OL13 What was delivered before is reviewed once
 The orders of this project delivered before the installation SHALL be listed and reviewed once against their result by an
@@ -241,3 +369,29 @@ a fact with a date shows that it began before the installation.
 - **GIVEN** a piece declared as begun before the installation, whose first file or commit is later
 - **WHEN** it is looked at
 - **THEN** it is not exempt
+
+#### Scenario: Its author reviews it
+- **GIVEN** an earlier order reviewed by an agent that worked on it
+- **WHEN** the review is recorded
+- **THEN** it is refused, as any acceptance would be
+
+#### Scenario: One was never met
+- **GIVEN** an earlier order that the review finds not met
+- **WHEN** it is recorded
+- **THEN** it is open like a new one, with its first date
+
+### Requirement: OL14 A standing order holds everywhere
+An order SHALL have a reach: once or always, this project or all. The acceptor SHALL say it with his words, and when they do
+not say it, «always» for how to work and «once» for a piece. One that is for always SHALL be accepted only when something
+carries it to every new session it reaches, a rule or a control, and the ledger names it. The voters of any project SHALL
+see the standing orders that reach it.
+
+#### Scenario: For always, and only done once
+- **GIVEN** an order about how to work, and a piece that obeyed it once
+- **WHEN** the acceptor finds no rule nor control that carries it
+- **THEN** it is not met
+
+#### Scenario: Said again in another project
+- **GIVEN** a standing order for all projects, accepted
+- **WHEN** he says the same in another project
+- **THEN** its voters see it, name it, and it is open again where it was first given
