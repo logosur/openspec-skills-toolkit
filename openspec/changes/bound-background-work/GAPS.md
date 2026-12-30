@@ -176,3 +176,29 @@ The first round. The rows of the second one are all in the specification, and no
   reviews in the proposal (1,170 of 1,215) was not repeated.
 
 Gaps pending (mejora + apply): 0
+
+## Third round — independent review
+
+Text only, the amendment at `231f098f`, by somebody who wrote neither. No code was judged and no suite was run. Lines are of
+`specs/bounded-background-work/spec.md` unless said. Figures are from the transcripts and processes of one machine, read only.
+Verdict: **NOT READY**.
+
+| ID | Where | Pending | Seen | What closes it |
+|---|---|---|---|---|
+| T-01 | R2 176, R5 432, R6 474, R6b 504; against R9.7 675 and R15 813 | A helper or command that advances and is first answered after 30 is past its limit: `correcto` is refused, `--expect-min` is for tests and services, and R6b lets the supervisor give time only when unmeasured, past 120 or to a service. No exit until it ends, told every 15. R9.7 expects the answer at 42 to silence it, and R15 expects the supervisor to give time | read | the supervisor may give time to any work past its limit; R9.7 rewritten, or R5 says when a late answer is accepted |
+| T-02 | R0e 66, R7c 575, design D1 | All 56 helper records of workflows end in a `StructuredOutput` result, with no final text and no notice in the session's record: each is an open case, or never leaves. Their end is only in `subagents/workflows/<wf>/journal.jsonl` (`result`, `agentId`), which nothing names. 94 more, notified `completed`, ended with `SubagentHandback` and no text | run | name the three ends (notice `completed`, hand-back, journal `result`); a scenario with records of that shape |
+| T-03 | R1 83, R1c 118, R1d 141 | Waits that are not `sleep` nor a loop still restart the clock: `timeout 840 tail -f x \|\| true`, `inotifywait -t 840 f \|\| true`, `python3 -c 'import time; time.sleep(840)'`, each launched again. Code 0, no review owed yet, so a result. Nobody is ever told | read | a try that is not a test and ends without news adds its time to the next one, whatever it waited with; a scenario |
+| T-04 | R4d 402 | A loop of results ends only when something is written or an order brings news. A helper that ran `git status` three times and then only reads (a reviewer, as in R4.5) has no progress ever and is told at 30 | read | a first read ends it too; R4.11 also with a helper that only reads |
+| T-05 | R4 337, R4b 367 | "New content written" and "read for the first time" are not defined. The easiest path keeps the hash of the arguments of a write, so one byte, or the time written each minute, is progress until 120 | read | the cleaning of R4c applied to what is written and read: progress only if a new line is left. It can be built from the records. With this, D9.2 is acceptable |
+| T-06 | `VERIFY.md` 69, design D8 and D9.1 | "3 of 2,107" counts jobs of the queue, not background commands. In 14 days: about 7,600 commands besides watchers, 880 ended with 0 after more than 30 minutes (558 waits for the queue or the cloud, 87 `heavy-job run`, 81 `sleep` or loop, 154 others and servers, up to 35 a day; how many print a counter cannot be recovered). The 5 % check takes only tasks "inside their limit", which leaves all of these out: it cannot fail for them | run | measure every task that ended with 0, of any length, and set the most notices a day |
+| T-07 | R0d 49, D13 | The mark exists in loose processes (checked). But of 14 marked trees alive now, 6 are helpers of a browser, of the application or of git outside `window_programs` (16 h old but one), and 5 are pollers of `cloud-tests`: tasks past their limit from the first minute, told every 15 | run | leave out what a window program or the application started and the toolkit's own pollers, or list only what matches a command the session ran; R0.8 with those processes |
+
+Closed by the text: the five blocking items of the second round (helper commands R0c; the banner line R4b; the case of a dead session
+R7b; `&` and the argument names R0b and R2c; the contracts D14, which still need the owner's yes), and of the attack: the `&`, the silent
+helper, the lost record and the clock that goes back. Accepted as declared: telling at 30 of what never measured anything (the order
+prefers to ask), a process that drops its environment (D9.8), a clock that jumps forward, and the four rows of class X.
+
+Not pending, but without a scenario that can fail: the second end of an error loop (R4d), a helper with its own background work alive
+(R7c), and what a detached job covers (R0d).
+
+Pending of this round: 7.
