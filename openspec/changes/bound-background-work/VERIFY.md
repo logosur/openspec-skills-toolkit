@@ -1,7 +1,7 @@
 # VERIFY — bound-background-work
 
 State is `pending` until the proof exists and has been run on the code that is delivered. A simulated clock proves the logic; it does
-not prove the orders: those need the last table.
+not prove the orders: those need the last table. The ceilings of healthy work are never raised to pass: above them, back to the specification.
 
 ## Requirements
 
@@ -18,33 +18,35 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R0 | R0.1, R0.4 | pending |
 | R0b | R0.3 | pending |
 | R0c | R0.5, R0.6 | pending |
-| R0d | R0.7, R0.8 | pending |
-| R0e | R0.2, R0.9 | pending |
+| R0d | R0.7, R0.8, R0.10, R0.11 | pending |
+| R0e | R0.2, R0.9, R0.12 | pending |
 | R1 | R1.2, R1.3 | pending |
 | R1b | R1.1, R1.5 | pending |
 | R1c | R1.6, R1.8, R1.9 | pending |
-| R1d | R1.7, R1.10, R1.11 | pending |
+| R1d | R1.7, R1.10, R1.11, R1.13 | pending |
 | R1e | R1.12 | pending |
 | R2 | R2.6, R2.7 | pending |
 | R2b | R2.1, R2.2, R2.8, R2.9, R2.12 | pending |
 | R2c | R2.3, R2.4, R2.10, R2.13 | pending |
 | R2d | R2.5, R2.11, R2.14 | pending |
+| R2e | R2.15, R2.16, R2.17 | pending |
 | R3 | R3.2, R3.6 | pending |
 | R3b | R3.1, R3.3 | pending |
 | R3c | R3.4, R3.5 | pending |
-| R4 | R4.2, R4.4, R4.5, R4.7 | pending |
+| R4 | R4.2, R4.4, R4.5, R4.7, R4.13, R4.14 | pending |
 | R4b | R4.1, R4.8 | pending |
 | R4c | R4.9, R4.10 | pending |
-| R4d | R4.3, R4.6, R4.11, R4.12 | pending |
-| R5 | R5.1, R5.2, R5.3, R5.4, R5.5, R5.6 | pending |
+| R4d | R4.3, R4.6, R4.11, R4.15, R4.16, R4.12 | pending |
+| R5 | R5.1, R5.2, R5.3, R5.4, R5.5, R5.6, R5.7 | pending |
 | R6 | R6.1, R6.2, R6.4, R6.7 | pending |
-| R6b | R6.3, R6.5, R6.6, R6.8 | pending |
+| R6b | R6.3, R6.5, R6.6, R6.8, R6.9 | pending |
 | R7 | R7.5 | pending |
 | R7b | R7.1, R7.4, R7.6, R7.10 | pending; R7.6 second delivery |
-| R7c | R7.7, R7.8 | pending |
+| R7c | R7.7, R7.8, R7.13 | pending |
 | R7d | R7.2, R7.3 | pending |
 | R7e | R7.9, R7.11, R7.12 | pending |
 | R8 | R8.1, R8.2, R8.3, R8.4 | pending |
+| R8b | R8.5, R8.6 | pending |
 | R9 | R9.1, R9.7 | pending |
 | R9a | R9.2, R9.5 | pending |
 | R9b | R9.4, R9.8 | pending |
@@ -66,7 +68,10 @@ orders as the judge and not the code. Impossible ones are listed with the reason
 |---|---|---|
 | Red before the code | output of the replays on `origin/main` | pending: the output of task 1, test by test. Of the first delivery only the counts were kept (78 run, 71 failed) |
 | Nothing hides | the attacks of the second round, and new ones, by somebody else | pending |
-| Healthy work is left in peace | recorded real tasks that ended with a result inside their limit: at most 5 % of their approvals refused, and at most 5 % of the tasks told to a supervisor; the same share apart for commands with words and no counter, for commands of helpers and for loose processes | pending |
+| Healthy work is left in peace: tasks | `test_background_share`: every recorded background command that ended with 0, **of any length**, watchers apart. Told to a supervisor as hung: at most 5 %. By hand, before the code: at most 6.1 % (277 of 4,558, design D15), so today it is not met | pending |
+| Healthy work is left in peace: lines | the same records, lines of `TASKOVERDUE` about them for one project and day: at most 8 in nine days of ten. By hand: 18 | pending |
+| Healthy work is left in peace: answers | recorded helpers that ended well: at most 5 % of their `correcto` refused, with the late ones | pending |
+| Healthy work is left in peace: loose processes | what is alive on a machine in use, looked at three times a day for a week: no line about a browser, the application, `git` or a poller. By hand: 0 of 11 | pending |
 | Tests notice faults | 95 % of changed lines and branches run, 95 % of injected faults noticed; survivors listed | pending |
 | Nothing else broke | related suites, `validate-toolkit`, `privacy-check`, `behavior_check` | pending: again, with its output here |
 | Full suite | the cloud, by the supervisor | pending |

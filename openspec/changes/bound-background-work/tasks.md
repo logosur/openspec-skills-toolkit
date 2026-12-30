@@ -15,14 +15,19 @@ Every test asks for the exact minute, never for a range.
 - [ ] 1. The attacks and the probes enter the repository as tests that fail today, before any code: `test_background_attacks.py`, in the style of the
       replays, with synthetic data only. Their red output on the present tip goes into `VERIFY.md`, test by test
       - `HiddenWorkTest`: `test_r0_3_a_watcher_with_company`, `test_r0_4_a_helper_of_a_workflow`, `test_r0_5_it_hangs_below_a_helper_that_writes`,
-        `test_r0_6_moved_to_the_background`, `test_r0_7_a_loop_left_behind`, `test_r0_8_a_window_for_the_owner`
+        `test_r0_6_moved_to_the_background`, `test_r0_7_a_loop_left_behind`, `test_r0_8_a_window_for_the_owner`, `test_r0_11_what_a_job_covers`, `test_r2_16_waiting_for_nothing`
       - `LostEndTest`: `test_r0_2_silent_for_two_days`, `test_r0_9_its_record_is_lost` (deleted, half a line, unreadable), `test_r1_9_nobody_saw_the_end`,
-        `test_r7_8_a_helper_that_was_cut`, `test_r7_10_three_days_later`
+        `test_r7_8_a_helper_that_was_cut`, `test_r7_10_three_days_later`, `test_r0_12_every_way_to_finish` (records of the real shape, with invented content),
+        `test_r7_13_it_left_something_running`
       - `NotProgressTest`: `test_r1_7_waits_in_pieces`, `test_r1_8_the_same_failure_again_and_again`, `test_r1_10_it_ends_well_and_says_nothing_new`,
         `test_r4_8_a_line_at_the_start`, `test_r4_9_it_asks_and_it_has_not_come`, `test_r4_12_the_same_error_with_other_orders`,
-        `test_r5_4_a_loop_with_new_words`, `test_r5_6_two_texts_in_turns`
+        `test_r5_4_a_loop_with_new_words`, `test_r5_6_two_texts_in_turns`, `test_r1_13_waits_of_other_kinds`, `test_r4_13_one_byte_a_minute`,
+        `test_r6_9_nothing_to_show_and_it_had`
       - `HealthyTest`: `test_r1_11_a_server_that_starts`, `test_r2_13_a_runner_that_says_nothing`, `test_r4_10_orders_that_work`,
-        `test_r4_11_three_times_and_then_work`
+        `test_r4_11_three_times_and_then_work`, `test_r4_14_a_part_never_read`, `test_r4_15_three_times_and_then_it_only_reads`,
+        `test_r4_16_an_error_left_behind`, `test_r5_7_a_late_answer`, `test_r0_10_what_is_not_work_of_anybody`, `test_r2_15_waiting_for_a_long_good_test`,
+        `test_r2_17_one_job_told_once`, `test_r8_5_six_in_a_queue_that_moves`
+      - `QueueTest`: `test_r8_6_its_holder_hangs`, `test_r9_1_the_night_of_the_queue` (both queues)
       - `ClockTest`: `test_r1_12_three_hours_back`; `RunnerTest`: `test_r2_3_called_a_test`
       - `FailingLookTest`: `test_r13_3_a_busy_file`, `test_r13_4_one_unreadable_among_two`
 - [ ] 2. The clauses that no test covered: `test_r2_12_the_longest_one`, `test_r2_14_too_long`, `test_r4_7_nothing_to_measure`,
@@ -31,19 +36,23 @@ Every test asks for the exact minute, never for a range.
       `test_r3_4_a_helper_and_its_command`, `test_r3_6_it_advances`
 - [ ] 3. The older replays and the matrix corrected to the exact minutes of design D2 (R1.2, R2.1, R2.2, R2.5, R2.6, R2.9, R3.2, R5.1, R6.1, R6.4, R6.5, R8.2,
       R9.1) and to every way of joining, launching and ending; seen to fail
-- [ ] 4. The list of tasks: any depth, the commands of helpers, loose processes, the watcher alone, what cannot be read (R0 to R0e, R13, D13)
-- [ ] 5. What is a test: the program and nothing else, the table of D12, `test_runners` (R2c)
+- [ ] 4. The list of tasks: any depth, the commands of helpers, loose processes, the watcher alone, what cannot be read, the ends of each kind of helper,
+      the trees left out (R0 to R0e, R13, D1, D13)
+- [ ] 5. A wait takes the state of its job (R2e). What is a test: the program and nothing else, the table of D12, `test_runners` (R2c)
 - [ ] 6. Progress, news and repetitions, one function for the three places (R4 to R4d)
-- [ ] 7. Ends: nobody saw it, the same error, waits by the clock, a helper that was cut (R1c, R1d, R7c)
+- [ ] 7. Ends: nobody saw it, the same error, what ends and says nothing, a helper that was cut (R1c, R1d, R7c)
 - [ ] 8. The clock that goes back (R1e); cases read from the ledger, and what cleaning may remove (R7b)
-- [ ] 9. The one rule of the supervisor, the grace of 10 and the second look at 5; services and parked work go on being reviewed (R2d, R3, R8, R9, D2)
-- [ ] 10. Answers: a text already used, no processes left (R5)
+- [ ] 9. The one rule of the supervisor, the grace of 10 and the second look at 5; services and parked work go on being reviewed;
+      a queue that moves is told once (R2d, R3, R8, R8b, R9, D2)
+- [ ] 10. Answers: a text already used, no processes left, a late one, and who gives time to what (R5, R6b)
 - [ ] 11. The three contracts with the statements of D14, their tests, and the list for the owner; the table of signals of the skill
 - [ ] 12. Older tests that asserted the opposite: same names, corrected bodies. Every one of them listed in `VERIFY.md`, with what it said and what it says
 - [ ] 13. Bring in `origin/main`; related suites, `validate-toolkit`, `privacy-check`, `behavior_check`, with their output in `VERIFY.md`
 - [ ] 14. Coverage of the changed lines and injected faults, with every survivor listed
-- [ ] 15. Recorded tasks of real sessions replayed: the share of false alarms, apart for commands with words and no counter, for commands of helpers and for
-      loose processes. Above the 5 % of `VERIFY.md`, back to the specification
+- [ ] 15. `test_background_share.py`: recorded tasks that ended well, **of any length**, replayed: the share told to a supervisor and the lines of a day, against the
+      ceilings of `VERIFY.md`, apart for each kind of design D15, for commands of helpers and for loose processes. The records stay out of the repository; what
+      enters is the program that measures and a synthetic set with the same durations, which fails if the long ones are left out. Above a ceiling, back to the
+      specification; the ceiling is not raised
 - [ ] 16. The attacks again, and new ones, by somebody who wrote none of this; full suite in the cloud (the supervisor)
 - [ ] 17. Provoked failures in a trial project and seven days of observation, by somebody who wrote none of this
 

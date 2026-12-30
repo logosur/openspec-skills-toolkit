@@ -202,3 +202,19 @@ Not pending, but without a scenario that can fail: the second end of an error lo
 (R7c), and what a detached job covers (R0d).
 
 Pending of this round: 7.
+
+### Where each one is now
+
+Written by the author of the amendment. None is closed until somebody else has read it.
+
+| ID | Requirement | Scenario that can fail | Left as a limit |
+|---|---|---|---|
+| T-01 | R5 (a late `correcto` with progress of the last 15 minutes, up to 120), R6b (the supervisor, any work that advanced or that could never be measured), design D2 | R5.7, R6.9, R9.7 | D9.11 |
+| T-02 | R0e and R7c, with the fields of each kind in design D1 | R0.12, R7.13 | names of fields of the application: without them, the helper stays on the list |
+| T-03 | R1d, for any try without a test and without news | R1.13 | D9.14 |
+| T-04 | R4d | R4.15, R4.16 | — |
+| T-05 | R4, with the cleaning of R4c on what is written and read; design D13 | R4.13, R4.14 | D9.2 |
+| T-06 | R2e (a wait takes the state of its job), R8b (a queue that moves), design D15 | R2.15 to R2.17, R8.5, R8.6; `VERIFY.md`, four rows with a ceiling | D9.12, D9.13. By hand the share is 6.1 % at most, over the ceiling of 5 %: only the program, which sees the counters, can say |
+| T-07 | R0d, with the table of design D13 | R0.8, R0.10, R0.11 | a poller that outlives its run is for the inventory |
+
+R9.1 changed with T-06: behind a queue that moves, the supervisor hears at 30 and from 120, and not every 15 in between.
