@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""PreToolUse and UserPromptSubmit gate: a session of a supervised project loads its skills before it works, and has a
+"""PreToolUse, PostToolUse and UserPromptSubmit gate: a session of a supervised project loads its skills before it works, and has a
 role, with the steps of its change when it is a feature, before it changes the product.
 
 Why: a session under a supervisor is governed by the supervision skill, in its own role in it, whoever
@@ -7,7 +7,8 @@ opened it. Nothing told it so, and a rule nobody enforces is not followed. The l
 the evidence it keeps are in lib/supervisor/child_skills.py; the Stop and SessionStart sides are in hook.py, behind
 supervisor-stop-gate. Never both for the same event.
 
-PreToolUse: notes a `Skill` call, and denies every tool that acts while a required skill is missing.
+PreToolUse: denies every tool that acts while a required skill is missing.
+PostToolUse of `Skill`: notes the skill that was loaded, once the call succeeded.
 UserPromptSubmit: notes a typed `/skill`, and adds what is missing to the prompt.
 
 The second control is lib/supervisor/work_gate.py (config key `session_roles`): it speaks when the first one says

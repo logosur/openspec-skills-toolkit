@@ -29,6 +29,23 @@ and not of a lock.
 **D4. The exit is always in the hand of the session.** Calling `Skill` is never held and is itself the proof. If the skill
 cannot be loaded there, it is not asked. Nobody is cut in the middle: a project that starts to count holds a session from its next message.
 
+## What a session cannot use as a way round
+
+- The proof of a load is the call that succeeded (PostToolUse of `Skill`), under the exact name: a call that was denied or
+  failed, or a skill of another plugin with the same last name, proves nothing.
+- A connector tool is free only when it can be read from its name that it reads; a writing verb anywhere in it holds it.
+- What cannot be read holds: the note of what was asked, and a lock file of the project. The way out is always the load.
+- The 24 hours of SE2 run from the last message or acting call of the session that brought the skill (renewed at most
+  every ten minutes, so that an ordinary call stays cheap).
+
+Residual cases, not covered:
+
+- A lock whose last beat is more than 24 hours old, or no lock at all: nothing holds the project but SE2, which ends 24
+  hours after the last activity of a session that loaded the skill. A session that only reads for a day does not count.
+- A damaged lock file holds the sessions of its own project folder. A child in another folder cannot be told: the file
+  that named its supervisor is the one that does not read.
+- An error of the control itself lets the call pass, and is logged.
+
 ## Reuse
 
 Everything is in this repository: `child_skills.py`, `lock_still_supervises`, the census. Nothing was searched outside: the

@@ -3,16 +3,18 @@
 Why: a session under a supervisor is governed by the supervision skill, whoever opened it. A rule that only says so
 reaches nobody: the session does not know that it has a supervisor. So this module detects it, tells it, and holds every
 tool that acts until the skills of its role are loaded; reading, loading, asking and stopping are never held.
+A skill counts under its exact name, and only once its call is seen to have succeeded. What cannot be read (the note of
+what was asked, a lock file of the project) holds: the way out is always to load the skill.
 
 Who is held, and for what:
   a work session     the role `supervised` of session_roles, or an app record that hangs from the owner of a supervising
                      lock, whatever its folder: every skill of the list
   a helper session   questions, closing and reports: only the supervision skill, with the reference of its own role
   without a lock     a project where a session loaded one of the skills counts under that one for 24 hours after the last
-                     message of that session: its other sessions are asked for the active one (`skill_without_lock: false`
-                     turns this off)
+                     message or acting tool call of that session: its other sessions are asked for the active one
+                     (`skill_without_lock: false` turns this off)
 A session is held only for what a message of it was asked: a project that starts to count in the middle of a turn holds
-it from the next one. A session that never had a message recorded is held under a lock and not without one.
+it from the next one. With no record of any message, or one that does not read, it is held.
 Never held: the lock owner; the usage role, which only gets one line at its start; a session nobody supervises; a
 subagent's call (the payload has `agent_id`); a headless run (`headless`); a project in provider-fallback mode.
 
@@ -22,17 +24,17 @@ An empty list turns the control off. The question dialog is never held: a questi
 open one is never touched.
 
 Evidence: <supervisor home>/child-skills/<CLI session id>/
-  skill.<name>   that skill was started here (the Skill tool, or `/<name>` typed). One file per skill: two calls of the
-                 same message run two hooks at once, and a shared file would lose one of them.
+  skill.<name>   that skill was started here (the Skill tool once it succeeded, or `/<name>` typed). One file per skill:
+                 two calls of the same message run two hooks at once, and a shared file would lose one of them.
   scanned        epoch of the last look at the transcript for loads older than this control (`_seed`)
   pass.json      the last verdict that let the session through, so most calls end after reading one small file
   told           the skills its last message required of it (a JSON list)
   project        the project its loads count for, so that each of its messages renews them
 `/clear` empties it; a compaction keeps it.
 And <supervisor home>/skill-projects/<project>/<skill>~<CLI session id>: that skill is active in that project; the time
-of the file is the last message of that session. `/clear` leaves it: the project had the skill.
+of the file is the last message or acting call of that session. `/clear` leaves it: the project had the skill.
 
-Callers: hooks/supervised-skills-gate (PreToolUse, UserPromptSubmit), hook.py (SessionStart, Stop) and census.py (the
+Callers: hooks/supervised-skills-gate (PreToolUse, PostToolUse of Skill, UserPromptSubmit), hook.py (SessionStart, Stop) and census.py (the
 SINSKILL mark). The hook runs before the tools of every session of the machine: nothing but the standard library and
 `util` is imported until a session has to be judged, and every entry point fails open.
 """
@@ -50,29 +52,38 @@ from collections import namedtuple
 from . import util
 
 # The list is turned round (SE1): what only reads or is needed to load, to ask or to stop is written down and short, and
-# every other tool, also one nobody listed, waits for the skill. The matcher of hooks.supervision.json says the same.
+# every other tool, also one nobody listed, waits for the skill. The matcher of hooks.supervision.json names the same;
+# connector tools reach the hook and are told apart here.
 NEVER_HELD = frozenset({
     # reading
     'Read', 'Grep', 'Glob', 'LS', 'LSP', 'NotebookRead', 'WebFetch', 'WebSearch', 'BashOutput', 'TaskOutput',
     'ListMcpResourcesTool', 'ReadMcpResourceTool', 'ListPlugins', 'ListSkills', 'SearchPlugins', 'SearchSkills',
-    # loading, asking (a helper leaves its parent so that its dialog is seen), plan mode, the to-do list, stopping its own
-    'Skill', 'ToolSearch', 'AskUserQuestion', 'mcp__ccd_session_mgmt__detach_session', 'EnterPlanMode', 'ExitPlanMode',
+    # loading, asking, plan mode, the to-do list, stopping its own
+    # Leaving a parent is not here: a child that detaches itself is nobody's, so it loads the skill first
+    'Skill', 'ToolSearch', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode',
     'TodoWrite', 'TaskCreate', 'TaskGet', 'TaskList', 'TaskUpdate', 'TaskStop', 'KillShell', 'KillBash'})
-# a connector tool reads when its own name begins with one of these verbs; in doubt it acts
-CONNECTOR_READ = re.compile(r'mcp__.+__(?:get|list|read|search|find|status)(?![a-z])(?:(?!__).)*')
+# a connector tool reads when its own name begins with a verb of reading and carries no verb that writes, anywhere in it
+READ_VERBS = frozenset('get list read search find status'.split())
+WRITE_VERBS = frozenset('''add apply approve archive assign attach buy cancel charge clear close commit copy create delete
+    deploy destroy detach disable drop edit enable exec execute grant import insert install invite make mark merge move
+    new open patch pay post publish purge push put refund register remove rename replace reset restore revoke run save
+    send set start stop submit sync uninstall update upload upsert write'''.split())
+_CONNECTOR_SHAPE = re.compile(r'[A-Za-z0-9_-]+')
+_NAME_WORD = re.compile(r'[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+')
 TERMINAL_TOOL = re.compile(r'mcp__.+__run_in_terminal')
 NO_SKILLS_ENV = 'SUPERVISOR_SELFTEST_NO_SKILLS'   # the self-test switches this control off, as with the titles gate
 MARK = 'SINSKILL'
 SUPERVISION_SKILL = 'supervisa-sesiones'
 REFERENCES = f'~/.claude/skills/{SUPERVISION_SKILL}/reference'
 ROLE_REFERENCE = 'sesion-supervisada.md'
+RENEW_EVERY_S = 600        # an acting call renews what its session brought to its project, at most this often
 LOADED_TTL_S = 3600        # a session that loaded them is judged again after this (the config may ask for another one)
 ROLE_TTL_S = 300           # one let through because of its role may change it: shorter, and only for the same locks
 KEEP_S = 90 * 86400        # evidence of a session untouched for this long is removed
 SEED_BUDGET_S = 2.0        # reading a transcript inside a hook
 CENSUS_BUDGET_S = 5.0      # reading the transcripts of a whole project for the census
 _SESSION_ID = re.compile(r'[A-Za-z0-9][\w.-]{0,127}')
-_SKILL_NAME = re.compile(r'[A-Za-z0-9][\w.-]{0,79}')
+_SKILL_NAME = re.compile(r'[A-Za-z0-9][\w.:-]{0,79}')
 _TYPED = re.compile(r'\s*/([\w.-]+(?::[\w.-]+)*)(?=\s|$)')
 _PERSON_ONLY = re.compile(r'^disable-model-invocation:\s*["\']?true\b', re.M | re.I)
 
@@ -124,18 +135,18 @@ def _folder(session):
     return os.path.join(_root(), session) if ok else None
 
 
-def short_name(name):
-    """The bare name of a skill (`plugin:name` and `/name` too), or None when it is not a skill name."""
+def skill_name(name):
+    """The exact name of a skill (`plugin:name` stays whole; `/name` is `name`), or None when it is not a skill name."""
     if not isinstance(name, str):
         return None
-    bare = name.strip().lstrip('/').rsplit(':', 1)[-1]
-    return bare if _SKILL_NAME.fullmatch(bare) else None
+    exact = name.strip().lstrip('/')
+    return exact if _SKILL_NAME.fullmatch(exact) else None
 
 
 def typed_skill(prompt):
     """The skill a typed prompt starts (`/name …`), or None."""
     found = _TYPED.match(prompt) if isinstance(prompt, str) else None
-    return short_name(found.group(1)) if found else None
+    return skill_name(found.group(1)) if found else None
 
 
 def _open_folder(session):
@@ -159,7 +170,7 @@ def _prune():
 
 def record(session, name):
     """Note that `session` started the skill `name`."""
-    bare, folder = short_name(name), _open_folder(session)
+    bare, folder = skill_name(name), _open_folder(session)
     if bare and folder:
         with open(os.path.join(folder, 'skill.' + bare), 'w') as fh:
             fh.write(util.now_iso() + '\n')
@@ -279,11 +290,11 @@ def _forget_old_projects():
 def _note_load(session, cwd, name):
     """A skill that `session` started: its own evidence, and the project's when it is one of the required ones. A run
     nobody talks to and the usage session do not make a project count."""
-    bare = short_name(name)
+    bare = skill_name(name)
     if not bare or not _folder(session):
         return
     from . import settings
-    counts = bare in filter(None, map(short_name, settings.SUPERVISED_SESSION_SKILLS)) and not headless()
+    counts = bare in filter(None, map(skill_name, settings.SUPERVISED_SESSION_SKILLS)) and not headless()
     if counts or lock_names():
         record(session, bare)
     if not counts:
@@ -313,8 +324,23 @@ def _renew(session, cwd):
         _count(key, session, names)
 
 
+@_fails_open(None)
+def _renew_by_work(session, cwd):
+    """An acting call of a session that brought a skill to its project: the 24 hours run from its work, not only from
+    its messages."""
+    folder = _folder(session)
+    key = folder and os.path.join(folder, 'project')
+    if not key or not os.path.isfile(key):
+        return
+    with open(key) as fh:
+        entries = os.path.join(_projects_root(), os.path.basename(fh.read().strip()))
+    limit = time.time() - RENEW_EVERY_S
+    if any(util.file_mtime(os.path.join(entries, f'{name}~{session}')) < limit for name in loaded(session)):
+        _renew(session, cwd)
+
+
 def active_in(folder):
-    """The skills that some session of the project of `folder` loaded and had a message in the last 24 hours."""
+    """The skills that some session of the project of `folder` loaded and worked or had a message in the last 24 hours."""
     if not _any_project():
         return set()
     from . import settings
@@ -335,14 +361,18 @@ def project_counts(cwd):
 
 
 def _told(session):
-    """What the last message of `session` required of it, or None when none was recorded."""
+    """What the last message of `session` required of it, or None when there is no record that reads."""
     path = os.path.join(_folder(session), 'told')
-    if not os.path.exists(path):
+    try:
+        with open(path) as fh:
+            found = json.load(fh)
+    except FileNotFoundError:
         return None
-    with open(path) as fh:
-        found = json.load(fh)
+    except (OSError, ValueError):
+        found = None
     if not isinstance(found, list):
-        raise ValueError(f'{path} is not a list')
+        util.hook_log('hook-errors.log', f'child-skills _told {path} does not read: the session is held')
+        return None
     return found
 
 
@@ -397,9 +427,18 @@ def headless():
 
 # ---------------------------------------------------------------- who is held, and for what
 
+def connector_reads(tool):
+    """True for a connector tool that only reads. A shape that cannot be told apart acts."""
+    parts = tool.split('__')
+    if parts[0] != 'mcp' or len(parts) < 3 or not _CONNECTOR_SHAPE.fullmatch(parts[-1]):
+        return False
+    words = [word.lower() for word in _NAME_WORD.findall(parts[-1])]
+    return bool(words) and words[0] in READ_VERBS and not WRITE_VERBS.intersection(words)
+
+
 def holds(tool):
     """True for a tool that waits for the skills of a session that lacks them."""
-    return isinstance(tool, str) and tool not in NEVER_HELD and not CONNECTOR_READ.fullmatch(tool)
+    return isinstance(tool, str) and tool not in NEVER_HELD and not connector_reads(tool)
 
 
 def required(cwd=None):
@@ -412,7 +451,7 @@ def _listed(cwd):
     from . import settings
     if os.environ.get(NO_SKILLS_ENV):
         return []
-    names = dict.fromkeys(filter(None, map(short_name, settings.SUPERVISED_SESSION_SKILLS)))
+    names = dict.fromkeys(filter(None, map(skill_name, settings.SUPERVISED_SESSION_SKILLS)))
     folders = _claude_folders(cwd) if names else []
     return [(name, _unloadable(name, folders)) for name in names]
 
@@ -504,18 +543,44 @@ def _helper(row, locks):
     return None, None
 
 
+def _damaged_lock(folder):
+    """A lock of the project of `folder` whose file is there and does not read: it holds as one that supervises. Only the
+    project's own folder can be told: who its supervisor was is what the file no longer says."""
+    from . import projects
+    if not isinstance(folder, str) or not os.path.isdir(folder):
+        return None
+    folder = os.path.realpath(folder)
+    common = projects.common_dir_of(folder)
+    if not common and (projects.is_home_or_above(folder) or not projects.workspace_marks(folder)):
+        return None
+    checkout = folder if not common else os.path.dirname(common) if os.path.basename(common) == '.git' else common
+    name = os.path.basename(checkout)
+    key = f'{name}-{hashlib.sha1((common or folder).encode()).hexdigest()[:8]}'
+    for found in lock_names():
+        if found != f'{key}.json' and not (found.startswith(f'{key}--') and found.endswith('.json')):
+            continue
+        data = util.read_json(os.path.join(util.home(), 'locks', found))
+        if not (isinstance(data, dict) and data.get('session_id') and data.get('heartbeat')):
+            return {'key': found[:-5], 'project': name, 'checkout': checkout, 'common_dir': common,
+                    'session_id': 'desconocida', 'title': 'cerrojo dañado'}
+    return None
+
+
 def judge(session, cwd):
     """The Verdict of a CLI session: what it is in which supervision, or in a project with an active skill."""
     from . import census, lock as lock_mod, providers, usage_role
     if census.local_owner_of(session, lock_mod.read_locks()) is not None:
         return EXEMPT                      # the owner of a lock, a stale one too: it is the one that takes it up again
     locks = [lock for lock in lock_mod.all_lock_files() if lock_mod.lock_still_supervises(lock)]
-    if not locks and not _any_project():
+    if not lock_names() and not _any_project():
         return EXEMPT
     row = _row(session, cwd)
     if row['entrypoint'].startswith('sdk'):
         return EXEMPT
     verdict = _of_locks(session, row, locks) if locks else None
+    if verdict is None and not usage_role.is_usage_row(row):
+        broken = _damaged_lock(row['cwd'])
+        verdict = Verdict('work', broken) if broken else None
     if verdict is None:                    # no supervision concerns it: what its project has active may
         active = () if usage_role.is_usage_row(row) else tuple(sorted(active_in(row['cwd'])))
         if not active or providers.fallback_of(project=row['cwd']):
@@ -570,8 +635,6 @@ def pending(payload, message=False):
         told = _told(session)
         if told is not None:
             missing = [name for name in missing if name in told]
-        elif verdict.role == 'skill':
-            missing = []                   # without a lock, only a session that was asked
     if missing:
         return missing, verdict
     _remember(session, 'role', names)
@@ -636,7 +699,7 @@ def _context(event, text):
 
 @_fails_open('')
 def gate(payload):
-    """What hooks/supervised-skills-gate prints for a PreToolUse or a UserPromptSubmit payload."""
+    """What hooks/supervised-skills-gate prints for a PreToolUse, a PostToolUse or a UserPromptSubmit payload."""
     if payload.get('agent_id'):
         return ''                          # a subagent: neither held nor counted as its session
     event, session = payload.get('hook_event_name'), payload.get('session_id')
@@ -647,17 +710,21 @@ def gate(payload):
         _renew(session, payload.get('cwd'))
         missing, verdict = pending(payload, message=True)
         return _context(event, _instruction(missing, verdict)) if missing else ''
+    tool = payload.get('tool_name')
+    if event == 'PostToolUse':             # it succeeded: only now does the skill count
+        response = payload.get('tool_response')
+        if tool == 'Skill' and not (isinstance(response, dict) and response.get('success') is False):
+            _note_load(session, payload.get('cwd'), (payload.get('tool_input') or {}).get('skill'))
+        return ''
     if event != 'PreToolUse':
         return ''
-    tool = payload.get('tool_name')
     if isinstance(tool, str) and tool.endswith('__start_session'):
         refused = _helper_refused(payload)
         if refused:
             util.hook_log('hook.log', f'child-skills deny {session} opening a helper whose role is off')
             return _deny(refused)
-    if tool == 'Skill':
-        _note_load(session, payload.get('cwd'), (payload.get('tool_input') or {}).get('skill'))
-        return ''
+    if holds(tool) and tool != 'Skill':
+        _renew_by_work(session, payload.get('cwd'))
     if not holds(tool):
         return ''
     missing, verdict = pending(payload)

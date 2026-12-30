@@ -41,7 +41,7 @@
       ]
     },
     {
-      "matcher": "^(?!(?:Read|Grep|Glob|LS|LSP|NotebookRead|WebFetch|WebSearch|BashOutput|TaskOutput|ListMcpResourcesTool|ReadMcpResourceTool|ListPlugins|ListSkills|SearchPlugins|SearchSkills|ToolSearch|AskUserQuestion|mcp__ccd_session_mgmt__detach_session|EnterPlanMode|ExitPlanMode|TodoWrite|TaskCreate|TaskGet|TaskList|TaskUpdate|TaskStop|KillShell|KillBash)$|mcp__.+__(?:get|list|read|search|find|status)(?![a-z])(?:(?!__).)*$).*$",
+      "matcher": "^(?!(?:Read|Grep|Glob|LS|LSP|NotebookRead|WebFetch|WebSearch|BashOutput|TaskOutput|ListMcpResourcesTool|ReadMcpResourceTool|ListPlugins|ListSkills|SearchPlugins|SearchSkills|ToolSearch|AskUserQuestion|EnterPlanMode|ExitPlanMode|TodoWrite|TaskCreate|TaskGet|TaskList|TaskUpdate|TaskStop|KillShell|KillBash)$).*$",
       "hooks": [
         {
           "type": "command",
@@ -52,6 +52,16 @@
     }
   ],
   "PostToolUse": [
+    {
+      "matcher": "Skill",
+      "hooks": [
+        {
+          "type": "command",
+          "command": "python3 ~/.claude/hooks/supervised-skills-gate",
+          "timeout": 10
+        }
+      ]
+    },
     {
       "matcher": "Agent|Task|Bash",
       "hooks": [

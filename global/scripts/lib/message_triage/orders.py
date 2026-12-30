@@ -29,7 +29,7 @@ def project_of(cwd):
 
 
 def loads_the_skill(name):
-    return child_skills.short_name(name) == child_skills.SUPERVISION_SKILL
+    return child_skills.skill_name(name) == child_skills.SUPERVISION_SKILL
 
 
 def only_go_on(text):

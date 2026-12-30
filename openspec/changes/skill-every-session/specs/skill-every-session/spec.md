@@ -6,11 +6,24 @@
 Where `supervised-session-skills` holds a session until it loads its skills, it SHALL hold every tool except those of a written
 list that only read or are needed to load, to ask or to stop: the reading tools, `Skill`, `ToolSearch`, `AskUserQuestion`, plan
 mode, the to-do list and stopping its own tasks. `Task` and `Agent` start agents and SHALL be held. A tool that nobody listed SHALL be held.
+A connector tool is on the list only when the first word of its own name is a verb of reading (get, list, read, search, find,
+status) and no word anywhere in it is a verb that writes; a name of another shape SHALL be held. Leaving the parent session
+(`detach_session`) is not on the list: a child that detaches itself would be nobody's.
 
 #### Scenario: A browser before the skill
 - **GIVEN** a session of a supervised project that has not loaded the skill
 - **WHEN** it clicks in a browser, publishes a page or archives a session
 - **THEN** it is denied, with the skill to load; after loading it, the same call passes
+
+#### Scenario: A verb that writes anywhere in the name
+- **GIVEN** the same session
+- **WHEN** it calls `find_and_replace`, `get_or_create_user`, `search_and_delete` or `read_write_file` of a connector
+- **THEN** it is denied
+
+#### Scenario: A child that wants to be nobody's
+- **GIVEN** a child session of the supervisor, in another folder, that has not loaded the skill
+- **WHEN** it calls `detach_session`
+- **THEN** it is denied
 
 #### Scenario: A tool nobody listed
 - **GIVEN** a connector tool that is not known
@@ -34,7 +47,7 @@ mode, the to-do list and stopping its own tasks. `Task` and `Agent` start agents
 
 ### Requirement: SE2 The skill active in one session, without a lock
 A project where a session loaded one of the required skills, with no lock that still supervises, SHALL count as under that skill for
-24 hours after the last message of that session. Its other sessions SHALL be told to load that skill, for their own order and
+24 hours after the last message or acting tool call of that session. Its other sessions SHALL be told to load that skill, for their own order and
 without taking a lock or pending work, and be held like in SE1, and once at the end of the turn, until they do. `skill_without_lock: false` SHALL turn this off.
 
 #### Scenario: Active without a lock
@@ -47,8 +60,13 @@ without taking a lock or pending work, and be held like in SE1, and once at the 
 - **WHEN** another session works
 - **THEN** it is held as if there were no lock
 
+#### Scenario: Work without messages
+- **GIVEN** that the session with the skill has had no message for 23 hours and goes on working
+- **WHEN** it acts
+- **THEN** the project counts for 24 hours from that call
+
 #### Scenario: Silent for a day
-- **GIVEN** that the session with the skill has had no message for more than 24 hours
+- **GIVEN** that the session with the skill has had no message and no acting call for more than 24 hours
 - **WHEN** another session works
 - **THEN** nothing is asked of it
 
@@ -59,8 +77,21 @@ without taking a lock or pending work, and be held like in SE1, and once at the 
 
 ### Requirement: SE3 It never cuts work nor closes the way out
 A session that is in the middle of a turn when its project starts to count SHALL be held only from its next message. A skill
-that cannot be loaded there SHALL NOT be asked for. After the session calls `Skill` for what it lacks it SHALL NOT be held again for it until `/clear`.
-An error SHALL let the call pass and be logged.
+that cannot be loaded there SHALL NOT be asked for. A skill SHALL count as loaded only under its exact name and only once its
+call is seen to have succeeded (or when it is typed as a command); after that the session SHALL NOT be held again for it until
+`/clear`. With no record of what a message of the session was asked, with one that does not read, or with a lock file of its
+project that is there and does not read, the session SHALL be held: the way out is to load the skill. Any other error of the
+control SHALL let the call pass and be logged.
+
+#### Scenario: A call that failed or was denied
+- **GIVEN** a session without the skill
+- **WHEN** its `Skill` call is made and never succeeds, or it names `other-plugin:supervisa-sesiones`
+- **THEN** it is still held
+
+#### Scenario: A damaged record
+- **GIVEN** a damaged note of what the last message asked, or a lock file of the project that does not read
+- **WHEN** a session without the skill acts
+- **THEN** it is held, and after loading the skill it is not
 
 #### Scenario: In the middle of a deploy
 - **GIVEN** a session that is merging and deploying in a project without a lock

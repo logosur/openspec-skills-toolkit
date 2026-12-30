@@ -29,7 +29,7 @@ QUIET = ('Read', 'Grep', 'Glob', 'ToolSearch', 'TaskCreate', 'TaskUpdate', 'Todo
 NEVER = ('Read', 'Grep', 'Glob', 'LS', 'LSP', 'NotebookRead', 'WebFetch', 'WebSearch', 'BashOutput', 'TaskOutput',
          'ListMcpResourcesTool', 'ReadMcpResourceTool', 'ListPlugins', 'ListSkills', 'SearchPlugins', 'SearchSkills',
          'Skill', 'ToolSearch', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'TodoWrite', 'TaskCreate', 'TaskGet',
-         'TaskList', 'TaskUpdate', 'TaskStop', 'KillShell', 'KillBash', 'mcp__ccd_session_mgmt__detach_session')
+         'TaskList', 'TaskUpdate', 'TaskStop', 'KillShell', 'KillBash')
 CONNECTOR_READS = ('mcp__shop__get_order', 'mcp__shop__list_orders', 'mcp__shop__read_file', 'mcp__shop__search_docs',
                    'mcp__shop__find', 'mcp__shop__status', 'mcp__shop__getOrder', 'mcp__plugin_a-b_docs__search_docs')
 UNLISTED = ('mcp__Claude_Browser__computer', 'mcp__claude-artifacts__publish_version', 'mcp__scheduled-tasks__create_scheduled_task',
@@ -210,11 +210,13 @@ class WorkSessionTest(SkillsBase):
             hooks = json.load(fh)
         ours = {event: [e.get('matcher') for e in entries for h in e['hooks'] if 'supervised-skills-gate' in h['command']]
                 for event, entries in hooks.items()}
-        self.assertEqual({event for event, found in ours.items() if found}, {'PreToolUse', 'UserPromptSubmit'})
+        self.assertEqual({event for event, found in ours.items() if found},
+                         {'PreToolUse', 'PostToolUse', 'UserPromptSubmit'})
+        self.assertEqual(ours['PostToolUse'], ['Skill'])
         matcher, = ours['PreToolUse']
         for name in WORK + UNLISTED + ('Skill',):
             self.assertRegex(name, matcher)
-        for name in QUIET + CONNECTOR_READS + tuple(n for n in NEVER if n != 'Skill'):
+        for name in tuple(n for n in QUIET + NEVER if n != 'Skill' and not n.startswith('mcp__')):
             self.assertNotRegex(name, matcher)
         code = ('from supervisor import child_skills as c; import json, sys; '
                 'print(json.dumps([sorted(c.NEVER_HELD), [c.holds(n) for n in json.loads(sys.argv[1])]]))')
@@ -224,7 +226,9 @@ class WorkSessionTest(SkillsBase):
             env=dict(self.env, PYTHONPATH=LIB)).stdout)
         self.assertEqual(listed, sorted(NEVER))
         for name, holds in zip(names, held):          # what the code would hold reaches the hook, and Skill too
-            self.assertEqual(bool(re.search(matcher, name)), holds or name == 'Skill', name)
+            self.assertTrue(re.search(matcher, name) or not (holds or name == 'Skill'), name)
+            if not name.startswith('mcp__'):          # connectors are told apart by the code
+                self.assertEqual(bool(re.search(matcher, name)), holds or name == 'Skill', name)
 
     def test_a_worktree_of_the_project_counts(self):
         tree = os.path.join(self.tmp, 'tree')
@@ -463,7 +467,7 @@ class NoLockTest(SkillsBase):
         self.assertEqual(self.asked(), (None, None))
 
     def test_the_loads_of_a_headless_run_do_not_count(self):
-        self.tool('Skill', tool_input={'skill': 'multiagente'}, env={'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'})
+        self.loaded('multiagente', CLAUDE_CODE_ENTRYPOINT='sdk-cli')
         self.assertEqual(self.asked(), (None, None))
 
     def test_the_exemptions_stay(self):
@@ -479,14 +483,15 @@ class NoLockTest(SkillsBase):
                    {'mode': 'fallback', 'episode': 1, 'written_at': time.time()})
         self.assertEqual(self.asked(), (None, None))
 
-    def test_a_damaged_record_lets_the_call_pass_and_is_logged(self):
+    def test_a_damaged_record_of_what_was_asked_holds_and_is_logged(self):
         self.load('multiagente')
         self.asked()
         self.write(os.path.join(self.sup, 'child-skills', 'cli-b', 'told'), '{broken')
+        self.assertIsNotNone(self.tool(session='cli-b'))
+        self.assertIn('does not read', self.errors())
+        self.load('multiagente', session='cli-b')      # the way out
         self.assertIsNone(self.tool(session='cli-b'))
-        self.assertIn('child-skills gate', self.errors())
         os.unlink(os.path.join(self.sup, 'hook-errors.log'))
-        self.assertIsNotNone(self.asked()[1])          # the next message writes the record again
 
     def test_a_damaged_note_of_its_project_is_logged_and_the_message_is_still_answered(self):
         self.load('multiagente')
@@ -529,7 +534,7 @@ class HelperSessionTest(SkillsBase):
             self.assertIn(reference, self.start(session=cli), local)
 
     def test_a_helper_can_always_do_what_loading_needs_and_open_its_dialog(self):
-        for name in ('Skill', 'ToolSearch', 'Read', 'AskUserQuestion', 'mcp__ccd_session_mgmt__detach_session'):
+        for name in ('Skill', 'ToolSearch', 'Read', 'AskUserQuestion'):
             self.session('cli-q', 'local_q', self.repo)
             self.assertIsNone(self.tool(name, session='cli-q', tool_input={'skill': 'other'}), name)
         self.assertIn('un diálogo abierto', self.tool(session='cli-q'))
@@ -606,10 +611,11 @@ class RequiredSkillsTest(SkillsBase):
 
 
 class EvidenceTest(SkillsBase):
-    def test_a_plugin_skill_and_a_typed_one_count(self):
+    def test_a_typed_one_counts_and_another_of_the_same_last_name_does_not(self):
         self.load('tools:multiagente')
         text = self.prompt('/supervisa-sesiones ahora')
-        self.assertIsNone(text)
+        self.assertIn('Skill, `multiagente`.', text)
+        self.load('multiagente')
         self.assertIsNone(self.tool())
 
     def test_a_prompt_that_only_mentions_the_skill_does_not_count(self):
@@ -668,8 +674,8 @@ class EvidenceTest(SkillsBase):
         self.assertEqual(os.listdir(os.path.dirname(old)), ['cli-a'])
 
     def test_a_session_id_is_never_a_path(self):
-        self.assertIsNone(self.tool('Skill', session='../../escape', tool_input={'skill': 'multiagente'}))
-        self.assertIsNone(self.tool('Skill', tool_input={'skill': '../../escape'}))
+        self.load('multiagente', session='../../escape')
+        self.load('../../escape')
         found = [f for _, _, files in os.walk(self.tmp) for f in files if 'escape' in f or f == 'skill.multiagente']
         self.assertEqual(found, [])
 
@@ -748,7 +754,7 @@ class ProofTest(SkillsBase):
                 self.assertIn('`supervisa-sesiones`', self.tool() or '')
 
     def test_work_without_messages_keeps_the_project_counting(self):
-        self.load('multiagente')
+        self.load(*BOTH)
         for path in glob.glob(os.path.join(self.sup, 'skill-projects', '*', '*')):
             os.utime(path, (time.time() - 23 * 3600,) * 2)
         self.assertIsNone(self.tool())                      # it goes on working, with no message
