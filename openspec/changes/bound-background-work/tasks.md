@@ -43,25 +43,27 @@ Every test asks for the exact minute, never for a range.
 - [ ] 7. Ends: nobody saw it, the same error, what ends and says nothing, a helper that was cut (R1c, R1d, R7c)
 - [ ] 8. The clock that goes back (R1e); cases read from the ledger, and what cleaning may remove (R7b)
 - [ ] 9. The one rule of the supervisor, the grace of 10 and the second look at 5; services and parked work go on being reviewed;
-      a queue that moves is told once (R2d, R3, R8, R8b, R9, D2)
+      a queue that moves is told once, and `QUEUESTALL` is not touched:
+      `test_r8_7_the_signal_of_the_queue_goes_on`, and `test_both_ask_each_at_its_minute` in `test_supervisor_fairness` (R2d, R3, R8, R8b, R9, D2)
 - [ ] 10. Answers: a text already used, no processes left, a late one, and who gives time to what (R5, R6b)
 - [ ] 11. The three contracts with the statements of D14, their tests, and the list for the owner; the table of signals of the skill
 - [ ] 12. Older tests that asserted the opposite: same names, corrected bodies. Every one of them listed in `VERIFY.md`, with what it said and what it says
 - [ ] 13. Bring in `origin/main`; related suites, `validate-toolkit`, `privacy-check`, `behavior_check`, with their output in `VERIFY.md`
 - [ ] 14. Coverage of the changed lines and injected faults, with every survivor listed
-- [ ] 15. `test_background_share.py`: recorded tasks that ended well, **of any length**, replayed: the share told to a supervisor and the lines of a day, against the
-      ceilings of `VERIFY.md`, apart for each kind of design D15, for commands of helpers and for loose processes. The records stay out of the repository; what
-      enters is the program that measures and a synthetic set with the same durations, which fails if the long ones are left out. Above a ceiling, back to the
-      specification; the ceiling is not raised
+- [ ] 15. The mode that only records and the check that switches it on (R16, R16b, D15). `test_background_share.py`, written first and with synthetic records:
+      `test_r16_1_a_hung_command_in_silence` (what is told is compared, text by text, with the program without the change),
+      `test_r16_2_the_file_cannot_be_written`, `test_r16_3_too_few_records`, `test_r16_4_over_a_ceiling` (one that fails if tasks past their limit are left out
+      of the count), `test_r16_5_a_setting_alone`, `test_r16_6_a_rule_that_never_speaks`, `test_r16_7_it_passes`. No real record enters the repository
 - [ ] 16. The attacks again, and new ones, by somebody who wrote none of this; full suite in the cloud (the supervisor)
-- [ ] 17. Provoked failures in a trial project and seven days of observation, by somebody who wrote none of this
+- [ ] 17. Installed, recording only, seven days of real use; the three hangs provoked in a trial project, by somebody who wrote none of this. Then
+      `limits-check`, with its output in `VERIFY.md`. If it fails, back to the specification with the records; the ceilings are not raised
+- [ ] 18. Only after it passed: notices on, the three contracts of D14 with the yes of the owner, and the cases on a real machine of `VERIFY.md`
 
 ## Second delivery
 
 Until then these requirements are not met, and nobody may say so.
 
-- [ ] 18. Idleness of a session that only answers (R12)
-- [ ] 19. One signal for one job (fairness delta 2): meanwhile a job of more than 60 minutes may be told by both
+- [ ] 19. Idleness of a session that only answers (R12)
 - [ ] 20. Causes: errors of the provider and errors that no retry heals (R15.1, rest of R15b). Meanwhile a helper cut by the provider is an open case (R7c),
       and it counts as a try
 - [ ] 21. What the owner stopped himself (R7.6): meanwhile it is an open case like any other

@@ -58,12 +58,13 @@ sent; `other-work` and `park` while the session that launched the job, or the on
 - **WHEN** `queue-exit --exit other-work --by <that session>` runs
 - **THEN** it is recorded and counts while that session goes on
 
-### Requirement: One signal for one job
+### Requirement: The signal of the queue is never silenced
 
-While `TASKOVERDUE` speaks of a queued job, `QUEUESTALL` SHALL NOT name it nor hold a turn for it. `QUEUESTALL` SHALL go on for the
-jobs that no live session answers for.
+`QUEUESTALL` SHALL be emitted and SHALL hold a turn for a queued job as if `TASKOVERDUE` did not exist. A line of `TASKOVERDUE`, an answer to a
+review or time given to the task SHALL NOT silence it, delay it or count as a way out of the queue.
 
-#### Scenario: Told once
-- **GIVEN** a job queued for 70 minutes whose session is alive
-- **WHEN** the watcher polls
-- **THEN** one signal names it
+#### Scenario: Both ask, each at its minute
+- **GIVEN** a job queued behind a queue that moves, whose session is alive, answers every review and has nothing else to do, and
+  `queued_exit_after_min` 60
+- **WHEN** the watcher polls every minute for 130 minutes and nobody records a way out
+- **THEN** `TASKOVERDUE` names the job at 30 and at 120, and `QUEUESTALL` at 60, which holds the turn

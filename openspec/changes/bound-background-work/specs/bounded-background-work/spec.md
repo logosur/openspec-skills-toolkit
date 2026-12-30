@@ -765,6 +765,12 @@ to its limit in the `task_hard_limit_min` after that line SHALL go in the next. 
 - **WHEN** 90 minutes pass
 - **THEN** their supervisor got one line, at 30, with the six
 
+#### Scenario: R8.7 The signal of the queue goes on
+
+- **GIVEN** a job whose session answers and has nothing else to do, in a queue that moves, with no way out recorded
+- **WHEN** 130 minutes pass
+- **THEN** `TASKOVERDUE` came at 30 and at 120, and `QUEUESTALL` at 60 as it does without this change
+
 #### Scenario: R8.6 Its holder hangs
 
 - **GIVEN** the same queue, and nothing begins nor ends in it from minute 40
@@ -949,3 +955,59 @@ the age and SHALL NOT count as a try. A cause that is not known SHALL count.
 - **GIVEN** a command cut three times because its application closed
 - **WHEN** it is alive for the fourth time
 - **THEN** its age is kept and it has one try
+
+### Requirement: R16 It records before it speaks
+
+Until the check of R16b passes, this change SHALL only record. Each notice and refusal it would give SHALL go, with its minute, to a file of its
+own, with what was seen (counter, new lines, processes, state of the job) and how the task ended. It SHALL tell nobody, refuse nothing and hold
+no turn, and every control that exists without it SHALL work as before. A review it would ask for SHALL count as answered, and time as given,
+wherever R5 and R6b would accept it.
+
+#### Scenario: R16.1 A hung command, in silence
+
+- **GIVEN** a command that hangs for 60 minutes, whose session approves it every time it is asked
+- **WHEN** the change only records
+- **THEN** its file has the notice of minute 30 with what was seen, and the session and the supervisor get exactly what they get without the change
+
+#### Scenario: R16.2 The file cannot be written
+
+- **GIVEN** a disk that refuses the file
+- **WHEN** the watchers look
+- **THEN** the controls that existed work as before, and that day does not count as measured
+
+### Requirement: R16b The records switch it on
+
+`supervisor-lock limits-check` SHALL exit 0 only when the records of this version of the rule cover `limits_days_min` measured days and
+`limits_tasks_min` ended tasks, hold at its minute the notice of every hang provoked for it, and are under every ceiling of design D15. Otherwise it
+SHALL fail and say what is missing or over. Notices SHALL be on only after it passed for that version; a setting alone SHALL NOT switch them on, and
+the check and the list of tasks SHALL say that it only records.
+
+#### Scenario: R16.3 Too few records
+
+- **GIVEN** no file; a file cut in half; one day less than needed; one task less than needed
+- **WHEN** the check runs, once for each
+- **THEN** it fails, says which and how much is missing, and nothing is switched on
+
+#### Scenario: R16.4 Over a ceiling
+
+- **GIVEN** enough records, with one task over the 5 % or one line over the 8
+- **WHEN** the check runs
+- **THEN** it fails with the figure, the ceiling and the tasks that count, nothing is switched on, and the records are kept
+
+#### Scenario: R16.5 A setting alone
+
+- **GIVEN** the setting that asks for notices, without a check that passed, or with one of another version of the rule
+- **WHEN** the watchers look at a hung command
+- **THEN** it is only recorded, and the list of tasks says so
+
+#### Scenario: R16.6 A rule that never speaks
+
+- **GIVEN** enough records without one notice, and a hang that was provoked
+- **WHEN** the check runs
+- **THEN** it fails and names that hang
+
+#### Scenario: R16.7 It passes
+
+- **GIVEN** enough records, under every ceiling, with the notice of every provoked hang
+- **WHEN** the check runs, and then a command hangs
+- **THEN** it exits 0, and the session and the supervisor are told at their minutes

@@ -2,10 +2,11 @@
 
 State is `pending` until the proof exists and has been run on the code that is delivered. A simulated clock proves the logic; it does
 not prove the orders: those need the last table. The ceilings of healthy work are never raised to pass: above them, back to the specification.
+While the check has not passed the change is installed only to record, and no order is met by it.
 
 ## Requirements
 
-R12, R15.1, R7.6 and "One signal for one job" belong to the second delivery (`tasks.md`).
+R12, R15.1 and R7.6 belong to the second delivery (`tasks.md`).
 
 The first delivery passed 73 of the 76 scenarios of its day and was rejected: the scenarios were too kind. Its results are not carried over: everything
 is `pending` until it has been run against the amended text.
@@ -46,7 +47,7 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R7d | R7.2, R7.3 | pending |
 | R7e | R7.9, R7.11, R7.12 | pending |
 | R8 | R8.1, R8.2, R8.3, R8.4 | pending |
-| R8b | R8.5, R8.6 | pending |
+| R8b | R8.5, R8.7, R8.6 | pending |
 | R9 | R9.1, R9.7 | pending |
 | R9a | R9.2, R9.5 | pending |
 | R9b | R9.4, R9.8 | pending |
@@ -57,7 +58,9 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R14 | R14.1, R14.2, R14.3 | pending |
 | R15 | R1.4, R15.1 | pending; R15.1 second delivery |
 | R15b | R15.2 | pending |
-| fairness | its four scenarios, `test_supervisor_fairness` | pending; "Told once" second delivery |
+| R16 | R16.1, R16.2 | pending |
+| R16b | R16.3, R16.4, R16.5, R16.6, R16.7 | pending |
+| fairness | the scenarios of its delta, `test_supervisor_fairness` | pending |
 
 Combinations, generated: kind of task × state × answers so far × below or above each limit × who it belongs to, with the rules of the
 orders as the judge and not the code. Impossible ones are listed with the reason in the test.
@@ -68,10 +71,12 @@ orders as the judge and not the code. Impossible ones are listed with the reason
 |---|---|---|
 | Red before the code | output of the replays on `origin/main` | pending: the output of task 1, test by test. Of the first delivery only the counts were kept (78 run, 71 failed) |
 | Nothing hides | the attacks of the second round, and new ones, by somebody else | pending |
-| Healthy work is left in peace: tasks | `test_background_share`: every recorded background command that ended with 0, **of any length**, watchers apart. Told to a supervisor as hung: at most 5 %. By hand, before the code: at most 6.1 % (277 of 4,558, design D15), so today it is not met | pending |
-| Healthy work is left in peace: lines | the same records, lines of `TASKOVERDUE` about them for one project and day: at most 8 in nine days of ten. By hand: 18 | pending |
-| Healthy work is left in peace: answers | recorded helpers that ended well: at most 5 % of their `correcto` refused, with the late ones | pending |
-| Healthy work is left in peace: loose processes | what is alive on a machine in use, looked at three times a day for a week: no line about a browser, the application, `git` or a poller. By hand: 0 of 11 | pending |
+| It only records until it is shown | `test_background_share` (R16, R16b), and on the machine: what sessions and supervisors get before and after installing it | pending |
+| Healthy work is left in peace: tasks | output of `limits-check` on the records of 7 days of real use, 1,000 ended tasks or more: of those that ended with 0, **of any length**, at most 5 % told to a supervisor as hung | pending: no records yet. By hand, without the counters, at most 6.1 % |
+| Healthy work is left in peace: lines | the same output: lines about them for one project and day, at most 8 in nine days of ten | pending: no records yet. By hand, 18 |
+| Healthy work is left in peace: answers | the same output: at most 5 % of the `correcto` of helpers that ended well refused | pending: no records yet |
+| Healthy work is left in peace: loose processes | the same output: no line about a tree of the table of D13 | pending: no records yet. By hand, 0 of 11 |
+| Hung work is in the records | the same output: the three hangs provoked in a trial project, at their minutes | pending |
 | Tests notice faults | 95 % of changed lines and branches run, 95 % of injected faults noticed; survivors listed | pending |
 | Nothing else broke | related suites, `validate-toolkit`, `privacy-check`, `behavior_check` | pending: again, with its output here |
 | Full suite | the cloud, by the supervisor | pending |

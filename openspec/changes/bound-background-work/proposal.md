@@ -38,6 +38,7 @@ in general many more do (design D15).
    written why nobody needs it. What was cut by a restart, or ended without a result, is a case too.
 6. **Trying again has a limit**: the third cut of the same work goes to the supervisor, whatever its age.
 7. **Long legitimate work is left in peace**: nothing here stops a process, and work that advances gets more time.
+8. **It records before it speaks.** At first it only writes what it would tell. It is switched on by a check of those records that can fail.
 
 ## Scope
 

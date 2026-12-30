@@ -237,3 +237,12 @@ Words are never progress of a command; for a helper, new words count until they 
 repeated under 15 minutes that prints words never seen each time starts the clock again without that bound; real retry messages repeat.
 
 Pending of this round: 2.
+
+### Where the two are now
+
+Written by the author of the amendment, and not closed until somebody else has read it.
+
+| ID | Requirement | Scenario that can fail | Left as a limit |
+|---|---|---|---|
+| U-01 | R16 (it only records), R16b (the records switch it on), design D15, tasks 15, 17 and 18 | R16.1 to R16.7 | D9.15: nothing is protected by it until the check passes; notices for reviews that nobody answers are not measured before that |
+| U-02 | delta of the queue, "The signal of the queue is never silenced", which replaces "One signal for one job" | R8.7, "Both ask, each at its minute" | — |

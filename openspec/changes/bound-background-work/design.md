@@ -71,7 +71,7 @@ grace is counted there and nowhere else. Queued work has its own repetition (R8b
 | a test with a usual duration D (twice D, from 15 to 120) | at its limit | 10 later |
 | more time given until N, or a service declared for N | N (a service, every 15 as well) | N + 10 |
 | a server or a held slot without a declaration | every 15; the limit at 30 | 40 |
-| queued, no other work, and its queue moves | 15, 20, 35… | 30, once; then 120, 135… |
+| queued, no other work, and its queue moves | 15, 20, 35… | 30, once; then 120, 135…; `QUEUESTALL` at 60 on its own account |
 | the same, and its queue stands still from minute S | the same | 30; then S + 30, and every 15 |
 | parked, and there is other work | every 15 | 10 after that stops, or after 120 minutes |
 | first answered late, at N, below 120, having advanced since N − 15 | N, and every 15 | 25, 40… until N; then nothing (limit N + 30) |
@@ -143,6 +143,7 @@ arrives as an argument, so the import cycle of the package does not grow. The in
 | `goal_memory_min` | 1440 | work dropped yesterday and asked for today is still the same |
 | `goal_tries_max` | 3 | as in Gas Town; two may be chance |
 | `test_runners` | empty | runners that D12 does not know |
+| `limits_mode`, `limits_days_min`, `limits_tasks_min` | `record`, 7, 1000 | D15 |
 | `window_programs` | the common browsers | what is opened for the owner to see is not work; one without a window (`--headless`) is |
 
 ## D9. Where it is weaker, and why
@@ -166,10 +167,11 @@ arrives as an argument, so the import cycle of the package does not grow. The in
 11. **Work that had a counter and goes quiet for more than 15 minutes** can be given time by nobody. If it is healthy, its supervisor hears every 15 minutes
     until it advances or ends. Giving time to what is seen not to advance is how the control was answered away before.
 12. **A session with nothing else to do behind a queue that moves** is told to its supervisor once at 30, and then not until 120. Queued work is not
-    hung, and in between there is nothing to act on. When the queue stands still, it is told every 15.
+    hung. In between, `QUEUESTALL` asks at 60 for a way out, as before. When the queue stands still, it is told every 15.
 13. **A wait for a run of another place** (the service of the runs itself, or a program that the queue and the cloud do not know) has no record to look at:
     it is a command like any other, told at 30, whatever limit it declares.
 14. **Two quiet commands in a row of the same program**, healthy both, add their minutes: the second may be asked about early.
+15. **Until the check of R16b passes, nothing here protects anybody.** It only records (D15).
 
 ## D10. The border with the inventory
 
@@ -224,7 +226,8 @@ With `--watch`, `serve` or `dev` it is a service or other work. What only launch
   says whether its end leaves a case.
 - **Loose processes**: `/proc/<pid>/environ` has `CLAUDE_CODE_SESSION_ID` and `CLAUDE_CODE_CHILD_SESSION`, and not `CLAUDE_PROJECT_DIR`, which hooks and
   the servers of the application have. Only the top one of each tree is a task. Nothing of the environment is kept or printed. The mark is inherited by what
-  nobody launched as work, so these trees are left out, by the program that executes and never by a word among its arguments:
+  nobody launched as work, so these trees are left out, by the program that executes, read from `/proc/<pid>/exe`, and never by a word among its
+  arguments, nor by the first of them, which a program may rewrite:
 
   | Left out | How it is told |
   |---|---|
@@ -293,6 +296,23 @@ with 0 agree: 880 there, 872 here.
 
 In lines, with a notice each 30 minutes while they last: a median of 5 a day for one project, 18 in the worst day of ten, 35 the most.
 
-The ceiling (`VERIFY.md`) is under those figures on purpose, so the test can fail: 5 % of the tasks, and 8 lines a day for one project in nine days of
-ten. It is measured again with the program, which sees the counters. If it does not get under, the change goes back to the specification and is not
-installed; the ceiling is not raised.
+**The ceilings**: at most 5 % of the tasks that ended with 0, of any length, told as hung; at most 8 lines a day about them for one project in nine days of
+ten; at most 5 % of the `correcto` of helpers that ended well refused; no line about a tree of the table of D13. They are under the figures by
+hand on purpose, and are never raised to pass.
+
+The old records cannot say whether they are met: what those commands printed is gone, so no replay of them sees a counter. The first delivery
+therefore installs in a mode that only records (R16), and the ceilings are measured on what it writes:
+
+| Matter | Decision |
+|---|---|
+| Mode | `limits_mode`: `record` by default, `on` only counts with a check that passed for the same version of the rule |
+| How much | `limits_days_min` 7 days in which every look could be written; `limits_tasks_min` 1,000 ended tasks. In the 14 days there were some 2,280 a week, 436 of them longer than 30 minutes and well ended |
+| File | in the folder of the state of the supervision, one a day, kept 30 days or until the check passes. Numbers, kinds, states and identifiers of tasks; no line of an output, no command |
+| Provoked hangs | one that stops, one that loops and one that waits for ever, at least, each in a trial project, named to the check with `--provoked <task>`. Without the three it fails: a rule that says nothing would be under any ceiling |
+| Meanwhile | `TASKREVIEW`, `REVIEWLATE`, `QUEUESTALL`, `queue-exit` and `review` work as they do without this change; what R5 to R9 and the delta of the queue would refuse or retire is only written. The three contracts of D14 do not change until the switch |
+| If it fails | the rule goes back to the specification with those records as the proof |
+| A new version | when what is told changes, the number of the rule changes, and it records again before it speaks |
+
+What it cannot measure: notices that come because a session did not answer. While it records, nobody is asked at the new minutes, so each review counts as
+answered. Those notices are true ones, but they add lines; the same check goes on reading the records once it speaks, and shows them apart. The project
+stays with the controls of today, which are known to be weak, until the check passes.
