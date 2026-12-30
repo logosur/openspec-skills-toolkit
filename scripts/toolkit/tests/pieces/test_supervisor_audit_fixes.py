@@ -687,6 +687,37 @@ class ProjectPauseResumeTest(unittest.TestCase):
         self.assertNotIn('antiguo', text)
 
 
+class SlowUsageWatchTest(sl.TitlesBase):
+    """usage-watch may take seconds on a loaded machine. The gate kills the hook at its limit, so the hook cuts the
+    script off first and still answers with everything else."""
+
+    def test_the_stop_decision_survives_a_usage_watch_slower_than_the_gate(self):
+        self.env.update(SUPERVISOR_SESSIONS_DIR=self.mkdir('cli-sessions'), SUPERVISOR_SELFTEST_NO_REPORT='1')
+        self.env.pop('SUPERVISOR_STOP_GATE_TIMEOUT', None)
+        self.take_lock()
+        self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', '--phase', 'F6')
+        self.record('local_sup', 'Supervisora de demo', cliSessionId='cli-sup')
+        change = os.path.join(self.repo_dir, 'openspec', 'changes', 'alpha')
+        os.makedirs(change)
+        with open(os.path.join(change, 'tasks.md'), 'w') as fh:
+            fh.write('- [ ] the only open task\n')
+        scripts = os.path.join(self.home, '.claude', 'scripts')
+        os.makedirs(scripts, exist_ok=True)
+        for name, target in (('supervisor-lock', str(REPO_ROOT / 'global/scripts/supervisor-lock')),):
+            if not os.path.exists(os.path.join(scripts, name)):
+                os.symlink(target, os.path.join(scripts, name))
+        with open(os.path.join(scripts, 'usage-watch'), 'w') as fh:
+            fh.write('import time\ntime.sleep(20)\n')
+        payload = {'hook_event_name': 'Stop', 'session_id': 'cli-sup', 'cwd': self.repo_dir, 'stop_hook_active': False,
+                   'background_tasks': [{'id': 'w1', 'type': 'shell', 'status': 'running',
+                                         'command': 'supervisor-lock wait --owner local_sup --timeout 600'}]}
+        done = subprocess.run(['bash', STOP_GATE], input=json.dumps(payload), capture_output=True, text=True,
+                              env=self.env, timeout=60)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIn('alpha', done.stdout, 'the gate killed the hook: the turn ended unchecked')
+        self.assertEqual(json.loads(done.stdout)['decision'], 'block')
+
+
 class AppIndexTest(unittest.TestCase):
     def setUp(self):
         import shutil
@@ -727,6 +758,20 @@ class AppIndexTest(unittest.TestCase):
         os.utime(old, (newer, newer))   # the archived copy is the newest file
         hits = self.index.by_cli('cli-1', self.pattern, self.state)
         self.assertIn('local_live', [h['local'] for h in hits])
+
+    def test_saving_removes_only_the_stale_half_written_indexes(self):
+        old = time.time() - self.index.TMP_STALE_S - 60
+        stale, fresh = self.state + '.111.tmp', self.state + '.222.tmp'
+        others = [os.path.join(self.tmp, n) for n in ('usage-cache.json.111.tmp', 'index.json.bak', 'index.json.x.tmp')]
+        for path in [stale, fresh] + others:
+            with open(path, 'w') as fh:
+                fh.write('{')
+            if path != fresh:
+                os.utime(path, (old, old))
+        self.record('local_1', 'cli-1', 'uno')
+        self.index.by_cli('cli-1', self.pattern, self.state)
+        self.assertFalse(os.path.exists(stale), 'the leftover of a killed writer stayed')
+        self.assertEqual([p for p in [fresh, self.state] + others if not os.path.exists(p)], [])
 
     def test_a_known_id_is_answered_without_reading_the_other_files(self):
         self.record('local_1', 'cli-1', 'uno')

@@ -95,11 +95,25 @@ def paused_limit_block(owner, local):
             f'"<qué espera y de quién>".')
 
 
+GATE_LIMIT_S = 4     # what supervisor-stop-gate gives a run (env SUPERVISOR_STOP_GATE_TIMEOUT)
+GATE_RESERVE_S = 1   # kept from that for this process's own start and for the checks after a slow script
+
+
+def answer_deadline():
+    """The time.monotonic() by which a slow optional script must have answered this run; None without a limit."""
+    try:
+        limit = float(os.environ.get('SUPERVISOR_STOP_GATE_TIMEOUT') or GATE_LIMIT_S)
+    except ValueError:
+        limit = GATE_LIMIT_S
+    return time.monotonic() + limit - GATE_RESERVE_S if limit > 0 else None
+
+
 def hook_decide(raw):
     """What the hook prints for a payload (a json string): '' or a json document."""
     session_roles.MEMO = {}  # one role lookup per session in this run
     try:
-        with appindex.one_run():   # one listing of the app records and one parse of their index in this run
+        # one listing of the app records and one parse of their index in this run, which answers before the gate kills it
+        with appindex.one_run(), backlog.answer_by(answer_deadline()):
             return _hook_decide(raw)
     finally:
         session_roles.MEMO = None

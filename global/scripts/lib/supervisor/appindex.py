@@ -23,9 +23,11 @@ import fnmatch
 import glob
 import json
 import os
+import re
 import time
 
 DEFAULT_BUDGET_S = 0.5  # a hook has 4 s in all (supervisor-stop-gate) and does other work
+TMP_STALE_S = 3600      # a half-written index this old belongs to no live writer
 FIELDS = ('mtime_ns', 'size', 'cli', 'local', 'title', 'name', 'archived')
 _RUN = None  # inside one_run(): the listing per pattern, the parsed index, the scan per pattern and the finished passes
 
@@ -112,15 +114,34 @@ def _parse(index_path):
         return {}
 
 
+def _drop_stale_tmp(index_path):
+    """Remove the `<index>.<pid>.tmp` files of writers that were killed half way (a hook that ran out of time). Only
+    that name, and only files untouched for TMP_STALE_S, far longer than any write takes."""
+    folder, name = os.path.split(index_path)
+    leftover = re.compile(re.escape(name) + r'\.[0-9]+\.tmp')
+    limit = time.time() - TMP_STALE_S
+    try:
+        with os.scandir(folder or '.') as entries:
+            for entry in entries:
+                if leftover.fullmatch(entry.name):
+                    with contextlib.suppress(OSError):
+                        if entry.is_file(follow_symlinks=False) and entry.stat(follow_symlinks=False).st_mtime < limit:
+                            os.unlink(entry.path)
+    except OSError:
+        pass
+
+
 def _save(index_path, entries):
+    tmp = f'{index_path}.{os.getpid()}.tmp'
     try:
         os.makedirs(os.path.dirname(index_path), exist_ok=True)
-        tmp = f'{index_path}.{os.getpid()}.tmp'
+        _drop_stale_tmp(index_path)   # before writing: it happens even if this writer is killed too
         with open(tmp, 'w') as fh:
             fh.write(json.dumps({'version': 1, 'entries': entries}))  # dumps: dump() encodes in Python, far slower
         os.replace(tmp, index_path)
     except OSError:
-        pass
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
 
 
 def _record(path, entry):
