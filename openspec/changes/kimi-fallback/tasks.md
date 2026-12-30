@@ -264,12 +264,14 @@ Never run a real `tick`, `install` or `force` on the machine before group 11.
 - [x] 9.2 `./install.sh install` with the module added to the override, then `fallback-mode install`: the old
       launchers in `bin_dir` are renamed with `.bak-<date>` and replaced by links. Check: `fallback-mode doctor` exits
       0 and `claude-ollama -p "reply OK"` answers through the link.
-- [ ] 9.3 Live check, bounded: `force on --for 5m --session <own id>`; `doctor`; `claude-fallback -p 'Answer only OK'
+- [x] 9.3 Live check, bounded: `force on --for 5m --session <own id>`; `doctor`; `claude-fallback -p 'Answer only OK'
       --output-format json` answers OK and names the configured model; one `Agent` call from the supervisor's own
       session is denied with the run command; one `run add --now` with a trivial brief in a scratch worktree ends
       `done`; `force off`; `status` is `anthropic` and the next `Agent` call is not denied. Check: each step recorded
       PASS/FAIL with its output line in the machine's decision log; any FAIL is fixed before the module stays enabled.
       Steps up to `force off` passed on 2026-12-01; the exit check waits for the first real episode to end.
+      Exit check passed on 2026-12-30, after the real episode that ended on 2026-12-29 (`usage recovered`):
+      `status` is `anthropic`, the denial log has no entry since and `Agent` calls run.
 - [x] 9.4 Notes: the decision (D5, D6) and the live check in the vault's project notes; the earlier decision about
       the app stays and is linked.
 
