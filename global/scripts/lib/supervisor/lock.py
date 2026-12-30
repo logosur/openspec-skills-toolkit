@@ -580,6 +580,25 @@ def cmd_open(args):
     return 6 if rows else 0
 
 
+def orders_owed(project):
+    """The lines of the ledger of orders that refuse a release (order-ledger OL4, OL18). An error refuses nothing."""
+    try:
+        from . import order_ledger, refusal  # lazily: the ledger imports this module
+        lines = order_ledger.release_block(project['checkout'], project.get('subproject'))
+        return lines if lines and refusal.acts(refusal.refusal('order-ledger', '; '.join(lines))) else []
+    except Exception as exc:
+        util.hook_log('hook-errors.log', f'orders release block {exc!r}')
+        return []
+
+
+def orders_left(project, reason):
+    try:
+        from . import order_ledger
+        order_ledger.release_forced(project['checkout'], reason, project.get('subproject'))
+    except Exception as exc:
+        util.hook_log('hook-errors.log', f'orders forced release {exc!r}')
+
+
 def cmd_release(args):
     project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.session)
     if args.open_ok is not None and not args.open_ok.strip():
@@ -615,6 +634,13 @@ def cmd_release(args):
             print('release refused: close (/cierra-sesion) and archive every session of the project first, whoever '
                   'opened it, or pass --open-ok "<reason>" for one that a rule forbids archiving', file=sys.stderr)
             return 6
+        unanswered = orders_owed(project)
+        if unanswered and not args.force_close:
+            for line in unanswered:
+                print(line)
+            print('release refused: answer those requests or prove those checks, or pass --force-close REASON',
+                  file=sys.stderr)
+            return 6
         entry = {'time': util.now_iso(), 'key': project['key'], 'project': project['name'], 'session': args.session,
                  'verdict': args.verdict}
         if 'subproject' in project:
@@ -630,6 +656,8 @@ def cmd_release(args):
         with open(os.path.join(closed, project['key'] + '.json'), 'a') as fh:
             fh.write(json.dumps(entry, sort_keys=True) + '\n')
         store.delete(project['key'])
+        if unanswered:
+            orders_left(project, args.force_close)
         note = f' (forced: {args.force_close})' if args.force_close else ''
         if 'open_ok' in entry:
             note += f' (open-ok: {args.open_ok}; left open: {", ".join(entry["open_sessions"])})'

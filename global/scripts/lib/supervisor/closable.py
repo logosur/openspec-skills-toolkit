@@ -138,12 +138,26 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
         if stop:
             cut.append({'id': r['id'], 'title': entry['title'], 'idle_s': idle, **stop})
             continue
+        unanswered = unanswered_block(project.get('checkout'), r.get('cli') or r['id'])
+        if unanswered:
+            held.append(dict(entry, hold={'reason': unanswered}))
+            continue
         candidates.append(entry)
     key = lambda e: -(e['idle_s'] or 0)
     hooked = budget_s is not None   # a Stop hook has a few seconds: it trusts what the watcher found, or lets it pass
     if candidates and unshown.blocking(project, budget_s=1.5 if hooked else 8, ttl_s=unshown.gate_ttl() if hooked else None):
         candidates = []   # a result the developer has not been shown is not closed behind him: `HOLD-UNSHOWN` says it
     return sorted(candidates, key=key), sorted(held, key=key), working, sorted(cut, key=lambda e: e['since'])
+
+
+def unanswered_block(checkout, session):
+    """Why his requests keep a session from closing (order-ledger OL18), or ''. An error keeps nobody."""
+    try:
+        from . import order_ledger   # lazily: the ledger is read only for a session about to be closed
+        return order_ledger.closing_block(checkout, session) if checkout else ''
+    except Exception as exc:
+        util.hook_log('hook-errors.log', f'orders closing block {exc!r}')
+        return ''
 
 
 def cmd_closable(args):
