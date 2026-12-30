@@ -4,8 +4,8 @@
 For a job of the project queued for `queued_exit_after_min`, the watcher SHALL emit
 `QUEUESTALL <pid> <waited> pos=<n> ahead=<n> holder=«<label>» of <project> streak=<s> vitals=<verdict>` once per
 `(job, renewal)`, adding `holder paused` or `holder unsupervised` when that applies. `supervisor-lock queue-exit` SHALL
-record a way out (`cloud`, `other-work` or `park`; checks of design D11) valid for `queued_exit_renew_min`; once it
-expires, `QUEUESTALL` SHALL return.
+record a way out (`cloud`, `other-work` or `park`) valid for `queued_exit_renew_min` at most; once it expires, or is no longer
+true, `QUEUESTALL` SHALL return.
 
 #### Scenario: A reason too short
 - **WHEN** `queue-exit --exit park --reason "later"` runs
@@ -37,12 +37,18 @@ expires, `QUEUESTALL` SHALL return.
 
 ## ADDED Requirements
 
-### Requirement: Other work is a way out only while it is done
+### Requirement: A way out of the queue counts while it is true
 
-An `other-work` record SHALL stop being valid as soon as the watcher sees that no other work is done in the session of the
-job, as `bounded-background-work` defines it.
+A `queue-exit` record SHALL be written, and SHALL go on counting, only while the program sees it: `cloud` while its run is queued or
+sent, `other-work` and `park` while the session that launched the job makes other progress (`bounded-background-work`, R8). When that
+session cannot be told, the record SHALL be refused with the reason.
 
 #### Scenario: Other work that nobody does
-- **GIVEN** an `other-work` record written 10 min ago for a job whose session has ended its turn and has no other live work
+- **GIVEN** a job whose session only answers reviews
+- **WHEN** `queue-exit --exit other-work` runs with a long reason
+- **THEN** it exits 2 and records nothing, and `QUEUESTALL` goes on
+
+#### Scenario: The other work stops
+- **GIVEN** an `other-work` record of a session that worked, and stopped 15 minutes ago
 - **WHEN** the watcher polls
-- **THEN** the record is void and `QUEUESTALL` returns
+- **THEN** the record no longer counts and `QUEUESTALL` returns

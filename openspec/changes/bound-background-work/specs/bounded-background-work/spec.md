@@ -1,302 +1,341 @@
 ## ADDED Requirements
 
-### Requirement: No background work goes on for long without a checked justification
+### Requirement: R1 The clock belongs to the work
 
-Every live command, helper, canonical wait, cloud run and detached job of a session SHALL have deadlines computed from the
-moment its goal was first asked for. Past a deadline the default SHALL be "not allowed": only a decision that is specific,
-limited in time and verified by the tool lets the work go on without a signal. "Still queued" and "still running" SHALL NOT
-be accepted as one.
+The age of a background task SHALL count from the first time its goal was asked for in the project, adding every try that was
+cut (stopped, killed, timed out or left without its turn). A goal SHALL be its command without what changes from one try to the
+next (numbers, identifiers, folder, label, queue options, redirections), the target of a wait, or the title of a helper. Another
+session, another label or an edit in between SHALL NOT start it again; a try that ended by itself SHALL. No review, queue, wait
+or signal SHALL change an age.
 
-#### Scenario: The night of the queue
+#### Scenario: R1.1 Requeued under another label
 
-- **GIVEN** a job queued behind another project for 210 minutes, whose idle session answers every review with "queued,
-  position 1"
-- **WHEN** the clock of that night is replayed minute by minute
-- **THEN** the session is told at 15, the second equal answer is refused, the supervisor is told at 20 and again every 15
-  minutes, and the owner once at 60 if nobody decided
+- **GIVEN** a queued command that its session cancels at minute 14 and queues again under another label
+- **WHEN** one more minute passes
+- **THEN** its review is due and the age shown is 15 minutes
 
-#### Scenario: Requeued at minute 14
+#### Scenario: R1.2 Another session goes on with it
 
-- **GIVEN** a queued job that its session cancels and queues again at minute 14 under another number
-- **WHEN** minute 15 comes
-- **THEN** its check is due and the age shown is 15 minutes
+- **GIVEN** a command that was killed after 20 minutes
+- **WHEN** another session of the project launches it, and 10 minutes pass
+- **THEN** the supervisor is told, with 30 minutes and 2 tries
 
-#### Scenario: A test run again after a fix
+#### Scenario: R1.3 A test of every edit
 
-- **GIVEN** a session that runs its tests ten times in an hour, two minutes each, with edits in between
-- **WHEN** each run starts
-- **THEN** each one is a new goal and nobody is told anything
-
-#### Scenario: Requeued after some other work
-
-- **GIVEN** a queued job that its session cancelled, and half an hour of other work
-- **WHEN** the same job is queued again
-- **THEN** its age counts from the first request, because its goal was never met
-
-### Requirement: Activity is not progress
-
-The tool SHALL measure progress as in design D3 and SHALL say `advanced`, `none` or `unknown`. A better queue position, CPU
-time and repeated text SHALL NOT be progress. `unknown` SHALL be treated as due and shown as unknown.
-
-#### Scenario: A command that prints the same for ever
-
-- **GIVEN** a command whose output grows every few seconds with the same line and another number
-- **WHEN** its check at minute 15 is answered `correcto`
-- **THEN** it is refused with the hint of a loop
-
-#### Scenario: The queue moves
-
-- **GIVEN** a job that went from position 9 to 4 between two checks
-- **WHEN** the second one is answered without an action
-- **THEN** it is refused
-
-### Requirement: Only a test or build that executes now has the longer limit
-
-Work SHALL have the test limit only while a test runner or a compiler executes in its process tree, or while its cloud run
-is confirmed as working. A name, a label, `--kind` or a wait SHALL NOT give it.
-
-#### Scenario: Named like a test
-
-- **GIVEN** a command called `run_all_tests` that only sleeps
-- **WHEN** its age is 15
-- **THEN** its check is due
-
-### Requirement: A running test or build is audited
-
-The audit SHALL be due after `test_review_min` minutes of execution, or after `task_review_min` when that is already
-`test_overrun_factor` times its usual duration, and again every `test_review_min`. A test that shows no new output and uses
-no CPU for `task_review_min` minutes SHALL lose the longer limit.
-
-#### Scenario: A suite that advances
-
-- **GIVEN** a suite of 25 minutes that completes tests, within its usual duration
-- **WHEN** the watchers look at every minute
+- **GIVEN** a session that runs its tests ten times in an hour, each run ending by itself
+- **WHEN** the watchers look
 - **THEN** nobody is told anything
 
-#### Scenario: Audited, still compiling
+#### Scenario: R1.4 It hangs again and again
 
-- **GIVEN** a build that produces new output
-- **WHEN** it is audited at 30 and is still running at 55
-- **THEN** there is no other signal before 60
+- **GIVEN** a command that is killed and launched again every 12 minutes
+- **WHEN** an hour passes
+- **THEN** the supervisor hears of one case, whose count of tries and of notices grows
 
-#### Scenario: Three minutes become fifteen
+### Requirement: R2 Everything has a limit
 
-- **GIVEN** a suite whose finished runs took about 3 minutes
-- **WHEN** it has been running for 15
-- **THEN** its audit is due
+Work SHALL be past its limit at `task_hard_limit_min` minutes of age. While a test runner or a compiler executes in its
+processes, or its cloud run is in flight, the limit SHALL instead count the time it has been executing, and SHALL be twice its
+usual duration, between `task_review_min` and `task_max_min`, or `task_hard_limit_min` when fewer than three finished runs are
+known. A program that stays up by design and a held slot of the queue SHALL have the limit declared for them, at most
+`service_max_min`, and the common one without a declaration. Except for those, work SHALL be past its limit at `task_max_min`
+minutes of age whatever was declared. A name, a label or a declared kind SHALL give nothing, and a queued test SHALL be queued
+work.
 
-#### Scenario: The build ended and the job went on
+#### Scenario: R2.1 A long good test beside a hung one
 
-- **GIVEN** a job that compiled for 12 minutes and now takes screenshots
-- **WHEN** its age is 16
-- **THEN** its check is due
+- **GIVEN** a suite that usually takes 40 minutes and has run for 50, and another that usually takes 5 and has hung for 16
+- **WHEN** the watchers look
+- **THEN** only the second one is told
 
-#### Scenario: Queued, then started
+#### Scenario: R2.2 A test nobody knows
 
-- **GIVEN** a test that was queued for 14 minutes and started
-- **WHEN** its age is 16
-- **THEN** nothing is asked, and the age shown is 16
+- **GIVEN** a test without earlier runs that has executed for 30 minutes
+- **WHEN** the watchers look
+- **THEN** its session and the supervisor are told, and nobody was before
 
-#### Scenario: A documented duration
+#### Scenario: R2.3 Called a test
 
-- **GIVEN** a committed file of the project that says how long that suite takes
-- **WHEN** the audit names that file and the number
-- **THEN** the next audit moves to that duration, at most `test_review_cap_min`; without the file it is refused
+- **GIVEN** a detached job with the kind `test` whose processes only sleep
+- **WHEN** it is 15 minutes old
+- **THEN** its review is due
 
-### Requirement: A review is compared with the machine
+#### Scenario: R2.4 Queued first
 
-`supervisor-lock review --task` SHALL refuse `correcto` when the task is dead, finished, repeating itself, or running with
-neither output nor CPU; and, from the second check on, when no progress was measured since the last one. Any other verdict
-and every second check without progress SHALL need an action of design D5. The tool SHALL verify that the action was carried
-out; one that was not SHALL be void and leave the review due. The same reason SHALL NOT be accepted twice for one goal.
+- **GIVEN** a test that waited 20 minutes in the queue and has executed for 25
+- **WHEN** the watchers look
+- **THEN** nothing is asked, and the age shown is 45 minutes
 
-#### Scenario: Says running, is dead
+#### Scenario: R2.5 A server and a held slot
 
-- **GIVEN** a command whose process has no child left
-- **WHEN** the review says `correcto`
-- **THEN** it is refused, naming what the machine says
+- **GIVEN** a server and a `heavy-job hold`, one of each declared for 90 minutes and one of each not declared
+- **WHEN** 30 minutes pass
+- **THEN** the two that were not declared are told to the supervisor, and the others at 90
 
-#### Scenario: Stuck, and nothing done
+### Requirement: R3 Who launched it answers first
 
-- **GIVEN** a review that says `atascada`
-- **WHEN** it carries no action
-- **THEN** it is refused and stays due
+A review SHALL be due `task_review_min` minutes after the goal was asked for and after each approval, `task_recheck_min` after an
+approval of work whose progress was not measured, and at once past the limit. A running test and a declared service SHALL only
+be due past their limit or in a loop. The watcher of the session SHALL tell it, and SHALL tell it again every `task_review_min`
+while the review is owed; the end of its turn SHALL be held a bounded number of times, also when the only thing left is a case
+whose task is no longer alive. The text SHALL give the age, the tries, the last measured progress, what it does now and the
+answers that are accepted.
 
-#### Scenario: Stopped only on paper
+#### Scenario: R3.1 A command that hangs
 
-- **GIVEN** a review with the action `stopped`
-- **WHEN** the task is still alive five minutes later
-- **THEN** the action is void and the review is due
+- **GIVEN** a command that hangs from its start in a session whose turn is over
+- **WHEN** 15 minutes pass
+- **THEN** the session is woken with its age and the supervisor hears nothing yet
 
-#### Scenario: The cut-off passes
+#### Scenario: R3.2 Approved with nothing to show
 
-- **GIVEN** a queued job with `wait` until a written minute
-- **WHEN** that minute passes and the job has not started
-- **THEN** the review is due, and a second `wait` for the same goal is refused
+- **GIVEN** that command, approved at 15
+- **WHEN** 10 more minutes pass
+- **THEN** the session is told again, before the limit
 
-#### Scenario: Approved again and again
+#### Scenario: R3.3 Nothing alive and a case open
 
-- **GIVEN** a task without any new result, whose session writes another concrete sentence and `correcto` at each review
+- **GIVEN** a session whose only task was killed after its review was due
+- **WHEN** it ends its turn
+- **THEN** the turn is held with that case
+
+### Requirement: R4 Progress is what the program measured
+
+Progress SHALL be: output with a line not seen before once its numbers are taken out, or with a counter or percentage higher than
+ever; for a helper or a session, a file written or an order that did work and ended. None of these SHALL be progress: lines about
+errors, retries, waiting or queues; the same counter with other words; the same order again; anything while the same error keeps
+coming back; processor time; a place in a queue; a review, a note or an order of the supervision. What cannot be read SHALL be said
+to be unmeasured and SHALL NOT be taken as progress.
+
+#### Scenario: R4.1 A loop that writes
+
+- **GIVEN** a command that prints a line with another time, or another attempt, every few seconds
+- **WHEN** its progress is asked for
+- **THEN** there is none
+
+#### Scenario: R4.2 A counter
+
+- **GIVEN** a command that prints `12/90` and later `40/90`
+- **WHEN** its progress is asked for
+- **THEN** there is, and there is none while it stays at `40/90`
+
+#### Scenario: R4.3 A helper that repeats a failure
+
+- **GIVEN** a helper that writes a file and gets the same error, again and again
+- **WHEN** its progress is asked for
+- **THEN** it dates from before the third time
+
+### Requirement: R5 An answer is compared with the machine
+
+`correcto` SHALL be refused when the task is past its limit, when nothing advanced since the review before, when its processes are
+gone or it repeats itself, and when the session has gone `no_progress_min` without progress. Any other verdict SHALL be recorded and
+SHALL leave the review due until the program sees a change.
+
+#### Scenario: R5.1 Seventeen approvals
+
+- **GIVEN** a task without progress whose session writes another concrete sentence and `correcto` every time
 - **WHEN** the second one arrives
-- **THEN** it is refused whatever it says, and the supervisor is told at 30 although a review was recorded
+- **THEN** it is refused, and the supervisor is told at the limit although a review was recorded
 
-#### Scenario: A command inside a helper
+#### Scenario: R5.2 Says it goes well
 
-- **GIVEN** a helper that advanced and was reviewed, and that then launches a command that hangs
-- **WHEN** that command is 15 minutes old
-- **THEN** the helper is due and the text names the command
+- **GIVEN** a command that repeats the same order over and over
+- **WHEN** its first review says `correcto`
+- **THEN** it is refused with what was measured
 
-#### Scenario: Several at once
+#### Scenario: R5.3 Stuck, and nothing done
 
-- **GIVEN** ten tasks that reach their limit together, or one that hangs among others that end regularly
-- **WHEN** the check is asked for
-- **THEN** each one has its own clock and its own line, and a record for one leaves the others due
+- **GIVEN** a review with the verdict `bucle` and no action
+- **WHEN** the next look comes
+- **THEN** the review is still owed, and the supervisor hears at the limit
 
-### Requirement: "Other work" is checked
+### Requirement: R6 More time is given only for new progress
 
-`other-work`, of a session or of a supervisor in `queue-exit`, SHALL stop counting when the session has ended its turn with
-no live helper nor other running task, or when no work was done in it for `other_work_idle_min` minutes.
+`--expect-min N` SHALL set the limit to N minutes in all, only when progress was measured in the last `task_review_min` minutes and
+after the extension before. It SHALL reach at most `task_max_min` for a running test, and `task_hard_limit_min` more than its present
+age for other work. When progress cannot be measured, only the supervisor of that session SHALL be able to give it. The first limit
+of a service SHALL need no progress, and only the supervisor SHALL extend it. Time given to a test SHALL end with the test.
 
-#### Scenario: Nobody works
+#### Scenario: R6.1 A build that advances
 
-- **GIVEN** a queued job answered with `other-work` by a session that ended its turn
-- **WHEN** five minutes pass
-- **THEN** the answer is void and the supervisor is told
+- **GIVEN** a build at 30 minutes whose counter grows
+- **WHEN** its session declares 70
+- **THEN** nobody is told until 70, and there a second extension needs progress after the first
 
-#### Scenario: Real work goes on
+#### Scenario: R6.2 A test that hung
 
-- **GIVEN** the same answer in a session with a helper that writes files
-- **WHEN** the watchers look until the cut-off
-- **THEN** there is no signal, and the age stays visible in the listing
+- **GIVEN** a test at its limit without anything new in its output
+- **WHEN** its session, or its supervisor, declares more time
+- **THEN** it is refused
 
-### Requirement: The supervisor audits by total age
+#### Scenario: R6.3 Output nobody can read
 
-The watcher of the supervision SHALL emit `REVIEWLATE` when a check was not done, `IDLEWAIT` when from
-`task_idle_signal_min` on a session only waits, with who holds the slot and since when, and `TASKOVERDUE` when there is
-neither progress nor a decision in force at `task_supervisor_after_min`, or at `task_max_age_min` whatever was answered.
+- **GIVEN** a command whose output goes to a pipe
+- **WHEN** its own session declares more time, and then its supervisor does
+- **THEN** the first is refused and the second is recorded
 
-#### Scenario: One step, one alert
+### Requirement: R7 A case ends with an action that is seen
 
-- **GIVEN** a task that several of these rules reach at the same minute
+A case SHALL be open from the moment a review is owed past an answer, a bad verdict or a limit. It SHALL close only when the task
+ended by itself; or its cloud run is in flight; or, after it was cut, the same goal is alive again, a named replacement exists
+(`--exit replaced --by`), or it is written why nobody needs it (`--exit not-needed --reason`, refused when generic). A replacement
+SHALL inherit the age. A task that was cut while its review was owed SHALL stay as a case of its session and of its supervisor. The
+text SHALL ask to keep what only exists in the task before stopping it.
+
+#### Scenario: R7.1 Killed and not redone
+
+- **GIVEN** a task killed at 31 minutes with its case open
+- **WHEN** 14 and 29 more minutes pass
+- **THEN** the supervisor is told both times
+
+#### Scenario: R7.2 Replaced by nothing
+
+- **GIVEN** that case
+- **WHEN** `--by` names something that does not exist, or the reason is generic
+- **THEN** it is refused; with a live task, or a concrete reason, it closes
+
+#### Scenario: R7.3 A replacement that hangs too
+
+- **GIVEN** a case closed with a replacement
+- **WHEN** the replacement does not advance
+- **THEN** it is told with the age of the whole goal
+
+#### Scenario: R7.4 Killed before anybody asked
+
+- **GIVEN** a command killed at minute 10
+- **WHEN** the watchers look
+- **THEN** there is no case; its minutes count if it is launched again
+
+### Requirement: R8 Other work counts while it is done
+
+Parking a task (`--exit park`) and `queue-exit --exit other-work|park` SHALL be refused unless the session that launched it, or a
+helper of it, made progress in something else in the last `other_work_idle_min` minutes, and SHALL stop counting as soon as that is no
+longer true, and in any case after `queued_exit_renew_min`.
+
+#### Scenario: R8.1 Nobody works
+
+- **GIVEN** a queued job whose session only answers reviews
+- **WHEN** the supervisor records `other-work`
+- **THEN** it is refused, nothing is recorded and the signals go on
+
+#### Scenario: R8.2 The work stops
+
+- **GIVEN** a parked task whose session worked until minute 31
+- **WHEN** 15 minutes pass
+- **THEN** the supervisor is told, and parking it again is refused
+
+#### Scenario: R8.3 Real work goes on
+
+- **GIVEN** a parked task and a helper that writes files
+- **WHEN** the watchers look
+- **THEN** nobody is told
+
+### Requirement: R9 The supervisor hears at the limit, until something changes
+
+The watcher of the supervision SHALL emit one `TASKOVERDUE` line for each session with work past its limit, and again every
+`task_review_min` minutes until the program sees that it ended, moved, advanced within a new limit or was parked. The line SHALL
+name each task with its age, tries, state, last progress and count of notices, and for queued work who holds the slot. While a case
+is open, the end of the supervisor's turn SHALL be held at most `waits_stop_blocks_max` times for each of those steps. `REVIEWLATE`
+SHALL be left for a review that is late below the limit.
+
+#### Scenario: R9.1 The night of the queue
+
+- **GIVEN** a job queued for 225 minutes whose session answers every review, and nothing else
+- **WHEN** that night is replayed minute by minute
+- **THEN** the session is told at 15 and 25 and then every 15 minutes, only the review at 15 is accepted, and the supervisor hears at
+  30 and every 15 minutes until the end
+
+#### Scenario: R9.2 One step, one line
+
+- **GIVEN** a session with three tasks past their limit
+- **WHEN** the watcher polls every minute for 15
+- **THEN** there is one line, with the three
+
+#### Scenario: R9.3 The turn of the supervisor
+
+- **GIVEN** an open case after a `TASKOVERDUE`
+- **WHEN** the supervisor ends its turn three times, and again after the next step
+- **THEN** it is held twice, let go, and held again
+
+### Requirement: R10 The supervisor's own tasks
+
+The background work of a supervisor SHALL have the same clocks, limits, refusals and ways out. Its watcher SHALL wake it with
+`TASKREVIEW` and the end of its turn SHALL be held.
+
+#### Scenario: R10.1 It approves itself
+
+- **GIVEN** a supervisor with a command that does not advance, approved at 15
+- **WHEN** it answers `correcto` again
+- **THEN** it is refused, and it is told again
+
+### Requirement: R11 A session with something in hand has to advance
+
+A supervised session with live background work or an unfinished turn that goes `no_progress_min` minutes without progress, its own,
+of a helper or of a task, SHALL be told to its supervisor as `TASKOVERDUE`, and again every `task_review_min` minutes. A running test
+within its limit, a cloud run in flight, an open dialog and a session at rest with nothing alive SHALL NOT count as standing still.
+
+#### Scenario: R11.1 Busy with nothing
+
+- **GIVEN** a session that for an hour only reads, waits and answers reviews
 - **WHEN** the watcher polls
-- **THEN** the supervisor gets one line for it, and not another for `task_signal_repeat_min` minutes
+- **THEN** the supervisor is told that nothing advanced, and `correcto` is refused there
 
-#### Scenario: The child never checks
+#### Scenario: R11.2 It advances
 
-- **GIVEN** a hung command whose session does not answer
-- **WHEN** minute 30 comes
-- **THEN** the supervisor gets one line, and another every 15 minutes
+- **GIVEN** a session that writes a file every ten minutes
+- **WHEN** two hours pass
+- **THEN** this rule says nothing
 
-#### Scenario: Answered all along
+### Requirement: R12 Answering is not activity
 
-- **GIVEN** a task that advances and was reviewed every 15 minutes
-- **WHEN** its age is 120 minutes
-- **THEN** the supervisor is told once per interval until it records an action
+Turns that only answer a review or a hook SHALL NOT count as activity of a session: its idle time SHALL go on from the last thing it
+did otherwise, and the signals for idle sessions SHALL apply.
 
-#### Scenario: Approved by the supervisor without progress
+#### Scenario: R12.1 Four reviews in an hour
 
-- **GIVEN** a supervisor that answers a queue with work that nobody does
-- **WHEN** the answer turns out void
-- **THEN** the signal comes back and the listing shows the missed step under the supervisor's name
+- **GIVEN** a session that did nothing in an hour but answer four reviews
+- **WHEN** the sessions are listed
+- **THEN** it has been idle for an hour
 
-#### Scenario: The queue itself is broken
+### Requirement: R13 A look that fails is told
 
-- **GIVEN** a queued job whose slot is held by a process that no longer exists
-- **WHEN** it is told
-- **THEN** the line says that the queue is broken, and does not offer to wait
+When the work of a session cannot be looked at in two polls in a row, the supervisor SHALL get a `TASKOVERDUE` line that says so, with
+the error, under the same repetition. A folder outside any repository SHALL be looked at like any other. An error SHALL NOT hold a turn
+nor wake a session.
 
-### Requirement: The supervisor answers with an action
+#### Scenario: R13.1 A record that cannot be read
 
-A signal SHALL be repeated until an action is recorded with `supervisor-lock task-action` and verified, or the task ends,
-and the Stop hook SHALL hold the turn of a supervisor that owes one, a bounded number of times.
+- **GIVEN** a session whose look ends in an error twice
+- **WHEN** the watcher polls
+- **THEN** one line names the session and the error, and the other sessions are looked at
 
-#### Scenario: A turn that ends with an answer owed
+#### Scenario: R13.2 A plain folder
 
-- **GIVEN** a supervisor with a signal without action
-- **WHEN** it ends its turn three times
-- **THEN** it is held twice, and let go the third time
-
-### Requirement: A check that depends on no session
-
-The machine's watchdog SHALL look at the background work of every live session. When the supervisor's step is
-`owner_notice_after_min` minutes old, the task does not advance and no action is in force, it SHALL send one desktop notice
-in plain Spanish with the project, the title of the session, what is running and since when; once per task and renewal.
-
-#### Scenario: Nothing to interrupt for
-
-- **GIVEN** a paused project, a fallback episode, a session the owner drives, a standby machine, or an error in the look
-- **WHEN** the timer runs
-- **THEN** no notice is sent and the rest of the watchdog runs; and never more than three notices in one pass
-
-#### Scenario: The supervisor is dead
-
-- **GIVEN** a queued job of a child, no supervisor alive and no watcher
-- **WHEN** the timer runs at minutes 50, 60 and 70
-- **THEN** there is one notice, at 60
-
-#### Scenario: Solved in time
-
-- **GIVEN** a task that somebody stopped at minute 35
-- **WHEN** the timer runs
-- **THEN** the owner is told nothing
-
-### Requirement: A broken watcher is visible
-
-A crash, an unknown exit code or a timeout of the hooks SHALL leave a mark that the supervisor's watcher tells as
-`REVIEWFAIL`, and so SHALL a session whose turn ended `watcher_silent_min` minutes ago with live work and no watcher. A
-healthy run SHALL remove the mark. The hooks SHALL NOT hold a turn or wake a session because of an error. A session whose
-folder is not a repository SHALL be watched like any other.
-
-#### Scenario: The watcher crashes
-
-- **GIVEN** a watcher that ends with an unexpected error
-- **WHEN** the supervisor's watcher polls
-- **THEN** it says `REVIEWFAIL` with the session and the error, and the hook ended with 0
-
-#### Scenario: Outside a repository
-
-- **GIVEN** a session in a plain folder with a command that asks `cloud-tests status`
+- **GIVEN** a session in a folder without a repository, with a wait for a cloud run
 - **WHEN** its watcher looks
-- **THEN** it does not crash
+- **THEN** it works, and its limits apply
 
-### Requirement: Ended, lost and orphan work is not forgotten
+### Requirement: R14 Quiet when there is nothing to say
 
-A task that is no longer alive SHALL stay due when its session wrote nothing after it ended, `task_review_min` minutes after
-the end. A known command that outlived its session SHALL be told to the supervisor. The records of the tasks that lasted
-longer than `task_review_min` SHALL be kept for two days.
+Nothing here SHALL stop a process, change a queue or name the work of another session as something to stop. Work that ends within
+`task_review_min` minutes, the watchers of the supervision and a session that finished SHALL cause no text. A session the owner drives
+SHALL be asked itself and not reported. A project in pause, a fallback episode and `task_review_min: 0` SHALL keep this piece silent
+without moving any clock.
 
-#### Scenario: Nobody was woken
+#### Scenario: R14.1 Reviewed and advancing
 
-- **GIVEN** a task that ended while its session slept
-- **WHEN** 15 minutes pass without a new record in that session
-- **THEN** a check is due that says it ended
-
-### Requirement: Every task can be listed with what was done about it
-
-`supervisor-lock tasks` SHALL list the tasks of the project, and with `--all` of every session of the machine, changing
-nothing: age, state, last progress, who checked it and when, what had advanced, what was done, and the ones that ended.
-`waits --agents` SHALL also show the live commands of a session.
-
-#### Scenario: A queued command of a child
-
-- **GIVEN** a child whose only live work is a queued command
-- **WHEN** `waits --agents` and `tasks` run
-- **THEN** both show it, and no file changed
-
-### Requirement: Quiet when there is nothing to say
-
-Work that ends in less than `task_review_min` minutes, a service that stays up by design, the watchers of the supervision
-and the work of other projects SHALL NOT be asked about. A paused project, a fallback episode and `task_review_min: 0` SHALL
-keep everything silent. Nothing in this change SHALL stop a process or change the order of the queue.
-
-#### Scenario: Checked with progress
-
-- **GIVEN** a task checked at 15 that advances
+- **GIVEN** a helper that advances, approved at 15 with measured progress
 - **WHEN** minutes 16 to 29 pass
-- **THEN** it is not asked about again until 30
+- **THEN** nobody is told anything
 
-#### Scenario: A session the owner drives
+#### Scenario: R14.2 The owner drives
 
-- **GIVEN** a task past every limit in a session where the owner wrote a few minutes ago
-- **WHEN** the parties look
-- **THEN** that session is asked, the supervisor and the owner are told nothing, and the listing shows the task
+- **GIVEN** a task past its limit in a session where the owner wrote a few minutes ago
+- **WHEN** the watchers look
+- **THEN** that session is told and the supervisor is not
+
+#### Scenario: R14.3 The pause ends
+
+- **GIVEN** a task past its limit in a project in pause
+- **WHEN** the project goes on
+- **THEN** the first poll tells it with its whole age

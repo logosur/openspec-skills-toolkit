@@ -1,29 +1,48 @@
 # VERIFY — bound-background-work
 
-> **Date:** 2026-12-30. Plan written before the code; the column "Result" is filled with what was run.
+State is `pending` until the proof exists and has been run on the code that is delivered. A simulated clock proves the logic; it does
+not prove the orders: those need the last table.
 
-`replays` = `test_background_replays`, `matrix` = `test_background_matrix`, `cases` = `test_background_cases`.
+## Requirements
 
-## Checks
+| Req | Proof | State |
+|---|---|---|
+| R1 | `test_background_replays`: `AgeTest`; new cases R1.1 to R1.4 | pending |
+| R2 | `RunningTestTest`, `AgeTest`; new R2.1 (two suites at once, usual duration) | pending |
+| R3 | `December29Test`; new R3.2 (told at 25) and R3.3 (hook on its real payload, no live task) | pending |
+| R4 | `ProgressTest` | pending |
+| R5 | `December29Test`, `ActionTest`; new R5.2 | pending |
+| R6 | `RunningTestTest`, `ProgressTest` | pending |
+| R7 | `ActionTest` | pending |
+| R8 | `OtherWorkTest`; `test_supervisor_fairness` | pending |
+| R9 | `December5Test`, `December22Test`, `December29Test`; new R9.2 | pending |
+| R10 | `SupervisorTest` | pending |
+| R11 | `SixtyMinutesTest` | pending |
+| R12 | `December29Test`; new: IDLE and NOWAKE on a session that only answers | pending |
+| R13 | new R13.1, R13.2 | pending |
+| R14 | quiet cases of every class; new R14.3 | pending |
+| fairness | `test_supervisor_fairness`, `OtherWorkTest` | pending |
 
-| Id | GIVEN / WHEN / THEN | Proof | Result |
-|----|---------------------|-------|--------|
-| V-01 | the 234-minute night, minute by minute: session at 15, supervisor at 20 and every 15, owner once at 60 | replays | red before the code |
-| V-02 | 17 approvals of a task without results: the first is refused, the supervisor hears at 30 | replays | red before the code |
-| V-03 | a queue of 51 minutes, 55 minutes of chained waits, a quick test behind 15 jobs | replays | red before the code |
-| V-04 | every type × state × reviewer at six ages against the rules of D13 | matrix | red before the code |
-| V-05 | the same when the reviewer is the supervisor | matrix | red before the code |
-| V-06 | each scenario of the specification and each acceptance case that is not a combination | cases | open |
-| V-07 | the hooks on their real payloads: crash, timeout, unknown code, plain folder | cases, `test_supervisor_reviews` | open |
-| V-08 | paused, fallback, driven, standby, switched off: silence | cases | open |
-| V-09 | the listing changes no file and shows the whole machine | cases | open |
-| V-10 | at least 95 % of the changed lines and branches run | coverage of the test files | open |
-| V-11 | at least 95 % of injected faults noticed in the changed decisions; every survivor listed | a fault sampler | open |
-| V-12 | recorded reviews of real long work that advanced, replayed: the share that would have been refused or told | figure, not a test | open |
-| V-13 | related suites, `validate-toolkit`, `privacy-check`, `behavior_check` | commands | open |
-| V-14 | full suite in the cloud | the supervisor | open |
-| V-15 | a real child session on an installed machine: a queued job, a silent command, a stopped watcher | live | open |
+## The change as a whole
 
-## Not proven
+| Check | Proof | State |
+|---|---|---|
+| Red before the code | output of the replays on `origin/main` | pending |
+| Healthy work is left in peace | share of recorded real reviews with progress that would be refused or told | pending |
+| Tests notice faults | 95 % of changed lines and branches run, 95 % of injected faults noticed; survivors listed | pending |
+| Nothing else broke | related suites, `validate-toolkit`, `privacy-check`, `behavior_check` | pending |
+| Full suite | the cloud, by the supervisor | pending |
 
-Filled at the end, with every acceptance case that no test executes.
+## The orders, on a real machine
+
+Not by the author.
+
+| Case | Proof | State |
+|---|---|---|
+| O-01a, O-02a, O-03a, e | a task that stops, one that loops and one that waits for ever, provoked in real sessions, without telling them | pending |
+| O-02b | the same with a session that does not answer | pending |
+| O-02d | tasks alive after the turn ended | pending |
+| O-03b, c | a good test of 50 minutes and a hung one, at once | pending |
+| O-03d, f | a false test; queued work, and a dead holder | pending |
+| O-04b, c | a hung task with work that only exists in it; something that looks dead and belongs to another session | pending |
+| O-01e | seven days, three projects with work, looked at without warning | pending |

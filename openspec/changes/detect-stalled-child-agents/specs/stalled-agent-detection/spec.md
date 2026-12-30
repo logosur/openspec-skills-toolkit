@@ -21,9 +21,9 @@ minutes in waits, newest progress, what it does now, and hints of a loop or a de
 
 #### Scenario: Long test
 
-- **GIVEN** a helper that has been running a test for 40 minutes, audited at 30 with measured progress
+- **GIVEN** a helper that has been running a test for 40 minutes, within the limit of that test
 - **WHEN** the session's watcher and the supervisor's look
-- **THEN** nobody is told anything until 60; without that audit the session is told at 30
+- **THEN** nobody is told anything; past that limit both are (`bounded-background-work`, R2)
 
 #### Scenario: The same order in a loop
 
@@ -76,8 +76,8 @@ it end after `waits_stop_blocks_max` times. An error of the hook SHALL neither h
 ### Requirement: The supervisor is the backup
 
 The supervision watcher SHALL emit `REVIEWLATE <session>` when a session left a review unattended for
-`task_review_grace_min` more minutes, addressed to that session, once per `task_signal_repeat_min` until an action is
-recorded, and `TASKREVIEW` for the supervisor's own tasks.
+`task_review_grace_min` more minutes, addressed to that session, once per due review, and `TASKREVIEW` for the supervisor's
+own tasks. Past the limit of the work, `TASKOVERDUE` takes its place (`bounded-background-work`, R9).
 
 #### Scenario: Child that does not attend
 
