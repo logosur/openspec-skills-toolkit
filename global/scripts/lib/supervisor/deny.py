@@ -84,7 +84,7 @@ def deny_undeclared():
               f'Antes de abrirlo: 1) comprueba con la prueba de {UNATTENDED_RULE} que la pregunta le toca a él; si no, '
               'decide tú, anótalo y sigue sin diálogo. 2) Lanza en segundo plano (subagente, orden con '
               'run_in_background, otra sesión), o termina ya, todo lo que no dependa de la respuesta. 3) Repite la misma '
-              'pregunta con una línea más en su texto: «Mientras tanto: <qué sigue en marcha>» o «Mientras tanto: nada, '
+              'pregunta con una línea aparte en su texto: «Mientras tanto: <qué sigue en marcha>» o «Mientras tanto: nada, '
               'porque <por qué todo lo pendiente depende de la respuesta, o que ya está hecho>». Si no contesta o lo '
               'descarta, no se hace lo preguntado, se apunta en ask-queue y el trabajo sigue.')
     return json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',

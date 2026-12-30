@@ -55,7 +55,7 @@ probable, se dice cuál en una línea y se sigue. Solo se le pregunta aquí, en 
 Fuera de esos tres casos no se le pregunta de ninguna forma: ni en prosa, ni en la caja de fin de turno, ni con botones.
 
 **Un diálogo para la sesión entera hasta que él conteste.** Por eso, antes de abrirlo, se lanza en segundo plano o se
-termina todo lo que no dependa de la respuesta, y la pregunta lo dice en una línea: «Mientras tanto: <qué sigue en marcha>» o
+termina todo lo que no dependa de la respuesta, y la pregunta lo dice en una línea aparte: «Mientras tanto: <qué sigue en marcha>» o
 «Mientras tanto: nada, porque <motivo>». El control de preguntas deniega un diálogo sin esa línea. Si no contesta o lo
 descarta, no se hace lo preguntado, se apunta y se sigue.
 

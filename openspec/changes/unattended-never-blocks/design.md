@@ -34,24 +34,25 @@ it demands the line, which makes the session look for independent work and tells
 - Failures, a scan over budget and a missing transcript let the question through.
 - The line is removed before two questions are compared, or the same line would make different questions look alike.
 
-## D5. The retry after a denied cross-project send needs his yes to that send
+## D5. The retry after a denied cross-project send needs one exact option
 
-The gate took any dialog answered after the denial. It now reads the newest answered dialog that names the recipient (its
-project, its id or its title): a yes opens the send; anything else does not. An answer that cannot be read is not a yes. An
-answer that is not a yes is logged `deny-after-no`, not `deny-dialog`, because the ask gate reads `deny-dialog` as leave to
-open another dialog. The denial names the word the question must carry and asks for options that start with «Sí» and «No»: a
-refusal in unusual words is not recognised.
+The gate took any dialog answered after the denial. A first version read the answer: a question that named the project and an
+answer that was not a refusal. A review broke it both ways: refusals in other words passed («Nunca», «Enviar más tarde»), and
+so did a yes to another question that mentioned the project («¿Borro la rama vieja de …?»). Reading free text cannot be made
+safe by adding words to a list.
 
-The name is compared as a whole word, ignoring capitals, accents, hyphens, underscores and spaces; a removed worktree is named
-by its project. A short or translated name does not count, and the denial says so and gives the exact name. This wider reading
-needs a question that offers a «No», so a dialog that only mentions the project does not count, and it is only for a dialog
-opened after the denial: the prior-approval path keeps the strict one, where it would be a loosening.
+So a yes is one thing: the developer chose the option labelled exactly «Sí, enviar a <name>», offered by that question. The
+denial prints it, so the session writes the dialog right the first time. The name is the project (that of a removed worktree
+too), or «la sesión <recipient>» when it is unknown, because a session title such as «Tests» names nothing. When another recipient of
+the session already waits under that name, the literal recipient is added: one label, one recipient. The prior-approval path
+uses the same option.
 
-Read one by one, of the 113 past retries in the local decision log with a dialog after the denial, 91 had a yes that the strict
-reading already took. Of the other 22, ten had a dialog about something else, one answer asked for another text, and eleven
-were a real yes that did not carry the exact name. The wider reading takes five of those eleven: three seen in the replay, and two
-sent to removed worktrees, which the log cannot replay because it keeps only the folder name. The other six used a short name
-or a description, and there the session has to ask again with the name.
+A dialog that opened a send is spent, whatever the options are set to, and opens no other. Recognised refusals remain only to
+keep a send closed: a «No» in a dialog without the option is logged `deny-after-no`, not `deny-dialog`, because the ask gate
+reads `deny-dialog` as leave to open another dialog.
+
+Cost: no dialog of the past carried this option, so none of the 113 old retries in the local decision log would pass today.
+From now on the denial gives the label; a session that opens the dialog before trying the send takes it from the rule.
 
 ## D6. Presence is written as the gate implements it
 
@@ -70,4 +71,5 @@ recognises a request to be asked or a cross-project send just denied; and a sess
 A hook does not know whether pending work depends on the answer, whether the reason given is true, or whether what was
 launched is what mattered. It does not see a question asked in prose or by voice, the box at the end of a turn or the
 permission prompts of the app. For those there is only the rule.
-The cross-project gate checks that a question names the recipient, not that it shows the text that is sent.
+The cross-project gate checks the recipient, not the text: the session that writes the message also writes the question, so
+tying the yes to the text would only prove that both agree, and a corrected typo would need another dialog.

@@ -17,7 +17,8 @@ import traceback
 
 from . import answered, ask_gate, deny, human_turns, transcripts, util
 
-LINE = re.compile(r'(?:mientras tanto|meanwhile)[\s*_»"]*:[\s*_]*([^\n]*)', re.I)
+# a line of its own: a mention inside a sentence is part of the question
+LINE = re.compile(r'^[^\S\n]*[>*_«"•-]*[^\S\n]*[*_«"]*(?:mientras tanto|meanwhile)[^\S\n*_»"]*[*_»"]*[^\S\n]*:[^\S\n]*[*_]*([^\n]*)$', re.I | re.M)
 NOTHING = ('nada', 'nothing', 'none', 'ninguno', 'ninguna', 'ningun')
 MIN_WORDS = 2                   # a line shorter than this names no work
 MIN_REASON_WORDS = 3            # after «nada»
@@ -34,8 +35,11 @@ NOTICE = re.compile(rb'<tool-use-id>(\w+)</tool-use-id>')
 
 
 def strip_line(text):
-    """The question without its declaration, for comparing two questions: the line is the same in very different ones."""
-    return LINE.sub('', str(text))
+    """The question without its declaration, for comparing two questions: the line is the same in very different ones.
+    A question written whole on that line is compared as it is."""
+    text = str(text)
+    rest = LINE.sub('', text)
+    return rest if rest.strip() else text
 
 
 def declared(questions):
@@ -146,6 +150,8 @@ def verdict(payload, session, owner=False):
         if not path or insisted(session, now) or something_running(path, now) is not False:
             return ''
         ask_gate.ask_gate_log(session, 'deny-unlaunched', ask_gate.ASK_TOOL, 'claims work goes on; nothing is running')
+        if not insisted(session, now):      # the log cannot be written: «once» would become always
+            return ''
         return deny.deny_unlaunched()
     except Exception:
         ask_gate.ask_gate_error(f'{str(session)[:8]} meanwhile\n' + traceback.format_exc().rstrip())
