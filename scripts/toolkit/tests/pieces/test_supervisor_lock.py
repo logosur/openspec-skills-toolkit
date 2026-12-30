@@ -2923,6 +2923,20 @@ print(json.dumps([answers, turns]))
         self.assertEqual(turns, [None, None, [3, 4], None, [2, 3], None, None, [9, 10], None, None, [12, 13]])
         self.assertNotEqual(c, a)
 
+    def test_a_completed_turn_that_did_not_come_out_is_due_again(self):
+        out = self.python(LOADER + f"""
+import json
+lock = load('supervisor_lock')
+qw, projects, told = lock._module('questions_wake'), lock._module('projects'), lock._module('told')
+key = projects.resolve({self.repo_dir!r})['key']
+row = lambda n: {{'turns': n}}
+qw.turn_trigger(key, 'local_box', row(3))
+with told.deferring([]):   # a round that prints nothing: what it kept to save is dropped
+    lost = qw.turn_trigger(key, 'local_box', row(4))
+print(json.dumps([lost, qw.turn_trigger(key, 'local_box', row(4)), qw.turn_trigger(key, 'local_box', row(4))]))
+""")
+        self.assertEqual(json.loads(out), [[3, 4], [3, 4], None])
+
     def test_answer_on_guard_with_the_questions_session_excluded_and_never_twice(self):
         self.box(3)
         self.wait(timeout='1')                                # first sight of the questions session: silent

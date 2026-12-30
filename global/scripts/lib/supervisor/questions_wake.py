@@ -21,7 +21,7 @@ Advisory: the caller logs any failure and prints nothing for it.
 import os
 import time
 
-from . import closable, cloud, human_turns, lock as lock_mod, providers, subprojects, util
+from . import closable, cloud, human_turns, lock as lock_mod, providers, subprojects, told, util
 
 ANSWERED_WINDOW_S = 24 * 3600   # an answer older than this is never announced
 ANSWERED_HOLD_S = 600           # an answer held while the questions session is busy fires alone after this long
@@ -106,13 +106,29 @@ def turn_trigger(key, mailbox, row):
         if state.get('id') != mailbox or util.num(state.get('turns')) != old:
             grown, answered, old = False, None, util.num(state.get('turns'))
         fired = (int(old), turns) if grown and answered is not None else None
-        if state.get('id') != mailbox or old != turns:
-            if state.get('id') != mailbox or human_at is None:
-                human_at = time.time()   # first sight or another session: what is already there is not new
-            elif isinstance(answered, float):
-                human_at = answered
-            util.write_json_atomic(path, {'id': mailbox, 'turns': turns, 'human_at': human_at})
+        if not fired:
+            write_count(path, state, mailbox, turns, human_at, answered)
+    if fired:   # the turn is told: its count waits for the line
+        told.after(lambda: save_told_turn(path, mailbox, turns, human_at, answered))
     return fired
+
+
+def write_count(path, state, mailbox, turns, human_at, answered):
+    """Record the count of `turns` when the file, read as `state`, says another; the caller holds the lock."""
+    if state.get('id') != mailbox or util.num(state.get('turns')) != turns:
+        if state.get('id') != mailbox or human_at is None:
+            human_at = time.time()   # first sight or another session: what is already there is not new
+        elif isinstance(answered, float):
+            human_at = answered
+        util.write_json_atomic(path, {'id': mailbox, 'turns': turns, 'human_at': human_at})
+
+
+def save_told_turn(path, mailbox, turns, human_at, answered):
+    with lock_mod.Store():
+        state = util.read_json(path, {})
+        state = state if isinstance(state, dict) else {}
+        if state.get('id') != mailbox or (util.num(state.get('turns')) or 0) < turns:
+            write_count(path, state, mailbox, turns, human_at, answered)
 
 
 def is_busy(row):

@@ -228,7 +228,6 @@
    "machine_queue.heavy_events": 45,
    "machine_queue.project_view": 19,
    "meanwhile.something_running": 25,
-   "questions_wake.turn_trigger": 16,
    "rc.admit": 45,
    "rc.cmd_rc": 26,
    "rc.decide": 16,
