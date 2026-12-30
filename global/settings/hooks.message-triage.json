@@ -12,7 +12,7 @@
   ],
   "PreToolUse": [
     {
-      "matcher": "Write|Edit|MultiEdit|NotebookEdit|Bash|Monitor|mcp__.+__run_in_terminal|mcp__ccd_session__start_session|mcp__ccd_session__hand_off_to_session",
+      "matcher": "^(?!(?:Read|Grep|Glob|LS|LSP|NotebookRead|WebFetch|WebSearch|BashOutput|TaskOutput|ListMcpResourcesTool|ReadMcpResourceTool|ListPlugins|ListSkills|SearchPlugins|SearchSkills|ToolSearch|AskUserQuestion|EnterPlanMode|ExitPlanMode|TodoWrite|TaskCreate|TaskGet|TaskList|TaskUpdate|TaskStop|KillShell|KillBash)$).*$",
       "hooks": [
         {
           "type": "command",

@@ -258,9 +258,12 @@ listed. It SHALL hold nothing.
 
 ### Requirement: MT10 No change before the version or a reason
 When an order that opened the turn has neither an accepted version nor a recorded reason, each acting call of the session, and
-of a subagent launched after the order, SHALL be denied until one of the two exists, however often it is repeated. An acting
-call changes a file, makes a commit or starts a session with a task; writing under `openspec/changes/` or in the scratch folder
-is not one. While the judge works the order SHALL count as one, without waiting for it. A message whose prompt has
+of a subagent launched after the order, SHALL be denied until one of the two exists, however often it is repeated. Every tool
+is an acting call unless it only reads (the closed list of SE1 and a connector tool that reads), loads, asks him or sends a
+message to a session. A shell command is one unless every part of it only reads, releases, runs the command of this piece or
+writes under `openspec/changes/`, in the scratch folder or in a temporary folder outside every checkout; a part that cannot
+be read, and any program not known to only read (an interpreter with a script, a test runner), is an acting one. Launching a
+subagent is one, except with exactly the text `brief` gives for the voters. While the judge works the order SHALL count as one, without waiting for it. A message whose prompt has
 another identifier than the turn that is open opened a new turn, also when the earlier one was interrupted and never ended.
 
 #### Scenario: Straight to the code
@@ -275,14 +278,19 @@ another identifier than the turn that is open opened a new turn, also when the e
 
 #### Scenario: Through a subagent
 - **GIVEN** an order without its version
-- **WHEN** the session launches a subagent and that one edits a source file
-- **THEN** the launch passes and the edit is denied; one that was already at work before the order, or of which that cannot be
-  seen, is not denied
+- **WHEN** a subagent launched after it edits a source file
+- **THEN** the edit is denied; one that was already at work before the order, or of which that cannot be seen, is not denied
 
 #### Scenario: Looking first
 - **GIVEN** an order without its version
-- **WHEN** the session reads, searches, runs a test, launches an agent or asks him
+- **WHEN** the session reads, searches, lists with git, writes its version or asks him
 - **THEN** it passes
+
+#### Scenario: Acting another way
+- **GIVEN** an order without its version
+- **WHEN** the session runs `python3 -c`, `sed -i`, `tee`, drives a browser, publishes, calls a connector tool that writes,
+  sends a mail through a connector or launches an agent that is not a voter
+- **THEN** each is denied
 
 #### Scenario: The judge is still working
 - **GIVEN** a message that is not judged yet
@@ -356,15 +364,23 @@ the message, read when the version or the reason is recorded; without it, it is 
 - **THEN** it asks for no such lines
 
 ### Requirement: MT13 No hold can stop a session, and none relaxes a control
-These SHALL never be held or made to wait: a merge, rebase, cherry-pick, revert, push or deploy, any call while the repository
-is in the middle of one, `Skill`, `ToolSearch`, `AskUserQuestion`, a message to a session, launching or stopping a subagent, the
-command of this piece, and the work under way when an order arrives in the middle of a turn. An error of the module SHALL lift
+These SHALL never be held or made to wait: a merge, rebase, cherry-pick, revert, push or deploy command, any call while the
+repository is in the middle of one, `Skill`, `ToolSearch`, `AskUserQuestion`, a message to a session, stopping a subagent or a
+task of its own, the command of this piece, and the work under way when an order arrives in the middle of a turn. A command
+counts as a release only when every part of it releases or only reads, never because a message or a comment has the word;
+the output of a release may go to a `.log` file. An error of the module SHALL lift
 its hold. It SHALL never answer «allow».
 
 #### Scenario: A message in the middle of work
 - **GIVEN** a session in the middle of a turn that edits files for an earlier order
 - **WHEN** a new order of his arrives
 - **THEN** none of its calls is denied; the new order is asked for at the end of that turn
+
+#### Scenario: A release word is not a release
+- **GIVEN** an order without its version
+- **WHEN** the session runs `echo deploy; echo x > src.py`, commits with «merge» in the message or edits a file with `# git push`
+  behind
+- **THEN** each is denied
 
 #### Scenario: A merge with conflicts
 - **GIVEN** an order without its version and a repository in the middle of a merge

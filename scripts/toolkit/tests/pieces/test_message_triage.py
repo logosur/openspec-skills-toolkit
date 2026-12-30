@@ -833,14 +833,16 @@ class Holds(Turn):
         self.ordered()
         for name, given in (
                 ('Read', {'file_path': os.path.join(self.repo, 'a.py')}), ('Bash', {'command': 'git status && ls'}),
-                ('Bash', {'command': 'python3 -m unittest x > /dev/null 2>&1'}),
-                ('Agent', {'prompt': 'look'}), ('AskUserQuestion', {}), ('Skill', {'skill': 'html'}),
+                ('Bash', {'command': 'grep -rn title . > /dev/null 2>&1'}), ('AskUserQuestion', {}), ('Skill', {'skill': 'html'}),
                 ('mcp__ccd_session_mgmt__send_message', {'session_id': 'x', 'message': 'go'}),
                 ('Write', {'file_path': os.path.join(self.repo, 'openspec/changes/x/proposal.md')}),
                 ('Write', {'file_path': os.path.join(self.pad, 'v.json')}),
                 ('Bash', {'command': f'echo x > {self.pad}/v.json'}),
                 ('Bash', {'command': 'message-triage show m1'})):
             self.assertIsNone(self.tool(name, tool_input=given), (name, given))
+        for name, given in (('Bash', {'command': 'python3 -m unittest x > /dev/null 2>&1'}),
+                            ('Agent', {'prompt': 'look'})):
+            self.assertIsNotNone(self.tool(name, tool_input=given), (name, given))   # either can change anything
 
     def test_subagents_launched_after_the_order_are_held_and_the_others_are_not(self):
         self.record({'type': 'user', 'message': {'role': 'user', 'content': 'x'}}, session='cli-a/subagents/agent-old',
@@ -887,9 +889,11 @@ class NeverHeld(Turn):
 
     def test_merge_push_and_deploy_and_a_repository_in_the_middle_of_one(self):
         self.ordered()
-        for command in ('git merge origin/main', 'git commit -am x && git push origin HEAD', 'make deploy',
+        for command in ('git merge origin/main', 'git push origin HEAD 2>&1 | tail -3', 'make deploy',
                         './scripts/deploy.sh > deploy.log', 'git rebase --continue'):
             self.assertIsNone(self.tool('Bash', tool_input={'command': command}), command)
+        for command in ('git commit -am x && git push origin HEAD', 'make deploy > src/app.py'):
+            self.assertIsNotNone(self.tool('Bash', tool_input={'command': command}), command)
         self.write(os.path.join(self.repo, '.git/MERGE_HEAD'), 'x\n')
         self.assertIsNone(self.tool())
         self.assertIsNone(self.tool('Bash', tool_input={'command': 'git commit -am resolved'}))
@@ -1105,8 +1109,9 @@ class Votes(Voting):
     def test_a_brief_with_one_sentence_more_counts_for_nothing(self):
         mid = self.ordered()
         brief = self.brief(mid)
+        self.assertIsNotNone(self.tool('Agent', tool_input={'prompt': brief + '\nI think it is small.'}))
         for name in 'abc':
-            self.voter(name, brief + '\nI think it is small.', 'direct')
+            self.voter(name, brief + '\nI think it is small.', 'direct', launched=False)
         self.hydrate(mid, self.as_('direct'))
         self.assertEqual(self.last()['role'], 'feature by default')
 

@@ -141,6 +141,13 @@ identifier of the order. This change never marks a request as answered or finish
 was not delivered to the ledger. Its reader cuts and places; this judge only gives a kind. Without the ledger, the context is his last
 messages from the transcript.
 
+**What waits (MT10).** The hook entry takes every tool but the ones that only read, load or ask (the matcher of the
+supervised skills gate), and the hook decides. Holding by default is the point: a list of the tools that act is never
+complete. A shell command is read with the tokenizer of the supervision library; anything it cannot read, and any program
+not on the short list of readers, waits. So a test run waits too, until the version is written: the price of one line.
+Release commands stay free by the same parsing, part by part. What a program writes by itself once it is allowed to run is
+not seen, and nothing here claims it is.
+
 **D12. Which messages.** Those of a session of a project under the skill, the supervisor's too, and in a paused project only that
 message. A dialog he answered is his: it is a tool result, has no origin, and needs none. Three ways in: the prompt; the answer of a dialog, at `PostToolUse` of `AskUserQuestion`, typed or chosen; and the message
 that made the session load the skill, when `Skill` ends. In a command of a skill, the text behind it is the message.

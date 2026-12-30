@@ -183,7 +183,8 @@ def on_tool(payload, cfg):
             for one in seen['messages'])):
         return None
     scratch = payload.get('scratchpad_dir')
-    call = acting.acting(payload.get('tool_name') or '', payload.get('tool_input'), payload.get('cwd'), scratch)
+    briefs = [one['brief']['text'] for one in seen['messages'] if one.get('brief')]
+    call = acting.acting(payload.get('tool_name') or '', payload.get('tool_input'), payload.get('cwd'), scratch, briefs)
     if not call:                                            # nothing to hold; what was read meanwhile is still told
         if config.effective_mode(cfg) != 'act' or not any(one['status'] == 'judging' or untold(one)
                                                            for one in seen['messages']):
