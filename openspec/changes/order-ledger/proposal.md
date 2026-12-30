@@ -18,7 +18,12 @@ one.
 - What is outside the control is listed and told once. The orders delivered before the installation are reviewed once, by an
   agent from outside.
 - An order is cut into clauses by a reader from outside, and a program checks that no word of it was left out.
-- For each order, who has it and its last fact. `supervision-inventory` reads that and raises what is late: one place alarms.
+- For each order, who has it and its last fact. The ledger raises what is late to the supervisor that waits, without holding it,
+  until the second delivery of `supervision-inventory` takes that over: one place alarms, never two and never none.
+- Each request has a place, and the phrase of his that gave it. A new message goes last and takes nothing away.
+- What he says on a call and is not delivered is in the ledger, marked so, and is no permission.
+- The list is asked before answering him and before closing anything. He sees one line, only when the order changes.
+- The texts that said to answer the last message first now say to follow his order.
 - An order for always is accepted when something carries it to every session, and is seen from any project.
 - An order he has to give again is a failure that the program shows: the earlier one opens again.
 - When two orders disagree the last one stands, and the earlier one is marked in the ledger.
@@ -27,7 +32,7 @@ one.
 
 ## Impact
 
-- Affected code: a core library `order_ledger.py`, the command `acceptance orders`, `supervisor/backlog.py`,
+- Affected code: a core library `order_ledger.py`, the command `acceptance orders`, `supervisor/work_gate.py`, `supervisor/closable.py`, the installer,
   `supervisor/lint.py` (what counts as a supervision text to load again), `supervisor/lock.py` (release).
 - The format of the ledger is an interface: `quiet-automatic-turns` reads it.
 - It uses the acceptance of `independent-acceptance`.
@@ -38,21 +43,24 @@ one.
 |---|---|---|
 | Where an order is kept | nowhere by program (FACT: searched `global/scripts/lib/supervisor`; the backlog is written by the agent) | in the ledger, with its state |
 | An order given twice | nothing relates the two (FACT, same search) | the first one opens again, and needs the strictest check |
+| Two requests, one after the other | the last one wins; a sentence of a call that is not delivered is lost (FACT: F4) | his order, with his phrase, and what is still open in sight |
 | A change of the toolkit | installing it acts in every project at once (FACT: hooks and scripts are installed for the user) | the new controls act where they are being proven |
 
 ## Scope
 
 - In: his orders in supervised projects of this machine; who may say «done»; where a new control starts.
-- Out: judging whether an order was understood (the acceptor), and turning old notes into orders.
+- Out: judging whether an order was understood (the acceptor), turning old notes into orders, and what the application shows in
+  its own list of steps, or the assistant of a call says by itself.
 
 ## Risks
 
 - A message that is no order stays open and makes noise. It is closed in one line, and several at once.
-- A repetition of an order closed long ago may be missed.
+- A repetition of an order closed long ago may be missed, unless it was for always.
+- The reader may place a request badly. The line shows it, and he corrects it with any words.
 
 ## Answers
 
-Clauses are numbered in the private ledger: K1 to K4 of «somebody independent checks that all is met», T1 to T4 of «given
+Clauses are numbered in the private ledger: Q1 to Q3 of «how his order is followed, and how he knows», K1 to K4 of «somebody independent checks that all is met», T1 to T4 of «given
 once, it holds always and everywhere», P1 to P3 of «proven here first, then the rest». No words of his are here.
 
 | Requirement | Clauses | Mark |
@@ -69,6 +77,11 @@ once, it holds always and everywhere», P1 to P3 of «proven here first, then th
 | OL11 a new control starts in one project | P1 | paraphrase |
 | OL13 what was delivered before | T1 | paraphrase |
 | OL14 for always, everywhere | T4, T1 | paraphrase |
+| OL15, OL16 the place, by his words; nothing taken away | Q1 | paraphrase; two readings of ours, named in D17 |
+| OL17 said on a call and not delivered | Q3 | paraphrase |
+| OL18 asked before answering and before closing | Q3 | paraphrase |
+| OL19 the line when the order changes | Q2 | paraphrase |
+| OL20 the texts that said the opposite | Q1 | paraphrase |
 
 K3 (more checks by others) and K4 (that they discuss critically) are answered in `independent-acceptance`, IA5 and IA13.
 Out of scope, and what allows it: judging whether an order was understood is in `independent-acceptance` and in

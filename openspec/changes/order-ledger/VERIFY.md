@@ -2,20 +2,36 @@
 
 | Requirement | Proof (`test_order_ledger`) | State |
 |-------------|-----------------------------|-------|
-| OL1 | typed, spoken, in the middle of a turn, image, dialog, dismissed dialog, fork; notices and other sessions; filling that stops, unreadable transcript; question closed, reviewed, refused and never reviewed; two subprojects; two writers, one dies; nobody took it | pending |
-| OL2 | one of two pieces; a stretch left out, or not his; context that asks; clause turned into context; dictated without a full stop; cut by the author, and by who launched it; not cut; a part voted; a clause he takes back; a clause an agent takes back | pending |
+| OL1 | typed, spoken, in the middle of a turn, image, dialog, dismissed dialog, fork; notices and other sessions; filling that stops, unreadable transcript; question closed, reviewed, refused and never reviewed; two subprojects; two writers, one dies; nobody took it; a skill with a text behind, a command of the application | pending |
+| OL2 | one of two pieces; a stretch left out, or not his; context that asks; clause turned into context; dictated without a full stop; cut by the author, and by who launched it; not cut; a part voted; a clause he takes back; a clause an agent takes back; three things in one clause; words he did not say, earlier, or of another thing | pending |
 | OL3 | open, observing, accepted, none, unknown; two orders and one claim; the supervisor; damaged file; unknown state; no words in the file; digest of the result, with accents and signs | pending |
 | OL4 | archive and release refused; forced release; deadline too long | pending |
-| OL5 | overdue, twice; seen at last on the installed version; paused; the wait is not refused | pending |
-| OL6 | another project held by time and by digest, this one not; loaded by itself; a rule changed; passed; failed; nobody did it | pending |
-| OL7 | no answer in time; withdrawn | pending |
+| OL5 | overdue, in a wait and on guard, again after the period and not before; late during a turn; seen at last on the installed version; paused; the guard is not refused; the inventory takes over; an unknown value of who raises; nobody waits | pending |
+| OL6 | another project held by time and by digest, this one not; loaded by itself; never loaded; two versions behind; a rule changed; installed without a check; two in a row; dies halfway; back to the proven one; passed; failed; nobody did it | pending |
+| OL7 | no answer in time, raised in a wait; withdrawn | pending |
 | OL8 | listed; told once; a new project | pending |
 | OL9 | named by most voters; no vote and named by the acceptor; in another session; the session denies it; still open; reminder; answered | pending |
-| OL12 | voted and left; edit made and undone; says that it goes on; another order in the checkout; archived session; wait with and without an end | pending |
+| OL12 | voted and left; edit made and undone; says that it goes on; another order in the checkout; archived session; wait with and without an end, or too long | pending |
 | OL13 | listed, reviewed, never reviewed, reviewed by its author | pending |
 | OL10 | replaced; half replaced; he goes back to the first | pending |
-| OL14 | always and done once; again in another project; reach not said | pending |
-| OL11 | inside, outside, passed, failed, no list, damaged list, a piece that cannot be limited, a module that declares nothing, project opened for the first time | pending |
+| OL14 | always and done once; again in another project; reach not said; a year and forty orders later; what carries it is gone | pending |
+| OL11 | inside, outside, passed, failed, no list, damaged list, a piece that cannot be limited, a new refusal in an old piece, project opened for the first time, proven with the list gone, file of the states damaged | pending |
+| OL15 | the planted sequences of rules 1 to 4; list held and a piece that begins; phrase not his; one lost, one added, one twice; placed by the author, and by who launched it; no reader, twice; two readings | pending |
+| OL16 | the planted sequences of rules 5 to 8; lowered; taken back; complaint alone, and with something new; question; find out why; stop; stop everything; urgent | pending |
+| OL17 | asked first and not delivered; words of the voice; delivered later, whole and joined; asks for nothing; permission; unknown shape | pending |
+| OL18 | another one told first; the first one waits; false question; only one; closing, archive and release with one open, and forced; message in the middle of a turn; old list | pending |
+| OL19 | moved; added at the end; finished; moved twice; not told; corrected | pending |
+| OL20 | old sentence in a skill and in a rule; the new one | pending |
+
+**Planted sequences.** Synthetic messages in a fixture, none of his: at least one for each rule of D17, one that joins two rules
+in each pair that can meet (1 with 4, 1 with 5, 3 with 4, 6 with 4, 7 with 1, 8 with 4), one in which nothing should move, and
+notices and talk of the voice in between. The expected order is written before the code. The program is tested with recorded
+answers of the reader: right ones, which must give the expected list, and wrong ones, which must be refused when a program can
+know it.
+
+**Independent judge**, at the acceptance: an agent that took no part and has not seen the expected orders. It orders the planted
+sequences by itself, and where it differs the sequence is discussed, not dropped. Then it reads one real call with three or
+more requests and says, for each text he got, whether it answered the first one or a direct question, and what was lost.
 
 ## Real use
 
@@ -24,3 +40,5 @@
 | A spoken order without a commit | a call in a supervised session; it is listed open, then accepted | pending, after installation |
 | No order of the list is given again | thirty days of his messages, read by somebody else | pending, after installation |
 | The announcement is held | the supervisor of another project during the observation | pending, after installation |
+| His order is the one that is followed | the judge reads a real call; then `corrected` and `passed_over` for thirty days, counted by somebody who did not make this | pending, after installation |
+| A sentence that the call kept | the first real one that comes out as «not delivered», compared with the call | pending, after installation |
