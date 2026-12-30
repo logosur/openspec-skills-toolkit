@@ -41,7 +41,8 @@ the 10 s of the other supervision hooks would lose the output.
 
 The call is `claude -p` with `--safe-mode --tools "" --strict-mcp-config --no-session-persistence`, a fixed system prompt and
 `--json-schema`. The environment is built from a written list (`HOME`, `PATH`, `LANG`, the folder of the login), not copied, so
-no variable of the session, account or key gets in. The recursion is cut twice: no hook is loaded, and a mark in the
+no variable of the session, account or key gets in; to it are added the mark and `CLAUDE_CODE_DISABLE_ADVISOR_TOOL`, without
+which the call keeps a tool of the server although it says `--tools ""` (probe, `evidence/judge-from-the-app.md`). The recursion is cut twice: no hook is loaded, and a mark in the
 environment makes ours leave. All of it is MT24, with a test. If task 1.3 shows that it cannot log in from the app, the
 design stops there: a service of the user started by `systemd` would be the second way, and it needs its own decision.
 
