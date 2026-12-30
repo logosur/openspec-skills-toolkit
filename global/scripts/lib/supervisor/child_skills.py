@@ -1,8 +1,8 @@
 """The skills every session of a supervised project has to load, and the control that makes it load them.
 
 Why: a session under a supervisor is governed by the supervision skill, whoever opened it. A rule that only says so
-reaches nobody: the session does not know that it has a supervisor. So this module detects it, tells it, and holds its
-work tools until the skills of its role are loaded.
+reaches nobody: the session does not know that it has a supervisor. So this module detects it, tells it, and holds every
+tool that acts until the skills of its role are loaded; reading, loading, asking and stopping are never held.
 
 Who is held, and for what:
   a work session     the role `supervised` of session_roles, or an app record that hangs from the owner of a supervising
@@ -13,8 +13,8 @@ subagent's call (the payload has `agent_id`); a headless run (`headless`); a pro
 
 The list is config `supervision.supervised_session_skills`, minus the names that a session cannot start here (not
 installed, or only for a person): those hold nobody, and the start of a work session and the census say which and why.
-An empty list turns the control off. The question dialog is not a work tool: a questions session can
-always open one, and an open one is never touched.
+An empty list turns the control off. The question dialog is never held: a questions session can always open one, and an
+open one is never touched.
 
 Evidence: <supervisor home>/child-skills/<CLI session id>/
   skill.<name>   that skill was started here (the Skill tool, or `/<name>` typed). One file per skill: two calls of the
@@ -39,10 +39,17 @@ from collections import namedtuple
 
 from . import util
 
-WORK_TOOLS = frozenset({
-    'Bash', 'Monitor', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Agent', 'Task', 'Workflow', 'SendMessage',
-    'mcp__ccd_session__start_session', 'mcp__ccd_session__hand_off_to_session', 'mcp__ccd_session_mgmt__send_message',
-    'mcp__ccd_turn__wrap_up'})
+# The list is turned round (SE1): what only reads or is needed to load, to ask or to stop is written down and short, and
+# every other tool, also one nobody listed, waits for the skill. The matcher of hooks.supervision.json says the same.
+NEVER_HELD = frozenset({
+    # reading
+    'Read', 'Grep', 'Glob', 'LS', 'LSP', 'NotebookRead', 'WebFetch', 'WebSearch', 'BashOutput', 'TaskOutput',
+    'ListMcpResourcesTool', 'ReadMcpResourceTool', 'ListPlugins', 'ListSkills', 'SearchPlugins', 'SearchSkills',
+    # loading, asking (a helper leaves its parent so that its dialog is seen), plan mode, the to-do list, stopping its own
+    'Skill', 'ToolSearch', 'AskUserQuestion', 'mcp__ccd_session_mgmt__detach_session', 'EnterPlanMode', 'ExitPlanMode',
+    'TodoWrite', 'TaskCreate', 'TaskGet', 'TaskList', 'TaskUpdate', 'TaskStop', 'KillShell', 'KillBash'})
+# a connector tool reads when its own name begins with one of these verbs; in doubt it acts
+CONNECTOR_READ = re.compile(r'mcp__.+__(?:get|list|read|search|find|status)(?![a-z])(?:(?!__).)*')
 TERMINAL_TOOL = re.compile(r'mcp__.+__run_in_terminal')
 NO_SKILLS_ENV = 'SUPERVISOR_SELFTEST_NO_SKILLS'   # the self-test switches this control off, as with the titles gate
 MARK = 'SINSKILL'
@@ -247,6 +254,11 @@ def headless():
 
 
 # ---------------------------------------------------------------- who is held, and for what
+
+def holds(tool):
+    """True for a tool that waits for the skills of a session that lacks them."""
+    return isinstance(tool, str) and tool not in NEVER_HELD and not CONNECTOR_READ.fullmatch(tool)
+
 
 def required(cwd=None):
     """The skills of the list that a session working in `cwd` can load."""
@@ -469,7 +481,7 @@ def gate(payload):
         if lock_names():
             record(session, (payload.get('tool_input') or {}).get('skill'))
         return ''
-    if not isinstance(tool, str) or not (tool in WORK_TOOLS or TERMINAL_TOOL.fullmatch(tool)):
+    if not holds(tool):
         return ''
     missing, verdict = pending(payload)
     if not missing:

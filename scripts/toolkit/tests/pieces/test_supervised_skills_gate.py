@@ -25,6 +25,17 @@ WORK = ('Bash', 'Monitor', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Agent'
         'mcp__ccd_session_mgmt__send_message', 'mcp__ccd_turn__wrap_up', 'mcp__terminal__run_in_terminal')
 QUIET = ('Read', 'Grep', 'Glob', 'ToolSearch', 'TaskCreate', 'TaskUpdate', 'TodoWrite', 'WebFetch', 'AskUserQuestion',
          'mcp__ccd_session_mgmt__list_sessions', 'mcp__terminal__read_terminal')
+# what the spec writes down as never held (SE1): reading, loading, asking, plan mode, the to-do list, stopping its own
+NEVER = ('Read', 'Grep', 'Glob', 'LS', 'LSP', 'NotebookRead', 'WebFetch', 'WebSearch', 'BashOutput', 'TaskOutput',
+         'ListMcpResourcesTool', 'ReadMcpResourceTool', 'ListPlugins', 'ListSkills', 'SearchPlugins', 'SearchSkills',
+         'Skill', 'ToolSearch', 'AskUserQuestion', 'EnterPlanMode', 'ExitPlanMode', 'TodoWrite', 'TaskCreate', 'TaskGet',
+         'TaskList', 'TaskUpdate', 'TaskStop', 'KillShell', 'KillBash', 'mcp__ccd_session_mgmt__detach_session')
+CONNECTOR_READS = ('mcp__shop__get_order', 'mcp__shop__list_orders', 'mcp__shop__read_file', 'mcp__shop__search_docs',
+                   'mcp__shop__find', 'mcp__shop__status', 'mcp__shop__getOrder', 'mcp__plugin_a-b_docs__search_docs')
+UNLISTED = ('mcp__Claude_Browser__computer', 'mcp__claude-artifacts__publish_version', 'mcp__scheduled-tasks__create_scheduled_task',
+            'mcp__ccd_session_mgmt__archive_session', 'mcp__shop__delete_order', 'mcp__shop__listing_delete',
+            'mcp__shop__getaway', 'mcp__shop__get__delete', 'mcp__shop__do_read', 'SendUserFile', 'CronCreate',
+            'EnterWorktree', 'Readx', 'NeverHeardOfIt')
 
 
 class SkillsBase(unittest.TestCase):
@@ -176,6 +187,17 @@ class WorkSessionTest(SkillsBase):
         for name in QUIET:
             self.assertIsNone(self.tool(name), name)
 
+    def test_a_tool_nobody_listed_is_held_until_the_skills_are_loaded(self):
+        for name in UNLISTED:
+            self.assertIsNotNone(self.tool(name), name)
+        self.load(*BOTH)
+        for name in UNLISTED:
+            self.assertIsNone(self.tool(name), name)
+
+    def test_what_is_needed_to_get_out_and_what_only_reads_pass(self):
+        for name in NEVER + CONNECTOR_READS:
+            self.assertIsNone(self.tool(name), name)
+
     def test_the_registered_matcher_is_the_list_of_the_code(self):
         with open(REPO_ROOT / 'global/settings/hooks.supervision.json') as fh:
             hooks = json.load(fh)
@@ -183,14 +205,19 @@ class WorkSessionTest(SkillsBase):
                 for event, entries in hooks.items()}
         self.assertEqual({event for event, found in ours.items() if found}, {'PreToolUse', 'UserPromptSubmit'})
         matcher, = ours['PreToolUse']
-        for name in WORK + ('Skill',):
+        for name in WORK + UNLISTED + ('Skill',):
             self.assertRegex(name, matcher)
-        for name in QUIET:
+        for name in QUIET + CONNECTOR_READS + tuple(n for n in NEVER if n != 'Skill'):
             self.assertNotRegex(name, matcher)
-        code = 'from supervisor import child_skills as c; import json; print(json.dumps(sorted(c.WORK_TOOLS)))'
-        listed = json.loads(subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, check=True,
-                                           env=dict(self.env, PYTHONPATH=LIB)).stdout)
-        self.assertEqual(listed, sorted(set(WORK) - {'mcp__terminal__run_in_terminal'}))
+        code = ('from supervisor import child_skills as c; import json, sys; '
+                'print(json.dumps([sorted(c.NEVER_HELD), [c.holds(n) for n in json.loads(sys.argv[1])]]))')
+        names = WORK + UNLISTED + QUIET + CONNECTOR_READS + NEVER
+        listed, held = json.loads(subprocess.run(
+            [sys.executable, '-c', code, json.dumps(names)], capture_output=True, text=True, check=True,
+            env=dict(self.env, PYTHONPATH=LIB)).stdout)
+        self.assertEqual(listed, sorted(NEVER))
+        for name, holds in zip(names, held):          # what the code would hold reaches the hook, and Skill too
+            self.assertEqual(bool(re.search(matcher, name)), holds or name == 'Skill', name)
 
     def test_a_worktree_of_the_project_counts(self):
         tree = os.path.join(self.tmp, 'tree')

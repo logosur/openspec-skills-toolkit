@@ -41,7 +41,7 @@
       ]
     },
     {
-      "matcher": "^(Skill|Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit|Agent|Task|Workflow|SendMessage|mcp__ccd_session__start_session|mcp__ccd_session__hand_off_to_session|mcp__ccd_session_mgmt__send_message|mcp__ccd_turn__wrap_up|mcp__.+__run_in_terminal)$",
+      "matcher": "^(?!(?:Read|Grep|Glob|LS|LSP|NotebookRead|WebFetch|WebSearch|BashOutput|TaskOutput|ListMcpResourcesTool|ReadMcpResourceTool|ListPlugins|ListSkills|SearchPlugins|SearchSkills|ToolSearch|AskUserQuestion|mcp__ccd_session_mgmt__detach_session|EnterPlanMode|ExitPlanMode|TodoWrite|TaskCreate|TaskGet|TaskList|TaskUpdate|TaskStop|KillShell|KillBash)$|mcp__.+__(?:get|list|read|search|find|status)(?![a-z])(?:(?!__).)*$).*$",
       "hooks": [
         {
           "type": "command",

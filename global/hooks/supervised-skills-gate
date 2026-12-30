@@ -7,7 +7,7 @@ opened it. Nothing told it so, and a rule nobody enforces is not followed. The l
 the evidence it keeps are in lib/supervisor/child_skills.py; the Stop and SessionStart sides are in hook.py, behind
 supervisor-stop-gate. Never both for the same event.
 
-PreToolUse: notes a `Skill` call, and denies a work tool while a required skill is missing.
+PreToolUse: notes a `Skill` call, and denies every tool that acts while a required skill is missing.
 UserPromptSubmit: notes a typed `/skill`, and adds what is missing to the prompt.
 
 The second control is lib/supervisor/work_gate.py (config key `session_roles`): it speaks when the first one says
