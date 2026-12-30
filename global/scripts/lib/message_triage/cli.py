@@ -6,6 +6,7 @@
   message-triage reason <id> --why "<text>"     record why there is no version
   message-triage show [<id>]                    the literal words and the version, together
   message-triage status | report                how it is set, and what happened by day
+  message-triage evaluate --set <file>          how often it is right: the measure without which it only watches
   message-triage off | on | mode observe|act    the switch: only his (a typed sentence of his, or his own terminal)
   message-triage purge                          delete its records, his as well
 """
@@ -15,7 +16,7 @@ import json
 import os
 import sys
 
-from . import compare, config, judge, orders, report, source, store, switch, texts, version as versions, votes
+from . import compare, config, evaluate, judge, orders, report, source, store, switch, texts, version as versions, votes
 
 VERSION_SHAPE = ('{"requirements": [{"quote": "<sus palabras>", "requirement": "…", "check": "…"}], '
                  '"not_asked": ["…"], "doubts": [{"quote": "…", "assumed": "…"}], '
@@ -191,6 +192,16 @@ def cmd_report(args, cfg):
     print(report.build())
 
 
+def cmd_evaluate(args, cfg):
+    if not args.set:
+        raise Refused('falta `--set <fichero>`: el set inventado está en el repositorio del toolkit, en '
+                      'scripts/toolkit/tests/fixtures/message_triage/set.json')
+    his = switch.his_terminal(sys.stdin.isatty(), os.environ, switch.ancestors())
+    passed, lines = evaluate.run(cfg, args.set, args.runs, args.real, his, os.getcwd())
+    print('\n'.join(lines))
+    return 0 if passed else 1
+
+
 def parser():
     top = argparse.ArgumentParser(prog='message-triage', description=__doc__,
                                   formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -217,6 +228,10 @@ def parser():
     commands.add_parser('purge')
     commands.add_parser('status')
     commands.add_parser('report')
+    one = commands.add_parser('evaluate')
+    one.add_argument('--set', help='the set of labelled messages and pairs (MT18)')
+    one.add_argument('--runs', type=int, default=evaluate.RUNS, help='fewer than 3 measure nothing')
+    one.add_argument('--real', action='store_true', help='his own messages: only a private result')
     return top
 
 
@@ -229,7 +244,7 @@ def main(argv):
         return 0
     args = parser().parse_args(argv)
     try:
-        globals()['cmd_' + args.command](args, config.load())
+        code = globals()['cmd_' + args.command](args, config.load())
     except Refused as why:
         print(why, file=sys.stderr)
         return 1
@@ -237,4 +252,4 @@ def main(argv):
         store.failed('command', exc)
         print(f'message-triage falló ({type(exc).__name__}); no retiene nada.', file=sys.stderr)
         return 3
-    return 0
+    return code or 0

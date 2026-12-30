@@ -203,7 +203,7 @@ def _judge(name, job):
     """The small model, and the strong one for what skips work or is doubtful."""
     cfg = config.load()
     project, message, data, until = job.get('project'), job['message'], job['data'], job['until']
-    models, out = cfg['models'], {'calls': 0, 'done': False, 'cause': ''}
+    out = {'calls': 0, 'done': False, 'cause': ''}
 
     def publish(done):
         if not config.load()['enabled']:        # switched off meanwhile: nothing is left behind
@@ -223,20 +223,34 @@ def _judge(name, job):
             out.update(cause='too many judges at once', verdict=verdict(message, None, None))
             publish(True)
             return
-        first, cause = ask(cfg, models[0], 'classify', data, until - time.time(), project)
-        out['calls'] += cause not in ('daily bound', 'reserve provider')
-        if first is None:
-            out.update(cause=cause, verdict=verdict(message, None, None))
+
+        def one(model, task, payload):
+            return ask(cfg, model, task, payload, until - time.time(), project)
+
+        def partial(found):
+            out.update(found)
+            return publish(False)
+
+        found = chain(cfg, message, data, one, partial)
+        if found is not None:
+            out.update(found)
             publish(True)
-            return
-        out.update(first=first['kind'], verdict=verdict(message, first, None))
-        if first['kind'] not in ('conversation', 'doubtful') and not first['going_on']:
-            publish(True)
-            return
-        if not publish(False):
-            return
-        second, cause = ask(cfg, models[1], 'classify', data, until - time.time(), project)
-        out['calls'] += cause not in ('daily bound', 'reserve provider')
-        found = verdict(message, first, second or False)
-        out.update(verdict=found, second=second['kind'] if second else '', cause=cause)
-        publish(True)
+
+
+def chain(cfg, message, data, ask_one, partial=None):
+    """The whole judgment of one message: the small model, and the strong one for what skips work or is doubtful.
+    `partial` gets what the first one said before the second is asked, and stops the chain by returning False."""
+    models, out = cfg['models'], {'calls': 0, 'cause': ''}
+    first, cause = ask_one(models[0], 'classify', data)
+    out['calls'] += cause not in ('daily bound', 'reserve provider', 'day count unreadable')
+    if first is None:
+        return dict(out, cause=cause, verdict=verdict(message, None, None))
+    out.update(first=first['kind'], verdict=verdict(message, first, None))
+    if first['kind'] not in ('conversation', 'doubtful') and not first['going_on']:
+        return out
+    if partial and not partial(out):
+        return None
+    second, cause = ask_one(models[1], 'classify', data)
+    out['calls'] += cause not in ('daily bound', 'reserve provider', 'day count unreadable')
+    return dict(out, verdict=verdict(message, first, second or False), second=second['kind'] if second else '',
+                cause=cause)

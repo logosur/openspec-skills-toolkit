@@ -217,7 +217,14 @@ if mode == 'badjson':
 if mode == 'offschema':
     print(json.dumps({'is_error': False, 'structured_output': {'kind': 'maybe'}, 'total_cost_usd': 0.001}))
     sys.exit(0)
-if 'compare' in text.split('\n', 1)[0]:
+by_text = plan.get('by_text') or {}
+if by_text and 'classify' in text.split('\n', 1)[0]:
+    said = json.loads(text.split('\n', 1)[1])['message']
+    plan[model] = next((answer for part, answer in by_text.items() if part in said), None)
+if 'compare_by_text' in plan and 'compare' in text.split('\n', 1)[0]:
+    said = json.loads(text.split('\n', 1)[1])['literal']
+    answer = {'differences': next((found for part, found in plan['compare_by_text'].items() if part in said), [])}
+elif 'compare' in text.split('\n', 1)[0]:
     answer = plan.get('compare_' + model, {'differences': []})
 elif 'settle' in text.split('\n', 1)[0]:
     answer = plan.get('settle', {'differs': False, 'why': ''})
@@ -1576,6 +1583,122 @@ class TakenOut(unittest.TestCase):
         self.assertEqual(sorted(set(first) ^ set(second)), [])
         self.assertEqual([name for name in first if first[name] != second[name]], [])
         self.assertIn('supervision', modules.load('supervision').name)
+
+
+
+class Evaluation(Base):
+    """MT18 and MT19: how often it is right is measured before it may act."""
+
+    def setUp(self):
+        super().setUp()
+        if os.path.exists(self.state('measure.json')):
+            os.remove(self.state('measure.json'))
+
+    def invented(self, **change):
+        def one(n, kind, text, **more):
+            return dict({'id': f'm{n}', 'text': text, 'kind': kind, 'requests': [] if kind == 'conversation' else [text],
+                         'going_on': False, 'tags': [], 'tuning': n % 2 == 0, 'last_answer': '', 'open_work': False},
+                        **more)
+        messages = [one(n, 'conversation', f'talk {n}') for n in range(35)]
+        messages += [one(n, 'direct', f'fix it {n}', tags=['several'] if n < 57 else []) for n in range(35, 85)]
+        messages += [one(n, 'feature', f'build a report {n}', tags=['pasted'] if n < 96 else ['yes']) for n in
+                     range(85, 120)]
+        pairs = [{'id': f'p{n}', 'literal': f'keep {n} {"planted" if n < 20 else "faithful"}', 'planted':
+                  'missing' if n < 20 else None, 'version': {'requirements': [], 'not_asked': [], 'doubts': []}}
+                 for n in range(30)]
+        data = dict({'labelled_by': 'labeller', 'prompt_author': 'author', 'messages': messages, 'pairs': pairs},
+                    **change)
+        path = os.path.join(self.tmp, 'set.json')
+        self.write(path, data)
+        return path
+
+    def plays(self, wrong=None, found=True, **more):
+        def says(kind):
+            return {'kind': kind, 'stretches': [], 'going_on': False}
+        by_text = dict(wrong or {}, talk=says('conversation'), build=says('feature'), **{'fix it': says('direct')})
+        self.write(os.path.join(self.home, 'fake.json'), dict(
+            {'by_text': by_text, 'compare_by_text': {'planted': [
+                {'what': 'missing', 'literal': 'x', 'version': ''}]} if found else {}}, **more))
+
+    def evaluate(self, path, *args):
+        done = self.command('evaluate', '--set', path, *args)
+        return done.returncode, done.stdout + done.stderr
+
+    def measure(self):
+        try:
+            with open(self.state('measure.json')) as fh:
+                return json.load(fh)
+        except FileNotFoundError:
+            return None
+
+    def test_a_set_that_meets_the_bar_in_three_runs_lets_it_act(self):
+        self.settings(enabled=True, mode='act')
+        self.plays()
+        self.assertIn('observe', self.command('status').stdout.split('\n')[1])
+        code, out = self.evaluate(self.invented())
+        self.assertEqual(code, 0, out)
+        self.assertTrue(self.measure()['passed'])
+        self.assertNotIn('Trabaja como observe', self.command('status').stdout)
+
+    def test_the_set_of_the_repository_can_measure(self):
+        sys.path.insert(0, str(GLOBAL / 'scripts/lib'))
+        try:
+            from message_triage import evaluate
+        finally:
+            sys.path.pop(0)
+        with open(REPO_ROOT / 'scripts/toolkit/tests/fixtures/message_triage/set.json', encoding='utf-8') as fh:
+            data = json.load(fh)
+        self.assertEqual(evaluate.missing(data, False), [])
+        for case in data['messages']:
+            for request in case['requests']:
+                self.assertIn(request, case['text'], case['id'])
+
+    def test_fewer_than_three_runs_measure_nothing(self):
+        self.plays()
+        code, out = self.evaluate(self.invented(), '--runs', '1')
+        self.assertEqual(code, 0, out)
+        self.assertIsNone(self.measure())
+
+    def test_one_order_taken_for_talk_fails_and_is_named(self):
+        self.plays(wrong={'fix it 40': {'kind': 'conversation', 'stretches': [], 'going_on': False}})
+        code, out = self.evaluate(self.invented())
+        self.assertEqual(code, 1, out)
+        self.assertIn('m40', out)
+        self.assertIsNone(self.measure())
+
+    def test_a_planted_change_not_seen_fails(self):
+        self.plays(found=False)
+        code, out = self.evaluate(self.invented(), '--runs', '1')
+        self.assertEqual(code, 1, out)
+        self.assertIn('p0', out)
+
+    def test_labels_of_the_author_or_too_few_of_a_kind_are_refused(self):
+        self.plays()
+        for change, said in (({'labelled_by': 'author'}, 'author'), ({'messages': []}, 'conversation'),
+                             ({'pairs': []}, 'pair')):
+            code, out = self.evaluate(self.invented(**change))
+            self.assertEqual(code, 1, out)
+            self.assertIn(said, out)
+        self.assertEqual(self.calls(), [])
+
+    def test_his_real_messages_are_judged_and_stay_in_the_private_state(self):
+        self.plays()
+        path = self.invented(messages=[{'id': 'r1', 'text': 'fix it zorblat', 'kind': 'direct', 'requests': [],
+                                        'going_on': False}], pairs=[])
+        code, out = self.evaluate(path, '--real')
+        self.assertEqual(code, 0, out)
+        self.assertIsNone(self.measure())
+        kept = glob.glob(self.state('evaluation', '*.json'))
+        self.assertEqual(len(kept), 1)
+        self.assertEqual(stat.S_IMODE(os.stat(kept[0]).st_mode) & 0o077, 0)
+
+    def test_it_stops_at_the_bound_of_the_day_and_does_not_pass(self):
+        self.plays(cost=1.5)
+        code, out = self.evaluate(self.invented())
+        self.assertEqual(code, 1, out)
+        self.assertIn('max_usd_per_day', out)
+        self.assertLessEqual(len(self.calls()), 6)
+        self.assertIsNone(self.measure())
 
 
 if __name__ == '__main__':
