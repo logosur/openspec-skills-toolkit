@@ -90,6 +90,8 @@ def build_parser():
     p.add_argument('--exit', required=True, metavar='WAY', help=f'one of {", ".join(fairness.QUEUE_EXITS)}')
     p.add_argument('--run', help='with cloud: the cloud-tests run id the suite was requested under')
     p.add_argument('--reason', help=f'what is done meanwhile, or why it is parked (at least {fairness.MIN_REASON} characters)')
+    p.add_argument('--by', metavar='SESSION', help='with other-work or park: the session that works meanwhile, when it '
+                   'is not the one that launched the job')
     p = add('slot-decision', fairness.cmd_slot_decision, session=True, scoped=True)
     p.add_argument('--job', required=True, metavar='PID_OR_ID', help='the job of this project that holds the slot')
     p.add_argument('--decision', required=True, metavar='WHAT', help=f'one of {", ".join(fairness.DECISIONS)}')

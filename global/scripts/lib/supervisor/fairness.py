@@ -122,10 +122,65 @@ def renew_s(kind):
 
 
 def valid_record(key, kind, job, now=None):
-    """The record of `job` while it holds (`queued_exit_renew_min` / `slot_decision_renew_min`), else None."""
+    """The record of `job` while it holds (`queued_exit_renew_min` / `slot_decision_renew_min`), else None. A way out of
+    the queue holds only while it is true."""
     now = time.time() if now is None else now
     rec = record_of(key, kind, job)
-    return rec if rec and 0 <= now - rec['at'] < renew_s(kind) else None
+    if not rec or not 0 <= now - rec['at'] < renew_s(kind):
+        return None
+    return rec if kind != 'exits' or still_true(key, rec, now) else None
+
+
+def produces(sessions, cwd, now):
+    """True when one of these sessions, or a helper of it, produced something not long ago (R8)."""
+    from . import transcripts
+    from .bounded import progress
+    idle = settings.OTHER_WORK_IDLE_MIN * 60
+    for session in sessions:
+        main, helpers = transcripts.session_files(session, cwd)
+        for path in ([main] if main else []) + helpers:
+            seen = {}
+            if now - util.file_mtime(path) <= idle:
+                progress.thread(seen, path, now)
+            if now - (seen.get('product') or 0) <= idle:
+                return True
+    return False
+
+
+def still_true(key, rec, now):
+    """False once the program no longer sees the way out: the cloud run ended, or nobody works on anything else.
+    Fails open: what cannot be read keeps the record."""
+    from . import waits
+    try:
+        if rec.get('exit') == 'cloud' and rec.get('checkout'):
+            return waits.cloud_run_state(rec.get('run'), rec['checkout'], rec.get('base_key') or key) in ('queued', 'sent')
+        return rec.get('who') is None or produces(rec['who'], rec.get('checkout'), now)
+    except (Exception, SystemExit):
+        return True
+
+
+def launcher_of(job):
+    """The CLI session that launched a queued job (a pid or a detached id), or None."""
+    from . import stalls, waits
+    if not str(job).isdigit():
+        info = util.read_json(os.path.join(waits.detached_root(), str(job), 'job.json'), None)
+        return info.get('session') if isinstance(info, dict) else None
+    machine = stalls.Machine()
+    return next((session for session, pid in machine.cli_pids.items() if int(job) in machine.snap.subtree(pid)), None)
+
+
+def answering(args, job, checkout, now):
+    """The sessions whose other work makes `other-work` or `park` true: the one named with `--by`, or the one that
+    launched the job. Refused when none of them produces anything."""
+    from . import census
+    by = (getattr(args, 'by', None) or '').strip()
+    launcher = None if by else launcher_of(job)
+    who = census.session_aliases(by) if by else [launcher] if launcher else []
+    if not produces(who, checkout, now):
+        util.die(f'--exit {args.exit}: ni la sesión que lanzó el trabajo ni la de --by ha producido otra cosa en los '
+                 f'últimos {settings.OTHER_WORK_IDLE_MIN} min; nombra con --by la sesión que sí trabaja, pásalo a la nube '
+                 'o déjalo en la cola', 2)
+    return who
 
 
 def generation(key, kind, job):
@@ -188,7 +243,8 @@ def queue_block(owner, local, now=None):
                 f'`~/.claude/scripts/supervisor-lock queue-exit --session {local} --job {job} --exit cloud --run <id>` '
                 f'(la suite tiene receta en la nube y ya la pediste), `--exit other-work --reason "<qué sesión o '
                 f'tarea lanzas mientras>"` o `--exit park --reason "<por qué se aparca y quién lo retoma>"` '
-                f'(motivos de al menos {MIN_REASON} caracteres). No toca el orden de la cola.')
+                f'(motivos de al menos {MIN_REASON} caracteres; las dos valen solo mientras la sesión que lanzó el trabajo, '
+                f'o la que nombres con `--by`, produce otra cosa). No toca el orden de la cola.')
     return ''
 
 
@@ -246,6 +302,8 @@ def _check_run(args, project):
     state = waits.cloud_run_state(run, project.get('checkout'), project.get('base_key') or project['key'])
     if state is None:
         util.die(f'--run {run}: cloud-tests has no run with that id for this project (a run of another project does not count, or its ledger cannot be read)', 2)
+    if state not in ('queued', 'sent'):
+        util.die(f'--run {run}: that run is {state}, not queued or sent: it takes nothing off the queue', 2)
     return run
 
 
@@ -275,8 +333,10 @@ def cmd_queue_exit(args):
     if entry is None:
         util.die(f'--job {args.job}: no job of this project waits in the machine queue with that pid or id', 2)
     now = time.time()
+    who = None if args.exit == 'cloud' else answering(args, entry['job'], project.get('checkout'), now)
     write_record(project['key'], 'exits', entry['job'], {
-        'exit': args.exit, 'run': run, 'reason': reason, 'session': owner.get('session_id'), 'at': now})
+        'exit': args.exit, 'run': run, 'reason': reason, 'session': owner.get('session_id'), 'at': now, 'who': who,
+        'checkout': project.get('checkout'), 'base_key': project.get('base_key')})
     until = time.strftime('%H:%M', time.localtime(now + renew_s('exits')))
     print(f'QUEUE-EXIT {args.job} {args.exit} hasta {until}')
     return 0

@@ -21,7 +21,7 @@ import sys
 import time
 from collections import Counter
 
-from . import human_turns, settings, stalls, transcripts, util, waits
+from . import fairness, human_turns, settings, stalls, transcripts, util, waits
 from .bounded import exits, goals, limits, overdue, progress
 from .bounded.goals import alike
 
@@ -466,7 +466,7 @@ def new_record(session, state, task, table, machine, now):
 def observe(task, rec, found, machine, cwd, now):
     """Bring the measures of a live task up to `now`: progress, test time, state, and the view of its limit."""
     snap = machine.snap
-    pids = set().union(set(), *(snap.subtree(pid) for pid, _ in task['commands']))
+    pids = task['pids'] = set().union(set(), *(snap.subtree(pid) for pid, _ in task['commands']))
     seen = rec.setdefault('seen', {})
     paths = progress.writing(pids, snap) | ({task['output']} if task['output'] else set())
     progress.output(seen, paths, now)
@@ -511,6 +511,23 @@ def settle(found, view, now):
     view['due'] = 'due' in mine
 
 
+def parked(state, tasks, task, cwd, now):
+    """True while a queued task waits aside: the session parked it and goes on producing something else, or a way out
+    of the queue recorded for it still holds (R8)."""
+    mine = task['found']['clock']
+    if not task['view']['queued']:
+        mine.pop('parked', None)
+        return False
+    since = mine.get('parked')
+    if since is not None:
+        if now - since < settings.QUEUED_EXIT_RENEW_MIN * 60 and other_product(state, tasks, task, now):
+            return True
+        del mine['parked']
+    key = goals.key_of(cwd)
+    return any(fairness.valid_record(key, 'exits', job, now)
+               for job in list(task.get('jobs') or []) + [str(p) for p in task['pids']])
+
+
 def look(session, cwd, state, table, now, machine):
     """The live tasks of a session, each with its record, the ledger entry of its goal and the view of its limit.
     What left the list is recorded as ended."""
@@ -534,7 +551,10 @@ def look(session, cwd, state, table, now, machine):
         if found['case']:
             goals.close(found, 'alive-again', session, now)
         task['view'] = observe(task, task['rec'], found, machine, cwd, now)
-        settle(found, task['view'], now)
+    for task in tasks:                       # after all of them: parking looks at what the others produced
+        if parked(state, tasks, task, cwd, now):
+            task['view'].update(past=False, due=False, inner=[])
+        settle(task['found'], task['view'], now)
     goals.prune(table, now)
     mark(session, table, tasks)
     return tasks

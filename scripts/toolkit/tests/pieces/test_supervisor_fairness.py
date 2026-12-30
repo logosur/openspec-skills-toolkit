@@ -209,6 +209,17 @@ class QueueStallTest(QueueBase):
         self.assertEqual(len(out[1]), 1)
 
 
+def works_on_something(case, session='cli-a'):
+    """A transcript in which `session` has just written a file: other work that somebody does."""
+    stamp = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime())
+    records = [{'type': 'assistant', 'timestamp': stamp, 'message': {'role': 'assistant', 'content': [
+                    {'type': 'tool_use', 'id': 't1', 'name': 'Write', 'input': {'file_path': '/x/a.md', 'content': 'a'}}]}},
+               {'type': 'user', 'timestamp': stamp, 'message': {'role': 'user', 'content': [
+                    {'type': 'tool_result', 'tool_use_id': 't1', 'content': 'ok'}]}}]
+    case.write(os.path.join(case.home, '.claude', 'projects', 'demo', f'{session}.jsonl'),
+               ''.join(json.dumps(r) + '\n' for r in records))
+
+
 class QueueExitCommandTest(FakeHeavyMixin, SignalBase):
     def setUp(self):
         super().setUp()
@@ -240,9 +251,12 @@ class QueueExitCommandTest(FakeHeavyMixin, SignalBase):
 
     def test_cloud_with_a_run_and_the_other_ways(self):
         self.set_cloud({'run-1': 'queued'}, key=self.key)
+        works_on_something(self)
         for args in (('--exit', 'cloud', '--run', 'run-1'),
-                     ('--exit', 'other-work', '--reason', 'launching the child that reviews the other branch'),
-                     ('--exit', 'park', '--reason', 'parked until the holder ends; the same session retakes it')):
+                     ('--exit', 'other-work', '--by', 'cli-a', '--reason',
+                      'launching the child that reviews the other branch'),
+                     ('--exit', 'park', '--by', 'cli-a', '--reason',
+                      'parked until the holder ends; the same session retakes it')):
             with self.subTest(args=args):
                 r = self.exit_(*args)
                 self.assertEqual(r.returncode, 0, r.stderr)
@@ -277,8 +291,9 @@ class QueueGateTest(FakeHeavyMixin, GateBase):
         self.assertIn('park', reason)
 
     def test_recorded(self):
+        works_on_something(self)
         r = self.cli_run('queue-exit', '--dir', self.repo_dir, '--session', 'local_sup', '--job', '7', '--exit',
-                         'other-work', '--reason', 'launching the child that reviews the other branch')
+                         'other-work', '--by', 'cli-a', '--reason', 'launching the child that reviews the other branch')
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.stop('cli-sup'), '')
 
