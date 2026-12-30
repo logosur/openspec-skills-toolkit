@@ -185,10 +185,19 @@ def wait(name, until):
 
 
 def run(name):
-    """The judge process: the small model, and the strong one for what skips work or is doubtful."""
+    """The judge process. The job holds his words, so it does not outlive the judge, however it ends."""
     job = store.read_json(job_path(name))
     if not job:
         return
+    try:
+        _judge(name, job)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(job_path(name))
+
+
+def _judge(name, job):
+    """The small model, and the strong one for what skips work or is doubtful."""
     cfg = config.load()
     project, message, data, until = job.get('project'), job['message'], job['data'], job['until']
     models, out = cfg['models'], {'calls': 0, 'done': False, 'cause': ''}
@@ -228,5 +237,3 @@ def run(name):
         found = verdict(message, first, second or False)
         out.update(verdict=found, second=second['kind'] if second else '', cause=cause)
         publish(True)
-    with contextlib.suppress(FileNotFoundError):
-        os.remove(job_path(name))

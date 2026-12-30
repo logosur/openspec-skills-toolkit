@@ -185,6 +185,10 @@ def build(target: Path, mods: list[Module], ov: Override) -> Plan:
     settings = settings_merge.read(target / 'settings.json')
     hook_result = settings_merge.preview(settings, records)
     to_add = hook_result['add']
+    # a module left out: the entries the installer added for its hooks go with their files
+    hook_result['gone'] = settings_merge.orphaned(settings, previous.get('hooks_added', []),
+                                                  [target / a.dest for a in actions if a.kind == 'remove'])
+    hook_result['drop'] = hook_result['drop'] + hook_result['gone']
     layers = [settings_layer.load_layer(path) for m in mods for path in m.settings] + [ov.settings]
     settings_changes = settings_layer.plan(settings, settings_layer.combine(layers))
     notes = [n for m in mods for n in m.notes]

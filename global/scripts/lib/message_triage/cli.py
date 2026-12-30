@@ -5,13 +5,17 @@
   message-triage brief <id> [--agents 3..5]    the fixed text for the agents that vote on an order
   message-triage reason <id> --why "<text>"     record why there is no version
   message-triage show [<id>]                    the literal words and the version, together
+  message-triage status | report                how it is set, and what happened by day
+  message-triage off | on | mode observe|act    the switch: only his (a typed sentence of his, or his own terminal)
+  message-triage purge                          delete its records, his as well
 """
 import argparse
+import datetime
 import json
 import os
 import sys
 
-from . import compare, config, judge, orders, source, store, texts, version as versions, votes
+from . import compare, config, judge, orders, report, source, store, switch, texts, version as versions, votes
 
 VERSION_SHAPE = ('{"requirements": [{"quote": "<sus palabras>", "requirement": "…", "check": "…"}], '
                  '"not_asked": ["…"], "doubts": [{"quote": "…", "assumed": "…"}], '
@@ -113,6 +117,74 @@ def cmd_show(args, cfg):
             print(f'Razón: {one["reason"]}')
 
 
+def ordered(action, args):
+    """His words for this action, or '' from a terminal of his. Raises Refused (MT25)."""
+    if switch.his_terminal(sys.stdin.isatty(), os.environ, switch.ancestors()):
+        return ''
+    sid = args.session or os.environ.get('CLAUDE_CODE_SESSION_ID', '')
+    transcript = None
+    if sid:
+        transcript = (store.read_session(sid) or {}).get('transcript')
+        if not transcript:
+            from supervisor import transcripts
+            transcript = transcripts.session_files(sid, os.getcwd())[0]
+    words = switch.typed_order(transcript, action)
+    if not words:
+        store.event('refused switch', action=action)
+        raise Refused(f'`{action}` solo lo ordena él: en su terminal, o con una frase escrita por él en esta sesión en los '
+                      f'últimos 20 minutos que nombre message-triage y esa acción.')
+    return words
+
+
+def cmd_off(args, cfg):
+    words = ordered('off', args)
+    switch.put('enabled', False)
+    switch.note('off', words)
+    print('message-triage apagado: desde el siguiente evento no juzga, no dice ni retiene nada.')
+
+
+def cmd_on(args, cfg):
+    words = ordered('on', args)
+    switch.put('enabled', True)
+    switch.note('on', words)
+    print('message-triage encendido.')
+
+
+def cmd_mode(args, cfg):
+    words = ordered(f'mode {args.value}', args)
+    switch.put('mode', args.value)
+    switch.note(f'mode {args.value}', words)
+    print(f'Modo: {args.value}.')
+
+
+def cmd_purge(args, cfg):
+    ordered('purge', args)
+    switch.purge()
+    print('Registros de message-triage borrados. Queda apagado aquí hasta `message-triage on` o el siguiente install.')
+
+
+def cmd_status(args, cfg):
+    acting_mode = config.effective_mode(cfg)
+    print(f'message-triage: {"encendido" if cfg["enabled"] else "apagado"}, modo {cfg["mode"]}')
+    if cfg['mode'] == 'act' and acting_mode != 'act':
+        print('Trabaja como observe: estos modelos y textos no tienen una medida que haya pasado el listón '
+              '(`message-triage evaluate`).')
+    spent = store.day()
+    print(f'Hoy: {spent.get("calls", 0)} llamadas, {spent.get("cost", 0):.4f} USD de {cfg["max_usd_per_day"]}.')
+    changed = switch.last()
+    if changed:
+        when = datetime.datetime.fromtimestamp(changed['at']).strftime('%Y-%m-%d %H:%M')
+        print(f'Último cambio del interruptor: {changed["action"]}, {when}, por: {changed["by"]}')
+    if config.past_review(cfg):
+        print(f'Pasó la fecha de revisión ({cfg["review_after"]}): toca probar sin él, con `message-triage off`.')
+
+
+def cmd_report(args, cfg):
+    if config.past_review(cfg):
+        print(f'Pasó la fecha de revisión ({cfg["review_after"]}): toca probar sin él, con `message-triage off`.')
+    print(report.build())
+
+
 def parser():
     top = argparse.ArgumentParser(prog='message-triage', description=__doc__,
                                   formatter_class=argparse.RawDescriptionHelpFormatter)
@@ -132,6 +204,13 @@ def parser():
     one.add_argument('--why', required=True)
     one = commands.add_parser('show')
     one.add_argument('id', nargs='?')
+    commands.add_parser('off')
+    commands.add_parser('on')
+    one = commands.add_parser('mode')
+    one.add_argument('value', choices=config.MODES)
+    commands.add_parser('purge')
+    commands.add_parser('status')
+    commands.add_parser('report')
     return top
 
 

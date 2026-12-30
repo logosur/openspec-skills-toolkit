@@ -32,6 +32,7 @@ def folder(*parts):
             os.makedirs(path, mode=0o700)
         except FileExistsError:
             pass
+    os.chmod(root(), 0o700)
     return path
 
 

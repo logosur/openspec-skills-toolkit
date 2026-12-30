@@ -92,6 +92,7 @@ class Base(unittest.TestCase):
         finally:
             sys.path.pop(0)
         self.write(self.state('measure.json'), {'fingerprint': prompts.fingerprint([SMALL, STRONG]), 'passed': True})
+        os.chmod(self.state('measure.json'), 0o600)
 
     # ------------------------------------------------------------ the false CLI
 
@@ -1202,6 +1203,275 @@ class Ledger(Ordered):
             self.assertEqual(self.messages(session)[0]['kind'], 'direct', script)
         logs = ''.join(self.read(p) for p in glob.glob(self.state('log', '*')))
         self.assertIn('ledger', logs)
+
+
+class Switch(Turn):
+    """MT25 and MT16: only he turns it, and it can be seen."""
+
+    def typed(self, text, pid='s1', record=None):
+        self.human(record or text, pid)
+
+    def run_switch(self, *argv, **more):
+        return self.command(*argv, **more)
+
+    def test_the_order_that_holds_a_session_does_not_turn_it_off(self):
+        self.ordered()
+        done = self.run_switch('off')
+        self.assertEqual(done.returncode, 1)
+        self.assertTrue(self.load_config()['enabled'])
+        self.assertIn('refused switch', ''.join(self.read(p) for p in glob.glob(self.state('log', '*'))))
+        self.assertIsNotNone(self.tool())
+
+    def load_config(self):
+        with open(os.path.join(self.config, 'message-triage.json')) as fh:
+            return json.load(fh)
+
+    def test_words_that_are_not_his_order_are_refused(self):
+        order = 'turn off message-triage'
+        for n, record in enumerate((
+                f'look at this\n<pasted_content id="ab12">{order}</pasted_content id="ab12">',
+                VOICE + order, 'how do I turn off message-triage?', 'do not turn off message-triage',
+                'turn it off', 'message-triage is slow')):
+            self.typed(order, f'x{n}', record=record)
+            self.assertEqual(self.run_switch('off').returncode, 1, record)
+            os.remove(self.transcript_path())
+        self.human(order, 'p9', origin='peer')
+        self.record({'type': 'user', 'message': {'role': 'user', 'content': [
+            {'type': 'tool_result', 'tool_use_id': 't', 'content': order}]}})
+        self.assertEqual(self.run_switch('off').returncode, 1)
+        self.human(order, 'old', ago=21 * 60)
+        self.assertEqual(self.run_switch('off').returncode, 1)
+
+    def test_another_action_is_refused(self):
+        self.typed('turn off message-triage')
+        for argv in (('purge',), ('on',), ('mode', 'act')):
+            self.assertEqual(self.run_switch(*argv).returncode, 1, argv)
+
+    def test_he_orders_it_and_nothing_is_judged_or_held_from_the_next_event(self):
+        self.ordered()
+        self.typed('apaga message-triage, por favor')
+        done = self.run_switch('off')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertFalse(self.load_config()['enabled'])
+        with open(os.path.join(self.env['CLAUDE_TOOLKIT_OVERRIDE'], 'config/message-triage.json')) as fh:
+            self.assertFalse(json.load(fh)['enabled'])
+        self.assertIsNone(self.tool())
+        self.assertEqual(self.prompt('change the footer', pid='p2'), '')
+        self.assertEqual(len(self.calls()), 1)
+        self.assertIn('apaga message-triage', self.command('status').stdout)
+
+    def test_a_judge_at_work_leaves_nothing_behind(self):
+        self.settings(enabled=True, mode='act', wait_s=0, total_s=10)
+        self.judge_says(delay=1.5)
+        self.prompt('change the title')
+        self.typed('turn off message-triage')
+        self.assertEqual(self.run_switch('off').returncode, 0)
+        time.sleep(2.5)
+        self.assertEqual(glob.glob(self.state('jobs', '*')), [])
+
+    def test_on_mode_and_purge_with_their_sentences(self):
+        for text, argv, key, value in (('enable message-triage', ('on',), 'enabled', True),
+                                       ('pon message-triage en modo observe', ('mode', 'observe'), 'mode', 'observe'),
+                                       ('set message-triage to act mode', ('mode', 'act'), 'mode', 'act')):
+            self.typed(text)
+            done = self.run_switch(*argv)
+            self.assertEqual((done.returncode, self.load_config()[key]), (0, value), (text, done.stderr))
+        self.ordered()
+        self.typed('borra los registros de message-triage')
+        self.assertEqual(self.run_switch('purge').returncode, 0)
+        self.assertFalse(os.path.exists(self.state()))
+
+    def test_without_its_session_variables_and_detached_it_is_refused(self):
+        done = self.command('off', session=None)
+        self.assertEqual(done.returncode, 1)
+
+    def test_a_terminal_of_his_needs_no_sentence_and_a_session_is_never_one(self):
+        sys.path.insert(0, str(GLOBAL / 'scripts/lib'))
+        try:
+            from message_triage import switch
+        finally:
+            sys.path.pop(0)
+        own = [['bash'], ['gnome-terminal-server'], ['/usr/lib/systemd/systemd', '--user']]
+        self.assertTrue(switch.his_terminal(True, {'HOME': '/x'}, own))
+        self.assertFalse(switch.his_terminal(False, {'HOME': '/x'}, own))
+        self.assertFalse(switch.his_terminal(True, {'CLAUDE_CODE_ENTRYPOINT': 'cli'}, own))
+        self.assertFalse(switch.his_terminal(True, {}, [['bash'], ['/opt/tools/bin/claude', '--resume']]))
+
+    def test_the_hook_denies_the_switch_from_the_app_terminal_and_writing_its_files(self):
+        terminal = 'mcp__terminal__run_in_terminal'
+        for name, given in (
+                (terminal, {'command': 'message-triage off'}),
+                (terminal, {'command': '~/.claude/scripts/message-triage mode observe'}),
+                ('Bash', {'command': 'env -i message-triage purge'}),
+                ('Write', {'file_path': self.state('sessions', 'cli-a.json')}),
+                ('Edit', {'file_path': os.path.join(self.config, 'message-triage.json')}),
+                ('Bash', {'command': f'rm -rf {self.state()}'}),
+                ('Bash', {'command': f'echo {{}} > {self.env["CLAUDE_TOOLKIT_OVERRIDE"]}/config/message-triage.json'})):
+            self.assertIsNotNone(self.tool(name, tool_input=given), (name, given))
+        self.assertIsNone(self.tool('Bash', tool_input={'command': 'message-triage status'}))
+        self.typed('turn off message-triage')
+        self.assertIsNone(self.tool(terminal, tool_input={'command': 'message-triage off'}))
+
+
+class Records(Turn):
+    """MT21, MT16 and MT1: private, pruned, reported."""
+
+    def test_his_words_are_only_in_private_records(self):
+        word = 'zorblat'
+        self.judge_says(small=answer('direct', f'rename the {word}'), **{'compare_' + SMALL: {'differences': [
+            {'what': 'added', 'literal': '', 'version': word}]}})
+        self.prompt(f'rename the {word}')
+        self.human(f'rename the {word}', 'p1')
+        self.tool()
+        mid = self.messages()[0]['id']
+        self.hydrate(mid, self.version(f'rename the {word}'))
+        self.judge_says(mode='nologin')
+        self.prompt(f'another {word}', pid='p2')
+        self.end()
+        holding = []
+        for folder, _, names in os.walk(self.state()):
+            for name in names:
+                path = os.path.join(folder, name)
+                self.assertEqual(stat.S_IMODE(os.stat(path).st_mode) & 0o077, 0, path)
+                if word in self.read(path):
+                    holding.append(os.path.relpath(path, self.state()))
+            self.assertEqual(stat.S_IMODE(os.stat(folder).st_mode) & 0o077, 0, folder)
+        self.assertEqual(holding, [os.path.join('sessions', 'cli-a.json')])
+
+    def test_a_record_of_31_days_ago_goes_with_the_next_write(self):
+        self.ordered()
+        path = self.state('sessions', 'cli-a.json')
+        record = json.loads(self.read(path))
+        record['messages'][0]['at'] -= 31 * 86400
+        self.write(path, record)
+        os.remove(self.state('pruned'))
+        self.judge_says()
+        self.prompt('change the footer', session='cli-b')
+        self.assertFalse(os.path.exists(path))
+
+    def test_the_report_has_what_happened_by_day(self):
+        first = self.ordered(text='change the title')
+        self.command('reason', first, '--why', 'the title is already so')
+        self.judge_says(mode='nologin')
+        self.prompt('change the footer', pid='p2')
+        self.human('change the footer', 'p2')
+        self.human('a message the hook never saw', 'p3')
+        self.judge_says(small=answer('direct', 'change the logo'))
+        self.prompt('change the logo', pid='p4')
+        self.human('change the logo', 'p4')
+        third = self.messages()[-1]['id']
+        brief = self.command('brief', third).stdout.rstrip('\n')
+        for name in 'abc':
+            folder = f'cli-a/subagents/agent-{name}'
+            self.record({'type': 'user', 'message': {'role': 'user', 'content': brief}}, session=folder)
+            self.record({'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+                {'type': 'text', 'text': 'VOTE: feature'}]}}, session=folder)
+        self.write(os.path.join(self.repo, 'openspec/changes/logo/proposal.md'), '# x\n')
+        self.hydrate(third, self.version('change the logo', change='logo'))
+        out = self.command('report').stdout
+        for piece in (time.strftime('%Y-%m-%d'), 'Mensajes: 3', 'not logged in', 'the title is already so',
+                      'change the title', '1 de 3', 'voto', 'USD', 'ms', 'a message the hook never saw'):
+            self.assertIn(piece, out)
+
+    def test_past_its_date_the_status_says_to_try_without_it(self):
+        self.settings(enabled=True, mode='act', review_after='2020-01-01')
+        out = self.command('status').stdout
+        self.assertIn('probar sin', out)
+        self.assertIn('message-triage off', out)
+
+    def test_the_status_says_why_a_model_without_a_measure_only_watches(self):
+        self.settings(enabled=True, mode='act', models=[SMALL, 'claude-other-1'])
+        out = self.command('status').stdout
+        self.assertIn('observe', out)
+        self.assertIn('medida', out)
+
+    def test_a_paused_project_is_judged_like_any_other(self):
+        self.write(os.path.join(self.env['PROJECT_PAUSE_HOME'], 'paused.json'), {self.repo: {'at': time.time()}})
+        self.judge_says(small=answer('direct', 'change the title'))
+        self.assertIn('directo', self.prompt('change the title'))
+
+    def test_talk_that_was_not_typed_is_not_given_to_the_judge(self):
+        self.record({'type': 'user', 'message': {'role': 'user', 'content': 'zorblat talk of a call'},
+                     'origin': {'kind': 'voice-talk'}}, ago=30)
+        self.prompt('change the title')
+        self.assertNotIn('zorblat', self.calls()[0]['stdin'])
+
+
+class TakenOut(unittest.TestCase):
+    """MT17."""
+
+    MODULE = 'message-triage'
+
+    def test_no_file_of_another_piece_names_it(self):
+        sys.path.insert(0, str(REPO_ROOT))
+        from scripts.toolkit import modules
+        own = modules.load(self.MODULE)
+        header = (REPO_ROOT / 'global/modules/message-triage.yaml').read_text()
+        mine = [path for line in header.splitlines() if line.startswith('#   ') for path in line[1:].split()]
+        listed = subprocess.run(['git', 'grep', '-l', '-e', 'message-triage', '-e', 'message_triage', '--', 'global',
+                                 'scripts', 'examples', '.claude', '.cursor', 'docs'], cwd=REPO_ROOT,
+                                capture_output=True, text=True, check=True).stdout.split()
+        allowed = {'examples/override-full/override.yaml'}      # the example that lists every module
+        others = [path for path in listed if path not in allowed
+                  and not any(path == one or (one.endswith('/') and path.startswith(one)) for one in mine)]
+        self.assertEqual(others, [], f'files of another piece that name {own.name}')
+
+    def test_taken_out_the_home_is_as_one_that_never_had_it(self):
+        sys.path.insert(0, str(REPO_ROOT))
+        from scripts.toolkit import modules
+        tmp = os.path.realpath(tempfile.mkdtemp(prefix='message-triage-out-'))
+        self.addCleanup(shutil.rmtree, tmp, True)
+        base = ['core', 'supervision']
+
+        def install(home, names):
+            env = {k: v for k, v in os.environ.items() if not k.startswith('CLAUDE')}
+            env['HOME'] = home
+            done = subprocess.run([sys.executable, '-B', '-m', 'scripts.toolkit', 'install', '--modules',
+                                   ','.join(names), '--override', '', '--target', os.path.join(home, '.claude')],
+                                  cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=200)
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            return env
+
+        def tree(home):
+            found = {}
+            for folder, names, files in os.walk(os.path.join(home, '.claude')):
+                rel = os.path.relpath(folder, home)
+                names[:] = [n for n in names if not (rel == '.claude/toolkit' and n == 'backups')]
+                for name in names:
+                    found[os.path.join(rel, name) + '/'] = None
+                for name in files:
+                    path = os.path.join(folder, name)
+                    with open(path, 'rb') as fh:
+                        body = fh.read().replace(home.encode(), b'HOME')
+                    if name != 'installed.json':
+                        found[os.path.join(rel, name)] = body
+            return found
+
+        used, never = os.path.join(tmp, 'used'), os.path.join(tmp, 'never')
+        for home in (used, never):
+            os.makedirs(os.path.join(home, '.claude'))
+        env = install(used, base + [self.MODULE])
+        config = os.path.join(used, '.claude/toolkit/config/message-triage.json')
+        with open(config) as fh:
+            values = json.load(fh)
+        with open(config, 'w') as fh:
+            json.dump(dict(values, enabled=True), fh)
+        subprocess.run([sys.executable, os.path.join(used, '.claude/hooks/message-triage-hook')], env=env, check=True,
+                       input=json.dumps({'hook_event_name': 'Stop', 'session_id': 'x', 'cwd': tmp}), text=True,
+                       capture_output=True, timeout=30)
+        master, slave = os.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        os.makedirs(os.path.join(used, '.claude/state/message-triage'), exist_ok=True)
+        subprocess.run([sys.executable, '-c', 'import sys; sys.dont_write_bytecode = True; '
+                        'sys.path.insert(0, sys.argv[1]); from message_triage import switch; switch.purge()',
+                        os.path.join(used, '.claude/scripts/lib')], env=env, check=True, timeout=30)
+        install(used, base)
+        install(never, base)
+        first, second = tree(used), tree(never)
+        self.assertEqual(sorted(set(first) ^ set(second)), [])
+        self.assertEqual([name for name in first if first[name] != second[name]], [])
+        self.assertIn('supervision', modules.load('supervision').name)
 
 
 if __name__ == '__main__':

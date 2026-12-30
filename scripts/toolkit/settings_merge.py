@@ -121,6 +121,18 @@ def remove(settings: dict, keys: list[tuple[str, str, str]]) -> tuple[dict, int]
     return settings, removed
 
 
+def orphaned(settings: dict, keys: list, files: list) -> list[tuple[str, str, str]]:
+    """(event, command, matcher) of the entries in KEYS (the ones the installer added) that are still live and run one of
+    FILES, which this install removes: without this they would keep running a file that is not there."""
+    gone = {normalise(str(f)) for f in files}
+    live = set(identities(settings.get('hooks') or {}))
+    out = []
+    for event, matcher, command in (tuple(k) for k in keys):
+        if (event, matcher or '', command) in live and gone.intersection(command.split()):
+            out.append((event, command, matcher or ''))
+    return out
+
+
 def dumps(settings: dict) -> bytes:
     return (json.dumps(settings, indent=2, ensure_ascii=False) + '\n').encode('utf-8')
 

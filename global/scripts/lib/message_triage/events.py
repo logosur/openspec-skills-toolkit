@@ -1,4 +1,5 @@
 """What each event of the hook does. It returns the JSON to print, or None."""
+import os
 import time
 from types import SimpleNamespace
 
@@ -129,7 +130,44 @@ def wait_for(sid, messages):
             judge.wait(f'{sid}.{message["id"]}', message['until'])
 
 
+def guard(payload):
+    """The back doors of the switch (MT25): the reason to deny, or None. Only calls that name the piece are looked at."""
+    given = payload.get('tool_input')
+    tool = payload.get('tool_name') or ''
+    if not isinstance(given, dict) or 'message-triage' not in str(given):
+        return None
+    from . import switch
+    command = acting.shell_command(tool, given)
+    if command is not None:
+        for found in switch.COMMANDS.finditer(command):
+            action = found.group(1)
+            if action == 'mode':
+                value = command[found.end():].split()
+                action = f'mode {value[0]}' if value and value[0] in config.MODES else 'mode act'
+            if not switch.typed_order(payload.get('transcript_path'), action):
+                store.event('refused switch', action=action)
+                return f'{texts.HEAD} `{action}` solo lo ordena él, con una frase escrita que lo nombre.'
+        from supervisor import shell_writes
+        paths = shell_writes.changes(command, payload.get('cwd')).paths
+    else:
+        paths = [given.get(acting.FILE_TOOLS.get(tool, ''))]
+    kept = [os.path.realpath(one) for one in switch.protected()]
+    for path in paths:
+        if isinstance(path, str) and any(acting.inside(os.path.realpath(path), one) for one in kept):
+            store.event('refused switch', action='write')
+            return f'{texts.HEAD} los registros y el interruptor de message-triage no se escriben de otra forma.'
+    return None
+
+
+def denial(reason):
+    return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
+                                   'permissionDecisionReason': reason}}
+
+
 def on_tool(payload, cfg):
+    refused = guard(payload)
+    if refused:
+        return denial(refused)
     sid = payload.get('session_id')
     seen = store.read_session(sid) if sid else None
     if not seen or not (product.candidates(seen) or any(orders.waiting(one) or one['sender'] == 'pending'
@@ -172,8 +210,7 @@ def on_tool(payload, cfg):
     if not held:
         return context_of('PreToolUse', notes)
     reason = texts.denied(held, [drop.paths(scratch, sid, one['id']) for one in held[:3]], wrong)
-    return {'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
-                                   'permissionDecisionReason': '\n'.join(notes + [reason])}}
+    return denial('\n'.join(notes + [reason]))
 
 
 def on_stop(payload, cfg):

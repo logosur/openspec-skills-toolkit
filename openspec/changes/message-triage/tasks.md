@@ -39,13 +39,16 @@ happen, or with a throwaway session, a throwaway hook and invented text. Only sh
       Set both when `order-ledger` and `feature-or-fix-by-vote` exist.
 - [x] 2.4 MT7, MT8, MT9, MT12: versions refused and accepted, comparison, no model at all
 - [x] 2.5 MT10, MT11, MT13, MT28: denied each time until a version or a reason, subagents, end held once, merge, push and deploy, middle of a turn, supervisor, everything broken at once
-- [ ] 2.6 MT16, MT17, MT20, MT21, MT25: off, observe, who turns it, taken out against a home that never had it, bounds, words in logs
+- [x] 2.6 MT16, MT17, MT20, MT21, MT25: off, observe, who turns it, taken out against a home that never had it, bounds, words in logs
+      Found: D14 said that `install` without the module removes its hook entries. The installer removed the files and left the
+      entries, which then run a file that is not there. It now removes the entries it had added for the files it removes, and
+      the folders left empty. `purge` also takes back what the switch wrote (installed configuration, `enabled` and `mode`).
 
 ## 3. The piece
 
 - [x] 3.1 Module, configuration (`enabled: false`), settings fragment with its own time limits, and contract; the header of the
       module lists its files (D1, D2, D14)
-- [ ] 3.2 Library: whose message it is, private records, bounds, detached call (D2, D12, D13, D15). *Check: 2.1, 2.6*
+- [x] 3.2 Library: whose message it is, private records, bounds, detached call (D2, D12, D13, D15). *Check: 2.1, 2.6*
 - [x] 3.3 Judge: prompt, schema, second model, context (D3, D11). *Check: 2.2*
 - [ ] 3.4 Command: `status`, `hydrate`, `show`, `answered`, `reason`, `brief`, `report`, `off`, `on`, `mode`, `purge`, `evaluate` (D4 to D7,
       D14). *Check: 2.3, 2.4, 2.6*

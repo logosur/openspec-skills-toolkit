@@ -80,6 +80,11 @@ def install(plan: Plan, toolkit_version: str) -> dict:
         elif action.kind == 'remove':
             if path.is_file():
                 path.unlink()
+                # a module left out leaves no folder of its own behind, as uninstall does
+                for cache in _compiled_caches(path):
+                    cache.unlink()
+                _prune_empty(path.parent / '__pycache__', target)
+                _prune_empty(path.parent, target)
     settings_path = target / 'settings.json'
     hooks_added = list(previous.get('hooks_added', []))
     if plan.hooks_to_add or plan.hooks_changed() or plan.settings_changes:
@@ -91,7 +96,12 @@ def install(plan: Plan, toolkit_version: str) -> dict:
             originals['settings.json'] = str(bpath.relative_to(target))
         elif not settings_path.exists():
             originals.setdefault('settings.json', None)
-        hooks_added = settings_merge.keys_after(hooks_added, settings_merge.reconcile(settings, plan.hook_records))
+        changed = settings_merge.reconcile(settings, plan.hook_records)
+        gone = plan.hook_result.get('gone', [])
+        if gone:
+            settings, _ = settings_merge.remove(settings, [(event, matcher, cmd) for event, cmd, matcher in gone])
+            changed['drop'] += gone
+        hooks_added = settings_merge.keys_after(hooks_added, changed)
         settings_layer.apply(settings, plan.settings_changes)
         write_atomic(settings_path, settings_merge.dumps(settings), 0o600 if not settings_path.exists() else None)
     manifest = {
