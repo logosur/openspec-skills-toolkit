@@ -145,10 +145,10 @@ Legend: **PENDING** (FACT, not in the spec yet) | **HYDRATED** | **ALREADY** | *
 | Metric | Count |
 |--------|------:|
 | FACT pending hydrate (`/mejora-tarea`) | 0 |
-| HYDRATED (spec OK; `/aplica-tarea` only) | 18 |
+| HYDRATED (spec OK; `/aplica-tarea` only) | 33 |
 | Non-blocking (INFERENCE / REJECTED / ALREADY / UNKNOWN) | 8 |
 
-Pending by severity: must 3, should 8, low 4. All the FACT rows: must 12, should 15, low 6.
+Pending by severity: none. All the FACT rows: must 12, should 15, low 6.
 
 Gaps pending (mejora + apply): 0
 
