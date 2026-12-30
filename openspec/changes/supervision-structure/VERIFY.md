@@ -40,7 +40,7 @@
 | V-18 | The post is held while either was heard | contract: at rest, former supervisor, no record; change of account, with a questions session after 30 hours on guard | 8 | pending |
 | V-19 | A live watcher does not hide a supervisor that stopped | contract: cut by an error, waiting for a person, at rest, watcher heard ten minutes ago, watcher dead; in both checks | 8 | pending |
 | V-20 | The fixes cannot be undone unnoticed | undoings by hand (guard, save before printing, muting, sign of life), each with the test that turned red | 5 | done for three: with the guard removed `FailureTest` turned red (`test_a_call_to_exit_is_one_more_failure_also_on_guard`), saving before printing `ToldTest` and `NotPrintedTest` (`test_a_line_that_nobody_reads_is_not_told_and_comes_again`), muting at the start `StandingTest` (`test_each_of_the_five_is_told_though_it_was_there_before_the_wait`); the sign of life goes with task 8 |
-| V-21 | Nothing earlier breaks | pins, self-test, `skill-lint`, `behavior_check`, `validate-toolkit`, `privacy-check` | 2 to 5 | pending |
+| V-21 | Nothing earlier breaks | pins, self-test, `skill-lint`, `behavior_check`, `validate-toolkit`, `privacy-check` | 2 to 5 | done with one exception older than this change, 2026-12-30: self-test exit 0 (two quiet-clock checks, timed, failed once at load 17 to 24 and passed on the rerun); pins and module tests under `timeout`: 160 of 160, 292 of 292, 164 of 164 (contracts, Remote Control, structure), 52 of 52 (`test_supervisor_lock.py` `-k` subset; the whole file waits for V-22); `behavior_check check --base origin/main` GREEN, 0 findings; `validate-toolkit` 0 errors; `privacy-check` 0 findings; `skill-lint` on the skill of the branch fails with two `ANCHOR_MISSING` in `SKILL.md`, which this branch does not touch |
 | V-22 | The complete suite | cloud | 6 | pending |
 | V-23 | It works in a real supervision | live | 7 | pending |
 
@@ -49,4 +49,4 @@
 | Case | Expected | Observed |
 |---|---|---|
 | Structure before | entries (sum): cycle 378 (378), lines 41 (4517), branches 166 (4454), silent handlers 34 (107), second homes 47 (93) | the same, recorded in the baseline |
-| Structure after | no measure higher; the watcher out of the cycle; `wait_events` lower | pending |
+| Structure after | no measure higher; the watcher out of the cycle; `wait_events` lower | at the end of task 5: cycle 337, lines 39 (4164), branches 162 (4256), silent handlers 34 (104), second homes 45 (89) |

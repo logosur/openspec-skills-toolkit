@@ -14,7 +14,7 @@
   - [x] 3.4 Told after printed, in every line of `wait` and `wait-closer`; the unwritable folder. (`watcher-told-memory`)
 - [x] 4. Standing conditions: memory, one clock for the repetitions; self-test, signal table and reload notes of the
       skill. (`watcher-standing-conditions`; R1, R2, R7)
-- [ ] 5. Behaviour contracts of 3 and 4, and the deliberate undoings of `VERIFY.md`.
+- [x] 5. Behaviour contracts of 3 and 4, and the deliberate undoings of `VERIFY.md`.
 - [ ] 6. Complete suite in the cloud. (whoever integrates)
 - [ ] 7. A real supervisor observed on an installed machine: a re-arm with something already stuck. (whoever installs)
 
@@ -28,11 +28,8 @@ Later, written and not started:
 
 ## Next step
 
-Tasks 3 and 4 are written, with contracts in `test_supervisor_watch_contract.py`. Task 5 is next: go through `VERIFY.md`
-rows V-06 to V-16 and V-20, add the contracts that are missing there (each row of the table made to raise one at a time, a
-reserve run with the output closed, a line the gate would hold, the three observations, `CUT` with an unwritable folder, a
-save that fails after printing) and undo each fix by hand to see its test turn red. Then task 6, the complete suite in the
-cloud: it has not run.
+Task 5 is done: V-06 to V-16, V-20 and V-21 of `VERIFY.md` hold their proof. Task 6 is next: the complete suite in the
+cloud (V-22). `skill-lint` reports two anchors missing in the supervision skill, as before this change.
 
 The self-test changed on purpose in three checks: `WAITING`, `MODELSTALL` and `MODE` true at the start are now told.
 
