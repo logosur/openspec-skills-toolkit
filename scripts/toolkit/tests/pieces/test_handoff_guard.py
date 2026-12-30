@@ -233,6 +233,29 @@ class QuestionSessionTests(Sandbox):
         self.assertTrue(self.blocked(self.stop(mod, sid, HANDS_BACK)))
         self.assertTrue(self.blocked(self.stop(mod, self.session(mod), HANDS_BACK)))
 
+    def test_the_scan_for_the_ficha_reads_only_the_head_of_each_file(self):
+        mod = self.module()
+        sid = self.session(mod)
+        padding = 'x' * (50 * mod.FICHA_HEAD_BYTES)
+        with open(os.path.join(self.app, 'acct', 'org', 'local_big.json'), 'w') as fh:
+            json.dump({'sessionId': 'local_big', 'cliSessionId': sid, 'title': 'Sesión de preguntas de demo',
+                       'padding': padding}, fh)
+        with open(os.path.join(self.app, 'acct', 'org', 'local_late.json'), 'w') as fh:   # the id only far from the head
+            json.dump({'sessionId': 'local_late', 'cliSessionId': 'other', 'title': 'demo', 'padding': padding,
+                       'mention': sid}, fh)
+        sizes = []
+        real_open = open
+
+        def spy(path, mode='r', *args, **kwargs):
+            fh = real_open(path, mode, *args, **kwargs)
+            if 'b' in mode:
+                real_read = fh.read
+                fh.read = lambda n=-1: (lambda data: sizes.append(len(data)) or data)(real_read(n))
+            return fh
+        with mock.patch.dict(mod.__dict__, {'open': spy}):
+            self.assertTrue(mod.is_question_session(sid, {}, time.time()))
+        self.assertTrue(sizes and max(sizes) <= mod.FICHA_HEAD_BYTES, sizes)
+
     def opened_records(self, run):
         """The app record files that `run()` opens, by name."""
         opened, real_open = [], open
@@ -261,14 +284,29 @@ class QuestionSessionTests(Sandbox):
         self.assertEqual(self.opened_records(lambda: self.assertEqual(self.stop(mod, sid, CLEAN), '')), [])
         self.assertFalse(os.path.exists(os.path.join(self.home, '.claude', 'supervisor', 'app-index.json')))
 
+    def build_index(self):
+        """The record index as a supervision hook leaves it: a lookup of an unknown id reads every record."""
+        sys.path.insert(0, str(REPO_ROOT / 'global/scripts/lib'))
+        self.addCleanup(sys.path.remove, str(REPO_ROOT / 'global/scripts/lib'))
+        from supervisor import appindex
+        appindex.by_cli('nobody', self.env['HANDOFF_GUARD_APP_GLOB'])
+
     def test_a_record_the_index_knows_is_found_without_opening_the_others(self):
         mod = self.module()
         sid = self.session(mod)
         self.write_ficha(sid, 'Sesión de preguntas de demo')
         self.pile(20)
-        mod.app_record_paths('nobody')   # the index, as a supervision hook leaves it
+        self.build_index()
         opened = self.opened_records(lambda: self.assertEqual(self.stop(mod, sid, HANDS_BACK), ''))
         self.assertEqual(set(opened), {'local_a.json'})
+
+    def test_a_record_rewritten_since_it_was_indexed_is_read_again(self):
+        mod = self.module()
+        sid = self.session(mod)
+        self.write_ficha('somebody-else', 'demo')
+        self.build_index()
+        self.write_ficha(sid, 'Sesión de preguntas de demo')
+        self.assertEqual(self.stop(mod, sid, HANDS_BACK), '')
 
     def test_the_newest_account_copy_decides_even_when_the_index_knows_only_an_older_one(self):
         mod = self.module()
@@ -276,7 +314,7 @@ class QuestionSessionTests(Sandbox):
         self.write_ficha(sid, 'Sesión de preguntas de demo')
         old = time.time() - 100
         os.utime(os.path.join(self.app, 'acct', 'org', 'local_a.json'), (old, old))
-        mod.app_record_paths(sid)
+        self.build_index()
         os.makedirs(os.path.join(self.app, 'other', 'org'))
         with open(os.path.join(self.app, 'other', 'org', 'local_a.json'), 'w') as fh:
             json.dump({'sessionId': 'local_a', 'cliSessionId': sid, 'title': 'demo renamed'}, fh)

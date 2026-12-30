@@ -111,6 +111,8 @@ def question_title_prefixes():
 TAIL_BYTES = 512 * 1024
 HEAD_BYTES = 64 * 1024
 TRANSCRIPT_BUDGET_S = 1.0
+FICHA_SCAN_BUDGET_S = 2.0
+FICHA_HEAD_BYTES = 4096
 FICHA_NEGATIVE_TTL_S = 120
 MAX_HASHES = 50
 MAX_LOG_BYTES = 1024 * 1024
@@ -460,21 +462,17 @@ def is_question_title(title):
 
 
 def app_record_paths(session):
-    """The app record files that may describe `session`, newest first. They come from the record index the supervision
-    hooks share (lib/supervisor/appindex), which reads a record only when it changed: opening every record on each call
-    outlasted the hook's timeout, and the action then passed unchecked. Every account folder's copy of a record found is
-    returned, so the newest one answers even when the index only knows an older one. [] without the library."""
+    """The app record files that may be `session`'s, newest first. The record index the supervision hooks keep
+    (lib/supervisor/appindex) rules out, unopened, every file it knows to be another session's as it is on disk now:
+    opening them all outlasted the hook's timeout, and the action then passed unchecked. Without it, every record."""
     try:
         lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
         if lib not in sys.path:
             sys.path.insert(0, lib)
         from supervisor import appindex
+        return appindex.may_carry(session, app_glob())
     except Exception:
-        return []
-    pattern = app_glob()
-    names = {os.path.basename(hit['path']) for hit in appindex.by_cli(session, pattern)}
-    folders = os.path.dirname(pattern)
-    paths = [p for name in names for p in glob.glob(os.path.join(folders, glob.escape(name)))]
+        pass
 
     def mtime(p):
         try:
@@ -482,7 +480,7 @@ def app_record_paths(session):
         except OSError:
             return 0
 
-    return sorted(paths, key=mtime, reverse=True)
+    return sorted(glob.glob(app_glob()), key=mtime, reverse=True)
 
 
 def is_question_session(session, seen, now):
@@ -497,7 +495,19 @@ def is_question_session(session, seen, now):
     checked = seen.get('ficha_missing_at')
     if isinstance(checked, (int, float)) and now - checked < FICHA_NEGATIVE_TTL_S:
         return False
+    needle = session.encode()
+    deadline = time.monotonic() + FICHA_SCAN_BUDGET_S
     for path in app_record_paths(session):
+        if time.monotonic() > deadline:
+            break
+        try:
+            with open(path, 'rb') as fh:
+                # `cliSessionId`, which ficha_title requires to be this session, is among the first keys of the
+                # record: its first bytes are enough, and the rest of a ~130 KB file is not worth reading
+                if needle not in fh.read(FICHA_HEAD_BYTES):
+                    continue
+        except OSError:
+            continue
         title = ficha_title(path, session)
         if title is not None:
             seen['ficha'] = path
@@ -819,7 +829,7 @@ def cmd_self_test():
     os.environ['HANDOFF_GUARD_HOME'] = home
     os.environ['HANDOFF_GUARD_RULES_DIR'] = rules
     os.environ['HANDOFF_GUARD_APP_GLOB'] = os.path.join(app, '*', 'local_*.json')
-    os.environ['SUPERVISOR_LOCK_HOME'] = os.path.join(tmp, 'supervisor')  # the record index: never the real one
+    os.environ['SUPERVISOR_LOCK_HOME'] = os.path.join(tmp, 'supervisor')  # never the machine's record index
     os.environ.pop('HANDOFF_GUARD', None)
     os.makedirs(os.path.join(tmp, 'cfg'))
     os.environ['CLAUDE_TOOLKIT_CONFIG_DIR'] = os.path.join(tmp, 'cfg')  # no machine config: the defaults

@@ -181,6 +181,20 @@ def scan_paths(pattern, index_path=None):
     return _RUN['live'][pattern]
 
 
+def may_carry(cli_id, pattern, index_path=None):
+    """The files matching `pattern` that may name CLI session `cli_id`, newest first: all of them but those the index
+    knows, as they are on disk now, to carry another id. Opens no record and writes nothing."""
+    entries = _load(index_path or default_index_path())
+    found = []
+    for path, sig in _listing(pattern).items():
+        entry = entries.get(path)
+        if (isinstance(entry, list) and len(entry) == len(FIELDS) and (entry[0], entry[1]) == sig
+                and entry[2] != cli_id):
+            continue
+        found.append((sig[0], path))
+    return [path for _mtime, path in sorted(found, reverse=True)]
+
+
 def by_cli(cli_id, pattern, index_path=None, budget=None):
     """Every indexed record (a list of dicts: path, cli, local, title, name, archived) whose `cliSessionId` is
     `cli_id`; [] when there is none or the budget ran out first. Never raises."""
