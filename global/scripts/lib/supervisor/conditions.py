@@ -152,3 +152,9 @@ def standing_items(key, owner, current, rows, holds):
     told.forget(told.standing_path(key), [f'{owner}|MODE:{sid}@' for sid in good])
     return [(line, f'{owner}|{kind}:{sid}@{episode(kind, rows[sid])}', STANDING[kind], sid in holds)
             for (kind, sid), line in current.items() if kind in STANDING]
+
+
+def unsorted_items(owner, current):
+    """`standing_items` for a round in which it fails: every condition is told rather than lost, one episode each."""
+    return [(line, f'{owner or "-"}|{kind}:{sid}@?', standing.GROUP_S, False)
+            for (kind, sid), line in current.items() if kind in STANDING]

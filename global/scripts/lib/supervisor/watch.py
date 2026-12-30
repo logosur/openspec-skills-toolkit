@@ -547,8 +547,7 @@ def silent_once(found, key, current, rows):
 def stand(found, key, owner, current, rows):
     """Hand the standing conditions of this census to the round."""
     conditions_now = found.run('standing', lambda: conditions.standing_items(key, owner, current, rows, closable.read_holds(key)))
-    if conditions_now is not None:
-        found.stand(conditions_now)
+    found.stand(conditions.unsorted_items(owner, current) if conditions_now is None else conditions_now)
 
 
 def session_levels(rnd, out, sid, r, now, args):
