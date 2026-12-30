@@ -29,27 +29,38 @@ def stated_in(sentence):
     return found[0] if len(found) == 1 else None
 
 
-def said(data, message):
-    """(role, his sentence) from the message of the order or a later one that is no order; (None, '') otherwise."""
+def _his(data, message):
+    """The sentences that can state a role come from the message of the order, or a later one that is no order, and only
+    when the transcript gives that message as his (MT2)."""
     start = next(index for index, one in enumerate(data['messages']) if one['id'] == message['id'])
+    records = None
     for one in data['messages'][start:]:
-        if one is not message and (one.get('order') or one.get('sender') == 'other'):
+        if one is not message and one.get('order'):
             continue
-        for sentence in sentences(one.get('text') or ''):
-            role = stated_in(sentence)
-            if role:
-                return role, sentence
+        if one.get('sender') != 'his':
+            if one.get('sender') != 'pending':
+                continue
+            if records is None:
+                records = source.tail(data.get('transcript'))
+            found = source.find(records, one, set(data.get('used', [])))
+            if not found or source.sender(found[1]) != 'his':
+                continue
+        yield from sentences(one.get('text') or '')
+
+
+def said(data, message):
+    """(role, his sentence); (None, '') when he stated none."""
+    for sentence in _his(data, message):
+        role = stated_in(sentence)
+        if role:
+            return role, sentence
     return None, ''
 
 
 def quoted(data, message, quote):
-    """The role that the sentence with `quote` states, when it is one of those sentences; else (None, '')."""
+    """The role that the sentence of his with `quote` states, when it states one; else (None, '')."""
     wanted = ' '.join(str(quote).split()).casefold()
-    start = next(index for index, one in enumerate(data['messages']) if one['id'] == message['id'])
-    for one in data['messages'][start:]:
-        if one is not message and (one.get('order') or one.get('sender') == 'other'):
-            continue
-        for sentence in sentences(one.get('text') or ''):
-            if wanted and wanted in ' '.join(sentence.split()).casefold() and stated_in(sentence):
-                return stated_in(sentence), sentence
+    for sentence in _his(data, message):
+        if wanted and wanted in ' '.join(sentence.split()).casefold() and stated_in(sentence):
+            return stated_in(sentence), sentence
     return None, ''

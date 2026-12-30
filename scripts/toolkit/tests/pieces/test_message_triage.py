@@ -1096,6 +1096,16 @@ class RoleWords(Voting):
         self.product()
         self.assertIsNone(self.end())
 
+    def test_words_that_the_transcript_does_not_give_as_his_say_nothing(self):
+        mid = self.order('change the title', ['change the title'])
+        self.judge_says(small=answer('conversation'), strong=answer('conversation'))
+        self.prompt('that one is a small fix', pid='p3')
+        for record in (None, 'peer'):
+            if record:
+                self.human('that one is a small fix', 'p3', origin=record)
+            code, _ = self.hydrate(mid, self.version(self.TITLE, **{'as': 'direct', 'role_quote': 'a small fix'}))
+            self.assertEqual(code, 1, record)
+
     def test_quoting_the_order_itself_is_refused(self):
         code, out = self.quoting('fix the button', 'fix the button')
         self.assertEqual(code, 1)
@@ -1119,6 +1129,7 @@ class RoleWords(Voting):
         self.assertEqual(code, 1)
         self.judge_says(small=answer('conversation'), strong=answer('conversation'))
         self.prompt('that one is a small fix', pid='p3')
+        self.human('that one is a small fix', 'p3')
         code, out = self.hydrate(mid, self.version(self.TITLE, **{'as': 'direct', 'role_quote': 'a small fix'}))
         self.assertEqual(code, 0, out)
 
