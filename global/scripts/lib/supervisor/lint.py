@@ -6,6 +6,7 @@ import time
 from datetime import datetime
 
 from . import census, lock as lock_mod, providers, reloaddigest, settings, transcripts, util
+from .signals import SIGNALS
 
 
 def skill_file():
@@ -187,7 +188,7 @@ def skill_lint():
 
 # ------------------------------------------------------------ coverage lint
 # A watch duty that exists only as text looks specified while nothing enforces it. Two checks over the vigilance reference:
-# the signals of its table against the list the code keeps (`watch.SIGNALS`), and a detector for every deadline.
+# the signals of its table against the list the code keeps (`signals.SIGNALS`), and a detector for every deadline.
 VIGILANCE_REFERENCE = os.path.join('reference', 'vigilancia.md')
 SIGNAL_SECTION = '### Señales y qué se hace con cada una'
 DEADLINE_SECTION = '### Plazos por defecto'
@@ -253,12 +254,12 @@ def code_sources():
 def signal_problems(text, signals, sources=None):
     """Names present in only one of the table and `signals`, and names of `signals` no code prints."""
     documented = documented_signals(text)
-    problems = [f'SIGNAL_NOT_EMITTED {name} está en la tabla de señales y watch.SIGNALS no lo incluye'
+    problems = [f'SIGNAL_NOT_EMITTED {name} está en la tabla de señales y signals.SIGNALS no lo incluye'
                 for name in documented if name not in signals]
-    problems += [f'SIGNAL_NOT_DOCUMENTED {name} está en watch.SIGNALS y la tabla de señales no tiene su fila'
+    problems += [f'SIGNAL_NOT_DOCUMENTED {name} está en signals.SIGNALS y la tabla de señales no tiene su fila'
                  for name in signals if name not in documented]
     if sources is not None:
-        problems += [f'SIGNAL_NOT_IN_CODE {name} está en watch.SIGNALS y ningún módulo lo imprime'
+        problems += [f'SIGNAL_NOT_IN_CODE {name} está en signals.SIGNALS y ningún módulo lo imprime'
                      for name in signals if not source_has_signal(name, sources)]
     return problems
 
@@ -293,8 +294,7 @@ def coverage_lint(skill_path):
             text = fh.read()
     except OSError:
         return [], []   # a missing reference is REFERENCE_MISSING's business
-    from . import watch
-    problems = signal_problems(text, watch.SIGNALS, code_sources())
+    problems = signal_problems(text, SIGNALS, code_sources())
     more, text_only = deadline_problems(text)
     notes = [f'DEADLINES_WITHOUT_DETECTOR {text_only} plazos sin detector ({TEXT_ONLY})'] if text_only else []
     return problems + more, notes

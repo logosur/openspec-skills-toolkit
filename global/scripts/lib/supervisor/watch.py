@@ -13,6 +13,8 @@ from . import (
     rc, recycle, reports, resume_admit, revival, subprojects, transcripts, settings, unshown, util, verdicts, wake_budget, wakes,
 )
 
+from .signals import GUARD_EVENTS, SIGNALS
+
 
 def registry_big_line(project, owner_id, limit):
     """REGISTRY_BIG line when `owner_id` holds the lock and its registry file is over `limit` bytes, else None.
@@ -324,25 +326,10 @@ def hold_while_fallback(project, interval, owner=None):
         return False
 
 
-# After the final batch the supervisor keeps its lock and waits on guard, so a project is never left unsupervised.
-# Only what needs it wakes it: a turn ending or a status flip in one of a dozen sessions the developer drives would wake
-# it hundreds of times a day.
-GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE',
-                'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'WAITLOOP', 'TASKREVIEW', 'REVIEWLATE', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'QUEUESTALL', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
-                'ANSWERED', 'FALLBACK', 'FALLBACK_RUN', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'RECYCLE', 'RECYCLE-EXPIRED',
-                'RECYCLE-ROLE', 'REPORTDUE', 'DEADWAIT', 'HOLD-UNSHOWN')
 REPORTS_ADOPT_EVERY_S = 600   # the watcher tries to adopt a reports session at most this often
 UNSHOWN_POLL_S = 60           # deliverables nobody has shown the developer: scanned at most this often per watcher
 UNSHOWN_REANNOUNCE_S = 10 ** 9   # each delivery (folder and last write) is announced once: the Stop hook keeps asking
 REPORTDUE_REANNOUNCE_S = 10 ** 9   # a slot is announced once: the Stop hook asks for it at most twice
-
-# Every first word the supervision code can print as a signal: the guard events, the ones that never wake a guard, and the
-# ones of `titles`, `beat` and the skill check. `skill-lint` compares this list with the first column of the signal table
-# of `reference/vigilancia.md` both ways, so a signal cannot be emitted without a documented remedy nor documented
-# without code that emits it.
-SIGNALS = GUARD_EVENTS + ('TURN', 'STATUS', 'ALLIDLE', 'USAGE', 'RESUMED', 'TIMEOUT', 'SKILL_CHANGED', 'WATCHER_REARM',
-                          'RENAME', 'PENDING', 'DETACH', 'REPORTLINT', 'REPORTCMD', 'REPORTFULL', 'REPORTARCHIVE',
-                          'REPORTUNSEEN', 'SIN', 'PICKUP-FAILED')
 
 
 # A turn a transient API error cut (a network drop) ends with no process exit and no message the app lets through, but
