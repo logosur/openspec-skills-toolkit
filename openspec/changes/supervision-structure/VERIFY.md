@@ -39,7 +39,7 @@
 | V-17 | The watcher never writes the sign of life | contract: the bytes of the lock; a watcher of somebody else; a pause | 8 | pending |
 | V-18 | The post is held while either was heard | contract: at rest, former supervisor, no record; change of account, with a questions session after 30 hours on guard | 8 | pending |
 | V-19 | A live watcher does not hide a supervisor that stopped | contract: cut by an error, waiting for a person, at rest, watcher heard ten minutes ago, watcher dead; in both checks | 8 | pending |
-| V-20 | The fixes cannot be undone unnoticed | undoings by hand (guard, save before printing, muting, sign of life), each with the test that turned red | 5 | pending |
+| V-20 | The fixes cannot be undone unnoticed | undoings by hand (guard, save before printing, muting, sign of life), each with the test that turned red | 5 | done for three: with the guard removed `FailureTest` turned red (`test_a_call_to_exit_is_one_more_failure_also_on_guard`), saving before printing `ToldTest` and `NotPrintedTest` (`test_a_line_that_nobody_reads_is_not_told_and_comes_again`), muting at the start `StandingTest` (`test_each_of_the_five_is_told_though_it_was_there_before_the_wait`); the sign of life goes with task 8 |
 | V-21 | Nothing earlier breaks | pins, self-test, `skill-lint`, `behavior_check`, `validate-toolkit`, `privacy-check` | 2 to 5 | pending |
 | V-22 | The complete suite | cloud | 6 | pending |
 | V-23 | It works in a real supervision | live | 7 | pending |
