@@ -169,7 +169,13 @@ def cmd_status(args, cfg):
     if cfg['mode'] == 'act' and acting_mode != 'act':
         print('Trabaja como observe: estos modelos y textos no tienen una medida que haya pasado el listón '
               '(`message-triage evaluate`).')
+    for path, then in ((switch.installed_path(), 'se trata como apagado'),
+                       (os.path.join(store.root(), 'measure.json'), 'trabaja como observe')):
+        if store.damaged(path):
+            print(f'Fichero ilegible, {then}: {path}')
     spent = store.day()
+    if spent.get('damaged'):
+        print('El contador del día no se puede leer: hoy no se llama a ningún modelo.')
     print(f'Hoy: {spent.get("calls", 0)} llamadas, {spent.get("cost", 0):.4f} USD de {cfg["max_usd_per_day"]}.')
     changed = switch.last()
     if changed:

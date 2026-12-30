@@ -8,7 +8,7 @@ KINDS = {'direct': 'arreglo directo (propuesta: si hay que cambiar el producto, 
 CAUSES = {'daily bound': 'se alcanzó el tope del día', 'reserve provider': 'hay un episodio del proveedor de reserva',
           'too many judges at once': 'hay demasiados juicios a la vez', 'cli missing': 'no encuentro el CLI',
           'not logged in': 'el CLI no tiene sesión iniciada', 'out of usage': 'no queda uso en la cuenta',
-          'no answer in time': 'no contestó a tiempo'}
+          'no answer in time': 'no contestó a tiempo', 'day count unreadable': 'no puedo leer el contador del día'}
 
 
 SHOW = ('Antes de trabajar, enséñale en hasta tres líneas lo que has entendido y tus dudas, y sigue sin esperar '

@@ -59,7 +59,7 @@ def _one_day(date, found):
     out.append('Clases: ' + ', '.join(f'{kind} {count}' for kind, count in sorted(kinds.items())))
     missed = Counter(one['cause'] or 'sin causa' for one in messages if one['status'] == 'not-judged')
     for cause, count in sorted(missed.items()):
-        out.append(f'Sin juzgar: {count} ({cause})')
+        out.append(f'Sin juzgar: {count} ({texts.CAUSES.get(cause, cause)})')
     times = [event['ms'] for event in events if event.get('event') == 'call']
     spent = store.day(date)
     out.append(f'Llamadas: {spent.get("calls", 0)}, {spent.get("cost", 0):.4f} USD'
@@ -94,6 +94,9 @@ def _one_day(date, found):
     if found['never']:
         out.append('Nunca juzgados (el hook no corrió):')
         out += [f'- «{said[:200]}»' for said in found['never']]
+    lost = sum(1 for event in events if event.get('event') == 'error' and event.get('where') == 'record')
+    if lost:
+        out.append(f'Registro dañado: {lost} (apartado como .damaged; lo que tenía pendiente ya no se retiene)')
     for kind, label in (('refused switch', 'Intentos de tocar el interruptor sin orden suya'), ('error', 'Errores')):
         count = sum(1 for event in events if event.get('event') == kind)
         if count:

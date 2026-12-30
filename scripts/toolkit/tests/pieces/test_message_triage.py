@@ -1414,9 +1414,41 @@ class Records(Turn):
         self.write(os.path.join(self.repo, 'openspec/changes/logo/proposal.md'), '# x\n')
         self.hydrate(third, self.version('change the logo', change='logo'))
         out = self.command('report').stdout
-        for piece in (time.strftime('%Y-%m-%d'), 'Mensajes: 3', 'not logged in', 'the title is already so',
+        for piece in (time.strftime('%Y-%m-%d'), 'Mensajes: 3', 'no tiene sesión iniciada', 'the title is already so',
                       'change the title', '1 de 3', 'voto', 'USD', 'ms', 'a message the hook never saw'):
             self.assertIn(piece, out)
+
+    def damage(self, *parts):
+        self.write(self.state(*parts), 'not json {')
+
+    def test_a_damaged_record_lets_everything_pass_and_the_report_says_it(self):
+        for event in ('tool', 'end'):
+            self.ordered(pid=event)
+            self.damage('sessions', 'cli-a.json')
+            self.assertFalse(getattr(self, event)(), event)
+            self.assertIn('registro dañado', self.command('report').stdout.lower())
+        self.assertEqual(len(glob.glob(self.state('sessions', '*.damaged'))), 1)
+
+    def test_a_count_of_the_day_that_cannot_be_read_calls_no_model_and_says_so(self):
+        self.judge_says()
+        self.prompt('change the title')
+        calls = len(self.calls())
+        self.damage('days', time.strftime('%Y-%m-%d') + '.json')
+        said = self.prompt('change the footer', pid='p2')
+        self.assertEqual(len(self.calls()), calls)
+        self.assertIn('contador', said)
+        self.assertIn('contador', self.command('report').stdout)
+        self.assertIn('contador', self.command('status').stdout)
+
+    def test_the_status_says_that_a_configuration_or_a_measure_cannot_be_read(self):
+        self.damage('measure.json')
+        out = self.command('status').stdout
+        self.assertIn('ilegible', out)
+        self.assertIn('observe', out)
+        self.write(os.path.join(self.config, 'message-triage.json'), 'not json {')
+        out = self.command('status').stdout
+        self.assertIn('ilegible', out)
+        self.assertIn('apagado', out)
 
     def test_past_its_date_the_status_says_to_try_without_it(self):
         self.settings(enabled=True, mode='act', review_after='2020-01-01')

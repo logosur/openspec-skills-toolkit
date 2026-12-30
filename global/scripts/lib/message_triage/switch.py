@@ -86,19 +86,19 @@ def override_path():
     return os.path.join(str(override_dir()), 'config', 'message-triage.json')
 
 
-def _installed_path():
+def installed_path():
     from toolkit_config import config_dir
     return os.path.join(str(config_dir()), 'message-triage.json')
 
 
 def protected():
     """What a session must not write another way (MT25)."""
-    return [store.root(), _installed_path(), override_path()]
+    return [store.root(), installed_path(), override_path()]
 
 
 def put(key, value):
     """Write one key into the private override, so the next install keeps it, and into the installed configuration."""
-    for path in (override_path(), _installed_path()):
+    for path in (override_path(), installed_path()):
         os.makedirs(os.path.dirname(path), exist_ok=True)
         data = store.read_json(path, {})
         data = data if isinstance(data, dict) else {}
@@ -131,7 +131,7 @@ def unwrite():
         else:
             os.remove(override)
     try:
-        os.remove(_installed_path())
+        os.remove(installed_path())
     except OSError:
         pass
 

@@ -87,7 +87,10 @@ def call(model, task, data, timeout):
 
 def refusal(cfg, project):
     """Why no call may be made now, or ''."""
-    if store.day().get('cost', 0) >= cfg['max_usd_per_day']:
+    spent = store.day()
+    if spent.get('damaged'):
+        return 'day count unreadable'
+    if spent.get('cost', 0) >= cfg['max_usd_per_day']:
         return 'daily bound'
     try:
         from supervisor import providers

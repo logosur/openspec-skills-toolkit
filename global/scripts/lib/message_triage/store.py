@@ -40,6 +40,11 @@ def safe(name):
     return re.sub(r'[^A-Za-z0-9_.#-]', '_', str(name))[:120].lstrip('.') or '_'
 
 
+def damaged(path):
+    """True for a file that is there and cannot be read as an object. Writes are atomic, so it is not a half write."""
+    return os.path.exists(path) and not isinstance(read_json(path), dict)
+
+
 def read_json(path, default=None):
     try:
         with open(path, encoding='utf-8') as fh:
@@ -60,9 +65,16 @@ def session_path(sid):
 
 
 def read_session(sid):
-    """The record of a session as it is, None when there is none. Never writes."""
-    data = read_json(session_path(sid))
-    return data if isinstance(data, dict) and isinstance(data.get('messages'), list) else None
+    """The record of a session, None when there is none. A damaged one is put aside and logged: it holds nothing (MT13)."""
+    path = session_path(sid)
+    data = read_json(path)
+    if isinstance(data, dict) and isinstance(data.get('messages'), list):
+        return data
+    if os.path.exists(path):
+        with contextlib.suppress(OSError):
+            os.replace(path, path + '.damaged')
+            event('error', where='record', session=sid)
+    return None
 
 
 @contextlib.contextmanager
@@ -79,8 +91,6 @@ def session(sid):
     with locked('session-' + sid):
         data = read_session(sid)
         if data is None:
-            if os.path.exists(session_path(sid)):
-                os.replace(session_path(sid), session_path(sid) + '.damaged')
             data = {'session': sid, 'messages': []}
         before = json.dumps(data, sort_keys=True)
         yield data
@@ -94,8 +104,9 @@ def today():
 
 
 def day(date=None):
-    data = read_json(os.path.join(root(), 'days', (date or today()) + '.json'), {})
-    return data if isinstance(data, dict) else {}
+    """The counters of a day. {'damaged': True} when the file cannot be read: then what was spent is not known."""
+    path = os.path.join(root(), 'days', (date or today()) + '.json')
+    return {'damaged': True} if damaged(path) else read_json(path, {})
 
 
 def count(**deltas):
