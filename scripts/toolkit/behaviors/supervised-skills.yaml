@@ -7,8 +7,8 @@ paths:
 - global/contracts/supervised-skills-gate.yaml
 behaviors:
 - id: SK-WORK
-  statement: A session of a project with a live supervisor cannot use a work tool until it has loaded every configured
-    skill that is installed, whoever opened it and also from a worktree; reading and loading skills are never
+  statement: A session of a project with a live supervisor cannot use any tool that acts until it has loaded every
+    configured skill that is installed, whoever opened it and also from a worktree; reading and loading skills are never
     held.
   since: d02ffb29 2026-12-25
   tests:
@@ -73,3 +73,32 @@ behaviors:
   tests:
   - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::CensusTest::test_the_mark_is_on_every_session_that_lacks_a_skill_of_its_role
   - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::CensusTest::test_the_json_rows_do_not_change
+- id: SK-UNLISTED
+  statement: A tool nobody listed is held; only what reads, loads, asks or stops its own is not.
+  since: eeaa8d76 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::WorkSessionTest::test_a_tool_nobody_listed_is_held_until_the_skills_are_loaded
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::WorkSessionTest::test_what_is_needed_to_get_out_and_what_only_reads_pass
+- id: SK-NO-LOCK
+  statement: Without a lock, a skill a session of the project loaded in the last day is asked of the others, and only that one.
+  since: eeaa8d76 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoLockTest::test_the_others_are_told_to_load_the_active_one_and_held_until_they_do
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoLockTest::test_a_lock_from_two_days_ago_is_as_no_lock
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoLockTest::test_silent_for_a_day_counts_no_more_and_a_message_brings_it_back
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoLockTest::test_turned_off_by_the_machine
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoLockTest::test_a_project_cannot_turn_it_off_without_the_approval_of_its_owner
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoLockTest::test_only_that_project_and_its_worktrees
+- id: SK-NEVER-MID-TURN
+  statement: A project that starts to count in the middle of a turn holds a session only from its next message.
+  since: eeaa8d76 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoLockTest::test_a_turn_under_way_is_held_only_from_its_next_message
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoLockTest::test_a_second_skill_that_becomes_active_waits_for_the_next_message_too
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoLockTest::test_a_lock_taken_in_the_middle_of_a_turn_waits_for_the_next_message
+- id: SK-NO-EXPERIMENT
+  statement: No experiment turns this control off or changes what it says.
+  since: eeaa8d76 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoExperimentTest::test_the_same_with_the_experiment_on_observing_off_or_left_out
+  - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::NoExperimentTest::test_no_file_of_this_control_names_it

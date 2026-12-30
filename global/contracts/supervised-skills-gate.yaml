@@ -2,7 +2,8 @@
 # record of its own, so its folder makes it a supervised session, and `cli-q` is the registered questions session. The
 # entrypoint is fixed because the gate lets headless runs through, and a probe may run inside one. The required skills
 # are the installed ones, so a deny only asks here for the skill this module ships. A session that is let through is
-# remembered for some minutes, so the probes with the control off use sessions of their own. The hook fails open;
+# remembered for some minutes and a skill it loads stays loaded, so the probes that need a session without either use
+# ids of their own. The hook fails open;
 # the other events and the rest of the roles are covered by test_supervised_skills_gate and test_work_gate.
 piece: supervised-skills-gate
 dest: hooks/supervised-skills-gate
@@ -53,10 +54,25 @@ probes:
     repo: demo
     env: *supervised
     files: *project
-    stdin: {hook_event_name: UserPromptSubmit, session_id: cli-child, cwd: "{repo}", prompt: hola}
+    stdin: {hook_event_name: UserPromptSubmit, session_id: cli-msg, cwd: "{repo}", prompt: hola}
     exit: [0]
     stdout: json
     contains: ['additionalContext', 'supervisa-sesiones']
+  - name: a tool nobody listed waits for the skill too
+    repo: demo
+    env: *supervised
+    files: *project
+    stdin: {hook_event_name: PreToolUse, session_id: cli-tool, cwd: "{repo}", tool_name: mcp__shop__delete_order, tool_input: {}}
+    exit: [0]
+    stdout: json
+    contains: ['"deny"', 'supervisa-sesiones']
+  - name: a connector that reads is never held
+    repo: demo
+    env: *supervised
+    files: *project
+    stdin: {hook_event_name: PreToolUse, session_id: cli-child, cwd: "{repo}", tool_name: mcp__shop__get_order, tool_input: {}}
+    exit: [0]
+    stdout: empty
   - name: the supervisor itself is never held
     repo: demo
     env: *supervised
@@ -118,7 +134,7 @@ probes:
     corrupt_config: true
     env: *supervised
     files: *project
-    stdin: {hook_event_name: PreToolUse, session_id: cli-child, cwd: "{repo}", tool_name: Bash, tool_input: {command: ls}}
+    stdin: {hook_event_name: PreToolUse, session_id: cli-corrupt, cwd: "{repo}", tool_name: Bash, tool_input: {command: ls}}
     exit: [0]
     stdout: json
     contains: '"deny"'

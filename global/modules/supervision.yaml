@@ -76,7 +76,9 @@ notes:
     While a project has a supervisor, every session of it (whoever opened it, and the supervisor's children in other
     folders) has to load the skills of `supervised_session_skills` (supervision config piece; by default
     supervisa-sesiones and multiagente, each only where it is installed) before it works: `supervised-skills-gate` holds
-    its work tools and `supervisor-stop-gate` tells it at its start and at the end of a turn. The questions, closing and
+    every tool that acts (reading, loading, asking and stopping pass) and `supervisor-stop-gate` tells it at its start
+    and at the end of a turn. Without a lock, a skill that a session of the project loaded is asked of the others for 24
+    hours after its last message, from their next message (`skill_without_lock: false` turns this off). The questions, closing and
     reports sessions only need supervisa-sesiones. An empty list turns it off. The supervisor, subagents, headless runs
     and a project in fallback mode are never held.
   - >-

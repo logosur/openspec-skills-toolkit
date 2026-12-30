@@ -108,6 +108,15 @@ Manifests are in `global/modules/<name>.yaml`; the files they install are in `gl
 `openspec`, in `.claude/`). The rule texts of `core` and `devtools` are written in Spanish, like the
 catalog's task aliases.
 
+### The skills of a supervised project
+
+With the `supervision` module, a session of a project that has a supervisor loads the skills of `supervised_session_skills`
+before it uses any tool that acts; reading, loading a skill, asking and stopping its own tasks are never held, and a tool
+nobody listed is. Without a lock, a project where a session loaded one of those skills asks the same skill of its other
+sessions for 24 hours after the last message of that session, from their next message and for their own work
+(`skill_without_lock: false` turns this off; a project needs the owner's approval to declare it). Nobody is stopped in
+the middle of a turn.
+
 ### App relaunch
 
 Every supervisor and every session it runs live inside the Claude desktop app, and so does the app task that revives

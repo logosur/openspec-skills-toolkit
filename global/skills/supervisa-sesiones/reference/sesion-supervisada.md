@@ -12,8 +12,13 @@ abrió el desarrollador y las que ya estaban abiertas. Si te preguntan si usas l
    (pieza `supervision`): por defecto `multiagente`, si está instalada.
 2. Del núcleo no sigas nada más: el resto es el trabajo de la supervisora.
 
-Mientras falte una, un hook te lo dice al empezar y con cada mensaje, y retiene las herramientas de trabajo (`Bash`,
-editar, subagentes, mensajes). Leer y cargar skills funciona siempre. Tras compactar no hace falta cargarlas otra vez.
+Mientras falte una, un hook te lo dice al empezar y con cada mensaje, y retiene toda herramienta que actúa (`Bash`,
+editar, subagentes, mensajes, navegador, publicar, conectores). Leer, cargar skills, preguntar y detener tus tareas
+funciona siempre. Tras compactar no hace falta cargarlas otra vez.
+
+**Sin supervisora** (ningún cerrojo vivo): si una sesión del proyecto cargó una de esas skills y ha tenido un mensaje en
+las últimas 24 horas, a las demás se les pide esa, desde su siguiente mensaje. Cárgala para tu propio encargo: no tomes
+el cerrojo ni recojas trabajo pendiente del proyecto.
 
 ## Lo que no eres
 

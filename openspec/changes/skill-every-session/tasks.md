@@ -11,7 +11,7 @@ Requirements **SE** in `specs/skill-every-session/spec.md`. Suites in the cloud 
       Measured here: median 61 ms over 15 calls of the installed hook as a process.
 - [x] 4 Loads by project, renewal, and the key (SE2, SE3). *Check: tests*
 - [x] 5 The four states of the experiment (SE4), when that module exists; before, that its name is in no file of this piece
-- [ ] 6 Contract, registered behaviours, `README.md`, reference of the supervised role; validator and privacy check
+- [x] 6 Contract, registered behaviours, `README.md`, reference of the supervised role; validator and privacy check
 - [ ] 7 Affected suites in the cloud, with none skipped
 - [ ] 8 [prod-verify] A day of real transcripts of two projects, one with a lock and one without: each session loaded the skill before
       its first tool that acts. Read by an agent that is not the author
