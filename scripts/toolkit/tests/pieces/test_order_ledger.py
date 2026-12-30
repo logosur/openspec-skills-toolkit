@@ -284,6 +284,14 @@ class WhatIsAnOrder(OrdersBase):
         self.assertEqual(self.ledger_call('review', '1', False, 'critic'), '')
         self.assertEqual((self.order(1)['state'], self.rows()), ('open', ['1.1']))
 
+    def test_in_its_time_the_session_that_asks_is_read_first_and_the_rest_at_the_next_one(self):
+        self.say('Add the export of the report to the menu of the application please', 'cli-a', ago=50)
+        self.say('Show the total of the month at the foot of the page of invoices now', 'cli-sup', ago=40)
+        first = self.lib('order_ledger', 'fill_within', self.repo, 0, 'cli-sup')
+        self.assertEqual(([one['session'] for one in first['orders']], first['filled_at']), (['cli-sup'], None))
+        again = self.fill()
+        self.assertEqual(sorted(one['session'] for one in again['orders']), ['cli-a', 'cli-sup'])
+        self.assertTrue(again['filled_at'])
 
 class Clauses(OrdersBase):
     MESSAGE = 'Fix the date filter of the reports. Then add a dark theme to the settings page.'

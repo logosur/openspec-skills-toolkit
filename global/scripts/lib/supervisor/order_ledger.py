@@ -239,6 +239,25 @@ def fill(directory, sessions=None, facts=False):
         return book.data if book else None
 
 
+_WITHIN = []   # (seconds, session): the time a gate gives the reading, and whose transcript goes first
+
+
+@contextlib.contextmanager
+def within(seconds, session):
+    """What a gate reads while a call waits (D11): the transcript of the session that asks, the others that changed
+    while there is time, and the rest at the next one."""
+    _WITHIN.append((seconds, session))
+    try:
+        yield
+    finally:
+        _WITHIN.pop()
+
+
+def fill_within(directory, seconds, session):
+    with within(seconds, session):
+        return fill(directory)
+
+
 def view(directory):
     """The Book as it was last saved, without filling it; None when there is none to trust."""
     project = project_at(directory)
@@ -494,8 +513,16 @@ def _fill(book, sessions=None):
     horizon = since - book.values['before_days'] * 86400
     matches = projects.project_dir_matcher(book.project)
     apps = _app_sessions()
-    failed, found = [], []
-    for path in transcript_paths(book.checkout, sessions):
+    failed, found, left = [], [], []
+    paths, deadline = transcript_paths(book.checkout, sessions), None
+    if _WITHIN:
+        seconds, first = _WITHIN[-1]
+        paths.sort(key=lambda one: os.path.basename(one)[:-6] != first)
+        deadline = time.monotonic() + seconds
+    for number, path in enumerate(paths):
+        if deadline is not None and number and time.monotonic() >= deadline:
+            left = paths[number:]
+            break
         session = os.path.basename(path)[:-6]
         if path not in private['offsets'] and os.path.isfile(path) and util.file_mtime(path) < horizon:
             continue
@@ -548,10 +575,11 @@ def _fill(book, sessions=None):
     _carriers(book)
     if sessions is not None:
         failed += [path for path in private['unread'] if os.path.basename(path)[:-6] not in sessions]
+    failed += [path for path in private['unread'] if path in left]
     private['unread'] = sorted(set(failed))
     data.update(unread=len(private['unread']), supervisors=_supervisors(book.project),
                 raised_by=book.values['raised_by'])
-    if sessions is None:
+    if sessions is None and not left:
         data['filled_at'] = book.now
 
 

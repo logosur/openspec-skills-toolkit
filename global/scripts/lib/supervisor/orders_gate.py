@@ -8,10 +8,13 @@ write in. It acts in the projects with a supervision, where `rollout.acts` says 
 import json
 import os
 import re
+import time
 
 from . import child_skills, util
 
 CONTROL = 'order-ledger'
+READ_S = 2        # the reading of one call, the rest at the next one (order-ledger D11)
+EVERY_S = 60      # with a tool and nothing new of his, the ledger is read at most this often
 HALFWAY = ('MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply')
 FINISHING = re.compile(r'^\s*git(\s+-C\s+\S+)?\s+(merge|rebase|cherry-pick|revert)\s+--(continue|abort|skip|quit)\s*$')
 
@@ -68,23 +71,29 @@ def _context(event, text):
 
 # ---------------------------------------------------------------- is there anything new of his
 
-def _says_something(payload, session, cwd):
-    """True when the transcript of this session has a message of his, or talk, since the last look. Only the new bytes
-    are read, so that a call of a tool costs nothing while he says nothing."""
+def _due(payload, session, cwd):
+    """True when the ledger is to be read now: the transcript of this session has a message of his, or talk, since the
+    last look, or it was last read a minute ago. The look reads only the new bytes, so that a call of a tool costs
+    nothing while he says nothing."""
     from . import order_ledger as ledger, rollout, transcripts
     path = payload.get('transcript_path') or transcripts.session_files(session, cwd)[0]
     if not path:
         return False
+    now = time.time()
     seen_file = rollout.state_file(f'peek-{re.sub(r"[^A-Za-z0-9_-]", "-", session)}.json')
     seen = util.read_json(seen_file)
-    offset = seen.get('offset', 0) if isinstance(seen, dict) and seen.get('path') == path else 0
+    same = isinstance(seen, dict) and seen.get('path') == path
+    offset = seen.get('offset', 0) if same else 0
+    read_at = seen.get('read_at', 0) if same else 0
     try:
         records, end = ledger.records(path, offset)
     except OSError:
         return False
-    if end != offset:
-        rollout.write_private(seen_file, {'path': path, 'offset': end})
-    return any((ledger.classify(rec) or {}).get('kind') in ('message', 'talk') for rec in records)
+    due = now - read_at >= EVERY_S or any((ledger.classify(rec) or {}).get('kind') in ('message', 'talk')
+                                          for rec in records)
+    if due or end != offset:
+        rollout.write_private(seen_file, {'path': path, 'offset': end, 'read_at': now if due else read_at})
+    return due
 
 
 # ---------------------------------------------------------------- what a call changes
@@ -141,7 +150,9 @@ def _with_message(payload):
     found = _scope(payload)
     if not found or payload.get('agent_id'):
         return ''
-    text = order_place.show_list(*found)
+    from . import order_ledger as ledger
+    with ledger.within(READ_S, found[1]):
+        text = order_place.show_list(*found)
     prompt = human_turns.strip_reminders(str(payload.get('prompt') or '')).strip()
     if prompt and not prompt.startswith(tuple(human_turns.NOT_HUMAN_PREFIXES)):
         # the host writes the transcript late: the message of this turn may not be in the list yet
@@ -161,12 +172,17 @@ def _before_tool(payload):
     found = _scope(payload)
     if not found:
         return ''
-    from . import order_place, refusal
+    from . import order_ledger as ledger, order_place, refusal
     cwd, session = found
-    new = _says_something(payload, session, cwd)
-    said = [order_place.news(cwd, session)] if new and main else []
+    said = []
+    if _due(payload, session, cwd):
+        with ledger.within(READ_S, session):
+            if main:
+                said.append(order_place.news(cwd, session))
+            else:
+                ledger.fill(cwd)
     if changed:
-        asked = order_place.may_begin(cwd, session, order_place.piece_of(cwd, session), fill=new and not main)
+        asked = order_place.may_begin(cwd, session, order_place.piece_of(cwd, session), fill=False)
         if asked['refusal'] and not _finishes(payload, changed):
             denied = refusal.deny_output(refusal.refusal(CONTROL, asked['refusal']))
             if denied:
@@ -196,7 +212,9 @@ def at_stop(payload):
     if not found:
         return ''
     from . import order_place
-    reason = order_place.turn_end(*found)
+    from . import order_ledger as ledger
+    with ledger.within(READ_S, found[1]):
+        reason = order_place.turn_end(*found)
     if not reason:
         return ''
     from . import refusal
