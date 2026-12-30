@@ -3,6 +3,7 @@ import os
 import subprocess
 
 from . import acting, orders, roles, store, votes
+from . import version as vers
 
 
 def is_product(path):
@@ -44,8 +45,9 @@ def changed(data):
 
 
 def justified(data, message, cwd):
-    """True with a named OpenSpec change, his words for direct, or a vote for direct."""
-    if (message.get('version') or {}).get('change'):
+    """True with an OpenSpec change made for the message, his words for direct, or a vote for direct."""
+    change = (message.get('version') or {}).get('change')
+    if change and vers.new_for(message, change):
         return True
     if roles.said(data, message)[0] == 'direct':
         return True

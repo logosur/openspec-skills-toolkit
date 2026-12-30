@@ -35,6 +35,27 @@ _NOT_WITH = {'rg': ('--pre', '--hostname-bin'), 'less': ('-o', '-O', '--log-file
              'file': ('-C', '--compile'), 'tree': ('-o',), 'sort': ('-o', '--output', '--compress-program')}
 
 
+_SED_FLAGS = frozenset('nErsuz')         # short options of sed that only change what it shows
+_SED_LONG = frozenset('--quiet --silent --regexp-extended --separate --unbuffered --null-data --posix --debug'.split())
+
+
+def _writes_with(args, options):
+    """True when a word turns one of those options on, however it is written: bundled with others («-uo») or a long one
+    cut short («--out=»)."""
+    letters = {one[1] for one in options if not one.startswith('--')}
+    longs = [one for one in options if one.startswith('--')]
+    for one in args:
+        if one is None or not one.startswith('-') or one == '-':
+            continue
+        if one.startswith('--'):
+            name = one.split('=')[0]
+            if len(name) > 2 and any(long.startswith(name) or name.startswith(long) for long in longs):
+                return True
+        elif letters.intersection(one[1:]):
+            return True
+    return False
+
+
 def shell_command(tool, tool_input):
     """The command line of a tool that runs one, else None."""
     if tool in ('Bash', 'Monitor') or (tool.startswith('mcp__') and tool.endswith('__run_in_terminal')):
@@ -189,7 +210,7 @@ class _Shell:
         if name in _MAKES:
             targets = [one for one in args if one is None or not one.startswith('-')]
             return all(self._writable(one) for one in targets)
-        if name in _NOT_WITH and any(one is not None and one.startswith(_NOT_WITH[name]) for one in args):
+        if name in _NOT_WITH and _writes_with(args, _NOT_WITH[name]):
             return False
         if name == 'uniq':
             return len([one for one in args if one is None or not one.startswith('-')]) < 2
@@ -277,7 +298,7 @@ class _Shell:
         verb, rest = args[0], args[1:]
         if verb in _GIT_RELEASES:
             return RELEASE
-        if configured or any(one is not None and one.startswith(_GIT_WRITING_OPTIONS) for one in rest):
+        if configured or _writes_with(rest, _GIT_WRITING_OPTIONS):
             return False
         if verb in _GIT_READS:
             return True
@@ -303,13 +324,17 @@ class _Shell:
                 return False
             if expect:
                 scripts, expect = scripts + [one], False
-            elif one in ('-e', '--expression'):
+            elif one == '--expression' or (one.startswith('-') and one[-1:] == 'e' and not one.startswith('--')
+                                           and _SED_FLAGS.issuperset(one[1:-1])):
                 explicit = expect = True
-            elif one.startswith(('-i', '--in-place', '-f', '--file')) or re.match(r'-[nEr]*i', one):
-                return False
-            elif not one.startswith('-'):
-                if not explicit and not scripts:
-                    scripts.append(one)
+            elif one.startswith('--'):
+                if one not in _SED_LONG:                    # also one cut short: «--in-pl»
+                    return False
+            elif one.startswith('-'):
+                if not _SED_FLAGS.issuperset(one[1:]):
+                    return False
+            elif not explicit and not scripts:
+                scripts.append(one)
         return bool(scripts) and all(_PRINTS.fullmatch(one) or _SUBSTITUTES.fullmatch(one) for one in scripts)
 
 

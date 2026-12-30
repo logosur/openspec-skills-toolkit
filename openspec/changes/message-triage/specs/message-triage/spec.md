@@ -430,8 +430,14 @@ its hold. It SHALL never answer «allow».
 ### Requirement: MT14 No product change as direct without a vote
 Where the control of `feature-or-fix-by-vote` does not act, an order whose work changed the product, under a version, under a
 reason or under neither, SHALL have a vote for direct (MT29), words of his that say direct (MT27), or an accepted version that
-names its OpenSpec change. With none, the end of the turn SHALL be held once for that order and it SHALL be listed for him as
+names an OpenSpec change created after the message: a change that was already there, also one edited since to quote him, may
+be the change of the order and waives no vote. With none, the end of the turn SHALL be held once for that order and it SHALL be listed for him as
 «direct without a vote».
+
+#### Scenario: His words copied into an older change
+- **GIVEN** a change that existed when the message arrived, then edited to quote it, named by the version
+- **WHEN** the session edits a product file and ends the turn
+- **THEN** the end is held once asking for the vote
 
 #### Scenario: Under a reason
 - **GIVEN** an order with a reason in the place of its version, no vote and no words of his on the role

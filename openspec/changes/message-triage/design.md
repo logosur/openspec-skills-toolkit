@@ -244,6 +244,11 @@ No project was found that tells talk from orders in a coding session and asks fo
 message it cannot write into the record is left beside it and taken in by the next event that holds the record, unjudged,
 so as an order. A desktop notice is sent by a detached process that nothing waits for.
 
+**A change that waives a vote is a new one.** The names of the changes are noted when each message arrives (the checkouts of
+the project and of the folder of the session). A change that was there is accepted as the change of the order when it quotes
+him, and waives nothing; with no note (a message taken in late, an older record) none does, and the vote is the way out. Not
+seen: who created a new change, another session or a merge in the meantime included.
+
 ## Limits
 
 - No program can prove that the session thinks from the hydrated version. It proves that the version exists before the first

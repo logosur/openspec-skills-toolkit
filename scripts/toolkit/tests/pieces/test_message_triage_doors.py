@@ -218,6 +218,22 @@ class Switching(Door):
                 modules._on_removal({'on_removal': rule}, 'x')
 
 
+class Acting(Door):
+    """MT10, decision 10: a shell that can write is never free, however its options are bundled."""
+
+    def test_a_reading_program_told_to_write_is_held(self):
+        self.ordered()
+        for command in ('sed -si s/a/b/ f', 'sed -ni p f', 'sed --in-pl s/a/b/ f', 'sed -s -i.bak s/a/b/ f',
+                        'sort -uo f g', 'sort --out=f g', 'sort -ro f g', 'tree -ao f', 'less -So f g', 'date -us 10:00',
+                        'file -bC', 'git diff --outp=f', 'git grep -lOvim x'):
+            with self.subTest(command=command):
+                self.assertIsNotNone(self.shell(command))
+        for command in ('sed -n 1,5p f', 'sed -E -e s/a/b/ f', 'sort -u -k1 f', 'sort --numeric-sort f', 'tree -a',
+                        'git log --oneline -5', 'date +%s'):
+            with self.subTest(command=command):
+                self.assertIsNone(self.shell(command))
+
+
 class HisOrder(Door):
     """MT25: his order to switch it goes through, in his words, whatever state its records are in, and only once."""
 
@@ -500,6 +516,15 @@ class Records(Door):
         self.assertEqual(code, 0, out)
         self.assertIsNone(self.tool('Write', tool_input={'file_path': os.path.join(self.repo, 'src/app.py')}))
         self.assertIsNone(self.end())
+
+    def test_his_words_copied_into_an_older_change_waive_no_vote(self):
+        self.change('earlier', '# Earlier\n', age_s=3600)
+        mid = self.ordered()
+        self.change('earlier', f'# Earlier\n> {self.TITLE}\n')
+        code, out = self.hydrate(mid, self.version(self.TITLE, change='earlier'))
+        self.assertEqual(code, 0, out)
+        self.assertIsNone(self.tool('Write', tool_input={'file_path': os.path.join(self.repo, 'src/app.py')}))
+        self.assertIn(f'brief {mid}', self.end() or '')
 
     def test_a_judged_feature_needs_its_change(self):
         self.judge_says(small=base.answer('feature', self.TITLE))

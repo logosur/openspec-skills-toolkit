@@ -33,6 +33,7 @@ def judged_text(prompt, cwd):
 def classify(data, message, cfg, project, transcript, before=None):
     """Decide what needs no model, and start the judge for the rest."""
     text = message['text']
+    message.setdefault('changes', versions.existing_changes(project, data.get('cwd')))
     if not text:
         message.update(image_only=True, kind='direct', confirmed=True, stretches=['image'])
     elif orders.only_go_on(text):
@@ -99,7 +100,7 @@ def _note_prompt(payload, cfg, project, text, mark, command):
             end_turn(data)
         data['turn'] = {'open': True, 'since': turn.get('since') if middle else time.time(),
                         'prompt_id': turn.get('prompt_id') if middle else pid}
-        data['project'] = project
+        data['project'], data['cwd'] = project, payload.get('cwd')
         data['transcript'] = payload.get('transcript_path')
         orders.absorb(data)
         earlier = [one for one in data['messages'] if orders.held(one) and one.get('turn_over')]
@@ -293,7 +294,7 @@ def on_dialog(payload, cfg, data_of):
     asked = '\n'.join(str(question) for question in answers)
     sid, project = data_of
     with store.session(sid) as data:
-        data.update(project=project, transcript=payload.get('transcript_path'))
+        data.update(project=project, transcript=payload.get('transcript_path'), cwd=payload.get('cwd'))
         message = orders.new(data, prompt_id=payload.get('prompt_id'), via='dialog', sender='his', middle=True,
                              text='\n'.join(given), typed='\n'.join(given))
         classify(data, message, cfg, project, payload.get('transcript_path'), before=asked)
@@ -316,7 +317,8 @@ def on_skill_loaded(payload, cfg, data_of):
     if not text or mark:
         return None
     with store.session(sid) as data:
-        data.update(project=project, transcript=transcript, turn={'open': True, 'since': time.time()})
+        data.update(project=project, cwd=payload.get('cwd'), transcript=transcript,
+                    turn={'open': True, 'since': time.time()})
         message = orders.new(data, prompt_id=pid, typed=prompt, text=text, middle=False, sender='his',
                              mark=source.opening(prompt), voice=source.voice(record))
         classify(data, message, cfg, project, transcript)

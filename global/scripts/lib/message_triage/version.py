@@ -1,9 +1,10 @@
 """The hydrated version of an order, or the reason in its place, checked by program alone (MT7, MT8, MT28)."""
+import contextlib
 import os
 import re
 import time
 
-from . import roles, source, store, texts, votes
+from . import acting, roles, source, store, texts, votes
 
 
 def fold(text):
@@ -35,6 +36,23 @@ def made_for(message, repo, change):
             if any(one in text for one in wanted):
                 return True
     return False
+
+
+def existing_changes(*folders):
+    """The names of the OpenSpec changes that the checkouts of those folders have now."""
+    out = set()
+    for folder in folders:
+        root = acting.checkout_of(folder)[0] or folder if folder else None
+        with contextlib.suppress(OSError):
+            out.update(os.listdir(os.path.join(root, 'openspec', 'changes')) if root else ())
+    return sorted(out)
+
+
+def new_for(message, change):
+    """True when the change was not there when the message arrived. An older one that quotes him is still accepted as
+    the change of the order, and waives no vote: his words copied into it prove nothing (MT14)."""
+    before = message.get('changes')
+    return isinstance(before, list) and str(change) not in before
 
 
 def openspec_form(version):

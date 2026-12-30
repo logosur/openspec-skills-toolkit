@@ -1254,8 +1254,8 @@ class ProductChanged(Voting):
             self.product(name)
         self.assertIsNone(self.end())
         mid = self.ordered('p2', 'change the footer')
-        self.write(os.path.join(self.repo, 'openspec/changes/x/proposal.md'), '# x\n> change the footer\n')
-        self.hydrate(mid, self.version('change the footer', change='x'))
+        self.write(os.path.join(self.repo, 'openspec/changes/footer/proposal.md'), '# x\n> change the footer\n')
+        self.hydrate(mid, self.version('change the footer', change='footer'))
         self.product()
         self.assertIsNone(self.end())
 
