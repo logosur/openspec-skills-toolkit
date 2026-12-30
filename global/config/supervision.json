@@ -45,6 +45,7 @@
   "task_review_min": 15,
   "task_review_grace_min": 10,
   "supervised_session_skills": ["supervisa-sesiones", "multiagente"],
+  "skill_without_lock": true,
   "session_roles": true,
   "feature_branch_globs": ["feature/*", "feat/*"],
   "session_role_free_paths": [],

@@ -147,6 +147,8 @@ DEFAULTS = {
     },
     # what a session under a supervisor has to load before it works (child_skills); an empty list turns it off
     'supervised_session_skills': ['supervisa-sesiones', 'multiagente'],
+    # without a lock, a project where a session loaded one of those skills still asks for it for 24 hours
+    'skill_without_lock': True,
     # the support and feature roles of those sessions (work_role): on or off, the branches that mean a feature, the files
     # (globs from the root of the checkout) anybody may change, and the start of the line of a brief that gives the role
     'session_roles': True,
@@ -249,6 +251,7 @@ def max_canonical_bound_min(cwd=None):
 
 
 SUPERVISED_SESSION_SKILLS = tuple(CONFIG['supervised_session_skills'])   # see child_skills
+SKILL_WITHOUT_LOCK = bool(CONFIG['skill_without_lock'])
 FEATURE_BRANCH_GLOBS = tuple(g for g in CONFIG['feature_branch_globs'] if isinstance(g, str) and g.strip())
 SESSION_ROLE_MARKER = CONFIG['session_role_marker'].strip() or DEFAULTS['session_role_marker']
 

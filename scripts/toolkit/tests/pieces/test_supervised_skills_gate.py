@@ -321,6 +321,167 @@ class ExemptTest(SkillsBase):
         self.assertIsNotNone(self.tool())
 
 
+class NoLockTest(SkillsBase):
+    """SE2 and SE3: the skill active in one session of a project that no lock supervises."""
+
+    def setUp(self):
+        super().setUp()
+        os.unlink(self.lock_file)
+        self.session('cli-b', 'local_b', self.repo)
+
+    def tearDown(self):
+        self.assertEqual(self.errors(), '')
+
+    def age(self, hours):
+        found = glob.glob(os.path.join(self.sup, 'skill-projects', '*', '*'))
+        self.assertTrue(found)
+        for path in found:
+            os.utime(path, (time.time() - hours * 3600,) * 2)
+
+    def asked(self, session='cli-b'):
+        """What a new message of that session is told, after which the gate is asked: (text, deny reason)."""
+        text = self.prompt('arregla el botón', session=session)
+        return text, self.tool('Edit', session=session)
+
+    def test_nothing_is_asked_while_no_session_loaded_a_skill(self):
+        self.assertEqual(self.asked(), (None, None))
+        self.assertIsNone(self.stop(session='cli-b'))
+
+    def test_the_others_are_told_to_load_the_active_one_and_held_until_they_do(self):
+        self.load('multiagente')
+        text, reason = self.asked()
+        for part in (text, reason, self.stop(session='cli-b')):
+            self.assertIn('Skill, `multiagente`.', part)
+            self.assertIn('no tomes el cerrojo de supervisión ni recojas trabajo pendiente', part)
+            self.assertNotIn('supervisa-sesiones', part)
+        self.assertIn('antes de terminar el turno', self.stop(session='cli-b'))
+        self.assertIsNone(self.stop(session='cli-b', active=True))
+        self.load('multiagente', session='cli-b')
+        self.assertIsNone(self.tool('Edit', session='cli-b'))
+        self.assertEqual(self.asked(), (None, None))
+        self.assertIsNone(self.stop(session='cli-b'))
+
+    def test_the_supervision_skill_names_the_role_of_the_session(self):
+        self.prompt('/supervisa-sesiones')
+        text, reason = self.asked()
+        self.assertIn('Skill, `supervisa-sesiones`.', reason)
+        self.assertIn('reference/sesion-supervisada.md', text)
+        self.assertNotIn('multiagente', text)
+
+    def test_a_turn_under_way_is_held_only_from_its_next_message(self):
+        self.assertIsNone(self.prompt('despliega', session='cli-b'))
+        self.load('multiagente')
+        self.assertIsNone(self.tool(session='cli-b'))
+        self.assertIsNone(self.stop(session='cli-b'))
+        self.assertIsNone(self.start('compact', session='cli-b'))
+        self.assertIsNone(self.tool(session='cli-b'))
+        self.assertIsNotNone(self.asked()[1])
+
+    def test_a_second_skill_that_becomes_active_waits_for_the_next_message_too(self):
+        self.load('multiagente')
+        self.asked()
+        self.load('multiagente', session='cli-b')
+        self.session('cli-c', 'local_c', self.repo)
+        self.load('supervisa-sesiones', session='cli-c')
+        self.assertIsNone(self.tool(session='cli-b'))
+        self.assertIn('Skill, `supervisa-sesiones`.', self.asked()[1])
+
+    def test_a_lock_taken_in_the_middle_of_a_turn_waits_for_the_next_message(self):
+        self.assertIsNone(self.prompt('despliega', session='cli-b'))
+        done = self.lock_cli('acquire', '--dir', self.repo, '--session', 'local_sup', '--title', 'Supervisora de demo')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertIsNone(self.tool(session='cli-b'))
+        self.assertIsNone(self.stop(session='cli-b'))
+        self.assertIsNotNone(self.asked()[1])
+
+    def test_a_lock_from_two_days_ago_is_as_no_lock(self):
+        done = self.lock_cli('acquire', '--dir', self.repo, '--session', 'local_sup', '--title', 'Supervisora de demo')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.lock_file, = glob.glob(os.path.join(self.sup, 'locks', '*.json'))
+        self.heartbeat(hours_ago=48)
+        self.load('multiagente')
+        text, reason = self.asked()
+        self.assertIn('Skill, `multiagente`.', reason)
+        self.assertNotIn('supervisa-sesiones', reason)
+        self.assertIsNone(self.asked('cli-sup')[1])
+
+    def test_silent_for_a_day_counts_no_more_and_a_message_brings_it_back(self):
+        self.load('multiagente')
+        self.age(24.02)
+        self.assertEqual(self.asked(), (None, None))
+        self.prompt('sigue')
+        self.assertIsNotNone(self.asked()[1])
+        self.age(23.9)
+        self.assertIsNotNone(self.asked()[1])
+
+    def test_turned_off_by_the_machine(self):
+        self.load('multiagente')
+        self.supervision(skill_without_lock=False)
+        self.assertEqual(self.asked(), (None, None))
+
+    def test_a_project_cannot_turn_it_off_without_the_approval_of_its_owner(self):
+        self.load('multiagente')
+        self.write(os.path.join(self.repo, '.claude/toolkit-override/supervision.json'), {'skill_without_lock': False})
+        self.assertIsNotNone(self.asked()[1])
+
+    def test_only_that_project_and_its_worktrees(self):
+        tree = os.path.join(self.tmp, 'tree')
+        subprocess.run(['git', 'worktree', 'add', '-q', '--detach', tree], cwd=self.repo, check=True, env=self.env)
+        self.session('cli-t', 'local_t', tree)
+        self.session('cli-o', 'local_o', self.elsewhere)
+        self.load('multiagente', session='cli-t')
+        self.assertIsNotNone(self.asked()[1])
+        self.assertIsNone(self.prompt('hola', session='cli-o'))
+        self.assertIsNone(self.tool(session='cli-o', cwd=self.elsewhere))
+
+    def test_a_cleared_session_loads_it_again_and_a_compacted_one_does_not(self):
+        self.load('multiagente')
+        self.session('cli-c', 'local_c', self.repo)
+        self.load('multiagente', session='cli-b')
+        self.load('multiagente', session='cli-c')
+        self.asked()
+        self.start('clear', session='cli-b')
+        self.start('compact', session='cli-c')
+        self.assertIsNotNone(self.asked()[1])
+        self.assertIsNone(self.asked('cli-c')[1])
+
+    def test_the_session_that_brought_it_is_still_counted_after_its_own_clear(self):
+        self.load('multiagente')
+        self.start('clear')
+        self.assertIsNotNone(self.asked('cli-a')[1])
+
+    def test_a_skill_that_cannot_be_loaded_is_not_asked_for(self):
+        self.load('multiagente')
+        self.skill('multiagente', head='disable-model-invocation: true\n')
+        self.assertEqual(self.asked(), (None, None))
+
+    def test_the_loads_of_a_headless_run_do_not_count(self):
+        self.tool('Skill', tool_input={'skill': 'multiagente'}, env={'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'})
+        self.assertEqual(self.asked(), (None, None))
+
+    def test_the_exemptions_stay(self):
+        self.load('multiagente')
+        self.prompt('hola', session='cli-b')
+        self.assertIsNone(self.tool(session='cli-b', agent_id='a1'))
+        self.assertIsNone(self.tool(session='cli-b', env={'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}))
+        self.write(os.path.join(self.sup, 'usage-role.json'), {'session_id': 'local_b', 'cli_session_id': 'cli-b'})
+        self.assertEqual(self.asked(), (None, None))
+        os.unlink(os.path.join(self.sup, 'usage-role.json'))
+        self.write(os.path.join(self.home, '.claude/scripts/fallback-mode'), '#!/bin/sh\n')
+        self.write(os.path.join(self.home, '.claude/state/fallback-mode/state.json'),
+                   {'mode': 'fallback', 'episode': 1, 'written_at': time.time()})
+        self.assertEqual(self.asked(), (None, None))
+
+    def test_a_damaged_record_lets_the_call_pass_and_is_logged(self):
+        self.load('multiagente')
+        self.asked()
+        self.write(os.path.join(self.sup, 'child-skills', 'cli-b', 'told'), '{broken')
+        self.assertIsNone(self.tool(session='cli-b'))
+        self.assertIn('child-skills gate', self.errors())
+        os.unlink(os.path.join(self.sup, 'hook-errors.log'))
+        self.assertIsNotNone(self.asked()[1])          # the next message writes the record again
+
+
 class HelperSessionTest(SkillsBase):
     """The questions, closing and reports sessions load the supervision skill too, each for its own role."""
     ROLES = {'local_q': ('la sesión de preguntas', 'f5-decisiones.md'),

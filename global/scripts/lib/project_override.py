@@ -95,6 +95,8 @@ KEYS = {
         'subprojects': (dict, DECLARE, 'how this repository is divided among supervisors: {id: {...}}'),
         'reports_sections': (dict, DECLARE, 'a section this project adds to the supervision reports: '
                                             '{"heading": "<text>", "argv": ["<program>", "<arg>", ...]}'),
+        'skill_without_lock': (bool, GRANT, 'false: without a lock, a skill that one session of this project loaded is '
+                                            'not asked of the others'),
         'session_roles': (bool, GRANT, 'whether a work session of this project needs a support or feature role before it '
                                        'changes a product file (false turns the control off here)'),
         'session_role_free_paths': (list, GRANT, 'globs, from the root of the checkout, of the files a session may change '

@@ -136,7 +136,10 @@ def _hook_decide(raw):
         child_skills.reset(payload.get('session_id'))   # an empty context has no skill loaded, supervised or not
     locks = lock_mod.read_locks()
     if not locks:
-        # nobody supervises anything: Stop / SessionStart have nothing to do; a developer question meets the ask gate
+        # nobody supervises anything: SessionStart has nothing to do, a developer question meets the ask gate, and a turn
+        # is held for a skill that is active in its project without a lock
+        if event == 'Stop':
+            return child_skills.with_reason('', child_skills.stop_reason(payload))
         return ask_gate.ask_gate_decide(payload, locks) if event == 'PreToolUse' else ''
     session = payload.get('session_id')
     local = census.local_owner_of(session, locks)
