@@ -17,7 +17,7 @@ one.
 - A change of the toolkit is announced to other projects only when its real test here is recorded as passed.
 - What is outside the control is listed and told once. The orders delivered before the installation are reviewed once, by an
   agent from outside.
-- An order is cut into clauses by a reader from outside, and a program checks that no word of it was left out.
+- An order is cut into clauses by a small model that the program calls, and the program checks that no word of it was left out.
 - For each order, who has it and its last fact. The ledger raises what is late to the supervisor that waits, without holding it,
   until the second delivery of `supervision-inventory` takes that over: one place alarms, never two and never none.
 - Each request has a place, and the phrase of his that gave it. A new message goes last and takes nothing away.
@@ -28,8 +28,9 @@ one.
 - An order for always is accepted when something carries it to every session, and is seen from any project.
 - An order he has to give again is a failure that the program shows: the earlier one opens again.
 - When two orders disagree the last one stands, and the earlier one is marked in the ledger.
-- Nobody ends a request alone. What a session says of its own is a proposal; a reader proven by its transcript lets it go on,
-  two close a question, and only an acceptor accepts work.
+- Nobody ends a request alone. What a session says of its own is a proposal. The program itself checks what a program can,
+  and asks a small model what has to be understood: one reading lets the session go on, two close a question, and only an
+  acceptor accepts work. The session does not choose, launch nor brief who reads.
 - What cannot be read is never an empty list: closing refuses, the fault is said, and the ledger is made again from its copy and
   the transcripts.
 - What he marks first stays first. Every refusal has a way out, and his order to close a session is always obeyed.
@@ -63,11 +64,12 @@ one.
 
 ## Risks
 
-- A message that is no order stays open and makes noise. Two readers close it, several in one brief, and meanwhile it does
-  not hold the session.
+- A message that is no order stays open and makes noise. Two readings close it, that are made anyway with his next messages,
+  and meanwhile it does not hold the session.
 - A repetition of an order closed long ago may be missed, unless it was for always.
-- Readers cost use of the plan: a question needs two short agents to be closed, and a closing with something not read yet,
-  one. They are joined in one brief for each session.
+- The readings cost use of the plan: about one small call for each message of his, less than one cent by our sum. The listing
+  shows the real cost.
+- A small model can misread. It cannot invent words of his, nor close work.
 - Every session runs as the same user, so one that forges files by hand can deceive the ledger (`design.md`, Limits).
 - Until `independent-acceptance` is installed the list only grows.
 - The reader may place a request badly. The line shows it, and he corrects it with any words.
@@ -97,7 +99,9 @@ first, then the rest». No words of his are here.
 | OL18 asked before beginning, answering and closing | Q3 | paraphrase |
 | OL19 the line when the order changes | Q2 | paraphrase |
 | OL20 the texts that said the opposite | Q1 | paraphrase |
-| OL21, OL26 nobody ends a request alone; who speaks is proven | K1, K2 | paraphrase; two readers for a question is a reading of ours |
+| OL21, OL26, OL29 nobody ends a request alone; who speaks is proven; who is judged chooses nothing | K1, K2 | paraphrase; two readings for a question is a decision of ours |
+| OL30 what a program can decide costs no reading | — | added: a control that costs too much is avoided |
+| OL31 the lists of words come with a value | — | added: without it OL16, OL23 and OL25 do nothing |
 | OL22, OL27 what cannot be read is never good news; made whole again | T3, Q3 | paraphrase |
 | OL23 no control without a way out | — | added: no control may stop a session for good, nor his own order |
 | OL24 it claims only what can be done today | K1 | paraphrase |

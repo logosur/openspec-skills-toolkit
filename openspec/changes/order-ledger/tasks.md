@@ -1,7 +1,7 @@
 # Tasks — order-ledger
 
 > **State on 2026-12-30: NOT READY.** The first code (tasks 1 to 5) was refuted by two agents and rejected by a judge. The
-> specification was amended for it (`GAPS.md`, «Eighth review»), and nothing of tasks 8 to 18 begins before an independent review
+> specification was amended for it (`GAPS.md`, «Eighth review» and «Ninth review»), and nothing of tasks 8 to 18 begins before an independent review
 > of that text. A task without its evidence is not ticked: 2e, 2f, 2g and 3b were, and are not now. Nothing is installed.
 > The rest waits for other changes or their owners (3d, 4b to 4f) or for an installation (6, 7).
 
@@ -19,21 +19,23 @@
 - [ ] 2g Red tests: signals in every wait that hold nothing (OL5, OL7, OL12); division and withdrawal (OL2); record of the
   installation (OL6); states of a control and a refusal that nobody declared (OL11); standing orders of any age (OL14)
 - [x] 3 Library, format and command
-- [ ] 3b The place: brief of the reader with the rules of D17, `orders place`, `orders line`, `orders answering`,
-  `orders.may_begin`, and `orders_gate`, that also acts for the owner of a lock (D22)
+- [ ] 3b (its reader and `orders place` go away with 10f to 10k) The place: brief of the reader with the rules of D17,
+  `orders place`, `orders line`, `orders answering`, `orders.may_begin`, and `orders_gate`, that also acts for the owner of a
+  lock (D22)
 - [x] 3c `refusal(control, text)` and its exits, the names of what `work_gate` and `child_skills` refuse today, the list of
   files not changed yet, the file of declared names, the search by form, the installer (D16)
 - [ ] 3d With `steps-whoever-launches` and `feature-or-fix-by-vote`: `request` in the record of a piece, written by the vote
   and by the brief (D19). Failing tests: `place::Hold::test_the_vote_names_the_request`,
-  `place::Hold::test_the_brief_names_the_request`, `base::LeftHalfway::test_a_vote_is_a_fact_of_work` (12.1). For the owner
-  of a lock it needs the record by checkout of `steps-whoever-launches` (SW2) first: today `role` refuses that session. OL15
-  and OL18 are not ticked for the supervisor before
+  `place::Hold::test_the_brief_names_the_request`, `base::LeftHalfway::test_a_vote_is_a_fact_of_work` (12.1). The owner of a
+  lock can name its request by hand today (`role --request` with no role, that does not ask who holds the lock):
+  `place::Hold::test_the_owner_of_a_lock_names_its_request` keeps it so. What waits for `steps-whoever-launches` (SW2) is
+  that its record says it by itself
 - [x] 4 Who fills it (D11), release, record of an installation under observation in `lint` (D5), `rollout.acts` (D14), the
   installer (D16)
 - [ ] 4b With `supervision-inventory`, in its second delivery and not before: the same fields, `raised_by`, `replaced` as a
   closed row. This change does not wait for it
 - [ ] 4c With `quiet-automatic-turns`: its reader against the same file. OL3 is not ticked before.
-  Failing test, there: a text that tells an open request as finished is counted (3.1)
+  Failing test, there: a text that tells an open request as finished is counted (3.1). Until then `missing` has `claims`
 - [ ] 4d Asked of the owners of those files. In `watch.py`: `machine_events` asks `orders.events(project)` in every wait, and
   `ORDER_LATE` is in `GUARD_EVENTS` and in the table of signals. Failing tests, each with a real `wait`:
   `signals::Wait::test_nobody_took_it` (1.5), `test_the_deadline_passes` (5.1), `test_late_while_the_supervisor_works` (5.2),
@@ -44,10 +46,11 @@
 - [ ] 4e Owner: who keeps the private configuration. The sentence of D26 in the skill and in the global rule that speak of what
   goes first. The reference that supervised sessions load is of this repository: task 16c. OL20 is not ticked before
 - [ ] 4f In `feature-or-fix-by-vote`: the brief of the voters takes its list from `orders list --for-vote` (D25), and a
-  replacement gives the two stretches (OL10). OL14 is not ticked before
+  replacement gives the two stretches (OL10). OL14 is not ticked before, and until then `missing` has `voters`
 - [ ] 4g With `independent-acceptance`: it calls the interface of the verdict (D10), and OL4 is not ticked before. Failing
   tests, there: archiving a change with a check pending is refused (4.1); the brief of the acceptor asks if a text says the
-  old sentence in other words (20.2); an order reaches `accepted` through the command, with an agent that is proven
+  old sentence in other words (20.2); an order reaches `accepted` through the command, with an agent that is proven. Its IA1
+  asks that the first message be the brief: there it has to say the line, and the digest of the file (D28)
 - [x] 5 Contract, module, behaviour registry; reference of the supervision
 - [ ] 6 [prod-verify] Owner: the supervisor of this project. One review by an outside agent of the orders delivered before the
   installation (OL13)
@@ -87,23 +90,44 @@ modules `test_order_ledger_<name>`, all in `scripts/toolkit/tests/pieces/`. The 
 
 **10 Who speaks for a request** (D28, D29; OL26)
 
-- [ ] 10a `proof::Token::test_a_name_is_refused_by_every_function`, `test_a_token_serves_once` (R1.3, R2.4)
-- [ ] 10b `proof::Launch::test_a_transcript_that_nobody_launched`, `test_launched_with_another_brief`,
-  `test_somebody_wrote_to_it`, `test_a_fork` (R2.4)
-- [ ] 10c `proof::Reader::test_a_reader_that_used_the_shell`, `test_a_reader_that_edited` (R1.12)
+- [ ] 10a `proof::Token::test_a_name_is_refused_by_every_function`, `test_a_token_serves_once`,
+  `test_the_line_and_the_file_of_30000_characters`, `test_a_file_that_changed` (R1.3, R2.4, G-73)
+- [ ] 10b `proof::Launch::test_a_transcript_that_nobody_launched`, `test_launched_with_another_line`,
+  `test_somebody_wrote_to_it`, `test_a_fork`, `test_a_kind_that_the_session_defined`, `test_a_model_that_is_not_in_the_list`
+  (R2.4, G-74)
+- [ ] 10c `reading::Door::test_no_command_nor_function_takes_an_answer`, `test_a_transcript_made_by_hand_places_nothing`,
+  `test_a_cut_that_a_session_gives` (2.5) (R1.12, R2.4)
 - [ ] 10d `proof::Workers::test_asked_by_two_sessions`, `test_only_named_the_request`, `test_wrote_with_the_shell`,
-  `test_who_launched_the_cut` (2.5), `test_lost_list_counts_everybody_since`, `test_a_fresh_agent_can` (R1.3)
+   `test_lost_list_counts_everybody_since`, `test_a_fresh_agent_can` (R1.3)
 - [ ] 10e `proof::Kept::test_a_transcript_changed_afterwards_is_said`
+
+**10, second half: readings made by the program** (D36; OL29, OL30). Before 11 and 12, that use them. The call is a fake
+binary in the tests, planted where the installer writes the path; the module is `reading`, `test_order_ledger_reading`.
+
+- [ ] 10f `reading::Call::test_made_when_the_message_arrives`, `test_the_gate_waits_for_it`,
+  `test_the_installed_binary_with_a_clean_environment`, `test_no_tool_and_fixed_instructions`, `test_model_from_the_list`
+  (G-74)
+- [ ] 10g `reading::Brief::test_no_reason_nor_choice_of_the_session`, `test_every_text_he_got`,
+  `test_200_open_and_30000_characters`, `test_what_does_not_fit_goes_in_another_call` (G-73, G-74)
+- [ ] 10h `reading::Answer::test_only_what_it_moves`, `test_a_quotation_that_is_not_his`,
+  `test_a_text_that_speaks_to_the_reader`, `test_refused_twice_is_not_read`
+- [ ] 10i `reading::Fails::test_no_network`, `test_the_plan_is_held`, `test_it_does_not_wait_the_whole_time`,
+  `test_orders_read_makes_it_again`
+- [ ] 10j `reading::Cost::test_a_question_costs_two_calls_with_two_messages`, `test_a_phrase_costs_none`,
+  `test_no_text_given_costs_none`, `test_the_listing_adds_them`
+- [ ] 10k `reading::Dialog::test_his_choice_in_the_text_of_the_program`, `test_other_words_change_nothing`,
+  `test_dismissed_changes_nothing`
 
 **11 Nobody ends a request alone** (D27; OL21). It needs 10.
 
 - [ ] 11a `proof::Alone::test_answered_changes_nothing`, `test_take_back_changes_nothing`, `test_a_result_without_a_text`,
   `test_answering_alone_does_not_lift_a_hold_nor_a_closing` (R1.1, R1.2, R2.1, R2.5)
-- [ ] 11b `proof::Pair::test_two_readers_close_a_question`, `test_the_same_reader_twice`,
-  `test_a_request_to_do_something_is_never_answered`, `test_the_second_says_no` (1.4, 1.8, R2.10)
-- [ ] 11c `proof::Pair::test_a_withdrawal_needs_the_reader_of_that_message`, `test_an_option_that_he_did_not_choose`,
-  `test_context_by_one_reader_is_still_open` (R1.2, R1.12)
-- [ ] 11d `proof::Pending::test_one_brief_for_all_that_waits`, `test_one_reader_is_enough_to_close_the_session` (R2.10)
+- [ ] 11b `proof::Pair::test_two_readings_close_a_question`, `test_the_second_is_not_told_what_the_first_said`,
+  `test_work_marked_as_a_question` (G-75), `test_a_request_to_do_something_is_never_answered`, `test_the_second_says_no`
+  (1.4, 1.8, R2.10)
+- [ ] 11c `proof::Pair::test_a_withdrawal_needs_the_reading_of_that_message`, `test_an_option_that_he_did_not_choose`,
+  `test_context_by_one_reading_is_still_open` (R1.2, R1.12)
+- [ ] 11d `proof::Pending::test_the_closing_makes_one_call_for_all`, `test_one_reading_is_enough_to_close_the_session` (R2.10)
 
 **12 The place** (D32; OL15, OL28)
 
@@ -113,24 +137,30 @@ modules `test_order_ledger_<name>`, all in `scripts/toolkit/tests/pieces/`. The 
 - [ ] 12b `place::Place::test_a_phrase_of_an_earlier_message_is_refused`, `test_a_move_that_nobody_explains`,
   `test_a_second_answer_is_refused` (OL16, R1.h)
 
+- [ ] 12c `place::Hold::test_what_he_puts_above_passes_it`, `test_below_is_still_held`, `test_leaving_it_for_later_ends_it`,
+  `test_a_remark_does_not_end_it` (G-78)
+
 **13 Ways out** (D22, D33; OL16, OL23)
 
-- [ ] 13a `exits::Stop::test_a_word_to_go_on`, `test_other_short_words_get_a_reader`, `test_a_notice_does_not_lift_it`,
+- [ ] 13a `exits::Stop::test_a_word_to_go_on`, `test_other_short_words_are_read`, `test_a_notice_does_not_lift_it`,
   `test_nothing_else_open` (R2.6)
 - [ ] 13b `exits::Stop::test_push_and_deploy`, `test_throwing_work_away`, `test_commit_that_ends_a_merge`,
   `test_a_piece_half_made` (R2.h, R2.h1, 16.11)
 - [ ] 13c `exits::Piece::test_its_request_is_accepted`, `test_told_once_and_goes_ahead`, `test_a_hold_still_refuses` (R2.7)
-- [ ] 13d `exits::Close::test_his_command`, `test_his_words`, `test_thanks`, `test_words_not_in_the_list_are_quoted` (R2.9)
+- [ ] 13d `exits::Close::test_his_command`, `test_his_words`, `test_thanks`, `test_other_words_by_their_reading`,
+  `test_not_read_and_obeyed`, each with the configuration as it is installed (R2.9, G-79)
 - [ ] 13e `exits::Close::test_leave_keeps_them_open_and_raised`, `test_leave_when_nothing_can_be_written`,
-  `test_no_reader_can_be_launched` (R2.10)
+  `test_no_reading_can_be_made`, `test_another_session_takes_it` (R2.10)
 - [ ] 13f `exits::Close::test_folder_gone`, `test_other_repository`, `test_delete`, `test_clear_moves_the_requests` (R2.8)
 - [ ] 13g `exits::Every::test_each_refusal_ends_as_its_text_says`, `test_an_error_of_the_gate_refuses_only_a_closing`
 
 **14 The list again, and questions** (D11, D35; OL18, OL25)
 
-- [ ] 14a `exits::Again::test_after_a_compaction`, `test_in_the_middle_of_a_turn`, `test_after_a_restart` (A.1)
+- [ ] 14a `exits::Again::test_after_a_compaction`, `test_in_the_middle_of_a_turn`, `test_after_a_restart` (A.1),
+  `test_five_answered_and_the_sixth_is_shown`, `test_the_one_that_holds_is_always_shown` (G-77)
 - [ ] 14b `exits::Asked::test_a_question_in_the_queue`, `test_a_refused_dialog`, `test_open_and_dismissed`,
-  `test_answered_waits_no_more`, `test_the_text_of_the_turn_is_given_back_once` (A.2)
+  `test_answered_waits_no_more`, `test_a_dialog_about_another_thing`, `test_his_words_in_the_dialog` (G-76),
+  `test_the_text_of_the_turn_is_given_back_once` (A.2)
 
 **15 Controls and installation** (D5, D14, D16; OL6, OL11)
 
@@ -141,10 +171,14 @@ modules `test_order_ledger_<name>`, all in `scripts/toolkit/tests/pieces/`. The 
 - [ ] 15d `signals::Observation::test_empty_proving_and_no_project_is_refused`, `test_the_project_that_proves_gets_it` (A.3),
   `test_two_in_a_row` (6.6), `test_back_to_what_was_proven` (6.7)
 
+- [ ] 15e `controls::Words::test_each_list_with_the_configuration_installed`, `test_an_empty_list_takes_nothing_away`,
+  `test_the_two_languages`, `test_the_file_is_not_there` (G-79)
+
 **16 What it says today** (D26, D34; OL20, OL24)
 
 - [ ] 16a `signals::Missing::test_nobody_can_accept`, `test_the_release_goes_ahead_and_names_it`,
-  `test_nothing_raises_what_is_late`, `test_the_part_arrives`, `test_no_control_is_proven_without_an_acceptor`
+  `test_nothing_raises_what_is_late`, `test_each_task_that_waits_has_its_word`, `test_the_part_arrives`,
+  `test_no_control_is_proven_without_an_acceptor`
 - [ ] 16b `controls::OldSentence::test_an_empty_list_is_not_looked_at`, `test_the_forms_that_ship_find_it` (20.1)
 - [ ] 16c `controls::OldSentence::test_the_reference_has_the_new_sentence` (20.3),
   `signals::Missing::test_the_reference_claims_no_more`
@@ -174,8 +208,11 @@ modules `test_order_ledger_<name>`, all in `scripts/toolkit/tests/pieces/`. The 
 - [ ] 18c `place::Answering::test_three_results_while_he_is_away` (18.5), `test_the_first_waits_for_somebody` (18.9),
   `test_the_new_one_done_and_the_first_not_forced` (18.12), `test_he_had_it_and_it_was_not_met` (18.15),
   `place::Line::test_moved_twice` (19.3)
-- [ ] 18d The evidence of 2e (`base::WhatIsAnOrder::test_a_proposal_that_nobody_reads_is_late`; two supervisors is 17a), of
+- [ ] 18d The evidence of 2e (`base::WhatIsAnOrder::test_a_proposal_that_is_not_read_is_late`; two supervisors is 17a), of
   2f (one real message in the middle of a turn, read in the transcript with its date), of 2g (the tests of 4d) and of 3b
   (that of 4d in `hook.py`). Each of those four is ticked with its evidence, not before
-- [ ] 18e Two outside agents attack the new code, with the probes of the first two and their own; then a judge that is
+- [ ] 18e The real model reads the planted sequences and thirty synthetic messages more, once; the share of right places,
+  marks and withdrawals goes to `VERIFY.md`. With a wrong withdrawal that two readings confirm, or less than nine of ten
+  right, the next model of the list is tried before any installation
+- [ ] 18f Two outside agents attack the new code, with the probes of the first two and their own; then a judge that is
   neither, against this text

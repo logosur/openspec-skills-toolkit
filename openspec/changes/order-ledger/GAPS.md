@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-30
 > **Mode:** A
-> **Real status:** reviewed seven times, coded, refuted and rejected; amended, and the amendment has no independent review yet (see «Eighth review»)
+> **Real status:** reviewed seven times, coded, refuted and rejected; amended twice; the second amendment, that answers the «Ninth review», has no independent review yet
 
 ## Review objective
 
@@ -391,12 +391,12 @@ Legend: **FACT** (pending) | **HYDRATED** | **ALREADY** | **INFERENCE** | **REJE
 
 | Metric | Count |
 |--------|------:|
-| Amended, waiting for an independent review (G-60 to G-72) | 13 |
+| Amended, waiting for an independent review (G-73 to G-79) | 7 |
 | FACT pending hydrate (`/mejora-tarea`) | 0 |
 | HYDRATED (spec OK; `/aplica-tarea` only) | 57 |
 | Non-blocking (INFERENCE / REJECTED / ALREADY / UNKNOWN) | 2 |
 
-Gaps pending (mejora + apply): 13
+Gaps pending (mejora + apply): 7
 
 ## Ninth review
 
@@ -470,3 +470,28 @@ scenario that fails without it (OL14 across the voters waits for 4f); OL20 sente
 | G-79 | **The configured words have no value.** `go_on_phrases` ships empty; `thanks_phrases`, `closing_commands`, `closing_words`, `waiting_phrases` and `publishing_commands` have no value anywhere, and only the old sentence has one (D26). On such a machine his typed order to close is refused, «thanks» is a new request, a deployment passes «stop everything» and the check of «waits for you» finds nothing. The tests plant their own configuration and pass. OL23 says that his order is obeyed «whatever the list says», and its scenario allows a refusal for other words | D2, D12, D19, D33, D35; OL23, OL25 | Shipped values in two languages for each list, an empty one said as «not looked at», and a test with the shipped configuration only |
 
 Gaps pending after the ninth review: 7 (G-73 to G-79).
+
+### What closes them
+
+By the author of the amendment, on the commit of the review. Not reviewed.
+
+| ID | Requirement and scenario that can fail | Design | Tasks |
+|----|----------------------------------------|--------|-------|
+| G-73 | OL29 «Many and long»; OL26 «A long brief». A reading gets its brief from the program; an acceptor gets one line, and the brief in a file with its digest | D28, D36 | 10a, 10g |
+| G-74 | OL29 «He writes and the session does nothing», «The session argues its case», «Another program with the same name»; OL26 «An agent of a kind that the session made» | D28, D36 | 10b, 10c, 10f, 10g |
+| G-75 | OL21 «Work marked as a question». Both readings say if something has to be done, the second is not told what the first said, and the strictest stands | D27 | 11b |
+| G-76 | OL25 «A dialog about another thing». The dialog has words of his of that request, looked for by program | D35 | 14b |
+| G-77 | OL18 «Five that he has already» | D22 | 14a |
+| G-78 | OL15 «He passes a hold», «He leaves for later what held». A hold stops what is below it | D19, D32 | 12c |
+| G-79 | OL31, three scenarios; OL23 «He closes the session», now also with other words and when it could not be read | D33, D37 | 13d, 15e |
+
+- **The cost.** The review counted two agents for a question and one for almost every message. Now no agent is launched for a
+  reading: a small call for each message, made by the program (measured once: F8), and a question costs none besides the two
+  messages it takes. What a program can decide has no call (OL30).
+- **On G-79.** The code did have a value for `go_on_phrases`, used when the configuration gives none (`rollout.py`, `GO_ON`).
+  The other five had none, as the review says.
+- **On the notes.** `missing` has now `voters` and `claims` (D34). The owner of a lock can name its request by hand, as the
+  review found: 3d and `READY-TO-APPLY.md` say so, and that replaces what G-49 says of it. How another session takes a
+  request that was left is in OL12. The sentence of Limits about «unchanged» says that today only the word of its author
+  stands. That the host checks the input before a hook sees it (X.1) is still an inference.
+- **R2.9** is closed by OL23 and OL31, without a word in any configuration.

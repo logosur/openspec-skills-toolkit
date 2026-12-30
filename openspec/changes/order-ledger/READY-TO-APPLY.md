@@ -2,28 +2,29 @@
 
 > **Date:** 2026-12-30
 
-Verdict: **NOT READY**, until an agent that did not write this amendment reviews it and closes G-60 to G-72 in `GAPS.md`.
+Verdict: **NOT READY**, until an agent that did not write this amendment reviews it and closes G-73 to G-79 in `GAPS.md`.
 
-The first code was refuted (24 faults, all seen again) and rejected (15 of 20 requirements). The text was amended: 28
-requirements, 193 scenarios, decisions D27 to D35. No code was written for it. The code in the branch is that of before, and
-is not to be integrated nor installed as it is.
+The first code was refuted (24 faults, all seen again) and rejected (15 of 20 requirements). The text was amended, reviewed
+again (seven gaps, G-73 to G-79) and amended for them: 31 requirements, 214 scenarios, decisions D27 to D37. No code was
+written for it. The code in the branch is that of before, and is not to be integrated nor installed as it is.
 
 ## Order
 
-1. Independent review of the amendment: the text against his order, then OL21 to OL28 and D27 to D35 against the code.
+1. Independent review of the amendment: the text against his order, then OL21 to OL31 and D27 to D37 against the code.
 2. Bring the branch up to date with `main`, and check the lines and names that `design.md` cites.
-3. Tasks 8 to 16, one group after another, each with its tests first. 8 goes before all, and 10 before 11.
-4. Tasks 17 and 18: what the text already said. Then two new refuters, and a judge that is neither (18e).
+3. Tasks 8 to 16, one group after another, each with its tests first. 8 goes before all, and 10 before 11 and 12.
+4. Tasks 17 and 18: what the text already said. Then the small model read once against the planted sequences (18e), two new
+   refuters, and a judge that is neither (18f).
 5. Install for this project first (D8), and tasks 6 and 7 in real use.
 
 ## What waits for somebody else
 
-- 3d: `steps-whoever-launches` (SW2) and `feature-or-fix-by-vote`. Until then a supervisor cannot name the request of its own
-  piece.
-- 4c: the reader of `quiet-automatic-turns`.
+- 3d: `steps-whoever-launches` (SW2) and `feature-or-fix-by-vote`. Until then no vote nor brief names the request of a piece:
+  whoever does it names it by hand, the supervisor too.
+- 4c: the reader of `quiet-automatic-turns`. Until then nothing finds a text that says that something is done and is not.
 - 4d: the owners of `watch.py` and `hook.py`. Until then no wait raises what is late.
 - 4e: who keeps the private configuration, for the two texts that say what goes first.
-- 4f: the brief of the voters.
+- 4f: the brief of the voters. Until then only an acceptor finds a repetition.
 - 4g: `independent-acceptance`. Until then nothing that he asks to be done can be closed as accepted.
 
 This change can be installed before them only with task 16: the list says what is missing, and claims no more (OL24).
@@ -32,11 +33,13 @@ This change can be installed before them only with task 16: the list says what i
 
 - A session that writes files by hand, both transcripts of an invented agent included, can deceive the ledger. It leaves a
   trace. Nothing inside the same user closes that.
-- Two readers can misread the same thing. A program checks the words, not that they were understood, nor that a phrase speaks
-  of what goes first.
-- Another reader can be launched when the first answer is not liked. Each one is counted and shown.
+- Two readings of a small model can make the same mistake, and how often it is right is not measured yet (18e). A program
+  checks the words, not that they were understood. They cannot close work.
+- The session still writes the text that is judged, asks him in dialogs with its own words, and launches the acceptor:
+  another one can be launched when the first says no. Each one is counted and shown.
+- With no network or no use of the plan a message stays last and «not read», and the work goes on.
 - A sentence that says that something waits for him, in words that nobody listed, is not found.
-- A question costs two short agents to be closed; a closing with something not read, one.
+- Each message of his costs about one small call. The figure is of one measure; the listing shows the real one.
 - The shapes that the host gives (text in the middle of a turn, a compaction, a real reader) are not proven until the
   installation.
 
@@ -48,5 +51,8 @@ Readings of ours that change what he sees. Each one is applied as written unless
 - A complaint goes on top, but below what he marked first.
 - «Stop everything» also stops pushes and deployments, and any short message to go on ends it.
 - When he orders a session to be closed it closes at once, and what was open stays in the list of the project.
-- A question of his is closed when two agents that did not answer it say that it was answered.
+- A question of his is closed when two readings by a small model, made by the program, say that it was answered.
+- His message is also read when it cannot be understood by words alone, and that uses a little of the plan each time.
+- What he puts before something that he had asked for «before anything else» is worked on at once.
+- If his message cannot be read and somebody closes that session, it is closed: nothing is lost from the list.
 - Until the acceptance by others is installed, his list shows what was delivered as answered and not accepted.
