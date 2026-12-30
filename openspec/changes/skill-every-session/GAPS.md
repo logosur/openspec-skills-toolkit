@@ -3,8 +3,8 @@ gaps_pending: 0
 # GAPS — skill-every-session (independent review)
 
 > **Date:** 2026-12-30
-> **Mode:** A, commit c851fc2f
-> **Real status:** no gap leaves the order unfollowed, breaks a gate that works today or stops the build. READY, with notes.
+> **Mode:** A, commit c851fc2f; checked again at f5c312bf
+> **Real status:** no gap leaves the order unfollowed, breaks a gate that works today or stops the build. Still READY after the changes of f5c312bf.
 
 Paths: `spec` = `specs/skill-every-session/spec.md`; `lib/` = `global/scripts/lib/supervisor/`.
 
@@ -31,20 +31,10 @@ lock. The 24 hours and asking only for the skill that is active there are the au
 
 ## Useful casuistics (notes, not counted)
 
-- N-1 SE3 says a session that called `Skill` "SHALL NOT be held again for it" (spec:62-63). Today `/clear` empties the
-  evidence (`lib/child_skills.py:159`). Write "until `/clear`", or a literal build relaxes that.
-- N-2 The never-held list is described, not written as tool names. Its "task list" must not be read as `Task`, the launcher
-  of subagents, which is held today (`lib/child_skills.py:43`).
-- N-3 Task 2 names one test to change. `test_the_registered_matcher_is_the_list_of_the_code` asserts that the matcher and
-  `WORK_TOOLS` are the list of held tools, and changes too.
-- N-4 SE2 says "held like in SE1", which speaks of tools. A session that only answers with words is told at its prompt; add
-  whether the end of its turn is held once without a lock, as it is with one.
-- N-5 Without a lock, loading `supervisa-sesiones` leads by its own §0 to taking the lock, and `multiagente` with no task
-  takes over pending work. Only the hook's text stands against that: test it. After a lock is released, the other sessions
-  are asked for that skill for 24 hours.
-- N-6 Sessions that loaded the skill before the install are not recorded until they load it again.
-- N-7 Say whether a consumer project may set `skill_without_lock: false`, and as which class of override key.
-- N-8 The `Skill` call itself must still reach the hook under the turned-round matcher: it is the proof.
+N-1 to N-4 and N-8 are now in the spec and tasks (`/clear`, `Task` and `Agent` held, the second test, one hold at the end of
+the turn without a lock, `Skill` in the matcher). N-5 to N-7 are declared in the design's limits.
+
+- N-9 The hold at the end of the turn without a lock (SE2) has no scenario and no row in `VERIFY.md`.
 
 ## Pending count
 
