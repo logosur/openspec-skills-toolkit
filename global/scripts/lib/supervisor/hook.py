@@ -8,7 +8,7 @@ import traceback
 from datetime import datetime
 
 from . import (
-    actions, ask_gate, backlog, brief, census, child_skills, closable, closing, cloud,
+    actions, appindex, ask_gate, backlog, brief, census, child_skills, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
     lock as lock_mod, meanwhile, providers, rc, recycle, recycle_hook, recycle_unseen, reports_stop, session_roles,
     subprojects, supervised, titles, unshown, util, waits, work_gate,
@@ -99,7 +99,8 @@ def hook_decide(raw):
     """What the hook prints for a payload (a json string): '' or a json document."""
     session_roles.MEMO = {}  # one role lookup per session in this run
     try:
-        return _hook_decide(raw)
+        with appindex.one_run():   # one listing of the app records and one parse of their index in this run
+            return _hook_decide(raw)
     finally:
         session_roles.MEMO = None
 

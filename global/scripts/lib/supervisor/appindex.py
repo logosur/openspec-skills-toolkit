@@ -11,8 +11,14 @@ is almost always a recent one), a refresh stops as soon as it has read a non-arc
 `budget` seconds, saving what it has, so the next call continues. A lookup that the budget cut short answers "not found", which every caller already treats as "no evidence"
 (it never grants a role by itself).
 
+A hook decides once and exits, so inside `one_run()` the record folders are listed and statted once and the index is
+parsed once, however many lookups the run makes, and a full scan for open records leaves out, unopened, every file the
+index knows as archived with the signature it has now. With tens of thousands of records, anything done per record and
+per lookup alone outlasts the hook's timeout, and the action then passes unchecked.
+
 Standard library only: hooks load this without the rest of the package. It never raises on bad input or a bad disk.
 """
+import contextlib
 import fnmatch
 import glob
 import json
@@ -21,6 +27,18 @@ import time
 
 DEFAULT_BUDGET_S = 0.5  # a hook has 4 s in all (supervisor-stop-gate) and does other work
 FIELDS = ('mtime_ns', 'size', 'cli', 'local', 'title', 'name', 'archived')
+_RUN = None  # inside one_run(): the listing per pattern, the parsed index, the scan per pattern and the finished passes
+
+
+@contextlib.contextmanager
+def one_run():
+    """The scope of one short-lived decision (a hook). Never wrap a process that waits: it would not see new records."""
+    global _RUN
+    previous, _RUN = _RUN, {'listing': {}, 'index': {}, 'live': {}, 'done': set()}
+    try:
+        yield
+    finally:
+        _RUN = previous
 
 
 def default_index_path():
@@ -53,7 +71,38 @@ def _read_entry(path, sig):
             bool(data.get('isArchived'))]
 
 
+def _listing(pattern):
+    """{path: signature} of the files matching `pattern` (`<folders>/local_*.json`), in one pass over each folder."""
+    if _RUN is not None and pattern in _RUN['listing']:
+        return _RUN['listing'][pattern]
+    folders, name = os.path.split(pattern)
+    found = {}
+    for folder in glob.glob(folders):
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if fnmatch.fnmatchcase(entry.name, name):
+                        try:
+                            st = entry.stat()
+                        except OSError:
+                            continue
+                        found[entry.path] = (st.st_mtime_ns, st.st_size)
+        except OSError:
+            continue
+    if _RUN is not None:
+        _RUN['listing'][pattern] = found
+    return found
+
+
 def _load(index_path):
+    if _RUN is None:
+        return _parse(index_path)
+    if index_path not in _RUN['index']:
+        _RUN['index'][index_path] = _parse(index_path)
+    return _RUN['index'][index_path]
+
+
+def _parse(index_path):
     try:
         with open(index_path) as fh:
             data = json.load(fh)
@@ -68,7 +117,7 @@ def _save(index_path, entries):
         os.makedirs(os.path.dirname(index_path), exist_ok=True)
         tmp = f'{index_path}.{os.getpid()}.tmp'
         with open(tmp, 'w') as fh:
-            json.dump({'version': 1, 'entries': entries}, fh)
+            fh.write(json.dumps({'version': 1, 'entries': entries}))  # dumps: dump() encodes in Python, far slower
         os.replace(tmp, index_path)
     except OSError:
         pass
@@ -94,6 +143,23 @@ def by_local(local_id, pattern):
     return _record(*best) if best else None
 
 
+def scan_paths(pattern, index_path=None):
+    """Inside a run, the sorted paths matching `pattern` without those the index knows as archived as they are on disk
+    now: what a scan for open records still has to read. None outside a run (the caller lists for itself)."""
+    if _RUN is None:
+        return None
+    if pattern not in _RUN['live']:
+        entries = _load(index_path or default_index_path())
+        live = []
+        for path, sig in _listing(pattern).items():
+            entry = entries.get(path)
+            if not (isinstance(entry, list) and len(entry) == len(FIELDS) and entry[6] is True
+                    and (entry[0], entry[1]) == sig):
+                live.append(path)
+        _RUN['live'][pattern] = sorted(live)
+    return _RUN['live'][pattern]
+
+
 def by_cli(cli_id, pattern, index_path=None, budget=None):
     """Every indexed record (a list of dicts: path, cli, local, title, name, archived) whose `cliSessionId` is
     `cli_id`; [] when there is none or the budget ran out first. Never raises."""
@@ -111,23 +177,26 @@ def by_cli(cli_id, pattern, index_path=None, budget=None):
                     hits.append(_record(path, entry))
         if hits:
             return hits
-        return _refresh(cli_id, pattern, index_path, entries, time.monotonic() + budget)
+        if _RUN is not None and (index_path, pattern) in _RUN['done']:
+            return []   # this run already read every listed file: another pass over them cannot find it
+        return _refresh(cli_id, pattern, index_path, entries, budget)
     except Exception:
         return []
 
 
-def _refresh(cli_id, pattern, index_path, entries, deadline):
-    paths = glob.glob(pattern)
-    seen = set(paths)
+def _refresh(cli_id, pattern, index_path, entries, budget):
+    listed = _listing(pattern)
+    deadline = time.monotonic() + budget   # bounds the reading: a slow listing must not leave no time to read at all
     changed = False
-    for gone in [p for p in entries if p not in seen and fnmatch.fnmatchcase(p, pattern)]:
+    for gone in [p for p in entries if p not in listed and fnmatch.fnmatchcase(p, pattern)]:
         del entries[gone]
         changed = True
-    stamped = sorted(((_signature(path), path) for path in paths), key=lambda item: item[0] or (0, 0), reverse=True)
-    for sig, path in stamped:
+    stale = []
+    for path, sig in listed.items():
         entry = entries.get(path)
-        if sig is None or (isinstance(entry, list) and len(entry) == len(FIELDS) and (entry[0], entry[1]) == sig):
-            continue
+        if not (isinstance(entry, list) and len(entry) == len(FIELDS) and (entry[0], entry[1]) == sig):
+            stale.append((sig, path))
+    for sig, path in sorted(stale, reverse=True):
         if time.monotonic() > deadline:
             break  # cold start: keep what was read, the next call continues
         fresh = _read_entry(path, sig)
@@ -136,7 +205,10 @@ def _refresh(cli_id, pattern, index_path, entries, deadline):
             changed = True
             if fresh[2] == cli_id and not fresh[6]:
                 break  # found a live record: the rest can wait for a later call (an archived copy is not enough)
+    else:
+        if _RUN is not None:
+            _RUN['done'].add((index_path, pattern))
     if changed:
         _save(index_path, entries)
     return [_record(p, e) for p, e in entries.items()
-            if isinstance(e, list) and len(e) == len(FIELDS) and e[2] == cli_id and _signature(p) == (e[0], e[1])]
+            if isinstance(e, list) and len(e) == len(FIELDS) and e[2] == cli_id and listed.get(p) == (e[0], e[1])]

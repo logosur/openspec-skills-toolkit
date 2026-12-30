@@ -95,7 +95,9 @@ def archived_in_head(path):
 def read_json_files(pattern, live_only=False):
     """The records (dicts) of every file matching `pattern`, in path order. With `live_only` a record whose
     `isArchived` is set is not yielded, and it is not parsed: its first bytes are enough to know."""
-    for path in sorted(glob.glob(pattern)):
+    # in a hook, a scan of every app record for the open ones asks the index which files it may leave unopened
+    paths = appindex.scan_paths(pattern) if live_only and pattern == app_glob() else None
+    for path in sorted(glob.glob(pattern)) if paths is None else paths:
         try:
             st = os.stat(path)
         except OSError:

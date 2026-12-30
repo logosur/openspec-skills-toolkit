@@ -10,6 +10,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces import test_supervisor_lock as sl
@@ -125,6 +126,67 @@ print(len(calls))
         r = subprocess.run([STOP_GATE], input='{}', capture_output=True, text=True, env=env, timeout=20)
         self.assertEqual(r.stdout, '{"decision": "block"}')
         self.assertFalse(os.path.exists(os.path.join(fake_home, '.claude', 'supervisor', 'hook.log')))
+
+
+AUDIT = '''import os, sys
+_log = open(os.environ['AUDIT_LOG'], 'a')
+sys.addaudithook(lambda event, args: event in ('open', 'os.scandir') and args and isinstance(args[0], str)
+                 and print(event, args[0], file=_log, flush=True))
+'''
+
+
+class HookRecordReadsTest(AppIndexBase):
+    """What one hook run reads of the app records: the number that made it outlast its timeout."""
+
+    def setUp(self):
+        super().setUp()
+        self.pile(200)
+        self.folder = os.path.join(self.app, 'acct', 'org')
+        for n in range(190):
+            path = os.path.join(self.folder, f'local_{n:06d}.json')
+            with open(path) as fh:
+                rec = json.load(fh)
+            with open(path, 'w') as fh:   # `isArchived` among the first keys, as the app writes it
+                json.dump({'isArchived': True, **{k: v for k, v in rec.items() if k != 'isArchived'}}, fh)
+        self.record('local_sup', 'Supervisora de demo', cliSessionId='cli-sup', isArchived=False)
+        self.ask('cli-nobody')   # a miss reads every record into the index
+
+    def stop(self, session='cli-sup'):
+        site = self.mkdir('audit-site')
+        with open(os.path.join(site, 'sitecustomize.py'), 'w') as fh:
+            fh.write(AUDIT)
+        log = os.path.join(self.tmp, 'audit.log')
+        if os.path.exists(log):
+            os.remove(log)
+        payload = {'hook_event_name': 'Stop', 'session_id': session, 'cwd': self.repo_dir, 'background_tasks': [
+            {'status': 'running', 'command': 'supervisor-lock wait --owner local_sup'}]}
+        r = self.run_cli('hook', stdin=json.dumps(payload), env={'PYTHONPATH': site, 'AUDIT_LOG': log})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        with open(log) as fh:
+            events = [line.rstrip('\n').split(' ', 1) for line in fh]
+        listed = sum(1 for event, path in events if event == 'os.scandir' and path == self.folder)
+        opened = [os.path.basename(path) for event, path in events
+                  if event == 'open' and os.path.dirname(path) == self.folder]
+        return r.stdout, listed, opened
+
+    def archived_among(self, opened):
+        return sorted({name for name in opened if name.startswith('local_000') and int(name[6:12]) < 190})
+
+    def test_a_stop_lists_the_record_folder_once_and_opens_no_archived_record(self):
+        for session in ('cli-sup', 'cli-a-session-nobody-recorded'):
+            _, listed, opened = self.stop(session)
+            self.assertLessEqual(listed, 1, f'{session}: the record folder was listed {listed} times')
+            self.assertEqual(self.archived_among(opened), [], session)
+
+    def test_the_decision_is_the_one_taken_without_an_index(self):
+        with_index = self.stop()[0]
+        os.remove(os.path.join(self.home, '.claude', 'supervisor', 'app-index.json'))
+        self.assertEqual(self.stop()[0], with_index)
+
+    def test_a_record_that_is_open_again_is_read_again(self):
+        self.record('local_000003', 'vuelta', cliSessionId='cli-old-3', isArchived=False)
+        _, _, opened = self.stop()
+        self.assertEqual(self.archived_among(opened), ['local_000003.json'])
 
 
 class ReloadDigestTest(sl.TitlesBase):
@@ -682,6 +744,51 @@ class AppIndexTest(unittest.TestCase):
         self.assertEqual(self.index.by_cli('cli-nothing', self.pattern, self.state, budget=60), [])
         with open(self.state) as fh:
             self.assertEqual(len(json.load(fh)['entries']), 30)
+
+    def test_a_slow_listing_does_not_leave_the_budget_without_time_to_read(self):
+        self.record('local_1', 'cli-1', 'uno')
+        real = self.index.glob.glob
+
+        def slow(*args, **kwargs):
+            time.sleep(0.3)
+            return real(*args, **kwargs)
+        with mock.patch.object(self.index.glob, 'glob', slow):
+            hits = self.index.by_cli('cli-1', self.pattern, self.state, budget=0.2)
+        self.assertEqual([h['local'] for h in hits], ['local_1'])
+
+    def test_a_run_lists_once_however_many_sessions_it_looks_up(self):
+        self.record('local_1', 'cli-1', 'uno')
+        real, listed = self.index.os.scandir, []
+
+        def counting(path='.'):
+            listed.append(os.fspath(path))
+            return real(path)
+        with mock.patch.object(self.index.os, 'scandir', counting):
+            with self.index.one_run():
+                for n in range(3):
+                    self.assertEqual(self.index.by_cli(f'cli-unknown-{n}', self.pattern, self.state), [])
+                self.assertEqual(len(self.index.by_cli('cli-1', self.pattern, self.state)), 1)
+        self.assertEqual(listed.count(self.dir), 1, listed)
+
+    def test_the_next_run_and_a_waiting_process_see_a_new_record(self):
+        self.record('local_1', 'cli-1', 'uno')
+        with self.index.one_run():
+            self.assertEqual(self.index.by_cli('cli-2', self.pattern, self.state), [])
+        self.assertIsNone(self.index.scan_paths(self.pattern, self.state))   # outside a run nothing is left out
+        self.record('local_2', 'cli-2', 'dos')
+        with self.index.one_run():
+            self.assertEqual(len(self.index.by_cli('cli-2', self.pattern, self.state)), 1)
+
+    def test_a_scan_leaves_out_only_what_the_index_knows_archived_as_it_is_now(self):
+        gone = self.record('local_gone', 'cli-1', 'a', isArchived=True)
+        back = self.record('local_back', 'cli-2', 'b', isArchived=True)
+        self.index.by_cli('cli-nothing', self.pattern, self.state)
+        self.record('local_back', 'cli-2', 'b again, open', isArchived=False)
+        new = self.record('local_new', 'cli-3', 'c', isArchived=True)   # not in the index yet: it is read
+        with self.index.one_run():
+            paths = self.index.scan_paths(self.pattern, self.state)
+        self.assertEqual(paths, sorted([back, new]))
+        self.assertNotIn(gone, paths)
 
     def test_garbage_in_the_index_or_the_records_is_never_an_error(self):
         with open(self.state, 'w') as fh:
