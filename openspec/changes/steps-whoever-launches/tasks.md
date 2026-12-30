@@ -1,5 +1,9 @@
 # Tasks — steps-whoever-launches
 
+> **Stopped here on 2026-12-30, not ready: 12 findings open** (`GAPS.md`, second review: G-12, G-30 to G-39, G-42). Next step:
+> write the text that closes each one (the matrix proposes it), ask the same reviewer to look only at those, and with zero
+> open write `READY-TO-APPLY.md`. Then the red tests of 1.4, 1.2, 1.3 and 1.5. No code of the control exists.
+
 ## 1. Proof of the hole
 - [ ] 1.1 Tests of SW1 to SW5. Eight are written: six fail on the code of today and two hold what has to stay
 - [ ] 1.4 The helpers of the tests that write steps by hand give also their transcripts; those of the old rule are listed

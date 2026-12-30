@@ -1,5 +1,9 @@
 # Tasks — order-ledger
 
+> **Stopped here on 2026-12-30, not ready: 10 findings open** (`GAPS.md`, second review: G-03, G-05, G-18, G-20, G-27 to G-31,
+> G-34). Next step: write the text that closes each one (the matrix proposes it), ask the same reviewer to look only at
+> those, and with zero open write `READY-TO-APPLY.md`. Then the red tests. No code exists.
+
 - [ ] 1 Red tests: what is an order, typed, spoken and in the middle of a turn; clauses; claims; limits (OL1 to OL3, OL8)
 - [ ] 2 Red tests: pending checks, late, silence, announcement (OL4 to OL7)
 - [ ] 2c Red tests: left halfway, closed as a question, work from before (OL12, OL13)
