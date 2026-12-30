@@ -5,7 +5,8 @@
 ### Requirement: The structure of the supervision code is measured against a saved baseline
 The catalog validator SHALL measure the supervision package and the Python hooks, known by their first line, and SHALL
 fail on any entry that is new or worse than the versioned baseline. It SHALL measure: imports that are part of a cycle,
-functions over 60 lines or 15 branches, handlers that swallow everything, and questions answered outside their one home.
+functions over 60 lines or 15 branches, handlers that swallow everything (also inside a tuple of classes, and whatever
+other names their body uses), and questions answered outside their one home.
 
 #### Scenario: The tree as it is saved
 - **GIVEN** a tree that measures the same as its baseline
@@ -31,6 +32,51 @@ functions over 60 lines or 15 branches, handlers that swallow everything, and qu
 - **GIVEN** a file that adds a handler that swallows everything, or its own answer to a question that has a home
 - **WHEN** the validator runs
 - **THEN** it fails and names the file
+
+#### Scenario: Handlers that only look careful
+- **GIVEN** a handler of `(Exception, SystemExit)` that does nothing, or one whose body only names something like `dialog`
+- **WHEN** the validator runs
+- **THEN** both are counted as silent
+
+#### Scenario: The affected suite
+- **GIVEN** a change that touches only the supervision package
+- **WHEN** the affected suite of the cloud recipe is selected
+- **THEN** it includes the tests of this check
+
+### Requirement: An observer never acts
+The modules that find out what is happening SHALL be named in the check. In them, stopping a process, writing a lock,
+notifying a person and spending a wake or an approval SHALL each count as an entry of the baseline; a new one SHALL fail.
+Looking (signal 0, a peek at an approval) does not count.
+
+#### Scenario: An observer that stops a process
+- **GIVEN** an observing module that gains a call that sends a signal other than 0
+- **WHEN** the validator runs
+- **THEN** it fails and names the module
+
+#### Scenario: An observer that writes the lock
+- **GIVEN** an observing module that gains a write of a supervisor lock
+- **WHEN** the validator runs
+- **THEN** it fails and names the module
+
+#### Scenario: Looking is not acting
+- **GIVEN** an observing module that asks whether a process exists with signal 0
+- **WHEN** the validator runs
+- **THEN** it reports nothing about acting
+
+### Requirement: Each state file has a single writer
+The path of each file of the supervision state SHALL be built in one module, so that the others go through it, and only the
+module of the locks SHALL write a lock. Every module past the first that builds the path of the same file, and every write
+of a lock elsewhere, SHALL be an entry of the baseline; a new one SHALL fail.
+
+#### Scenario: A second module that knows the path
+- **GIVEN** a state file whose path one module builds
+- **WHEN** another module builds it too
+- **THEN** the validator fails and names the file and both modules
+
+#### Scenario: A state file with one owner
+- **GIVEN** a new state file whose path only its module builds
+- **WHEN** the validator runs
+- **THEN** it reports nothing about it
 
 ### Requirement: Every module states one job
 Each module of the package SHALL begin its documentation with `Job:` and one sentence that joins nothing: no "and" and

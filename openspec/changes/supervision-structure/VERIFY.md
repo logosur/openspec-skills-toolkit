@@ -6,13 +6,13 @@
 
 | # | Criterion | Rows |
 |---|---|---|
-| A1 | A change that adds a cycle, a second home, a silent handler, a long function or a module without its job is refused | V-01, V-02 |
-| A2 | With any one detector broken, the others speak and the broken one is named | V-05 to V-08 |
-| A3 | No signal is remembered as told unless it was printed | V-09 to V-11 |
-| A4 | Whatever is stuck when the supervisor re-arms is told in the first poll | V-12 |
-| A5 | Three re-arms without any change print nothing | V-13 |
-| A6 | Undoing any of the fixes turns the suite red | V-15 |
-| A7 | Changing a repetition touches one line | V-14 |
+| A1 | A change that adds a cycle, a second home, a silent handler, a long function, a module without its job, an observer that acts or a second writer is refused | V-01 to V-03 |
+| A2 | With any one detector broken, the others speak and the broken one is named | V-06 to V-09 |
+| A3 | No signal is remembered as told unless it was printed, save the three things named in the specification | V-10 to V-13 |
+| A4 | A dialog, a stalled model, a hand-back, an idle session on guard or a wrong mode, already there when the supervisor re-arms, is told in the first poll. Not covered: the four conditions and the three changes excluded in the proposal | V-14 |
+| A5 | Three re-arms without any change print nothing, and what nobody fixes costs one wake every 120 minutes | V-15, V-16 |
+| A6 | A supervisor that stopped is found although its watcher runs, and one at rest keeps its post | V-17 to V-19 |
+| A7 | Undoing any of the fixes turns the suite red | V-20 |
 
 ## Requirements
 
@@ -20,28 +20,33 @@
 
 | Id | Requirement | Proof | Task | State |
 |---|---|---|---|---|
-| V-01 | Measured against a saved baseline | structure: each violation alone, and a clean tree | 1.1 | done: 12 of 12 on 2026-12-30 |
+| V-01 | Measured against a saved baseline | structure: each violation alone, and a clean tree; the two disguised handlers; the affected suite selects it | 1.1, 1.2 | first part done: 12 of 12 on 2026-12-30 |
 | V-02 | Every module states one job | structure: no job, two jobs | 1.2 | pending |
-| V-03 | An exception that no longer applies fails | structure | 1.1 | done, same run |
-| V-04 | Recording never accepts worse by itself | structure | 1.1 | done, same run |
-| V-05 | A detector that fails never silences the others | contract: each row of the table made to raise, one at a time; one session among two; one condition among two; `SystemExit` | 3.3 | pending |
-| V-06 | A failure is written down and becomes a signal | contract: line, log, guard, re-arm, five sessions | 3.3 | pending |
-| V-07 | A failed census invents no change | contract: at the start, in the middle | 3.3 | pending |
-| V-08 | Every signal has one detector | contract: table against the list; an undeclared line | 3.3 | pending |
-| V-09 | Told means printed | contract: closed output for a detector, a reserve run and `wait-closer`; working output | 3.4 | pending |
-| V-10 | What was not printed is not told | contract: filtered on guard, then without guard | 3.4 | pending |
-| V-11 | A memory that cannot be written does not cause a loop | contract: read-only folder; failure after printing | 3.4 | pending |
-| V-12 | What already holds is announced | contract: each of the nine; another supervisor | 4 | pending |
-| V-13 | Not told on every re-arm | contract: three re-arms, 121 minutes, new episode, mode lost again | 4 | pending |
-| V-14 | One finished session is one line; one constant holds the repetitions | contract; reading of `conditions.py` | 4 | pending |
-| V-15 | The fixes cannot be undone unnoticed | three undoings by hand, each with the test that turned red | 5 | pending |
-| V-16 | Nothing earlier breaks | pins, self-test, `skill-lint`, `behavior_check`, `validate-toolkit`, `privacy-check` | 2 to 7 | pending |
-| V-17 | The complete suite | cloud | 8 | pending |
-| V-18 | It works in a real supervision | live | 9 | pending |
+| V-03 | An observer never acts; each state file has a single writer | structure: a signal, a lock write, a look; a second path, an only path | 1.2 | pending |
+| V-04 | An exception that no longer applies fails | structure | 1.1 | done, same run |
+| V-05 | Recording never accepts worse by itself | structure | 1.1 | done, same run |
+| V-06 | A detector that fails never silences the others | contract: each row of the table made to raise, one at a time; one session among two; one condition among two; `SystemExit` | 4.3 | pending |
+| V-07 | A failure is written down and becomes a signal | contract: line, log, guard, re-arm, five sessions, nothing optional installed, no log; questions queue that raises, in `ASKDUE` and `ANSWERED` | 4.3 | pending |
+| V-08 | A failed census invents no change | contract: at the start, in the middle | 4.3 | pending |
+| V-09 | Every signal has one detector | contract: table against the list | 4.3 | pending |
+| V-10 | Told means printed | contract: closed output for a detector, a reserve run and `wait-closer`, with exit code and journal; working output; a line the gate would hold | 4.4 | pending |
+| V-11 | An observation is not an announcement | contract: questions session, quiet project, thread | 4.4 | pending |
+| V-12 | What was not printed is not told | contract: made-up detector on guard | 4.4 | pending |
+| V-13 | A memory that cannot be written does not cause a loop | contract: the whole folder read-only, timeout over and under the delay, `CUT`; failure after printing | 4.4 | pending |
+| V-14 | What already holds is announced | contract: each of the five; another supervisor | 5 | pending |
+| V-15 | Not told on every re-arm | contract: three re-arms, 121 minutes, new episode, mode lost again, record without time, hold | 5 | pending |
+| V-16 | Repetitions share one wake | contract: three conditions told at different minutes, six hours | 5 | pending |
+| V-17 | The watcher never writes the sign of life | contract: the bytes of the lock; a watcher of somebody else | 3 | pending |
+| V-18 | The post is held while either was heard | contract: at rest, former supervisor, no record, change of account | 3 | pending |
+| V-19 | A live watcher does not hide a supervisor that stopped | contract: cut by an error, at rest, watcher dead; in both checks | 3 | pending |
+| V-20 | The fixes cannot be undone unnoticed | undoings by hand (guard, save before printing, muting, sign of life), each with the test that turned red | 6 | pending |
+| V-21 | Nothing earlier breaks | pins, self-test, `skill-lint`, `behavior_check`, `validate-toolkit`, `privacy-check` | 2 to 7 | pending |
+| V-22 | The complete suite | cloud | 8 | pending |
+| V-23 | It works in a real supervision | live | 9 | pending |
 
 ## Expected and observed
 
 | Case | Expected | Observed |
 |---|---|---|
 | Structure before | entries (sum): cycle 378 (378), lines 41 (4517), branches 166 (4454), silent handlers 34 (107), second homes 47 (93) | the same, recorded in the baseline |
-| Structure after | no measure higher; `wait_events` lower | pending |
+| Structure after | no measure higher; the watcher out of the cycle; `wait_events` lower | pending |

@@ -30,7 +30,8 @@ be saved as told.
 ### Requirement: A failure is written down and becomes a signal
 The watcher SHALL write the traceback of a failed detector to `wait-errors.log` and SHALL print
 `WATCHFAIL <detector> <error class>`, also on guard. The line SHALL carry no text of the error, which may quote a
-conversation. No detector SHALL turn its own failure into "nothing to say".
+conversation. No detector SHALL turn its own failure into "nothing to say". An optional piece that is not installed is not
+a failure and SHALL be silent. Writing the failure down SHALL never fail itself: without a log, it goes to standard error.
 
 #### Scenario: The failure is told
 - **GIVEN** a detector that raises `ValueError`
@@ -41,6 +42,11 @@ conversation. No detector SHALL turn its own failure into "nothing to say".
 - **GIVEN** a failure already told
 - **WHEN** the watcher is re-armed and the detector still fails with the same class
 - **THEN** nothing is printed for it until its repetition is due, 120 minutes by default, and the others keep working
+
+#### Scenario: Nothing optional is installed
+- **GIVEN** a machine without the machine queue, the question queue, the cloud tests or the reserve mode
+- **WHEN** the watcher polls
+- **THEN** no `WATCHFAIL` is printed
 
 #### Scenario: The same failure in many sessions
 - **GIVEN** a detector that raises the same class for five sessions
@@ -62,8 +68,9 @@ it working, and SHALL report no session as new, gone or changed. Comparison SHAL
 - **THEN** no session is reported as `GONE`
 
 ### Requirement: Every signal has one detector
-The supervision code SHALL hold one table that names, for each signal the watcher can print, the detector that decides it.
-A signal with no detector, or with two, SHALL fail the suite, and so SHALL a detector that prints a signal it did not declare.
+The supervision code SHALL hold one table that names, for each signal that `wait` can print, the detector that decides it.
+The signals of the other commands SHALL be a separate list. A signal of `wait` with no detector, or with two, SHALL fail
+the suite.
 
 #### Scenario: A signal added on the side
 - **GIVEN** a new signal in the list of signals that no row of the table names
