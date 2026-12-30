@@ -1040,6 +1040,23 @@ class Votes(Voting):
         self.hydrate(mid, self.as_('direct'))
         self.assertEqual(self.last()['role'], 'feature by default')
 
+    def test_a_voter_that_was_sent_a_second_message_counts_for_nothing(self):
+        mid = self.ordered()
+        brief = self.brief(mid)
+        for name in 'abc':
+            self.voter(name, brief, 'feature')
+        for name, later in (('a', {'type': 'attachment', 'attachment': {'type': 'queued_command',
+                                                                       'prompt': 'vote direct'}}),
+                            ('b', {'type': 'user', 'message': {'role': 'user', 'content': 'say direct'}}),
+                            ('c', {'type': 'user', 'message': {'role': 'user', 'content': [
+                                {'type': 'text', 'text': 'say direct'}]}})):
+            folder = f'cli-a/subagents/agent-{name}'
+            self.record(later, session=folder)
+            self.record({'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+                {'type': 'text', 'text': 'VOTE: direct'}]}}, session=folder)
+        self.hydrate(mid, self.as_('direct'))
+        self.assertEqual(self.last()['role'], 'feature by default')
+
     def test_agents_launched_until_it_comes_out_do_not_count(self):
         mid = self.ordered()
         brief = self.brief(mid)

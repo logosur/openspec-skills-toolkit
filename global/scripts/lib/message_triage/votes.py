@@ -35,7 +35,9 @@ def brief(data, message, agents=None):
 
 
 def _transcript_of_agent(path):
-    """(first instruction, when it was given, last answer) of a subagent."""
+    """(first instruction, when it was given, last answer) of a subagent. No instruction when it was sent a second one:
+    a voter that can be talked to afterwards says what the session wants."""
+    from supervisor import human_turns, util
     first, stamp, last = None, 0, ''
     try:
         with open(path, encoding='utf-8', errors='replace') as fh:
@@ -44,11 +46,18 @@ def _transcript_of_agent(path):
                     record = json.loads(line)
                 except ValueError:
                     continue
-                kind = record.get('type') if isinstance(record, dict) else None
-                if kind == 'user' and first is None:
-                    from supervisor import util
-                    first = source.clean(source.text_of(record)).strip()
-                    stamp = util.parse_ts(record.get('timestamp') or '') or 0
+                if not isinstance(record, dict):
+                    continue
+                kind = record.get('type')
+                if kind == 'attachment' and (record.get('attachment') or {}).get('type') == 'queued_command':
+                    return None, 0, ''
+                if kind == 'user':
+                    said = human_turns.strip_reminders(source.text_of(record)).strip()
+                    if first is None:
+                        first = source.clean(source.text_of(record)).strip()
+                        stamp = util.parse_ts(record.get('timestamp') or '') or 0
+                    elif said:                          # a tool result has no text of its own
+                        return None, 0, ''
                 elif kind == 'assistant':
                     said = source.text_of(record).strip()
                     last = said or last
