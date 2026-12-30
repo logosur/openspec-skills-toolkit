@@ -562,3 +562,30 @@ By the author of the amendment, on the commit of the review. Not reviewed.
   found in almost any dialog (OL25) stays as it is.
 - **What is still a hypothesis:** that a process started by the hook of the application lives after it and can make the call.
   10l looks at it before any code; if it does not hold, the design comes back to review.
+
+## Eleventh review
+
+> **Date:** 2026-12-30. By an agent that wrote none of the text. Read: `git diff e8001921 9cb025ab` of this change. Counted
+> on this machine, by program, the stop phrases of D37 in the typed messages of the local transcripts. No suite run.
+
+| ID | Closed | Where | Note |
+|----|--------|-------|------|
+| G-80 | yes | OL32, D38, D19, D12; tasks 10l | No hook waits, a test reads the installed limits, and the look at the process that lives after its hook comes before any code |
+| G-81 | yes | OL33, D39, D32; tasks 10m | What D39 adds under «stop everything» is G-82 |
+
+- **The close refused until `orders read` ends.** It keeps his order: it is obeyed in that turn and he repeats nothing. With
+  the call failed, capped or without network the message «could not be read», and the closing is not refused (D33). A hung
+  call ends at its limit. He is never left unable to close.
+- **His 61st message** is not refused nor lost: it is in the transcript and in the list, «not read» with the hour, above it,
+  and goes with the next call (D38, «More messages than the limit»). The same cap makes it pass a stop (G-82).
+- **Reopened:** «only later words of his lift it» (OL16, «He stops everything») no longer holds, and with it what R2.h asked
+  of a push and a deployment.
+
+### Pending
+
+| ID | What | Where | What closes it |
+|----|------|-------|----------------|
+| G-82 | **A failed reading lifts his stop.** Under «stop everything», any later message of his that could not be read, a question or a remark included, passes it for the piece that names it, whatever the piece is, with its push and its deployment. A session does not have to wait for bad luck: with the three calls at once or the sixty of the hour taken, the message «could not be made» and passes at once; its own texts are in the brief and can make the answer be refused twice; and the reading is a process of the same user, that it can end | OL33, scenario «He stops everything, then asks for something…»; D39, D38 | Nothing passes a stop because a reading failed: his way out is the phrase to go on, that acts by program, and the refusal already says it. If some work must pass, never a push, a deployment or a discard, and a call with no free place waits for one and is not «could not be made» |
+| G-83 | **«Para todo» is ordinary Spanish for «for everything».** The new `stop_phrases` are looked for inside the message, with «para todo» and «para todas las sesiones» among them. Of 2,890 typed messages on this machine, two have «para todo», and neither is a stop. Each one would refuse every change, push and deployment of the supervision until its reading, or, with the reading failing, until a phrase to go on | D37, OL31, OL32 | Forms that cannot be the preposition, or those two only as a whole message or at the start of a sentence with nothing after; a test with sentences that say «for all» |
+
+Gaps pending after the eleventh review: 2 (G-82, G-83).
