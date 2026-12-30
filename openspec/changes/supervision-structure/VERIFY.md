@@ -29,10 +29,10 @@
 | V-07 | A failure is written down and becomes a signal | contract: line, log, guard, re-arm, five sessions, nothing optional installed, no log; questions queue that raises, in `ASKDUE` and `ANSWERED`; machine queue that raises, with `ALLIDLE` | 3.3 | done, same run (`FailureTest`) |
 | V-08 | A failed census invents no change | contract: at the start, in the middle | 3.3 | done, same run (`FailureTest`) |
 | V-09 | Every signal has one detector | contract: table against the list | 3.3 | done, same run (`SignalTableTest`) |
-| V-10 | Told means printed | contract: closed output for a detector, a reserve run and `wait-closer`, with exit code and journal; working output; a line the gate would hold | 3.4 | pending |
-| V-11 | An observation is not an announcement | contract: questions session, quiet project, thread | 3.4 | pending |
-| V-12 | What was not printed is not told | contract: made-up detector on guard | 3.4 | pending |
-| V-13 | A memory that cannot be written does not cause a loop | contract: the whole folder read-only, timeout over and under the delay, `CUT`; failure after printing | 3.4 | pending |
+| V-10 | Told means printed | contract: closed output for a detector, a reserve run and `wait-closer`, with exit code and journal; working output; a line the gate would hold | 3.4 | done: same run (`ToldTest`, `ReserveRunTest`); `-k did_not_come_out -k nobody_reads` in `test_supervisor_lock.py`, `test_supervisor_stalls.py`, `test_remote_control_always.py` found three marks saved before their line, fixed: 4 of 4 |
+| V-11 | An observation is not an announcement | contract: questions session, quiet project, thread | 3.4 | done: contract `QuietProjectTest`; `test_supervisor_stalls.py` (`seen_at_work`, 160 of 160 with four more modules); questions session in `test_supervisor_lock.py` (`-k test_queue_and_turn`, `-k did_not_come_out`) |
+| V-12 | What was not printed is not told | contract: made-up detector on guard | 3.4 | done: contract `NotPrintedTest`, same run |
+| V-13 | A memory that cannot be written does not cause a loop | contract: the whole folder read-only, timeout over and under the delay, `CUT`; failure after printing | 3.4 | done: contract `UnwritableTest`, `FailedSaveTest`, same run |
 | V-14 | What already holds is announced | contract: each of the five; another supervisor | 4 | pending |
 | V-15 | Not told on every re-arm | contract: three re-arms, 121 minutes, new episode, mode lost again, record without time, hold beside a due one, hold for days | 4 | pending |
 | V-16 | Repetitions share one wake | contract: three conditions told at different minutes, six hours | 4 | pending |
