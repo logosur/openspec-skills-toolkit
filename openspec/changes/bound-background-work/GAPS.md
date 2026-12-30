@@ -218,3 +218,22 @@ Written by the author of the amendment. None is closed until somebody else has r
 | T-07 | R0d, with the table of design D13 | R0.8, R0.10, R0.11 | a poller that outlives its run is for the inventory |
 
 R9.1 changed with T-06: behind a queue that moves, the supervisor hears at 30 and from 120, and not every 15 in between.
+
+## Fourth round — independent review
+
+Text only, `git diff 2d85f022 2407de2f -- openspec`. Verdict: **NOT READY**. T-01 to T-07 are closed by the text (R5.7 and R6.9; R0.12
+and R7.13; R1.13; R4.15; R4.13; a check that can fail; the table of D13). The five blocking items of the second round stay closed.
+
+Correction of T-07: the `cat`, `extension-host` and `chrome-native-host` seen then hang from a browser, not from `git`; its arguments
+are one string and were misread. D13 excludes them; the program has to be read from the executable, not from the first argument.
+
+| ID | Where | Pending | Seen | What closes it |
+|---|---|---|---|---|
+| U-01 | `VERIFY.md`, the first two ceilings; design D15; task 15 | What the recorded commands printed is gone, so a replay of those records sees no counter and gives the figures by hand: 6.1 % over 5 %, 18 lines over 8. Above a ceiling nothing is installed, so no record with outputs is ever made. The check cannot be passed as written | read | the program measures first in a mode that records what it would tell and sends nothing, over fresh records, and that is the gate; or the rule changes now. That counters alone take 18 lines to 8 is doubtful (inference) |
+| U-02 | R8b; delta "One signal for one job" (second delivery) | With one `TASKOVERDUE` line at 30, "while it speaks of a queued job" silences `QUEUESTALL`, which today asks at 60 for a way out and holds the turn: nothing from 30 to 120. Its scenario "one signal names it" at 70 asks for that | read | behind a queue that moves, `QUEUESTALL` at `queued_exit_after_min` stays; the delta and its scenario say so |
+
+Accepted: one line at 30 behind a queue that moves, with `QUEUESTALL` at 60 (U-02) and every 15 from 120 or once the queue stands still.
+Words are never progress of a command; for a helper, new words count until they repeat, approvals end at 120 (D9.2). Not pending: a wait
+repeated under 15 minutes that prints words never seen each time starts the clock again without that bound; real retry messages repeat.
+
+Pending of this round: 2.
