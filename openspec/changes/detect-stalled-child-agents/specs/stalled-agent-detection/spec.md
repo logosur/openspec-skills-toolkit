@@ -3,9 +3,9 @@
 ### Requirement: The session that launched a task reviews it
 
 Each live helper or background command that does not run a test or a build SHALL become due for review `task_review_min`
-minutes after its goal was first asked for, whether or not it advanced; `bounded-background-work` sets the later reviews
-and the audit of a running test. The session that launched it SHALL be told, with one text for every task due: time alive,
-minutes in waits, newest progress, what it does now, and hints of a loop or a dead task. `0` SHALL turn it off.
+minutes after its goal was first asked for and every `task_review_min` after, whether or not it advanced
+(`bounded-background-work` adds an earlier one and the audit of a test). Its session SHALL be told, with one text for all:
+time alive, minutes in waits, newest progress, what it does now, and hints of a loop or a dead task. `0` SHALL turn it off.
 
 #### Scenario: Helper that chains waits
 
@@ -75,14 +75,14 @@ it end after `waits_stop_blocks_max` times. An error of the hook SHALL neither h
 
 ### Requirement: The supervisor is the backup
 
-The supervision watcher SHALL emit `TASKREVIEW` for the supervisor's own tasks, and `TASKOVERDUE` for a session that owes the answer of
-work past its limit (`bounded-background-work`, R9). A review that is late below the limit SHALL be asked of its session only.
+The supervision watcher SHALL emit `TASKREVIEW` for the supervisor's own tasks, and `TASKOVERDUE` for a session that
+left a review unattended for `task_review_grace_min` minutes, or that owes the answer of work past its limit (`bounded-background-work`, R9).
 
 #### Scenario: Child that does not attend
 
 - **GIVEN** a review of a child session that was due at 15 minutes and that nobody answered
-- **WHEN** the supervisor's watcher polls until the limit of the task
-- **THEN** one line names that session at the limit, and none before
+- **WHEN** the supervisor's watcher polls every minute
+- **THEN** one line names that session at 25, and none before
 
 ### Requirement: A session that only waits is signalled
 

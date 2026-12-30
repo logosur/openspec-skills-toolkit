@@ -30,8 +30,9 @@ more than 60 and none for more than 120. Of 2,107 jobs of any other kind, 3 pass
 
 1. **The clock belongs to the work**, not to the process nor to the last answer.
 2. **Everything has a limit.** A test that runs has a longer one, its own, and never none.
-3. **The session that launched it answers first**; its supervisor hears at the limit, again and again until something changes.
-4. **An answer is compared with what the program measured.** Activity, new words and a place in a queue are not progress.
+3. **The session that launched it answers first**; its supervisor hears when it does not answer, and at the limit although it does, again and
+   again until something changes.
+4. **An answer is compared with what the program measured.** Activity, new words, an exit code and a place in a queue are not progress.
 5. **A case ends with an action the program sees.** Stopping something is not the end: what replaces it exists, or it is
    written why nobody needs it. What was cut by a restart, or ended without a result, is a case too.
 6. **Trying again has a limit**: the third cut of the same work goes to the supervisor, whatever its age.
@@ -39,8 +40,8 @@ more than 60 and none for more than 120. Of 2,107 jobs of any other kind, 3 pass
 
 ## Scope
 
-Included: the helpers, commands, waits, detached jobs and cloud runs that a live session has in the background; the reviews of the
-session; `TASKOVERDUE` for its supervisor; the turn of a supervisor with an open case; `queue-exit`; the idleness of a session that only
+Included: the helpers of a live session at any depth, its commands and those of its helpers, its waits, the loose processes it left, its
+detached jobs and cloud runs; the reviews of the session; the open cases of a session that ended; `TASKOVERDUE` for its supervisor; the turn of a supervisor with an open case; `queue-exit`; the idleness of a session that only
 answers; the supervisor's own tasks; the record of how background work ended.
 
 Excluded, and sent to the inventory (change `supervision-inventory`): whatever is looked at from the timer of the machine and any notice
@@ -54,16 +55,16 @@ Excluded, and nobody's yet: judging whether the result is the one that was order
 
 | Case | Here | Elsewhere |
 |---|---|---|
-| O-01a, a task hangs | R0 to R9, R15 | |
+| O-01a, a task hangs | R0 to R9a, R15 | |
 | O-01b, a whole session hangs | not covered | inventory: told; recovered by nobody |
-| O-01c, a process without a session | not covered | inventory: told, with the command that ends it; not removed by itself |
+| O-01c, a process without a session | only while the session that started it lives (R0d) | inventory: told, with the command that ends it; not removed by itself |
 | O-01d, the case that was seen that night | | supervisor, by hand, with its record |
 | O-01e, seven days without finding one | | observation, by somebody else |
-| O-02a, who launched it answers | R3, R3b | |
+| O-02a, who launched it answers | R0c, R3, R3b | |
 | O-02b, and the supervisor if it does not | R9 | |
 | O-02c, the supervisor fails too | R10 for its own tasks | inventory: told; `recover-hung-supervisor`: recovered, not written yet |
 | O-02d, the turn ended and the tasks go on | R3b, R7c | inventory, when the session does not come back |
-| O-03a, a loop that writes | R4b, R5 | |
+| O-03a, a loop that writes | R4b to R5 | |
 | O-03b, c, a long good test beside a hung one | R2b, R6, R6b | |
 | O-03d, called a test and is not | R2c | |
 | O-03e, a false answer | R5, R7d, R8 | |
@@ -83,8 +84,8 @@ See `design.md`, "Reuse". Two ideas come from other repositories; none of their 
 | Risk | Answer |
 |---|---|
 | Healthy long work interrupted | nothing is stopped; a limit of its own for tests; the share of real reviews that would be refused is measured (`VERIFY.md`) |
-| Work that advances silently looks still | said as "unmeasured", and the supervisor can give it time (R6b) |
-| More wake-ups | one line per session and step; counted in the replays |
+| Work that advances silently, or with words only, looks still | said as "unmeasured", and the supervisor can give it time (R6b). How often it happens has to be measured on real records before anything is installed |
+| More wake-ups: the commands of helpers and the loose processes are tasks too | one text for each session and step; counted on real records |
 | A supervisor locked in its turn | held a bounded number of times per step |
 | Two goals taken for one, or one for two | the rules of D1, with their cases; an error shows a wrong age or leaves a case open; it stops nothing |
 
