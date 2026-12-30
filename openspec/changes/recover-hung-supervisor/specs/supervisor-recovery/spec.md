@@ -363,3 +363,64 @@ reader that asks if a session is stopped. An error of the service SHALL NOT coun
 - **GIVEN** that file unreadable and a session at rest whose transcript was written a minute ago, with the last answer of the model 90 minutes old
 - **WHEN** it is asked if it is stopped
 - **THEN** it is
+
+### Requirement: R11 A cold supervisor does not wake by itself
+
+From before the stop until the model answers again, and while the conversation is cold, a prompt that nobody typed SHALL be blocked before it reaches
+the model, unless it is a wake that the gate of costs let go. What it said SHALL be kept and SHALL go with the held message. If the hold cannot be
+written, nothing SHALL be stopped.
+
+#### Scenario: A command that ends after the stop
+
+- **GIVEN** a supervisor hung for 90 minutes, stopped, with a gate that says wait and a background command that ends 10 minutes later
+- **WHEN** its notice arrives
+- **THEN** the model is not called; and with his yes one message goes, which says that the command ended, how, and where its output is
+
+#### Scenario: What passes and what does not
+
+- **GIVEN** a held session, and one by one: a text of the owner; a wake let go by the gate 1 minute ago; a second prompt after it; the notice of a
+  command, of a monitor and of a helper; the same with a reminder of the system before; a text with a marker nobody knows; a notice when he has said
+  yes and the message has not gone
+- **WHEN** each one arrives
+- **THEN** the first two pass, the first with the kept notices; the others are blocked and kept
+
+#### Scenario: Warm, or already answered
+
+- **GIVEN** a stopped session whose last answer is 20 minutes old, one where the model has answered after the stop, and one that no attempt touched
+- **WHEN** the notice of a command arrives
+- **THEN** it passes as today
+
+#### Scenario: More than can be kept, or nothing can
+
+- **GIVEN** 25 notices, and a disk where they cannot be written
+- **WHEN** they arrive at a held session
+- **THEN** all are blocked; the message says how many are missing, or what step 2 saved with its state read again
+
+#### Scenario: The hook is late or fails
+
+- **GIVEN** a held session and one that is not, and a decision that takes more than its limit, fails or cannot start
+- **WHEN** a notice arrives at each one
+- **THEN** in the held one it is blocked before the limit of the entry; in the other it passes as today
+
+#### Scenario: The switch is turned off meanwhile
+
+- **GIVEN** a held session and `recovery.mode` changed to `off`
+- **WHEN** a notice arrives
+- **THEN** it is blocked, until the model answers with his yes or after what he types
+
+### Requirement: R12 Without a proven hold nothing is stopped
+
+The recovery SHALL stop a supervisor only on a machine where the probe of design D22 has passed for the version in use of the CLI. A way of opening a
+turn that skips the hold, or that was not proven, SHALL make the probe fail. A cold conversation that wakes without his yes SHALL void it.
+
+#### Scenario: Each result of the probe
+
+- **GIVEN** a probe that passed; one with a way that skipped the hold; one with a way not proven; one of another version or machine; none; one that cannot be read
+- **WHEN** the task runs with the mode `on` and a hung supervisor
+- **THEN** only the first gives an attempt; the others act as `look`, the list says why and the owner is told of that supervisor
+
+#### Scenario: One that escapes
+
+- **GIVEN** a held and cold session where the model answers without a text of the owner nor a wake let go
+- **WHEN** the timer passes
+- **THEN** the owner is told with what it cost, the probe is void and the next hung supervisor is not stopped

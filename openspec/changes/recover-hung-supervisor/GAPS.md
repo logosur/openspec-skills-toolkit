@@ -127,6 +127,15 @@ The count stays at five until the reviewer has read this.
 | G-29 | CORRECTED | an approval, or the grace after the application closed, never starts a shift and is not spent by it; closed list of reasons. D20, L5, L7, V-28 |
 | clock | CORRECTED | the owner is told by minute 56; the other rows count the same minute. D6, proposal, R5 «On time», V-15 |
 
+## Answer of the author to the third review
+
+The count stays at one until the reviewer has read this.
+
+| ID | Status | Where |
+|----|--------|-------|
+| G-30 | CORRECTED | a hook of its own blocks every prompt that nobody typed while the session is held and cold, keeps it, and the message delivers it. A probe of each way of opening a turn comes before any stop: if one skips the event, or is not tried, nothing is stopped on that machine. The limit D12.11 is withdrawn. A16 to A18, D5, D10, D22, R11, R12, T 1.5, 3.4b, 3.4c, 6.2a, V-39 to V-41, P-08 |
+| tag | CORRECTED | the match takes the reminders out first and does not ask for the tag at the start of the raw text. Note in `tasks.md`, V-07 |
+
 ## Pending count
 
 gaps_pending: 1

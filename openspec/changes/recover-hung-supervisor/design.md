@@ -33,6 +33,9 @@ Read in the installed application (its code) and in the transcripts of one machi
 | A13 | UNKNOWN | Whether helpers always outlive a stop | they are saved and named in both cases |
 | A14 | FACT | The gate of costs takes a session at rest for "not stopped" while its process lives and its transcript was written less than `stale_after_min` (60) ago, whoever wrote it | the record that a stop leaves makes a cold conversation look recent; corrected in D20 |
 | A15 | FACT | The waking task does not always run in the folder of the global configuration: many of its runs have one of the application. All that were looked at open with the tag of the task, and the application's record of each names it | a run is recognised by those two, never by its folder (D9) |
+| A16 | FACT | The notice of a background command that ends passes `UserPromptSubmit`, and a hook can block it there. In eight days of transcripts, 40 were blocked in sessions at rest and no answer of the model followed any; 11 were blocked in the middle of a turn, which went on | the way to keep a cold conversation asleep (D22) |
+| A17 | FACT | A hook that passes its limit of time is cancelled and the prompt goes on. It happened 63 times in those days to hooks of that event, all with a limit of 10 seconds | the block needs an entry of its own, small and with a long limit (D22) |
+| A18 | UNKNOWN | Whether every way in which the application opens a turn passes that event | proven by a probe before any stop is allowed (D22) |
 
 ## Reuse
 
@@ -49,6 +52,7 @@ Read in the installed application (its code) and in the transcripts of one machi
 | Whether the owner is there | domain | here: `human_turns.last_human_input` | reuse, with the fix of D8 |
 | A git operation that is running or open | domain | here: `recycle.git_blocker` only answers yes or no for the whole project | its walk through the checkouts goes to a function that lists them, and `git_blocker` asks that one; whether something runs is seen in the process tree (D4) |
 | A deploy that is running | domain | here: `fallback-gate`, `deploy_lock_held`; key `deploy_lock_paths`, shipped empty | load the function from the hook's file, as `app-relaunch` loads `project-pause`; the hook is not edited |
+| Blocking an automatic prompt and keeping it | domain | here: `project-pause` (`is_human`, `record_block`) for a paused project; `cold_start_stopped_task_decision` of `fallback-gate`, only for commands that were stopped and after a change of account; `human_turns.strip_reminders` | reuse how a typed text is told and what is kept. Neither hook is edited: each one depends on its own state, and both share their 10 seconds with others |
 | Sending one exact text once | domain | here: the plan of `revive.json`, `message_sha`, the message gate | reuse: a new kind of entry |
 | Usage limit, pause, reserve mode, standby, memory, approval of cost | domain | here: `providers`, `memory_gate`, `resume_admit` | reuse, unchanged |
 | Which commands integrate or deploy | domain | here: `shell_writes` sees no merge, push, `gh` nor deploy; the parser of `fallback-gate` does (`names_protected`, `remote_command`), with `protected_branches` and `deploy_patterns` | load that parser from the hook's file, not edited. Only the deploy commands that are declared are covered |
@@ -164,10 +168,12 @@ project's other reasons to be woken changed. This is the whole list of what may 
 A held attempt is `held`, with its cause, and is tried at each run. It ends when the message arrives, when the supervisor gives a step by itself
 (`went-on`), or when its process is gone and `revive` wakes it as `dead`: then its text is the one of the attempt.
 
-The message starts with the marker that the gates know. It says that the task stopped the turn, not the owner; since when there was no
-step and in what; what was running, one line each, and to look before launching it again; the git operations left open; the rows of its
-project that are in alarm, a hung session first; and to take the census, set its watcher and go on. At most 2,500 characters: the rest is in
-`recover --show <id>`.
+While a cold supervisor waits, no automatic notice opens a turn in it (D22): what they said goes in this message.
+
+The message starts with the marker that the gates know. It says that the task stopped the turn, not the owner; since when there was no step and in
+what; what ended since then, by the notices that were kept; what was running, one line each, and to look before launching it again; the git operations
+left open; the rows of its project that are in alarm, a hung session first; and to take the census, set its watcher and go on. At most 2,500
+characters: the rest is in `recover --show <id>`.
 
 ## D6. Outcomes
 
@@ -267,8 +273,9 @@ Checked first, as asked: no gate looks at it (E4). `beat` alone answers that the
 ## D10. The switch
 
 `recovery.mode`: `off`, `look` (shipped), `on`. `recovery.on` lists projects that act while the mode is `look`. `off` wins over the list. `look`
-examines, writes what it would have done and gives the task nothing. A project acts only if the inventory is `on` for it too, because until then nobody
-has proven its rows; otherwise it is `look`, and `recover --list` says why. `off` begins nothing and ends what was begun.
+examines, writes what it would have done and gives the task nothing. A project acts only if the inventory is `on` for it too, because until then
+nobody has proven its rows, and if the probe of D22 has passed on this machine; otherwise it is `look`, and `recover --list` says why. `off` begins
+nothing and ends what was begun.
 
 So the provoked failure is made with the throwaway project, and only that one, in both lists.
 
@@ -301,8 +308,8 @@ change sends messages to targets, and would send one without a stop.
 9. Every notice to the owner is a notice of the desktop of this machine. Nothing here reaches him outside it: that needs an account or
    a channel that only he can give.
 10. Until `order-ledger` is there, a supervisor that comes back with nothing to do cannot be proven recovered, and the owner gets a notice he did not need.
-11. The gate of costs governs the messages that are sent. A background command of the supervisor that ends after the stop makes the application open a turn in
-    it, as in any session at rest today, without asking any gate. The attempt then reads `went-on`.
+11. The recovery stops nothing on a machine where the probe of D22 has not passed with the version in use of the CLI. After an update it goes back to
+    `look` until somebody repeats it, and the owner is told.
 
 ## D13. Risks
 
@@ -310,6 +317,7 @@ change sends messages to targets, and would send one without a stop.
 |---|---|
 | A healthy supervisor is stopped | two looks; closed list; one turn is lost and no work; `look` first; every `false-stop` is told |
 | It stops and does not start again | the message is owed on disk, with a closed list of what holds it; the timer sees it, not only the task |
+| A cold conversation wakes by itself | D22: it is held before the stop; without a probe there is no stop; one that escapes turns the recovery off |
 | Many are stopped for one cause | `service-down`; one at a time |
 | The task calls the tools in the wrong order | each command prints only the next step; the stop is checked by a hook |
 | A former supervisor is refused good work | only acts of the post; the owner's words pass; its work is kept |
@@ -325,6 +333,49 @@ change sends messages to targets, and would send one without a stop.
 - **Only a message:** it waits for the call that hangs (A7).
 - **Acting from the timer:** a program cannot call the tools of the application.
 - **Stopping again at once when there is no step:** the same act without a new reason.
+
+## D22. No turn opens by itself in a cold supervisor
+
+The gate of messages sees what is sent. A background command that ends sends nothing: the application opens the turn. After a stop that turn is a new one
+and, if the conversation is cold, an expensive one.
+
+**The hold.** Before the stop, step 3 writes a file of its own for that session: when the model answered last and when step 3 began. If it cannot be
+written, nothing is stopped. It is there until the model answers again; neither the switch nor the end of the attempt removes it. While it is there
+and the conversation is cold (60 minutes since that answer, not known, or its process gone), a hook of `UserPromptSubmit` decides:
+
+| What arrives | What is done |
+|---|---|
+| what the owner typed | passes, as his order. The kept notices go with it as context |
+| a wake that the gate let go: its decision, not one that only looks, is later than step 3 and at most 5 minutes old | passes, one prompt for each decision |
+| anything else that nobody typed: the notice of a command, of a monitor or of a helper, a wake that the session set for itself, an event of the application, a message without that decision | blocked and kept |
+
+- A yes of the owner does not let a notice in. It lets in the held message, which carries what the notices said: one yes, one wake.
+- **What is kept:** kind, identifier, time, state, path of the output and the first 500 characters; 20 at most, and how many more. The message gives
+  one line for each, and `recover --show` the rest. If it cannot be kept it is blocked all the same: step 2 has the list of what was running, and it
+  is read again before the message.
+- **Typed or not** is told as `project-pause` does, by the origin and the form, after taking out the reminders of the system that may come first. A
+  text that opens with a tag or a marker nobody knows is not typed.
+- While the conversation is warm it blocks nothing: the turn is cheap, as today.
+- With the gate of costs turned off nobody has to say yes, and nothing is held.
+- It is one more hook, and it can only block. It has its own entry in the settings and does not load the supervision package. **It must not run out of
+  time, because then the prompt goes on (A17).** So it has two parts. The first is a line of shell: it looks whether there is a hold with the
+  identifier of this session, and without one it ends. With one, it starts the second part, which decides, with a limit of 30 seconds of its own. If
+  that part is late, fails or cannot start, the first one blocks. The limit of the entry is 120.
+- That block can also catch a text of the owner, once: the reason says that it was not read, and to send it again.
+
+**The probe.** `recover --probe` puts a hold on a throwaway session at rest, with an old last answer, and leads whoever does it through each way of
+opening a turn: a command that ends; a monitor that speaks; a helper that delivers; a notice that was waiting when the turn was cut; a wake that the
+session set for itself; an event of a pull request or of another session; a message; remote control; closing and opening the application with a notice
+waiting; a session whose process is gone; and the second part of the hook made late and made to fail. It passes if the transcript has no answer of the
+model, except after what the owner types and after a granted wake. The result is written with the machine and the version of the CLI, one line for
+each way.
+
+**If a way skips the event, or is not proven:** the probe has failed. On that machine, with that version, nothing is stopped: the mode is `look`, whatever is
+configured, and the owner is told of each hung supervisor as today. It is not declared as a limit and accepted. Only the session of the probe is exempt.
+
+**If one appears later:** an answer of the model in a held session, cold, without the owner's text nor a granted wake, is `unasked`. The timer sees
+it, the owner is told at once with its tokens, the result of the probe is void and nothing else is stopped until it passes again. One way is known that no
+probe can exclude: a machine so loaded that the line of shell does not end in 120 seconds. It ends here, as `unasked`.
 
 # Second delivery: a supervisor without the application
 
@@ -436,7 +487,8 @@ the gate of costs then holds that wake, the project waits for the owner, as toda
 ## D20. The gate of costs: both answers
 
 Whether the resumes of a supervisor with an open order go on waiting for his yes is a question that the owner has not answered. This
-change **asks the gate and obeys**; it does not know the rule. **No path may wake an expensive conversation without his yes.** Three things are
+change **asks the gate and obeys**; it does not know the rule. **No path may wake an expensive conversation without his yes.** The turns that
+nobody sends are in D22. For the messages, three things are
 missing today:
 
 - **What a stop writes is not activity.** All who wake a session, and the gate of messages, ask one function whether it is stopped (`stopped.py`), and

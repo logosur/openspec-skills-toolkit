@@ -13,7 +13,7 @@ Tests in `scripts/toolkit/tests/pieces/`: `rules` = `test_recovery_rules`, `run`
 | V-04 | R1: rows `no-product`, `approval`, `dead`, `vacant`, `no-watcher`; list unreadable or of another format / run / as said | rules, run | pending |
 | V-05 | R2: a step, another start, not in a turn, before the stop / `--begin` / no order to stop. The same two readings again and again / no step, it goes on | run | pending |
 | V-06 | R2: a step between stop and end / `--answer` / `false-stop`, told | run | pending |
-| V-07 | R2: `stop_session` from the task: without attempt, with it, too old, for another session, with the check broken; a run of the task in three folders, known by the tag or only by the record; another session in the folder of the global configuration; caller that cannot be read / hook / refused, passes, refused, refused, refused; refused in all; as today; refused. The matcher of the settings has the tool | wiring | pending |
+| V-07 | R2: `stop_session` from the task: without attempt, with it, too old, for another session, with the check broken; a run of the task in three folders, known by the tag or only by the record; the tag after a reminder of the system, and quoted in the middle of a text; another session in the folder of the global configuration; caller that cannot be read / hook / refused, passes, refused, refused, refused; refused in all; as today; refused. The matcher of the settings has the tool | wiring | pending |
 | V-08 | R3: success said and same turn / 60 s / `not-executed`, no message | run | pending |
 | V-09 | R3: each answer of the application and an unknown one / `--answer` / table D6 | rules | pending |
 | V-10 | R3: the run dies after each of the six steps / next run / goes on, one stop, one message | run | pending |
@@ -45,6 +45,9 @@ Tests in `scripts/toolkit/tests/pieces/`: `rules` = `test_recovery_rules`, `run`
 | V-36 | R9: any session, `--as-stopped --peek` / compared with today / never more permissive, no approval spent, no question added | wiring | pending |
 | V-38 | R9, R10: hung 40 and 90 minutes, process alive and gone, last answer not known, file of attempts unreadable; a record of the stop one minute old; becomes cold while owed / recovery, `revive`, change of account, message of another session / goes only the warm one; the others with his yes, spent once | run, wiring | pending |
 | V-37 | L1: `app-relaunch` off; lingering off; supervisor on guard; order file old, order waiting for a verdict / as said | relief, shift | pending |
+| V-39 | R11: each kind of prompt of the table of D22, with and without a reminder before; warm, cold, answered, untouched; 25 notices; disk that fails; mode `off` / hook / passes or is blocked as said; what was kept is in the message | wiring, run | pending |
+| V-40 | R11: hold that cannot be written before the stop; second part late, failing and missing, with the session held and with another one / as said / nothing stopped; blocked before the limit of the entry; passes | run, wiring | pending |
+| V-41 | R12: six results of the probe; an answer in a held session without a yes / task and timer / attempt only with the first; void and the owner told | run, wiring | pending |
 
 ## Proof on a working machine
 
@@ -59,6 +62,7 @@ Prepared by somebody who did not write the code. What is accepted is what was ob
 | P-05 | Throwaway project, application taken for missing in that project only | one relief moves the open order; the register tells it | pending |
 | P-06 | The same, and its supervisor returns | gets the post back; no act of both in the same interval, by the transcripts | pending |
 | P-07 | An agreed restart, nobody signs in | a relief works within 40 minutes; after signing in, the post goes back | pending |
+| P-08 | Throwaway session, held and cold; each way of opening a turn of D22, one by one, **before any stop** | by its transcript, no answer of the model except after what the owner types and after a granted wake. One that fails or is not tried: no stop on this machine | pending |
 
 ## Not verifiable here
 

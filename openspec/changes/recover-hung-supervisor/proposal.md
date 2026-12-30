@@ -45,6 +45,8 @@ the limit of the inventory is a hung one. No expensive conversation is woken wit
 - **What was running is not lost.** It is saved before the stop and named in the message.
 - **Whoever lost the post does not act for it.** A replaced supervisor, and a helper left behind by a recovery, keep their work
   and do not integrate, deploy or write to sessions.
+- **A cold supervisor stays asleep until the owner says yes.** A new hook blocks what would open a turn in it by itself, and its message delivers
+  what was blocked. Nothing is stopped on a machine where a probe has not shown that nothing gets round it.
 - **A switch of its own**, `recovery.mode`: `off`, `look` (shipped), `on`.
 
 **Second delivery**
@@ -79,8 +81,9 @@ The recovery kills no process; the relief ends only its own unit. No hook, permi
 - New package `global/scripts/lib/supervisor/recovery/`; one call each in `revival.py`, `watchdog.py` and `human_turns.py`; `lock.py` (`reclaim`
   remembers whom it replaced); the command `supervisor-lock recover`; the key `recovery` of `global/config/supervision.json`; a check in
   `global/hooks/supervised-skills-gate`, and `stop_session` in its matcher (`global/settings/hooks.supervision.json`); `resume-approval admit
-  --as-stopped`; `stopped.py`, that does not take what a stop writes for activity; the notice of the timer about a silent supervisor; the text of the
-  task `reanimar-supervisoras`; the supervision skill; behaviour contracts.
+  --as-stopped`; the new hook `global/hooks/recovery-hold` with its entry in the same settings; `stopped.py`, that does not take what a stop writes
+  for activity; the notice of the timer about a silent supervisor; the text of the task `reanimar-supervisoras`; the supervision skill; behaviour
+  contracts.
 - Integrated after `supervision-inventory`. Without it there is no row to act on, and this change does nothing and says so.
 
 ## Accepted when
@@ -91,6 +94,6 @@ The recovery kills no process; the relief ends only its own unit. No hook, permi
 3. A supervisor with a test, a merge or a deploy that works is not stopped.
 4. A recovery that fails, stays unknown or runs out of budget reaches the owner before minute 60.
 5. Everything that was running before the stop is accounted for after it.
-   No wake over the threshold of the gate of costs went out without the owner's yes.
+   No conversation over the threshold of the gate of costs woke without the owner's yes, neither by a message nor by itself.
 6. Second delivery, on a throwaway project: with the application taken for missing, one relief moves its open order; when its supervisor
    returns it gets the post back, and at no moment did both act.
