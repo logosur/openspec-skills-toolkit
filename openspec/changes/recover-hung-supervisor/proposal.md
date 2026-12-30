@@ -27,9 +27,9 @@ Line numbers are those of `235debaa`, under `global/scripts/lib/supervisor/`. F 
 
 ## Expected behaviour
 
-From a last step at minute 0: found at 14, looked at and stopped by 30, seen to move by 42 and to give a result by 57. If any of that
-fails, the owner knows it before minute 60, and again until he acknowledges it. Nobody is stopped only for being silent, and
-a legitimate test, merge or deploy is never cut.
+From a last step at minute 0: usually found between 14 and 24, stopped in the next run of the task (up to 15 minutes later), and at work a few minutes
+afterwards. In the worst case the owner knows at minute 55 that it is not recovered yet, and is told again until he acknowledges it (design D6).
+Nobody is stopped only for being silent, and a legitimate test, merge or deploy is never cut.
 
 ## What Changes
 
@@ -38,6 +38,7 @@ a legitimate test, merge or deploy is never cut.
 - **A stop and an exact message**, by the task that already wakes supervisors. The same session goes on: there are never two.
 - **Six written steps.** Each is on disk before the next begins, so a recovery that dies halfway is taken up, not repeated.
 - **Proof by results.** Neither the answer of the application nor what the supervisor says closes it.
+- **Notices of its own.** What fails is told again until the owner acknowledges it, also when the inventory has closed its row.
 - **A budget that alarms.** One attempt at a time, at most three in 24 hours for a project. Beyond that nothing is stopped,
   looking goes on and the owner is told.
 - **What was running is not lost.** It is saved before the stop and named in the message.
@@ -51,7 +52,8 @@ a legitimate test, merge or deploy is never cut.
   headless supervisor at a time.
 - **One post, one holder.** The lease is the supervision lock itself; the application's supervisor cannot act for the post while it lasts,
   and gets it back when it can work again.
-- **Both answers to the question of costs.** Whether these starts need the owner's yes is decided by the gate that exists.
+- **Both answers to the question of costs.** Whether these starts need the owner's yes is decided by the gate that exists. If he keeps his rule, the
+  relief starts for a large conversation only with his yes given in advance; as shipped it does not.
 - **Its own switch**, `relief.mode`, shipped in `look`, and first only for a throwaway project.
 
 ## Scope
@@ -65,25 +67,26 @@ a legitimate test, merge or deploy is never cut.
 | Opening the desktop by itself, or telling the owner outside this machine | his decision: a password on disk, or an account |
 | Provoking the failure on a working installation | somebody who is not the author, with the plan of `VERIFY.md` |
 
-No process is killed. No hook, permission or approval is relaxed.
+The recovery kills no process; the relief ends only its own unit. No hook, permission or approval is relaxed: every change to a hook refuses more.
 
 ## Impact
 
 - New specs `supervisor-recovery`, `supervision-held-post` and, for the second delivery, `supervision-relief`.
 - Second delivery: new package `global/scripts/lib/supervisor/relief/`, one call in `watchdog.py` and `revival.py`, the field `relief` of
-  the lock, the command `supervisor-lock relief` and the key `relief`. It is integrated after `order-ledger` and the change that makes `beat`
+  the lock, the command `supervisor-lock relief`, the key `relief` and `resume-approval estimate --fresh`. It is integrated after `order-ledger` and the change that makes `beat`
   write the machine of the lock.
 - New package `global/scripts/lib/supervisor/recovery/`; one call each in `revival.py`, `watchdog.py` and `human_turns.py`;
   `lock.py` (`reclaim` remembers whom it replaced); the command `supervisor-lock recover`; the key `recovery` of
-  `global/config/supervision.json`; a check in `global/hooks/supervised-skills-gate`; the text of the task
+  `global/config/supervision.json`; a check in `global/hooks/supervised-skills-gate`, and `stop_session` in its matcher
+  (`global/settings/hooks.supervision.json`); `resume-approval admit --as-stopped`; the notice of the timer about a silent supervisor; the text of the task
   `reanimar-supervisoras`; the supervision skill; behaviour contracts.
 - Integrated after `supervision-inventory`. Without it there is no row to act on, and this change does nothing and says so.
 
 ## Accepted when
 
-1. A hung supervisor, provoked by somebody who is not the author in a project made for it, gives results again before minute 60
-   with nobody helping.
-2. The same with a hung session under it: both are solved before minute 60.
+1. A hung supervisor, provoked by somebody who is not the author in a project made for it, gives results again with nobody helping, before
+   minute 60 in the usual case; and in every case the owner knows before 60 if it does not.
+2. The same with a hung session under it: its supervisor, once recovered, solves it first; the same times.
 3. A supervisor with a test, a merge or a deploy that works is not stopped.
 4. A recovery that fails, stays unknown or runs out of budget reaches the owner before minute 60.
 5. Everything that was running before the stop is accounted for after it.

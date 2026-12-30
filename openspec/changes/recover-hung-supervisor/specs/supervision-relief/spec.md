@@ -15,10 +15,23 @@ SHALL work at a time in the machine.
 #### Scenario: Each condition that fails
 
 - **GIVEN** the same, except for one condition of design D16 each time: application alive; process table unreadable; missing for less; a desktop open;
-  closed on purpose; no open order; an order that waits; no file of orders; another format; pause; reserve mode; standby; lock of another machine;
+  closed on purpose; supervisor on guard when it was lost; no open order; an order that waits for a date or for a verdict; no file of orders; one filled
+  20 minutes ago; another format; pause; reserve mode; standby; lock of another machine;
   supervisor alive; the owner writing in the project; no usage; no memory
 - **WHEN** the timer runs
 - **THEN** none starts, and the reason is written
+
+#### Scenario: The piece that opens the application is off
+
+- **GIVEN** `app-relaunch` turned off and the application missing
+- **WHEN** 20 minutes pass
+- **THEN** the relief has counted them by itself and one starts
+
+#### Scenario: Lingering is off
+
+- **GIVEN** a user whose services do not start before signing in
+- **WHEN** the relief is listed or installed
+- **THEN** it says that it will not work after a restart, and changes nothing
 
 #### Scenario: Two projects
 
@@ -57,20 +70,32 @@ the end of the relief is proven.
   owner has just written there
 - **THEN** each one is refused, reading passes, and the text says how to get the post back
 
+#### Scenario: Who the hooks see
+
+- **GIVEN** a relief that makes its first call
+- **WHEN** a hook asks who holds the post
+- **THEN** it is the relief, by the identifier fixed before it started
+
+#### Scenario: It is not taken for dead
+
+- **GIVEN** a relief that has worked for 40 minutes without a beat
+- **WHEN** the timer and `revive` look at its lock
+- **THEN** there is no notice of a dead supervisor and nobody is woken
+
 #### Scenario: Its end is not known
 
 - **GIVEN** a relief whose unit cannot be asked about
 - **WHEN** the return or another start is due
 - **THEN** neither happens, and it is written
 
-### Requirement: L3 The post goes back when its supervisor can work
+### Requirement: L3 The post goes back when the application returns
 
-The return SHALL begin when the supervisor of the application can be woken, when the owner writes to it or when it asks. The relief SHALL save and
+The return SHALL begin when the application is alive, when the owner writes to its supervisor or when that one asks. No shift SHALL begin from then on. The relief SHALL save and
 end; after `handback_max_min` its own unit SHALL be ended, never during a merge, a push or a deploy. The supervisor SHALL be told what was done.
 
 #### Scenario: The application returns
 
-- **GIVEN** a relief that works, and the application open with its supervisor allowed to wake
+- **GIVEN** a relief that works, and the application open
 - **WHEN** the next pass runs
 - **THEN** the relief is refused new acts of the post, ends, the lock goes back to that supervisor, and its wake says from when to when a relief
   worked and to read the register
@@ -89,8 +114,15 @@ end; after `handback_max_min` its own unit SHALL be ended, never during a merge,
 
 ### Requirement: L4 A shift ends with a result or rests
 
-A shift SHALL last `shift_max_min` at most and SHALL count as useful only with progress of the order or a commit. After `no_result_max` useless ones
+At `shift_max_min` a shift SHALL begin nothing new, and it SHALL be ended when no merge, push or deploy runs below it. It SHALL count as useful only with a
+commit in the project, an open clause less or a request for a verdict. After `no_result_max` useless ones
 in a row the project SHALL rest `rest_h` hours, the owner SHALL be told, and then it SHALL be tried again.
+
+#### Scenario: A deploy at minute 49
+
+- **GIVEN** a shift with a deploy that runs from minute 49 to 58
+- **WHEN** minute 50 comes, and then minute 60
+- **THEN** at the first nothing new is allowed and the deploy goes on; at the second its unit has been ended
 
 #### Scenario: Useful
 
@@ -100,7 +132,7 @@ in a row the project SHALL rest `rest_h` hours, the owner SHALL be told, and the
 
 #### Scenario: Two useless ones
 
-- **GIVEN** two shifts that say that they advanced and left nothing
+- **GIVEN** two shifts that say that they advanced and changed only the register and the files of the supervision
 - **WHEN** the timer runs at once, and again six hours later
 - **THEN** the first time nothing starts and there is a notice; the second there is a new shift
 
@@ -112,26 +144,40 @@ in a row the project SHALL rest `rest_h` hours, the owner SHALL be told, and the
 
 #### Scenario: The end of its turn
 
-- **GIVEN** a relief that ends its turn without a watcher, first without the note of the next step and then with it
-- **WHEN** the hook of the end of a turn is asked
-- **THEN** it is held once, for the note, and then let go
+- **GIVEN** a relief that ends its turn, once without the note of the next step and once with it
+- **WHEN** the hook of the end of a turn, unchanged, is asked
+- **THEN** the first time it is held as any supervisor without a watcher; the second it is no longer the owner of the lock and is let go, and the post
+  is not free until its unit has ended
 
 ### Requirement: L5 The gate of costs decides, whatever it answers
 
-Before a stop, a wake or a shift the gate of costs SHALL be asked, in the name of the supervisor, and its answer SHALL be obeyed. No answer
-SHALL be assumed. A refusal of the owner SHALL NOT be avoided through a relief.
+Before a shift the gate of costs SHALL be asked in the name of the supervisor, and its answer SHALL be obeyed. No answer of the owner SHALL be assumed. A
+`wait` SHALL allow a shift only if he gave his yes in advance for new conversations (`relief.on_wait: fresh`) and its price is below his threshold. A refusal
+SHALL NOT be avoided through a relief.
 
 #### Scenario: Each answer
 
-- **GIVEN** a gate that lets it, that says wait, that refuses, and that does not answer
-- **WHEN** a recovery and a relief are due with each one
-- **THEN** they follow the table of design D20
+- **GIVEN** a gate that lets it, that says wait, that refuses, and that does not answer, with `on_wait` in `hold` and in `fresh`
+- **WHEN** a relief is due
+- **THEN** it starts with the first answer in both, and with the second only in `fresh`; in the other cases none starts and it is written why
 
-#### Scenario: Waiting for his yes with the application open
+#### Scenario: A yes in advance has a limit
 
-- **GIVEN** a relief that works and an application that returned, whose supervisor waits for the owner's yes
+- **GIVEN** `on_wait: fresh` and a new conversation whose price is over his threshold, or not known
+- **WHEN** a relief is due
+- **THEN** none starts
+
+#### Scenario: Who can give it
+
+- **GIVEN** `on_wait: fresh` written in a project without the owner's approval of that file
+- **WHEN** a relief is due
+- **THEN** it counts as `hold`
+
+#### Scenario: The application returns and its supervisor waits for his yes
+
+- **GIVEN** a relief that works, an application that opens, and a gate that says wait for its supervisor
 - **WHEN** the shift ends
-- **THEN** another shift may begin, and the post goes back when he answers
+- **THEN** the post goes back, no other shift begins, and the question is in his batch
 
 ### Requirement: L6 It has the limits of the one it replaces
 

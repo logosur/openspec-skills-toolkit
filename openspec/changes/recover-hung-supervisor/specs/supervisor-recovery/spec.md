@@ -3,7 +3,8 @@
 ### Requirement: R1 A silent supervisor is examined before anything is done
 
 The recovery SHALL act only on a row `quiet` of the inventory, and only after an examination whose first finding, in the order of
-design D4, is `hung`. Silence alone SHALL NOT stop anybody. A fact that cannot be read SHALL be `unreadable`, with no stop.
+design D4, is `hung`. Silence alone SHALL NOT stop anybody. A fact that cannot be read SHALL be `unreadable`, with no stop. A step SHALL be the one of the
+inventory: an order that the open turn had not given.
 
 #### Scenario: Hung in the middle of a turn
 
@@ -33,10 +34,21 @@ design D4, is `hung`. Silence alone SHALL NOT stop anybody. A fact that cannot b
 
 #### Scenario: Rows that are not of silence
 
-- **GIVEN** rows `no-product`, `approval`, `dead` and `vacant`
+- **GIVEN** rows `no-product`, `approval`, `dead`, `vacant` and `no-watcher`
 - **WHEN** the task runs
-- **THEN** none is stopped: the first gets one question and, without a result, goes to the owner; the second and the fourth go to the owner; the
-  third follows the path that exists
+- **THEN** none is stopped nor written to by the recovery; what `revive` does today with a dead one does not change
+
+#### Scenario: Going round in a circle
+
+- **GIVEN** a supervisor that repeats the same two readings, with new records in its transcript all the time
+- **WHEN** it is examined, and again just before the stop
+- **THEN** those records are no step, and the finding is `hung`
+
+#### Scenario: A push that never ends
+
+- **GIVEN** a silent supervisor with a push below its process, for 10 minutes and for 31
+- **WHEN** it is examined
+- **THEN** the first is `working`; the second is `act-too-long`, it is not stopped and the owner is told with the command
 
 #### Scenario: The list cannot be read
 
@@ -73,10 +85,16 @@ the call. A difference SHALL end the attempt without a stop. The same attempt SH
 - **WHEN** it calls the tool that stops sessions
 - **THEN** the call is refused, also if the check itself fails
 
+#### Scenario: The tool reaches the check
+
+- **GIVEN** the settings that the installer writes
+- **WHEN** the name of the tool that stops sessions is compared with the matchers
+- **THEN** it reaches the hook of the check; a stop called from any other folder than the one of the global configuration goes on as today
+
 ### Requirement: R3 The end of the turn is proven, and the message is owed
 
 The turn SHALL count as ended only by the state of the process. From then on the message SHALL be sent whatever happens to the run, the switch
-or the budget, except for a pause ordered by the owner. A result that is not known SHALL go to the owner and SHALL NOT be followed by another stop.
+or the budget. Only the closed list of design D5 SHALL hold it; it SHALL be tried again at each run, and the owner SHALL be told as that list says. A result that is not known SHALL go to the owner and SHALL NOT be followed by another stop.
 
 #### Scenario: The application says that it stopped it and it goes on
 
@@ -109,6 +127,31 @@ or the budget, except for a pause ordered by the owner. A result that is not kno
 - **WHEN** the task asks whom to wake
 - **THEN** the only text for it is the one of the attempt
 
+#### Scenario: Each thing that holds the message
+
+- **GIVEN** a stopped supervisor and one of: pause; standby; the gate of costs says wait, and says no; no usage; service down; no memory; no slot to wake;
+  a change of account in course; the message gate refuses
+- **WHEN** the task runs, and again when it has passed
+- **THEN** the attempt is `held` with that cause, the owner is told in the time of the list, and the message goes at the first run in which it can
+
+#### Scenario: Its process ended and something else wakes it
+
+- **GIVEN** a held attempt whose supervisor has no process
+- **WHEN** `revive` wakes it as dead
+- **THEN** it gets one message, with the text of the attempt
+
+#### Scenario: It was printed and never arrived
+
+- **GIVEN** a run that died after printing the message, once before sending it and once after
+- **WHEN** the next run looks for its digest in the transcript
+- **THEN** in the first case it is sent; in the second it is not sent again
+
+#### Scenario: The turn ends late
+
+- **GIVEN** a `not-executed` attempt whose turn ends five minutes later, without a new step
+- **WHEN** the next run looks
+- **THEN** its message is owed and goes
+
 ### Requirement: R4 What was running is not lost
 
 Before the stop the recovery SHALL save the open order, the background work, the helpers, the open operations of git and the changed files of
@@ -128,30 +171,50 @@ each checkout. The message SHALL name them, and SHALL say that the owner did not
 
 ### Requirement: R5 Recovered means a new result
 
-An attempt SHALL be `recovered` only with a finished order later than the message and, within `result_min`, a product or its own turn ended with
-its new watcher asking. A text, or the answer of the application, SHALL NOT be enough. Any other end SHALL reach the owner at once.
+An attempt SHALL be `recovered` only with a product later than the message, as design D6 defines it, or with its own turn ended, its new watcher asking and
+no row of its project in alarm. A text, the answer of the application, the start of the turn or the orders of the supervision itself SHALL NOT be enough.
+Any other end SHALL reach the owner at once, and again until he acknowledges it.
 
 #### Scenario: Only words
 
 - **GIVEN** a stopped supervisor that answers "I go on" and gives no order
-- **WHEN** 10 minutes pass
-- **THEN** the outcome is `still` and the owner has been told
+- **WHEN** 8 minutes pass
+- **THEN** the outcome is `still` and the owner is told in the next pass of the timer
+
+#### Scenario: Words and a watcher
+
+- **GIVEN** a supervisor that answers, sets its watcher, beats and ends its turn, with a row of its project in alarm
+- **WHEN** 15 minutes pass
+- **THEN** it is not `recovered`
 
 #### Scenario: It moves and gives nothing
 
 - **GIVEN** a supervisor that gives orders after the message without a product
-- **WHEN** 25 minutes pass
-- **THEN** the outcome is `no-result`, the owner has been told and it is not stopped again
+- **WHEN** 15 minutes pass
+- **THEN** the outcome is `no-result`, the owner is told and it is not stopped again; if a product comes later, the notice is closed
 
 #### Scenario: On time
 
-- **GIVEN** a supervisor whose last step is at minute 0, and a recovery that fails at any step
+- **GIVEN** a supervisor whose last step is at minute 0, the timer every 10 minutes and the task every 15, with each possible offset between them, and a
+  recovery that fails at any step, waits its turn or never begins
 - **WHEN** minute 60 comes
-- **THEN** the owner has already been told, with the reason
+- **THEN** it is `recovered`, or the owner has been told, with the reason
+
+#### Scenario: Until he acknowledges it
+
+- **GIVEN** a failed attempt whose row in the inventory is closed
+- **WHEN** four hours pass; an agent acknowledges it with words he did not type; he acknowledges it
+- **THEN** he is told again; the first is refused; after the second there are no more notices
+
+#### Scenario: What the notice of today says
+
+- **GIVEN** a supervisor hung in a turn for 50 minutes, with a `quiet` row or an open attempt
+- **WHEN** the timer tells the owner
+- **THEN** the text says that it is hung and being recovered, and does not ask him to type in it
 
 ### Requirement: R6 A budget that alarms
 
-There SHALL be one attempt at a time in the machine, `gap_min` between two of the same project and `day_max` in 24 hours. When there is no budget
+There SHALL be one attempt in course at a time in the machine, and a held one SHALL NOT count as in course; there SHALL be `gap_min` between two of the same project and `day_max` in 24 hours. When there is no budget
 left nothing SHALL be stopped, the examination SHALL go on and the owner SHALL be told until he acknowledges it.
 
 #### Scenario: The second, the third and the fourth
@@ -172,6 +235,12 @@ left nothing SHALL be stopped, the examination SHALL go on and the owner SHALL b
 - **WHEN** the task runs
 - **THEN** one attempt begins and the others wait for its end, without losing their age
 
+#### Scenario: One held and another hung
+
+- **GIVEN** project A paused between its stop and its message, and the supervisor of project B hung
+- **WHEN** the task runs
+- **THEN** B is recovered, and the message of A goes when its pause ends
+
 #### Scenario: Budget again
 
 - **GIVEN** an exhausted budget
@@ -188,16 +257,29 @@ An interruption caused by an attempt SHALL NOT count as the owner being there. A
 - **WHEN** it is asked when the owner last wrote
 - **THEN** the first does not count and the second does
 
+#### Scenario: The run died after the stop
+
+- **GIVEN** an attempt that never recorded the end of the turn, and an interruption two minutes after its step `stopping`
+- **WHEN** it is asked when the owner last wrote
+- **THEN** that interruption counts: the window ended after `stop_proof_s`
+
+#### Scenario: No gate opens because of it
+
+- **GIVEN** each gate that reads whether the owner is there
+- **WHEN** it is asked with that interruption counted and left out
+- **THEN** its answer is the same or stricter
+
 ### Requirement: R8 A switch of its own
 
 `recovery.mode` SHALL be `off`, `look` or `on`, and `look` as shipped. `look` SHALL examine and write what it would do without giving the task
-anything. `on` SHALL count only where the inventory is `on`. What the task has to do SHALL come in a field of its own.
+anything, except for the projects of `recovery.on`. `off` SHALL win over that list. A project SHALL act only where the inventory is `on` for it. What the task has to do SHALL come in a field of its own.
 
 #### Scenario: The three states
 
 - **GIVEN** a hung supervisor
-- **WHEN** the task runs in each of the three modes, and in `on` with the inventory in shadow
-- **THEN** only `on` with the inventory `on` gives an attempt; `look` and the last one write what they would have done; `off` writes nothing
+- **WHEN** the task runs in each of the three modes, with its project in the list and out of it, and with the inventory `on` and in shadow
+- **THEN** there is an attempt only with the inventory `on`, and the mode `on`, or `look` with the project in the list; the other cases of `on` and `look` write what
+  they would have done; `off` begins nothing, also with the project in the list
 
 #### Scenario: The text of the task from before
 
@@ -207,6 +289,29 @@ anything. `on` SHALL count only where the inventory is `on`. What the task has t
 
 #### Scenario: An attempt that cannot be recorded
 
-- **GIVEN** a file of attempts, or of the inventory, that cannot be written
+- **GIVEN** a file of attempts that cannot be written
 - **WHEN** the task begins an attempt
 - **THEN** nothing is stopped
+
+### Requirement: R9 The gate of costs is asked before the stop
+
+Before a stop the gate SHALL be asked as if the process of that supervisor had ended. A refusal of the owner, or no answer, SHALL prevent the stop. A `wait`
+SHALL NOT prevent it, and the real send SHALL obey the gate again.
+
+#### Scenario: Each answer before the stop
+
+- **GIVEN** a hung supervisor and a gate that lets it, says wait, says no, and does not answer
+- **WHEN** it is examined
+- **THEN** the first two are stopped, and the last two are not and reach the owner
+
+#### Scenario: Wait, with the process alive and with the process gone
+
+- **GIVEN** a gate that said wait, and a stop after which the process lives, or is gone
+- **WHEN** the message is due
+- **THEN** in the first case it goes; in the second it is held, he is asked at once and it goes with his yes
+
+#### Scenario: The question is stricter and spends nothing
+
+- **GIVEN** any session, with and without an approval of the owner
+- **WHEN** the gate is asked as if it were stopped, only to look
+- **THEN** the answer is never more permissive than today's and the approval is still there

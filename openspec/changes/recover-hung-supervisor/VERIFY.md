@@ -10,33 +10,40 @@ Tests in `scripts/toolkit/tests/pieces/`: `rules` = `test_recovery_rules`, `run`
 | V-01 | R1: hung with nothing else / examined / `hung`, one attempt | rules, run | pending |
 | V-02 | R1: each finding alone, and two at once / examined / the first in the order, no stop, same age | rules, run | pending |
 | V-03 | R1: open merge without process; merge below the session; merge of another session / examined / passes, holds, passes | run | pending |
-| V-04 | R1: rows `no-product`, `approval`, `dead`, `vacant`; list unreadable or of another format / run / as said | rules, run | pending |
-| V-05 | R2: a step, another start, not in a turn, before the stop / `--begin` / no order to stop | run | pending |
+| V-04 | R1: rows `no-product`, `approval`, `dead`, `vacant`, `no-watcher`; list unreadable or of another format / run / as said | rules, run | pending |
+| V-05 | R2: a step, another start, not in a turn, before the stop / `--begin` / no order to stop. The same two readings again and again / no step, it goes on | run | pending |
 | V-06 | R2: a step between stop and end / `--answer` / `false-stop`, told | run | pending |
-| V-07 | R2: `stop_session` from the task: without attempt, with it, too old, for another session, with the check broken / hook / refused, passes, refused, refused, refused | wiring | pending |
+| V-07 | R2: `stop_session` from the task: without attempt, with it, too old, for another session, with the check broken; from another folder / hook / refused, passes, refused, refused, refused, as today. The matcher of the settings has the tool | wiring | pending |
 | V-08 | R3: success said and same turn / 60 s / `not-executed`, no message | run | pending |
 | V-09 | R3: each answer of the application and an unknown one / `--answer` / table D6 | rules | pending |
 | V-10 | R3: the run dies after each of the six steps / next run / goes on, one stop, one message | run | pending |
 | V-11 | R3: switch off, budget out, another reason to wake, pause, with a message owed / run / goes, goes, only this text, held and told | run, wiring | pending |
 | V-12 | R4: background, helpers, changed files, open merge / recovered / all in the message, nothing changed on disk | run | pending |
 | V-13 | R4: 40 things / message / at most 2,500 characters, says how many are missing | rules | pending |
-| V-14 | R5: words only; orders without product; product; end of turn with watcher, without it / time passes / `still`, `no-result`, `recovered`, `recovered`, `no-result` | rules, run | pending |
-| V-15 | R5: failure at each step, step 0 at minute 0 / simulated clock / the owner told before 60 | run | pending |
+| V-14 | R5: words only; words and a watcher with an alarm in the project; orders without product; product; end of turn with watcher and nothing in alarm; a late product / time passes / `still`, `no-result`, `no-result`, `recovered`, `recovered`, notice closed | rules, run | pending |
+| V-15 | R5: failure at each step, waiting its turn, task that never runs; timer 10, task 15, every offset / simulated clock / recovered or the owner told before 60 | run | pending |
 | V-16 | R6: four in a day; what does not count; three at once; budget again; `--rearm` without the owner / as said | rules, run | pending |
-| V-17 | R7: interruption of an attempt and another one / `last_human_input` / first no, second yes | wiring | pending |
-| V-18 | R8: three modes, inventory in shadow, unknown value / run / as said; `targets` never has it | run, wiring | pending |
-| V-19 | R8: file of attempts, or of the inventory, that cannot be written / `--begin` / no stop | run | pending |
+| V-17 | R7: interruption of an attempt, another one, one after a run that died; each gate that reads presence, with and without it / as said; same or stricter | wiring | pending |
+| V-18 | R8: three modes, in the list and out, inventory `on` and in shadow, unknown value / run / as said; `targets` never has it | run, wiring | pending |
+| V-19 | R8: file of attempts that cannot be written / `--begin` / no stop | run | pending |
 | V-20 | P1: each act of the post by a replaced session; its own work; the same session again; the owner; lock unreadable / hook / as said | post | pending |
 | V-21 | P2: helper left behind: push, answer, kept by its supervisor, kept by another / hook / as said | post | pending |
 | V-22 | L1: all conditions, and each one failing / tick / starts; does not, with its reason | relief, shift | pending |
 | V-23 | L1: two projects, shipped configuration / ticks / turns, one at a time; nothing starts | shift | pending |
-| V-24 | L2: two ticks at once; application back before the entry; unit that cannot be asked / as said | shift | pending |
+| V-24 | L2: two ticks at once; application back before the entry; first call seen by a hook; 40 minutes without a beat; unit that cannot be asked / as said | shift | pending |
 | V-25 | L2: each act of the relieved supervisor, with and without the owner there; reading; `acquire` and `reclaim` / refused, passes, `HELD` | post | pending |
-| V-26 | L3: application back; does not end; merge running; more than 30 minutes; what is left of the relief / as said | shift, post | pending |
-| V-27 | L4: useful, two useless, restart in the middle, end of the turn / as said | relief, shift | pending |
-| V-28 | L5: `GRANT`, `WAIT`, `DENIED`, no answer, for recovery and relief / table D20 | run, shift | pending |
+| V-26 | L3: application back, also with a gate that says wait; does not end; merge running; more than 30 minutes; what is left of the relief / as said | shift, post | pending |
+| V-27 | L4: useful, two that only touch the register, deploy at minute 49, restart in the middle, end of the turn with the hook unchanged / as said | relief, shift | pending |
+| V-28 | R9, L5: `GRANT`, `WAIT`, `DENIED`, no answer, for recovery and for relief in `hold` and `fresh`; price over the threshold; key without approval / tables D20 | run, shift | pending |
 | V-29 | L6: each mode and an unknown one; the command and the registers without secrets / as said | shift | pending |
 | V-30 | Modules / imports read / `rules` and `texts` import nothing of the package; no cycle | rules, relief | pending |
+| V-31 | P3: the cases of the present tests of each touched hook / before and after / nothing refused before passes after | post, wiring | pending |
+| V-32 | R3: each thing that holds the message, then gone; dead and woken by `revive`; printed and not arrived; late end / as said | run | pending |
+| V-33 | R6: A paused after its stop, B hung / run / B recovered, A gets its message later | run | pending |
+| V-34 | R1: push of 10 and of 31 minutes below the process / examined / `working`; `act-too-long`, the owner | rules, run | pending |
+| V-35 | R5: notice repeated, acknowledged by an agent, by him; text of the notice of today / as said | run, wiring | pending |
+| V-36 | R9: any session, `--as-stopped --peek` / compared with today / never more permissive, no approval spent | wiring | pending |
+| V-37 | L1: `app-relaunch` off; lingering off; supervisor on guard; order file old, order waiting for a verdict / as said | relief, shift | pending |
 
 ## Proof on a working machine
 
@@ -44,8 +51,8 @@ Prepared by somebody who did not write the code. What is accepted is what was ob
 
 | Id | What | Accepted if | Result |
 |----|------|-------------|--------|
-| P-01 | In a throwaway project, a supervisor hung in a call that never ends; nobody touches anything | `stop_session` from the waking task asks nobody; new result before minute 60; its running work accounted for | pending |
-| P-02 | The same, with a hung session under it | both solved before minute 60 | pending |
+| P-01 | In a throwaway project, a supervisor hung in a call that never ends; nobody touches anything | `stop_session` from the waking task asks nobody; new result with nobody helping, or the owner told, before minute 60; its running work accounted for; the observed times written | pending |
+| P-02 | The same, with a hung session under it | the supervisor recovered, and the session solved by it; the owner told of what is not solved at minute 60 | pending |
 | P-03 | A supervisor with a test of 50 minutes that works | not stopped | pending |
 | P-04 | A recovery made to fail | the owner's notice before minute 60, and again until acknowledged | pending |
 | P-05 | Throwaway project, application taken for missing in that project only | one relief moves the open order; the register tells it | pending |
@@ -55,4 +62,4 @@ Prepared by somebody who did not write the code. What is accepted is what was ob
 ## Not verifiable here
 
 - What makes the application freeze: it was seen once, without a cause (A6).
-- That a notice reaches the owner outside this machine: there is no channel (D12.7).
+- That a notice reaches the owner outside this machine: there is no channel (D12.9).

@@ -3,12 +3,13 @@
 ### Requirement: P1 Who was replaced does not act for the post
 
 A session that another one replaced as supervisor SHALL be refused, until it holds the post again: integrating in a protected branch, pushing to
-one, deploying, and writing to a session that is not the present supervisor. Its own work SHALL NOT be refused nor lost.
+one, deploying with a declared command, and writing to a session that is not the present supervisor. Its own work SHALL NOT be refused nor lost.
 
 #### Scenario: It wakes in the middle of a merge
 
 - **GIVEN** a supervisor replaced while it integrated
-- **WHEN** it wakes and runs the merge, the push to the main branch, the integration command, a deploy command or a message to a session
+- **WHEN** it wakes and runs the merge, the push to the main branch, the merge of a pull request, the integration command, a declared deploy command or a message to a
+  session
 - **THEN** each one is refused, with what it can do instead
 
 #### Scenario: Its work stays
@@ -51,3 +52,13 @@ session SHALL pass.
 - **GIVEN** the same helper
 - **WHEN** the supervisor says that it keeps it
 - **THEN** the push passes; the same order from another session is refused
+
+### Requirement: P3 No control becomes looser
+
+Every decision to refuse that the hooks of the machine take before this change SHALL be the same after it.
+
+#### Scenario: Before and after
+
+- **GIVEN** the cases of the present tests of each hook that this change touches, and of the ones that read presence
+- **WHEN** they are asked before and after the change
+- **THEN** every call refused before is refused after
