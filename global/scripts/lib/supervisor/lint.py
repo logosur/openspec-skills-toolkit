@@ -5,7 +5,7 @@ import re
 import time
 from datetime import datetime
 
-from . import census, lock as lock_mod, providers, reloaddigest, settings, transcripts, util
+from . import census, lock as lock_mod, providers, reloaddigest, rollout, settings, transcripts, util
 
 
 def skill_file():
@@ -72,10 +72,22 @@ def reload_digest(include_scripts=False):
     """Content digest of what a reload covers: the skill, its references, `text_reload_globs` (or broad `reload_globs`
     when `include_scripts=True`) and the supervision config (`skill_text_hash` / `skill_seen_hash` record them).
     Content, not mtime: a copy that keeps an old mtime still moves it."""
+    return reloaddigest.digest(*_covered(include_scripts))
+
+
+def _covered(include_scripts):
+    """(the glob patterns, the extra files) a reload covers."""
     skill = skill_file()
     patterns = reload_globs() if include_scripts else text_reload_globs()
-    return reloaddigest.digest(patterns + [os.path.join(glob.escape(os.path.dirname(skill)), 'reference', '*.md')],
-                               [skill, reloaddigest.config_file()])
+    return (patterns + [os.path.join(glob.escape(os.path.dirname(skill)), 'reference', '*.md')],
+            [skill, reloaddigest.config_file()])
+
+
+def _changed_beside(record, include_scripts):
+    """Whether a file a reload covers and the installation on trial did not write changed after it."""
+    after = util.num(record.get('at')) or 0.0
+    return any(path not in record['files'] and util.file_mtime(path) > after
+               for path in reloaddigest.files(*_covered(include_scripts)))
 
 
 def script_mtime():
@@ -325,6 +337,9 @@ def skill_newer(lock, include_scripts=False):
     mtime = skill_mtime()
     if mtime is None:
         return None
+    trial = rollout.held(lock, include_scripts)
+    if trial and not _changed_beside(trial, include_scripts):
+        return None   # a change on trial in another project: nothing new here until it is proven (order-ledger D5)
     seen = util.num(lock.get('skill_seen'))
     if seen is None:
         return mtime

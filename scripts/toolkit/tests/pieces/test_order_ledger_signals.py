@@ -73,7 +73,7 @@ class Checks(OrdersBase):
         self.pending()
         self.expire()
         self.env['PROJECT_PAUSE_BIN'] = os.path.join(self.tmp, 'paused')
-        self.write(self.env['PROJECT_PAUSE_BIN'], 'def pause_of(path):\n    return {"order": "x"}\n')
+        self.write(self.env['PROJECT_PAUSE_BIN'], 'def paused_marker(path):\n    return {"order": "x"}\n')
         self.assertEqual(self.events(), [])
         self.assertEqual(self.order(1)['state'], 'observing')
 
