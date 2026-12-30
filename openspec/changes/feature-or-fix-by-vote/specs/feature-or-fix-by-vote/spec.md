@@ -55,6 +55,11 @@ text SHALL be kept outside every repository, readable only by its user.
 - **WHEN** the vote is opened as a task
 - **THEN** it is refused
 
+#### Scenario: Only the text of an agent
+- **GIVEN** a session that got its work in the words of another agent
+- **WHEN** the vote is opened
+- **THEN** the program looks for the message of his behind it and the voters read that one; if there is none, the brief and the record say that no order of his was found
+
 #### Scenario: Said on a call
 - **GIVEN** an order spoken on a voice call
 - **WHEN** the vote is opened
@@ -176,7 +181,12 @@ small fix by itself.
 #### Scenario: More work after the voted text
 - **GIVEN** a brief with the number of a vote, its text and another paragraph with other work
 - **WHEN** the session writes a source file
-- **THEN** it is held: the brief has to be the voted text and nothing else
+- **THEN** it is held: the brief has to be the voted text, and after it only a part marked as context
+
+#### Scenario: Context for the work
+- **GIVEN** a brief with the voted text and a part marked as context, with paths and what was ruled out
+- **WHEN** the session writes a source file
+- **THEN** it passes, and the acceptor reads that part and says whether it carried other work
 
 #### Scenario: One piece in two worktrees
 - **GIVEN** a small fix voted in one worktree
@@ -235,11 +245,41 @@ as saying feature. Words quoted by an agent that he never said SHALL count for n
 - **THEN** it is refused; so is «this is not support»
 
 ### Requirement: RV8 A small fix goes direct
-The vote SHALL read only the order, not the code, and SHALL take minutes. A result of small fix SHALL take away the steps,
-the red run and the figures, and SHALL NOT hold the commit nor the integration. It SHALL NOT take away the check by another
-agent, that holds back saying that it is done (`independent-acceptance`, IA7).
+The vote SHALL read only the order, not the code, and SHALL take minutes. A result of small fix SHALL take away the steps
+and the figures, and SHALL NOT hold the commit nor the integration. It SHALL NOT take away the failing test first when
+behaviour changes, nor the check by another agent (`independent-acceptance`, IA7): without them it is not done.
 
 #### Scenario: From the order to the branch
 - **GIVEN** an order voted as a small fix
 - **WHEN** it is written, committed and integrated
 - **THEN** nothing holds it, and its order stays open until the check
+
+#### Scenario: A fix without its failing test
+- **GIVEN** a small fix that changes behaviour, integrated without a red run recorded before its code
+- **WHEN** its outside check looks at it
+- **THEN** it is not accepted, its order stays open, and what is missing is named
+
+#### Scenario: Only a text or a value
+- **GIVEN** a small fix that its voters say changes no behaviour (RV9)
+- **WHEN** its outside check looks at it and finds the same
+- **THEN** no test is asked for; if it finds that behaviour changed, the test is asked for
+
+### Requirement: RV9 The voters say if behaviour changes and what is repeated
+Each voter SHALL also say whether the piece changes behaviour, and which of the earlier orders in its brief it repeats, if
+any. The brief SHALL carry the open orders of the project and those closed not long ago. The majority SHALL decide; a tie
+on behaviour is yes. What the author says on either SHALL NOT count.
+
+#### Scenario: The author says that nothing changes
+- **GIVEN** a small fix that two of three voters say changes behaviour
+- **WHEN** the author declares that it does not
+- **THEN** its failing test is still asked for
+
+#### Scenario: He said it already
+- **GIVEN** an order closed last week and a new message that asks for the same in other words
+- **WHEN** two of three voters name it
+- **THEN** the earlier one is open again (`order-ledger`, OL9)
+
+#### Scenario: Each names another one
+- **GIVEN** three voters that name three different orders, or a number that is not in the list
+- **WHEN** the votes are counted
+- **THEN** nothing is repeated, and what each one said is in the record

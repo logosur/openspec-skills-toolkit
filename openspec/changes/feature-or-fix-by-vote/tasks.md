@@ -5,6 +5,9 @@
 - [ ] 1.2 Order collected, voted once, record edited (RV2, RV4)
 - [ ] 1.3 Supervisor, helpers, briefs (RV5); growth (RV6); the developer's word (RV7)
 
+- [ ] 1.5 Behaviour, repetition, context, original message (RV2, RV5, RV9)
+- [ ] 1.4 A small fix with and without its failing test, and one with no behaviour (RV8)
+
 ## 2. Control
 - [ ] 2.1 `role_vote.py`: ballot, brief, count, record; shared reader of transcripts
 - [ ] 2.2 `role vote` and `role support` with a vote; the marker carries it

@@ -124,6 +124,81 @@ answer to its own findings changed. The words of `GAPS.md` SHALL prove nothing.
 - **THEN** the review is asked for again
 
 #### Scenario: A review from before this control
-- **GIVEN** a change whose steps were complete at the installation
+- **GIVEN** a change with a commit or a transcript that dates its work before the installation
 - **WHEN** its work goes on
-- **THEN** it is not held
+- **THEN** it is not held, and it is listed as not proven; without such a date it is held like any other
+
+### Requirement: SW8 The framework ran, and its files alone prove nothing
+`prepara-tarea` and `repasa-spec` SHALL each be done only when the transcript of an agent that wrote the change shows that
+step loaded for that change, or its text read whole, and the files of the step written after it. The review SHALL come after
+the load of `repasa-spec`, and the ready verdict and a passing validation after the review. This SHALL hold for a session,
+a supervisor and any helper of either.
+
+#### Scenario: Files written by hand
+- **GIVEN** a change with complete `VERIFY.md`, `GAPS.md` and `READY-TO-APPLY.md`, and no load of either step in any transcript
+- **WHEN** a product file is written, or the branch is integrated
+- **THEN** it is refused, and the text says that the files are there and that the framework was never run
+
+#### Scenario: A helper launched by a supervisor
+- **GIVEN** the same files, written by a subagent of the supervisor
+- **WHEN** that subagent, or another one, writes a product file
+- **THEN** it is refused in the same way
+
+#### Scenario: Loaded for another change
+- **GIVEN** an agent that loaded both steps for one change and wrote the files of two
+- **WHEN** the steps of the second are looked at
+- **THEN** they are missing
+
+#### Scenario: Loaded and not used
+- **GIVEN** files written before the load and not touched after it
+- **WHEN** the steps are looked at
+- **THEN** the step is missing: its files have to be written again, or completed, with the framework loaded
+
+#### Scenario: The tool refuses the skill
+- **GIVEN** an agent whose `Skill` call failed and that read the whole text of the step
+- **WHEN** it wrote the files afterwards and another agent reviewed them
+- **THEN** the step is done; a text read in part, a search in it, or a failed call alone do not count
+
+#### Scenario: One prepares and another writes the code
+- **GIVEN** an agent that did both steps and a second one that only writes the code
+- **WHEN** the second writes a product file in that checkout
+- **THEN** it passes
+
+#### Scenario: The transcripts were cleaned
+- **GIVEN** steps found done, whose transcripts no longer exist
+- **WHEN** they are looked at again
+- **THEN** they are still done; with a change of the specification that no finding asked for, or with the kept fact edited, they are not
+
+### Requirement: SW9 The request carries his literal words
+The request with which `prepara-tarea` was loaded SHALL contain, to the letter, each clause of the order that the piece
+answers to: the text that was voted, or his message when he said the role. A summary, a number of an order or a path to a
+file SHALL NOT count. The words SHALL never be copied into the repository.
+
+#### Scenario: A summary instead of the order
+- **GIVEN** a load whose request tells the order in other words
+- **WHEN** the steps are looked at
+- **THEN** `prepara-tarea` is missing, and the text names the clause that is not there
+
+#### Scenario: Only a pointer
+- **GIVEN** a load whose request says where the order is written
+- **WHEN** the steps are looked at
+- **THEN** it is missing
+
+#### Scenario: The order arrived with the brief
+- **GIVEN** a helper that got the literal order in its first message and loaded the step with only the name of the change
+- **WHEN** the steps are looked at
+- **THEN** it is missing: the framework has to receive the order
+
+#### Scenario: Work without an order of his
+- **GIVEN** a piece voted as the task of an agent
+- **WHEN** the steps are looked at
+- **THEN** the words compared are those of the voted task
+
+### Requirement: SW10 A refusal can be solved
+Each refusal of this control SHALL say in one sentence what stops the work and in another the next step that solves it, with
+the command and the change filled in. It SHALL never leave as the only way out to repeat the call.
+
+#### Scenario: He ordered it and a control stops it
+- **GIVEN** an order of the developer that this control holds
+- **WHEN** the session reads the refusal
+- **THEN** it can tell him in one sentence what is missing, and go on by itself without asking him

@@ -5,8 +5,8 @@
 ### Requirement: OL1 Every order of his is in the ledger
 In a supervised project each message of the developer, typed, spoken on a call or written in the middle of a turn, SHALL be
 in a ledger the program fills from the transcripts. It SHALL stay open until an acceptance is recorded, a commit or none: an
-audit, an explanation or a cleaning is an order too. A message that only asks MAY be closed as answered, and one that only
-says to go on belongs to the order before it.
+audit, an explanation or a cleaning is an order too (`independent-acceptance`, IA14). A message that only asks MAY be
+closed as answered, which an outside checker SHALL review. One that only says to go on belongs to the order before it.
 
 #### Scenario: An order without a commit
 - **GIVEN** an order to audit something, answered in the chat
@@ -25,7 +25,7 @@ says to go on belongs to the order before it.
 #### Scenario: An order closed as a question
 - **GIVEN** a session that closes as answered a message that orders something
 - **WHEN** the ledger is listed
-- **THEN** it shows who closed it and with what reason, and the supervisor can open it again
+- **THEN** it shows who closed it and with what reason, as not reviewed; the next outside checker of the project gets it, and opens it again when it ordered something
 
 #### Scenario: Nobody took it
 - **GIVEN** an order that is open after the configured time with no piece, vote or acceptance
@@ -147,3 +147,97 @@ was told.
 - **GIVEN** a list of projects without supervision that was told
 - **WHEN** the listing is asked for again
 - **THEN** it still shows them and does not ask to tell them again, until another project appears
+
+### Requirement: OL9 An order he gives again is a failure
+When an order says again what an earlier one said, the earlier one SHALL be open again, with the count of times, and the
+next acceptance SHALL need the two critics. The voters SHALL recognise it (`feature-or-fix-by-vote`, RV9), and the acceptor
+when there is no vote. The session that does the work SHALL NOT decide it.
+
+#### Scenario: Said again after it was accepted
+- **GIVEN** an accepted order, and weeks later a message of his that complains that it is not so
+- **WHEN** most of its voters say that it is the same
+- **THEN** the first one is open again, says «given twice», and its first acceptance stays in sight
+
+#### Scenario: Without a vote
+- **GIVEN** a complaint of his that changes no product by itself
+- **WHEN** its acceptor gets the list of earlier orders and gives no answer about it
+- **THEN** the verdict is refused until it says which one it repeats, or none
+
+#### Scenario: Where is it registered
+- **WHEN** somebody asks for an order by some of its words
+- **THEN** the ledger answers where and when he said it, its state, who accepted it and with what evidence
+
+### Requirement: OL10 The last order stands
+When a new order contradicts an earlier one, the earlier SHALL be marked as replaced by it, in the clauses that change and
+not in the rest. An acceptance SHALL be refused while what the earlier order made is still in force somewhere the piece
+covers.
+
+#### Scenario: Both live together
+- **GIVEN** a new order that changes a rule, and one text that still says the old one
+- **WHEN** the acceptor looks for the old rule and finds it
+- **THEN** the piece is rejected and names the place
+
+#### Scenario: Only a part changes
+- **GIVEN** an order with two clauses and a later one that changes the second
+- **WHEN** the ledger is listed
+- **THEN** the first clause is still required
+
+### Requirement: OL11 A new control starts in one project
+The controls of these changes SHALL act only in the projects that the configuration of the machine names while they are
+being proven, and in the rest as before. When their real test there is recorded as passed they SHALL act everywhere without
+another edit. A list that cannot be read SHALL be reported and SHALL leave them acting in no other project. A piece that
+cannot be limited to one project SHALL be named as such before it is installed.
+
+#### Scenario: A project outside the list
+- **GIVEN** the controls installed and proven nowhere yet
+- **WHEN** a session of another project works, votes or integrates
+- **THEN** nothing new is asked of it, and what was asked before still is
+
+#### Scenario: A piece that cannot be limited
+- **GIVEN** a text of a skill that every session reads
+- **WHEN** the installation is prepared
+- **THEN** it says that this piece acts everywhere from that moment, and which ones start in one project
+
+#### Scenario: Proven
+- **GIVEN** the real test recorded as passed by somebody who did not write it
+- **WHEN** a session is opened in a project that is seldom used
+- **THEN** the controls act there from its first turn
+
+#### Scenario: It fails while it is being proven
+- **WHEN** the real test is recorded as not met
+- **THEN** no other project gets them, and the order is raised here
+
+### Requirement: OL12 An order left halfway alarms
+An order that was voted or started and has had no progress in the configured time SHALL be raised, with the time without
+progress and where it stopped, and again until it moves, is accepted or he takes it back. Only facts SHALL count as
+progress; that somebody says that it goes on SHALL NOT.
+
+#### Scenario: Voted and left
+- **GIVEN** an order voted hours ago, with no file changed since
+- **WHEN** the pending work is listed
+- **THEN** it comes out with the hours without progress and the session that had it
+
+#### Scenario: The session says that it goes on
+- **GIVEN** the same order, and a session that answers that it is at it
+- **WHEN** no file, commit, request or verdict appears
+- **THEN** the time goes on counting
+
+#### Scenario: Its session no longer exists
+- **GIVEN** an order whose session was archived before its acceptance
+- **WHEN** the pending work is listed
+- **THEN** the order is still open and is raised to the supervisor, who gives it to somebody
+
+### Requirement: OL13 What was delivered before is reviewed once
+The orders of this project delivered before the installation SHALL be listed and reviewed once against their result by an
+agent that took no part, as a task with an owner and a deadline. Work under way SHALL be exempt from the new steps only when
+a fact with a date shows that it began before the installation.
+
+#### Scenario: The first review
+- **GIVEN** the controls installed and the earlier orders in the list
+- **WHEN** nobody has reviewed them by the deadline
+- **THEN** the task is raised with its owner, until each order is accepted or open again
+
+#### Scenario: Said to be from before
+- **GIVEN** a piece declared as begun before the installation, whose first file or commit is later
+- **WHEN** it is looked at
+- **THEN** it is not exempt

@@ -33,6 +33,16 @@
   last version proven here. So no notice has to be stopped one by one, and it goes out by itself afterwards.
 - D6 **A late check is raised through F3**, that nobody can park.
 
+- D7 **The voters recognise a repetition** (`feature-or-fix-by-vote`, RV9): they read the new order and the open and recent
+  ones side by side, and none of them did the work. Where there is no vote, because the order changes no product or he said
+  the role, the acceptor gets the same list and answers.
+- D9 **Time without progress** is counted from the last fact of the order: its message, its vote, a commit or a file of its
+  checkout, a request, a verdict. That a session says that it goes on is no fact.
+- D10 **The acceptance is an interface here** (`independent-acceptance`, D21), so this change is written first and tested
+  with recorded verdicts.
+- D8 **A new control asks whether it acts here.** One list of projects in the configuration of the machine, for the pieces of
+  these five changes. A project outside it is judged as before. The list goes away when their real test is recorded as passed.
+
 ## Reuse
 
 | Piece | Domain or common | Where searched and found | Decision |
@@ -42,6 +52,10 @@
 | Task lists of the host | common | the session's own task list: per session, written by the agent | not enough (D1) |
 
 ## Limits
+
+- An order closed long before the list of the voters begins, and given again, is not recognised by them.
+- Hooks and scripts are installed for the whole user. Where a piece can ask in which project it is, it starts in one
+  (D8); a text of a skill or a rule cannot, and acts everywhere from the installation. The listing says which are which.
 
 - Projects without supervision, sessions of the cloud and other machines are not watched. They are listed and told once.
 - A claim is found by the word the texts ask for. One made with other words may escape.

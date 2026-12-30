@@ -23,7 +23,10 @@ A control was closed that way with a green suite and failed in real use. Checked
 - **A gate that reads facts.** `acceptance check` decides from git, from the transcripts and from the reports of the
   project's own tools. What a record says of itself never counts. It is asked where work closes: `supervisor-lock
   integrate`, whatever else moves an integration branch, the archive of a change, and the release of a supervision.
-- **Two critics** for a feature and for an order that came back. They try to prove the verdict wrong; the three must agree.
+- **Two critics** for a feature and for an order that came back. They write their own cases before they see the verdict, then
+  try to prove it wrong. When the three do not agree they discuss it once, each with the reasons of the others in sight;
+  then the majority decides and who disagreed stays written.
+- **An order without a commit is accepted too**, against what was delivered: a text, a state, and the evidence named.
 - **A small fix goes direct** and has one short check afterwards. Until then it cannot be told as done.
 - **A narrow exemption** for trivial changes, recorded, counted and capped.
 - Two neighbours carry the rest: `test-strength` (red first and the three figures) and `order-ledger` (what stays open, late
@@ -43,3 +46,14 @@ A control was closed that way with a green suite and failed in real use. Checked
 
 - Proving that a change has no faults. No text of this change says so; it says what was proven and what was not.
 - Judging the quality of an acceptor's judgement beyond the facts it leaves.
+
+## Risks
+
+- Cost: one agent for a small fix, three for a feature, one more round when they disagree. It is by ordered piece, not by task.
+- After the discussion two can outvote one that is right. Its reason stays in the record and in every listing.
+- The gate stops everything if it is broken. It refuses only on the commands that close work, and says how to go on.
+
+## Source of truth
+
+What he said: his messages, in the transcripts. What was done: git. Who did what: the transcripts of the agents. How strong
+the tests are: the reports of the project's tools. Everything else, the text of a record included, is a claim.

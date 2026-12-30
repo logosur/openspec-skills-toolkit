@@ -65,10 +65,21 @@
 - D15 **A text for agents is not proven by reading it.** That is how a rule was closed without anybody seeing it work. Either
   an agent uses it, or the item is pending with a deadline.
 - D10 **A control that closes work fails closed**, and only on the few commands that close work. Everything else passes.
-- D17 **Critics do not vote on taste.** Each has to leave at least one command of its own on the commit. The verdict is the
-  strictest of the three, because a wrong «met» costs him more than another round.
+- D17 **Critics do not vote on taste.** Each has to leave at least one command of its own on the result. Three that agree
+  decide at once; otherwise they discuss once and the majority decides (D20). That is a decision taken for this change; the
+  strictest of the three was the other option, and one wrong critic could have stopped everything.
 - D18 **A small fix is checked after it is integrated.** It goes direct, by decision; what waits is the word «done». The cost
-  is that a bad small fix can be on the integration branch until its check, and it is raised then.
+  is that a bad small fix can be on the integration branch until its check. A program cannot launch an agent, so the
+  integration opens the request and says so, and the pending work raises it until somebody answers.
+- D19 **A critic that reads the verdict first inherits it.** So the command keeps the verdict back until the critic has
+  registered its cases, and the gate checks that order in its transcript.
+- D20 **The discussion goes through the program.** What one says to another is a text that `acceptance` writes from their
+  recorded findings. Any other message to one of them voids it (IA1). One exchange, because a longer one ends in fatigue, not
+  in agreement.
+- D21 **The ledger is written first and the acceptance is an interface for it**: an id of an order, a result, a verdict, a
+  moment. The ledger does not know how a verdict is reached.
+- D22 **What a result without a commit is.** The text delivered, as it is in the transcript, or the paths and commands that
+  show the state, with a digest of what they gave when it was offered. The acceptor sees it again with its own hands.
 - D11 **Interpretations taken**: ticks, the state column of `VERIFY.md`, `RUN-LOOP.md` and the move to the archive do not void an acceptance; a merge whose
   conflicts were solved by hand needs its own.
 

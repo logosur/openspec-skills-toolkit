@@ -26,14 +26,32 @@
   transcripts the agent that got it, that it changed no file of the change, and the digest of the specification it was given.
   A requirement that appears later and that no finding asked for makes the review old.
 
+- D7 **What proves a step is the transcript of whoever wrote the files.** A load is a `Skill` call without error; the host
+  adds a record with `sourceToolUseID` and the text of the skill with its arguments. The first word of the arguments is the
+  change. A skill typed by a person as a command leaves its name and arguments too. Where the tool refuses, reading the
+  whole skill file counts, by the lines the host says it returned.
+- D8 The hook that sees each `Skill` call, also of a subagent, notes where to look (session, agent, call). The note is a
+  pointer and proves nothing. Without it, the transcripts of the project changed since the folder of the change exists are
+  searched, within a limit of time.
+- D9 What was found is kept with the digest of the specification, because transcripts are cleaned. A kept fact stands when
+  its transcript is gone; an edited one does not count.
+- D10 The words compared are those of the vote of the piece, or of the message where he said the role. Spaces and quotation
+  marks do not count; anything else does. Each clause has to be there, not the whole message in one block.
+
 ## Reuse
 
 | Piece | Domain or common | Where searched and found | Decision |
 |-------|------------------|--------------------------|----------|
 | Who may change the product | domain | `work_role.py`, `work_gate.py` | extend |
 | Steps of a change | domain | `work_steps.py` | reuse; add reading from a commit |
+| Finding a loaded skill | domain | `transcripts.skill_loads_after`, `child_skills` (control: finds the loads of this very change) | extend: arguments, subagents |
+| Digest, private file with a lock | common, a few lines | `util.write_json_atomic`, `hashlib` | reuse |
 
 ## Limits
+
+- That a phase was carried out is seen by what it leaves (a review by another agent, a validation, files written later), not
+  by its quality.
+- A run without a conversation leaves no transcript here. It can write the code, not the steps: they are done before.
 
 - A headless run is not held at the call. Its work is found at the integration.
 - `integrate` is where a supervisor merges. A merge made around it is covered by `independent-acceptance` (IA8).

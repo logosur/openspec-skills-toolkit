@@ -20,7 +20,7 @@
 
 - D1 The limit is five files or two hundred lines: nine of ten repairs fit, and half of the features pass it. A wrong stop
   costs three short agents; a missed one costs a feature without specification.
-- D2 The brief is a fixed text: the order, what is a feature and what is a small fix, «read only this, open no file», «judge the
+- D2 The brief is a fixed text: the order, the list of D14, what is a feature and what is a small fix, «read only this, open no file», «judge the
   order and the product, not the hurry of whoever asks», and the line of the vote. Nobody can add to it.
 - D3 The key is the message and the quoted piece, not the words: «do it» written twice is two orders, and a longer quote of a
   piece already voted is the same one.
@@ -39,6 +39,12 @@
   decides over the vote, because it is the start of a feature.
 - D9 The developer's words must say what the work is («it is support», «a small fix»). Until now any typed text with the word
   was enough, and a normal order can contain it.
+- D13 The answer of a voter has four lines: `VOTE`, `BEHAVIOUR`, `REPEATS`, `REASON`. For behaviour a tie is yes; an order
+  repeats another when most voters name the same one.
+- D14 The list the voters get is made by the program: the open orders of the project and those closed in the last sixty
+  days (configurable), in his words, each with its number. It says nothing of how they were closed.
+- D15 A brief may have a last part under a fixed heading, «context, no new work». The voters do not see it, so that it cannot
+  lean them; the acceptor does, and says whether it carried work.
 - D10 The scenarios of `supervised-session-roles`, not archived yet, that let one alone give support are changed there, in
   the same commit as the code.
 
@@ -57,4 +63,5 @@
 - Which piece a changed file belongs to cannot be known. What is left of a message is shown by `vote show` and reaches the
   acceptor; it does not stop the piece that was voted.
 - Cost: each new order costs its three agents, also a one-word repair in a published text.
+- That a tie means feature is a decision taken for this change. Another reading of the order asks for one more vote.
 - A run without a conversation holds no vote. Its work is found at the integration.

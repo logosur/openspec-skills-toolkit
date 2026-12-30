@@ -5,7 +5,7 @@
 ### Requirement: IA1 The acceptor is somebody else
 The acceptance of a piece SHALL come from a subagent that did not take part in it. That SHALL be established from its own
 transcript and from git, never from a declaration: its first message is exactly the brief the tool generated, it started
-after the accepted commit existed, it is not a fork, nobody else wrote to it, and it changed no file of the repository.
+after the accepted commit, or the result without one (IA14), existed, it is not a fork, nobody else wrote to it, and it changed no file of the repository.
 
 #### Scenario: The author accepts its own work
 - **GIVEN** an agent that edited a file of the piece
@@ -122,7 +122,8 @@ be computed from the lines and never be declared.
 ### Requirement: IA4 The record belongs to one commit
 A record SHALL be bound to a full commit. A later commit SHALL not be covered by it, except one that only does the
 bookkeeping of the change: ticks in its `tasks.md`, the state column of its `VERIFY.md`, its `RUN-LOOP.md`, or its move to
-the archive. Files identical to those of a commit already integrated SHALL need no new acceptance.
+the archive. Files identical to those of a commit already accepted SHALL need no new acceptance. Undoing an incident MAY
+return to a commit that was only integrated, and SHALL be recorded with its reason.
 
 #### Scenario: A later commit
 - **GIVEN** an accepted commit and one more commit that changes a product file
@@ -150,25 +151,35 @@ the archive. Files identical to those of a commit already integrated SHALL need 
 - **THEN** it is refused as altered
 
 #### Scenario: A revert in an incident
-- **GIVEN** a commit that returns the files to those of a commit already integrated
+- **GIVEN** a commit that returns the files to those of an integrated commit, recorded as the undoing of an incident
 - **WHEN** it is pushed
-- **THEN** it goes ahead
+- **THEN** it goes ahead, and the order of the work undone is open again
+
+#### Scenario: Integrated once and never accepted
+- **GIVEN** a commit with the files of an earlier one that was integrated without acceptance, and no incident recorded
+- **WHEN** it is integrated
+- **THEN** it needs its acceptance
 
 ### Requirement: IA5 Two critics try to refute the verdict
-For a feature, and for any order that was rejected or that he had to give again, two critics SHALL read the order, the
-result and the verdict of the acceptor, each on its own, and SHALL try to prove it wrong with commands of their own. Their
-independence SHALL be proven like that of the acceptor (IA1). The piece is accepted only when the three agree; otherwise it
-goes back to work with what was found.
+For a feature, and for any order that was rejected or that he had to give again, two critics SHALL each register their own
+cases from the order before they can see the verdict, and then SHALL try to prove it wrong with commands of their own. Their
+independence SHALL be proven like that of the acceptor (IA1). When the three agree, that is the verdict; when they do not,
+they discuss it (IA13).
 
 #### Scenario: A critic finds a fault
 - **GIVEN** an acceptor that accepts and one critic that shows a case that fails
 - **WHEN** the verdict is computed
-- **THEN** the piece is rejected with that case
+- **THEN** nothing is accepted yet: the discussion is opened with that case
 
 #### Scenario: A critic that only agrees
 - **GIVEN** a critic that ran nothing on the commit
 - **WHEN** it records that it agrees
 - **THEN** it is refused: it has to say what it tried and show it
+
+#### Scenario: A critic that saw the verdict first
+- **GIVEN** a critic that read the verdict, in the record or in a message, before it registered its cases
+- **WHEN** the gate checks it
+- **THEN** it does not count
 
 #### Scenario: One critic is missing
 - **GIVEN** a feature with an acceptor and one critic
@@ -180,34 +191,50 @@ goes back to work with what was found.
 - **WHEN** it is offered again
 - **THEN** it needs the two critics too
 
-### Requirement: IA6 The acceptor is changed once
-An acceptor that has not given its verdict MAY be replaced once for each piece, with a reason. What the first one left, its
-verdict included, SHALL stay in the record and in every listing. A verdict of rejection SHALL be answered with other work,
-never with another acceptor.
+### Requirement: IA6 One that hangs is replaced once
+An acceptor or a critic that has not answered in its time MAY be replaced once, with a reason. When the second one does not
+answer either, the supervisor SHALL launch a new set of three, and SHALL NOT accept the piece by itself. What the first ones
+left SHALL stay in the record and in every listing. A rejection SHALL be answered with other work, never with other agents.
 
 #### Scenario: A second change
 - **GIVEN** a piece whose acceptor was already replaced
 - **WHEN** a third one is asked for on the same work
-- **THEN** it is refused, and the piece is raised to the supervisor
+- **THEN** it is refused, and the supervisor is asked for a new set of three
+
+#### Scenario: The supervisor is tired of waiting
+- **GIVEN** a piece whose acceptor and its replacement did not answer
+- **WHEN** the supervisor records a verdict, or edits the state of the order
+- **THEN** it is refused: it can only launch other three
 
 #### Scenario: Replaced without a reason
 - **WHEN** another acceptor is asked for while one has not answered, and no reason is given
 - **THEN** it is refused
 
 ### Requirement: IA7 A small fix has one short check, afterwards
-The commit and the integration of a piece voted as a small fix SHALL NOT wait for its acceptance. One acceptor, that has not
-taken part, SHALL see the result work, item by item and without the figures of strength. Until it accepts, the order SHALL
-stay open and the piece SHALL NOT be told as done, archived or released over.
+The commit and the integration of a small fix SHALL NOT wait for its acceptance. The integration SHALL ask for it by itself,
+with a limit of time, after which it is raised. One acceptor, that took no part, SHALL see the result work, item by item and
+without the figures, and SHALL look for the red run (`test-strength`, TS1). Until it accepts, the order SHALL stay open and
+SHALL NOT be told as done, archived or released over.
 
 #### Scenario: A small fix is integrated
 - **GIVEN** a branch voted as a small fix, without acceptance
 - **WHEN** it is integrated
 - **THEN** it goes ahead and its order comes out as open, waiting for its check
 
+#### Scenario: Nobody asks for the check
+- **GIVEN** a small fix integrated, and a session that ends without asking for its check
+- **WHEN** the limit of time passes
+- **THEN** it is raised as pending work, with the command that launches the acceptor, until it has a verdict
+
 #### Scenario: The short check rejects it
 - **GIVEN** a small fix already integrated
 - **WHEN** its acceptor rejects it
 - **THEN** the order is raised at once as pending work, and the next attempt needs the two critics
+
+#### Scenario: Behaviour without its failing test
+- **GIVEN** a small fix whose voters said that it changes behaviour (RV9), without a red run from before its code
+- **WHEN** its acceptor accepts it
+- **THEN** the verdict is refused; what the author says about it does not count
 
 #### Scenario: A feature called small
 - **GIVEN** a branch whose vote is of another piece, or that grew past the limit
@@ -362,10 +389,70 @@ any other. One acceptor SHALL serve one ordered piece, not each of its small tas
 
 ### Requirement: IA12 The record says what was not proven
 Every record and every listing SHALL say what stays unproven: figures not measured or taken from a sample, items pending,
-survivors, authors that could not be found, orders that were not found. No text of this control SHALL state that tests
-guarantee the absence of faults.
+survivors, authors that could not be found, orders that were not found. An item not proven SHALL say what was tried to prove
+it. No text of this control SHALL state that tests guarantee the absence of faults.
 
 #### Scenario: A sample of faults
 - **GIVEN** a measure that injected 120 of 900 possible faults
 - **WHEN** the record is shown
 - **THEN** it says 120 of 900 next to the percentage
+
+#### Scenario: Nothing was tried
+- **GIVEN** an item marked as not proven, with no command of the acceptor about it
+- **WHEN** the verdict is recorded
+- **THEN** it is refused: first it is tried, and then it is said what stopped it
+
+### Requirement: IA13 When they disagree they discuss it once
+When the acceptor and the critics do not agree, each SHALL receive once, from the program, the reasons and the evidence of
+the others, and SHALL keep or change its verdict with a command run on the result. Then the majority of the three SHALL
+decide, and the one that disagrees SHALL stay written with its reason. No other message SHALL reach them.
+
+#### Scenario: A wrong objection
+- **GIVEN** a critic whose case expected something the order does not ask for
+- **WHEN** the acceptor answers with the words of the order and the critic changes its verdict
+- **THEN** the piece is accepted by the three, and the exchange is in the record
+
+#### Scenario: One keeps its objection
+- **GIVEN** a discussion after which two accept and one does not
+- **WHEN** the verdict is computed
+- **THEN** the piece is accepted, and every listing shows the objection and its evidence
+
+#### Scenario: Two keep theirs
+- **GIVEN** a discussion after which only one accepts
+- **WHEN** the verdict is computed
+- **THEN** the piece goes back to work with what was found
+
+#### Scenario: One does not answer
+- **GIVEN** a disagreement and an agent that does not answer in its time
+- **WHEN** the verdict is asked for
+- **THEN** there is none: it is replaced once (IA6), and the new one reads the order before the reasons
+
+#### Scenario: The author joins in
+- **GIVEN** a message of the author, or of the supervisor, to one of the three
+- **WHEN** the gate checks it
+- **THEN** that one does not count
+
+### Requirement: IA14 An order without a commit is accepted against its result
+An audit, an explanation, a cleaning or any order that leaves no commit SHALL be accepted against what was delivered: the
+text given or the state left, and the evidence that is named. The record SHALL be tied to the order and to the digest of
+that result, and to a commit only when there is one. The same agents, cases and items SHALL be asked for.
+
+#### Scenario: An audit
+- **GIVEN** an order to audit something, answered with a text that names its sources
+- **WHEN** the acceptor opens those sources and does its own search
+- **THEN** each point is met or not, and an invented source or a missing case is found
+
+#### Scenario: A cleaning
+- **GIVEN** an order to remove something, told as finished
+- **WHEN** the acceptor looks at the state with its own commands
+- **THEN** the order closes only if nothing is left that he asked to remove, and nothing else is missing
+
+#### Scenario: The result changes afterwards
+- **GIVEN** an accepted text that is corrected later
+- **WHEN** the order is listed
+- **THEN** the acceptance belongs to the earlier text, and the new one waits for its own
+
+#### Scenario: Both things
+- **GIVEN** an order with a change of code and an explanation
+- **WHEN** only the commit is accepted
+- **THEN** the order is open for the explanation
