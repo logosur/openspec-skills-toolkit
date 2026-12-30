@@ -29,6 +29,9 @@
 - [ ] 5. Specify `supervision-inventory-owed` with what this one left out:
   - containers, the queue of heavy work, cloud runs and cloud sessions as sources
   - the orders of the owner, from the ledger of `order-ledger`, with the dates of their facts; sessions at rest that owe something
+    - its format (its design D3 and D6): `progress_at`, `held_by`, `asked_at`, `checks` (`id`, `due`), `wait_until`, `subproject`;
+      `filled_at` older than 15 minutes is unknown, not "no orders"; `replaced` closes; a late check of an `answered` order is raised
+    - until then that change fills its ledger and raises its own signals: nothing here does
   - a new try keeps the age of the work; what was stopped owes a replacement or an account, except what the owner stopped himself
   - the same error in three different works is one alarm, and their relaunches are held
   - the task that wakes supervisors as a step before the owner; what the owner acknowledges is quiet for a day, with proof that it
