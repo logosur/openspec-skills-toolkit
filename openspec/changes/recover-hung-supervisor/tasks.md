@@ -5,14 +5,16 @@ session, process, unit or project: everything goes through replaced readers and 
 
 - [x] 0.1 Evidence of the application, proposal, design, specifications and plan of proof
 - [x] 0.2 Independent gap review, its 26 gaps closed in the text, and those of the later reviews corrected (`GAPS.md`)
+- [ ] 0.3 **Before any code:** what the event of `UserPromptSubmit` carries, in a throwaway session: a typed text, an image alone, a notice, a wake of
+  plain words and one of a `/command`. Without an origin the probe cannot pass (D12.15), and it comes back to the design
 
 ## First delivery: the supervisor that hangs
 
 **For whoever writes it:** about one in six transcripts of the waking task has a reminder of the system before the tag, and the notices can have it
 too. So neither the tag of the task (3.4) nor the form of a notice (3.4b) can be asked to be at the start of the text: take the reminders out first
 (`human_turns.strip_reminders`) and look at the start of what is left. A tag quoted further down does not count. Each test has both forms. Some events
-of the application are one reminder and nothing else: what is left is empty, and without the origin it counts as not typed. An image alone looks the
-same.
+of the application are one reminder and nothing else: what is left is empty, and without the origin it counts as not typed. An image alone is told by
+what the event carries as attached.
 
 - [ ] 1.1 Failing tests of `rules`: findings and their order, outcomes, budget, success, and the clock with its three periods and every offset (R1, R3, R5, R6)
 - [ ] 1.2 Failing tests of the attempt: a run that dies after each step, stop once, message owed and each thing that holds it, one held and another hung,
@@ -20,8 +22,8 @@ same.
 - [ ] 1.3 Failing tests of the held post, of the sign of life and of the matcher in the settings; the present decisions of each touched hook, recorded before
   touching it (P1, P2, P3, R2, R7)
 - [ ] 1.4 Failing tests of `admit --as-stopped`, and of the reader of stopped sessions after a stop, asked by each of its callers (R9, R10)
-- [ ] 1.5 Failing tests of the hold: each kind of prompt, with and without a reminder of the system before; warm and cold; error, slow disk; result of
-  the probe (R11, R12)
+- [ ] 1.5 Failing tests of the hold: each kind of prompt, with and without a reminder of the system before; warm and cold; error, slow disk; what the
+  session scheduled; result of the probe (R11, R12)
 - [ ] 1.6 Failing tests of the way in: typed texts with each piece of the hold broken; release; one list of phrases and one figure, compared with those of
   `project-pause` and of the gate (R11, R13)
 - [ ] 2.1 `recovery/rules.py`
@@ -38,9 +40,10 @@ same.
   the tag and by the record, not by the folder; `stop_session` in the matcher
   of `global/settings/hooks.supervision.json` (P1, P2, P3, R2)
 - [ ] 3.4b Hook `recovery-hold` in two parts: the first tells what is typed and lets it pass before anything that can fail; the second with a limit of
-  30 seconds, the entry with 120; in `global/settings/hooks.supervision.json` and its install step; the file of the hold in step 3; the kept notices
-  in the message (R11)
-- [ ] 3.4c `recover --probe`, its result by machine, CLI, application and digest of the hook, read again at `--begin`; `unasked` in the timer (R12)
+  30 seconds, the entry with 120; in `global/settings/hooks.supervision.json` and its install step; the file of the hold in step 3, with what the
+  session scheduled; the kept notices in the message (R11)
+- [ ] 3.4c `recover --probe`, its result by machine, CLI, application and digest of the hook, read again at `--begin`, the origin in every way;
+  `unasked` in the timer (R12)
 - [ ] 3.4d `recover --release` (R13)
 - [ ] 3.5 Configuration `recovery` with its limits; shipped in `look` (R8)
 - [ ] 3.6 Text of the task `reanimar-supervisoras`, supervision skill, behaviour contracts, help of the command

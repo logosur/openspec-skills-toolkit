@@ -37,6 +37,8 @@ Read in the installed application (its code) and in the transcripts of one machi
 | A17 | FACT | A hook that passes its limit of time is cancelled and the prompt goes on. It happened 63 times in those days to hooks of that event, all with a limit of 10 seconds | the block needs an entry of its own, small and with a long limit (D22) |
 | A18 | UNKNOWN | Whether every way in which the application opens a turn passes that event | proven by a probe before any stop is allowed (D22) |
 | A19 | FACT | What the owner sends does not always open with a word: in ten days of transcripts there were pasted texts, commands and 26 messages with only an image. The transcript gives their origin; whether the event gives it to the hook is UNKNOWN | the rule of what is typed, and one more thing for the probe (D22) |
+| A20 | FACT | A wake that a session sets for itself arrives with the same words that it wrote, or as the command: in the transcripts of 30 days, 31 arrived with equal words, as `promptSource: system` and without origin; scheduled commands arrive in the tag of a command, without origin too | plain words prove nothing: the event has to say who opened the turn, and what was scheduled is compared (D22) |
+| A21 | FACT | The public documentation of `UserPromptSubmit` says that it also runs for scheduled tasks, helpers and messages of other sessions, and names no field that tells them from what is typed. It names `attachments`, from the version 2.1.348 of the CLI. The real event has not been looked at | **with an event like that the probe cannot pass and nothing is stopped** (D12.15); an image alone can be recognised (D22) |
 
 ## Reuse
 
@@ -312,10 +314,15 @@ change sends messages to targets, and would send one without a stop.
 11. The recovery stops nothing where the probe of D22 has not passed for the CLI of that supervisor, the application and the hook as they are now.
     After an update of any of them it goes back to `look` until somebody repeats it, and the owner is told. The same for a supervisor opened before
     the hook was installed, until it is opened again.
-12. A machine so loaded that a line of shell does not end in 120 seconds lets the prompt go on (A17): a cold supervisor could then wake without his yes. No hook can
-    prevent it. It is seen, he is told what it cost, and nothing else is stopped (D22).
-13. If the event does not give the origin, a text of his that opens like a notice, or an image without a word, cannot be told from a notice and is blocked while the
-    supervisor is held and cold. The reason tells him to put a word before it, and with it passes.
+12. A machine so loaded that a line of shell does not end in 120 seconds lets the prompt go on (A17): a cold supervisor could then wake without his
+    yes. No hook can prevent it. It is seen, he is told what it cost, and nothing else is stopped (D22).
+13. If the event does not give the origin, some texts of his cannot be told from a notice and are blocked while the supervisor is held and cold: one
+    that opens like a notice, one equal to a prompt that the session scheduled, and an image alone if the event does not carry it as attached. The
+    reason tells him to put a word before it, and with it passes.
+14. A supervisor that was already held when the application or the CLI is updated is on a version that nobody probed. No new stop is made, but that
+    one is covered only by what is seen afterwards: `unasked`, when the turn has been paid.
+15. The documentation of the event names no field with the origin (A21). If the real event has none, the probe does not pass on any machine and the
+    recovery stays in `look`: he is told of the hung supervisor and nobody recovers it. It is looked at before writing code (T 0.3).
 
 ## D13. Risks
 
@@ -356,23 +363,30 @@ same default; it is not written in the hook nor in the hold.
 |---|---|
 | what the owner typed, told as below | **always passes**, as his order, whatever else fails. The kept notices go with it as context, if they can be read |
 | a wake that the gate let go: its decision, not one that only looks, is later than step 3 and at most 5 minutes old | passes, one prompt for each decision |
-| anything else that nobody typed: the notice of a command, of a monitor or of a helper, a wake that the session set for itself, an event of the application, a message without that decision | blocked and kept |
+| anything else that nobody typed: the notice of a command, of a monitor or of a helper, a wake that the session set for itself, **though it opens with a word or a command**, an event of the application, a message without that decision | blocked and kept |
 
 - A yes of the owner does not let a notice in. It lets in the held message, which carries what the notices said: one yes, one wake.
 - **What is kept:** kind, identifier, time, state, path of the output and the first 500 characters; 20 at most, and how many more. The message gives
   one line for each, and `recover --show` the rest. If it cannot be kept it is blocked all the same: step 2 has the list of what was running, and it
   is read again before the message.
-- **Typed or not.** Before anything else, the origin, if the event gives it: `human` is typed and any other is not. Without it, how the text opens,
-  after taking out the reminders of the system that may come first:
+- **Typed or not**, in this order; the first that answers decides:
 
-| Opens with | It is |
+| | It is |
 |---|---|
-| a word, `/`, `!`, or a tag in which the application wraps what he sends: pasted text, a command, the view of an artifact | typed |
-| any other tag or marker, known or not; one of the fixed phrases with which the application opens its own texts, the same list as `project-pause` | not typed |
-| nothing: it was only reminders, or only an image | not typed |
+| 1. The origin: the field of the event that says who opened the turn | `human`, typed; any other, not typed |
+| 2. No origin, and it equals a prompt that this session scheduled | not typed |
+| 3. No origin, and it opens with a word, `/`, `!`, or a tag in which the application wraps what he sends: pasted text, a command, the view of an artifact | typed |
+| 4. No origin, no text, and the event carries an image or a document | typed |
+| 5. Anything else: another tag or marker, known or not; a fixed phrase of the application, from the same list as `project-pause`; only reminders | not typed |
 
-  The tags that wrap what he sends are a list of their own, and the probe tries each one. The reason of each block ends by saying that whoever wrote
-  it can put a word before it.
+  The reminders of the system that may come first are taken out before looking. The tags of line 3 are a list of their own. The reason of each block
+  ends by saying that whoever wrote it can put a word before it. Lines 2 to 5 are never the only defence: a machine whose event gives no origin does
+  not pass the probe. They are for an event that loses it afterwards.
+- **What the session scheduled:** the prompts of its own calls to `ScheduleWakeup` and `CronCreate` in its transcript, all of them, also the cancelled
+  ones. Step 3 saves them in the hold, and they are read again when the stop is proven, because one can be set in between. They are compared without
+  reminders and with the spaces joined; a command, by its name and arguments, as it was written or in its tag. If the transcript cannot be read whole,
+  or one of them is a mark that the application changes for another text when it arrives, that supervisor is not stopped. If the second reading fails,
+  the first list stays and the list of `recover` says so.
 - While the conversation is warm it blocks nothing: the turn is cheap, as today.
 - With the gate of costs turned off nobody has to say yes, and nothing is held.
 - A message that left while the conversation was warm and arrives when it is cold has no decision: it is blocked, and the next run asks the gate and sends it again.
@@ -381,7 +395,7 @@ same default; it is not written in the hook nor in the hold.
 
 | Part | What it does | If it fails |
 |---|---|---|
-| First, in the shell | without a hold with the identifier of this session, it ends. With one, it says by itself if the text is typed, and lets it pass. It starts the second part for the rest | the entry has a limit of 120 seconds |
+| First, in the shell | without a hold with the identifier of this session, it ends. With one, it says by itself if the text is typed, the comparison with what was scheduled included, and lets it pass. If only that comparison cannot be made, it goes on to line 3. It starts the second part for the rest | the entry has a limit of 120 seconds |
 | Second, with a limit of 30 seconds | is it cold, is there a granted wake; it keeps what it blocks. For a typed text it only adds the kept notices | what is not typed is blocked; what is typed has passed already |
 
 - **A way out that needs neither the hook nor the model:** `recover --release <session> --order "<his words>"` removes the hold, from any session in
@@ -390,10 +404,14 @@ same default; it is not written in the hook nor in the hold.
 
 **The probe.** `recover --probe` puts a hold on a throwaway session at rest, with an old last answer, and leads whoever does it through each way of
 opening a turn: a command that ends; a monitor that speaks; a helper that delivers; a wake by a hook with `asyncRewake`; a notice that was waiting
-when the turn was cut; a wake that the session set for itself; an event of a pull request or of another session; a message; remote control; closing
-and opening the application with a notice waiting; and a session whose process is gone. All of them twice: with the second part working, and with it
-missing. It passes if the transcript has no answer of the model, except after what the owner types and after a granted wake. What the owner types
-passes in both: a word, a command, a pasted text, an image alone. It writes too whether the event gives the origin.
+when the turn was cut; a wake that the session set for itself, once with plain words and once with a `/command`, by each of the two tools; an event of
+a pull request or of another session; a message; remote control; closing and opening the application with a notice waiting; and a session whose
+process is gone. All of them twice: with the second part working, and with it missing. It passes if the transcript has no answer of the model, except
+after what the owner types and after a granted wake. What the owner types passes in both: a word, a command, a pasted text, an image alone.
+
+**The origin is a condition to pass.** The event has to say who opened the turn in every way of the list, and never `human`; and `human` in all that
+he sends, so the image alone passes by line 1. A way where the event says nothing is a way not proven, though the hook blocked it. The probe saves the
+names of the fields and that value, never the text. What has no origin (lines 2 to 5) is proven by the tests, not by the probe.
 
 **What the result is worth for.** One line for each way, and with them:
 
@@ -408,7 +426,8 @@ passes in both: a word, a command, a pasted text, an image alone. It writes too 
 **If a way skips the event, or is not proven:** the probe has failed, and with it any stop that depends on it: the mode is `look`, whatever is configured, and
 the owner is told of each hung supervisor as today. It is not declared as a limit and accepted. Only the session of the probe is exempt.
 
-**If one appears later:** an answer of the model in a held session, cold, without the owner's text nor a granted wake, is `unasked`. The timer sees
+**If one appears later:** an answer of the model in a held session, cold, without the owner's text nor a granted wake, is `unasked`.
+A text is his here only if its record in the transcript has the origin `human`; without an origin, it is not, whatever it looks like. The timer sees
 it, the owner is told at once with its tokens, the result of the probe is void and nothing else is stopped until it passes again. One way is known that no
 probe can exclude: a machine so loaded that the line of shell does not end in 120 seconds. It ends here, as `unasked`.
 

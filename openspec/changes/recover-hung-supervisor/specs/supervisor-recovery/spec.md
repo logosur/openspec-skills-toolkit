@@ -384,6 +384,18 @@ written, nothing SHALL be stopped. Cold SHALL be read from the figure of the gat
 - **WHEN** each one arrives
 - **THEN** the first two pass, the first with the kept notices; the others are blocked and kept
 
+#### Scenario: A wake that the session set for itself
+
+- **GIVEN** a held session that had scheduled a prompt of plain words and a `/command`, one of them after step 3 and before the stop
+- **WHEN** each one arrives without an origin, also with a reminder before or with other spaces, and the command in its tag
+- **THEN** all are blocked and kept; other words, and another command, pass as typed
+
+#### Scenario: What was scheduled cannot be known
+
+- **GIVEN** a hung supervisor whose transcript cannot be read whole, or that scheduled a mark which the application changes for another text
+- **WHEN** the attempt reaches step 3
+- **THEN** it is not stopped, the list says why and the owner is told
+
 #### Scenario: Warm, or already answered
 
 - **GIVEN** a stopped session whose last answer is 20 minutes old, one where the model has answered after the stop, and one that no attempt touched
@@ -424,7 +436,7 @@ written, nothing SHALL be stopped. Cold SHALL be read from the figure of the gat
 
 The recovery SHALL stop a supervisor only if the probe of design D22 has passed with what is in use at that moment: the machine, the CLI of that
 supervisor and the one that would open it again, the application, and the hook with its entry. A way of opening a turn that skips the hold, or was not
-proven, SHALL make the probe fail. A cold conversation that wakes without his yes SHALL void it.
+proven, SHALL make the probe fail, and so SHALL one where the event does not say who opened the turn. A cold conversation that wakes without his yes SHALL void it.
 
 #### Scenario: Each result of the probe
 
@@ -432,6 +444,12 @@ proven, SHALL make the probe fail. A cold conversation that wakes without his ye
   machine, or of another version of the application; none; one that cannot be read
 - **WHEN** the task runs with the mode `on` and a hung supervisor
 - **THEN** only the first gives an attempt; the others act as `look`, the list says why and the owner is told of that supervisor
+
+#### Scenario: The event does not say who opened the turn
+
+- **GIVEN** a probe where every way was blocked, and in one of them, a wake of plain words or of a `/command` included, the event had no origin or said `human`
+- **WHEN** its result is written
+- **THEN** it has not passed, nothing is stopped on that machine, and the list names the way
 
 #### Scenario: Two versions at once
 
@@ -448,7 +466,8 @@ proven, SHALL make the probe fail. A cold conversation that wakes without his ye
 
 #### Scenario: One that escapes
 
-- **GIVEN** a held and cold session where the model answers without a text of the owner nor a wake let go
+- **GIVEN** a held and cold session where the model answers without a text of the owner nor a wake let go; the same after plain words whose record has no
+  origin; and the same in one that was held before the application was updated
 - **WHEN** the timer passes
 - **THEN** the owner is told with what it cost, the probe is void and the next hung supervisor is not stopped
 
@@ -466,12 +485,12 @@ hold that needs neither the hook nor an answer of the model, only by his order.
 #### Scenario: What he sends does not open with a word
 
 - **GIVEN** a held session, with and without the origin in the event
-- **WHEN** he sends a command, a pasted text and the view of an artifact
+- **WHEN** he sends a command, a pasted text, the view of an artifact and an image alone that the event carries as attached
 - **THEN** all pass
 
 #### Scenario: It cannot be told from a notice
 
-- **GIVEN** a held session, and a text of his that opens with the tag of a notice, or an image alone
+- **GIVEN** a held session, and a text of his that opens with the tag of a notice, or that equals a prompt that the session scheduled
 - **WHEN** he sends it with the origin; without it; and then with a word before
 - **THEN** the first passes; the second is blocked and the reason says what to do; the third passes
 

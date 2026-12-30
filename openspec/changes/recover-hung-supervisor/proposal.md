@@ -45,8 +45,10 @@ the limit of the inventory is a hung one. No expensive conversation is woken wit
 - **What was running is not lost.** It is saved before the stop and named in the message.
 - **Whoever lost the post does not act for it.** A replaced supervisor, and a helper left behind by a recovery, keep their work
   and do not integrate, deploy or write to sessions.
-- **A cold supervisor stays asleep until the owner says yes.** A new hook blocks what would open a turn in it by itself, and its message delivers
-  what was blocked. Nothing is stopped where a probe has not shown, with the versions and the hook in use, that nothing gets round it.
+- **A cold supervisor stays asleep until the owner says yes.** A new hook blocks what would open a turn in it by itself, and its message delivers what
+  was blocked. Nothing is stopped where a probe has not shown, with the versions and the hook in use, that nothing gets round it and that the event
+  says who opened each turn. The public documentation names no such field: if the real event has none, nothing is stopped anywhere and he is only
+  told.
 - **A switch of its own**, `recovery.mode`: `off`, `look` (shipped), `on`.
 
 **Second delivery**

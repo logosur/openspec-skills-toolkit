@@ -182,6 +182,19 @@ The count stays at three until the reviewer has read this.
 | residual | DECLARED | 120 seconds: D12.12 and the acceptance line of the proposal |
 | note | ADDED | a text that is only reminders is not typed, unless the origin says so, because an image alone looks the same: D22, `tasks.md`, V-39 |
 
+## Answer of the author to the fifth review
+
+The count stays at one until the reviewer has read this.
+
+| ID | Status | Where |
+|----|--------|-------|
+| G-34 (a) | CORRECTED | the origin in every way, the wakes of plain words and of a `/command` included, is a condition to pass. A21, D12.15, D22, R12, T 0.3, 3.4c, V-41, P-08 |
+| G-34 (b) | CORRECTED | without an origin, what equals a prompt that the session scheduled is blocked. With the origin `human` it passes, because it is his (R13). `unasked` takes as his only what the record says is `human`. A20, D22, R11, R12, V-39, V-41 |
+| image alone | SETTLED | the probe asks it to pass by its origin; without an origin it passes if the event carries it as attached, which only the tests prove. D12.13, D22, R13 |
+| held at the update | DECLARED | D12.14, R12 |
+
+**To be known before phase 3:** the documentation of the event names no origin (A21). If that is so in fact, (a) means that nothing is ever stopped.
+
 ## Pending count
 
 gaps_pending: 1
