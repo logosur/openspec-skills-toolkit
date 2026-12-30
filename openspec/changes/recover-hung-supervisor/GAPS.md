@@ -1,0 +1,81 @@
+# GAPS — recover-hung-supervisor (honest multiagent review)
+
+> **Date:** 2026-12-30
+> **Mode:** A
+> **Real status:** 26 found by the independent reader at `2d931a99`; none hydrated. Line numbers are those of that text.
+
+One reader, who wrote none of this change.
+
+## Review objective
+
+Does the text recover a hung supervisor without leaving it stopped, can each step be done by who the text says, with the
+gates that exist, do the times add up, and is what it says about the present code true. Read: the change, the code it leans
+on, `docs/openspec/reuse.md`, and the designs of `supervision-inventory` and `order-ledger` in their own worktrees.
+
+`P:n` is `proposal.md`, `D:n` `design.md`, `R:n` `specs/supervisor-recovery/spec.md`, `L:n` `specs/supervision-relief/spec.md`,
+`T:n` `tasks.md`, `V:n` `VERIFY.md`, `INV:n` the design of `supervision-inventory`, `LED:n` the design of `order-ledger`. Paths
+starting with `scripts/`, `hooks/`, `settings/` or `config/` are below `global/`; bare module names are below
+`global/scripts/lib/supervisor/`.
+
+## Methodology — 5-iteration loop (early stop allowed)
+
+| Iter | Focus | Honest result |
+|------|-------|---------------|
+| **1** | Claims about present code, against the code | G-01, G-03, G-09, G-13, G-20, G-24 |
+| **2** | Each step: who does it, with which hook and gate | G-02, G-04, G-10, G-14, G-19, G-22 |
+| **3** | Holds, crashes and states without a way out | G-05, G-11, G-12, G-21, G-26 |
+| **4** | Times and the two neighbour changes | G-06, G-07, G-08, G-15, G-17, G-18 |
+| **5** | Proposal, design, specs, tasks, VERIFY, reuse | G-16, G-23, G-25 |
+
+## Consolidated matrix
+
+Legend: **PENDING** (the text has to change) | **HYDRATED** | **ALREADY** | **INFERENCE** | **REJECTED** | **UNKNOWN**
+
+| ID | Sev | Gap | Evidence (FACT) | Status | Req |
+|----|-----|-----|-----------------|--------|-----|
+| G-01 | Critical | **The check on the stop never runs.** `stop_session` is in no `PreToolUse` matcher, no task or impact line adds it, and the hook lets a call through when its control fails, against "refused". **Say:** add the tool to the matcher (settings, with its install step), refuse on error for that tool, and test the matcher, not only the script. | `settings/hooks.supervision.json:44`; `hooks/supervised-skills-gate:59-65`; D:199-200, R:71-74, P:77-79, T:22, V:16 | PENDING | R2 |
+| G-02 | Critical | **The write that the stop depends on does not exist.** `inventory.output.tried` is in no design, spec or task of the inventory, which closed on "no command writes". With "if it cannot be written, nothing is stopped", nothing is ever stopped. **Say:** drop the write (the file of attempts is the record), or name that writer as a dependency the inventory has to add. | D:215-216, R:208-212, V:28; INV:154-165; inventory `GAPS.md:61` | PENDING | R8 |
+| G-03 | High | **The gate of costs cannot be asked before the stop.** A supervisor in a turn is "not stopped", so it gets `GRANT` without a look at refusals or price; if the stop ends the process it is priced cold and the message is held then. The first delivery has no requirement or task that asks. **Say:** a way to ask "as if stopped" (a change of `resume-approval`, in impact and tasks), the requirement in `supervisor-recovery`, and correct A14. | `scripts/lib/supervisor/stopped.py:149`; `scripts/lib/resume_ledger.py:230-231`; `scripts/lib/resume_cost.py:656-660`; `hooks/cross-project-message-gate:1369-1373`; D:34, D:349, L:121, T:28 | PENDING | R3, L5 |
+| G-04 | High | **A stopped supervisor can stay without its message.** R3 sends it whatever happens except a pause; D20 holds it while the gate says wait; nothing covers a refusal after the stop, a denial by the wake budget, or a `revive` that plans nobody (standby, no usage, memory, quota of a change of account). **Say:** one closed list of what may hold an owed message, for how long, who is told and how the attempt ends. | R:78-79; D:139-140, D:224-225, D:349-350; `hooks/cross-project-message-gate:1536-1539`; `revival.py:1109-1117`, `1308-1330` | PENDING | R3 |
+| G-05 | High | **One held attempt blocks every recovery on the machine.** Outcomes count from the message, so a held one never ends, and `another-first` keeps all other hung supervisors waiting. A pause of one project freezes them all. **Say:** a held attempt is not "in course" (or has its own outcome and limit), with a scenario: A paused after its stop, B hangs and is recovered. | D:116, D:139-140, D:154-160; R:78-79, R:169-173 | PENDING | R6 |
+| G-06 | High | **Words can close an attempt.** "Product" is not defined here; the only definition counts the start of a turn as a product of a supervisor, so the recovery message satisfies it, and one order such as arming the watcher does the rest. **Say:** define product and "finished order" (the start of the turn does not count, arming a watcher is not enough) and test "words plus a watcher". | D:154, R:131-132, V:23; INV:101-102 | PENDING | R5 |
+| G-07 | High | **"Told until acknowledged" has nobody to do it.** The first delivery of the inventory has no acknowledgement and repeats only while a row is open: after `no-result` or `false-stop` the row is closed and there is one desktop notice; the budget has no row of its own. **Say:** recovery keeps its own open notices (repetition, proof that the owner acknowledged), or declares one notice until the second delivery. | R:155, D:177, D:217-218, P:61; inventory `tasks.md:37`; INV:131 | PENDING | R5, R6 |
+| G-08 | High | **The times do not add up.** Alarm at 14, inventory timer up to 10 more (a hung supervisor has no watcher), this task every 15: the stop can be at 39; with 10 and 25 and a verdict read every 10, `no-result` is known at about 66 to 76, its row already closed. Before 60, "told by 42", the hung session under it and a second hung supervisor are not guaranteed. **Say:** true worst cases (or shorter limits, or the timer starting the check) and a simulated-clock test with the three periods. | P:30-32, P:84-86; D:172, D:223, D:278, D:326; R:146-150; INV:131, INV:138 | PENDING | R5 |
+| G-09 | High | **The relief's question to the gate cannot be put.** There is no way to give it a price or a fresh start (that is priced only for a session known cleared), and no exemption; asked for the supervisor it prices the old conversation and, without `--peek`, may spend an approval meant for the application's one. **Say:** the change of `resume-approval` that is needed, or drop the price. | D:267, D:344-348; `scripts/resume-approval:382-389`; `scripts/lib/resume_cost.py:556-560`; `scripts/lib/resume_ledger.py:260` | PENDING | L5 |
+| G-10 | High | **If expensive resumes wait for the owner's yes, a relief that gets `WAIT` can never be answered.** The batch is asked in a questions session of the application and delivered by its task, and there is no desktop for a notice. **Say:** how that yes is obtained without the application (given in advance, with its limit), or declare before building it that with that answer the second delivery does nothing. | D:261, D:349, D:358; `scripts/lib/resume_batch.py:10-17` | PENDING | L5 |
+| G-11 | High | **`RuntimeMaxSec` cuts a merge, push or deploy.** systemd ends the unit at `shift_max_min` whatever runs below it, against L3 and D18. **Say:** a soft limit that refuses new acts before the end, the timer ending the unit with the same reader that protects the return, and `RuntimeMaxSec` only as a far backstop. | D:305, D:319-320, D:338, D:368; L:69 | PENDING | L3, L4 |
+| G-12 | Medium | **A shift with the application open cannot start.** D16 asks for it missing and no desktop, and the gated entry asks again; D18 and L5 want new shifts while the gate says wait. No VERIFY row has that scenario. **Say:** the conditions of that case in D16 and D17, and its row. | D:284-285, D:306, D:326-327; L:130-134; V:37 | PENDING | L1, L5 |
+| G-13 | Medium | **B5 is not true as said.** The timer and `revive` count a session alive only if its record has the application's identifier, and a relief has no watcher that beats. The text does not say which id the lock carries, taken before `claude` starts: the hooks cannot know the holder, and it can be reported dead after 10 minutes. **Say:** an id fixed beforehand (`--session-id`) and written in the lock, who beats, and how the timer reads `relief`. | D:265, D:304-309; `revival.py:72-77`; `watchdog.py:143-165`; `cli.py:206` | PENDING | L2 |
+| G-14 | Medium | **The relief may never start.** "Missing for `after_min`" reads `missing_since` of `app-relaunch`, which ships turned off and then writes nothing. **Say:** the relief keeps its own first sight of the absence, or requires the piece and reports that it is off. | D:284; `scripts/app-relaunch:826-830`; `config/app-relaunch.json:2` | PENDING | L1 |
+| G-15 | Medium | **The order and the result of a shift are too wide.** Every message is an open order in the ledger, and D16 ignores a ledger not filled for 15 minutes and orders that wait for the owner's verdict. The ledger counts a file of the checkout as progress, so writing the register makes a shift "useful" and the rest after two never comes. **Say:** staleness, what excludes an order, and a result without the register and supervision files. | D:287, D:339; L:92; LED:16-17, LED:26, LED:56-58 | PENDING | L1, L4 |
+| G-16 | Medium | **R1 contradicts itself on `no-product`.** It acts only on `quiet` and also sends a question to a `no-product` row. That question has no step, record, "once", verdict or task, and nothing is examined before it (owner there, dialog, pause, usage). **Say:** remove it (the inventory tells the owner) or specify it like an attempt, examination first. | R:5 and R:38-39; D:98, D:103-118; T:11-18 | PENDING | R1 |
+| G-17 | Medium | **One reason of the interface is missing.** The inventory also gives `no-watcher` (a turn that ended with nothing to wake it); D4 and R1 do not name it and `revive` covers only a turn cut. **Say:** what is done with it, with its case in V-04. | INV:160; D:95-101; R:34-39; P:62 | PENDING | R1 |
+| G-18 | Medium | **"Step" is not defined, so a loop can escape.** The inventory renews silence only for an order not given before in the turn; if `facts.py` takes any later record as a step, a supervisor going round the same calls is `went-on` for ever. **Say:** use the inventory's definition (a shared function) and add the looping case. | D:109; INV:100 | PENDING | R1, R2 |
+| G-19 | Medium | **Two gaps in "never left stopped".** `sent` is written before the send and nothing says how the next run knows it left (a death or a gate in between); an end that comes after `stop_proof_s` follows a `not-executed` that owes nothing. **Say:** `sent` confirmed by the digest in the transcript and resent if absent; a late end reopens the attempt. | D:134, D:137-138, D:158; R:81-85, R:94-98 | PENDING | R3 |
+| G-20 | Medium | **The reader named for acts of the post does not see them.** `shell_writes` detects no `git push`, `git merge`, `gh` or deploy; the parser that does is in `fallback-gate` and the search did not find it. Deploy patterns are generic and `deploy_lock_paths` ships empty. **Say:** reuse (move) that parser, and that only declared deploy commands are covered. | D:52, D:193-194; `scripts/lib/supervisor/shell_writes.py:1-16`; `hooks/fallback-gate:1405`, `1709`; `config/fallback-mode.json:124-128`, `144` | PENDING | P1, P2 |
+| G-21 | Medium | **A hung push or deploy is never recovered.** `working` protects a merge, push or deploy below the process with no limit, unlike a test: a push waiting for a password is such a call. **Say:** a limit for each, after which the finding goes to the owner with that reason, still without a stop. | D:115, D:120; R:14-20 | PENDING | R1 |
+| G-22 | Medium | **Today's notice works against the recovery.** After 45 minutes without a record the timer says that the supervisor ended a turn without its watcher and asks the owner to type in it. It is false for a hung turn, and a typed message makes `stop_session` do nothing. The change does not mention it. **Say:** while a row or an attempt is open, that notice says what is true and asks for no typing. | `watchdog.py:39`, `61-64`, `165-172`; `cli.py:209`; D:22; P:22 | PENDING | R5 |
+| G-23 | Low | **B3 holds only with lingering.** Without it the user's timers start at the first sign-in; nothing checks or asks for it. **Say:** a condition of D16 (or of the install) and its report. | D:263; no code under `global/` reads it | PENDING | L1 |
+| G-24 | Low | **Three rows of the reuse record are wrong or short.** The gated start is declared left out of the borrowed file and then used, from "the study" with no source; `git_blocker` answers yes or no and cannot list what R4 names; starting a turn of the CLI (routines, the runner of the reserve mode) was searched only as readers and timer. **Say:** correct the three. | D:46, D:48, D:71, D:306; `recycle.py:254` | PENDING | reuse |
+| G-25 | Low | **`recovery.on` has no precedence.** It is not said whether a listed project acts with `mode` in `look` or `off`; `look` gives the task nothing, so the provoked failure that must precede `on` cannot run as 6.2 is written. **Say:** the precedence (`off` wins) and 6.2 with the throwaway project `on`, here and in the inventory. | D:205-207, D:226; T:40; V:47 | PENDING | R8 |
+| G-26 | Low | **The window of the interruption can stay open.** It ends at the end of step 4; a run that dies after the stop writes no step 4. **Say:** it ends at the proven end of the turn, or `stop_proof_s` after step 3. | D:133, D:185-186; R:185-189 | PENDING | R7 |
+| X-01 | – | A remote desktop would count as "no desktop". It does not: the reader accepts an active graphical session with `Remote=no`, which the remote desktop server tried gives. | `scripts/app-relaunch:476-480` | REJECTED | L1 |
+| X-02 | – | A replaced supervisor could miss `former` through release and acquire. Only the holder releases, and `acquire` never takes another's lock. | `lock.py:179-223`, `587` | REJECTED | P1 |
+
+## Useful casuistics
+
+Cases that a test should reproduce before the provoked failure:
+
+- Project A paused between its stop and its message; B hangs (G-05).
+- The stop ends the process of a supervisor with a large context while the gate says wait (G-03, G-04).
+- A supervisor hung in a push that asks for a password (G-21), and one repeating the same two reads (G-18).
+- A relief with a deploy running at minute 49 (G-11).
+
+## Out of v1
+
+Nothing to add. To keep, although they look optional: the second look before the stop, the message written before it is sent, and
+one attempt at a time.
+
+## Pending count
+
+gaps_pending: 26
