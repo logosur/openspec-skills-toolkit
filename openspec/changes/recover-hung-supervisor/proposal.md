@@ -8,6 +8,10 @@ and the timer takes the silence for a long turn. Its project stands still until 
 
 The change `supervision-inventory` finds that supervisor and says so. This one brings it back.
 
+There is a second way to stay down. The supervisors live inside the desktop application. After a restart of a machine that nobody signs in
+to there is no desktop, so there is no application and no supervisor, although the timers of the user do come back. The **second delivery**
+of this change lets one supervisor without the application go on with the owner's open order until the application's one returns.
+
 ## Current behaviour
 
 Line numbers are those of `235debaa`, under `global/scripts/lib/supervisor/`. F = FACT, read in the code or measured.
@@ -19,6 +23,7 @@ Line numbers are those of `235debaa`, under `global/scripts/lib/supervisor/`. F 
 | E3 | F | A message does not reach it: a session in a turn reads it after the running tool call, which never ends | the application, design D2 |
 | E4 | F | No gate looks at whether the one who integrates, deploys or writes to sessions still holds the post | `work_gate.py`, `lock.py:206-223`; the installed deploy gate |
 | E5 | F | The interruption that a stop leaves in the transcript is taken for the owner writing there | `human_turns.human_input`; 91 records of 40 days, none with an author mark |
+| E6 | F | Without a desktop, `app-relaunch` answers `NO-SESSION` and nobody continues the work | `global/scripts/app-relaunch`, `run_check` |
 
 ## Expected behaviour
 
@@ -40,6 +45,15 @@ a legitimate test, merge or deploy is never cut.
   and do not integrate, deploy or write to sessions.
 - **A switch of its own**, `recovery.mode`: `off`, `look` (shipped), `on`.
 
+**Second delivery**
+
+- **A relief in shifts.** With the application missing, no desktop and an open order of the owner, the existing user timer starts one
+  headless supervisor at a time.
+- **One post, one holder.** The lease is the supervision lock itself; the application's supervisor cannot act for the post while it lasts,
+  and gets it back when it can work again.
+- **Both answers to the question of costs.** Whether these starts need the owner's yes is decided by the gate that exists.
+- **Its own switch**, `relief.mode`, shipped in `look`, and first only for a throwaway project.
+
 ## Scope
 
 | Out | Where, or why |
@@ -48,13 +62,17 @@ a legitimate test, merge or deploy is never cut.
 | A dead supervisor, one at rest with its turn cut, one paused for the usage limit | `revive`, unchanged |
 | A hung session that is not a supervisor | its supervisor, which can already stop it |
 | A supervision without its session (`vacant`) | the owner: no session can be opened without a person (design D2) |
+| Opening the desktop by itself, or telling the owner outside this machine | his decision: a password on disk, or an account |
 | Provoking the failure on a working installation | somebody who is not the author, with the plan of `VERIFY.md` |
 
 No process is killed. No hook, permission or approval is relaxed.
 
 ## Impact
 
-- New specs `supervisor-recovery` and `supervision-held-post`.
+- New specs `supervisor-recovery`, `supervision-held-post` and, for the second delivery, `supervision-relief`.
+- Second delivery: new package `global/scripts/lib/supervisor/relief/`, one call in `watchdog.py` and `revival.py`, the field `relief` of
+  the lock, the command `supervisor-lock relief` and the key `relief`. It is integrated after `order-ledger` and the change that makes `beat`
+  write the machine of the lock.
 - New package `global/scripts/lib/supervisor/recovery/`; one call each in `revival.py`, `watchdog.py` and `human_turns.py`;
   `lock.py` (`reclaim` remembers whom it replaced); the command `supervisor-lock recover`; the key `recovery` of
   `global/config/supervision.json`; a check in `global/hooks/supervised-skills-gate`; the text of the task
@@ -69,3 +87,5 @@ No process is killed. No hook, permission or approval is relaxed.
 3. A supervisor with a test, a merge or a deploy that works is not stopped.
 4. A recovery that fails, stays unknown or runs out of budget reaches the owner before minute 60.
 5. Everything that was running before the stop is accounted for after it.
+6. Second delivery, on a throwaway project: with the application taken for missing, one relief moves its open order; when its supervisor
+   returns it gets the post back, and at no moment did both act.
