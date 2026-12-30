@@ -30,7 +30,8 @@ def main():
         if not isinstance(payload, dict):
             return
         event = payload.get('hook_event_name')
-        if event == 'Stop' or (event == 'PreToolUse' and 'message-triage' not in str(payload.get('tool_input'))):
+        if event == 'Stop' or (event == 'PreToolUse' and not any(
+                name in str(payload.get('tool_input')) for name in ('message-triage', 'message_triage'))):
             from message_triage import store
             if store.read_session(payload.get('session_id')) is None:
                 return                      # most calls of the machine: nothing to hold, nothing else is loaded

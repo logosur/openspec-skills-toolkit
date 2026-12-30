@@ -8,7 +8,7 @@ import sys
 import tempfile
 import time
 
-from supervisor import human_turns, util
+from supervisor import human_turns, shell_writes, util
 
 from . import source, store
 
@@ -25,11 +25,75 @@ ACTIONS = {
 }
 _NO = re.compile(r"\b(no|not|nunca|never|tampoco|sin|dont|como|how)\b|n't\b|[?¿]")
 _SENTENCE = re.compile(r'[^.!?;\n]+[.!?;]?')
-# a command line that runs one of the actions
-COMMANDS = re.compile(r'message[-_]triage\b[\'"]?(?:\s+--session\s+\S+)?\s+[\'"]?(off|on|mode|purge)\b[\'"]?')
 TERMINALS = ('gnome-terminal', 'ptyxis', 'kgx', 'konsole', 'xfce4-terminal', 'tilix', 'terminator', 'kitty', 'alacritty',
              'wezterm', 'foot', 'xterm', 'urxvt', 'lxterminal', 'mate-terminal', 'qterminal', 'guake', 'sshd', 'login')
 WRAPPERS = ('script', 'expect', 'unbuffer')     # they make a terminal where there is none
+
+
+SHELLS = ('bash', 'sh', 'zsh', 'dash', 'su', 'script', 'eval')
+RUNNERS = ('env', 'nohup', 'setsid', 'exec', 'command', 'sudo', 'time', 'nice', 'ionice', 'stdbuf', 'timeout', 'flock',
+           'xargs', 'python', 'python3', 'heavy-job', 'if', 'then', 'do', 'else', '!', '{')
+_INTERNALS = re.compile(r'message_triage[\s\S]*\b(switch|store)\b')
+
+
+def _simple(words, body, depth):
+    """The actions that one simple command runs: its words, and what a heredoc feeds it."""
+    words = list(words)
+    while words and re.match(r'[A-Za-z_]\w*=', words[0]):
+        words.pop(0)
+    if words and os.path.basename(words[0]) in RUNNERS:
+        for at, word in enumerate(words[1:], 1):
+            if os.path.basename(word) == 'message-triage' or os.path.basename(word) in SHELLS:
+                words = words[at:]
+                break
+    if not words:
+        return []
+    program, args = os.path.basename(words[0]), words[1:]
+    if program == 'message-triage':
+        while args and args[0].startswith('--'):
+            args = args[2:] if args[0] == '--session' else args[1:]
+        if args and args[0] in ('off', 'on', 'purge'):
+            return [args[0]]
+        if args and args[0] == 'mode':
+            return ['mode observe' if args[1:2] == ['observe'] else 'mode act']
+        return []
+    out = []
+    if program in SHELLS:
+        for at, word in enumerate(args[:-1]):
+            if re.fullmatch(r'-\w*c', word):
+                out += invoked(args[at + 1], depth + 1)
+        if program == 'eval':
+            out += invoked(' '.join(args), depth + 1)
+        out += invoked(body, depth + 1)
+    if program.startswith('python') or os.path.basename(words[0]).startswith('python'):
+        code = ' '.join(args[at + 1] for at, word in enumerate(args[:-1]) if word == '-c') + body
+        if _INTERNALS.search(code):
+            out.append('purge')
+    return out
+
+
+def invoked(command, depth=0):
+    """The switch actions that a shell text runs. A text that only mentions them (a commit message, a search, a document)
+    runs none. A text that does not parse does not run either, and the command checks on its own."""
+    if not command or depth > 4:
+        return []
+    try:
+        tokens = shell_writes._tokens(command)
+    except Exception:
+        return []
+    out, words, body = [], [], ''
+    for token in tokens + [('op', ';')]:
+        if token[0] == 'word':
+            for part in token[1]:
+                if part[0] == 'run':
+                    out += invoked(part[1], depth + 1)
+            words.append(''.join(part[1] for part in token[1] if part[0] == 'text'))
+        elif token[0] == 'to' and token[1] == '<<':
+            body = token[2][0] if isinstance(token[2][0], str) else ''
+        elif token[0] == 'op':
+            out += _simple(words, body, depth)
+            words, body = [], ''
+    return out
 
 
 def names(sentence, action):

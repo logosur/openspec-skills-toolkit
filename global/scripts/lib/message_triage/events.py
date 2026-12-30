@@ -134,16 +134,12 @@ def guard(payload):
     """The back doors of the switch (MT25): the reason to deny, or None. Only calls that name the piece are looked at."""
     given = payload.get('tool_input')
     tool = payload.get('tool_name') or ''
-    if not isinstance(given, dict) or 'message-triage' not in str(given):
+    if not isinstance(given, dict) or not any(name in str(given) for name in ('message-triage', 'message_triage')):
         return None
     from . import switch
     command = acting.shell_command(tool, given)
     if command is not None:
-        for found in switch.COMMANDS.finditer(command):
-            action = found.group(1)
-            if action == 'mode':
-                value = command[found.end():].split()
-                action = f'mode {value[0]}' if value and value[0] in config.MODES else 'mode act'
+        for action in switch.invoked(command):
             if not switch.typed_order(payload.get('transcript_path'), action):
                 store.event('refused switch', action=action)
                 return f'{texts.HEAD} `{action}` solo lo ordena él, con una frase escrita que lo nombre.'

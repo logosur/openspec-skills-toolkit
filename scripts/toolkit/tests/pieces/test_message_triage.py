@@ -1341,6 +1341,22 @@ class Switch(Turn):
         self.assertIsNotNone(self.tool('Bash', tool_input={'command': "message-triage 'off'"}))
         self.assertIsNotNone(self.tool('Bash', tool_input={'command': 'message-triage "mode" observe'}))
 
+    def test_the_switch_run_through_a_wrapper_is_denied(self):
+        self.ordered()
+        for command in ('bash -c "message-triage off"', 'env -i ~/.claude/scripts/message-triage off',
+                        'x=$(message-triage purge)', 'timeout 5 message-triage on', 'script -qc "message-triage off" /x',
+                        'true && message-triage off', "bash <<'EOF'\nmessage-triage off\nEOF",
+                        'python3 -c "from message_triage import switch; switch.put(1, 2)"'):
+            self.assertIsNotNone(self.tool('Bash', tool_input={'command': command}), command)
+
+    def test_a_command_that_only_mentions_the_switch_is_not_held(self):
+        self.say_the_order_has_its_reason = self.ordered()
+        self.command('reason', self.say_the_order_has_its_reason, '--why', 'checking the guard')
+        for command in ('git commit -m "message-triage off by default"', "git commit -F - <<'EOF'\nmessage-triage off\nEOF",
+                        'grep -rn "message-triage off" README.md', 'echo message-triage off', 'git push origin message-triage',
+                        'python3 -m unittest scripts.toolkit.tests.pieces.test_message_triage.Switch'):
+            self.assertIsNone(self.tool('Bash', tool_input={'command': command}), command)
+
     def test_his_own_override_is_edited_when_he_asks_for_it_and_the_records_never(self):
         self.ordered()
         override = f'{self.env["CLAUDE_TOOLKIT_OVERRIDE"]}/config/message-triage.json'
