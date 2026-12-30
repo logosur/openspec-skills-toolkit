@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-30
 > **Mode:** A
-> **Real status:** hydrated six times and reviewed seven times (see «Seventh review»); no code
+> **Real status:** reviewed seven times, coded, refuted and rejected; amended, and the amendment has no independent review yet (see «Eighth review»)
 
 ## Review objective
 
@@ -26,8 +26,8 @@ took no part in the change and wrote its own cases before opening it.
 
 - **Date:** 2026-12-30, on the text of 98ed0bd3. One agent that wrote nothing of the change but this file, and that did not
   make the first review. It read the requirements blind, then the orders, then the rest and the code.
-- **Result:** 20 of the 24 findings are closed by the text, and one that was an inference. Four are not: each says what is missing. Six new ones, most of them in
-  what was added: the cut, the withdrawal, the record of an installation.
+- **Result:** 20 of the 24 findings are closed by the text, and one that was an inference. Four are not: each says what is
+  missing. Six new ones, most of them in what was added: the cut, the withdrawal, the record of an installation.
 - **Against the orders:** nothing of them is left without a requirement here or a sibling that has it. Where it falls short is
   in how little satisfies OL2 and OL14.
 
@@ -59,8 +59,8 @@ took no part in the change and wrote its own cases before opening it.
 
 ## Sixth review
 
-- **Date:** 2026-12-30, only on G-56, G-57 and what their text touches, between 711fe6b6 and 269dc61e, by the same agent and with
-  the rule of the fifth review for what blocks.
+- **Date:** 2026-12-30, only on G-56, G-57 and what their text touches, between 711fe6b6 and 269dc61e, by the same agent and
+  with the rule of the fifth review for what blocks.
 - **G-56 and G-57:** closed.
 - **New:** two that block, both in the paragraph of D3 that says when a result is ready: a check that is only late (G-58, which
   comes from the closing text of the fifth review) and an order with nothing to build (G-59).
@@ -72,6 +72,35 @@ took no part in the change and wrote its own cases before opening it.
 - **G-58 and G-59:** closed. The new lines agree with OL1, OL4, OL5, OL7, D6, D23 and IA14. Nothing new.
 - **What zero means:** the text can be built as written. Nothing is built nor tested, and task 3d and tasks 4c to 4f depend on
   other changes and other owners.
+
+## Eighth review: two refuters and a judge, on the code
+
+- **Date:** 2026-12-30, on ab4ca138. Two agents attacked the code (24 faults with their probes, and three more inside what
+  held), and a judge compared it with the text: 15 of 20 requirements and 53 of 141 scenarios not met.
+- **How it was classified:** by the author of this amendment, that wrote none of the code. Each probe was run again in
+  throwaway state and gave what its author said; each NOT of the judge was looked for in the code. **S:** the text is wrong
+  or silent. **C:** the text is right, and the code or a test is not. **W:** waits for another change. **X:** not a fault.
+
+| Class | Count | Findings |
+|-------|------:|----------|
+| S | 32 | R1.1 to R1.13; R1.h; R2.1 to R2.10; R2.h; J1.4, J11.6, J20.1; A.1 to A.4 |
+| C | 45 | R2.11; R2.h1; J1.9, 2.5, 5.7, 9.2, 10.1, 10.2, 11.2, 11.5, 13.1, 13.2, 14.2, 15.6, 15.12, 16.12, 17.6, 17.7, 18.3, 18.4, 18.10, 18.14, 18.18, 19.1, 19.4, 19.5, 20.3; without a test J1.8, 2.7, 6.6, 6.7, 12.3, 15.5, 16.5, 16.11, 18.5, 18.9, 18.12, 18.15, 19.3; the reach that nobody gave (OL14); the ticks 2e, 2f, 2g, 3b |
+| W | 12 | J1.5, 5.1, 5.2, 5.5, 7.1, 15.11, 18.17, 18.2 (task 4d); 3.1 (4c); 4.1, 20.2 (4g); 12.1 (3d) |
+| X | 2 | X.1 and X.2, below |
+
+- **What the names mean.** `R1.n` and `R2.n`: the fault n of each refuter. `R1.h`: a second answer for a message that has its
+  place is dropped and said to be good. `R2.h`: a push, a deployment and a `git reset --hard` go through a stop. `R2.h1`: the
+  commit that ends a merge does not. `Jn.m`: the scenario m of the requirement n, in the order the text had then. `A.1`: the
+  list after a compaction, found while amending. `A.2`: what waits for him. `A.3`: no project that proves. `A.4`: a phrase of
+  any earlier message.
+- **The waits are acceptable only with OL24.** Today the reference of the supervised sessions says that a verdict is recorded
+  by who accepts, and nobody can; and the listing does not say that no wait raises what is late. That claims more than is
+  true, so task 16 goes in with this change.
+- **X.1** A call whose data is no JSON, or whose input is a text, passes the gate. The host checks the input of each tool
+  against its schema before a hook sees it, so no session can send that. What a session can cause, an error inside the gate,
+  is in OL23.
+- **X.2** A file that refuses passes when its contract says `refuses: unchanged` with its digest. That is D16 as decided: a
+  program cannot know if it is true, the acceptor of that change is asked, and it is written in the limits.
 
 ## Consolidated matrix
 
@@ -138,6 +167,19 @@ Legend: **FACT** (pending) | **HYDRATED** | **ALREADY** | **INFERENCE** | **REJE
 | G-57 | low | Four edges. A session that named its request and goes on to another without saying it is not asked again. A question already answered has no fact of work, so D19 may count it as not begun. A file that uses `refusal` and also prints one by hand is not found by the search. «Every text he got» does not say whether those of other sessions are in it | D19; D3 (`begun_at`); D16 («does not use `refusal`»); D17 | HYDRATED: D16 (only the module of `refusal` has the form), D17 («in that session»), D19 («that still needs work»; the name lasts as long as the piece, and what the program does not see is said there) | OL11, OL18 |
 | G-58 | should | A late check is treated as a failed one. When the check of real use passes its end, the request he already has the result of loses its three marks: it is first, asks for work that is done and for an answer he has, the end of the turn holds the supervisor for it, each later result is counted, and its session cannot close. Nothing gives `ready_at` back, because the piece already finished. The text of the fifth review asked for this, and it was wrong | design:62, spec:738-741 against OL5 («SHALL NOT block the wait nor the turn of a supervisor») and OL18 «Answered, and waiting for its acceptance»; D6 (what is late ends with a verdict); OL1 «Nobody reviews an answer» (overdue, not without an answer) | HYDRATED: D3 («What is only late empties nothing»), OL18 «He had it, and it was not met» (without the deadline) and «He has it, and its check is late», VERIFY | OL5, OL18 |
 | G-59 | should | An audit, an explanation or a cleaning has no way to be ready. With nothing to build, `ready_at` is written only when the session closes it as answered; that is for a message that only asks, and the checker opens it again when it ordered something, which empties the three. Without it, the text that delivers the audit is refused as its answer. So an audit well delivered goes back to the first place | design:60-61, D23 against OL1 (spec:8, «One that only asks MAY be closed as answered»; «An order without a commit»; «An order closed as a question») and IA14 of `independent-acceptance` | HYDRATED: D3 (the recorded result, IA14), OL18 «An audit is delivered», VERIFY | OL18, OL1 |
+| G-60 | must | A session ends its own request: `answered`, an empty result, a withdrawal quoted with a common word or with its own question, all of a message marked as context. No command records the review that would open it | R1.1, R1.2, R1.12, R2.1, R2.5, R2.10, J1.4 | HYDRATED, not reviewed | OL1, OL2, OL21; D2, D3, D27 |
+| G-61 | must | Who speaks is a name. `asked_by` is written over, who only named the piece is not counted, the library takes any name, and a transcript that nobody launched passes for a reader | R1.3, R2.4 | HYDRATED, not reviewed | OL26; D28, D29 |
+| G-62 | must | Two files that are written one after the other, and a damaged one read as empty and written over. The words are lost for good and nothing says so | R1.4, R1.5, R2.2 | HYDRATED, not reviewed | OL22, OL27; D30 |
+| G-63 | must | What could not be read counts as nothing pending: a folder, a deleted transcript, half a line, a state folder that is read only | R1.7, R1.9, R1.10 | HYDRATED, not reviewed | OL22; D31 |
+| G-64 | should | His text and what makes a message the same one: the mark of the host inside it, two sessions in the same second, two names that differ in a sign, a clock set back, a second answer that is taken as good | R1.6, R1.8, R1.13, R1.h | HYDRATED, not reviewed | OL1, OL15; D13, D19 |
+| G-65 | must | «First» is not kept: the newest one can be left last, any word of his puts another request above it, and the phrase can be of any earlier message | R1.11, A.4 | HYDRATED, not reviewed | OL15, OL28; D17, D19, D32 |
+| G-66 | must | Refusals with no end: a stop that no short message lifts, a piece whose request was accepted. And a stop that lets a push through | R2.6, R2.7, R2.h | HYDRATED, not reviewed | OL16, OL23; D22, D33 |
+| G-67 | must | Closing: his own order is refused, and a session with something open is closed when its folder is gone, or when it is deleted | R2.8, R2.9 | HYDRATED, not reviewed | OL18, OL23; D23, D33 |
+| G-68 | should | Names and lists that turn a control off when they are empty, and a new reason that passes under an old name | R2.3, J11.6, J20.1 | HYDRATED, not reviewed | OL11, OL20; D16, D26 |
+| G-69 | must | With no project that proves it, an installation is held back from every project, this one included | A.3 | HYDRATED, not reviewed | OL6; D5 |
+| G-70 | must | Until the callers of the verdict and of the signals exist nothing can be accepted, and the reference says that it can | part of the 12 W | HYDRATED, not reviewed | OL24; D34 |
+| G-71 | should | His order that nothing be said to wait for him without having asked him has no requirement | A.2 | HYDRATED, not reviewed | OL25; D35 |
+| G-72 | should | After a compaction in the middle of a turn, or a clearing, nothing gives the list again | A.1 | HYDRATED, not reviewed | OL18; D11 |
 
 ## Text that closes each gap
 
@@ -215,8 +257,9 @@ Legend: **FACT** (pending) | **HYDRATED** | **ALREADY** | **INFERENCE** | **REJE
   proves it; without a check it refuses. A second installation joins the one under observation: nobody is told until what is
   installed has passed.» Scenarios: installed without a check; two in a row.
 - **G-30** D2: «A command that starts a skill and carries a text is an order, and its text is the arguments.» Scenario for it.
-- **G-31** D3: how the name of the file is made, with an example, a type for each field (epoch seconds; command-line id, and the application's in another field) and one line that
-  says which states close a row, `replaced` among them; task 4b passes it to the inventory.
+- **G-31** D3: how the name of the file is made, with an example, a type for each field (epoch seconds; command-line id, and
+  the application's in another field) and one line that says which states close a row, `replaced` among them; task 4b passes
+  it to the inventory.
 - **G-34** OL6 and D5: «The hold is only for an owner that already loaded the last proven version. One that loaded nothing, or
   an earlier one, is told as always.» Scenarios: a supervisor that never read the skill; one that is two versions behind.
 ### Third review
@@ -247,9 +290,9 @@ Legend: **FACT** (pending) | **HYDRATED** | **ALREADY** | **INFERENCE** | **REJE
   accepted request; how many rows there are afterwards.
 - **G-41** OL15: «The hold ends when the text that answers it was told and the reader of G-43, or his next message, does not say
   otherwise.» OL16: a field for the whole list stopped, which `may_begin` reads and only his words lift.
-- **G-42** OL18: «A piece of a later request that begins while the first has not begun and has no recorded wait SHALL be named to
-  the session, and counted. Side by side is allowed once the first is at work.» Scenario: three small ones done and the first
-  untouched.
+- **G-42** OL18: «A piece of a later request that begins while the first has not begun and has no recorded wait SHALL be
+  named to the session, and counted. Side by side is allowed once the first is at work.» Scenario: three small ones done and
+  the first untouched.
 - **G-43** D22: the reader that places the next message also gets the last text told to him and what the session said that it
   answered, and says whether it did. `passed_over` counts that too. Scenario: declared as the first, about another.
 - **G-44** OL16: «…unless his words say so, or it cannot be true together with the new one (OL10), and then the voters quote the
@@ -263,12 +306,13 @@ Legend: **FACT** (pending) | **HYDRATED** | **ALREADY** | **INFERENCE** | **REJE
   in a field with a name that is not in use. «A piece that names none SHALL NOT pass a hold, and begins as one of a later
   request.» Scenario: a session that names none, with the first untouched.
 - **G-50** D16: the installer writes the declared names beside the gates. «When they cannot be read, the refusals of the last
-  proven version go on acting, and the listing says so.» Scenario: names missing or damaged, and a gate of today that still refuses.
-- **G-51** D16: «A test and the installer look for the forms the host accepts in every file of `global`. A file that has one, and
-  neither uses `refusal` nor is in the list, is refused.» Scenario: a new hook with its own refusal, that says nothing.
-- **G-52** D17: a short message is left unread only when nothing is open and nothing was closed within the limits of D12, or it is
-  one of the two known without guessing (D2); one that is not going to be read does not hold a piece. Scenario: three words of
-  complaint, with the only request accepted yesterday.
+  proven version go on acting, and the listing says so.» Scenario: names missing or damaged, and a gate of today that still
+  refuses.
+- **G-51** D16: «A test and the installer look for the forms the host accepts in every file of `global`. A file that has one,
+  and neither uses `refusal` nor is in the list, is refused.» Scenario: a new hook with its own refusal, that says nothing.
+- **G-52** D17: a short message is left unread only when nothing is open and nothing was closed within the limits of D12, or
+  it is one of the two known without guessing (D2); one that is not going to be read does not hold a piece. Scenario: three
+  words of complaint, with the only request accepted yesterday.
 - **G-53** D3: each row has an `id` that never changes. Dividing gives new ones and keeps the old one for the first part. The
   commands, the reader and the piece use that id. Scenario: the second of three accepted parts is opened again, alone.
 - **G-54** D3 and D23: «The first is the first without a reading that it was answered, unless it has a recorded wait.» The
@@ -277,9 +321,9 @@ Legend: **FACT** (pending) | **HYDRATED** | **ALREADY** | **INFERENCE** | **REJE
 
 ### Fifth review
 
-- **G-56** D3: «`said_at` is taken only for a request that has a result (`ready_at`). A verdict of not met, a check that fails or
-  passes its deadline, and whatever opens a request again, empty `ready_at`, `said_at` and `told_at`.» Scenarios: told to him
-  and then not met, with a later one ready; a text that says how the work goes, given as the answer.
+- **G-56** D3: «`said_at` is taken only for a request that has a result (`ready_at`). A verdict of not met, a check that
+  fails or passes its deadline, and whatever opens a request again, empty `ready_at`, `said_at` and `told_at`.» Scenarios:
+  told to him and then not met, with a later one ready; a text that says how the work goes, given as the answer.
 
 ### Sixth review
 
@@ -289,6 +333,27 @@ Legend: **FACT** (pending) | **HYDRATED** | **ALREADY** | **INFERENCE** | **REJE
 - **G-59** D3: «With nothing to build, the result is the text or the state it leaves: `ready_at` is written when the session
   records it (IA14), and its acceptance is asked for against it. Only a message that only asks is closed as answered.»
   Scenario: an audit told to him, waiting for its acceptance, with a later one ready.
+
+### Eighth review
+
+- **G-60** What a session says is a proposal. One outside reader ends a hold and lets the session close; two, that are not
+  the same, close a question, a withdrawal or a message that asks for nothing; only an acceptor accepts work (OL21, D27).
+- **G-61** Each act brings an agent, proven by its transcript and by the call that launched it, and `workers` only grows
+  (OL26, D28, D29).
+- **G-62** The private file has everything and is written first; the public one is made from it; a copy before, a damaged
+  file kept aside, and `orders repair` (OL27, D30).
+- **G-63** Not to know has its own answer, that refuses a closing and nothing else (OL22, D31).
+- **G-64** A copy needs the same record before it; the order is that of the transcript; only a whole block of the host is
+  left out (D13).
+- **G-65** The newest first on top, the older ones after it, and only rules 1, 2 and 3 pass them, with a phrase of the
+  message being read (OL28, D32).
+- **G-66** and **G-67** A table of each refusal with what ends it; `orders leave`; his order to close is obeyed (OL23, D33).
+- **G-68** The old names are in the program; an empty list is not «clean»; a changed file says if it refuses something new
+  (D16, D26).
+- **G-69** The project comes from the list or from the option, or the installer refuses (OL6, D5).
+- **G-70** The list says what is missing, from what is installed (OL24, D34).
+- **G-71** Only a dialog that was open counts as asked (OL25, D35).
+- **G-72** The list is given again after a compaction, a restart and a clearing (OL18, D11).
 
 ## Useful casuistics (documentation, not always new REQ)
 
@@ -309,21 +374,26 @@ Legend: **FACT** (pending) | **HYDRATED** | **ALREADY** | **INFERENCE** | **REJE
 - **Verified (third review):** `watch`, `cloud.announce_once`, `actions.events`, `backlog`, `work_gate`, `work_role`, `hook` and
   `lint` at d78daaa5; the record of the talk of a call exists with the shape of F4. No test was run, and the figures of F4 were
   not counted again. Whether the host takes text in the middle of a turn is not known (task 2f).
-- **Verified (fourth review):** the diff of the 12, `contracts`, `child_skills`, `work_role`, `hook` and the gate of the sessions at
-  d78daaa5, and a search over the five changes for who writes the request of a piece. No test was run.
-- **Verified (fifth review):** the diff of the 7; `work_role_cmd` and `child_skills.with_reason` at d78daaa5; SW1, SW2 and D1 to D3 of
-  `steps-whoever-launches`, on which G-49 rests. No test was run.
+- **Verified (fourth review):** the diff of the 12, `contracts`, `child_skills`, `work_role`, `hook` and the gate of the
+  sessions at d78daaa5, and a search over the five changes for who writes the request of a piece. No test was run.
+- **Verified (fifth review):** the diff of the 7; `work_role_cmd` and `child_skills.with_reason` at d78daaa5; SW1, SW2 and D1
+  to D3 of `steps-whoever-launches`, on which G-49 rests. No test was run.
 - **Verified (sixth review):** the diff of G-56 and G-57 against OL1, OL2, OL4 to OL7, D6 and IA14. No test was run.
 - **Verified (seventh review):** the diff of G-58 and G-59 against the requirements named there. No test was run.
-- **Not verified (first review):** a real voice call or image order through the reader; how many messages a day would stay open; the content
-  of the change that is not in this branch; no test was run.
+- **Verified (eighth review):** the probes of both refuters, run again in throwaway state; the code named by the judge; the
+  traces of F6 in 60 agents. `openspec validate order-ledger --strict` passes. No suite was run, and no code was written.
+- **Not verified (eighth review):** that the host gives `SessionStart` and the tools with the shapes that D11 and D22 need in
+  a real session; what `message-triage`, another piece of work, says of short messages.
+- **Not verified (first review):** a real voice call or image order through the reader; how many messages a day would stay
+  open; the content of the change that is not in this branch; no test was run.
 
 ## Pending count
 
 | Metric | Count |
 |--------|------:|
+| Amended, waiting for an independent review (G-60 to G-72) | 13 |
 | FACT pending hydrate (`/mejora-tarea`) | 0 |
 | HYDRATED (spec OK; `/aplica-tarea` only) | 57 |
 | Non-blocking (INFERENCE / REJECTED / ALREADY / UNKNOWN) | 2 |
 
-Gaps pending (mejora + apply): 0
+Gaps pending (mejora + apply): 13
