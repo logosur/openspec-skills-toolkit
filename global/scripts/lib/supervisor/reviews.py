@@ -21,10 +21,9 @@ import sys
 import time
 from collections import Counter
 
-from . import settings, stalls, transcripts, util, waits
+from . import bounded, settings, stalls, transcripts, util, waits
 
 POLL_S = 60
-SAMPLE_GAP_S = 600              # two looks that saw the same test further apart than this say nothing about the middle
 ARMED_S = 120                   # how long the mark of a watcher that is starting counts
 KEEP_S = 48 * 3600
 LOCK_WAIT_S = 2
@@ -33,7 +32,6 @@ QUIET_S = 5 * 60
 WAKE = 42           # its own code: a plain 2 is also what an argument or project error gives, and would wake in a loop
 LOOP_LOOK_S = 5 * 60
 VERDICTS = ('correcto', 'bucle', 'zombi', 'atascada')
-JOB_KINDS = ('test', 'tests', 'e2e', 'gate', 'build', 'app-build')
 READERS = ('grep', 'rg', 'cat', 'tail', 'head', 'less', 'sed', 'awk', 'find', 'git', 'ls', 'echo', 'timeout', 'sleep')
 SHELLS = ('bash', 'sh', 'zsh', 'dash')
 RUNNERS = {'pytest', 'py.test', 'phpunit', 'jest', 'vitest', 'unittest', 'paratest', 'pest', 'maestro',
@@ -44,7 +42,7 @@ RUNNER_PAIRS = {(a, b) for a in ('npm', 'run', 'yarn', 'pnpm', 'go', 'cargo', 'f
 TEST_SCRIPT = re.compile(r'^(?:test_.+|.+_test)\.py$')
 STAYS_UP = ('--watch', '-w', 'serve', 'dev')
 OWN_WATCHER = re.compile(r'(?:^|/)supervisor-lock["\']?\s+(?:wait|wait-closer|review)(?![\w-])')
-WATCHERS = {'supervisor-lock': ('wait', 'wait-closer', 'review'), 'heavy-job': ('wait',), 'cloud-tests': ('wait', 'build-wait')}
+WATCHERS = {'supervisor-lock': ('wait', 'wait-closer', 'review')}
 TASK_FILE = re.compile(r'/tasks/([\w-]+)\.output$')
 GENERIC = set('''sigue siguen seguir en marcha trabajando trabaja trabajo ok vale bien todo toda correcto correcta esta estan
 haciendo hace lo que debe normal avanza avanzando progresa activo activa tarea task ayudante agente proceso orden comando
@@ -130,8 +128,8 @@ def testing(command, pid, machine, cwd):
         return False
     wait, here = waits.resolve_variable_targets(wait, pid, snap)[0], snap.cwd(pid) or cwd
     for job in wait['jobs']:
-        info = util.read_json(os.path.join(waits.detached_root(), job, 'job.json'), {})
-        if waits.detached_state(job, snap)[0] == 'running' and isinstance(info, dict) and info.get('kind') in JOB_KINDS:
+        runner = util.read_json(os.path.join(waits.detached_root(), job, 'runner.json'), {})      # its label proves nothing
+        if waits.detached_state(job, snap)[0] == 'running' and tests_in(snap, snap.subtree(runner['pid'])):
             return True
     runs = {run: waits.cloud_run_state(run, here) for run in wait['runs']} or stalls.cloud_runs(command, here)
     if 'sent' in runs.values():
@@ -144,8 +142,8 @@ def testing(command, pid, machine, cwd):
 # ---------------------------------------------------------------- the tasks of a session
 
 def own_watcher(command, pid, snap):
-    """True for a command that only waits with a watcher of the toolkit: it ends by itself and tells its result. The
-    processes tell it when the command names the script through a variable."""
+    """True for a watcher of the supervision, which is meant to last. The processes tell it when the command names the
+    script through a variable. A wait for a job or a cloud run is a task as any other."""
     if OWN_WATCHER.search(command):
         return True
     for child in snap.subtree(pid):
@@ -153,8 +151,7 @@ def own_watcher(command, pid, snap):
         for n, arg in enumerate(argv[:4]):
             if argv[n + 1:n + 2] and argv[n + 1] in WATCHERS.get(os.path.basename(arg), ()):
                 return True
-    wait = waits.parse_wait(command)
-    return bool(wait and not wait['works'] and wait['parts'] and all(p['canonical'] for p in wait['parts']))
+    return False
 
 
 def first_ts(path):
@@ -218,38 +215,36 @@ def tasks_of(session, cwd, now, machine, origins):
 
 
 def look(session, cwd, state, now, machine):
-    """The tasks of a session with their clocks brought up to `now` in `state`, or None without a process. A review is
-    due when `task_review_min` minutes outside a real test or build went by since the task started or was reviewed; it
-    stays due until it is recorded or the task ends."""
+    """The tasks of a session with their clocks brought up to `now` in `state`, or None without a process; work that was
+    cut and has no replacement is one more (`bounded`). A review is due `task_review_min` minutes after the last one, and
+    from the limit of the task on, whatever was answered; a running test has only its limit."""
     found = tasks_of(session, cwd, now, machine, state['origins'])
     if found is None:
         return None
     state['cwd'], live = cwd, {}
     for task in found:
-        rec = live[task['id']] = state['tasks'].get(task['id']) or {}
-        task['rec'] = rec
+        rec = live[task['id']] = task['rec'] = state['tasks'].get(task['id']) or {}
         task['testing'] = any(testing(cmd, pid, machine, cwd) for pid, cmd in task['commands'])
-        seen, was = (rec.get('sample') or [now, False])[:2]
-        if task['testing'] and was and 0 < now - seen <= SAMPLE_GAP_S:
-            rec['tested'] = (rec.get('tested') or 0) + now - seen
         rec['sample'] = [now, task['testing']]
-        base = max(task['start'], rec.get('reviewed') or 0)
-        if rec.get('due') or now - base < limit_s():
-            continue
-        if task['type'] == 'agent' and not rec.get('run'):
+        if task['type'] == 'agent' and not rec.get('run') and now - task['start'] >= limit_s():
             # its first record may be of an earlier run: an agent woken again starts to count anew
-            begun = (stalls.scan(task['thread']['path'], now, since=base) or {}).get('since') or base
-            rec['run'] = max(begun, base)
-        base = max(base, rec.get('run') or 0)
-        if now - base < limit_s():
-            continue
-        # a test repeated over and over is a loop, not a long test (a whole transcript to read: not at every look)
-        looped = task['testing'] and now - (rec.get('loop') or 0) >= LOOP_LOOK_S
-        if looped:
-            rec['loop'], looped = now, bool(loop_hint(calls_since(task, base, now)))
-        if looped or (not task['testing'] and now - base - (rec.get('tested') or 0) >= limit_s()):
-            rec['due'] = now
+            rec['run'] = (stalls.scan(task['thread']['path'], now, since=task['start']) or {}).get('since') or task['start']
+    with bounded.ledger(cwd, now) as goals:
+        found = bounded.measure_all(session, cwd, state, found, now, machine, goals)
     state['tasks'] = live
+    for task in found:
+        rec, begin = task['rec'], max(task['asked'], task['rec'].get('reviewed') or 0)
+        wanted = bounded.due(task, now)
+        # a test repeated over and over is a loop, not a long test (a whole transcript to read: not at every look)
+        if not wanted and task['testing'] and now - begin >= limit_s():
+            if now - (rec.get('loop') or 0) >= LOOP_LOOK_S:
+                rec.update(loop=now, looped=bool(loop_hint(calls_since(task, begin, now))))
+            wanted = bool(rec.get('looped'))
+        if wanted:
+            rec['due'] = rec.get('due') or now
+        else:
+            for name in ('due', 'told', 'held', 'late'):
+                rec.pop(name, None)
     return found
 
 
@@ -300,7 +295,11 @@ def clock(ts):
 
 def measure(task, now, machine):
     """The facts of one task for its review, as one line."""
-    snap, start, bits = machine.snap, max(task['start'], task['rec'].get('run') or 0), []
+    if task['type'] == 'cut':
+        return (f'orden {task["id"]} «{task["title"]}»: se cortó a las {clock(task["rec"]["cut"])} sin haber terminado y no se ve '
+                f'nada que la sustituya ({util.span(now - task["asked"])} desde que se pidió{tries(task)}). Vuelve a lanzarla, o '
+                'registra --exit replaced --by <id>, o --exit not-needed --reason "<por qué>".')
+    snap, start, bits = machine.snap, task['rec'].get('began') or task['start'], []
     if task['type'] == 'agent':
         full = stalls.scan(task['thread']['path'], now, since=start) or task['thread']['scan']
         spent = stalls.waited(full['calls'], start, now, ('wait',))
@@ -322,6 +321,8 @@ def measure(task, now, machine):
             stalls.target_state(wait, pid, machine, now, task['row']['cwd'], command) if wait else None)
         if wait is not None or (target and target[0] == 'queued'):
             bits.append(f'{util.span(now - task["start"])} en esperas')
+        if task['rec'].get('advanced'):
+            bits.append(f'último avance medido a las {clock(task["rec"]["advanced"])}')
         written = util.file_mtime(task['output']) if task['output'] else 0
         bits.append(f'última salida a las {clock(written)}' if written else 'no se ve cuándo escribió por última vez')
         bits.append(f'ahora «{task["title"]}»' + (f' ({target[1]})' if target and target[0] == 'queued' else ''))
@@ -330,21 +331,29 @@ def measure(task, now, machine):
         f' «{task["title"]}»' if task['type'] == 'agent' and task['title'] else '')
     how = (f'pregúntaselo con SendMessage a {task["id"]}' if task['type'] == 'agent'
            else f'lee su salida ({task["output"] or "la herramienta que lee tareas en segundo plano"})')
-    return (f'{name}: {util.span(now - start)} en marcha, ' + '; '.join(bits)
+    if task['over']:
+        name += f' HA PASADO SU LÍMITE ({min(task["limit"] // 60, settings.TASK_MAX_MIN) if not task["service"] else task["limit"] // 60} min)'
+    return (f'{name}: {util.span(now - task["asked"])} en marcha{tries(task)}, ' + '; '.join(bits)
             + ''.join(f'. Pista: {h}' for h in hints if h) + f'. Para revisarla, {how}.')
+
+
+def tries(task):
+    return f', {task["tries"]} intentos' if task['tries'] > 1 else ''
 
 
 def notice(session, tasks, now, machine):
     """The text of one review, with every task that is due: one wake-up for all of them."""
     lines = '\n'.join('- ' + measure(t, now, machine) for t in tasks)
-    return (f'Revisión de tareas en segundo plano: {len(tasks)} lleva(n) {settings.TASK_REVIEW_MIN} min o más sin revisar y '
-            f'ahora no ejecuta(n) un test ni una compilación. Las lanzaste tú y solo tú respondes de ellas.\n{lines}\n'
+    return (f'Revisión de tareas en segundo plano: {len(tasks)} lleva(n) {settings.TASK_REVIEW_MIN} min o más sin revisar, o ha(n) '
+            f'pasado su límite. Las lanzaste tú y solo tú respondes de ellas.\n{lines}\n'
             'Estos datos ayudan, no son la revisión, y que haya actividad no basta. Pregunta a cada ayudante qué está '
             'haciendo, o lee la salida de cada orden; comprueba que hace lo que encargaste, que no está en un bucle y que '
             'no está muerta. Si algo va mal, corrígela, párala o relánzala. Después regístralo, una vez por tarea: '
             f'`~/.claude/scripts/supervisor-lock review --session {session} --task <id> --doing "<qué está haciendo>" '
             f'--as-ordered yes|no --verdict {"|".join(VERDICTS)} --did "<qué has preguntado o leído y qué has hecho>"`. '
-            f'Si sigue viva, se vuelve a pedir dentro de {settings.TASK_REVIEW_MIN} min.')
+            f'Si sigue viva, se vuelve a pedir dentro de {settings.TASK_REVIEW_MIN} min. Pasado el límite, «correcto» no vale: tiene '
+            'que terminar, pasar a la nube (añade --exit cloud --run <id>), quedar aparcada mientras trabajas de verdad en otra '
+            'cosa (--exit park) o, solo si avanza, declarar cuántos minutos necesita en total (--expect-min N).')
 
 
 # ---------------------------------------------------------------- the hooks
@@ -387,7 +396,7 @@ def due_now(session, cwd, renew, now=None, machine=None):
             return tasks, ''
         if renew:
             for t in due:
-                t['rec']['told'] = now
+                t['rec'].update(told=now, held=0)
         return tasks, notice(session, due, now, machine)
 
 
@@ -469,11 +478,18 @@ def poll(project, owner_id, rows, now=None, snap=None, ask=None):
     if limit_s() <= 0:
         return []
     now = time.time() if now is None else now
-    lines, machine = [], stalls.Machine(snap, ask)
+    lines, machine, owing = [], stalls.Machine(snap, ask), []
+    before = util.read_json(bounded.owing_path(project['key']), {}).get('items') or []
     for row in rows:
-        if not row.get('live') or not row.get('cli') or machine.cli_pids.get(row['cli']) is None:
+        if not row.get('cli'):
             continue
         try:
+            if machine.cli_pids.get(row['cli']) is None:
+                if not row.get('live'):
+                    bounded.bury(row['cli'], row.get('cwd'), now)
+                continue
+            if not row.get('live'):
+                continue
             if row['id'] == owner_id:
                 text = due_now(row['cli'], row.get('cwd'), True, now, machine)[1]
                 if text:
@@ -481,9 +497,15 @@ def poll(project, owner_id, rows, now=None, snap=None, ask=None):
                 continue
             with State(row['cli']) as state:
                 tasks = look(row['cli'], row.get('cwd'), state, now, machine) or []
-                late = [t for t in tasks if t['rec'].get('due') and not t['rec'].get('late')
-                        and now - t['rec']['due'] >= settings.TASK_REVIEW_GRACE_MIN * 60]
-                if not late or waits.driven_by_developer(row, now):
+                if waits.driven_by_developer(row, now):
+                    continue
+                with bounded.ledger(row.get('cwd'), now) as goals:
+                    line = bounded.signal(row, state, tasks, goals, now, machine)
+                    owing += bounded.owed(row, state, tasks, goals, line, before)
+                lines += [line] if line else []
+                late = [t for t in tasks if t['rec'].get('due') and not t['rec'].get('late') and not t['over']
+                        and not t['rec'].get('open') and now - t['rec']['due'] >= settings.TASK_REVIEW_GRACE_MIN * 60]
+                if not late:
                     continue
                 for t in late:
                     t['rec']['late'] = now
@@ -493,6 +515,7 @@ def poll(project, owner_id, rows, now=None, snap=None, ask=None):
                              + ' Escribe a esa sesión, no a su ayudante, para que las revise y lo registre.')
         except TimeoutError:
             continue
+    bounded.write_owing(project['key'], owing, now)
     return lines
 
 
@@ -565,15 +588,33 @@ def cmd_review(args):
                   file=sys.stderr)
             return 1
         rec = task['rec']
-        why = refusal(args, rec)
+        if task['type'] == 'cut' and not args.exit:
+            args.exit = 'missing'
+        why = '' if task['type'] == 'cut' else refusal(args, rec) or bounded.refusal(args, task, session, cwd, now)
+        if not why and args.expect_min:
+            asker = os.environ.get('CLAUDE_CODE_SESSION_ID') or session
+            why = bounded.extend(task, args.expect_min, asker != session and supervises(asker), now)
+        if not why and args.exit:
+            with bounded.ledger(cwd, now) as goals:
+                why = bounded.take_exit(args, task, tasks, session, cwd, goals, now)
         if why:
             print(f'review: no se registra, {why}', file=sys.stderr)
             return 2
+        if task['type'] == 'cut':
+            state['cases'].pop(task['id'])
+            util.hook_log('hook.log', f'review {session} {task["id"]} {args.exit} {args.by or ""} {(args.reason or "")[:300]}')
+            print(f'review: cerrada {task["id"]} ({args.exit})')
+            return 0
         entry = {'at': now, 'doing': util.clip(args.doing, 400), 'as_ordered': args.as_ordered, 'verdict': args.verdict,
-                 'did': util.clip(args.did, 400)}
+                 'did': util.clip(args.did, 400), 'exit': args.exit, 'expect': args.expect_min}
         rec['records'] = (rec.get('records') or [])[-9:] + [entry]
+        if args.verdict != 'correcto' and not args.exit:
+            rec.update(open=True, due=rec.get('due') or now, told=now)
+            print(f'review: anotada {task["id"]} ({args.verdict}); sigue abierta hasta que el programa vea el cambio: párala, '
+                  'sustitúyela o registra una salida con --exit')
+            return 0
         rec['reviewed'] = now
-        for name in ('due', 'told', 'held', 'late', 'tested'):
+        for name in ('due', 'told', 'held', 'late', 'open'):
             rec.pop(name, None)
     print(f'review: registrada {task["id"]} ({args.verdict}); si sigue viva, la siguiente vence a las {clock(now + limit_s())}')
     return 0

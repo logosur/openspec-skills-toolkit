@@ -245,7 +245,7 @@ def collect_sessions(project, include_all, cache, all_scopes=False, activity=Fal
                      crashes=len(crashes) if isinstance(crashes, list) else int(util.num(crashes) or 0),
                      turns=int(util.num(rec.get('completedTurns'))) if util.num(rec.get('completedTurns')) is not None else None,
                      stamp=max(entry['stamp'], util.num(rec.get('lastActivityAt')) or 0))
-    now_ms = datetime.now().timestamp() * 1000
+    now_ms = time.time() * 1000
     rows = []
     scoped = 'subproject' in project
     scope_of = subprojects.scope_resolver(project) if scoped else None
@@ -262,7 +262,11 @@ def collect_sessions(project, include_all, cache, all_scopes=False, activity=Fal
         entry.setdefault('mode', None)
         main, subs = transcripts.session_files(entry['cli'], entry['cwd'])
         entry['transcript'] = main
-        newest = max([newest] + [util.file_mtime(p) for p in ([main] if main else []) + subs])
+        # turns that only answer a review or a hook are not activity: neither they nor the stamps they leave count
+        rested = bounded.resting_since(main, now_ms / 1000) if main else None
+        if rested is not None:
+            entry['resting'] = True
+        newest = max([rested or max(newest, util.file_mtime(main) if main else 0)] + [util.file_mtime(p) for p in subs])
         entry['idle_s'] = max(0, int(now_ms / 1000 - newest)) if newest else None
         if activity:
             entry['last_activity'] = int(newest) if newest else None
