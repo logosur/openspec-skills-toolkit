@@ -25,8 +25,8 @@ With a throwaway session of the desktop app, a throwaway hook and invented text.
 
 - [ ] 2.1 MT1, MT2, MT23, MT24: in time, late, missing, hung, without login, bad JSON; senders; dialogs; commands; what the call has
 - [ ] 2.2 MT3, MT4, MT5, MT15, MT22: context, stretches, agreement, disagreement, going on, a yes to a proposal, a note to keep
-- [ ] 2.3 MT6, MT14, MT26, MT27: with and without the vote piece, votes invented, changed brief, extra agents; with and without the ledger; the role quoted from the order,
-      with its «not» cut out, and of another order
+- [ ] 2.3 MT6, MT14, MT26, MT27, MT29: with and without the vote piece, votes invented, changed brief, extra agents; with and without the ledger; the role quoted from the order,
+      with its «not» cut out, and of another order; product changed under a reason, and under nothing
 - [ ] 2.4 MT7, MT8, MT9, MT12: versions refused and accepted, comparison, no model at all
 - [ ] 2.5 MT10, MT11, MT13, MT28: denied each time until a version or a reason, subagents, end held once, merge, push and deploy, middle of a turn, supervisor, everything broken at once
 - [ ] 2.6 MT16, MT17, MT20, MT21, MT25: off, observe, who turns it, taken out against a home that never had it, bounds, words in logs
@@ -60,4 +60,5 @@ With a throwaway session of the desktop app, a throwaway hook and invented text.
 - [ ] 6.3 [prod-verify] `mode: act`. An agent that is not the author reads ten real orders, five of them by voice, against their
       hydrated version and against what was done; and counts the reasons (U6)
 - [ ] 6.4 Tell him how to turn it off and take it out, the date of `review_after`, and that a direct order gets a private record,
-      not an OpenSpec change
+      not an OpenSpec change, and that an order carried out in a browser, by publishing, by a connector or by a message gets its
+      version after the act

@@ -63,8 +63,12 @@ the voters, because it would lean them. Afterwards the program compares the two 
 
 - With `feature-or-fix-by-vote` installed, its control asks for the vote and holds the product.
 - Where it does not act (not installed, a project without supervision, or before it is being proven there), this piece reads the
-  vote itself (MT14): `message-triage brief` gives the text and fixes the number, the session launches the agents, and the
+  vote itself (MT29): `message-triage brief` gives the text and fixes the number, the session launches the agents, and the
   program finds in the transcripts the agents, that exact text, their votes and the majority. With no valid vote: feature.
+- The vote hangs from the change of the product, not from what the session wrote down. With a version, with a reason or with
+  nothing, a changed product needs the vote, his words, or its OpenSpec change (MT14). A reason opens the edit (MT10), so
+  the session is never stuck; it does not spare the vote. The end is held once for this and once at most for MT11, each with its own
+  mark in the record of the order, and an error lifts both.
 - What that does not enforce, and until the vote piece acts in that project: that the voters did not see an opinion somewhere
   else in the repository; and that the change stops while it is worked as direct without a vote (the end is held once and it is
   listed, the edit is not held). A brief asked twice for one order gives the first text again.
@@ -226,7 +230,7 @@ decides if each one is closed.
 | G-05 | `skill-every-session` SE1; here MT13 |
 | G-06 | MT5, MT11 |
 | G-07 | MT15, MT19; D3 |
-| G-08 | MT14, MT27; D5, with what is not enforced |
+| G-08 | MT14 (version, reason or neither), MT29, MT27; D5, with what is not enforced |
 | G-09 | MT2; D12; task 1.1 |
 | G-10 | MT24, MT12; D2, D9; tasks 1.2 and 1.3 |
 | G-11 | `skill-every-session` SE4; MT17; D10 |
@@ -242,7 +246,7 @@ decides if each one is closed.
 |-------------|----------|
 | MT1, MT2, MT23 | F1, F2, F4, F5, F8, F10; D2, D12 |
 | MT3, MT4, MT5, MT15, MT22 | F8, pilot; D3, D4 |
-| MT6, MT14, MT27 | F11, F14, F18; D5 |
+| MT6, MT14, MT27, MT29 | F11, F14, F18; D5 |
 | MT7, MT8, MT9 | pilot; D6, D7 |
 | MT10, MT11, MT13, MT28 | F4, F15; D8 |
 | MT12 | F6; D9 |

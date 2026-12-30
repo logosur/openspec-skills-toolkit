@@ -18,7 +18,8 @@ apart. States: `pending`, `passed`, `failed`, `blocked`.
 | MT11 | no version, version, reason, taken back; judge pending, and past `total_s`; second end; two orders; named with the next message | pending |
 | MT12 | the three values, by voice and typed; note only in the transcript | pending |
 | MT13 | merge, rebase, cherry-pick, revert, push, deploy, and an edit in the middle of each; middle of a turn; `Skill`, `ToolSearch`, `AskUserQuestion`; supervisor to a session; damaged record, full disk and exception pass at the first try; no output with «allow» in any test | pending |
-| MT14 | no agents; two valid; changed brief; three, four and five, tie; extra agents; agents launched before the order; vote piece present: this one does not read | pending |
+| MT14 | product changed under a direct version, a reason and neither, each with no vote: held once, second end passes with every model down, listed; vote after the hold; reason with no change; his words; OpenSpec change; two orders, the change counts for the last recorded; vote piece present: this one does not act | pending |
+| MT29 | no agents; two valid; changed brief; three, four and five, tie; extra agents; agents launched before the order | pending |
 | MT15 | closed list with and without a version open; one yes of the small model; a yes to a proposal | pending |
 | MT16 | installed and off; `observe`; a past date | pending |
 | MT17 | two homes compared after using it and taking it out, `__pycache__` too; a planted mention in another piece | pending |
@@ -31,7 +32,7 @@ apart. States: `pending`, `passed`, `failed`, `blocked`.
 | MT24 | false CLI that writes down command, folder, environment and input; hung with a child of its own; the judge's prompt judged by nobody | pending |
 | MT25 | each command. Refused: no quote, the order that holds it, a pasted block, with and without a mark, a file, a notice, another session, the record of a call, a dialog, 21 minutes ago, a question, a negation, another action. Done: his typed sentence; terminal outside a session; without variables, detached, terminal of the app; writing the state by hand | pending |
 | MT27 | each form of the list in both languages; the order itself; «not» cut out; question; pasted; another order; by voice; by talk not delivered | pending |
-| MT28 | command and file; empty; one for two orders; with every model down; told to him; in the list until seen | pending |
+| MT28 | command and file; empty; one for two orders; with every model down; told to him; in the list while the record lasts | pending |
 | MT26 | false ledger command: two requests, error, missing, hung; the ledger is the same before and after | pending |
 
 ## With real models, over invented messages

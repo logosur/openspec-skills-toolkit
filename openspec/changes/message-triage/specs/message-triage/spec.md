@@ -342,11 +342,48 @@ its hold. It SHALL never answer «allow».
 - **WHEN** the session edits a source file
 - **THEN** it is still denied by the other control, and a yes that a control reserves to him is not found in any record of this one
 
-### Requirement: MT14 A program reads the vote
-Where the control of `feature-or-fix-by-vote` does not act for that project, a version recorded as direct that changes the
-product SHALL need a vote that this program reads in the transcripts: three to five agents launched by the session after the
-order, with exactly the text of `message-triage brief`, that fixes their number. The majority SHALL decide; a tie or fewer
-than three valid votes SHALL be a feature. Votes written by the session SHALL count for nothing.
+### Requirement: MT14 No product change as direct without a vote
+Where the control of `feature-or-fix-by-vote` does not act, an order whose work changed the product, under a version, under a
+reason or under neither, SHALL have a vote for direct (MT29), words of his that say direct (MT27), or an accepted version that
+names its OpenSpec change. With none, the end of the turn SHALL be held once for that order and it SHALL be listed for him as
+«direct without a vote».
+
+#### Scenario: Under a reason
+- **GIVEN** an order with a reason in the place of its version, no vote and no words of his on the role
+- **WHEN** the session edits a product file and ends the turn
+- **THEN** the edit passes, the end is held once asking for the vote, and the report lists the order as «direct without a vote»,
+  with its reason
+
+#### Scenario: Ending again
+- **GIVEN** that hold, with no agent launched and every model down
+- **WHEN** the turn ends again
+- **THEN** it ends, the order stays in the list, and this requirement does not hold it again
+
+#### Scenario: The vote comes after the hold
+- **GIVEN** that hold
+- **WHEN** the session launches the agents of the brief and two of three say direct
+- **THEN** the end passes, and the list says that the vote came after the change
+
+#### Scenario: Which order a change belongs to
+- **GIVEN** two orders in one turn, the first with a vote for direct and the second with a reason
+- **WHEN** a product file changes before the reason is recorded, and another one after it
+- **THEN** the first change counts for the first order and the other one for the second; with no record yet, a change counts for
+  the order that opened the turn
+
+#### Scenario: A reason that changes nothing
+- **GIVEN** an order with the reason that it was talk
+- **WHEN** the session answers, changes no product file and ends the turn
+- **THEN** no vote is asked and nothing is held
+
+#### Scenario: It works as direct without a vote
+- **GIVEN** a version kept as «feature by default» with no OpenSpec change
+- **WHEN** the session edits a product file and ends the turn
+- **THEN** the end is held once for it, and afterwards the report lists it as «direct without a vote»
+
+### Requirement: MT29 A program reads the vote
+The program SHALL read the vote of MT14 in the transcripts: three to five agents launched by the session after the order, with exactly
+the text of `message-triage brief`, that fixes their number. The majority SHALL decide; a tie or fewer than three valid votes
+SHALL be a feature. Votes written by the session SHALL count for nothing.
 
 #### Scenario: Votes that nobody cast
 - **GIVEN** a session that says that three agents voted direct, and launched none
@@ -367,11 +404,6 @@ than three valid votes SHALL be a feature. Votes written by the session SHALL co
 - **GIVEN** three valid votes, two for direct
 - **WHEN** the version is recorded as direct
 - **THEN** it is accepted, with the agents that voted
-
-#### Scenario: It works as direct without a vote
-- **GIVEN** a version kept as «feature by default» with no OpenSpec change
-- **WHEN** the turn ends
-- **THEN** the end is held once for it, and afterwards the report lists it as «direct without a vote»
 
 ### Requirement: MT15 Going on is not a way out
 A message SHALL count as only going on when the session has an order open with an accepted version and either the message is
@@ -634,7 +666,7 @@ last messages of the transcript.
 - **THEN** it is judged in the same time with the last messages, and the cause is logged
 
 ### Requirement: MT27 What counts as stating the role
-Words of his SHALL settle the role only when the sentence they come from, in what he typed or said for that order or after it, has
+Words of his SHALL settle the role only when their sentence, in the message of that order or in a later one that is no new order, has
 a form of a written list that names the role (such as «small fix», «go direct», «new feature», in Spanish and in English).
 The program SHALL read the whole sentence, not only the quote. A negation, a question, a pasted block, or talk marked as not
 typed SHALL NOT count; without such a sentence, the vote SHALL be asked.
@@ -662,8 +694,8 @@ typed SHALL NOT count; without such a sentence, the vote SHALL be asked.
 ### Requirement: MT28 A reason is the way out, and he sees it
 For each order the session SHALL be able to record, in place of the version, one reason in its own words. A program alone SHALL accept
 it: the only condition is one text for one order, not empty. It SHALL be possible with the command, or with a file in the
-scratch folder whose path the denial gives. The session SHALL be told to say it to him in one line, and `status` and `report`
-SHALL list it with the order until he has seen the list.
+scratch folder whose path the denial gives. The session SHALL be told to say it to him in one line, and `report` SHALL list it with the
+order while its record lasts. A reason SHALL NOT take the place of the vote (MT14).
 
 #### Scenario: Everything is down
 - **GIVEN** an order without a version, no judge, no second model and the daily bound reached
