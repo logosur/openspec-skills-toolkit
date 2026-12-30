@@ -33,9 +33,9 @@
 | V-11 | An observation is not an announcement | contract: questions session, quiet project, thread | 3.4 | done: contract `QuietProjectTest`; `test_supervisor_stalls.py` (`seen_at_work`, 160 of 160 with four more modules); questions session in `test_supervisor_lock.py` (`-k test_queue_and_turn`, `-k did_not_come_out`) |
 | V-12 | What was not printed is not told | contract: made-up detector on guard | 3.4 | done: contract `NotPrintedTest`, same run |
 | V-13 | A memory that cannot be written does not cause a loop | contract: the whole folder read-only, timeout over and under the delay, `CUT`; failure after printing | 3.4 | done: contract `UnwritableTest`, `FailedSaveTest`, same run |
-| V-14 | What already holds is announced | contract: each of the five; another supervisor | 4 | pending |
-| V-15 | Not told on every re-arm | contract: three re-arms, 121 minutes, new episode, mode lost again, record without time, hold beside a due one, hold for days | 4 | pending |
-| V-16 | Repetitions share one wake | contract: three conditions told at different minutes, six hours | 4 | pending |
+| V-14 | What already holds is announced | contract: each of the five; another supervisor | 4 | done: contract `StandingTest`, same run |
+| V-15 | Not told on every re-arm | contract: three re-arms, 121 minutes, new episode, mode lost again, record without time, hold beside a due one, hold for days | 4 | done, same run |
+| V-16 | Repetitions share one wake | contract: three conditions told at different minutes, six hours | 4 | done: contract `OneClockTest`, same run |
 | V-17 | The watcher never writes the sign of life | contract: the bytes of the lock; a watcher of somebody else; a pause | 8 | pending |
 | V-18 | The post is held while either was heard | contract: at rest, former supervisor, no record; change of account, with a questions session after 30 hours on guard | 8 | pending |
 | V-19 | A live watcher does not hide a supervisor that stopped | contract: cut by an error, waiting for a person, at rest, watcher heard ten minutes ago, watcher dead; in both checks | 8 | pending |
