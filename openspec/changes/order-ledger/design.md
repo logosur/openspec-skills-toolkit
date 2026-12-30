@@ -43,7 +43,7 @@
   | `orders[].read_at`, `delivered`, `part_of` | when a reader placed it, or null; false for talk of a call; id of another order, or null |
   | `requests[]` | the list, in order: one row for each thing he asks that is not closed; `id`, `order`. The id is that of the order, a point and a number that is never used again: dividing keeps it for the first part and gives new ones to the rest |
   | `requests[].rule`, `placed_at`, `placed_message` | number of the rule (D17); when, and the message with the phrase |
-  | `requests[].holds`, `begun_at`, `ready_at` | it holds the list; its first fact of work, or null; when it had a result that he has not got, or null |
+  | `requests[].holds`, `begun_at`, `ready_at` | it holds the list; its first fact of work, or null; when it had its last result, or null (below) |
   | `requests[].said_at`, `told_at` | when a session said that its text answers it; when a reader saw that it does; null when none, and both null again when a reader says no |
   | `requests[].waits_for`, `passed_over` | `acceptance`, `review`, `use`, `third` or null, each with its end in `orders[]` (`asked_at`, `checks`, `wait_until`); times another one went before |
   | `stopped` | moment and message of his that stopped everything, or null |
@@ -55,7 +55,14 @@
 
   **The first** is the first row with neither `said_at` nor `told_at`: he has no answer to it. If it has a wait with its end, the
   next one can be told after one sentence that says what the first waits for. Asking for its acceptance is a wait, not an
-  answer. A message whose parts are one complaint and one new thing is `open`, with a row for the new one, and the stretch of the
+  answer.
+
+  `ready_at` is written by a fact: its piece says that it is finished, or, with nothing to build, the session closes it as
+  answered, which has a review with its end. `said_at` is taken only with a `ready_at`; a text that says how the work goes
+  writes neither. A verdict of not met, a review that says no, a check that fails or passes its end, and whatever opens the
+  request again empty the three: it keeps its place and needs work and an answer again.
+
+  A message whose parts are one complaint and one new thing is `open`, with a row for the new one, and the stretch of the
   complaint names its request in the private file; it is `joined` only when it has no row of its own.
 
   The digest of `results` is of the text in lower case (`casefold`), with each run of characters that are neither letters nor
@@ -160,8 +167,8 @@
   of them changes, its contract says `refuses: unchanged` or the new names, with the digest of the file; without that the
   installer refuses. The acceptor of that change is asked whether «unchanged» is true.
   A test, and the installer, look in every file of `global` for the forms that the host accepts as a refusal
-  (`permissionDecision` with `deny` or `ask`, `decision` with `block`, the exit 2 of a hook). A file that has one, does not use
-  `refusal` and is not in the list is refused by its name: a new file cannot be silent either.
+  (`permissionDecision` with `deny` or `ask`, `decision` with `block`, the exit 2 of a hook). Only the module of `refusal` may have
+  one. Another file that has one and is not in the list is refused by its name, also when it uses `refusal` besides.
 - D10 **The acceptance is an interface here** (`independent-acceptance`, D21), so this change is written first and tested
   with recorded verdicts.
 - D8 **A new control asks whether it acts here.** One list of projects in the configuration of the machine, for the pieces of
@@ -172,7 +179,7 @@
   D15, launched by the session that got the message. A message of fewer than twelve words is not read when nothing is open,
   nothing was closed within the limits of D12 and there is no talk to read, or when it only says to go on (D2). One that is not
   going to be read is not «not read»: it makes nobody wait. The reader gets the message; the open requests with their ids and
-  phrases; the closed ones of D12, with theirs; every text he got since his message before, with what the session said that each
+  phrases; the closed ones of D12, with theirs; every text he got in that session since his message before, with what the session said that each
   one answered; and these rules.
 
   It answers with the stretches (the first cut of D15, that later can only be divided more), the new list, the rule and the phrase of each one it moves, which closed ones it
@@ -205,13 +212,15 @@
   supervision. One thing goes on: what git, or a deployment that holds its lock, has halfway is finished or undone, because
   leaving it so does harm; nothing new is added to it.
 
-  When an earlier request has not begun and waits for nothing, it lets it through, names that one once and adds one to its `passed_over`. It does not refuse there: an audit or an answer has no file, and the program does not see
+  When an earlier request that still needs work (D3) has not begun and waits for nothing, it lets it through, names that one once and adds one to its `passed_over`. It does not refuse there: an audit or an answer has no file, and the program does not see
   it begin until somebody notes a fact.
 
   The record of a piece names its request, in `request` (its `order` is a moment and stays). Whoever launches it writes it: the
   vote, that is about one; the brief of a subagent, or of a session that another one opens; and, for its own work, the session,
   with `supervisor-lock role … --request <id>`, before its first change. An id that is not in the list is refused. A piece that
-  names none does not pass a hold, and begins as one of a later request: it is asked once for its name, and counted.
+  names none does not pass a hold, and begins as one of a later request: it is asked once for its name, and counted. The name
+  lasts as long as the piece: with another branch or another change it is asked again. Another request worked on inside the same
+  piece is not seen by the program; the acceptor of the piece says it.
 - D20 **Rule 6 and the count of times.** The reader opens the request and puts it on top at once, because he is waiting; its message
   is `joined` to it. Whether it counts as given again, with its two critics, is still for the voters or the acceptor (D7). If
   they say that it was another thing, it is a request of its own, in the place it already had. That an order replaces another
@@ -234,7 +243,8 @@
   next call of a tool carries it, and if the host does not accept text there, the end of the turn.
 - D23 **What was answered.** With two or more requests that need work or an answer, the session says what its text answers:
   `supervisor-lock orders answering <id>` or `--question`. The end of the turn asks once when it is missing or is not the first.
-  That only writes `said_at`: the same answer is not asked for again, and nothing is proven. `told_at` is written when a reader that did no work has read the text and says that it answers the
+  It is refused for a request with no `ready_at`: that text is told as news of the work (`--progress`), after which the first one
+  is still the first. With one, it only writes `said_at`: the same answer is not asked for again, and nothing is proven. `told_at` is written when a reader that did no work has read the text and says that it answers the
   request: the reader of his next message, that gets every text since the one before, or one launched at once when the request holds the list, because that hold ends with
   it and not with the word of the session. When it says no, `said_at` is empty again, `passed_over` goes up and the request needs its answer. It
   cannot take back a text he already has: it corrects the next one, and the count tells whether this works.

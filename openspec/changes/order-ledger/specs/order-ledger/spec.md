@@ -735,6 +735,16 @@ SHALL show what is open. A reader, not the session, SHALL say whether the text a
 - **WHEN** a session is going to answer
 - **THEN** the text says that the list has stopped and since when; it does not give an order that may be false, and refuses nothing
 
+#### Scenario: He had it, and it was not met
+- **GIVEN** a request whose result he already has, and a later one that is ready
+- **WHEN** the acceptor finds the first one not met, or its check of real use fails or passes its end
+- **THEN** the first one needs work and an answer again, in its place; the later one is named and counted if it is told before, and the session cannot close
+
+#### Scenario: How the work goes, given as the answer
+- **GIVEN** a first request with no result
+- **WHEN** the session declares as its answer a text that says how the work goes
+- **THEN** that is refused as an answer and accepted as news, and the first request is still the first
+
 ### Requirement: OL19 He sees the order only when it changes
 When a message of his moves a request, the next text for him SHALL carry one line: what goes now, what goes next, and what was
 moved because of which phrase of his. The program SHALL write it, once for each change. It SHALL NOT be a question. When the
