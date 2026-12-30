@@ -3,7 +3,7 @@
 - **Date:** 2026-12-30
 - **Mode:** the author reviewed the first draft (G-01 to G-17); an independent reader reviewed the second (G-18 on)
 - **Reviewer:** the author, then a reader who wrote none of it, whose verdict was «not ready to apply». The author closed the
-  rows as they say; the reader has to confirm it
+  rows as they say; the reader has to confirm it, and **has not**: its recheck was stopped before it wrote anything
 
 Gaps pending (mejora + apply): 0
 

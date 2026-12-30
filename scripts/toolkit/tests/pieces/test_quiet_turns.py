@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from datetime import datetime, timezone
@@ -16,12 +17,16 @@ from datetime import datetime, timezone
 from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces.test_supervised_skills_gate import SkillsBase
 
+BREACHES = ('between', 'closing', 'long', 'repeated', 'after_answer', 'unaccepted', 'observing')
 HOOK = str(REPO_ROOT / 'global/hooks/quiet-turns')
 COMMAND = str(REPO_ROOT / 'global/scripts/quiet-turns')
 NIGHTS = REPO_ROOT / 'scripts/toolkit/tests/fixtures/quiet_turns_nights.json'
 
 SILENT, HIS = '[turno automático]', '[turno suyo]'       # how each order begins
-ONE_WORD, DUTY = 'una sola palabra', 'callarlo es peor que el ruido'
+REST = '[turno suyo, ya contestado]'
+WORDS = ('«Terminado:»', '«Fallo:»', '«Decisión:»', '«Corrección:»', '«Incumplimiento:»')
+NO_TEXT, INSISTS, DUTY = 'acaba sin texto', '«Visto»', 'callarlo es peor que el ruido'
+EMPTY = '[Your previous response had no visible output. Please continue and produce a user-visible response.]'
 VOICE_NOTE = ('<system-reminder>\nThe first line of text after this note that is not a system reminder came from a voice '
               'call that the user started from this session.\n</system-reminder>\n')
 NOTICE = '<task-notification>\n<task-id>t1</task-id>\n<status>completed</status>\n</task-notification>'
@@ -55,7 +60,7 @@ class Transcript:
     """A transcript file that grows the way the app writes one. Times go one second apart from `start`."""
 
     def __init__(self, path, start=None):
-        self.path, self.now = path, start or time.time() - 3000
+        self.path, self.now, self.cwd, self.messages = path, start or time.time() - 3000, None, 0
         os.makedirs(os.path.dirname(path), exist_ok=True)
         open(path, 'a').close()
 
@@ -63,7 +68,10 @@ class Transcript:
         with open(self.path, 'a') as fh:
             for record in records:
                 self.now = at if at is not None else self.now + 1
-                fh.write(json.dumps(dict({'timestamp': iso(self.now), 'isSidechain': False}, **record)) + '\n')
+                head = {'timestamp': iso(self.now), 'isSidechain': False}
+                if self.cwd:
+                    head['cwd'] = self.cwd
+                fh.write(json.dumps(dict(head, **record)) + '\n')
         return self
 
     def opened(self, kind='task_notification', text=NOTICE, at=None, **extra):
@@ -80,13 +88,21 @@ class Transcript:
             att['humanTurn'] = True
         return self.put({'type': 'attachment', 'attachment': att}, at=at)
 
-    def said(self, text, stop='end_turn', at=None, **extra):
+    def said(self, text, stop='end_turn', at=None, message=None, **extra):
+        self.messages += 1
         return self.put(dict({'type': 'assistant', 'message': {
-            'role': 'assistant', 'model': 'claude-x', 'stop_reason': stop, 'content': [{'type': 'text', 'text': text}]}},
+            'id': message or f'm{self.messages}', 'role': 'assistant', 'model': 'claude-x', 'stop_reason': stop, 'content': [{'type': 'text', 'text': text}]}},
             **extra), at=at)
 
-    def between(self, text, at=None):
-        return self.said(text, 'tool_use', at)
+    def between(self, text, at=None, message=None):
+        return self.said(text, 'tool_use', at, message)
+
+    def silent_end(self, at=None):
+        """The turn ends and the session wrote nothing."""
+        return self.put({'type': 'system', 'subtype': 'stop_hook_summary'}, at=at)
+
+    def insisted(self, at=None):
+        return self.sent_back(EMPTY, at)
 
     def tool(self, name='Bash', ident='u1', at=None):
         return self.put({'type': 'assistant', 'message': {'role': 'assistant', 'model': 'claude-x', 'stop_reason': 'tool_use',
@@ -111,6 +127,11 @@ class Transcript:
 class Base(unittest.TestCase):
     maxDiff = None
 
+    def mkdir(self, name):
+        path = os.path.join(self.tmp, name)
+        os.makedirs(path, exist_ok=True)
+        return path
+
     def setUp(self):
         self.tmp = os.path.realpath(tempfile.mkdtemp(prefix='quiet-turns-'))
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -120,7 +141,16 @@ class Base(unittest.TestCase):
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(('CLAUDE', 'SUPERVISOR_', 'FALLBACK_', 'XDG_'))}
         self.env.update(HOME=self.home, CLAUDE_TOOLKIT_CONFIG_DIR=self.config,
                         SUPERVISOR_LOCK_HOME=os.path.join(self.tmp, 'sup'))
+        self.settings()
         self.log = self.new('s1')
+
+    def settings(self, projects=('*',), **more):
+        self.configure('quiet-turns', dict(more, projects=list(projects)))
+
+    def configure(self, piece, values):
+        os.makedirs(self.config, exist_ok=True)
+        with open(os.path.join(self.config, piece + '.json'), 'w') as fh:
+            fh.write(values if isinstance(values, str) else json.dumps(values))
 
     def new(self, session, start=None):
         return Transcript(os.path.join(self.home, '.claude/projects/-demo', session + '.jsonl'), start)
@@ -152,13 +182,28 @@ class Base(unittest.TestCase):
 
     def prompt(self, text, log=None, env=None, **extra):
         log = log or self.log
-        return self.hook(dict({'hook_event_name': 'UserPromptSubmit', 'prompt': text, 'cwd': self.tmp,
+        return self.hook(dict({'hook_event_name': 'UserPromptSubmit', 'prompt': text, 'cwd': log.cwd or self.tmp,
                                'session_id': os.path.basename(log.path)[:-6], 'transcript_path': log.path}, **extra),
                          **(env or {}))
 
     def compact(self, source='compact', **extra):
         return self.hook(dict({'hook_event_name': 'SessionStart', 'source': source, 'session_id': 's1', 'cwd': self.tmp,
                                'transcript_path': self.log.path}, **extra))
+
+    def stop(self, last='', log=None, **extra):
+        """The hook at the end of a turn: it never says anything."""
+        log = log or self.log
+        out = self.run_raw(json.dumps(dict({
+            'hook_event_name': 'Stop', 'session_id': os.path.basename(log.path)[:-6], 'transcript_path': log.path,
+            'cwd': log.cwd or self.tmp, 'last_assistant_message': last, 'stop_hook_active': False}, **extra)))
+        self.assertEqual(out, '')
+
+    def rows(self, name='breaches.jsonl'):
+        path = os.path.join(self.state, name)
+        if not os.path.exists(path):
+            return []
+        with open(path) as fh:
+            return [json.loads(line) for line in fh]
 
     def count(self, *args, session='s1'):
         out = json.loads(self.run_raw('', (COMMAND, 'count', '--json', '--since', '24h', *args)))
@@ -167,13 +212,23 @@ class Base(unittest.TestCase):
 
     def assertSilent(self, text, msg=None):
         self.assertTrue(text.startswith(SILENT), (msg, text))
-        for part in (ONE_WORD, 'registro', '«Terminado:»', '«Fallo:»', '«Decisión:»', 'dos frases', DUTY):
+        for part in (NO_TEXT, INSISTS, 'registro', 'dos frases', DUTY, 'sin comprobar', 'en observación') + WORDS:
             self.assertIn(part, text, msg)
+        self.assertNotIn('una sola palabra', text, msg)
 
     def assertHis(self, text, msg=None):
         self.assertTrue(text.startswith(HIS), (msg, text))
-        self.assertNotIn(ONE_WORD, text, msg)
+        self.assertNotIn(NO_TEXT, text, msg)
         self.assertIn('contestarle entero' if 'termina de' in text else 'contéstale entero', text, msg)
+        for part in ('después de contestarle', 'dos frases', 'cómo va', 'sin comprobar', 'en observación') + WORDS:
+            self.assertIn(part, text, msg)
+
+    def assertRest(self, text, msg=None):
+        """He has his answer: silence until the closing, that is free."""
+        self.assertTrue(text.startswith(REST), (msg, text))
+        for part in ('hasta el cierre', 'dos frases', DUTY) + WORDS:
+            self.assertIn(part, text, msg)
+        self.assertNotIn('contestarle entero', text, msg)
 
 
 class WhoOpened(Base):
@@ -276,8 +331,47 @@ class WhoOpened(Base):
         self.assertSilent(self.compact())
         self.log.queued('human', 'hola').tool()
         self.assertHis(self.compact())
+        self.log.between('Va bien: queda una parte.')
+        self.assertRest(self.compact())
+        self.log.compacted('human').tool()
+        self.assertRest(self.compact())
+        self.log.queued('human', '¿y ahora?')
+        self.assertHis(self.compact())
         self.log.said('Bien.')
         self.assertEqual(self.compact(), '')
+
+    def test_a_notice_after_his_answer_asks_for_silence_until_the_closing(self):
+        self.log.his().between('Va bien: queda una parte.').tool()
+        self.assertRest(self.prompt(NOTICE))
+        self.log.queued().result().tool('AskUserQuestion', 'q1').result('q1').tool()    # he answered a dialog
+        self.assertIn('termina de contestarle entero', self.prompt(NOTICE))
+        self.log.between('Hago lo segundo.').tool()
+        self.assertRest(self.prompt(NOTICE))
+        self.log.now = time.time() + 1
+        self.log.said('Queda hecho.')
+        self.assertSilent(self.prompt(NOTICE))
+
+    def test_his_message_just_written_is_owed_even_after_an_older_answer(self):
+        self.log.his().between('Va bien.').tool()
+        self.assertHis(self.prompt('¿Y lo otro?'))
+        self.assertIn('termina de contestarle', self.prompt(NOTICE))
+
+    def test_a_turn_that_ends_without_text_is_over(self):
+        for name, end in {'the app says it': lambda log: log.silent_end(), 'only the hook knows': lambda log: None}.items():
+            log = self.new('silent-' + name[:3])
+            log.opened().tool().result()
+            self.prompt(NOTICE, log)
+            end(log)
+            self.stop(log=log)
+            self.assertSilent(self.prompt(NOTICE, log), name)
+
+    def test_a_turn_sent_back_after_the_stop_goes_on(self):
+        self.log.opened().tool()
+        self.assertSilent(self.prompt(NOTICE))
+        self.stop()
+        self.log.now = time.time() + 1
+        self.log.sent_back()
+        self.assertEqual(self.prompt(NOTICE), '')
 
     def test_who_receives_no_order(self):
         for name, kw in {'subagent': {'agent_id': 'a1'}, 'headless': {'env': {'CLAUDE_CODE_ENTRYPOINT': 'sdk-cli'}},
@@ -285,9 +379,7 @@ class WhoOpened(Base):
             self.assertEqual(self.prompt(NOTICE, **kw), '', name)
         report = 'Another Claude session sent a message:\n<cross-session-message from="local_x">\n{} demo, 10:00'
         self.assertEqual(self.prompt(report.format('[informe de supervisión]')), '')
-        os.makedirs(self.config)
-        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
-            json.dump({'reports': {'marker': '[parte]'}}, fh)
+        self.configure('supervision', {'reports': {'marker': '[parte]'}})
         self.assertEqual(self.prompt(report.format('[parte]')), '')
         self.assertSilent(self.prompt(report.format('[informe de supervisión]')))
         # the marker only counts where the message begins
@@ -301,8 +393,12 @@ class WhoOpened(Base):
         self.assertIn(DUTY, got)
 
     def test_other_events_get_nothing(self):
-        for event in ('Stop', 'PreToolUse', ''):
+        for event in ('Stop', 'SubagentStop', 'PreToolUse', ''):
             self.assertEqual(self.run_raw(json.dumps({'hook_event_name': event, 'prompt': NOTICE})), '')
+
+
+def breaches(**kinds):
+    return dict({name: kinds.get(name, 0) for name in BREACHES}, total=sum(kinds.values()))
 
 
 class Count(Base):
@@ -312,12 +408,13 @@ class Count(Base):
         self.log.his().between('Lo miro.').said('Va bien. Queda una parte. La acabo hoy.')
         got = self.count()
         self.assertEqual((got['visible'], got['one_word'], got['automatic_turns'], got['his_between']), (4, 1, 2, 1))
-        self.assertEqual(got['breaches'], {'between': 2, 'closing': 1, 'long': 0, 'total': 3})
-        self.assertEqual(got['declared'], {'done': 0, 'failure': 0, 'decision': 0, 'total': 0})
+        self.assertEqual(got['breaches'], breaches(between=2, closing=1))
+        self.assertEqual(got['declared'], {'done': 0, 'failure': 0, 'decision': 0, 'correction': 0, 'unmet': 0, 'total': 0})
         self.assertEqual(self.whole['totals'], {'visible': 4, 'declared': 0, 'breaches': 3})
 
     def test_a_declared_text_is_an_exception_wherever_it_is(self):
-        words = {'done': 'Terminado', 'failure': 'Fallo', 'decision': 'Decisión'}
+        words = {'done': 'Terminado', 'failure': 'Fallo', 'decision': 'Decisión', 'correction': 'Corrección',
+                 'unmet': 'Incumplimiento'}
         for kind, word in words.items():
             for form in (f'{word}: ', f'**{word}:** ', f'**{word}**: ', f'{word.lower()}: '):
                 for where in ('between', 'said'):
@@ -329,7 +426,7 @@ class Count(Base):
                             getattr(log, where)(form + ' '.join(['El despliegue 1.2 va así.'] * sentences))
                             got = self.count(session='d')
                             self.assertEqual((got['declared'][kind], got['declared']['total']), (1, 1))
-                            self.assertEqual(got['breaches'], {'between': 0, 'closing': 0, 'long': long, 'total': long})
+                            self.assertEqual(got['breaches'], breaches(long=long))
 
     def test_a_word_in_the_middle_declares_nothing(self):
         self.log.opened().said('He mirado el Fallo: era otro.')
@@ -352,12 +449,90 @@ class Count(Base):
         self.assertEqual(self.count(session='answer')['breaches']['total'], 0)
         log = self.new('other')
         log.opened().said('Hecho.').sent_back().said('Vigilante armado otra vez.')
-        self.assertEqual(self.count(session='other')['breaches'], {'between': 0, 'closing': 1, 'long': 0, 'total': 1})
+        self.assertEqual(self.count(session='other')['breaches'], breaches(closing=1))
 
     def test_texts_after_he_writes_are_not_counted(self):
         self.log.opened().between('Uno dos.').queued('human', 'hola').between('Tres.').said('Cuatro cinco.')
         got = self.count()
         self.assertEqual((got['visible'], got['breaches']['total'], got['his_between']), (1, 1, 1))
+
+    def test_progress_after_his_answer_is_a_breach_and_the_answer_and_the_closing_are_not(self):
+        self.log.his().between('Va bien.').between('Miro el registro.').tool().between('Sigo.').said('Uno dos. Tres. Cuatro.')
+        got = self.count()
+        self.assertEqual((got['breaches'], got['visible'], got['his_between']), (breaches(after_answer=2), 0, 3))
+        for name, again in {'message': lambda log: log.queued('human', 'hola'),
+                            'dialog': lambda log: log.tool('AskUserQuestion', 'q').result('q')}.items():
+            log = self.new(name)
+            log.his().between('Va bien.')
+            again(log)
+            log.between('Hago lo segundo.').compacted('human').between('Sigo.').said('Queda hecho.')
+            self.assertEqual(self.count(session=name)['breaches'], breaches(after_answer=1), name)
+
+    def test_an_answer_of_two_blocks_is_one_answer(self):
+        self.log.his().between('Va bien.', message='a').between('Queda una parte.', message='a').between('Sigo.', message='b')
+        self.assertEqual(self.count()['breaches'], breaches(after_answer=1))
+
+    def test_bad_news_after_the_answer_is_an_exception(self):
+        self.log.his().between('Va bien.').between('Fallo: el pago no entra.').between('Fallo: uno. Dos. Tres.')
+        got = self.count()
+        self.assertEqual((got['breaches'], got['declared']['failure']), (breaches(long=1), 2))
+
+    def test_a_turn_whose_beginning_is_not_known_blames_nothing(self):
+        self.log.between('Uno dos.').between('Tres cuatro.')
+        self.assertEqual(self.count()['breaches'], breaches())
+
+    def test_a_turn_without_any_text_is_not_a_breach(self):
+        self.log.opened().tool().result().silent_end()
+        got = self.count()
+        self.assertEqual((got['automatic_turns'], got['visible'], got['breaches']), (1, 0, breaches()))
+
+    def test_what_the_app_insists_on_is_counted_apart(self):
+        for n, (text, insisted, kinds) in enumerate((
+                ('Visto', 1, {}), ('Nada nuevo por ahora, sigo.', 1, {}), ('Nada nuevo por ahora y sigo mirando.', 0, {'closing': 1}),
+                ('Todo hecho por ahora.', 0, {'closing': 1}), ('Fallo: el pago no entra.', 0, {}))):
+            log = self.new(f'i{n}')
+            log.opened().silent_end().insisted().said(text)
+            log.opened().said('Uno dos.')                       # the permission was for that text only
+            got = self.count(session=f'i{n}')
+            kinds = dict(kinds, closing=kinds.get('closing', 0) + 1)
+            self.assertEqual((got['insisted'], got['breaches']), (insisted, breaches(**kinds)), text)
+
+    def test_one_word_that_claims_an_end_is_not_proven(self):
+        for n, (word, unproven) in enumerate((('Hecho.', 1), ('Terminado', 1), ('Listo.', 1), ('**Solucionado**', 1), ('Visto.', 0),
+                                              ('Nada.', 0))):
+            for opened in ('opened', 'his'):
+                log = self.new(f'w{n}{opened}')
+                getattr(log, opened)().said(word)
+                got = self.count(session=f'w{n}{opened}')
+                self.assertEqual((got['unproven'], got['breaches']['total']), (unproven, 0), (word, opened))
+
+    def test_the_same_exception_twice_is_repeated(self):
+        first = 'Fallo: el pago no entra desde las 10:30, con 3 errores.'
+        cases = {first: 1, first.replace('10:30', '12:45'): 1, 'fallo: El pago no entra desde las 10:30 con 3 errores': 1,
+                 first.replace('3', '4'): 0, first.replace('Fallo', 'Decisión'): 0}
+        for n, (second, repeated) in enumerate(cases.items()):
+            log = self.new(f'r{n}')
+            log.cwd = f'/tmp/none/r{n}'
+            log.opened().said(first)
+            log.opened().said(second)
+            got = self.count(session=f'r{n}')
+            self.assertEqual((got['breaches'], got['declared']['total']), (breaches(repeated=repeated), 2), second)
+        log = self.new('later', time.time() - 90000)
+        log.opened().said(first)
+        log.opened(at=log.now + 86401).said(first)
+        self.assertEqual(self.count('--since', '2d', session='later')['breaches'], breaches())
+
+    def test_the_answer_to_him_may_repeat(self):
+        self.log.opened().said('Fallo: el pago no entra.')
+        self.log.his().between('Fallo: el pago no entra.').said('Fallo: el pago no entra.')
+        self.assertEqual(self.count()['breaches'], breaches())
+
+    def test_how_often_he_asks_for_the_state(self):
+        for text in ('¿Cómo va?', 'como va eso', '¿Has terminado ya?', '¿sigues ahí?', 'Spoken on a voice call: qué tal vamos'):
+            self.log.his(text).said('Bien.')
+        for text in ('Cambia el color.', 'explícame cómo se instala'):
+            self.log.his(text).said('Bien.')
+        self.assertEqual(self.count()['asks_state'], 5)
 
     def test_turns_of_unknown_origin_are_counted_apart(self):
         self.log.said('Uno dos.').opened('sdk', 'haz esto', origin=None).said('Uno dos.')
@@ -472,7 +647,7 @@ class TwoNights(Base):
                 if quiet and not (kind == 'close' and asked):
                     if kind == 'between':
                         continue
-                    text = 'Hecho.'
+                    text = 'Visto.'
                 log.between(text, at) if kind == 'between' else log.said(text, at=at)
                 asked = asked and kind == 'between'
         return self.count(session=name)
@@ -543,6 +718,44 @@ class Consequences(Base):
         self.log.his().said('Bien.')
         self.assertEqual(charged(self.prompt(NOTICE)), 2)
 
+    def test_each_kind_is_named_with_what_was_right(self):
+        self.prompt(NOTICE)
+        for text, parts in {'Fallo: el pago no entra.': (), 'Fallo: el pago no entra. ': ('ya se lo habías dicho',),
+                            'El pago no entra desde ayer.': ('si contaba un fallo', 'solo le faltaba su palabra')}.items():
+            self.log.opened().said(text)
+            got = self.prompt(NOTICE)
+            self.assertEqual(charged(got), 1 if parts else 0, text)
+            for part in parts:
+                self.assertIn(part, got)
+        self.log.his().between('Va bien.').between('Sigo mirando.').said('Queda hecho.')
+        got = self.prompt(NOTICE)
+        self.assertEqual(charged(got), 1)
+        self.assertIn('después de contestarle', got)
+
+    def test_what_another_session_of_the_project_told_is_repeated_too(self):
+        text = 'Fallo: el pago no entra.'
+        logs = {name: self.new(name, time.time() - 3000 + n * 100)
+                for n, name in enumerate(('worker', 'copy', 'supervisor', 'other'))}
+        for name, log in logs.items():
+            log.cwd = self.mkdir('other' if name == 'other' else 'demo')
+        git = os.path.join(logs['worker'].cwd, '.git/worktrees/w')          # `copy` is a worktree of the same project
+        os.makedirs(git)
+        logs['copy'].cwd = self.mkdir('copy')
+        with open(git + '/commondir', 'w') as fh:
+            fh.write('../..')
+        with open(logs['copy'].cwd + '/.git', 'w') as fh:
+            fh.write('gitdir: ' + git)
+        for name, log in logs.items():
+            self.prompt(NOTICE, log)
+            log.opened().said(text)
+            self.stop(text, log)
+        got = {name: self.count(session=name)['breaches']['repeated'] for name in logs}
+        self.assertEqual(got, {'worker': 0, 'copy': 1, 'supervisor': 1, 'other': 0})
+        self.assertEqual(charged(self.prompt(NOTICE, logs['copy'])), 1)
+        self.assertEqual(self.errors(), '')
+        for row in self.rows('told.jsonl'):
+            self.assertNotIn('pago', json.dumps(row))                       # digests, never the words
+
     def test_what_came_before_the_first_run_is_not_charged(self):
         self.breach()
         self.assertEqual(charged(self.prompt(NOTICE)), 0)
@@ -600,6 +813,114 @@ class Consequences(Base):
         with open(self.log.path, 'wb') as fh:
             fh.write(whole)
         self.assertEqual(charged(self.prompt(NOTICE)), 1)
+
+
+class Record(Base):
+    """Every breach is written down when its turn ends, whoever made it and whether another turn comes or not."""
+
+    def test_a_breach_is_recorded_by_the_stop_and_only_once(self):
+        self.prompt(NOTICE)
+        self.log.opened().between('Uno dos.').said('Tres cuatro.')
+        self.stop('Tres cuatro.')
+        row, = self.rows()
+        self.assertEqual({k: row[k] for k in ('session', 'cwd', 'role', 'notices_24h') + BREACHES},
+                         dict({k: 0 for k in BREACHES}, session='s1', cwd=self.tmp, role='free', notices_24h=0, between=1, closing=1))
+        self.assertLess(abs(time.time() - row['at']), 60)
+        self.stop('Tres cuatro.')
+        self.assertEqual(charged(self.prompt(NOTICE)), 2)               # told as well, and not written again
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_a_breach_that_no_stop_saw_is_recorded_at_the_next_turn_of_any_kind(self):
+        for n, text in enumerate((NOTICE, 'hola')):
+            log = self.new(f'n{n}')
+            self.prompt(NOTICE, log)
+            log.opened().said('Tres cuatro.')
+            self.prompt(text, log)
+            self.assertEqual([r['session'] for r in self.rows()][n:], [f'n{n}'])
+
+    def test_a_closing_that_reaches_the_transcript_late_is_waited_for(self):
+        self.prompt(NOTICE)
+        self.log.opened()
+        writer = threading.Timer(0.3, lambda: self.log.said('Tres cuatro.'))
+        writer.start()
+        self.stop('Tres cuatro.')
+        writer.join()
+        self.assertEqual(len(self.rows()), 1)
+        began = time.monotonic()                                          # one that never comes does not hold the turn
+        self.stop('Otra cosa.')
+        self.assertLess(time.monotonic() - began, 2)
+
+    def test_each_kind_has_its_field(self):
+        self.prompt(NOTICE)
+        self.log.opened().said('Fallo: uno. Dos. Tres.')
+        self.log.opened().said('Fallo: el pago no entra.')
+        self.log.opened().said('Fallo: el pago no entra.')
+        self.log.his().between('Va bien.').between('Sigo.').said('Queda hecho.')
+        self.stop('Queda hecho.')
+        row, = self.rows()
+        self.assertEqual({k: row[k] for k in BREACHES},
+                         dict({k: 0 for k in BREACHES}, long=1, repeated=1, after_answer=1))
+
+    def test_a_clean_turn_leaves_nothing_and_a_subagent_neither(self):
+        self.prompt(NOTICE)
+        self.log.opened().said('Visto.')
+        self.stop('Visto.')
+        self.log.opened().said('Uno dos.')
+        self.stop('Uno dos.', agent_id='a1')
+        self.assertEqual(self.rows(), [])
+
+    def test_a_silent_failure_is_not_taken_from_a_turn_still_being_written(self):
+        self.prompt(NOTICE)
+        self.log.opened(text=FAILED)
+        writer = threading.Timer(0.3, lambda: self.log.said('Fallo: el pago no entra.'))
+        writer.start()
+        self.stop('Fallo: el pago no entra.')
+        writer.join()
+        self.assertNotIn('tarea fallida', self.prompt(NOTICE))
+
+
+class WhereItActs(Base):
+    """The hook ships still: it acts in the projects the configuration names. The count works everywhere."""
+
+    def try_in(self, cwd):
+        self.log.cwd = cwd
+        self.log.his().said('Bien.').opened().said('Uno dos.')
+        got = [self.prompt(NOTICE), self.prompt('hola')]
+        self.log.opened().said('Uno dos.')
+        self.stop('Uno dos.')
+        self.log.opened().tool()
+        return got + [self.compact(cwd=cwd)]
+
+    def test_only_in_the_projects_that_are_named(self):
+        demo, other = self.mkdir('demo'), self.mkdir('other')
+        os.makedirs(demo + '/.git')
+        os.makedirs(demo + '/src')
+        for projects, cwd, acts in (((), demo, False), ((other,), demo, False), ((demo,), demo, True),
+                                    ((demo,), demo + '/src', True), ((demo + '/',), demo, True), (('*',), other, True)):
+            shutil.rmtree(self.state, True)
+            self.settings(projects)
+            self.log = self.new('s1')
+            os.truncate(self.log.path, 0)
+            got = self.try_in(cwd)
+            self.assertEqual([bool(text) for text in got], [acts] * 3, (projects, cwd))
+            self.assertEqual(len(self.rows()), int(acts), (projects, cwd))
+            self.assertEqual(self.count()['breaches']['closing'], 2)
+            self.assertEqual(self.errors(), '')
+
+    def test_as_it_ships_it_is_still(self):
+        shipped = json.loads((REPO_ROOT / 'global/config/quiet-turns.json').read_text())
+        self.assertEqual((shipped['projects'], shipped['notices']), ([], False))
+        os.remove(os.path.join(self.config, 'quiet-turns.json'))
+        self.assertEqual(self.try_in(self.tmp), ['', '', ''])
+        self.assertEqual(self.errors(), '')
+
+    def test_a_list_that_cannot_be_read_names_no_project_and_is_an_error(self):
+        for bad in ('{broken', '[]', '{"projects": "*"}', '{"projects": [3]}'):
+            shutil.rmtree(self.state, True)
+            self.configure('quiet-turns', bad)
+            self.assertEqual(self.try_in(self.tmp), ['', '', ''], bad)
+            self.assertEqual(len(self.errors().splitlines()), 1, bad)       # once, not at every turn
+            self.assertIn('quiet-turns', self.errors())
 
 
 class Failures(Base):
@@ -683,6 +1004,9 @@ class Fast(Base):
             got = self.prompt(text)
             self.assertLess(time.monotonic() - began, 2)
             self.assertTrue(got)
+        began = time.monotonic()
+        self.stop('Hecho.')
+        self.assertLess(time.monotonic() - began, 2)
         self.assertEqual(self.errors(), '')
 
     def test_the_opener_beyond_the_tail_is_unknown(self):
@@ -700,6 +1024,7 @@ class Supervision(SkillsBase):
 
     def setUp(self):
         super().setUp()
+        self.write(os.path.join(self.config, 'quiet-turns.json'), {'projects': ['*']})
         folder = os.path.join(self.home, '.claude/projects/-demo')
         self.logs = {name: Transcript(os.path.join(folder, name + '.jsonl')) for name in ('cli-a', 'cli-sup', 'cli-f')}
         self.session('cli-f', 'local_f', self.elsewhere)
@@ -745,7 +1070,7 @@ class Supervision(SkillsBase):
                              env=self.env, check=True).stdout
         self.assertEqual({s['session']: s['notices_24h'] for s in json.loads(out)['sessions']}, {'cli-sup': 3, 'cli-f': 3})
 
-    def test_every_notice_leaves_a_record_that_others_can_read(self):
+    def test_every_breach_leaves_a_record_that_others_can_read(self):
         for session in ('cli-a', 'cli-sup', 'cli-f'):
             self.ask(session)
             self.breach(session)
@@ -753,7 +1078,7 @@ class Supervision(SkillsBase):
         with open(path) as fh:
             rows = [json.loads(line) for line in fh]
         self.assertEqual([(r['session'], r['role'], r['notices_24h']) for r in rows],
-                         [('cli-a', 'supervised', 1), ('cli-sup', 'owner', 1), ('cli-f', 'free', 1)])
+                         [('cli-a', 'supervised', 0), ('cli-sup', 'owner', 0), ('cli-f', 'free', 0)])
         self.assertEqual({k: rows[1][k] for k in ('between', 'closing', 'long', 'cwd')},
                          {'between': 0, 'closing': 1, 'long': 0, 'cwd': self.repo})
         self.assertLess(abs(time.time() - rows[1]['at']), 60)
@@ -767,7 +1092,7 @@ class Supervision(SkillsBase):
         with open(path) as fh:
             lines = fh.read().splitlines()
         self.assertEqual(len(lines), 1000)
-        self.assertEqual(json.loads(lines[-1])['notices_24h'], 2)
+        self.assertEqual(json.loads(lines[-1])['notices_24h'], 1)
 
     def test_the_supervisor_hears_of_the_errors_once(self):
         self.ask('cli-sup')
@@ -784,7 +1109,7 @@ class Supervision(SkillsBase):
         os.makedirs(lone + '/hooks')
         os.makedirs(lone + '/scripts/lib')
         sh.copy(HOOK, lone + '/hooks')
-        for name in ('quiet_turns.py', 'toolkit_config.py'):
+        for name in ('quiet_turns.py', 'toolkit_config.py', 'claims.py', 'project_override.py'):
             sh.copy(str(REPO_ROOT / 'global/scripts/lib' / name), lone + '/scripts/lib')
         payload = {'hook_event_name': 'UserPromptSubmit', 'session_id': 'cli-a', 'cwd': self.repo, 'prompt': NOTICE,
                    'transcript_path': self.logs['cli-a'].path}
@@ -801,7 +1126,7 @@ class Installed(unittest.TestCase):
             hooks = json.load(fh)
         ours = {event: [e.get('matcher') for e in entries for h in e['hooks'] if 'hooks/quiet-turns' in h['command']]
                 for event, entries in hooks.items()}
-        self.assertEqual({k: v for k, v in ours.items() if v}, {'UserPromptSubmit': [None], 'SessionStart': ['compact']})
+        self.assertEqual({k: v for k, v in ours.items() if v}, {'UserPromptSubmit': [None], 'SessionStart': ['compact'], 'Stop': [None]})
 
     def test_it_knows_every_opener_the_supervision_knows(self):
         code = ('import json, quiet_turns as q; from supervisor import human_turns as h; '

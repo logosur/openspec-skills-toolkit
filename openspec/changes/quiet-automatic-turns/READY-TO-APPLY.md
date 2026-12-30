@@ -3,7 +3,8 @@
 Verdict: **READY TO APPLY**
 
 > **Date:** 2026-12-30. It says that the spec can be implemented, not that anything is accepted. An independent reader found
-> what `GAPS.md` lists from G-18 on, and checked how each was closed. The result has its own independent check, task 16.
+> what `GAPS.md` lists from G-18 on; the author closed those rows and **the reader has not confirmed it yet** (`NEXT.md`). The
+> result has its own independent check, task 16.
 
 ## Order
 
