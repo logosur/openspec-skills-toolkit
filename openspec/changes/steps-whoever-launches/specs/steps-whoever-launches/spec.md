@@ -95,8 +95,10 @@ includes a branch with neither a change nor a vote for a small fix, and a change
 - **THEN** its missing steps do not stop it
 
 ### Requirement: SW6 Nothing is loosened for the sessions of a supervisor
-The verdict for a session that a supervisor opened, and for its subagents, SHALL stay the same in every case.
+This change SHALL free no session that a supervisor opened, and none of its subagents, of a step it owes today. Who says
+that a piece is a small fix is changed by `feature-or-fix-by-vote`, not here.
 
 #### Scenario: The tests that exist
 - **WHEN** the tests of `supervised-session-roles` run
-- **THEN** all pass unchanged but the one that asserted the exemption
+- **THEN** what was held is still held; the ones that change are the one that asserted the exemption, and those where a
+  session or a supervisor gave support alone, that now need a vote

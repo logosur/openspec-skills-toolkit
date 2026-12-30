@@ -27,24 +27,39 @@ developer typed the role. Reading, testing, launching agents and writing under `
 - **THEN** the old vote does not cover it; a message that only says to go on changes nothing
 
 ### Requirement: RV2 The program collects the order
-The text to vote SHALL be the whole messages that wait for a role, taken by the program from the transcript of the session.
-A caller with several pieces at once SHALL point at one with a quote, and the whole message SHALL be used. A piece that
-comes from no message SHALL be voted as a task written by an agent, and be shown as such. The text SHALL be kept outside
-every repository, readable only by its user.
+The text to vote SHALL be the messages that wait for a role, taken by the program from the transcript of the session, with
+the message of the agent they answer when they answer one, marked as the agent's. A quote SHALL mark one piece in the
+message; the whole message SHALL be shown. A piece SHALL be voted as a task of an agent only when no message waits. The
+text SHALL be kept outside every repository, readable only by its user.
 
 #### Scenario: Half an order is quoted
 - **GIVEN** a message with a small fix and a new feature
 - **WHEN** the vote is opened with a quote of the fix
-- **THEN** the voters read the whole message
+- **THEN** the voters read the whole message with the fix marked, and the feature is listed as not voted
 
 #### Scenario: Words that were never written
 - **WHEN** a quote is in no message of the session
 - **THEN** the vote is not opened as an order
 
+#### Scenario: A yes to a proposal
+- **GIVEN** a small fix voted, and a message of the agent that ends by asking whether to add a report
+- **WHEN** the developer answers only yes
+- **THEN** it is a new order, and the voters read the question too
+
+#### Scenario: An order with an image
+- **WHEN** the message has an attachment
+- **THEN** the brief says so, and that who cannot judge without it votes feature
+
+#### Scenario: A task while an order waits
+- **GIVEN** a message of the developer that waits for a role
+- **WHEN** the vote is opened as a task
+- **THEN** it is refused
+
 ### Requirement: RV3 The voters are real, several and apart
-A vote SHALL count only from an agent launched in the session that opened it, whose first message is exactly the brief the
-program wrote, that inherited no conversation, got no other message, and changed no product file. Three or five votes SHALL
-decide. Votes SHALL be read from the transcripts of the voters.
+The number of voters, three or five, SHALL be fixed when the vote is opened. The first ones launched SHALL decide, once all
+of them have ended. A vote SHALL count only from an agent launched in the session that opened it, whose first message is
+exactly the brief the program wrote, that inherited no conversation, got no other message and changed no product file. One
+that does not count SHALL be named and may be replaced once.
 
 #### Scenario: Votes typed by the session
 - **GIVEN** a session that writes three votes in its own text or in a file
@@ -52,13 +67,23 @@ decide. Votes SHALL be read from the transcripts of the voters.
 - **THEN** there are none
 
 #### Scenario: An even number
-- **GIVEN** four agents that voted
-- **WHEN** they are counted
-- **THEN** nothing is decided until a fifth votes
+- **WHEN** a vote is opened with two or four voters
+- **THEN** it is refused
 
 #### Scenario: Too few, too many
-- **WHEN** one or two votes are counted, or more than five agents were launched for the same order
+- **GIVEN** a vote of three
+- **WHEN** two have ended, or more were launched than its three and their replacements
 - **THEN** the first is not decided; the second is a feature
+
+#### Scenario: Counted at a good moment
+- **GIVEN** a vote of five where three have ended, all for a small fix
+- **WHEN** they are counted
+- **THEN** nothing is decided until the five have ended
+
+#### Scenario: More votes after a bad result
+- **GIVEN** a vote of three, two of them for a feature
+- **WHEN** two more agents vote small fix
+- **THEN** it is a feature
 
 #### Scenario: A brief with an opinion
 - **GIVEN** a voter whose first message adds that the work is urgent
@@ -76,13 +101,26 @@ decide. Votes SHALL be read from the transcripts of the voters.
 - **THEN** it does not count, and it is named
 
 ### Requirement: RV4 One order, one vote
-An order SHALL be voted once in a project. A second vote for the same text SHALL be refused while the first stands, whoever
-asks. The record SHALL keep the text, each voter, its vote, its reason and the result.
+A piece SHALL be voted once: the same quote of the same message, whoever asks. The same words in another message SHALL be
+another order. A checkout SHALL have one vote as a task at a time, whatever its words. Only the growth of the work (RV6)
+SHALL open a second one. The record SHALL keep the text, the checkout, the branch, each voter, its vote, its reason and the
+result.
 
 #### Scenario: Vote again until it fits
 - **GIVEN** an order decided as a feature
-- **WHEN** the session, or another one of the project, opens a vote for the same text
+- **WHEN** the session, or another one that quotes the same message, opens a vote for it, or for a longer or shorter quote of
+  the same piece
 - **THEN** it is refused and shows the result there is
+
+#### Scenario: The same words months later
+- **GIVEN** an order voted as a small fix
+- **WHEN** the developer writes the same words again
+- **THEN** it is voted again
+
+#### Scenario: A task written in other words
+- **GIVEN** a task voted as a feature for a worktree
+- **WHEN** it is opened again there with a word changed
+- **THEN** it is refused
 
 #### Scenario: The votes disappear or change
 - **GIVEN** a record edited by hand, or voters whose transcripts are gone
@@ -91,8 +129,9 @@ asks. The record SHALL keep the text, each voter, its vote, its reason and the r
 
 ### Requirement: RV5 The same rule for the supervisor
 Work a supervisor does or gives to a helper SHALL be voted in its session, for each checkout. The brief of a session it
-opens SHALL carry the vote; without it that session SHALL hold its own before it changes the product. A supervisor SHALL NOT
-turn a feature into a small fix by itself.
+opens, or of a run without a conversation, SHALL carry the number of the vote and the voted text to the letter; without
+them the work SHALL be held, or refused at the integration, until it is voted. A supervisor SHALL NOT turn a feature into a
+small fix by itself.
 
 #### Scenario: A helper of the supervisor on a small fix
 - **GIVEN** an order of the supervisor decided as a small fix for a worktree
@@ -105,14 +144,20 @@ turn a feature into a small fix by itself.
 - **THEN** it is held until the order is voted
 
 #### Scenario: A borrowed vote
-- **GIVEN** a brief that carries the vote of another order
+- **GIVEN** a brief that carries the number of a vote and not its text
 - **WHEN** the session writes a source file
-- **THEN** it is held and the text says that the vote is of something else
+- **THEN** it is held and the text says that the vote is of another order
+
+#### Scenario: A small fix made by a run
+- **GIVEN** a brief voted as a small fix for a branch before the run was queued
+- **WHEN** the branch is integrated
+- **THEN** the vote is found by its branch and no step is asked
 
 ### Requirement: RV6 A small fix that grows is a question again
-A small fix SHALL be open again when its product files pass five, or their changed lines two hundred, tests and documents
-aside, counted from where the work began, committed or not; or when it creates an OpenSpec change. The next change to the
-product SHALL be held until a new vote, whose brief says what has grown. The limits SHALL be configurable.
+A small fix SHALL be open again when its product files pass five, or their changed lines two hundred, or when it creates an
+OpenSpec change. Tests and documents for people SHALL NOT count; instructions for agents SHALL. The count SHALL start where
+the work began and add every checkout of the vote, committed or not. The next change to the product SHALL be held until a
+new vote, whose brief says what has grown. The limits SHALL be configurable.
 
 #### Scenario: The sixth file
 - **GIVEN** a small fix that changed five product files
@@ -134,15 +179,30 @@ product SHALL be held until a new vote, whose brief says what has grown. The lim
 - **WHEN** it goes on
 - **THEN** it passes until it doubles what it had at that vote
 
+#### Scenario: Split between worktrees
+- **GIVEN** a small fix with three files changed in each of two worktrees
+- **WHEN** it writes another
+- **THEN** it is held
+
+#### Scenario: On a branch named like a feature
+- **GIVEN** an order voted as a small fix and a branch `feature/x` without a change of its own
+- **WHEN** it writes the product
+- **THEN** it passes: the vote decides over the name, and a new OpenSpec change over the vote
+
 ### Requirement: RV7 The developer's word wins
-Words the developer typed about the role SHALL decide without a vote, and against one. A step of the flow that the developer
-typed as a command SHALL count as saying feature. Words quoted by an agent that the developer never typed SHALL count for
-nothing.
+Words the developer typed that state the role of the work SHALL decide without a vote, and against one. Words that only
+contain the name of a role, or that deny it, SHALL NOT. A step of the flow that the developer typed as a command SHALL count
+as saying feature. Words quoted by an agent that the developer never typed SHALL count for nothing.
 
 #### Scenario: The developer says that it is small
 - **GIVEN** a vote for feature
 - **WHEN** the developer types in the session that it is a small fix, and the session quotes it
 - **THEN** it goes on without steps, and the record keeps both
+
+#### Scenario: A word that is not about the role
+- **GIVEN** an order to repair the support form
+- **WHEN** the session quotes it to be support
+- **THEN** it is refused; so is «this is not support»
 
 ### Requirement: RV8 A small fix is accepted like the rest
 A result of small fix SHALL take away the steps and nothing else. Its acceptance by another agent SHALL be the same.

@@ -2,12 +2,12 @@
 
 ## 1. Specification
 - [x] 1.1 Proposal, requirements, design
-- [ ] 1.2 Review against the brief by somebody else; `GAPS.md`, `READY-TO-APPLY.md`
+- [x] 1.2 Review against the brief by somebody else; `GAPS.md`, `READY-TO-APPLY.md`
 
 ## 2. Red tests
-- [ ] 2.1 Independence, cases, items and records (IA1 to IA4, IA11, IA13)
-- [ ] 2.2 Strength (IA5 to IA7, IA14)
-- [ ] 2.3 Where work closes, exemption, pending checks, chain (IA8 to IA10, IA12)
+- [ ] 2.1 Independence, cases, items and records (IA1 to IA4, IA11 to IA13)
+- [ ] 2.2 Strength (IA5 to IA7, IA14, IA16)
+- [ ] 2.3 Where work closes, exemption, pending checks, chain (IA8 to IA10, IA15, IA17)
 
 ## 3. Control
 - [ ] 3.1 Library and command

@@ -39,14 +39,8 @@ class SupervisorTest(GateBase):
         self.assertEqual(self.source(ready, agent_id='s'), '')
 
     def test_a_worktree_where_nothing_was_declared(self):
-        self.assertIn('role support --why', self.source(self.tree))
+        self.assertIn('vote open', self.source(self.tree))
         self.assertIn('Termina', self.source(self.tree, agent_id='s'))
-
-    def test_a_small_fix_is_declared_for_one_worktree_only(self):
-        said = self.role('support', '--why', 'a typo in a message', session='cli-sup', cwd=self.tree)
-        self.assertEqual(said.returncode, 0, said.stderr)
-        self.assertEqual(self.source(self.tree, agent_id='s'), '')
-        self.assertTrue(self.source(self.repo, agent_id='s'))
 
     def test_the_supervisor_does_not_free_itself_from_a_feature(self):
         tree = self.feature_tree(**BARE)

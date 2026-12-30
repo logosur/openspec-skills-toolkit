@@ -40,7 +40,7 @@ after the accepted commit existed, it is not a fork, nobody else wrote to it, an
 #### Scenario: An acceptor is stopped and another launched
 - **GIVEN** an acceptor that registered its cases and gave no verdict, and a second one that accepts
 - **WHEN** the record is shown
-- **THEN** it names both, with the cases of the first
+- **THEN** it names both, also when the first had registered nothing, because its brief shows it
 
 #### Scenario: Nobody can be found as the author
 - **GIVEN** a commit that no transcript of the machine shows being made
@@ -108,6 +108,11 @@ be computed from the lines and never be declared.
 - **GIVEN** a change that only edits instructions
 - **WHEN** its only evidence is that the text says it
 - **THEN** the item is not met; it can be used by an agent, or stay pending with a deadline
+
+#### Scenario: Documentation for people
+- **GIVEN** an item that asks to explain something in a document for people
+- **WHEN** the acceptor follows its steps, or compares what it says with what the product answers
+- **THEN** that is its evidence, and the first figure is «not applicable» for that item only
 
 ### Requirement: IA4 The record belongs to one commit
 A record SHALL be bound to a full commit. A later commit SHALL not be covered by it, except one that only does the
@@ -185,7 +190,7 @@ SHALL be listed with a reason and answered by the acceptor.
 - **THEN** its lines count as run and its faults as noticed
 
 #### Scenario: An item without a test
-- **GIVEN** an item met by real use for which no test is named
+- **GIVEN** an item that changes executable lines, met by real use, for which no test is named
 - **WHEN** the verdict is recorded
 - **THEN** the first figure is below 100 % and the piece is rejected
 
@@ -276,6 +281,11 @@ and say why. Movements that could not be read before SHALL be found after and ra
 - **WHEN** the supervisor's heartbeat or the pending work is listed
 - **THEN** the change is still open, for lack of an acceptance
 
+#### Scenario: Published to avoid the check
+- **GIVEN** commits made on this machine, merged and pushed by a program that could not be read
+- **WHEN** the integration branches are looked at
+- **THEN** they are still pending an acceptance, although they are published
+
 ### Requirement: IA9 The exemption is narrow and counted
 A trivial change SHALL be exempt only by a recorded declaration with a reason, for few lines, in files that are neither
 code, configuration, tests nor instructions for agents, outside an OpenSpec change, and a limited number of times a week.
@@ -331,6 +341,11 @@ agent, and the record, the brief and the listings SHALL say so.
 - **GIVEN** a piece that already has an order of his on record
 - **WHEN** it is asked for again as a task
 - **THEN** it is refused
+
+#### Scenario: The order that was voted
+- **GIVEN** a piece with a vote on a message of his, and two later messages of his about it
+- **WHEN** the acceptance is asked for, as an order or as a task
+- **THEN** the acceptor receives the three messages, and «as a task» is refused
 
 ### Requirement: IA12 Every level has somebody who checks it
 Each level SHALL answer to another one: the order to the supervisor, the supervisor's split to the acceptor through the

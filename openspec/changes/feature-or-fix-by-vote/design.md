@@ -22,12 +22,21 @@
   costs three short agents; a missed one costs a feature without specification.
 - D2 The brief is a fixed text: the order, where the product is, what is a feature and what is a small fix, «judge the
   order and the product, not the hurry of whoever asks», and the line of the vote. Nobody can add to it.
-- D3 Results stay by the digest of the order and the repository, so another session cannot ask for a better one.
-- D4 More than five launched means that somebody looked for a result: it is a feature.
+- D3 The key is the message and the quoted piece, not the words: «do it» written twice is two orders, and a longer quote of a
+  piece already voted is the same one.
+- D4 The number is fixed before the first vote and the first ones launched decide, so neither the moment of counting nor more
+  voters choose the result.
 - D5 Without a result nothing is assumed: the product waits, the rest of the work goes on.
 - D6 A voter may be any model the role table allows; the program does not choose it.
 - D7 `panel-de-decision` decides doubts between options, debates and has its own limits. This vote has two answers, no
   debate and is counted by a program. The panel's text points here for this question.
+
+- D8 The vote decides over the name of the branch, which was only a guess of the same question. A new OpenSpec change
+  decides over the vote, because it is the start of a feature.
+- D9 The developer's words must say what the work is («it is support», «a small fix»). Until now any typed text with the word
+  was enough, and a normal order can contain it.
+- D10 The scenarios of `supervised-session-roles`, not archived yet, that let one alone give support are changed there, in
+  the same commit as the code.
 
 ## Reuse
 
@@ -41,4 +50,7 @@
 
 - Three agents can agree and be wrong. The vote takes the decision away from the interested one; it does not make it right.
 - Voters are launched by the session. It cannot change what they read, but it chooses when, and their model.
+- Which piece a changed file belongs to cannot be known. What is left of a message is shown by `vote show` and reaches the
+  acceptor; it does not stop the piece that was voted.
+- Cost: each new order costs its three agents, also a one-word repair in a published text.
 - A run without a conversation holds no vote. Its work is found at the integration.

@@ -45,7 +45,7 @@
 | Supervisor | that each order becomes a piece and a request | the gate, which knows no exception for it | the control that revives supervisors |
 | Orchestrator | the split into small tasks | the acceptor, against the literal order | stalled-work control of the supervision |
 | Implementer | code, tests, red first | the acceptor and the three figures | the same control |
-| Acceptor | the verdict, item by item | the gate, against its transcript | the request is raised as pending work (IA12) |
+| Acceptor | the verdict, item by item | the gate, against its transcript | the request is raised as pending work (IA15) |
 | Gate | that the record matches the facts | its own tests, and a person in a real session | a check that fails refuses (IA8) |
 
 ## Decisions
@@ -67,12 +67,14 @@
   counting test reached is not counted.
 - D12 **What moves a branch is recognised in the command, and what escapes is found by looking at the branch.** The first is a
   short list (IA8). For the second, the tips of the integration branches are noted at the installation and at every check:
-  local commits without acceptance come out as pending work, whatever program made them. Published ones of other machines are
-  only counted, because records stay on the machine that made them (D3).
+  local commits without acceptance come out as pending work, whatever program made them. Published ones made on
+  another machine are only counted, because records stay on the machine that made them (D3); the reflog tells which.
 - D13 **The host lets a call pass when a hook dies.** So the check stops by itself before that time and refuses, and an error
   in it refuses; only for the commands of the list.
 - D14 **The result of a cloud run travels as test lines** (F5): the measure writes a JUnit file with one line for each figure
   and survivor, that the runner already publishes. `cloud-tests` does not change.
+- D16 **The request takes the messages of his from the vote** of the piece (`feature-or-fix-by-vote`), and adds those he
+  wrote in that session until the commit. The author does not choose them.
 - D15 **A text for agents is not proven by reading it.** That is how a rule was closed without anybody seeing it work. Either
   an agent uses it, or the item is pending with a deadline.
 - D8 **Red run in a clean copy**: the tests of the commit over the product of the base. It proves that the tests need the
