@@ -1,6 +1,6 @@
 # Tasks — supervision-structure
 
-- [ ] 1. Structure check with its baseline, in the validator, with the deliberate violations as tests.
+- [x] 1. Structure check with its baseline, in the validator, with the deliberate violations as tests.
 - [ ] 2. Pins of `wait` at the command line, green on the code before the change.
 - [ ] 3. `detectors.py`, `told.py`, `WATCHFAIL`: isolation, and told after printed.
 - [ ] 4. Conditions already true at the start, with their repetition; self-test, signal table and behaviour contracts.

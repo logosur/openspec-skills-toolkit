@@ -66,6 +66,7 @@
     "run": "python3 -m unittest {tests}",
     "always": [
       "python3 -m unittest scripts/test_validate_toolkit.py",
+      "python3 -m unittest scripts/toolkit/tests/test_structure_check.py",
       "python3 scripts/validate-toolkit.py",
       "python3 -m unittest scripts/test_privacy_check.py",
       "python3 scripts/privacy-check.py",

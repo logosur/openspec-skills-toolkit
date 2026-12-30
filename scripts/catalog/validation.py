@@ -10,6 +10,7 @@ from .model import GLOBAL_DIR, TREES, Finding, Report
 from .parity import Parity
 from .routing import Routing
 from .scheduled import ScheduledTasks
+from .structure import Structure
 
 
 class Validator:
@@ -45,6 +46,7 @@ class Validator:
         content.check_agnostic(rules)
         content.check_inline_code()
         ScheduledTasks(report).check_scheduled_task_approval()
+        Structure(report).check()
 
         severity_rank = {'ERROR': 0, 'WARN': 1}
         return sorted(set(report.findings), key=lambda f: (severity_rank[f.severity], f.path, f.rule, f.message))

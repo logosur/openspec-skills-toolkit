@@ -7,7 +7,8 @@ scripts/catalog-exceptions.yaml and the routing contract for model-invocable
 skill descriptions, and the `catalog-agnostic` rule (no project-owned stack, path, port or
 command in the catalog, patterns in scripts/agnostic-patterns.yaml) and the `inline-code` rule (no `code` span left
 open in a line of the catalog) and the `scheduled-task-approval` rule (no scheduled task of global/ tells the model to
-call a tool that asks the developer for approval, list in scripts/approval-tools.yaml). Prints one line per finding
+call a tool that asks the developer for approval, list in scripts/approval-tools.yaml) and the `structure` rule (the
+supervision code may only get simpler than scripts/structure-baseline.json). Prints one line per finding
 plus a summary line, and exits 1
 when there is at least one ERROR (warnings never change the exit code).
 
