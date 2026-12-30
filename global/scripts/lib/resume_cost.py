@@ -64,6 +64,7 @@ DEFAULTS = {
     # The «Pasarlas a Sonnet» path of the dialog (D5). It stays off until task 0.1 settles how a session that resumes
     # on another model behaves: off, the dialog offers approve and deny only and `answer --sonnet` is refused.
     'sonnet_path': False,
+    'fresh_context_tokens': 0,   # Desktop handoff, disabled by default
     'required_sonnet': '',   # optional minimum installed Sonnet id for costly, approved wakes
     # What the app's own closing stopped resumes without his answer when it was in use this many minutes before (0: off)
     'app_close_grace_min': 0,
@@ -451,16 +452,23 @@ def fmt_pct(value):
 
 # ---------------------------------------------------------------- the estimate
 
+def needs_fresh(tokens, cfg):
+    threshold = cfg.get('fresh_context_tokens', 0)
+    return cfg.get('enabled') and threshold > 0 and (tokens or 0) >= threshold
+
+
+def sonnet_version(model):
+    match = re.fullmatch(r'claude-sonnet-([0-9]{1,3})-([0-9]{1,3})', model or '')
+    return tuple(map(int, match.groups())) if match else ()
+
+
 def latest_sonnet(floor, observed):
     """Highest numbered first-party Sonnet observed here, never a downgrade to a more recent old-model call."""
     if not floor:
         return None
-    def version(model):
-        match = re.fullmatch(r'claude-sonnet-([0-9]{1,3})-([0-9]{1,3})', model or '')
-        return tuple(map(int, match.groups())) if match else ()
-    if not version(floor):
+    if not sonnet_version(floor):
         return ''  # misconfigured: refuse to wake on an arbitrary model
-    return max({*observed(), floor}, key=version)
+    return max({*observed(), floor}, key=sonnet_version)
 
 
 def confirmed_model(target, required):

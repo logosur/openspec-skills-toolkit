@@ -65,6 +65,29 @@ class Templates(unittest.TestCase):
             services.render('claude-rc.service.in', {})
 
 
+def start_limit_s(template: str) -> int:
+    """TimeoutStartSec of a rendered unit template, in seconds; 0 when it has none."""
+    text = services.render(template, {'CLAUDE_DIR': '%h/.claude', 'CLOUD_TESTS_SWEEP': '', 'MEMORY_SAMPLE': ''}
+                           if template.startswith('supervisor') else {'CLAUDE_DIR': '%h/.claude'})
+    found = re.search(r'(?m)^TimeoutStartSec=(\d+)(s|min)$', text)
+    return int(found.group(1)) * (60 if found.group(2) == 'min' else 1) if found else 0
+
+
+class StartLimits(unittest.TestCase):
+    """A oneshot has no start timeout by default: a hung pass keeps the unit active and its timer starts no other. The
+    limit applies to each ExecStart on its own, and must leave room for the slowest honest one."""
+
+    def test_the_watchdog_pass_has_a_limit_above_its_longest_single_wait(self):
+        limit = start_limit_s('supervisor-watchdog.service.in')
+        self.assertGreater(limit, 120 * 2)          # the nudge alone may take its own 120 s
+        self.assertLessEqual(limit, 15 * 60)        # a hung pass is over soon after the next one was due
+
+    def test_the_routines_tick_has_a_limit_above_its_own_waits(self):
+        limit = start_limit_s('claude-routines.service.in')
+        self.assertGreater(limit, (60 + 10 + 10) * 2)      # auth status, network probe, notification
+        self.assertLessEqual(limit, 10 * 60)
+
+
 class Write(ServicesBase):
     def test_without_an_install_it_stops_with_exit_2(self):
         code, out = self.svc()
