@@ -76,7 +76,7 @@ class NightTest(ReplayBase):
 
     def test_a_supervisor_that_approves_the_queue_is_told_again(self):
         def approves(w, battery, lines):
-            w.act('battery', 'other-work', 'la sesión sigue con la documentación mientras espera el turno', '--until', '60')
+            w.act('battery', 'other-work', 'la sesión sigue con la documentación mientras espera el turno', '--until', w.case_time(80))
         out = self.replay(lambda w: night(w, approves, 90))
         self.assertGreaterEqual(len([m for m in out['supervisor'] if m <= 60]), 3, out['supervisor'])
         self.assertEqual(out['owner'], [60])

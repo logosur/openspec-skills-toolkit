@@ -5,6 +5,7 @@ It knows nothing about how the code decides. A test says what happens at each mi
 result is the timeline of who was told what. Each world runs in its own forked process, so a scenario is plain Python
 and the library is loaded fresh with the paths of that world."""
 import contextlib
+import fcntl
 import io
 import json
 import multiprocessing
@@ -123,6 +124,7 @@ class Work:
         self.link(self.inner)
         self.world.queue[self.name] = {'pid': self.inner, 'position': position, 'label': self.name, 'project': 'demo',
                                        'cwd': self.world.case.repo_dir, 'queued': self.world.iso(), 'pool': 'heavy'}
+        self.world.case.add_proc(7, 1, ['node', 'render.js'], age=3 * 3600)
         self.world.holder = holder or {'pid': 7, 'label': 'long render', 'project': 'other', 'cwd': '/elsewhere',
                                        'started_ts': self.world.now - 3 * 3600, 'mode': 'run'}
         return self
@@ -212,7 +214,20 @@ class World:
         self.lib_cli, self.reviews, self.providers = cli, reviews, providers
         providers.heavy_job_state = self.heavy
         providers.notify = lambda title, text: self.log.append((self.minute, 'owner', f'{title}: {text}')) or True
+        self.watcher(True)
         self.project = {'key': case.key, 'checkout': case.repo_dir, 'name': 'demo'}
+
+    def watcher(self, alive):
+        """The background watcher of the session holds the lock of its file while it lives."""
+        path = os.path.join(self.case.env['SUPERVISOR_LOCK_HOME'], 'reviews', 'cli-a.watch')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if alive:
+            self.held = open(path, 'w')
+            fcntl.flock(self.held, fcntl.LOCK_EX)
+        else:
+            self.held.close()
+            os.utime(path, (self.now, self.now))
+        self.child_awake = alive
 
     # ------------------------------------------------------------ the clock and the processes
 
@@ -222,6 +237,19 @@ class World:
 
     def iso(self, at=None):
         return time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(at or self.now))
+
+    def case_time(self, minute):
+        """The minute of the simulation as the clock on the wall says it."""
+        return time.strftime('%H:%M', time.localtime(self.start + minute * 60))
+
+    def reparent(self, pid, parent):
+        path = os.path.join(self.case.proc, str(pid), 'stat')
+        with open(path) as fh:
+            head, tail = fh.read().rsplit(') ', 1)
+        fields = tail.split()
+        fields[1] = str(parent)
+        with open(path, 'w') as fh:
+            fh.write(f'{head}) {" ".join(fields)}\n')
 
     def pid(self):
         self.pids += 1
