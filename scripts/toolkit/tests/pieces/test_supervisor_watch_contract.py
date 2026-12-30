@@ -1,0 +1,397 @@
+"""What `supervisor-lock wait` and `wait-closer` promise at the command line: the lines, their order, the exit code and
+the journal.
+
+Every test runs the real command in its own process over a throwaway home, and nothing here looks inside `watch.py`, so
+the watcher can be taken apart under these tests. `WatchBase` is the world they share: app records, CLI records and
+transcripts written to files, and stand-ins for the optional commands.
+"""
+import glob
+import json
+import os
+import re
+import socket
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+
+from scripts.toolkit.tests.pieces import test_supervisor_lock as tsl
+
+STRONG_MACHINE = {'TOOLKIT_MACHINE_RAM_GIB': '64', 'TOOLKIT_MACHINE_THREADS': '32'}   # closing sessions are on
+HANDING_BACK = 'Ficha lista.\n\nCuando me confirmes sigo con el resto.'
+
+
+def stamp(ago):
+    return datetime.fromtimestamp(time.time() - ago, tz=timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
+
+
+def moment(record):
+    return datetime.strptime(record['timestamp'], '%Y-%m-%dT%H:%M:%S.%fZ').replace(tzinfo=timezone.utc).timestamp()
+
+
+def message(kind, ago, content, **extra):
+    return dict({'type': kind, 'timestamp': stamp(ago), 'message': {'role': kind, 'content': content}}, **extra)
+
+
+def said(ago, text='Trabajando.', **extra):
+    return message('assistant', ago, [{'type': 'text', 'text': text}], **extra)
+
+
+def typed(ago, text='sigue'):
+    return message('user', ago, text, origin={'kind': 'human'})
+
+
+def called(ago, name='Bash', call='t'):
+    return message('assistant', ago, [{'type': 'tool_use', 'name': name, 'id': call}])
+
+
+def answered(ago, call='t'):
+    return message('user', ago, [{'type': 'tool_result', 'tool_use_id': call}])
+
+
+def limit_cut(ago):
+    return said(ago, 'usage limit reached', isApiErrorMessage=True, error='rate_limit')
+
+
+class WatchBase(tsl.TitlesBase):
+    """A supervised project in files. `self.watch()` runs the watcher of the supervisor `local_sup`."""
+
+    def setUp(self):
+        super().setUp()
+        self.cli_dir, self.transcripts = self.mkdir('cli'), self.mkdir('transcripts')
+        self.heavy_text = os.path.join(self.tmp, 'heavy.txt')
+        open(self.heavy_text, 'w').close()
+        self.env.update(
+            STRONG_MACHINE, SUPERVISOR_SESSIONS_DIR=self.cli_dir, SUPERVISOR_PROJECTS_DIR=self.transcripts,
+            SUPERVISOR_CLOUD_TESTS='', SUPERVISOR_API_HOST='127.0.0.1', SUPERVISOR_API_PORT=self.listening_port(),
+            SUPERVISOR_API_PROBE_GAP_S='0.05', SUPERVISOR_HEAVY_JOB=self.command('heavy', f'cat {self.heavy_text}'),
+            SUPERVISOR_HANDOFF_GUARD=self.command(
+                'handoff', 'grep -q "me confirmes" && printf "handoff\\tCuando me confirmes\\n" && exit 0; exit 1'))
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            json.dump({'titles_sync': False}, fh)
+        self.state = os.path.join(self.home, '.claude', 'supervisor')
+        self.cli_process = subprocess.Popen(['sleep', '600'])   # the CLI of every session: alive and with nothing below it
+        self.addCleanup(self.cli_process.wait)
+        self.addCleanup(self.cli_process.kill)
+
+    def command(self, name, body):
+        path = os.path.join(self.tmp, 'fake-' + name)
+        with open(path, 'w') as fh:
+            fh.write(f'#!/bin/sh\n{body}\n')
+        os.chmod(path, 0o755)
+        return path
+
+    def listening_port(self):
+        """A local port that accepts: what the probe of the API finds, never the real one."""
+        listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        listener.bind(('127.0.0.1', 0))
+        listener.listen(16)
+        self.addCleanup(listener.close)
+
+        def drain():
+            while True:
+                try:
+                    listener.accept()[0].close()
+                except OSError:
+                    return
+        threading.Thread(target=drain, daemon=True).start()
+        return str(listener.getsockname()[1])
+
+    def session(self, sid, records=None, status='idle', age=None, live=True, **app):
+        """A session of the project: its app record, its CLI record (when `live`) and its transcript, `age` s old (the
+        age of its newest record by default)."""
+        quiet_since = moment(records[-1]) if records else time.time()
+        fields = dict({'permissionMode': 'bypassPermissions', 'completedTurns': 1,
+                       'lastActivityAt': int(quiet_since * 1000)}, **app)
+        self.record(sid, sid, **fields)
+        path = os.path.join(self.cli_dir, sid + '.json')
+        if live:
+            with open(path, 'w') as fh:
+                json.dump({'pid': self.cli_process.pid, 'cwd': self.repo_dir, 'hostSessionId': sid, 'sessionId': 'cli-' + sid,
+                           'name': sid, 'status': status}, fh)
+        elif os.path.exists(path):
+            os.remove(path)
+        if records is not None:
+            self.transcript(self.folder(sid) + '.jsonl', records, age)
+
+    def folder(self, sid):
+        return os.path.join(self.transcripts, re.sub(r'[^A-Za-z0-9-]', '-', self.repo_dir), 'cli-' + sid)
+
+    def subagent(self, sid, name, records, age=None):
+        self.transcript(os.path.join(self.folder(sid), 'subagents', name + '.jsonl'), records, age)
+
+    def transcript(self, path, records, age=None):
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as fh:
+            fh.writelines(json.dumps(r) + '\n' for r in records)
+        when = moment(records[-1]) if age is None else time.time() - age
+        os.utime(path, (when, when))
+
+    def forget(self, sid):
+        for path in glob.glob(os.path.join(self.app, '*', '*', sid + '.json')) + [os.path.join(self.cli_dir, sid + '.json')]:
+            if os.path.exists(path):
+                os.remove(path)
+
+    def start_wait(self, *extra, owner='local_sup', guard=False, timeout='1.5', hold=False):
+        """The watcher, started; with `hold` it takes its first look and polls nothing until `self.release()`."""
+        ready, self.held = os.path.join(self.tmp, 'ready'), os.path.join(self.tmp, 'hold')
+        for path in (ready, self.held):
+            if os.path.exists(path):
+                os.remove(path)
+        env = dict(self.env, SUPERVISOR_WAIT_READY=ready)
+        if hold:
+            open(self.held, 'w').close()
+            env['SUPERVISOR_WAIT_HOLD'] = self.held
+        args = ['wait', '--dir', self.repo_dir, '--interval', '0.2', '--timeout', timeout, '--all-idle-after', '0',
+                *(['--owner', owner] if owner else []), *(['--guard'] if guard else []), *extra]
+        proc = subprocess.Popen([sys.executable, tsl.ENTRY, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, env=env, cwd=self.tmp)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        limit = time.monotonic() + 40
+        while hold and not os.path.exists(ready) and proc.poll() is None and time.monotonic() < limit:
+            time.sleep(0.02)
+        return proc
+
+    def release(self):
+        os.remove(self.held)
+
+    def lines_of(self, proc, code=0):
+        out, err = proc.communicate(timeout=60)
+        self.assertEqual(proc.returncode, code, err)
+        return out.splitlines()
+
+    def watch(self, *extra, during=None, timeout=None, **how):
+        """The lines of one wait. `during()` changes the world after its first look and before its first poll."""
+        proc = self.start_wait(*extra, hold=during is not None, timeout=timeout or ('20' if during else '1.5'), **how)
+        if during:
+            during()
+            self.release()
+        return self.lines_of(proc)
+
+    def journal(self):
+        path = glob.glob(os.path.join(self.state, 'wakes', '*.jsonl'))
+        if not path:
+            return []
+        with open(path[0]) as fh:
+            return [json.loads(line) for line in fh]
+
+
+class ChangesTest(WatchBase):
+    """What happened to a session between the first look and a poll."""
+
+    def test_every_change_of_one_poll_comes_in_one_wake_in_a_fixed_order(self):
+        for name in ('crash', 'died', 'gone', 'person', 'state', 'still', 'turn'):
+            self.session('local_' + name)
+
+        def change():
+            self.session('local_crash', queryCrashes=[{'at': 1}])
+            self.session('local_died', live=False)
+            self.forget('local_gone')
+            self.session('local_new')
+            self.session('local_other')
+            self.session('local_person', interruptedAwaitingPerson=True)
+            self.session('local_state', status='busy')
+            self.session('local_turn', completedTurns=3)
+        self.assertEqual(self.watch('--exclude', 'local_other', owner=None, during=change), [
+            'NEW local_new', 'CRASH local_crash 0->1', 'GONE local_died', 'GONE local_gone', 'AWAITING local_person',
+            'STATUS local_state idle->busy', 'TURN local_turn 1->3'])
+
+    def test_a_guard_leaves_out_turns_and_states(self):
+        self.session('local_a')
+        self.assertEqual(self.watch(owner=None, guard=True, timeout='2', during=lambda: self.session(
+            'local_a', status='busy', completedTurns=4)), ['TIMEOUT 2s'])
+
+        def change():
+            self.session('local_a', completedTurns=9)
+            self.session('local_b')
+        self.assertEqual(self.watch(owner=None, guard=True, during=change), ['NEW local_b'])
+
+    def test_a_branch_that_moves_is_named(self):
+        git = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t']
+        subprocess.run([*git, 'branch', 'work'], cwd=self.repo_dir, check=True, env=self.env)
+
+        def move():
+            subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'x'], cwd=self.repo_dir, check=True, env=self.env)
+            subprocess.run([*git, 'branch', '-f', 'work'], cwd=self.repo_dir, check=True, env=self.env)
+        got = self.watch('--refs', 'work', owner=None, during=move)
+        self.assertEqual(len(got), 1)
+        self.assertRegex(got[0], r'^REF work [0-9a-f]{8}->[0-9a-f]{8}$')
+
+    def test_nothing_happens(self):
+        self.session('local_a')
+        self.assertEqual(self.watch(owner=None), ['TIMEOUT 1.5s'])
+
+    def test_a_folder_that_is_no_repository_is_refused(self):
+        r = self.run_cli('wait', '--dir', self.mkdir('plain'), '--timeout', '1')
+        self.assertEqual((r.returncode, r.stdout), (2, ''))
+        self.assertIn('NOT A GIT REPOSITORY', r.stderr)
+
+
+class ConditionsTest(WatchBase):
+    """A condition that begins while the watcher waits, for each of them."""
+
+    def one(self, pattern, during, *extra, **how):
+        got = self.watch(*extra, during=during, **how)
+        self.assertEqual(len(got), 1, got)
+        self.assertRegex(got[0], pattern)
+
+    def test_a_dialog_nobody_answers(self):
+        self.session('local_a', [typed(900), said(800)])
+        self.session('local_b', [typed(900), said(800)])
+
+        def ask():
+            self.session('local_a', [typed(900), called(300, 'AskUserQuestion')])
+            self.session('local_b', [typed(30), called(20, 'AskUserQuestion')])   # the developer is there
+        self.one(r'^WAITING local_a AskUserQuestion \d+s$', ask, '--waiting-after', '10', '--away-after', '600', owner=None)
+
+    def test_a_model_that_never_answers_a_result(self):
+        for name in ('local_a', 'local_b'):
+            self.session(name, [said(900)], status='busy')
+
+        def stall():
+            self.session('local_a', [called(900), answered(800)], status='busy')
+            self.session('local_b', [called(900), answered(800)], status='busy')
+            self.subagent('local_b', 'agent-1', [said(1)])   # its helper is alive
+        self.one(r'^MODELSTALL local_a \d+s$', stall, owner=None)
+
+    def test_a_mode_that_stops_at_every_permission(self):
+        self.session('local_a')
+        self.session('local_b')
+
+        def change():
+            self.session('local_a', permissionMode='acceptEdits')
+            self.session('local_b', permissionMode='plan')
+        self.one(r'^MODE local_a acceptEdits$', change, owner=None)
+
+    def test_work_handed_back_in_prose(self):
+        self.session('local_a', [typed(900), said(800)])
+        self.one(r'^HANDOFF local_a «Cuando me confirmes»$',
+                 lambda: self.session('local_a', [typed(900), said(5, HANDING_BACK)]), '--away-after', '600', owner=None)
+
+    def test_a_session_that_stopped_is_idle_only_on_guard(self):
+        self.session('local_a', [typed(900), said(5)])
+        stop = lambda: self.session('local_a', [typed(900), said(700)])   # noqa: E731
+        self.one(r'^IDLE local_a \d+s$', stop, '--away-after', '600', owner=None, guard=True)
+        self.session('local_a', [typed(900), said(5)])
+        self.assertEqual(self.watch('--away-after', '600', owner=None, during=stop, timeout='2'), ['TIMEOUT 2s'])
+
+    def test_a_busy_session_that_writes_nothing(self):
+        self.session('local_a', [said(1)], status='busy')
+        self.one(r'^HUNG local_a idle_s=\d+$', lambda: self.session('local_a', [said(1300)], status='busy'), owner=None)
+
+    def test_a_helper_of_the_supervisor_that_goes_quiet_in_the_middle(self):
+        self.take_lock()
+        self.session('local_sup', [said(10)])
+        self.subagent('local_sup', 'agent-1', [said(2000)])
+        self.one(r'^SUBAGENT_SILENT agent-1\.jsonl \d+s$',
+                 lambda: self.subagent('local_sup', 'agent-1', [called(2000)]))
+
+    def test_a_silent_session_is_told_once_also_when_it_was_silent_before(self):
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            json.dump({'titles_sync': False, 'nowake_min': 10}, fh)
+        self.session('local_a', [typed(1000), said(900)])
+        got = self.watch(owner=None)
+        self.assertEqual(len(got), 1, got)
+        self.assertRegex(got[0], r'^NOWAKE local_a \d+s$')
+        self.assertEqual(self.watch(owner=None), ['TIMEOUT 1.5s'])
+
+    def test_a_quiet_project_is_told_once_per_threshold(self):
+        self.session('local_a', [said(1)])
+        got = self.watch('--all-idle-after', '1', owner=None, timeout='8')
+        self.assertRegex('|'.join(got), r'^ALLIDLE \d+s$')
+        self.session('local_a', [said(1)], status='busy')
+        self.assertEqual(self.watch('--all-idle-after', '1', owner=None, timeout='2'), ['TIMEOUT 2s'])
+
+
+class OwnerTest(WatchBase):
+    """What only the watcher of the supervisor says."""
+
+    def setUp(self):
+        super().setUp()
+        self.take_lock()
+        self.session('local_sup', [said(10)])
+
+    def guard(self, *extra, **how):
+        return self.watch('--exclude', 'local_box', *extra, guard=True, **how)
+
+    def test_sessions_cut_by_the_limit_before_the_wait_are_told_once_and_only_with_usage(self):
+        self.session('local_a', [typed(900), limit_cut(300)])
+        self.session('local_b', [typed(900), limit_cut(300)])
+        self.env['SUPERVISOR_USAGE'] = 'no'
+        self.assertEqual(self.guard(), ['TIMEOUT 1.5s'])
+        self.env['SUPERVISOR_USAGE'] = 'yes'
+        self.assertEqual([line.split(' ')[:2] for line in self.guard()], [['CUT', 'local_a'], ['CUT', 'local_b']])
+        self.assertEqual(self.guard(), ['TIMEOUT 1.5s'])
+
+    def test_a_session_that_said_it_can_be_closed_is_told_once(self):
+        self.session('local_a', [typed(900), called(100), answered(90), said(60, 'Sí, puedes cerrar.')])
+        self.assertEqual(self.watch('--exclude', 'local_box'), ['CLOSABLE local_a cierre-ok'])
+        self.assertEqual(self.watch('--exclude', 'local_box'), ['TIMEOUT 1.5s'])
+
+    def test_a_session_that_becomes_finished_wakes_a_guard_only(self):
+        old = {'updatedAt': int((time.time() - 3 * 3600) * 1000)}
+        records = [typed(4 * 3600), said(3 * 3600)]
+        self.session('local_a', records, status='busy')
+        finish = lambda: self.session('local_a', records, **old)   # noqa: E731
+        self.assertIn('CLOSABLE local_a 3.0 h', self.guard('--hung-after', '99999', '--away-after', '0', during=finish))
+        self.session('local_a', records, status='busy')
+        got = self.watch('--exclude', 'local_box', '--hung-after', '99999', '--away-after', '0', during=finish, timeout='2')
+        self.assertFalse([line for line in got if line.startswith('CLOSABLE')], got)
+
+    def test_documented_work_wakes_a_guard_once(self):
+        change = self.mkdir('demo/openspec/changes/next-thing')
+        with open(os.path.join(change, 'tasks.md'), 'w') as fh:
+            fh.write('# Tasks\n\n- [ ] 1. First thing to do\n')
+        got = self.guard()
+        self.assertEqual(len(got), 1, got)
+        self.assertRegex(got[0], r'^BACKLOG \S*next-thing open=1 «')
+        self.assertEqual(self.guard(), ['TIMEOUT 1.5s'])
+
+    def test_a_big_registry_is_a_last_line_of_advice(self):
+        registry = os.path.join(self.tmp, 'SUPERVISOR-demo.md')
+        with open(registry, 'w') as fh:
+            fh.write('x' * 500)
+        self.run_cli('release', '--dir', self.repo_dir, '--session', 'local_sup')
+        self.take_lock('--registry', registry)
+        got = self.guard('--registry-max', '100')
+        self.assertEqual((got[0], len(got)), ('TIMEOUT 1.5s', 2))
+        self.assertTrue(got[1].startswith(f'REGISTRY_BIG {registry} 500 '), got)
+
+    def test_the_journal_keeps_the_lines_of_each_wake(self):
+        self.guard()
+        self.session('local_a')
+        self.guard(during=lambda: self.session('local_b'))
+        self.assertEqual([(r['owner'], r['events']) for r in self.journal()],
+                         [('local_sup', ['TIMEOUT 1.5s']), ('local_sup', ['NEW local_b'])])
+
+
+class CloserTest(WatchBase):
+    """`wait-closer`, the watcher of the closing session."""
+
+    def wait_closer(self, session='local_closer', **env):
+        r = self.run_cli('wait-closer', '--dir', self.repo_dir, '--session', session, '--timeout', '1', '--interval', '1',
+                         env=env)
+        return r.returncode, r.stdout.splitlines(), r.stderr
+
+    def test_without_a_supervisor_there_is_nothing_to_wait_for(self):
+        code, lines, _ = self.wait_closer()
+        self.assertEqual((code, len(lines)), (0, 1))
+        self.assertTrue(lines[0].startswith('NO LOCK'), lines)
+
+    def test_only_the_registered_one_waits_and_only_where_there_are_closing_sessions(self):
+        self.take_lock()
+        code, lines, err = self.wait_closer('local_somebody')
+        self.assertEqual((code, lines), (5, []))
+        self.assertIn('NOT CLOSER', err)
+        code, lines, _ = self.wait_closer(TOOLKIT_MACHINE_RAM_GIB='8')
+        self.assertEqual(code, 0)
+        self.assertTrue(lines[0].startswith('CLOSER OFF '), lines)
+
+    def test_a_finished_session_is_told_once(self):
+        self.take_lock()
+        self.session('local_a', [typed(4 * 3600), said(3 * 3600)], lastActivityAt=int((time.time() - 3 * 3600) * 1000))
+        code, lines, _ = self.wait_closer()
+        self.assertEqual((code, len(lines)), (0, 1), lines)
+        self.assertRegex(lines[0], r'^CLOSABLE local_a \S+ 3\.0 h \| local_a$')
+        self.assertEqual(self.wait_closer()[:2], (0, ['TIMEOUT 1s']))
