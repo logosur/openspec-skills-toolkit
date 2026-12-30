@@ -7,7 +7,7 @@ import re
 import shlex
 import statistics
 
-from .. import projects, settings, stalls, waits
+from .. import human_turns, projects, settings, stalls, transcripts, waits
 
 KEPT = 10                       # ends and durations kept for each goal
 DURATIONS_S = 30 * 86400
@@ -19,6 +19,8 @@ REDIRECT = re.compile(r'(?:\d|&)?>{1,2}\s*(?:&\d|[^\s;&|]+)')
 FILTER = re.compile(r'\|\s*(?:tail|head|tee|grep|cat|sed|awk|sort|uniq|wc)\b[^|;&]*')
 IDENTIFIER = re.compile(r'^(?:\d+[smhd]?|[0-9a-f]{7,}|[0-9a-f]{8}(?:-[0-9a-f]{4,})+)$', re.I)
 CD = re.compile(r'\s*cd\s+("[^"]*"|\'[^\']*\'|[^\s;&|]+)\s*(?:&&|;|\n)')
+KILLED = stalls.QUEUE_EXITS + (124,)
+NOTICE_BYTES = 4 << 20
 _KEYS = {}
 
 
@@ -73,7 +75,7 @@ def goal_of(task):
     command without what changes from one try to the next (R1b)."""
     if task['type'] == 'agent':
         return f'{worktree(task["cwd"])} agent {alike(task["title"])}'
-    command = task['command']
+    command = task.get('work') or task['command']
     wait = waits.parse_wait(command)
     targets = sorted(wait['jobs'] + wait['runs']) if wait else []
     return f'{worktree(task["cwd"], command)} {"wait " + " ".join(targets) if targets else plain(command)}'
@@ -122,10 +124,47 @@ def close(found, how, session, now, by='', reason=''):
 
 
 def finished(found, seconds, session, now):
-    """A try that ended by itself: the clock starts again."""
+    """A try that ended by itself: the clock starts again. `seconds` is None when it did not end well."""
     found.update(cuts=[], clock={})
-    found['durations'] = (found['durations'] + [seconds])[-KEPT:]
+    if seconds is not None:
+        found['durations'] = (found['durations'] + [seconds])[-KEPT:]
     close(found, 'result', session, now)
+
+
+def ended(found, rec, end, cause, code, now):
+    """Record how a try ended. A result starts the clock again. A cut is kept, and is a case when its review was owed,
+    when the process of its session took it (a service excepted) or when it is the third one (R7b, R7c, R15)."""
+    if cause == 'result':
+        finished(found, (rec.get('tested') or end - rec['start']) if code == 0 else None, rec['session'], now)
+        return
+    env = cause == 'environment'
+    cut(found, rec['start'], end, rec.get('tested') or 0, rec['session'], env)
+    if found['clock'].get('due') or env and not rec.get('service') or too_many(found):
+        found['case'] = {'id': rec['id'], 'type': rec['type'], 'title': rec['title'], 'session': rec['session'],
+                         'at': end, 'env': env}
+
+
+def notice(paths, task_id):
+    """(exit code, status, time) of the notice the CLI wrote when a background task ended, or None."""
+    wanted = f'<task-id>{task_id}</task-id>'.encode()
+    for path in filter(os.path.isfile, paths):
+        read = 0
+        for line in human_turns.iter_lines_reverse(path):
+            read += len(line)
+            if read > NOTICE_BYTES:
+                break
+            if wanted in line:
+                code, status = re.search(rb'exit code (\d+)', line), re.search(rb'<status>(\w+)</status>', line)
+                return (int(code[1]) if code else None, status[1].decode() if status else '',
+                        transcripts._line_ts(line))
+    return None
+
+
+def was_killed(code, status):
+    """True when the notice says the work was stopped and gave no answer of its own."""
+    if status in ('killed', 'stopped'):
+        return True
+    return status == 'failed' if code is None else code in KILLED or code >= 128
 
 
 def usual(found):
