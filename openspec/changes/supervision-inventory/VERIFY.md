@@ -3,91 +3,90 @@
 > **Date:** 2026-12-30. Plan written before the code; "Result" is filled with what was run.
 
 Tests in `scripts/toolkit/tests/pieces/`: `sources` = `test_inventory_sources`, `rules` = `test_inventory_rules`, `pass` =
-`test_inventory_pass`, `wiring` = `test_inventory_wiring`. Every scenario of the specification has a row here; the last table
-says which.
+`test_inventory_pass`, `wiring` = `test_inventory_wiring`. One row for each scenario of the specification, which has its GIVEN, WHEN and
+THEN; each test names its row.
+
+| Id | Requirement: scenario | Proof | Result |
+|----|-----------------------|-------|--------|
+| V-01 | Every session, helper and background process is a row: one of each | sources | open |
+| V-02 | Every session, helper and background process is a row: A project without a supervisor | sources | open |
+| V-03 | Every session, helper and background process is a row: A helper that has been silent for many hours | sources | open |
+| V-04 | Every session, helper and background process is a row: cut while the machine was off | sources | open |
+| V-05 | Every session, helper and background process is a row: A process whose folder is gone | sources | open |
+| V-06 | What is left out is counted: processes of the desktop | sources | open |
+| V-07 | What is left out is counted: A program nobody foresaw | sources | open |
+| V-08 | A helper that ended has not necessarily delivered: cut by an error of the api | sources, rules | open |
+| V-09 | A helper that ended has not necessarily delivered: it talks about an error | sources, rules | open |
+| V-10 | A helper that ended has not necessarily delivered: it ended waiting | sources, rules | open |
+| V-11 | What cannot be read is an alarm and not a death: A source hangs or fails | pass | open |
+| V-12 | What cannot be read is an alarm and not a death: one transcript that cannot be read | pass | open |
+| V-13 | What cannot be read is an alarm and not a death: the list of processes comes empty | pass | open |
+| V-14 | What is unknown is an alarm: A new type of source | rules, pass | open |
+| V-15 | What is unknown is an alarm: A limit raised until nothing is late | rules, pass | open |
+| V-16 | The owner is who launched it: the one that launched it is gone | rules, sources | open |
+| V-17 | The owner is who launched it: A leftover where somebody works | rules, sources | open |
+| V-18 | The owner is who launched it: the supervisor is relayed | rules, sources | open |
+| V-19 | What the owner of the machine started by hand is theirs: A server in a terminal and an editor from the menu | sources, rules | open |
+| V-20 | Progress is measured on the thing itself: A session that repeats itself | sources, rules | open |
+| V-21 | Progress is measured on the thing itself: A loop with new text | sources, rules | open |
+| V-22 | Progress is measured on the thing itself: busy for ever | sources, rules | open |
+| V-23 | Progress is measured on the thing itself: reading, and long work | sources, rules | open |
+| V-24 | What is said is never progress: A false answer | rules, sources | open |
+| V-25 | What is said is never progress: the watcher keeps the lock | rules, sources | open |
+| V-26 | What is said is never progress: A helper works and its session does not | rules, sources | open |
+| V-27 | Everything at work has a deadline: A hung session | rules, sources | open |
+| V-28 | Everything at work has a deadline: A legitimate long test beside a hung one | rules, sources | open |
+| V-29 | Everything at work has a deadline: called a test | rules, sources | open |
+| V-30 | Everything at work has a deadline: an approval nobody sees | rules, sources | open |
+| V-31 | Everything at work has a deadline: cut in the middle | rules, sources | open |
+| V-32 | A supervisor at rest has a live watcher: its watcher died | rules, sources | open |
+| V-33 | A supervisor at rest has a live watcher: on guard for hours | rules, sources | open |
+| V-34 | A wait comes from a closed list and has an end: waiting for a long test | rules, sources | open |
+| V-35 | A wait comes from a closed list and has an end: what it waits for hangs | rules, sources | open |
+| V-36 | A wait comes from a closed list and has an end: waiting for something that ended | rules, sources | open |
+| V-37 | A wait comes from a closed list and has an end: the usage limit | rules, sources | open |
+| V-38 | A wait comes from a closed list and has an end: A question to the owner | rules, sources | open |
+| V-39 | Many at once are one alarm: the provider does not answer | rules, pass | open |
+| V-40 | Many at once are one alarm: two of six | rules, pass | open |
+| V-41 | An alarm climbs until somebody can act: A hung session of a supervised project | wiring, pass | open |
+| V-42 | An alarm climbs until somebody can act: many rows | wiring, pass | open |
+| V-43 | An alarm climbs until somebody can act: the supervisor is in the middle of a turn | wiring, pass | open |
+| V-44 | An alarm climbs until somebody can act: nobody solves it, or nobody is there | wiring, pass | open |
+| V-45 | An alarm climbs until somebody can act: the notice cannot be shown | wiring, pass | open |
+| V-46 | Nobody is told twice for one thing: the review did its work | rules | open |
+| V-47 | Nobody is told twice for one thing: the review failed | rules | open |
+| V-48 | Nobody is told twice for one thing: its session hangs too | rules | open |
+| V-49 | Coming back is not being late: eight hours asleep | pass | open |
+| V-50 | The pass survives: it hangs | pass, wiring | open |
+| V-51 | The pass survives: the timer died and the watchers hide it | pass, wiring | open |
+| V-52 | The pass survives: A slow pass that lost its turn | pass, wiring | open |
+| V-53 | The pass survives: the memory is damaged | pass, wiring | open |
+| V-54 | The first notice does not wait for the timer: due between two passes | wiring | open |
+| V-55 | The first notice does not wait for the timer: it advanced in between | wiring | open |
+| V-56 | It only looks, and it is cheap: everything in alarm | pass, sources | open |
+| V-57 | It only looks, and it is cheap: A secret in a command | pass, sources | open |
+| V-58 | It starts in shadow and by project: measuring the noise | wiring, pass | open |
+| V-59 | It starts in shadow and by project: one project first | wiring, pass | open |
+| V-60 | It starts in shadow and by project: the owner opened it and left | wiring, pass | open |
+| V-61 | The listing answers what is going on: A surprise question | wiring | open |
+| V-62 | The listing answers what is going on: A hung supervisor | wiring | open |
+| V-63 | One place decides each thing: somebody mixes them later | rules | open |
+
+Beyond the scenarios:
 
 | Id | GIVEN / WHEN / THEN | Proof | Result |
 |----|---------------------|-------|--------|
-| V-01 | one planted thing of each kind / a pass / its row, with project, parent and owner | sources | open |
-| V-02 | a helper silent 15 hours; cut before three days off; a removed folder; only a session in the environment / a pass / rows | sources | open |
-| V-03 | a corrupt record among good ones; an old list of the cloud; `/proc` unreadable / a pass / alarm, the rest listed | sources | open |
-| V-04 | orders untaken, halfway, without verdict, late, of an archived session; a damaged ledger / a pass / each reason | sources, rules | open |
-| V-05 | a token among the arguments of a process / a pass / in no file | sources | open |
-| V-06 | launcher alive, gone, unknown; a relay; the folder of a working session; a terminal / the owner / as the specification | rules | open |
-| V-07 | same orders; new text without product; the same file rewritten; long work that advances; only reading / limits / as said | rules, sources | open |
-| V-08 | false answers, a watcher that polls, a helper that works for a hung session / the deadline / in alarm | rules, sources | open |
-| V-09 | each wait of the list, before and past its end; one that is not in it; a cycle; the limit with and without its time | rules | open |
-| V-10 | every kind and state of the table: a limit; a hole, zero or a word / `unknown-kind` | rules | open |
-| V-11 | a test of 50 minutes that works, next to a hung one / every pass / only the second in alarm | pass | open |
-| V-12 | a container used, forgotten, or of a silent session / a pass / as said | sources, rules | open |
-| V-13 | cut and launched again every 13 minutes; ended by itself and launched again / the total / inherited, new | rules, pass | open |
-| V-14 | each combination of session, supervisor, waking task alive, in alarm or absent, at each step / the party of D8 | rules | open |
-| V-15 | a dialog with and without supervisor, and of the supervisor / its limit / its party | rules | open |
-| V-16 | eight that die at once, seven that come back; two of six / a pass / one alarm, one missing; two alarms | rules, pass | open |
-| V-17 | a kind nobody knows, added only to the list of sources / a pass / `unknown-kind` | pass | open |
-| V-18 | a source that raises, hangs, answers rubbish, disappears, never was / a pass / as said | pass | open |
-| V-19 | one thing that never ends being measured, one that breaks a rule, 18 good / two passes / 18 and two `unread` | pass | open |
-| V-20 | a relay, a restart, a late pass, a sleep / an alarm / same age | pass | open |
-| V-21 | stopped before anybody was told; launched again; ended by itself; false replacement; account refused / as said | pass, wiring | open |
-| V-22 | the third time, with the same name and with others / the supervisor at once, with the three | pass | open |
-| V-23 | everything in alarm / ten passes / no process, container, session or queue touched | pass | open |
-| V-24 | a `standing` of the owner and one of a project; shadow; 49 hours; one project `on`; a signal on its date in each / as said | pass, wiring | open |
-| V-25 | the file missing, old, or of a failed pass; the timer dead without supervisor; the task dead; a vacant post / told | wiring | open |
-| V-26 | a deadline between two passes; one that advanced; ten watchers; one that hangs with the lock / one pass, told or not | wiring | open |
-| V-27 | 30 rows; nothing new; already true at the start / the watcher polls / one signal, silence, told | wiring | open |
-| V-28 | a cap reached by the waking task; three days without acknowledging; one by an agent; one by the owner / the notices / `brake` to the owner, repeated, refused, quiet 24 h | wiring | open |
-| V-29 | the watcher polls and its supervisor is hung, or at rest / the lock / held, with its last step; not given away | wiring | open |
-| V-30 | the listing, `--json`, `--would`, `--hung`; the order that ends each kind / as said, nothing changed; paused, fallback, driven | wiring | open |
-| V-31 | a pass over a real machine / within its time, every alarm explained | live, read only | open |
-| V-32 | 48 hours in shadow / the four conditions of D11, judged by another | live | open |
-| V-33 | a hung thing of each kind planted, a supervisor among them, `on` / nobody helps / told at the time of D8 | live, by `supervision-drill` | open |
-| V-34 | the direction of the imports; one reader of each limit | rules | open |
-| V-35 | `skill-lint`, `validate-toolkit`, `privacy-check`, `behavior_check` | commands | open |
-| V-36 | full suite in the cloud | the supervisor | open |
-
-## Requirements and their proof
-
-| Requirement | Proof |
-|---|---|
-| Everything live or owed is a row | V-01, V-02 |
-| What is owed has the clock of its facts | V-04 |
-| What is left out is counted | V-01, V-02 |
-| Only the owner exempts | V-24, V-30 |
-| A source that fails is an alarm | V-03, V-18 |
-| A look that fails says nothing about the thing | V-19 |
-| Many deaths at once are one alarm | V-16 |
-| What is unknown is an alarm | V-10, V-17 |
-| The owner is who launched it | V-06 |
-| What the owner of the machine started by hand is not a leftover | V-06 |
-| A vacant post is an alarm | V-25, V-06 |
-| Progress is measured on the thing itself | V-07, V-11 |
-| What is said is never progress | V-08, V-29 |
-| What stays up by design is judged by its use | V-12 |
-| Every row can reach an alarm | V-10, V-11, V-15 |
-| A new try keeps the age of the work | V-13, V-20 |
-| A wait comes from a closed list and has an end | V-09 |
-| A watcher is watched | V-08, V-10, V-25 |
-| One signal climbs with the age of the alarm | V-14, V-27 |
-| The owner is told until they acknowledge it | V-28 |
-| A brake that trips is an alarm | V-22, V-28 |
-| The waking task looks with fresh eyes, and little | V-14, V-30 |
-| A hung supervisor leaves what its recovery needs | V-30, V-33 |
-| Every alarm reaches somebody who can act | V-14, V-15, V-28 |
-| The first notice does not wait for the timer | V-26 |
-| The notice says how to end it | V-30 |
-| What does not come from a deadline waits one pass | V-19, V-20 |
-| Nobody is told twice for one thing | V-14, V-21 |
-| Stopping something does not resolve it | V-21 |
-| Closing without a replacement needs an account | V-21 |
-| Work that fails again and again is told differently | V-22 |
-| Those who watch, watch each other | V-25 |
-| It only looks, and it is cheap | V-05, V-23, V-31 |
-| The trial has an end and somebody who answers for it | V-24, V-32 |
-| An old signal goes on a written date | V-24 |
-| Quiet only where the owner ordered it | V-30 |
-| The listing answers what is going on | V-30 |
-| One place decides each thing | V-17, V-34 |
+| V-64 | a clock that goes back, or a record dated later than the pass / a pass / `unknown-state` | rules | open |
+| V-65 | every combination of supervisor in a turn, at rest with and without watcher, on guard, relayed, absent, at each age / the party of D6 | rules, wiring | open |
+| V-66 | a project divided in parts / a hung session of one part / the supervisor of that part is told | wiring | open |
+| V-67 | two passes at once, the timer and a watcher / both end / one file, whole | pass | open |
+| V-68 | compaction of the context, a slow start, a healthy long run, a session that waits for a person / a pass / no alarm, or the reason of its wait | sources, rules | open |
+| V-69 | a pass over a real machine, state in a temporary folder / within `pass_budget_s`, every alarm explained | live, read only | open |
+| V-70 | 48 hours in shadow / the conditions of D9, judged by another | live | open |
+| V-71 | a hung session, helper, command and supervisor planted, one project `on` / nobody helps / told at the times of D6; then seven days of normal work with a restart | live, by somebody else | open |
+| V-72 | `skill-lint`, `validate-toolkit`, `privacy-check`, `behavior_check` | commands | open |
+| V-73 | full suite in the cloud | the supervisor | open |
 
 ## Not proven
 
-Filled at the end, with every scenario that no test executes.
+Filled at the end, with every row that no test executes.
