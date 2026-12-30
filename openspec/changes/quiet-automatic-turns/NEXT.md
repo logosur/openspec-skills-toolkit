@@ -31,7 +31,11 @@ has closed what it lists.
 
 ## Not resolved
 
-- `orders[].results` was asked of `order-ledger`; there is no answer yet.
+- `orders[].results` is in the format of `order-ledger` (its D3), as D10 here defines it; no code yet. The sentences are in a
+  private file beside the ledger and a session asks for them with `supervisor-lock orders show <id>`: the order of QT2.9 has to
+  name that command. The acceptor that writes them belongs to `independent-acceptance`, stopped for now: until it exists no order
+  has `results`, and every claim becomes a breach on the day of D10. A state that is not known, `replaced` included as long as it
+  is not handled, is read as unknown.
 - `task-review` and the modules of the other change: the exact replacements are not written.
 - On a machine where the reports session is on by the machine, QT9 needs `reports_sessions: "off"` besides the new option.
 - The piece `quiet-turns` ships with no project: the override has to name them, with `notices: true`, or nothing changes.
