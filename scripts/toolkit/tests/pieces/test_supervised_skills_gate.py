@@ -618,6 +618,16 @@ class EvidenceTest(SkillsBase):
         self.load('multiagente')
         self.assertIsNone(self.tool())
 
+    def test_a_plugin_skill_and_a_typed_one_count(self):
+        """A plugin skill counts under its whole name, so it is another skill than the listed one with its last word; a
+        typed one counts."""
+        self.load('tools:multiagente')
+        self.assertIn('`multiagente`', self.prompt('/supervisa-sesiones ahora'))
+        self.assertIsNotNone(self.tool())
+        self.load('multiagente')
+        self.assertIsNone(self.prompt('sigue'))
+        self.assertIsNone(self.tool())
+
     def test_a_prompt_that_only_mentions_the_skill_does_not_count(self):
         for text in ('usa /multiagente', '/multiagente-otra', 'multiagente', '/srv/x/multiagente'):
             self.assertIn('`multiagente`', self.prompt(text), text)
@@ -675,7 +685,9 @@ class EvidenceTest(SkillsBase):
 
     def test_a_session_id_is_never_a_path(self):
         self.load('multiagente', session='../../escape')
+        self.assertIsNone(self.tool('Skill', session='../../escape', tool_input={'skill': 'multiagente'}))
         self.load('../../escape')
+        self.assertIsNone(self.tool('Skill', tool_input={'skill': '../../escape'}))
         found = [f for _, _, files in os.walk(self.tmp) for f in files if 'escape' in f or f == 'skill.multiagente']
         self.assertEqual(found, [])
 

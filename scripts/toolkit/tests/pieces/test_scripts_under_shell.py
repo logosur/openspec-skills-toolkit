@@ -3,6 +3,7 @@
 Only a script that passes the static check of its second line is ever handed to a shell here: the text of an
 unprotected one holds real commands."""
 import ast
+import json
 import re
 import shutil
 import subprocess
@@ -48,6 +49,9 @@ PROBES = {
     'usage-watch': (HELP, 0, 'usage: usage-watch'),
     'worktree-location': (HELP, 0, 'usage: worktree-location'),
 }
+# a piece that can be taken out keeps the probe of its script among its own fixtures, so no shared file names it
+for extra in sorted(Path(__file__).resolve().parents[1].glob('fixtures/*/shell_probe.json')):
+    PROBES.update({name: tuple(probe) for name, probe in json.loads(extra.read_text(encoding='utf-8')).items()})
 
 
 def python_scripts():
