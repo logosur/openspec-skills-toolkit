@@ -57,7 +57,7 @@ happen, or with a throwaway session, a throwaway hook and invented text. Only sh
 
 ## 4. The bar
 
-- [ ] 4.1 An agent that has not seen the prompt writes and labels the invented messages and the pairs (MT18)
+- [x] 4.1 An agent that has not seen the prompt writes and labels the invented messages and the pairs (MT18)
 - [ ] 4.2 `message-triage evaluate` with the real models over that set, by hand, not in the suite. *Check: the bar of MT19*
 
 ## 5. Close in the repository
