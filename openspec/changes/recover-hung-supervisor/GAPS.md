@@ -100,6 +100,26 @@ read the one function in `stopped.py`), G-28 (D:397-412, L:91-145), G-29 (D:455,
 |----|-----|---------------|----------|--------------------------|
 | G-30 | High | **A declared path still wakes a cold conversation without his yes.** A background command that ends after the stop opens a turn that no gate looks at, at full price; the stop is what makes that turn a new one. It contradicts «No path may wake» and the acceptance line about wakes over the threshold. It can be closed: the prompt of that notice passes `UserPromptSubmit`, and the toolkit already blocks it there for a paused project and after a change of account. | D:304-305 against D:439 and `proposal.md:94`; `scripts/project-pause` (`NOT_HUMAN_PREFIXES`, its hook, called from `hooks/ask-queue-prompt`); `hooks/fallback-gate` `cold_start_stopped_task_decision` | While an attempt reached step 3, the model has not answered, the session is cold by R10 and the gate does not grant, block at `UserPromptSubmit` every prompt that nobody typed, keep what it said and deliver it with the held message. Test with a command that ends after the stop. For any way of opening a turn that skips that event, prove it with a probe and only then declare it. |
 
+## Fourth review (`3e9f0714..6f7ab171`)
+
+Only G-30 and what came with it. `D:n` and `R:n` are lines at `6f7ab171`.
+
+**G-30: closed** in the text (D:337-378, R:367), pending the probe. **The declared residual is acceptable:** a hook that is
+cancelled lets the prompt go and no hook can prevent it (A17); it needs a line of shell to take over 120 seconds, it is seen,
+and it stops further stops. D12 and the acceptance line of the proposal should name it.
+
+| ID | Sev | What is wrong | Evidence | What the text should say |
+|----|-----|---------------|----------|--------------------------|
+| G-31 | Medium | **A stale probe can still allow a stop.** Its result is tied to the machine and «the version of the CLI in use». Several versions run at once on one machine (the application keeps each session's own, the terminal has another); the ways of opening a turn belong also to the application; and nothing voids it when the entry of the hook is removed or changed. The list of ways has no wake by a hook with `asyncRewake`, which the machine wires. | D:311, D:366-374, R:411; `settings/hooks.supervision.json` (`asyncRewake`) | The version is that of the supervisor's own process (its transcript), plus that of the application; the result also carries a digest of the hook and its entry, read again at `--begin`. Add the wake by hook to the ways. |
+| G-32 | Medium | **A broken hook locks the owner out of that supervisor.** If the second part fails or cannot start, the shell blocks every prompt, his too, each time; the hold stays until the model answers, and it cannot. «Once» holds only for a passing fault. | D:360-365, R:399 | A way out that does not need the second part: the reason names a command that he orders from another session and that removes the hold, or the shell lets through what he types with a mark it can read. Test: the second part missing, he writes twice. |
+| G-33 | Low | **The hook and the gate can disagree on what is cold.** The hook says 60 minutes; the gate reads `stale_after_min`. Lower, a notice passes that the gate would hold; higher, the recovery message leaves without a decision and the hook blocks it for ever. | D:344, D:349; `config/resume-approval.json` `stale_after_min` | The hook uses the figure of the gate. |
+
+**The hook and other gates:** it can only block; no path was found where it relaxes another one.
+
+**Notes, not gaps of this change.** `project-pause` and `fallback-gate` match their markers only at the start of the text. For
+the writer of `recovery-hold`: some events of the application are one reminder of the system and nothing else, so taking the
+reminders out leaves an empty text; it has to count as not typed (add it to V-39).
+
 ## Useful casuistics
 
 Cases that a test should reproduce before the provoked failure:
@@ -138,4 +158,4 @@ The count stays at one until the reviewer has read this.
 
 ## Pending count
 
-gaps_pending: 1
+gaps_pending: 3
