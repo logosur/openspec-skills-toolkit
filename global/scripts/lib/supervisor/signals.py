@@ -12,7 +12,7 @@ GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', '
 # something that others need.
 DETECTORS = {
     'pause': ('RESUMED',), 'fallback': ('FALLBACK', 'FALLBACK_RUN', 'FALLBACK_END'), 'skill': ('SKILL_CHANGED',),
-    'usage': ('USAGE',), 'rearm': ('WATCHER_REARM',), 'reports_session': (), 'census': (), 'transcript': (),
+    'usage': ('USAGE',), 'rearm': ('WATCHER_REARM',), 'reports_session': (), 'census': (), 'transcript': (), 'beat': (),
     'cuts': ('CUT', 'APIERR'), 'changes': ('NEW', 'GONE', 'STATUS', 'TURN', 'AWAITING', 'CRASH'), 'hung': ('HUNG',),
     'mode': ('MODE',), 'waiting': ('WAITING',), 'modelstall': ('MODELSTALL',), 'handback': ('HANDOFF',),
     'idle': ('IDLE',), 'nowake': ('NOWAKE',), 'helpers': ('SUBAGENT_SILENT',), 'closable': ('CLOSABLE',),

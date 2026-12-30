@@ -5,7 +5,8 @@ import sys
 import time
 import traceback
 
-from . import census, closable, cloud, lock as lock_mod, projects, providers, session_roles, settings, subprojects, usage_role, util
+from . import (census, closable, cloud, lock as lock_mod, projects, providers, session_roles, settings,
+               subprojects, told, usage_role, util)
 from helper_policy import CLOSER, CONFIG_KEYS, REPORTS, active_of, enabled, off_note   # scripts/lib: settings puts it on the path
 
 
@@ -176,13 +177,20 @@ def cmd_wait_closer(args):
             print(f'NOT CLOSER {project["key"]}', file=sys.stderr)
             return 5
         if not providers.pause_of(project.get('checkout')) and not providers.fallback_of(project=project.get('checkout')):
+            saves = []
             try:
-                lines = cloud.announce_once(project['key'], 'closer', closer_pending(project, owner), CLOSER_REANNOUNCE_S)
+                with told.deferring(saves):
+                    lines = cloud.announce_once(project['key'], 'closer', closer_pending(project, owner), CLOSER_REANNOUNCE_S)
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
                 lines = []
             if lines:
-                print('\n'.join(lines))
+                try:
+                    told.send('\n'.join(lines))
+                except told.OutputClosed:
+                    told.close_output()
+                    return 1
+                told.commit(saves)
                 return 0
         if time.monotonic() >= deadline:
             print(f'TIMEOUT {int(args.timeout)}s')

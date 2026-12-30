@@ -503,3 +503,76 @@ class SignalTableTest(tsl.unittest.TestCase):
         self.assertEqual(set(signals.SIGNALS), set(decided) | set(signals.OTHER_SIGNALS))
         self.assertFalse(set(decided) & set(signals.OTHER_SIGNALS))
         self.assertLessEqual(set(signals.GUARD_EVENTS), set(decided))
+
+
+class ToldTest(WatchBase):
+    """Told means printed: what is remembered is saved after its line is out."""
+
+    def setUp(self):
+        super().setUp()
+        self.session('local_a', [typed(1000), said(900)])
+        with open(os.path.join(self.config, 'supervision.json'), 'w') as fh:
+            json.dump({'titles_sync': False, 'nowake_min': 10}, fh)
+
+    def told(self):
+        return glob.glob(os.path.join(self.state, 'announced', '*.nowake.json'))
+
+    def unread(self, proc):
+        """Run a wait nobody reads."""
+        proc.stdout.close()
+        self.release()
+        proc.wait(timeout=60)
+        err = proc.stderr.read()
+        proc.stderr.close()
+        self.assertEqual(proc.returncode, 1, err)
+
+    def test_a_line_that_nobody_reads_is_not_told_and_comes_again(self):
+        self.unread(self.start_wait(owner=None, hold=True, timeout='20'))
+        self.assertEqual(self.told(), [])
+        self.assertRegex('|'.join(self.watch(owner=None)), r'^NOWAKE local_a \d+s$')
+        self.assertEqual(len(self.told()), 1)
+
+    def test_the_closing_watcher_tells_again_what_nobody_read(self):
+        self.take_lock()
+        self.session('local_done', [typed(4 * 3600), said(3 * 3600)], lastActivityAt=int((time.time() - 3 * 3600) * 1000))
+        args = ['wait-closer', '--session', 'local_closer', '--dir', self.repo_dir, '--timeout', '5']
+        proc = subprocess.Popen([sys.executable, tsl.ENTRY, *args], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True, env=self.env, cwd=self.tmp)
+        proc.stdout.close()
+        proc.wait(timeout=60)
+        proc.stderr.close()
+        self.assertEqual(proc.returncode, 1)
+        again = self.run_cli(*args).stdout
+        self.assertIn('local_done', again)
+
+    def unwritable(self):
+        announced = os.path.join(self.state, 'announced')
+        os.makedirs(announced, exist_ok=True)
+        os.chmod(announced, 0o500)
+        self.addCleanup(os.chmod, announced, 0o700)
+
+    def test_a_memory_that_cannot_be_written_puts_off_the_first_poll_and_still_prints(self):
+        self.unwritable()
+        self.env['SUPERVISOR_UNWRITABLE_DELAY_S'] = '3'
+        started = time.monotonic()
+        got = self.watch(owner=None, timeout='30')
+        self.assertGreaterEqual(time.monotonic() - started, 3)
+        self.assertTrue([line for line in got if line.startswith('NOWAKE local_a ')], got)
+        self.assertIn('WATCHFAIL runner PermissionError', got)
+
+    def test_with_a_shorter_timeout_it_prints_instead_of_timing_out(self):
+        self.unwritable()
+        got = self.watch(owner=None, timeout='1.5')
+        self.assertTrue([line for line in got if line.startswith('NOWAKE local_a ')], got)
+        self.assertNotIn('TIMEOUT 1.5s', got)
+
+
+class GuardMemoryTest(tsl.unittest.TestCase):
+    def test_a_detector_with_a_memory_does_not_mix_what_wakes_a_guard_with_what_does_not(self):
+        sys.path.insert(0, LIBRARY)
+        self.addCleanup(sys.path.remove, LIBRARY)
+        from supervisor import signals
+        for name in ('allidle', 'cloud', 'cuts', 'nowake', 'machine_queue', 'recycle', 'closable', 'stalls', 'rc',
+                     'reportdue', 'waits', 'backlog', 'askdue', 'unshown', 'actions', 'answered', 'fallback'):
+            woken = {signal in signals.GUARD_EVENTS for signal in signals.DETECTORS[name]}
+            self.assertEqual(len(woken), 1, name)

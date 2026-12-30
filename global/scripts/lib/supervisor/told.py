@@ -2,13 +2,90 @@
 
 The one home of `<home>/announced/<key>.<name>.json`, plus the two places where the watcher reads what was told about a
 reserve episode."""
+import contextlib
 import os
+import sys
+import tempfile
 import time
 
 from . import lock_store, util
 
 
 HISTORY_S = 48 * 3600  # a mark older than this is forgotten
+_KEPT = []   # the lists of saves that wait for their lines, innermost last
+
+
+class OutputClosed(BaseException):
+    """Nobody reads the output any more: not a detector's failure, so no runner catches it."""
+
+
+def send(line):
+    """One line out of this process, for good."""
+    try:
+        print(line, flush=True)
+    except (OSError, ValueError):
+        raise OutputClosed() from None
+
+
+def close_output():
+    """What is left in the buffer goes nowhere, so that leaving does not fail a second time."""
+    with open(os.devnull, 'w') as sink:
+        os.dup2(sink.fileno(), sys.stdout.fileno())
+
+
+@contextlib.contextmanager
+def deferring(saves):
+    """Inside, `after` keeps each save in `saves` for whoever prints the lines."""
+    _KEPT.append(saves)
+    try:
+        yield saves
+    finally:
+        _KEPT.pop()
+
+
+def after(save):
+    """Run `save` once its line is out: at once, outside `deferring`."""
+    if _KEPT:
+        _KEPT[-1].append(save)
+    else:
+        save()
+
+
+def commit(saves):
+    """The lines are out: what cannot be saved is written down, and may be told again."""
+    for save in saves:
+        try:
+            save()
+        except Exception as error:
+            util.hook_log('wait-errors.log', f'told: could not be saved: {error!r}'[:300])
+
+
+def writable():
+    """False when nothing of what is told can be remembered."""
+    folder = os.path.join(util.home(), 'announced')
+    try:
+        with lock_store.Store():
+            os.makedirs(folder, exist_ok=True)
+            with tempfile.TemporaryFile(dir=folder) as probe:
+                probe.write(b'.')
+        return True
+    except OSError:
+        return False
+
+
+def recall(path, now):
+    """{pair: when it was told} of the last HISTORY_S. Read without the lock, which a full disk refuses."""
+    data = util.read_json(path, {})
+    return {k: v for k, v in (data if isinstance(data, dict) else {}).items()
+            if util.num(v) is not None and now - v < HISTORY_S}
+
+
+def remember(path, pairs, now):
+    """Mark `pairs` as told at `now`, over what the file holds by then: two watchers do not erase each other's."""
+    def save():
+        with lock_store.Store():
+            util.write_json_atomic(path, {**recall(path, now), **{pair: now for pair in pairs}})
+    after(save)
 
 
 def announce_once(key, name, items, reannounce_s, now=None):
@@ -17,20 +94,14 @@ def announce_once(key, name, items, reannounce_s, now=None):
     true when the wait starts is announced, so a lingering session is never ignored."""
     now = time.time() if now is None else now
     path = os.path.join(util.home(), 'announced', f'{key}.{name}.json')
-    lines = []
-    with lock_store.Store():
-        data = util.read_json(path, {})
-        data = {k: v for k, v in (data if isinstance(data, dict) else {}).items()
-                if util.num(v) is not None and now - v < HISTORY_S}
-        changed = False
-        for pair, line in items:
-            if pair not in data or now - data[pair] >= reannounce_s:
-                data[pair] = now
-                lines.append(line)
-                changed = True
-        if changed:
-            util.write_json_atomic(path, data)
-    return lines
+    data = recall(path, now)
+    due = {}
+    for pair, line in items:
+        if pair not in due and (pair not in data or now - data[pair] >= reannounce_s):
+            due[pair] = line
+    if due:
+        remember(path, list(due), now)
+    return list(due.values())
 
 
 def fallback_watch_path(key):

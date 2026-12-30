@@ -5,7 +5,8 @@ import os
 import time
 from datetime import datetime
 
-from . import census, closing, interrupted, lock as lock_mod, projects, settings, told, transcripts, unshown, util, verdicts
+from . import (census, closing, detectors, interrupted, lock as lock_mod, projects, settings, told,
+               transcripts, unshown, util, verdicts)
 
 
 # ---------------------------------------------------------------- finished sessions (F4b, mechanical)
@@ -249,16 +250,13 @@ def write_closable_cache(project, owner_id, rows):
     """Called by `wait --owner` each round (its census is already read, with the json memo): the Stop hook only
     reads this file, so the check costs the hook nothing. Returns (candidates, resumable cut sessions); the cache holds
     both, so the hook never asks the network."""
-    with lock_mod.Store() as store:
-        owner = store.read(project['key'])
-    candidates, _, _, cut = closable_report(project, owner, rows=list(rows))
+    candidates, _, _, cut = closable_report(project, lock_mod.Store().read(project['key']), rows=list(rows))
     cuts = interrupted.resumable_cuts(cut)
     path = closable_cache_path(project['key'])
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    tmp = path + f'.{os.getpid()}.tmp'
-    with open(tmp, 'w') as fh:
-        json.dump({'time': time.time(), 'owner': owner_id, 'closable': candidates, 'cut': cuts}, fh)
-    os.replace(tmp, path)
+    try:
+        util.write_json_atomic(path, {'time': time.time(), 'owner': owner_id, 'closable': candidates, 'cut': cuts})
+    except OSError as error:
+        detectors.failed(error)
     return candidates, cuts
 
 

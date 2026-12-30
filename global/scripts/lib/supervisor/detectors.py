@@ -40,6 +40,7 @@ def raise_or_log(what):
 class Round:
     def __init__(self, key):
         self.key, self.lines, self.failures = key, [], {}
+        self.saves, self.origin = {}, {}
 
     def log_failure(self, name, error):
         trace = ''.join(traceback.format_exception(type(error), error, error.__traceback__)).rstrip()
@@ -49,8 +50,12 @@ class Round:
     def run(self, name, detect, default=None):
         """What `detect()` returns, or `default` when it raises."""
         _RUNNING.append((name, self))
+        saves = []
         try:
-            return detect()
+            with told.deferring(saves):
+                found = detect()
+            self.saves.setdefault(name, []).extend(saves)
+            return found
         except (Exception, SystemExit) as error:
             self.log_failure(name, error)
             return default
@@ -65,6 +70,7 @@ class Round:
         found = self.run(name, detect)
         lines = [found] if isinstance(found, str) else list(found or [])
         self.declared(name, lines)
+        self.origin.update(dict.fromkeys(lines, name))
         self.lines.extend(lines)
 
     def one(self, levels, key, name, detect):
@@ -72,15 +78,20 @@ class Round:
         line = self.run(name, detect)
         if line:
             self.declared(name, [line])
+            self.origin[line] = name
             levels[key] = line
 
     def finish(self):
         """Every line of the round, the failures last."""
         items = [(f'{name} {kind}', f'WATCHFAIL {name} {kind}') for name, kind in self.failures]
         if items:
-            try:
-                self.lines.extend(told.announce_once(self.key, 'watchfail', items, REPEAT_S))
-            except (Exception, SystemExit) as error:   # without a memory it is told rather than lost
-                self.log_failure('told', error)
-                self.lines.extend(line for _, line in items)
+            before = len(self.lines)
+            self.add('runner', lambda: told.announce_once(self.key, 'watchfail', items, REPEAT_S))
+            if ('runner', ) in {(name,) for name, _ in self.failures}:   # without a memory it is told rather than lost
+                self.lines[before:] = [line for _, line in items]
         return self.lines
+
+    def printed(self, lines):
+        """These lines are out: what their detectors had to remember is saved."""
+        for name in {self.origin.get(line) for line in lines}:
+            told.commit(self.saves.pop(name, []))

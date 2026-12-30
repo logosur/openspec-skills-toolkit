@@ -4,7 +4,7 @@ import json
 import os
 import time
 
-from . import census, closable, lock as lock_mod, providers, transcripts, util
+from . import census, closable, lock as lock_mod, providers, told, transcripts, util
 
 
 # A session cut by a usage limit or an API error (its transcript ends in an API error record) looks finished ("no
@@ -64,29 +64,14 @@ def announce_cuts(key, cuts, now=None):
     once (<home>/cuts/<key>.json, entries older than 48 h pruned): a session cut again later has a new `since`."""
     now = time.time() if now is None else now
     path = os.path.join(util.home(), 'cuts', key + '.json')
-    lines = []
-    with lock_mod.Store():
-        try:
-            with open(path) as fh:
-                data = json.load(fh)
-        except (OSError, ValueError):
-            data = {}
-        data = {k: v for k, v in (data if isinstance(data, dict) else {}).items()
-                if util.num(v) is not None and now - v < closable.HOLD_HISTORY_S}
-        changed = False
-        for e in cuts:
-            pair = f'{e["id"]}@{int(e["since"])}'
-            if pair not in data:
-                data[pair] = now
-                lines.append(e.get('line') or f'CUT {e["id"]} {e["reason"]}')
-                changed = True
-        if changed:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            tmp = path + f'.{os.getpid()}.tmp'
-            with open(tmp, 'w') as fh:
-                json.dump(data, fh)
-            os.replace(tmp, path)
-    return lines
+    data, due = told.recall(path, now), {}
+    for e in cuts:
+        pair = f'{e["id"]}@{int(e["since"])}'
+        if pair not in data:
+            due[pair] = e.get('line') or f'CUT {e["id"]} {e["reason"]}'
+    if due:
+        told.remember(path, list(due), now)
+    return list(due.values())
 
 
 def cut_block(owner, local):

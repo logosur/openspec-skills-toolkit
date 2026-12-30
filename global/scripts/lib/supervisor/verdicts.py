@@ -4,7 +4,7 @@ import os
 import re
 import time
 
-from . import closable, lock as lock_mod, transcripts, util
+from . import closable, lock as lock_mod, told, transcripts, util
 
 
 # A session that answered /cierra-sesion «Sí, puedes cerrar» has finished: it is closable at once (no 2 h of quiet),
@@ -52,26 +52,11 @@ def announce_verdicts(key, entries, now=None):
     before the wait started is still announced."""
     now = time.time() if now is None else now
     path = os.path.join(util.home(), 'verdicts', key + '.json')
-    lines = []
-    with lock_mod.Store():
-        try:
-            with open(path) as fh:
-                data = json.load(fh)
-        except (OSError, ValueError):
-            data = {}
-        data = {k: v for k, v in (data if isinstance(data, dict) else {}).items()
-                if util.num(v) is not None and now - v < closable.HOLD_HISTORY_S}
-        changed = False
-        for e in entries:
-            pair = f'{e["id"]}@{int(e["verdict"])}'
-            if pair not in data:
-                data[pair] = now
-                lines.append(f'CLOSABLE {e["id"]} cierre-ok')
-                changed = True
-        if changed:
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            tmp = path + f'.{os.getpid()}.tmp'
-            with open(tmp, 'w') as fh:
-                json.dump(data, fh)
-            os.replace(tmp, path)
-    return lines
+    data, due = told.recall(path, now), {}
+    for e in entries:
+        pair = f'{e["id"]}@{int(e["verdict"])}'
+        if pair not in data:
+            due[pair] = f'CLOSABLE {e["id"]} cierre-ok'
+    if due:
+        told.remember(path, list(due), now)
+    return list(due.values())

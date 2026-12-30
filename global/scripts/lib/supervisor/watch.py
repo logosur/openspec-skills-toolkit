@@ -10,7 +10,8 @@ import traceback
 from . import (
     actions, askdue, backlog, census, closable, cloud, conditions, detectors, interrupted,
     lint, lock as lock_mod, machine_queue, projects, providers, questions_wake,
-    rc, recycle, reports, resume_admit, revival, subprojects, transcripts, settings, unshown, util, verdicts, wake_budget, wakes,
+    rc, recycle, reports, resume_admit, revival, subprojects, told, transcripts, settings, unshown, util, verdicts, wake_budget,
+    wakes,
 )
 from .conditions import nowake_line
 from .signals import GUARD_EVENTS, SIGNALS
@@ -46,8 +47,19 @@ PRINTED = []   # the stdout lines of the current wait, in order: what the wake j
 
 def emit(line):
     """Print one line of the watcher's stdout and remember it for the journal."""
-    print(line)
+    told.send(line)
     PRINTED.append(line)
+
+
+def deliver(rnd, lines):
+    """Print the lines of a round, then save what was told by those that got out."""
+    out = []
+    try:
+        for line in lines:
+            emit(line)
+            out.append(line)
+    finally:
+        rnd.printed(out)
 
 
 def journal_wake(args, started):
@@ -69,20 +81,22 @@ def cmd_wait(args):
         code = wait_events(args)
         finished = True
         if args.owner:
-            for line in registry_lines(args):
-                emit(line)
+            registry_lines(args)
         return code
+    except told.OutputClosed:
+        told.close_output()
+        return 1
     finally:
         if args.owner and (finished or PRINTED):
             journal_wake(args, started)
 
 
 def registry_lines(args):
-    """The advisory REGISTRY_BIG line, or the failure to find it out."""
+    """Print the advisory REGISTRY_BIG line, or the failure to find it out."""
     project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None), args.owner)
     found = detectors.Round(project['key'])
     found.add('registry', lambda: registry_big_line(project, args.owner, args.registry_max))
-    return found.finish()
+    deliver(found, found.finish())
 
 
 def usage_back_line(project, owner_id):
@@ -205,9 +219,9 @@ def _after(value, since):
             and isinstance(since, (int, float)) and not isinstance(since, bool) and value >= since)
 
 
-def pending_run_signal(project, episode, active, seen, path, held=None):
+def pending_run_signal(project, episode, active, seen, path, held=None, tell=None):
     """The signal of the first run of the episode this watcher has not delivered yet (the marker remembers them, so
-    a run that ended between two watchers is delivered by the next one). Writes the marker and returns the line.
+    a run that ended between two watchers is delivered by the next one). Says it with `tell`, then writes the marker.
     `held(line)` says the gate would hold that line for the supervisor's session: it is marked delivered and never
     printed, because a printed line the gate holds ends the watcher without waking anyone."""
     delivered = seen.get('delivered')
@@ -226,6 +240,8 @@ def pending_run_signal(project, episode, active, seen, path, held=None):
         delivered[run_id] = line
         if held is not None and held(line):
             continue
+        if tell is not None:
+            tell(line)
         util.write_json_atomic(path, dict(seen, active=True, episode=episode, delivered=delivered))
         return line
     if waiting:
@@ -247,6 +263,28 @@ def owner_cli_ids(owner):
     except Exception:
         pass
     return ids
+
+
+def say_episode(path, marker, line, held):
+    """Say that an episode began, unless the gate would hold the line; the marker is saved after it. True when said."""
+    said = not held(line)
+    if said:
+        emit(line)
+    util.write_json_atomic(path, marker)
+    return said
+
+
+def unwritable(found):
+    """True when what is told cannot be saved, which is a failure to tell."""
+    if told.writable():
+        return False
+    found.log_failure('runner', PermissionError('what is told cannot be saved'))
+    return True
+
+
+def poll_pause(late, interval):
+    """The wait before the next poll. A wait that cannot remember puts its first one off, so as not to loop."""
+    return float(os.environ.get('SUPERVISOR_UNWRITABLE_DELAY_S') or UNWRITABLE_DELAY_S) if late else interval
 
 
 def hold_while_fallback(project, interval, owner=None):
@@ -278,15 +316,11 @@ def hold_while_fallback(project, interval, owner=None):
             episode = active.get('episode', 0)
             since = active.get('since')
             if not seen.get('active') or seen.get('episode') != episode or seen.get('since') != since:
-                util.write_json_atomic(path, {'active': True, 'episode': episode, 'since': since, 'delivered': {}})
-                line = fallback_line(active)
-                if held(episode, since)(line):
-                    continue   # the session was told of this episode already: stay armed, announce the runs and the end
-                emit(line)
-                return True
-            line = pending_run_signal(project, episode, active, seen, path, held(episode, since))
-            if line:
-                emit(line)
+                marker = {'active': True, 'episode': episode, 'since': since, 'delivered': {}}
+                if say_episode(path, marker, fallback_line(active), held(episode, since)):
+                    return True
+                continue   # the session was told of this episode already: stay armed, announce the runs and the end
+            if pending_run_signal(project, episode, active, seen, path, held(episode, since), tell=emit):
                 return True
             time.sleep(max(0.05, float(interval or 30)))
             continue
@@ -316,12 +350,13 @@ def hold_while_fallback(project, interval, owner=None):
                 # refuse when the answer changed since the look above
                 time.sleep(max(0.05, float(interval or 30)))
                 continue
-            util.write_json_atomic(path, {'active': False, 'episode': episode})
             emit(f'FALLBACK_END {episode}' + fallback_end_details(project, episode))
+            util.write_json_atomic(path, {'active': False, 'episode': episode})
             return True
         return False
 
 
+UNWRITABLE_DELAY_S = 600   # the first poll of a wait that cannot save what it tells
 REPORTS_ADOPT_EVERY_S = 600   # the watcher tries to adopt a reports session at most this often
 UNSHOWN_POLL_S = 60           # deliverables nobody has shown the developer: scanned at most this often per watcher
 UNSHOWN_REANNOUNCE_S = 10 ** 9   # each delivery (folder and last write) is announced once: the Stop hook keeps asking
@@ -409,8 +444,10 @@ def allidle_line(key, rows, now, base_s, cap_s, started, blocked=None):
             return None
     if blocked is not None and blocked():   # outside the lock: it runs `heavy-job`
         return None
-    with lock_mod.Store():
-        util.write_json_atomic(path, {'activity': activity, 'seen': seen, 'at': now, 'count': count + 1})
+    def save():
+        with lock_mod.Store():
+            util.write_json_atomic(path, {'activity': activity, 'seen': seen, 'at': now, 'count': count + 1})
+    told.after(save)
     return f'ALLIDLE {int(quiet)}s'
 
 
@@ -611,12 +648,11 @@ def wait_events(args):
         for name, detect in (('skill', lambda: lint.skill_changed_line(project, args.owner)),
                              ('usage', lambda: usage_back_line(project, args.owner)),
                              ('rearm', watcher_rearm_line)):
-            line = found.run(name, detect) if args.owner else None
-            if line:
-                found.declared(name, [line])
-                found.lines.append(line)
-                for event in found.finish():
-                    emit(event)
+            before = len(found.lines)
+            if args.owner:
+                found.add(name, detect)
+            if len(found.lines) > before:
+                deliver(found, found.finish())
                 return True
         return False
 
@@ -786,7 +822,7 @@ def wait_events(args):
             return None
         if not api_back():
             return None
-        apierr_self_mark(project['key'], args.owner, cut[0])
+        told.after(lambda: apierr_self_mark(project['key'], args.owner, cut[0]))
         try:
             attempt = revival.record_apierr_wake({'sid': args.owner, 'cli': row['cli'], 'cwd': row.get('cwd'),
                                                   'recs': recs, 'cut': cut}, 'watcher')[0]
@@ -798,9 +834,8 @@ def wait_events(args):
         return f'APIERR self {cut[1]} {int(now - cut[0])}s'
 
     def cut_lines():
-        # not a level subject to quiet_levels: the supervisor re-arms right after a shared limit, when every child is
-        # already cut, and that is exactly when it must hear about them. Once per (id, since). A transient API cut is
-        # APIERR, and only once the API answers again (until then it is not announced)
+        # not a quiet level: the supervisor re-arms right after a shared limit, when every child is already cut, and must
+        # hear about them then. Once per (id, since). A transient API cut is APIERR, only once the API answers again
         now = time.time()
         plain = [e for e in cut_now if not interrupted.is_transient(e)]
         transient = [e for e in cut_now if interrupted.is_transient(e) and not revival.is_questions_title(e.get('title'))]
@@ -811,10 +846,11 @@ def wait_events(args):
     def verdict_lines(found):
         # a child that answered «Sí, puedes cerrar» is announced at once, in any phase and even when it said so before
         # the wait started (not a quiet level); once per (id, verdict time)
-        said = found.run('closable', lambda: {line.split(' ')[1] for line in
-                                              verdicts.announce_verdicts(project['key'], verdict_now)}, set())
-        found.lines[:] = [e for e in found.lines if not (e.startswith('CLOSABLE ') and e.split(' ')[1] in said)]
-        found.lines.extend(f'CLOSABLE {i} cierre-ok' for i in sorted(said))
+        before = len(found.lines)
+        found.add('closable', lambda: sorted(verdicts.announce_verdicts(project['key'], verdict_now)))
+        said = {line.split(' ')[1] for line in found.lines[before:]}
+        found.lines[:before] = [e for e in found.lines[:before]
+                                if not (e.startswith('CLOSABLE ') and e.split(' ')[1] in said)]
 
     def session_events(found, rows):
         """Everything this census says about the sessions."""
@@ -858,6 +894,7 @@ def wait_events(args):
         events = found.finish()
         return [e for e in events if e.split(' ', 1)[0] in GUARD_EVENTS] if args.guard else events
 
+    late = unwritable(rnd)   # everything is due in such a wait
     ready = os.environ.get('SUPERVISOR_WAIT_READY')
     if ready:  # tests: the first snapshot is taken, so a change made from now on is an event
         open(ready, 'w').close()
@@ -866,17 +903,18 @@ def wait_events(args):
         time.sleep(0.02)  # tests: several changes made after the first snapshot are seen in one poll, not half of them
     while True:
         remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            for event in (rnd.finish() if rnd else []):   # no poll was reached: still told
-                emit(event)
+        if remaining <= 0 and not late:
+            if rnd:
+                deliver(rnd, rnd.finish())   # no poll was reached: still told
             emit(f'TIMEOUT {tick(args.timeout)}s')
             return 0
-        time.sleep(min(args.interval, remaining))
+        time.sleep(max(0.0, min(poll_pause(late, args.interval), remaining)))
+        late = False
         rnd = rnd or detectors.Round(project['key'])
         if rnd.run('fallback', lambda: hold_while_fallback(project, args.interval, args.owner)):
             return 0
         if args.owner and time.monotonic() - last_beat >= args.beat_every:
-            lock_mod.beat_owner(project, args.owner)
+            rnd.run('beat', lambda: lock_mod.beat_owner(project, args.owner))
             last_beat = time.monotonic()
         if state_lines(rnd):
             return 0
@@ -884,8 +922,7 @@ def wait_events(args):
         rnd.run('reports_session', hide_reports_session)
         rows = rnd.run('census', everyone)
         events = poll(rnd)
-        rnd = None
         if events:
-            for event in events:
-                emit(event)
+            deliver(rnd, events)
             return 0
+        rnd = None
