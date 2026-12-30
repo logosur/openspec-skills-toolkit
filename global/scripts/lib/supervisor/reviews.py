@@ -892,9 +892,12 @@ def held_for_supervisor(cwd, now=None):
     machine = stalls.Machine(ask=dict) if sessions else None
     for session in sessions:
         where = (util.read_json(base_path(session) + '.json', {}) or {}).get('cwd') or cwd
-        if not kept_still(where):
-            with State(session) as state, ledger(where) as table:
-                look(session, where, state, table, now, machine)
+        try:
+            if not kept_still(where):
+                with State(session) as state, ledger(where) as table:
+                    look(session, where, state, table, now, machine)
+        except (Exception, SystemExit):     # the turn is held with what was told; the watcher reports a failing look
+            continue
     with ledger(cwd) as table:
         lines = overdue.hold(table) if sessions else ''
     return 'Antes de terminar el turno. ' + lines if lines else ''

@@ -4,19 +4,19 @@ Order: red test, smallest code, next one. Nothing under `global/` is accepted ye
 
 ## First delivery: the limit, its detection and its end
 
-- [ ] 1. Replays and cases corrected to this specification, run against `origin/main` and seen to fail for their own reason
+- [x] 1. Replays and cases corrected to this specification, run against `origin/main` and seen to fail for their own reason
       (output kept)
-- [ ] 2. `goals.py`: the goal, its tries and ends, the durations, the third try (R1 to R1c, R7b, R7c for a restart, R15 for the
+- [x] 2. `goals.py`: the goal, its tries and ends, the durations, the third try (R1 to R1c, R7b, R7c for a restart, R15 for the
       count, D1)
-- [ ] 3. `progress.py`: output, open files, threads, repeated errors (R4, R4b)
-- [ ] 4. `limits.py`: age, limit, what a test and a service are, when a review is due (R2 to R2d, R3, R6, D2)
-- [ ] 5. `reviews.py` and the hook: the list of tasks, what each answer needs, the open case without live tasks, folders without a
+- [x] 3. `progress.py`: output, open files, threads, repeated errors (R4, R4b)
+- [x] 4. `limits.py`: age, limit, what a test and a service are, when a review is due (R2 to R2d, R3, R6, D2)
+- [x] 5. `reviews.py` and the hook: the list of tasks, what each answer needs, the open case without live tasks, folders without a
       repository (R0, R3b, R3c, R5, R7, R13)
-- [ ] 6. `exits.py`: park, more time, replacement, not needed; `queue-exit` with the same check (R6b, R7d, R7e, R8, fairness delta 1)
-- [ ] 7. `overdue.py`: the line, its repetition, the turn of the supervisor, the look that fails; `REVIEWLATE` retired
+- [x] 6. `exits.py`: park, more time, replacement, not needed; `queue-exit` with the same check (R6b, R7d, R7e, R8, fairness delta 1)
+- [x] 7. `overdue.py`: the line, its repetition, the turn of the supervisor, the look that fails; `REVIEWLATE` retired
       (R9 to R10, R13, R14)
-- [ ] 8. Keys in `settings.py` and `supervision.json`, the signal in `watch.py` and in the table of the skill, behaviour contracts
-- [ ] 9. Older tests that asserted the opposite: same names, corrected bodies; what needs the approval of the owner, listed
+- [x] 8. Keys in `settings.py` and `supervision.json`, the signal in `watch.py` and in the table of the skill, behaviour contracts
+- [x] 9. Older tests that asserted the opposite: same names, corrected bodies; what needs the approval of the owner, listed
 - [ ] 10. Coverage of the changed lines and injected faults, with every survivor listed
 - [ ] 11. Recorded reviews of real sessions replayed: the share of false alarms
 - [ ] 12. Related suites, `validate-toolkit`, `privacy-check`, `behavior_check`; `VERIFY.md` filled in

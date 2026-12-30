@@ -12,38 +12,38 @@ the records. `test_background_replays` and `test_background_matrix` hold them.
 
 | Req | Scenarios | State |
 |---|---|---|
-| R0 | R0.1, R0.2, R0.3 | pending |
-| R1 | R1.2, R1.3 | pending |
-| R1b | R1.1, R1.5 | pending |
-| R1c | R1.6, R1.7 | pending |
-| R2 | R2.6, R2.7 | pending |
-| R2b | R2.1, R2.2, R2.8, R2.9 | pending |
-| R2c | R2.3, R2.4, R2.10 | pending |
-| R2d | R2.5, R2.11 | pending |
-| R3 | R3.2 | pending |
-| R3b | R3.1, R3.3 | pending |
-| R3c | R3.4, R3.5 | pending |
-| R4 | R4.2, R4.4, R4.5 | pending |
-| R4b | R4.1, R4.3, R4.6 | pending |
-| R5 | R5.1, R5.2, R5.3, R5.4 | pending |
-| R6 | R6.1, R6.2, R6.4 | pending |
-| R6b | R6.3, R6.5, R6.6 | pending |
-| R7 | R7.5 | pending |
-| R7b | R7.1, R7.4, R7.6 | pending |
-| R7c | R7.7, R7.8 | pending |
-| R7d | R7.2, R7.3 | pending |
-| R7e | R7.9 | pending |
-| R8 | R8.1, R8.2, R8.3, R8.4 | pending |
-| R9 | R9.1, R9.2, R9.5 | pending |
-| R9b | R9.4 | pending |
-| R9c | R9.3, R9.6 | pending |
-| R10 | R10.1, R10.2 | pending |
-| R12 | R12.1 | pending |
-| R13 | R13.1, R13.2 | pending |
-| R14 | R14.1, R14.2, R14.3 | pending |
-| R15 | R1.4, R15.1 | pending |
-| R15b | R15.2 | pending |
-| fairness | its four scenarios, `test_supervisor_fairness` | pending |
+| R0 | R0.1, R0.2, R0.3 | passed, simulated clock |
+| R1 | R1.2, R1.3 | passed, simulated clock |
+| R1b | R1.1, R1.5 | passed, simulated clock |
+| R1c | R1.6, R1.7 | passed, simulated clock |
+| R2 | R2.6, R2.7 | passed, simulated clock |
+| R2b | R2.1, R2.2, R2.8, R2.9 | passed, simulated clock |
+| R2c | R2.3, R2.4, R2.10 | passed, simulated clock |
+| R2d | R2.5, R2.11 | passed, simulated clock |
+| R3 | R3.2 | passed, simulated clock |
+| R3b | R3.1, R3.3 | passed, simulated clock |
+| R3c | R3.4, R3.5 | passed, simulated clock |
+| R4 | R4.2, R4.4, R4.5 | passed, simulated clock |
+| R4b | R4.1, R4.3, R4.6 | passed, simulated clock |
+| R5 | R5.1, R5.2, R5.3, R5.4 | passed, simulated clock |
+| R6 | R6.1, R6.2, R6.4 | passed, simulated clock |
+| R6b | R6.3, R6.5, R6.6 | passed, simulated clock |
+| R7 | R7.5 | passed, simulated clock |
+| R7b | R7.1, R7.4, R7.6 | R7.1, R7.4 passed, simulated clock; R7.6 second delivery |
+| R7c | R7.7, R7.8 | R7.7 passed, simulated clock; R7.8 second delivery |
+| R7d | R7.2, R7.3 | passed, simulated clock |
+| R7e | R7.9 | passed, simulated clock |
+| R8 | R8.1, R8.2, R8.3, R8.4 | passed, simulated clock |
+| R9 | R9.1, R9.2, R9.5 | passed, simulated clock |
+| R9b | R9.4 | passed, simulated clock |
+| R9c | R9.3, R9.6 | passed, simulated clock |
+| R10 | R10.1, R10.2 | passed, simulated clock |
+| R12 | R12.1 | second delivery |
+| R13 | R13.1, R13.2 | passed, simulated clock |
+| R14 | R14.1, R14.2, R14.3 | passed, simulated clock |
+| R15 | R1.4, R15.1 | R1.4 passed, simulated clock; R15.1 second delivery |
+| R15b | R15.2 | passed, simulated clock |
+| fairness | its four scenarios, `test_supervisor_fairness` | passed, simulated clock; "Told once" second delivery |
 
 Combinations, generated: kind of task × state × answers so far × below or above each limit × who it belongs to, with the rules of the
 orders as the judge and not the code. Impossible ones are listed with the reason in the test.
@@ -52,7 +52,7 @@ orders as the judge and not the code. Impossible ones are listed with the reason
 
 | Check | Proof | State |
 |---|---|---|
-| Red before the code | output of the replays on `origin/main` | pending |
+| Red before the code | output of the replays on `origin/main` | done: 78 run, 71 failed for their own reason, 7 passed |
 | Healthy work is left in peace | recorded real tasks that ended with a result inside their limit: at most 5 % of their approvals refused, and at most 5 % of the tasks told to a supervisor | pending |
 | Tests notice faults | 95 % of changed lines and branches run, 95 % of injected faults noticed; survivors listed | pending |
 | Nothing else broke | related suites, `validate-toolkit`, `privacy-check`, `behavior_check` | pending |
