@@ -41,7 +41,7 @@
       ]
     },
     {
-      "matcher": "^(Skill|Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit|Agent|Task|Workflow|SendMessage|mcp__ccd_session__start_session|mcp__ccd_session__hand_off_to_session|mcp__ccd_session_mgmt__send_message|mcp__ccd_turn__wrap_up|mcp__.+__run_in_terminal)$",
+      "matcher": "^(Skill|Bash|Monitor|Write|Edit|MultiEdit|NotebookEdit|Agent|Task|Workflow|SendMessage|mcp__ccd_session__start_session|mcp__ccd_session__hand_off_to_session|mcp__ccd_session_mgmt__send_message|mcp__ccd_turn__wrap_up|mcp__ccd_session_mgmt__archive_session|mcp__.+__run_in_terminal)$",
       "hooks": [
         {
           "type": "command",

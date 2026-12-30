@@ -39,6 +39,7 @@ from collections import namedtuple
 
 from . import util
 
+CONTROL = 'supervised-skills'  # the name of its refusals (refusal.py)
 WORK_TOOLS = frozenset({
     'Bash', 'Monitor', 'Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Agent', 'Task', 'Workflow', 'SendMessage',
     'mcp__ccd_session__start_session', 'mcp__ccd_session__hand_off_to_session', 'mcp__ccd_session_mgmt__send_message',
@@ -436,9 +437,13 @@ def _helper_refused(payload):
     return closing.open_refusal(payload)
 
 
+def _refusals():
+    from . import refusal   # lazily: most calls are let through without it
+    return refusal
+
+
 def _deny(reason):
-    return json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
-                                              'permissionDecisionReason': reason}})
+    return _refusals().deny_output(reason)
 
 
 def _context(event, text):
@@ -464,7 +469,7 @@ def gate(payload):
         refused = _helper_refused(payload)
         if refused:
             util.hook_log('hook.log', f'child-skills deny {session} opening a helper whose role is off')
-            return _deny(refused)
+            return _deny(_refusals().refusal(CONTROL, refused))
     if tool == 'Skill':
         if lock_names():
             record(session, (payload.get('tool_input') or {}).get('skill'))
@@ -476,7 +481,7 @@ def gate(payload):
         return ''
     util.hook_log('hook.log', f'child-skills deny {session} ({verdict.role}) {tool} missing={",".join(missing)} '
                               f'lock={verdict.lock.get("key")}')
-    return _deny(_instruction(missing, verdict) + ' Luego repite esta llamada.')
+    return _deny(_refusals().refusal(CONTROL, _instruction(missing, verdict) + ' Luego repite esta llamada.'))
 
 
 @_fails_open('')
@@ -506,16 +511,14 @@ def stop_reason(payload):
     if payload.get('stop_hook_active'):
         return ''
     missing, verdict = pending(payload)
-    return _instruction(missing, verdict) + ' Hazlo antes de terminar el turno.' if missing else ''
+    if not missing:
+        return ''
+    return _refusals().refusal(CONTROL, _instruction(missing, verdict) + ' Hazlo antes de terminar el turno.')
 
 
 def with_reason(decision, reason):
     """A Stop decision (its json, or '') that also carries `reason`: a turn gets one block, with everything in it."""
-    if not reason:
-        return decision
-    data = json.loads(decision) if decision else {}
-    reason = f'{reason}\n\n{data.get("reason") or ""}'.rstrip()
-    return json.dumps({**data, 'decision': 'block', 'reason': reason})
+    return _refusals().block_output(decision, reason) if reason else decision
 
 
 # ---------------------------------------------------------------- the census

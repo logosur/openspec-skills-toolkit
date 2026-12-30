@@ -27,6 +27,7 @@ OPENERS = {'__start_session': ('background', 'prompt'), '__hand_off_to_session':
 COMMAND = '~/.claude/scripts/supervisor-lock'
 SUPERVISION = '/' + child_skills.SUPERVISION_SKILL
 OWES = f'Hasta prepara-tarea y repasa-spec no se toca el producto. Los pasos salen del disco: `{COMMAND} steps`.'
+CONTROL = 'session-roles'  # the name of its refusals (refusal.py)
 MAX_TREES = 5              # linked worktrees watched in a turn
 MAX_DIRTY = 5000           # a worktree with more changed files than this is not watched
 MAX_PATHS = 500            # files of one command looked at
@@ -386,7 +387,8 @@ def gate(payload):
         return ''
     util.hook_log('hook.log', f'work-role deny {payload.get("session_id")} {payload.get("tool_name")}'
                               f'{" (subagent)" if payload.get("agent_id") else ""}: {util.clip(reason, 160)}')
-    return _deny(reason)
+    from . import refusal   # lazily: most calls are let through without it
+    return _deny(refusal.refusal(CONTROL, reason))
 
 
 # -------------------------------------------------------------------------------------- the start and the end of a turn
@@ -547,5 +549,8 @@ def at_stop(decision, payload):
     """A Stop decision (its JSON, or '') with what this control adds: one more reason to hold the turn, and the line that
     says which steps are missing, shown also when nothing is held."""
     reason, line = _at_stop(payload)
-    decision = child_skills.with_reason(decision, reason)
+    from . import refusal
+    decision = child_skills.with_reason(decision, refusal.refusal(CONTROL, reason) if reason else '')
+    from . import orders_gate  # the list of his requests at the end of the turn: one hook, one block (order-ledger D22)
+    decision = child_skills.with_reason(decision, orders_gate.at_stop(payload))
     return json.dumps({**(json.loads(decision) if decision else {}), 'systemMessage': line}) if line else decision

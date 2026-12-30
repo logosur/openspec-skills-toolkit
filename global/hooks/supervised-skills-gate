@@ -10,6 +10,9 @@ supervisor-stop-gate. Never both for the same event.
 PreToolUse: notes a `Skill` call, and denies a work tool while a required skill is missing.
 UserPromptSubmit: notes a typed `/skill`, and adds what is missing to the prompt.
 
+Before both, lib/supervisor/orders_gate.py: the list of the developer's requests with each message, and whether a change
+of the product may begin. It also acts for the owner of a lock. A denial of its own is the answer.
+
 The second control is lib/supervisor/work_gate.py (config key `session_roles`): it speaks when the first one says
 nothing, and each fails open by itself.
 
@@ -66,12 +69,20 @@ def ask(name, payload):
 
 
 def joined(first, second):
-    """The context of both controls for one prompt, in one JSON."""
+    """The answers of two controls for one call, in one JSON: their context together, and a denial if one denies."""
     if not (first and second):
         return first or second
-    out, more = json.loads(first), json.loads(second)['hookSpecificOutput']['additionalContext']
-    out['hookSpecificOutput']['additionalContext'] += '\n' + more
+    out, more = json.loads(first), json.loads(second)['hookSpecificOutput']
+    into = out['hookSpecificOutput']
+    text = '\n'.join(one['additionalContext'] for one in (into, more) if one.get('additionalContext'))
+    into.update(more)
+    if text:
+        into['additionalContext'] = text
     return json.dumps(out)
+
+
+def denies(out):
+    return bool(out) and json.loads(out)['hookSpecificOutput'].get('permissionDecision') == 'deny'
 
 
 def main():
@@ -82,11 +93,16 @@ def main():
         return
     if not isinstance(payload, dict):
         return
+    first = ask('orders_gate', payload)
+    if denies(first):
+        print(first)
+        return
     out = ask('child_skills', payload)
     if payload.get('hook_event_name') == 'UserPromptSubmit':
         out = joined(out, ask('work_gate', payload))       # an order counts also for a session that lacks a skill
     elif not out:
         out = ask('work_gate', payload)
+    out = joined(first, out)
     if out:
         print(out)
 
