@@ -485,6 +485,19 @@ class Records(Door):
         when = time.time() - age_s
         os.utime(path, (when, when))
 
+    def test_the_measure_outlives_the_records_and_holding_goes_on_as_his(self):
+        count = self.notices()
+        self.ordered()
+        measure, old = self.state('measure.json'), time.time() - 90 * 86400
+        self.assertTrue(os.path.exists(measure))
+        os.utime(measure, (old, old))
+        os.remove(self.state('pruned'))
+        self.prompt('thanks', pid='p2')
+        self.prompt('thanks again', pid='p3')
+        self.assertTrue(os.path.exists(measure))
+        self.assertNotIn('switch differs', self.log())
+        self.assertEqual(count(), 0)
+
     def test_old_records_go_while_it_is_off_too(self):
         self.ordered()
         record, old = self.state('sessions', 'cli-a.json'), time.time() - 31 * 86400

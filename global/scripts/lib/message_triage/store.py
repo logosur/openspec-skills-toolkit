@@ -257,7 +257,7 @@ def prune(now=None):
         _drop_old(os.path.join(root(), name), now - 86400)
     # what a session leaves beside its record: one put aside as damaged, a half write, its lock once the record is gone
     _drop_old(os.path.join(root(), 'sessions'), limit, lambda one: not one.endswith('.json'))
-    _drop_old(root(), limit, lambda one: one.endswith(('.json', '.damaged', '.tmp')) or (
+    _drop_old(root(), limit, lambda one: one != 'measure.json' and one.endswith(('.json', '.damaged', '.tmp')) or (
         one.startswith('session-') and not os.path.exists(os.path.join(root(), 'sessions', one[8:-5] + '.json'))))
 
 

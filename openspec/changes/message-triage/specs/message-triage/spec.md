@@ -639,7 +639,7 @@ episode of the reserve provider that the project follows.
 
 ### Requirement: MT21 Private, and with a report
 The records SHALL be readable only by the user, be removed after 30 days (also while the piece is off, and also the ones put
-aside as damaged), and never be in a repository. A log SHALL NOT have
+aside as damaged; the measure of the evaluation is not a record and stays), and never be in a repository. A log SHALL NOT have
 words of his. `message-triage report` SHALL give by day: messages, kinds, not judged and why, time, cost, holds, orders worked
 with a reason or without a vote, and the differences between judge and vote, judge and session, and literal and version.
 
