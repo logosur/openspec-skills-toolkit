@@ -25,10 +25,10 @@
 | V-03 | An observer never acts; each state file has a single writer | structure: a signal, a lock write, a look; a second path, an only path | 1.2 | done, same run |
 | V-04 | An exception that no longer applies fails | structure | 1.1 | done, same run |
 | V-05 | Recording never accepts worse by itself | structure | 1.1 | done, same run |
-| V-06 | A detector that fails never silences the others | contract: each row of the table made to raise, one at a time; one session among two; one condition among two; `SystemExit` | 3.3 | pending |
-| V-07 | A failure is written down and becomes a signal | contract: line, log, guard, re-arm, five sessions, nothing optional installed, no log; questions queue that raises, in `ASKDUE` and `ANSWERED`; machine queue that raises, with `ALLIDLE` | 3.3 | pending |
-| V-08 | A failed census invents no change | contract: at the start, in the middle | 3.3 | pending |
-| V-09 | Every signal has one detector | contract: table against the list | 3.3 | pending |
+| V-06 | A detector that fails never silences the others | contract: each row of the table made to raise, one at a time; one session among two; one condition among two; `SystemExit` | 3.3 | done: `python3 -m unittest scripts/toolkit/tests/pieces/test_supervisor_watch_contract.py`: 57 of 57 on 2026-12-30 (`EveryDetectorTest`, `FailureTest`); every row but `clock`, which writes `TIMEOUT` itself; it found the standing conditions silenced, fixed |
+| V-07 | A failure is written down and becomes a signal | contract: line, log, guard, re-arm, five sessions, nothing optional installed, no log; questions queue that raises, in `ASKDUE` and `ANSWERED`; machine queue that raises, with `ALLIDLE` | 3.3 | done, same run (`FailureTest`) |
+| V-08 | A failed census invents no change | contract: at the start, in the middle | 3.3 | done, same run (`FailureTest`) |
+| V-09 | Every signal has one detector | contract: table against the list | 3.3 | done, same run (`SignalTableTest`) |
 | V-10 | Told means printed | contract: closed output for a detector, a reserve run and `wait-closer`, with exit code and journal; working output; a line the gate would hold | 3.4 | pending |
 | V-11 | An observation is not an announcement | contract: questions session, quiet project, thread | 3.4 | pending |
 | V-12 | What was not printed is not told | contract: made-up detector on guard | 3.4 | pending |
