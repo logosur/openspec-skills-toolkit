@@ -284,3 +284,24 @@ Written by the author of the amendment, and not closed until somebody else has r
 | ID | Requirement | Scenario that can fail | Left as a limit |
 |---|---|---|---|
 | V-01 | R16a (the table of classes), R16 (the rest is recorded), R16c (a certain one that proves false), design D9.15 and D15 | R16.1, R16.8 to R16.14 | below 120 minutes, what hangs with its process alive waits for the check. The yes of the owner to the contracts is needed before installing |
+
+## Sixth round — independent review
+
+Text only (`2525d365..fb607602`), by the judge of the third to the fifth rounds, against the order. Nothing was run on code.
+
+**V-01: closed.** R16 records only what R16a does not name; each row of the certain class has its scenario with the check not passed (R16.8 to
+R16.11), R16.12 keeps out what only looks old, and R16c makes a false certain notice fail the check without silencing the class. A wait for a
+finished or unknown job stays certain although R2e calls it a command like any other: the table of R16a and R16.9 settle it.
+
+**The choice of the author: accepted.** Queued work past the most is a fact of the record of the job, so 120 is sound. Time passed on (R1d) rests on
+comparing orders, and a loose process may have been started to stay: neither is certain. The cost is that a `nohup` loop is told by nothing new
+until the check passes. Below 120 no certain sign of a hang with a live process exists, so the 30 minutes of the order wait for the check.
+
+**The specification as it stands:** the five blockers of the first delivery, T-01 to T-07, U-01, U-02 and V-01 are closed by text. Of the nine
+cases of the refuter, the first installation covers the ends and the age of 5, 6, 7 and 9; 2, 3, 4 and 8 are covered only once the check passes.
+
+**To tell the owner, none of it pending:** the check may fail (by hand 6.1 % against 5 % and 18 lines against 8), and then the 30 minutes do not
+switch on until the specification changes; the three reworded statements of D14 describe the switched-on behaviour, so while it records, those of
+the backup and of the exemption are not yet wholly true, and the yes should be asked saying so.
+
+Pending of this round: 0.
