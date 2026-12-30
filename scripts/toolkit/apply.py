@@ -124,7 +124,24 @@ def install(plan: Plan, toolkit_version: str) -> dict:
         'on_removal': plan.on_removal,
     }
     write_atomic(target / MANIFEST_REL, (json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode())
+    if any(action.kind in ('purge', 'forget') for action in plan.actions):   # something of theirs went: it is said
+        _note_removed(target, set(previous.get('modules') or []) - set(plan.modules))
     return manifest
+
+
+def _note_removed(target: Path, gone: set) -> None:
+    """Leave word of the modules that this install took out, for the supervision to tell once (lib/supervisor/removed)."""
+    if not gone:
+        return
+    path = target / 'state' / 'toolkit-removed.json'
+    try:
+        notes = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        notes = []
+    notes = notes if isinstance(notes, list) else []
+    notes.append({'at': time.time(), 'modules': sorted(gone)})
+    path.parent.mkdir(parents=True, exist_ok=True)
+    write_atomic(path, (json.dumps(notes[-20:]) + '\n').encode())
 
 
 def _delete(path: Path, target: Path) -> None:

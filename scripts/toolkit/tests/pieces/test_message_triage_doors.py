@@ -199,7 +199,9 @@ class Switching(Door):
         self.write(record, {'session': 'x', 'messages': []})
         self.write(switched, {'enabled': True, 'mode': 'act'})
         install('core', 'supervision')
-        self.assertEqual([path for path in (record, switched) if os.path.exists(path)], [])
+        self.assertEqual([path for path in (record, switched) if os.path.exists(path)], [switched])  # his choice stays
+        with open(os.path.join(home, '.claude/state/toolkit-removed.json')) as fh:
+            self.assertEqual([one['modules'] for one in json.load(fh)], [['message-triage']])
         with open(kept) as fh:
             self.assertEqual(json.load(fh), {'total_s': 8})       # what the switch wrote leaves, the rest of his stays
         self.assertFalse(os.path.exists(os.path.join(home, '.claude/config/message-triage.json')) and
@@ -362,6 +364,49 @@ class Told(Door):
         self.prompt('apaga message-triage', pid='p1')
         self.assertIn('dañado', self.supervisor('s1'))
         self.assertNotIn('dañado', self.supervisor('s2'))
+
+
+class TakingItOut(Door):
+    """MT17, MT25: leaving the module out is a switch too."""
+
+    def override(self, name='override.yaml'):
+        path = os.path.join(self.env['CLAUDE_TOOLKIT_OVERRIDE'], name)
+        self.write(path, 'schema: 1\nmodules:\n  - core\n  - supervision\n  - message-triage\n')
+        return path
+
+    def test_no_session_leaves_it_out_of_the_override(self):
+        path = self.override()
+        self.quiet()
+        without = 'schema: 1\nmodules: [core, supervision]\n'
+        self.assertIsNotNone(self.tool('Write', tool_input={'file_path': path, 'content': without}))
+        self.assertIsNotNone(self.tool('Edit', tool_input={'file_path': path, 'old_string': '  - message-triage\n',
+                                                          'new_string': ''}))
+        self.assertIsNotNone(self.tool('Edit', tool_input={'file_path': path, 'old_string': '- message-triage',
+                                                          'new_string': '# - message-triage'}))
+        self.assertIsNotNone(self.shell(f"sed -i '/triage/d' {path}"))
+        self.assertIsNotNone(self.shell(f'rm {path}'))
+        self.assertIsNone(self.tool('Edit', tool_input={'file_path': path, 'old_string': '  - supervision\n',
+                                                       'new_string': '  - supervision\n  - multiagent\n'}))
+
+    def test_his_order_lets_the_session_leave_it_out(self):
+        path = self.override()
+        self.his('quita message-triage', pid='p1')
+        self.assertEqual(self.command('reason', 'm1', '--why', 'x').returncode, 0)
+        self.assertIsNone(self.tool('Write', tool_input={'file_path': path, 'content': 'schema: 1\nmodules: [core]\n'}))
+
+    def test_the_supervisor_is_told_once_that_modules_left(self):
+        path = os.path.join(self.home, '.claude/state/toolkit-removed.json')
+        self.write(path, [{'at': time.time(), 'modules': ['message-triage']}])
+        gate = os.path.join(base.GLOBAL, 'hooks/supervised-skills-gate')
+
+        def prompt(session):
+            done = subprocess.run([sys.executable, gate], capture_output=True, text=True, timeout=60, env=self.env,
+                                  input=json.dumps({'hook_event_name': 'UserPromptSubmit', 'session_id': session,
+                                                    'cwd': self.repo, 'prompt': 'hola'}))
+            return done.stdout
+        self.assertNotIn('message-triage', prompt('cli-a'))
+        self.assertIn('message-triage', prompt('local_sup'))
+        self.assertNotIn('message-triage', prompt('local_sup'))
 
 
 class NeverDelayed(Door):

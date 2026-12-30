@@ -567,8 +567,11 @@ After `review_after`, `status` SHALL say that it is time to try without it.
 
 ### Requirement: MT17 It comes out whole
 An install without the module SHALL leave the installed files, the configuration and the hook entries as if it had never been
-there, with no `__pycache__` of its own. `message-triage purge` SHALL delete its records, and an install or an uninstall
-that takes the module out SHALL do what `purge` does: its records go, and the two keys its switch wrote leave the override.
+there, with no `__pycache__` of its own. `message-triage purge` SHALL delete its records and his recorded choice, and an install or an uninstall
+that takes the module out SHALL delete its records and take the two keys its switch wrote out of the override. It SHALL keep his
+recorded choice of the switch, so that installing the module again follows it, and SHALL leave word of the modules taken out,
+which the supervisor is told once. A session SHALL be refused a change to the list of installed modules that leaves this one
+out, unless an order of his to turn it off, remove it or configure it reached that session.
 No file of another piece SHALL name
 it, except the table of modules in `README.md`. Taking it out SHALL NOT change which sessions have to load the skill.
 

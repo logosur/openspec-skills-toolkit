@@ -258,8 +258,12 @@ choice, not in a file of its own.
 - No program can prove that the session thinks from the hydrated version. It proves that the version exists before the first
   change, and what the comparison said.
 - A program that a command runs can change files that its text does not show (F15).
-- The version is asked before changes to files, commits and new sessions. Reading and answering start from the raw words. So does an
-  order carried out in a browser, by publishing, by a connector or by a message to a session: there it is asked at the end.
+- While an order is not hydrated every acting call is held: files, commits, new sessions, shell that can write, browser,
+  publishing and connectors. Reading, answering and a message to a session start from the raw words.
+- **Leaving the module out is a switch.** The guard refuses a session a change that drops it from `modules` in
+  `override.yaml`, and an install that takes it out keeps his recorded choice and leaves word for the supervisor. It does not
+  see a list changed by a program a command runs, `uninstall` or `install --modules` typed with another list, or an override
+  kept somewhere the installed configuration does not point to; for those there is only the word left behind.
 - A reason can be a bad one. The program does not judge it; he does, in the list.
 - After plain talk, the control of roles still asks for the role again (`work_gate.py`). It is of another piece and stays so.
 - The checks on who runs the switch see the command, its session and the terminal it hangs from, the guard sees what the

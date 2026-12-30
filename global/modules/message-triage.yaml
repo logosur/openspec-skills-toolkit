@@ -18,7 +18,7 @@ files:
   - {src: global/scripts/lib/message_triage/, dest: scripts/lib/message_triage/}
 config: [message-triage]
 on_removal:
-  delete: [state/message-triage, state/message-triage-switch.json]
+  delete: [state/message-triage]      # his recorded choice of the switch stays for the next install
   forget: {message-triage: [enabled, mode]}
 hooks:
   - global/settings/hooks.message-triage.json

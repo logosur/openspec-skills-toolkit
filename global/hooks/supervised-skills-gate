@@ -86,6 +86,7 @@ def main():
     out = ask('child_skills', payload)
     if payload.get('hook_event_name') == 'UserPromptSubmit':
         out = joined(out, ask('work_gate', payload))       # an order counts also for a session that lacks a skill
+        out = joined(out, ask('removed', payload))         # modules an install took out, told to a supervisor
     elif not out:
         out = ask('work_gate', payload)
     if out:

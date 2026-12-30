@@ -354,6 +354,44 @@ def _settings_file(real):
         parent == '.claude' and name.startswith('settings') and name.endswith('.json'))
 
 
+_NAMED = re.compile(r'^(?![ \t]*#).*(?<![\w-])message-triage(?![\w-])', re.M)
+
+
+def _lists_it(text):
+    """True when that text of override.yaml installs this module; what cannot be read installs nothing."""
+    try:
+        import yaml
+    except ImportError:
+        return bool(_NAMED.search(text))
+    try:
+        return 'message-triage' in (yaml.safe_load(text).get('modules') or [])
+    except Exception:
+        return False
+
+
+def _after(tool, given, text):
+    """What a file holds once that call of a file tool ran, '' when it cannot be told."""
+    if tool == 'Write':
+        return str(given.get('content') or '')
+    edits = given.get('edits') if tool == 'MultiEdit' else [given]
+    for one in edits if isinstance(edits, list) else []:
+        old, new = one.get('old_string'), one.get('new_string')
+        if not isinstance(old, str) or not isinstance(new, str) or old not in text:
+            return ''
+        text = text.replace(old, new, -1 if one.get('replace_all') else 1)
+    return text
+
+
+def _takes_it_out(tool, given, real):
+    """True when a call leaves this module out of the override that lists it (a shell write: whatever it writes)."""
+    try:
+        with open(real, encoding='utf-8') as fh:
+            text = fh.read()
+    except (OSError, ValueError):
+        return False
+    return _lists_it(text) and (tool not in acting.FILE_TOOLS or not _lists_it(_after(tool, given, text)))
+
+
 def guard(payload, cfg):
     """The back doors of the switch (MT25): the reason to deny a call, or None. It runs before anything else, on or off,
     and judges what a call does to files, however it is spelled, as far as a command can be read."""
@@ -380,11 +418,17 @@ def guard(payload, cfg):
     on = cfg['enabled'] or owner.read() is not None
     kept = [os.path.realpath(one) for one in protected()]
     override = os.path.realpath(override_path())
+    listing = os.path.join(os.path.dirname(os.path.dirname(override)), 'override.yaml')
     for one in paths:
         if not isinstance(one, str) or not one:
             continue
         real = os.path.realpath(os.path.join(payload.get('cwd') or '/', os.path.expanduser(one)))
-        if any(acting.inside(real, two) or (os.path.exists(two) and acting.inside(two, real)) for two in kept):
+        if (real == listing or acting.inside(listing, real)) and _takes_it_out(tool, given, listing):
+            if typed_order(transcript, 'off', sid) or typed_order(transcript, 'configure', sid):
+                continue
+            why = ('ese cambio deja message-triage fuera de la instalación: es apagarlo, y solo él lo ordena. Salida: una '
+                   'frase suya que lo diga («quita message-triage»), o editar el fichero dejando su línea en `modules`.')
+        elif any(acting.inside(real, two) or (os.path.exists(two) and acting.inside(two, real)) for two in kept):
             if real == override and typed_order(transcript, 'configure', sid):
                 owner.reopen()
                 continue
