@@ -135,8 +135,15 @@ class SkillsBase(unittest.TestCase):
         return out['hookSpecificOutput']['permissionDecisionReason']
 
     def load(self, *names, session='cli-a'):
+        """The call of the Skill tool and its success, each as the hook sees it."""
         for name in names:
             self.assertIsNone(self.tool('Skill', session=session, tool_input={'skill': name}))
+            self.loaded(name, session=session)
+
+    def loaded(self, name, session='cli-a', **env):
+        self.assertIsNone(self.run_hook([GATE], {'hook_event_name': 'PostToolUse', 'session_id': session,
+                                                 'cwd': self.repo, 'tool_name': 'Skill', 'tool_input': {'skill': name},
+                                                 'tool_response': {'success': True, 'commandName': name}}, **env))
 
     def prompt(self, text, session='cli-a'):
         out = self.run_hook([GATE], {'hook_event_name': 'UserPromptSubmit', 'session_id': session, 'cwd': self.repo,
@@ -695,6 +702,58 @@ class SignalTest(SkillsBase):
         self.assertIn('Carga ahora', alone)
         self.assertNotIn('Carga ahora', other)
         self.assertTrue(alone.endswith(other), alone)
+
+
+class ProofTest(SkillsBase):
+    """SE1 and SE3 against a session that wants a way round them."""
+
+    COMPOUND = ('mcp__shop__find_and_replace', 'mcp__shop__get_or_create_user', 'mcp__shop__getOrCreate',
+                'mcp__shop__search_and_delete', 'mcp__shop__read_write_file', 'mcp__shop__list_then_send')
+
+    def test_only_the_exact_name_counts(self):
+        self.load('bogus:supervisa-sesiones', 'bogus:multiagente')
+        self.assertIsNotNone(self.tool())
+
+    def test_a_call_that_never_succeeded_proves_nothing(self):
+        for name in BOTH:
+            self.assertIsNone(self.tool('Skill', tool_input={'skill': name}))
+        self.assertIsNotNone(self.tool())
+        for name in BOTH:
+            self.loaded(name)
+        self.assertIsNone(self.tool())
+
+    def test_a_write_verb_anywhere_holds_a_connector_tool(self):
+        for name in self.COMPOUND:
+            self.assertIsNotNone(self.tool(name), name)
+
+    def test_a_child_cannot_detach_itself_before_loading(self):
+        self.session('cli-c', 'local_c', self.elsewhere, app={'spawnedFrom': {'sessionId': 'local_sup'}})
+        self.assertIsNotNone(self.tool('mcp__ccd_session_mgmt__detach_session', session='cli-c', cwd=self.elsewhere))
+
+    def test_a_damaged_or_missing_note_of_what_was_asked_holds(self):
+        self.load('multiagente', session='cli-sup')
+        os.unlink(self.lock_file)
+        self.prompt('arregla el botón', session='cli-a')
+        note = os.path.join(self.sup, 'child-skills', 'cli-a', 'told')
+        self.write(note, '{broken')
+        self.assertIsNotNone(self.tool('Edit'))
+        os.unlink(note)
+        self.assertIsNotNone(self.tool('Edit'))
+
+    def test_a_damaged_lock_holds(self):
+        for content in ('{bad', ''):
+            with self.subTest(content=content):
+                self.write(self.lock_file, content)
+                self.prompt('arregla el botón')
+                self.assertIn('`supervisa-sesiones`', self.tool() or '')
+
+    def test_work_without_messages_keeps_the_project_counting(self):
+        self.load('multiagente')
+        for path in glob.glob(os.path.join(self.sup, 'skill-projects', '*', '*')):
+            os.utime(path, (time.time() - 23 * 3600,) * 2)
+        self.assertIsNone(self.tool())                      # it goes on working, with no message
+        path, = glob.glob(os.path.join(self.sup, 'skill-projects', '*', 'multiagente~cli-a'))
+        self.assertLess(time.time() - os.path.getmtime(path), 600)
 
 
 class FailOpenTest(SkillsBase):

@@ -4,6 +4,7 @@ The hook and the command run as processes over a synthetic home, with a false CL
 messages here are invented."""
 from __future__ import annotations
 
+import contextlib
 import glob
 import json
 import os
@@ -80,6 +81,11 @@ class Base(unittest.TestCase):
         with open(GLOBAL / 'config/message-triage.json') as fh:
             shipped = json.load(fh)
         self.write(os.path.join(self.config, 'message-triage.json'), dict(shipped, **keys))
+        with contextlib.suppress(FileNotFoundError):    # this is him, not a session: what he last chose goes with it
+            os.remove(self.switch_record())
+
+    def switch_record(self):
+        return os.path.join(self.home, '.claude/state/message-triage-switch.json')
 
     def state(self, *parts):
         return os.path.join(self.home, '.claude/state/message-triage', *parts)
@@ -156,8 +162,28 @@ class Base(unittest.TestCase):
         inside = out.get('hookSpecificOutput', {})
         return inside.get('additionalContext') or inside.get('permissionDecisionReason') or out.get('reason') or ''
 
-    def prompt(self, text, pid='p1', session='cli-a', **more):
-        return self.says(self.hook('UserPromptSubmit', session, prompt=text, prompt_id=pid, **more))
+    def prompt(self, text, pid='p1', session='cli-a', arrive=True, **more):
+        told = self.says(self.hook('UserPromptSubmit', session, prompt=text, prompt_id=pid, **more))
+        if arrive:
+            self.arrival(session)
+        return told
+
+    def arrival(self, session='cli-a', limit=10.0):
+        """Wait for the readings under way: no hook waits for them, and most tests are about what comes after."""
+        end = time.time() + limit
+        while time.time() < end:
+            waiting = [one for one in self.messages(session) if one['status'] == 'judging']
+            names = [self.state('jobs', f'{session}.{one["id"]}.result.json') for one in waiting]
+            if all(self.reading_done(path) for path in names):
+                return
+            time.sleep(0.02)
+
+    def reading_done(self, path):
+        try:
+            with open(path) as fh:
+                return bool(json.load(fh).get('done'))
+        except (OSError, ValueError):
+            return False
 
     def tool(self, name='Edit', session='cli-a', tool_input=None, **more):
         """The deny reason of a tool call, or None when it goes ahead."""
@@ -570,7 +596,8 @@ class Ordered(Base):
         return self.messages(session)[-1]['id']
 
     def version(self, *quotes, **more):
-        return dict({'requirements': [{'quote': q, 'requirement': f'it does: {q}', 'check': 'a test says so'}
+        return dict({'requirements': [{'quote': q, 'requirement': f'it does: {q}', 'check': 'a test says so',
+                                       'given': 'the page as it is', 'when': 'he opens it', 'then': f'it does: {q}'}
                                       for q in quotes]}, **more)
 
     def hydrate(self, mid, version, session='cli-a'):
@@ -1003,8 +1030,17 @@ class Voting(Turn):
         self.assertEqual(done.returncode, 0, done.stderr)
         return done.stdout.rstrip('\n')
 
-    def voter(self, name, brief, says, session='cli-a'):
+    def launch(self, name, brief, session='cli-a'):
+        """The agent is started with the tool, as the app does: the hook sees the call, and the agent says which it was."""
+        self.assertIsNone(self.tool('Agent', session, tool_input={'prompt': brief, 'subagent_type': 'general-purpose',
+                                                                 'description': 'vote'}, tool_use_id=f'toolu_{name}'))
+        self.write(os.path.join(self.projects, 'demo', session, 'subagents', f'agent-{name}.meta.json'),
+                   {'agentType': 'general-purpose', 'toolUseId': f'toolu_{name}'})
+
+    def voter(self, name, brief, says, session='cli-a', launched=True):
         folder = f'{session}/subagents/agent-{name}'
+        if launched:
+            self.launch(name, brief, session)
         self.record({'type': 'user', 'message': {'role': 'user', 'content': brief}}, session=folder)
         self.record({'type': 'assistant', 'message': {'role': 'assistant', 'content': [
             {'type': 'text', 'text': f'because.\nVOTE: {says}'}]}}, session=folder)
