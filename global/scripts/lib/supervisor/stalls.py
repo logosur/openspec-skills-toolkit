@@ -106,12 +106,11 @@ def result_of(item):
             'refused': bool(item.get('is_error')) and code is None, 'error': text[:300] if item.get('is_error') else ''}
 
 
-def scan(path, now, main=False, since=None, whole=False):
+def scan(path, now, main=False, since=None):
     """What a thread did since its newest progress, reading backwards, or None when it cannot be read:
     {ended, dialog, progress, how, last, calls, pending}. `calls` are its waits and its work without an end, newest
     first; `pending` are the calls without a result. With `since` it reads everything the thread did after that moment
-    in its current run (an agent woken again after it answered starts a new one; `whole` reads its earlier runs too) and
-    `every` lists all its calls, with `done` when they did work and ended."""
+    in its current run (an agent woken again after it answered starts a new one) and `every` lists all its calls."""
     try:
         st = os.stat(path)
     except OSError:
@@ -152,7 +151,7 @@ def scan(path, now, main=False, since=None, whole=False):
             text = content if isinstance(content, str) else ' '.join(str(it.get('text') or '') for it in items)
             out['last'] = ts
             out['ended'] = 'tool_use' not in kinds if rec['type'] == 'assistant' else text.startswith('[Request interrupted')
-        elif since is not None and not whole and rec['type'] == 'assistant' \
+        elif since is not None and rec['type'] == 'assistant' \
                 and (rec.get('message') or {}).get('stop_reason') in ('end_turn', 'stop_sequence'):
             break                               # the answer that closed its previous run
         if ts < horizon:
@@ -178,7 +177,7 @@ def note_call(out, item, ts, results, notices, now):
     end, result = results.get(item.get('id'), (None, None))
     kind, command = kind_of(name, args, (end or now) - ts)
     call = {'id': item.get('id'), 'name': name, 'kind': kind, 'command': command, 'start': ts, 'end': end}
-    out['every'].append(dict(call, error=(result or {}).get('error', ''), done=None))
+    out['every'].append(dict(call, error=(result or {}).get('error', '')))
     if result is None:
         if name == 'AskUserQuestion' or name.startswith(transcripts.HUMAN_TOOLS):
             out['dialog'] = True
@@ -192,7 +191,6 @@ def note_call(out, item, ts, results, notices, now):
             m = EXIT_CODE.search(line.decode('utf-8', 'replace'))
             code = int(m.group(1)) if m else None
         if done is not None and code not in QUEUE_EXITS:
-            out['every'][-1]['done'] = done
             if out['progress'] is None or done > out['progress']:
                 out['progress'], out['how'] = done, head(command, 60) or name
             return
@@ -335,11 +333,7 @@ def cloud_runs(command, cwd):
     from . import projects
     if 'cloud-tests' not in command:
         return {}
-    try:
-        key = projects.resolve(cwd)['key']
-    except SystemExit:                      # a folder outside any project has no cloud runs
-        return {}
-    ledger = util.read_json(os.path.join(waits.cloud_state_dir(), key + '.json'), {})
+    ledger = util.read_json(os.path.join(waits.cloud_state_dir(), projects.resolve(cwd)['key'] + '.json'), {})
     runs = ledger.get('runs') if isinstance(ledger, dict) else None
     flying = {run: e['state'] for run, e in (runs if isinstance(runs, dict) else {}).items()
               if isinstance(e, dict) and e.get('state') in ('queued', 'sent')}

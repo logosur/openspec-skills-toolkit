@@ -122,14 +122,10 @@ def renew_s(kind):
 
 
 def valid_record(key, kind, job, now=None):
-    """The record of `job` while it holds (`queued_exit_renew_min` / `slot_decision_renew_min`), else None. A way out of the
-    queue holds only while it is true: the cloud run is in flight, or the session of the job goes on working."""
+    """The record of `job` while it holds (`queued_exit_renew_min` / `slot_decision_renew_min`), else None."""
     now = time.time() if now is None else now
     rec = record_of(key, kind, job)
-    if not rec or not 0 <= now - rec['at'] < renew_s(kind):
-        return None
-    from . import bounded
-    return rec if kind != 'exits' or bounded.exit_holds(rec, key, now) else None
+    return rec if rec and 0 <= now - rec['at'] < renew_s(kind) else None
 
 
 def generation(key, kind, job):
@@ -278,17 +274,9 @@ def cmd_queue_exit(args):
     entry = _find(project, providers.heavy_job_state(), args.job, 'queued')
     if entry is None:
         util.die(f'--job {args.job}: no job of this project waits in the machine queue with that pid or id', 2)
-    from . import bounded
-    now, item = time.time(), entry['item']
-    cli, cwd = bounded.session_of(item) if args.exit != 'cloud' else (None, None)
-    record = {'exit': args.exit, 'run': run, 'reason': reason, 'session': owner.get('session_id'), 'at': now, 'cli': cli,
-              'cwd': cwd, 'key': project.get('base_key') or project['key']}
-    if not bounded.exit_holds(record, project['key'], now):
-        util.die(f'--run {run}: that cloud run is not in flight any more' if args.exit == 'cloud' else
-                 f'--exit {args.exit}: no other work of the session of that job is seen in the last '
-                 f'{settings.OTHER_WORK_IDLE_MIN} min (files written or commands that did something; reviews do not count), '
-                 'so nothing is recorded. Give it other work first, move the job to the cloud or cancel it', 2)
-    write_record(project['key'], 'exits', entry['job'], record)
+    now = time.time()
+    write_record(project['key'], 'exits', entry['job'], {
+        'exit': args.exit, 'run': run, 'reason': reason, 'session': owner.get('session_id'), 'at': now})
     until = time.strftime('%H:%M', time.localtime(now + renew_s('exits')))
     print(f'QUEUE-EXIT {args.job} {args.exit} hasta {until}')
     return 0

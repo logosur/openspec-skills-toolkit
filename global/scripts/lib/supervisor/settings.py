@@ -174,13 +174,7 @@ WATCHDOG_DEFAULTS = {
     'stall_window_min': 15,
     'stall_wait_share': 0.6,
     'task_review_min': 15,
-    'task_review_grace_min': 15,
-    'task_hard_limit_min': 30,
-    'task_max_min': 120,
-    'service_max_min': 240,
-    'other_work_idle_min': 15,
-    'no_progress_min': 60,
-    'goal_memory_min': 1440,
+    'task_review_grace_min': 10,
 }
 CONFIG = _load_config('supervision', DEFAULTS)
 _RAW_CONFIG = _load_raw('supervision')
@@ -232,12 +226,6 @@ STALL_WINDOW_MIN = watchdog_value('stall_window_min')
 STALL_WAIT_SHARE = watchdog_value('stall_wait_share')
 TASK_REVIEW_MIN = watchdog_value('task_review_min')
 TASK_REVIEW_GRACE_MIN = watchdog_value('task_review_grace_min')
-TASK_HARD_LIMIT_MIN = watchdog_value('task_hard_limit_min')
-TASK_MAX_MIN = watchdog_value('task_max_min')
-SERVICE_MAX_MIN = watchdog_value('service_max_min')
-OTHER_WORK_IDLE_MIN = watchdog_value('other_work_idle_min')
-NO_PROGRESS_MIN = watchdog_value('no_progress_min')
-GOAL_MEMORY_MIN = watchdog_value('goal_memory_min')
 
 
 def max_bound_min(cwd=None):

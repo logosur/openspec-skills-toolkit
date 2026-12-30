@@ -304,7 +304,6 @@ def _hook_decide(raw):
                 ('waits', lambda: waits.stop_block(owner, local)),
                 ('queue', lambda: fairness.queue_block(owner, local)),
                 ('slots', lambda: fairness.slot_block(owner, local)),
-                ('overdue', lambda: bounded.stop_block(owner, local)),
                 ('titles', lambda: titles.stop_block(owner, local)),
                 ('recycle-role', lambda: recycle.role_text_block(owner, local)),
                 ('recycle', lambda: recycle.stop_block(owner, local)),
