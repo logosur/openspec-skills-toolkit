@@ -72,6 +72,14 @@ def end_held(messages):
             f'en una línea si es una razón.')
 
 
+def vote_held(messages):
+    ids = ', '.join(one['id'] for one in messages)
+    briefs = ' y '.join(f'`{COMMAND} brief {one["id"]}`' for one in messages)
+    return (f'{HEAD} Cambió el producto como arreglo directo sin votos ({ids}: {listing(messages)}). Pide el texto con '
+            f'{briefs}, lanza los agentes que dice con exactamente ese texto, sin añadir nada, y termina el turno. Si '
+            f'los votos dicen feature, se hidrata como cambio de OpenSpec.')
+
+
 def still_open(messages):
     return (f'{HEAD} Siguen abiertas sin versión ni razón: {listing(messages)}. Se piden antes del siguiente cambio '
             f'(`{COMMAND} hydrate <id>` o `reason <id>`).')

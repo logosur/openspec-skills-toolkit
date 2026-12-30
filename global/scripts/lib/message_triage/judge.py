@@ -12,7 +12,7 @@ import subprocess
 import sys
 import time
 
-from . import config, prompts, store
+from . import config, ledger, prompts, store
 
 MARK = 'MESSAGE_TRIAGE_JUDGE'
 ENVIRONMENT = ('HOME', 'PATH', 'LANG', 'CLAUDE_CONFIG_DIR')     # nothing else of the session reaches a model
@@ -202,6 +202,10 @@ def run(name):
         store.write_json(job_path(name, 'result'), dict(out, done=done))
         return True
 
+    requests = ledger.open_requests(cfg['ledger_command'], project)
+    if requests:
+        data = dict(data, open_requests=[str(one['text'])[:500] for one in requests])
+        out['ledger_id'] = ledger.identifier(requests, message)
     with slot() as free:
         if not free:
             out.update(cause='too many judges at once', verdict=verdict(message, None, None))

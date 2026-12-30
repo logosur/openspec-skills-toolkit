@@ -32,9 +32,12 @@ happen, or with a throwaway session, a throwaway hook and invented text. Only sh
 
 - [x] 2.1 MT1, MT2, MT23, MT24: in time, late, missing, hung, without login, bad JSON; senders; dialogs; commands; what the call has
 - [x] 2.2 MT3, MT4, MT5, MT15, MT22: context, stretches, agreement, disagreement, going on, a yes to a proposal, a note to keep
-- [ ] 2.3 MT6, MT14, MT26, MT27, MT29: with and without the vote piece, votes invented, changed brief, extra agents; with and without the ledger; the role quoted from the order,
+- [x] 2.3 MT6, MT14, MT26, MT27, MT29: with and without the vote piece, votes invented, changed brief, extra agents; with and without the ledger; the role quoted from the order,
       with its «not» cut out, and of another order; product changed under a reason, under nothing, and with an order added in the middle
-- [ ] 2.4 MT7, MT8, MT9, MT12: versions refused and accepted, comparison, no model at all
+      Open: neither piece exists yet, so both contacts are assumptions. The ledger is read through `ledger_command` (JSON
+      requests with `id`, `text`, `delivered`); the vote piece is taken to act where `supervisor.vote.acts_in(cwd)` says so.
+      Set both when `order-ledger` and `feature-or-fix-by-vote` exist.
+- [x] 2.4 MT7, MT8, MT9, MT12: versions refused and accepted, comparison, no model at all
 - [x] 2.5 MT10, MT11, MT13, MT28: denied each time until a version or a reason, subagents, end held once, merge, push and deploy, middle of a turn, supervisor, everything broken at once
 - [ ] 2.6 MT16, MT17, MT20, MT21, MT25: off, observe, who turns it, taken out against a home that never had it, bounds, words in logs
 

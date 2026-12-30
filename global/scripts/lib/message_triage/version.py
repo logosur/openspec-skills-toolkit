@@ -3,7 +3,7 @@ import os
 import re
 import time
 
-from . import store
+from . import roles, store, votes
 
 
 def fold(text):
@@ -50,13 +50,42 @@ def problems(message, version, repo):
     return found
 
 
+def role_of(data, message, version, repo):
+    """(fields of the role, problems): his words win over the vote; with neither, a feature by default (MT6, MT29)."""
+    asked = version.get('as') if isinstance(version, dict) else None
+    quote = version.get('role_quote') if isinstance(version, dict) else None
+    if quote:
+        role, sentence = roles.quoted(data, message, quote)
+        if not role:
+            return {}, [f'«{quote}» no dice el papel en ninguna frase suya de esta orden: lo deciden los votos '
+                        f'(`brief {message["id"]}`)']
+    else:
+        role, sentence = roles.said(data, message)
+    result, voters = votes.read(data['session'], repo, message)
+    if role:
+        fields = {'role': role, 'role_from': 'words', 'role_words': sentence}
+    elif result:
+        fields = {'role': result, 'role_from': 'vote', 'voters': voters}
+    elif asked in ('direct', 'feature'):
+        fields = {'role': 'feature by default', 'role_from': 'default'}
+    else:
+        fields = {}
+    if fields.get('role') == 'feature' and not version.get('change'):
+        return fields, ['es una feature: se hidrata como cambio de OpenSpec, y la versión lo nombra en "change"']
+    if fields.get('role') in ('direct', 'feature') and message.get('kind') in ('direct', 'feature'):
+        fields['differs_from_judge'] = fields['role'] != message['kind']
+    return fields, []
+
+
 def accept(data, message, version, repo):
     """Record a version: the problems that refuse it, or []."""
     found = problems(message, version, repo)
+    fields, more = role_of(data, message, version, repo) if isinstance(version, dict) else ({}, [])
+    found += more
     if found:
         store.event('refused', session=data['session'], id=message['id'], problems=len(found))
         return found
-    message.update(version=version, accepted_at=time.time(), compared='not compared')
+    message.update(fields, version=version, accepted_at=time.time(), compared='not compared')
     data['accepted'] = message['id']
     store.event('version', session=data['session'], id=message['id'])
     return []

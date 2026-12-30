@@ -2,6 +2,7 @@
 
   message-triage hydrate <id> [--file PATH]     record the hydrated version of an order (JSON by standard input)
   message-triage answered <id> --why "<text>"  answer the differences that another model saw
+  message-triage brief <id> [--agents 3..5]    the fixed text for the agents that vote on an order
   message-triage reason <id> --why "<text>"     record why there is no version
   message-triage show [<id>]                    the literal words and the version, together
 """
@@ -10,7 +11,7 @@ import json
 import os
 import sys
 
-from . import compare, config, judge, orders, source, store, texts, version as versions
+from . import compare, config, judge, orders, source, store, texts, version as versions, votes
 
 VERSION_SHAPE = ('{"requirements": [{"quote": "<sus palabras>", "requirement": "…", "check": "…"}], '
                  '"not_asked": ["…"], "doubts": [{"quote": "…", "assumed": "…"}], '
@@ -62,6 +63,9 @@ def cmd_hydrate(args, cfg):
     if found:
         raise Refused('Versión no aceptada:\n- ' + '\n- '.join(found) + f'\nForma: {VERSION_SHAPE}')
     print(f'Versión de {args.id} aceptada.\nSus palabras, que mandan: {message["text"]}')
+    if message.get('role') == 'feature by default':
+        print('Sin votos válidos ni palabras suyas: queda como feature por defecto. Si cambia el producto, pide los '
+              f'votos con `brief {args.id}`.')
     for line in (compare.compare(cfg, sid, args.id, project), show_to_him(cfg, sid, args.id)):
         if line:
             print(line)
@@ -73,6 +77,14 @@ def cmd_answered(args, cfg):
         message_of(data, args.id)
         project = data.get('project')
     print(compare.answered(cfg, sid, args.id, args.why, project))
+
+
+def cmd_brief(args, cfg):
+    with store.session(session_of(args)) as data:
+        orders.absorb(data)
+        message = message_of(data, args.id)
+        text = votes.brief(data, message, args.agents)
+    print(text)
 
 
 def cmd_reason(args, cfg):
@@ -112,6 +124,9 @@ def parser():
     one = commands.add_parser('answered')
     one.add_argument('id')
     one.add_argument('--why', required=True)
+    one = commands.add_parser('brief')
+    one.add_argument('id')
+    one.add_argument('--agents', type=int, help='3 to 5 (default 3); fixed by the first brief of an order')
     one = commands.add_parser('reason')
     one.add_argument('id')
     one.add_argument('--why', required=True)

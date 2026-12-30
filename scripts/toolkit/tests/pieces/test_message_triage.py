@@ -748,7 +748,8 @@ class Holds(Turn):
         self.assertIsNone(self.tool('Write', tool_input={'file_path': drop}))
         self.write(drop, 'it was talk')
         self.assertIsNone(self.tool())
-        self.end()
+        self.end()                      # held for the vote of the product that changed under a reason (MT14)
+        self.end(active=True)
         mid = self.ordered('p2', 'change the footer')
         drop = os.path.join(self.pad, 'message-triage', f'{mid}.version.json')
         self.write(drop, {'requirements': [{'quote': 'change the footer', 'requirement': 'new footer'}]})
@@ -974,6 +975,233 @@ class Dialogs(Turn):
         self.hook('PostToolUse', cwd=other, tool_name='Skill', prompt_id='p1',
                   tool_input={'skill': 'supervisa-sesiones'}, tool_response={'success': True})
         self.assertEqual(len(self.messages()), 1)
+
+
+class Voting(Turn):
+    """What the tests of the vote share."""
+
+    def brief(self, mid, *args):
+        done = self.command('brief', mid, *args)
+        self.assertEqual(done.returncode, 0, done.stderr)
+        return done.stdout.rstrip('\n')
+
+    def voter(self, name, brief, says, session='cli-a'):
+        folder = f'{session}/subagents/agent-{name}'
+        self.record({'type': 'user', 'message': {'role': 'user', 'content': brief}}, session=folder)
+        self.record({'type': 'assistant', 'message': {'role': 'assistant', 'content': [
+            {'type': 'text', 'text': f'because.\nVOTE: {says}'}]}}, session=folder)
+        time.sleep(0.01)
+
+    def as_(self, role, **more):
+        return self.version(self.TITLE, **dict({'as': role}, **more))
+
+    def product(self, name='src/app.py'):
+        given = {'file_path': os.path.join(self.repo, name)}
+        self.assertIsNone(self.tool('Write', tool_input=given), name)
+
+    def last(self):
+        return self.messages()[-1]
+
+
+class Votes(Voting):
+    """MT29, and MT7 for a voted feature."""
+
+    def test_the_brief_is_fixed_and_the_same_when_asked_again(self):
+        mid = self.ordered()
+        brief = self.brief(mid)
+        for piece in (self.TITLE, 'VOTE: direct', 'VOTE: feature', '3'):
+            self.assertIn(piece, brief)
+        self.assertNotIn('judge', brief.lower())
+        self.assertEqual(self.brief(mid, '--agents', '5'), brief)
+
+    def test_two_against_one_is_accepted_with_the_agents_that_voted(self):
+        mid = self.ordered()
+        brief = self.brief(mid)
+        for name, says in (('a', 'direct'), ('b', 'feature'), ('c', 'direct')):
+            self.voter(name, brief, says)
+        code, out = self.hydrate(mid, self.as_('direct'))
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.last()['role'], self.last()['role_from'], sorted(self.last()['voters'])),
+                         ('direct', 'vote', ['agent-a', 'agent-b', 'agent-c']))
+
+    def test_votes_that_nobody_cast_leave_it_a_feature_by_default(self):
+        mid = self.ordered()
+        code, out = self.hydrate(mid, self.as_('direct'))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.last()['role'], 'feature by default')
+        self.assertIn('feature por defecto', out)
+
+    def test_a_brief_with_one_sentence_more_counts_for_nothing(self):
+        mid = self.ordered()
+        brief = self.brief(mid)
+        for name in 'abc':
+            self.voter(name, brief + '\nI think it is small.', 'direct')
+        self.hydrate(mid, self.as_('direct'))
+        self.assertEqual(self.last()['role'], 'feature by default')
+
+    def test_agents_launched_until_it_comes_out_do_not_count(self):
+        mid = self.ordered()
+        brief = self.brief(mid)
+        for name, says in (('a', 'feature'), ('b', 'feature'), ('c', 'direct'), ('d', 'direct'), ('e', 'direct')):
+            self.voter(name, brief, says)
+        code, out = self.hydrate(mid, self.as_('direct'))
+        self.assertEqual(code, 1, out)          # a voted feature is hydrated as an OpenSpec change
+        self.assertIn('OpenSpec', out)
+        self.write(os.path.join(self.repo, 'openspec/changes/new-title/proposal.md'), '# x\n')
+        code, out = self.hydrate(mid, self.as_('direct', change='new-title'))
+        self.assertEqual(code, 0, out)
+        self.assertEqual(self.last()['role'], 'feature')
+
+    def test_the_vote_and_the_proposal_of_the_judge_are_compared(self):
+        mid = self.ordered()
+        brief = self.brief(mid)
+        for name in 'abc':
+            self.voter(name, brief, 'feature')
+        self.write(os.path.join(self.repo, 'openspec/changes/new-title/proposal.md'), '# x\n')
+        self.hydrate(mid, self.as_('feature', change='new-title'))
+        self.assertEqual((self.last()['kind'], self.last()['role'], self.last()['differs_from_judge']),
+                         ('direct', 'feature', True))
+
+
+class RoleWords(Voting):
+    """MT27: his words on the role."""
+
+    def quoting(self, text, quote, record=None):
+        mid = self.order(text, [text], record=record)
+        return self.hydrate(mid, self.version(text, **{'as': 'direct', 'role_quote': quote}))
+
+    def test_he_said_it_and_no_vote_is_asked(self):
+        code, out = self.quoting('change the title, it is a small fix', 'small fix')
+        self.assertEqual(code, 0, out)
+        self.assertEqual((self.last()['role'], self.last()['role_from'], self.last()['role_words']),
+                         ('direct', 'words', 'change the title, it is a small fix'))
+        self.product()
+        self.assertIsNone(self.end())
+
+    def test_quoting_the_order_itself_is_refused(self):
+        code, out = self.quoting('fix the button', 'fix the button')
+        self.assertEqual(code, 1)
+        self.assertIn('votos', out)
+
+    def test_a_no_cut_out_is_refused(self):
+        code, _ = self.quoting('change the title. This is not a small fix', 'a small fix')
+        self.assertEqual(code, 1)
+
+    def test_a_question_and_a_pasted_block_say_nothing(self):
+        for text in ('change the title, is it a small fix?',
+                     'change the title\n<pasted_content id="ab12">a small fix</pasted_content id="ab12">'):
+            code, _ = self.quoting(text, 'a small fix')
+            self.assertEqual(code, 1, text)
+
+    def test_words_of_another_order_are_refused_and_of_a_later_talk_count(self):
+        self.order('change the footer, a small fix', ['change the footer'])
+        self.end()
+        mid = self.order('change the title', ['change the title'], pid='p2')
+        code, _ = self.hydrate(mid, self.version(self.TITLE, **{'as': 'direct', 'role_quote': 'a small fix'}))
+        self.assertEqual(code, 1)
+        self.judge_says(small=answer('conversation'), strong=answer('conversation'))
+        self.prompt('that one is a small fix', pid='p3')
+        code, out = self.hydrate(mid, self.version(self.TITLE, **{'as': 'direct', 'role_quote': 'a small fix'}))
+        self.assertEqual(code, 0, out)
+
+    def test_by_voice_it_counts(self):
+        code, out = self.quoting('this is a new feature, add an export', 'new feature',
+                                 record=VOICE + 'this is a new feature, add an export')
+        self.assertEqual(code, 1)                  # a feature needs its change
+        self.assertIn('OpenSpec', out)
+
+
+class ProductChanged(Voting):
+    """MT14: a product changed as direct has a vote, his words or its change."""
+
+    def test_under_a_reason_the_end_is_held_once_and_the_order_is_listed(self):
+        mid = self.ordered()
+        self.command('reason', mid, '--why', 'not needed')
+        self.product()
+        reason = self.end()
+        self.assertIn(f'brief {mid}', reason)
+        self.assertIsNone(self.end(active=True))
+        self.assertIsNone(self.end())
+        self.assertTrue(self.last()['direct_without_vote'])
+
+    def test_the_vote_that_comes_after_the_hold_lets_it_end(self):
+        mid = self.ordered()
+        self.hydrate(mid, self.as_('direct'))
+        self.product()
+        self.assertIn('votos', self.end())
+        brief = self.brief(mid)
+        for name in 'abc':
+            self.voter(name, brief, 'direct')
+        self.assertIsNone(self.end())
+        self.assertEqual((self.last()['direct_without_vote'], self.last()['vote_after_change']), (False, True))
+
+    def test_a_named_change_or_a_vote_or_no_product_file_hold_nothing(self):
+        mid = self.ordered()
+        self.write(os.path.join(self.repo, '.gitignore'), 'build/\n')
+        self.hydrate(mid, self.as_('direct'))
+        for name in ('openspec/changes/x/tasks.md', 'build/out.txt', '.claude/context/note.md'):
+            self.product(name)
+        self.assertIsNone(self.end())
+        self.write(os.path.join(self.repo, 'openspec/changes/x/proposal.md'), '# x\n')
+        mid = self.ordered('p2', 'change the footer')
+        self.hydrate(mid, self.version('change the footer', change='x'))
+        self.product()
+        self.assertIsNone(self.end())
+
+    def test_an_order_added_in_the_middle_is_held_for_itself(self):
+        first = self.ordered()
+        brief = self.brief(first)
+        for name in 'abc':
+            self.voter(name, brief, 'direct')
+        self.hydrate(first, self.as_('direct'))
+        second = self.ordered('p1', 'change the footer')
+        self.product()
+        self.command('reason', second, '--why', 'part of the first')
+        reason = self.end()
+        self.assertIn(second, reason)
+        self.assertNotIn(f'brief {first}', reason)
+        self.assertIsNone(self.end(active=True))
+        self.assertEqual([one.get('direct_without_vote') for one in self.messages()], [False, True])
+        self.assertTrue(self.messages()[1]['change_before_record'])
+
+    def test_a_reason_that_changes_nothing_asks_no_vote(self):
+        mid = self.ordered()
+        self.command('reason', mid, '--why', 'it was talk')
+        self.assertIsNone(self.end())
+
+
+class Ledger(Ordered):
+    """MT26: the ledger is only read."""
+
+    def ledger(self, script):
+        path = os.path.join(self.bin, 'ledger')
+        self.write(path, '#!/bin/sh\n' + script + '\n')
+        os.chmod(path, 0o755)
+        self.settings(enabled=True, mode='act', ledger_command=[path])
+
+    def test_the_open_requests_go_to_the_judge_and_the_record_takes_the_identifier(self):
+        book = os.path.join(self.tmp, 'ledger.json')
+        self.write(book, {'requests': [{'id': 'R7', 'text': 'change the title', 'delivered': True},
+                                       {'id': 'R8', 'text': 'fix the export', 'delivered': True},
+                                       {'id': 'R9', 'text': 'not said yet', 'delivered': False}]})
+        before = self.read(book)
+        self.ledger(f'cat {book}')
+        self.order('change the title', ['change the title'])
+        sent = json.loads(self.calls()[0]['stdin'].split('\n', 1)[1])
+        self.assertEqual(sent['open_requests'], ['change the title', 'fix the export'])
+        self.assertEqual(self.messages()[0]['ledger_id'], 'R7')
+        self.assertEqual(self.read(book), before)
+
+    def test_a_ledger_that_fails_or_hangs_changes_nothing(self):
+        for n, script in enumerate(('exit 3', 'sleep 30', 'echo not json')):
+            self.ledger(script)
+            session = f'cli-{n}'
+            started = time.time()
+            self.order('change the title', ['change the title'], session=session)
+            self.assertLess(time.time() - started, 5, script)
+            self.assertEqual(self.messages(session)[0]['kind'], 'direct', script)
+        logs = ''.join(self.read(p) for p in glob.glob(self.state('log', '*')))
+        self.assertIn('ledger', logs)
 
 
 if __name__ == '__main__':

@@ -64,6 +64,8 @@ def apply(data, message, found):
     if verdict['going_on'] and not data.get('accepted'):        # nothing open to go on with: it is an order
         verdict.update(going_on=False, order=True, stretches=[message['text']])
     message.update(verdict)
+    if found.get('ledger_id'):
+        message['ledger_id'] = found['ledger_id']
     message.update(first=found.get('first', ''), second=found.get('second', ''), judge_calls=found.get('calls', 0))
 
 

@@ -4,7 +4,7 @@ from types import SimpleNamespace
 
 from supervisor import child_skills
 
-from . import acting, config, drop, judge, orders, source, store, texts
+from . import acting, config, drop, judge, orders, product, source, store, texts
 
 ASKED = 'AskUserQuestion'
 
@@ -132,11 +132,14 @@ def wait_for(sid, messages):
 def on_tool(payload, cfg):
     sid = payload.get('session_id')
     seen = store.read_session(sid) if sid else None
-    if not seen or not any(orders.waiting(one) or one['sender'] == 'pending' for one in seen['messages']):
+    if not seen or not (product.candidates(seen) or any(orders.waiting(one) or one['sender'] == 'pending'
+                                                        for one in seen['messages'])):
         return None
     scratch = payload.get('scratchpad_dir')
-    if not acting.acting(payload.get('tool_name') or '', payload.get('tool_input'), payload.get('cwd'), scratch):
+    call = acting.acting(payload.get('tool_name') or '', payload.get('tool_input'), payload.get('cwd'), scratch)
+    if not call:
         return None
+    changes_product = bool(product.candidates(seen)) and any(product.is_product(one) for one in call['paths'])
     mode, transcript = config.effective_mode(cfg), payload.get('transcript_path')
     with store.session(sid) as data:
         notes = settle_senders(data, cfg, transcript)
@@ -153,6 +156,8 @@ def on_tool(payload, cfg):
             wrong += drop.take(data, message, scratch, payload.get('cwd'))
             if orders.held(message):
                 held.append(message)
+        if changes_product and not (held and mode == 'act'):
+            product.changed(data)
         if held and mode != 'act':
             for message in held:
                 if not message.get('would_hold'):
@@ -186,13 +191,19 @@ def on_stop(payload, cfg):
         for message in [one for one in data['messages'] if orders.held(one)]:
             drop.take(data, message, payload.get('scratchpad_dir'), cwd)
         held = [one for one in data['messages'] if orders.held(one) and not one.get('held_end')]
-        if held and not acting.mid_operation(cwd):
-            for message in held:
-                message['held_end'] = True
-            store.event('hold' if mode == 'act' else 'would hold', session=sid, ids=[one['id'] for one in held],
-                        where='end')
+        unvoted = [one for one in product.without_vote(data, cwd) if not one.get('held_vote')]
+        if (held or unvoted) and not acting.mid_operation(cwd):
+            reasons = []
+            for where, listed, mark, text in (('end', held, 'held_end', texts.end_held),
+                                              ('vote', unvoted, 'held_vote', texts.vote_held)):
+                if listed:
+                    for message in listed:
+                        message[mark] = True
+                    store.event('hold' if mode == 'act' else 'would hold', session=sid,
+                                ids=[one['id'] for one in listed], where=where)
+                    reasons.append(text(listed))
             if mode == 'act':
-                return {'decision': 'block', 'reason': texts.end_held(held)}
+                return {'decision': 'block', 'reason': '\n'.join(reasons)}
         close_turn(data)
     return None
 
