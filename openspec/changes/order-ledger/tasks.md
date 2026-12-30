@@ -1,9 +1,8 @@
 # Tasks — order-ledger
 
-> **State on 2026-12-30: written again, not ready.** The ledger raises its own signals and fills itself until the second delivery of
-> `supervision-inventory` (D6, D11). The order of the requests is new (OL15 to OL20). The sixth review left two open
-> (G-58, G-59); their text is written after it. Next step: the same reviewer looks at them; with zero open,
-> `READY-TO-APPLY.md`. Then the red tests. No code exists.
+> **State on 2026-12-30: ready to apply.** The ledger raises its own signals and fills itself until the second delivery of
+> `supervision-inventory` (D6, D11). The order of the requests is new (OL15 to OL20). No finding is open
+> (`READY-TO-APPLY.md`). Next step: the red tests, tasks 1 to 2g. No code exists.
 
 - [ ] 1 Red tests: what is an order, typed, spoken and in the middle of a turn; clauses; claims; limits (OL1 to OL3, OL8)
 - [ ] 2 Red tests: pending checks, late, silence, announcement (OL4 to OL7)
