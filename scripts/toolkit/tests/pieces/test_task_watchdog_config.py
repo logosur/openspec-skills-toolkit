@@ -20,7 +20,10 @@ SUPERVISION_DEFAULTS = {'waits_poll_s': 60, 'wait_unbounded_after_min': 20, 'wai
                         'wait_max_canonical_bound_min': 480, 'wait_stale_output_min': 10, 'deadwait_reannounce_min': 30, 'waits_stop_blocks_max': 2,
                         'developer_wait_paths': ['$XDG_DOWNLOAD_DIR', '$XDG_DESKTOP_DIR'], 'wait_gate_enabled': True,
                         'queued_exit_after_min': 60, 'queued_exit_renew_min': 120, 'slot_streak_decision_min': 120,
-                        'slot_decision_renew_min': 120, 'streak_gap_s': 120}
+                        'slot_decision_renew_min': 120, 'streak_gap_s': 120, 'task_review_min': 15,
+                        'task_recheck_min': 10, 'task_review_grace_min': 5, 'task_hard_limit_min': 30,
+                        'task_max_min': 120, 'service_max_min': 240, 'other_work_idle_min': 15, 'goal_memory_min': 1440,
+                        'goal_tries_max': 3}
 HEAVY_DEFAULTS = {'vitals_min_cpu_pct': 5, 'vitals_output_stale_s': 600,
                   'yield': {'enabled': False, 'streak_max_min': 180, 'grace_min': 20}}
 

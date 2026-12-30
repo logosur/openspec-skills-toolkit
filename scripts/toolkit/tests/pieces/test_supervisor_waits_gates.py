@@ -103,7 +103,11 @@ class OwnerGateTest(GateBase):
             self.assertIn(f'--sent local_a --pid {pid}', first)
         self.assertEqual(first.count('waits --text local_a'), 1)
         self.assertIn('waits --text local_a', self.stop('cli-sup'))          # the second block of the limit of 2
-        self.assertEqual(self.stop('cli-sup'), '')                           # and no third, for any of the three
+        for _ in range(2):                                  # no third for the dead waits: the same work is past its limit
+            held = self.stop('cli-sup')
+            self.assertIn('TASKOVERDUE local_a', held)
+            self.assertNotIn('waits --text', held)
+        self.assertEqual(self.stop('cli-sup'), '')                           # and nothing more, for any of the three
 
     def test_the_supervisors_own_dead_wait(self):
         self.cli_run('waits', '--dir', self.repo_dir, '--sent', 'local_a', '--pid', '101', '--delivery', 'delivered')
