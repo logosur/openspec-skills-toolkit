@@ -376,6 +376,16 @@ class Judged(Base):
                                     prompt='rename the button', prompt_id='p1'))
         self.assertEqual(self.calls(), [])
 
+    def test_a_project_without_a_lock_counts_when_a_session_loaded_the_skill(self):
+        other = self.repository('other')
+        self.write(os.path.join(self.home, '.claude/skills/multiagente/SKILL.md'), '---\nname: multiagente\n---\n')
+        gate = str(GLOBAL / 'hooks/supervised-skills-gate')
+        subprocess.run([sys.executable, gate], check=True, capture_output=True, timeout=60, env=self.env, input=json.dumps(
+            {'hook_event_name': 'PreToolUse', 'session_id': 'cli-m', 'cwd': other, 'tool_name': 'Skill',
+             'tool_input': {'skill': 'multiagente'}}), text=True)
+        self.assertNotEqual(self.prompt('rename the button', cwd=other), '')
+        self.assertEqual(len(self.calls()), 1)
+
     def test_a_command_of_a_skill_is_judged_by_the_text_behind_it(self):
         self.write(os.path.join(self.home, '.claude/skills/multiagente/SKILL.md'), '---\nname: multiagente\n---\n')
         self.assertEqual(self.prompt('/multiagente'), '')
