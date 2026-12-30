@@ -46,7 +46,7 @@ import sys
 import time
 
 from . import (census, cold_wake, detectors, lock as lock_mod, providers, resume_admit, settings, subprojects, titles,
-               util, wake_budget)
+               told, util, wake_budget)
 from helper_policy import CONFIG_KEYS as OPTIONAL_HELPERS, retired_of   # scripts/lib: settings puts it on the path
 
 
@@ -621,6 +621,14 @@ def close_episodes(key, live):
                     entry.pop('signaled_at', None)
 
 
+def mark_signalled(sids, stamp):
+    with state_locked() as data:
+        for sid in sids:
+            entry = data['sessions'].get(sid)
+            if isinstance(entry, dict):
+                entry['signaled_at'] = stamp
+
+
 def events(project):
     """[`RCOFF <n> <ids>`] when a session of the supervision stays without Remote Control and its episode of loss was not
     signalled yet, or its last signal is older than `rc_resignal_min`; [] when there is nothing to say, the option is off
@@ -651,10 +659,7 @@ def events(project):
             if not any(signal_due(data['sessions'].get(r['session_id']), stamp) for r in granted):
                 return []   # another call signalled them a moment ago
             named = sorted(granted + quiet, key=lambda r: r['session_id'])
-            for row in named:
-                entry = data['sessions'].get(row['session_id'])
-                if isinstance(entry, dict):
-                    entry['signaled_at'] = stamp
+        told.after(lambda: mark_signalled([row['session_id'] for row in named], stamp))
         return [f'RCOFF {len(named)} ' + ','.join(r['session_id'] for r in named)]
     except Exception:
         detectors.raise_or_log('rc.events')

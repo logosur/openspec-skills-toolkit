@@ -238,6 +238,18 @@ class SignalAndGateTest(Base):
         self.off('local_closer', 20)
         self.assertIn('RCOFF 2 local_child,local_closer', self.wait())
 
+    def test_an_rcoff_that_nobody_reads_is_not_signalled(self):
+        self.off('local_child', 20)
+        proc = subprocess.Popen([sys.executable, sl.ENTRY, 'wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--timeout', '30',
+                                                '--interval', '0.2'], cwd=self.tmp,
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=self.env)
+        proc.stdout.close()
+        proc.wait(timeout=60)
+        err = proc.stderr.read()
+        proc.stderr.close()
+        self.assertEqual(proc.returncode, 1, err)
+        self.assertIn('RCOFF 1 local_child', self.wait())
+
     def test_a_session_that_went_on_again_is_not_signalled(self):
         self.off('local_child', 20)
         self.report('local_child', 'on')
