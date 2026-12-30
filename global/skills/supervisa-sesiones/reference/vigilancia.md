@@ -271,6 +271,22 @@ Si `project-pause status` lista tu proyecto, el desarrollador lo pausó y solo �
    `$L beat --session <id> --skill-seen` (funciona en pausa). No levanta la pausa ni te da permiso para retomar trabajo,
    lanzar o escribir a sesiones ni tocar rutinas; la reanudación es solo suya.
 
+### El papel de cada sesión
+
+En cada ronda y en cada tick miras `rol=…` en `$L sessions`. Una fila sin él no ha intentado cambiar el producto.
+
+| Columna | Qué indica | Qué haces |
+|---------|------------|-----------|
+| `rol=sin declarar` | Quiso cambiar el producto y se le retuvo | Si el encargo es tuyo, un mensaje con su línea `[rol de la sesión]` (`f6-f9.md`). Si la lleva el desarrollador, nada: elige ella |
+| `rol=feature sin-cambio` | Es una feature y no ha preparado su cambio | Compruebas que está en `prepara-tarea`; si no, se lo dices |
+| `rol=feature <cambio> faltan=…` | Le faltan esos pasos | Con `prepara-tarea` o `repasa-spec`, que sea lo que hace ahora. Con solo `run-spec`, está implementando. No se integra ni se archiva mientras falte algo |
+| `rol=apoyo ficheros=<n>` | Es apoyo y ha cambiado `n` ficheros | Si lo que hace es una feature, se lo dices con la línea de feature; si crece, míralo antes de integrar |
+| `por-confirmar` | Le llegó trabajo nuevo y no lo ha declarado | Nada si aún no cambia nada; si el trabajo es tuyo, tu mensaje debió llevar la línea |
+
+`$L role --session <id>` dice quién le dio el papel y por qué, y `$L steps --session <id>`, paso a paso, qué ha leído en
+disco. Pasar una feature a apoyo es decisión tuya y queda anotada: solo cuando has comprobado que no lo es, nunca para
+ahorrar los pasos. Tampoco le haces tú los ficheros.
+
 ### Sesiones que lleva el desarrollador
 
 - **Cuándo:** el desarrollador le escribió en los últimos `presence_min` minutos (20 por defecto).

@@ -317,3 +317,12 @@ Each item: first a test that reproduces the finding and fails, then the fix, the
 - [x] 10.12 **The block for the owner starts with the registry (defect 12).** The Stop block lists the steps of D7 in
   order: registry, baton and its lint, apply (D15.30). The skill's `RECYCLE` row says the same.
   Check: `SelfRecycleBlockTest`: the block names the registry before the baton, and the lint before the apply.
+
+## 11. Defects found by observing real clears (D17)
+
+- [x] 11.1 **B13 reads the app's rule.** `remoteControlSpawn` without `detachedAt`, not `steeredByRemoteClient`.
+  Check: `BlockerTest.test_b13_*`.
+- [x] 11.2 **The SessionStart after a clear is recognised.** The owner and the helpers are matched by the CLI session id
+  the hook runs under; helpers are found through the CLI session file. Check: `AppRecordLagsTest`.
+- [x] 11.3 **The order says what a decline is.** Check: `ClearOrderTest`.
+- [x] 11.4 **The account-switch hook fits its 10 s.** Check: `HookCostTest` (in the account-switch test file).

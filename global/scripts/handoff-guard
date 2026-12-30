@@ -461,6 +461,28 @@ def is_question_title(title):
     return t.startswith(question_title_prefixes())
 
 
+def app_record_paths(session):
+    """The app record files that may be `session`'s, newest first. The record index the supervision hooks keep
+    (lib/supervisor/appindex) rules out, unopened, every file it knows to be another session's as it is on disk now:
+    opening them all outlasted the hook's timeout, and the action then passed unchecked. Without it, every record."""
+    try:
+        lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from supervisor import appindex
+        return appindex.may_carry(session, app_glob())
+    except Exception:
+        pass
+
+    def mtime(p):
+        try:
+            return os.path.getmtime(p)
+        except OSError:
+            return 0
+
+    return sorted(glob.glob(app_glob()), key=mtime, reverse=True)
+
+
 def is_question_session(session, seen, now):
     """True when the app's file for this session carries a question-session title. Caches where the file is."""
     if not session:
@@ -475,15 +497,7 @@ def is_question_session(session, seen, now):
         return False
     needle = session.encode()
     deadline = time.monotonic() + FICHA_SCAN_BUDGET_S
-    paths = glob.glob(app_glob())
-
-    def mtime(p):
-        try:
-            return os.path.getmtime(p)
-        except OSError:
-            return 0
-
-    for path in sorted(paths, key=mtime, reverse=True):
+    for path in app_record_paths(session):
         if time.monotonic() > deadline:
             break
         try:
@@ -661,8 +675,8 @@ def on_stop(payload):
     dirty = False
     try:
         before = json.dumps(seen, sort_keys=True)
-        if is_question_session(session, seen, now):
-            return ''  # the question session is judged on its dialogs, not on its turns
+        # The question session is judged on its dialogs, not on its turns. Its title is looked up only when something
+        # would block: the lookup is the one costly step, and most turns end with nothing to block.
         # (a) work handed back
         text = final_text(payload)
         hits = find_matches(text, 'stop') if text else []
@@ -670,6 +684,8 @@ def on_stop(payload):
             digest = short_hash(clean_text(text))
             hashes = seen.setdefault('text_hashes', [])
             if digest not in hashes:
+                if is_question_session(session, seen, now):
+                    return ''
                 hashes.append(digest)
                 del hashes[:-MAX_HASHES]
                 save_seen(session, seen)
@@ -680,6 +696,8 @@ def on_stop(payload):
         loaded_at = rules_loaded_at(payload, seen, now)
         changed = changed_rules(seen, loaded_at)
         if changed:
+            if is_question_session(session, seen, now):
+                return ''
             acked = seen.setdefault('acked', {})
             for path, mtime, name in changed:
                 acked[name] = mtime
@@ -801,7 +819,7 @@ def cmd_self_test():
 
     tmp = tempfile.mkdtemp(prefix='handoff-guard-test-')
     env_keys = ('HANDOFF_GUARD_HOME', 'HANDOFF_GUARD_RULES_DIR', 'HANDOFF_GUARD_APP_GLOB', 'HANDOFF_GUARD',
-                'CLAUDE_TOOLKIT_CONFIG_DIR')
+                'CLAUDE_TOOLKIT_CONFIG_DIR', 'SUPERVISOR_LOCK_HOME')
     saved = {k: os.environ.get(k) for k in env_keys}
     home = os.path.join(tmp, 'home')
     rules = os.path.join(tmp, 'rules')
@@ -811,6 +829,7 @@ def cmd_self_test():
     os.environ['HANDOFF_GUARD_HOME'] = home
     os.environ['HANDOFF_GUARD_RULES_DIR'] = rules
     os.environ['HANDOFF_GUARD_APP_GLOB'] = os.path.join(app, '*', 'local_*.json')
+    os.environ['SUPERVISOR_LOCK_HOME'] = os.path.join(tmp, 'supervisor')  # never the machine's record index
     os.environ.pop('HANDOFF_GUARD', None)
     os.makedirs(os.path.join(tmp, 'cfg'))
     os.environ['CLAUDE_TOOLKIT_CONFIG_DIR'] = os.path.join(tmp, 'cfg')  # no machine config: the defaults

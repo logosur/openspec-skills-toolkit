@@ -49,9 +49,11 @@ class Sandbox(unittest.TestCase):
                         HANDOFF_GUARD_APP_GLOB=os.path.join(self.app, '*', '*', 'local_*.json'),
                         CLAUDE_TOOLKIT_CONFIG_DIR=self.cfg, FALLBACK_MODE_HOME=os.path.join(self.tmp, 'fallback-state'))
         self.env.pop('HANDOFF_GUARD', None)
+        self.env.pop('SUPERVISOR_LOCK_HOME', None)   # the record index goes under the temporary HOME
         patcher = mock.patch.dict(os.environ, self.env)
         patcher.start()
         self.addCleanup(patcher.stop)
+        os.environ.pop('SUPERVISOR_LOCK_HOME', None)
         self.counter = 0
 
     def config(self, piece, data):
@@ -253,6 +255,77 @@ class QuestionSessionTests(Sandbox):
         with mock.patch.dict(mod.__dict__, {'open': spy}):
             self.assertTrue(mod.is_question_session(sid, {}, time.time()))
         self.assertTrue(sizes and max(sizes) <= mod.FICHA_HEAD_BYTES, sizes)
+
+    def opened_records(self, run):
+        """The app record files that `run()` opens, by name."""
+        opened, real_open = [], open
+
+        def spy(path, *args, **kwargs):
+            if isinstance(path, str) and path.startswith(self.app + os.sep):
+                opened.append(os.path.basename(path))
+            return real_open(path, *args, **kwargs)
+        with mock.patch('builtins.open', spy):
+            run()
+        return opened
+
+    def pile(self, count):
+        """`count` records of other sessions, all newer than the fichas written before this call."""
+        later = time.time() + 5
+        for n in range(count):
+            self.write_ficha(f'other-{n}', f'demo {n}', f'local_other{n}.json')
+            path = os.path.join(self.app, 'acct', 'org', f'local_other{n}.json')
+            os.utime(path, (later, later))
+
+    def test_a_stop_with_nothing_to_block_reads_no_app_record(self):
+        mod = self.module()
+        sid = self.session(mod)
+        self.write_ficha(sid, 'demo')
+        self.pile(20)
+        self.assertEqual(self.opened_records(lambda: self.assertEqual(self.stop(mod, sid, CLEAN), '')), [])
+        self.assertFalse(os.path.exists(os.path.join(self.home, '.claude', 'supervisor', 'app-index.json')))
+
+    def build_index(self):
+        """The record index as a supervision hook leaves it: a lookup of an unknown id reads every record."""
+        sys.path.insert(0, str(REPO_ROOT / 'global/scripts/lib'))
+        self.addCleanup(sys.path.remove, str(REPO_ROOT / 'global/scripts/lib'))
+        from supervisor import appindex
+        appindex.by_cli('nobody', self.env['HANDOFF_GUARD_APP_GLOB'])
+
+    def test_a_record_the_index_knows_is_found_without_opening_the_others(self):
+        mod = self.module()
+        sid = self.session(mod)
+        self.write_ficha(sid, 'Sesión de preguntas de demo')
+        self.pile(20)
+        self.build_index()
+        opened = self.opened_records(lambda: self.assertEqual(self.stop(mod, sid, HANDS_BACK), ''))
+        self.assertEqual(set(opened), {'local_a.json'})
+
+    def test_a_record_rewritten_since_it_was_indexed_is_read_again(self):
+        mod = self.module()
+        sid = self.session(mod)
+        self.write_ficha('somebody-else', 'demo')
+        self.build_index()
+        self.write_ficha(sid, 'Sesión de preguntas de demo')
+        self.assertEqual(self.stop(mod, sid, HANDS_BACK), '')
+
+    def test_the_newest_account_copy_decides_even_when_the_index_knows_only_an_older_one(self):
+        mod = self.module()
+        sid = self.session(mod)
+        self.write_ficha(sid, 'Sesión de preguntas de demo')
+        old = time.time() - 100
+        os.utime(os.path.join(self.app, 'acct', 'org', 'local_a.json'), (old, old))
+        self.build_index()
+        os.makedirs(os.path.join(self.app, 'other', 'org'))
+        with open(os.path.join(self.app, 'other', 'org', 'local_a.json'), 'w') as fh:
+            json.dump({'sessionId': 'local_a', 'cliSessionId': sid, 'title': 'demo renamed'}, fh)
+        self.assertTrue(self.blocked(self.stop(mod, sid, HANDS_BACK)))
+
+    def test_a_rule_change_in_the_question_session_still_passes(self):
+        mod = self.module()
+        sid = self.session(mod)
+        self.write_ficha(sid, 'Sesión de preguntas de demo')
+        self.touch_rule('despliegue-y-limites-duros.md', time.time() + 5)
+        self.assertEqual(self.stop(mod, sid, CLEAN), '')
 
     def test_the_titles_come_from_the_supervision_config(self):
         self.config('supervision', {'questions_session_titles': ['Mailbox of']})

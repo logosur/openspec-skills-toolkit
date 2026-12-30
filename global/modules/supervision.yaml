@@ -79,6 +79,14 @@ notes:
     reports sessions only need supervisa-sesiones. An empty list turns it off. The supervisor, subagents, headless runs
     and a project in fallback mode are never held.
   - >-
+    A work session of a supervised project also needs a role before it changes the product, by hand, through the shell or
+    through a subagent: support (a bounded piece) or feature. A feature session changes the product only once
+    prepara-tarea and repasa-spec have left their files on disk, and owes run-spec at its end. A session declares it with
+    `supervisor-lock role`, a brief with a line that starts with `session_role_marker`, and `supervisor-lock steps`
+    says what is missing. `session_roles: false` turns it off, for the machine or, with the owner's approval, for one
+    project; `feature_branch_globs` are the branches that always mean a feature, and `session_role_free_paths` the files
+    that never count as product.
+  - >-
     A closing session (verifies, closes and archives the finished sessions) and a reports session (shows the periodic
     status report) are optional: `closer_sessions` and `reports_sessions` in the supervision config are `auto` by
     default, which keeps them off on a low-performance machine (16 GiB of RAM or less, or 8 CPU threads or less:

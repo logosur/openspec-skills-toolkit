@@ -10,8 +10,11 @@ lies inside it. Subagents and teammates of the sender are not in the registry an
 
 Same project: silent. Other project, or a recipient whose project cannot be known: the developer decides. Under
 bypassPermissions an «ask» is swallowed, so there the call is denied and the agent opens AskUserQuestion; the retry to
-that recipient passes only if the developer answered a dialog opened after the denial (a dialog that a hook denied or
-that was dismissed is no yes). That yes stays valid for APPROVAL_WINDOW seconds, because one send can fire this hook
+that recipient passes only if, in a dialog opened after the denial, the developer chose the option labelled exactly
+«Sí, enviar a <name>», with the name the denial prints (`called`: the project, or the literal recipient when the project
+is unknown or another recipient of this session already has that name). Nothing else is a yes: not a bare «Sí», a typed
+text or an answer to another question. The newest answer decides, and one dialog opens one send to one recipient: its id
+is kept in the session state. That yes stays valid for APPROVAL_WINDOW seconds, because one send can fire this hook
 twice (SendMessage is delivered through a second tool call).
 
 Exceptions are OFF unless `message_exceptions` in the `supervision` config piece names them. An exception never
@@ -40,10 +43,10 @@ number or the word `no-limit`; any other value is off:
                          diálogo»); this hook only words the text, the decision is the ask gate's.
   prior_approval_min     before denying, also accept a yes given up to that many minutes AGO (`no-limit`: however long
                          ago, until it is spent): an AskUserQuestion of
-                         this session, answered and not an error, whose text names the recipient's project (a whole
-                         token of at least 3 characters) or the recipient itself, and whose answer does not start
-                         with «no». One dialog authorises one recipient once (its id is kept in the session state for
-                         a day, or as long as the window needs, or for ever without a limit), and the second firing of the hook for the same send passes inside APPROVAL_WINDOW.
+                         this session, answered and not an error, in which he chose the same exact option, with a question
+                         that names the folder or the id of the recipient. Any newer answer about it leaves nothing. Its id is
+                         remembered for a day, or as long as the window needs, or for ever without a limit; the second
+                         firing of the hook for the same send passes inside APPROVAL_WINDOW.
   free_message_projects  absolute directories (`~` allowed; a relative entry is ignored): a sender in the same project
                          as one of them writes to any session without a dialog. Only sending: what a received message
                          may authorise does not change. It is checked after the marker exceptions, so their refusals
@@ -804,9 +807,42 @@ def asked_ids(transcript: str, since: float) -> set:
     return asks & answered
 
 
-def asked_since(transcript: str, since: float) -> bool:
-    """True when an AskUserQuestion opened at or after `since` got an answer from the developer."""
-    return bool(asked_ids(transcript, since))
+def dialog_after(transcript: str, since: float, label: str, names: list, consumed: dict) -> tuple:
+    """(what the developer answered to this send, id of that dialog), from the newest dialog opened at or after `since`
+    that is about it (see `_dialog_verdict`): 'yes', 'no', 'spent' when that yes already opened a send, or '' when there is
+    none or its answer cannot be read. 'unnamed' when he answered, but no dialog is about this send. Only 'yes' opens it."""
+    ids = asked_ids(transcript, since)
+    if not ids:
+        return "", None
+    uses, answers, order = {}, {}, []
+    try:
+        with open(transcript, errors="ignore") as fh:
+            for line in fh:
+                if not any(i in line for i in ids):
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                message = rec.get("message") if isinstance(rec, dict) else None
+                content = message.get("content") if isinstance(message, dict) else None
+                result = rec.get("toolUseResult") if isinstance(rec, dict) else None
+                for item in content if isinstance(content, list) else []:
+                    if not isinstance(item, dict):
+                        continue
+                    if item.get("type") == "tool_use" and item.get("id") in ids and isinstance(item.get("input"), dict):
+                        uses[item["id"]] = item["input"]
+                    elif item.get("type") == "tool_result" and item.get("tool_use_id") in ids:
+                        given = result.get("answers") if isinstance(result, dict) else None
+                        answers[item["tool_use_id"]] = given if isinstance(given, dict) else {}
+                        order.append(item["tool_use_id"])
+    except OSError:
+        return "", None
+    for tid in reversed(order):
+        verdict = _dialog_verdict(uses.get(tid) or {}, answers[tid], label, names)
+        if verdict is not None:
+            return ("spent" if verdict == "yes" and tid in consumed else verdict), tid
+    return ("unnamed" if order else ""), None
 
 
 # --- a yes given BEFORE the denial (`prior_approval_min`, off by default) ------------------------------------------
@@ -875,10 +911,38 @@ def _token_in(name: str, text: str) -> bool:
 
 
 def _recipient_names(to: str, roots) -> list:
-    """What binds a dialog to this send: the recipient's project name (the basename of each resolved root) and the
-    literal recipient. When the project cannot be known (`roots` None or empty: unknown or cloud) only `to` binds."""
-    names = [os.path.basename(r.rstrip("/")) for r in roots or () if r]
-    return [n for n in names + [to] if n]
+    """The projects of this send and the literal recipient. A root that is a removed worktree («…/worktrees/<project>/<name>»,
+    «<repo>/.claude/worktrees/<name>») gives its project: git can no longer say it. When the project cannot be known
+    (`roots` None or empty: unknown or cloud) only `to` is left."""
+    names = []
+    for root in sorted(r.rstrip("/") for r in roots or () if r):
+        gone = None if os.path.isdir(root) else \
+            re.search(r"/([^/]+)/\.claude/worktrees/[^/]+$|/worktrees/([^/]+)/[^/]+$", root)
+        names.append((gone.group(1) or gone.group(2)) if gone else os.path.basename(root))
+    return [*dict.fromkeys(n for n in names if n), to]
+
+
+def _binding_names(to: str, roots) -> list:
+    """What a question has to name for a yes given before the denial: the folder of each root, as it is written, or the
+    literal recipient. Stricter than `_recipient_names`, which only words the option."""
+    return [n for n in [os.path.basename(r.rstrip("/")) for r in roots or () if r] + [to] if n]
+
+
+def called(state: dict, to: str, names: list) -> str:
+    """The name of this recipient in the option that opens the send. The project; «la sesión <recipient>» when it is
+    unknown, because a bare title («Tests») names nothing. When another recipient of this session waits under the same
+    name, the literal recipient is added: one label, one recipient."""
+    name = " o ".join(names[:-1]) or f"la sesión {to}"
+    given = state.get("called") if isinstance(state.get("called"), dict) else {}
+    own = f"{name} ({to})"
+    if given.get(to) in (name, own):
+        return given[to]
+    return own if name in [v for k, v in given.items() if k != to] else name
+
+
+def _option_labels(question: dict) -> list:
+    return [o["label"].strip() for o in question.get("options") or []
+            if isinstance(o, dict) and isinstance(o.get("label"), str)]
 
 
 def _question_text(question: dict) -> str:
@@ -889,21 +953,58 @@ def _question_text(question: dict) -> str:
     return "\n".join(p for p in parts if isinstance(p, str))
 
 
+OPTION = "Sí, enviar a "  # the option that opens a send starts so, and ends in the name of the recipient (`called`)
+
+_RE_REFUSAL = re.compile(r"no|nunca|jamas|rechaz|prefiero que no|cancel|descart|dejalo|olvidalo|espera|"
+                         r"(?:ahora|mejor|todavia|aun|de momento|por ahora|que)\W+no\b")
+
+
+def _refuses(answer) -> bool:
+    """An answer that reads as a refusal. It only ever keeps a send closed: what it misses is still no yes."""
+    return isinstance(answer, str) and bool(_RE_REFUSAL.match(_fold(answer)))
+
+
 def _is_yes(answer) -> bool:
-    """An answer that is not empty and does not start with «no» (accents and case folded). This is a guard that only
-    makes the gate stricter: a refusal, an empty answer and an answer that was not parsed are all no yes."""
+    """An answer that is not empty and does not start with «no». Only a condition more for the prior yes."""
     folded = _fold(answer) if isinstance(answer, str) else ""
     return bool(folded) and not folded.startswith("no")
 
 
-def _dialog_verdict(use_input: dict, answers: dict, names: list):
-    """None when the dialog names none of `names`; else True when every question that names one was answered with a
-    yes, False otherwise."""
-    bound = [q for q in (use_input.get("questions") or []) if isinstance(q, dict)
-             and any(_token_in(n, _question_text(q)) for n in names)]
-    if not bound:
+def _names_it(name: str, question: dict) -> bool:
+    """A question that names the recipient, to keep a send closed: here a name of two letters counts too."""
+    name = _fold(name)
+    return len(name) >= 2 and re.search(r"(?<![\w-])" + re.escape(name) + r"(?![\w-])",
+                                        _fold(_question_text(question))) is not None
+
+
+def _about_another(question: dict, answer) -> bool:
+    """He chose the option of this same question that sends to somebody else."""
+    return isinstance(answer, str) and answer.strip().startswith(OPTION) and answer.strip() in _option_labels(question)
+
+
+def _bound(use_input: dict, answers: dict, binding: list):
+    """None when no question names the recipient (`_binding_names`); else whether every one that does got a yes."""
+    said = [answers.get(q.get("question")) for q in (use_input.get("questions") or []) if isinstance(q, dict)
+            and any(_token_in(n, _question_text(q)) for n in binding)]
+    return all(_is_yes(a) for a in said) if said else None
+
+
+def _dialog_verdict(use_input: dict, answers: dict, label: str, names: list):
+    """What a dialog says about this send. 'yes': a question offers the option `label` and he chose exactly that one.
+    'no': it offers it and he answered something else, or a question that names the recipient without offering it got a
+    refusal. 'unnamed': that question got any other answer, which is no yes either. '': the answer is empty or cannot be
+    read. None: it is not about this send, or it is a yes to another recipient."""
+    questions = [q for q in (use_input.get("questions") or []) if isinstance(q, dict)]
+    said = [answers.get(q.get("question")) for q in questions if label in _option_labels(q)]
+    if said:
+        if all(isinstance(a, str) and a.strip() == label for a in said):
+            return "yes"
+        return "no" if any(isinstance(a, str) and a.strip() not in ("", label) for a in said) else ""
+    said = [answers.get(q.get("question")) for q in questions if any(_names_it(n, q) for n in names)
+            and not _about_another(q, answers.get(q.get("question")))]
+    if not said:
         return None
-    return all(_is_yes(answers.get(q.get("question"))) for q in bound)
+    return "no" if any(_refuses(a) for a in said) else "unnamed" if any(isinstance(a, str) and a.strip() for a in said) else ""
 
 
 def _answered_in(line: bytes, at, cutoff: float) -> list:
@@ -924,23 +1025,24 @@ def _answered_in(line: bytes, at, cutoff: float) -> list:
             and item.get("type") == "tool_result" and not item.get("is_error") and item.get("tool_use_id")]
 
 
-def _dialog_in(line: bytes, results: dict, names: list, consumed: dict):
-    """For an assistant line with AskUserQuestion calls we have answers for: None when none names the recipient; else
-    the id of the dialog when it is a yes that is not spent, or "" when the newest dialog that names it is a no or
-    already spent."""
+def _dialog_in(line: bytes, results: dict, label: str, names: list, binding: list, consumed: dict):
+    """For an assistant line with AskUserQuestion calls we have answers for: None when none is about this send; else
+    the id of the dialog when it is a yes that is not spent and its questions name the recipient, or "" when the newest
+    dialog about it is anything else."""
     try:
         rec = json.loads(line)
     except ValueError:
         return None
     message = rec.get("message") if isinstance(rec, dict) else None
     content = message.get("content") if isinstance(message, dict) else None
-    for item in content if isinstance(content, list) else []:
+    for item in reversed(content) if isinstance(content, list) else []:
         if not (isinstance(item, dict) and item.get("type") == "tool_use" and item.get("name") == "AskUserQuestion"
                 and item.get("id") in results and isinstance(item.get("input"), dict)):
             continue
-        verdict = _dialog_verdict(item["input"], results[item["id"]], names)
-        if verdict is not None:
-            return item["id"] if verdict and item["id"] not in consumed else ""
+        verdict = _dialog_verdict(item["input"], results[item["id"]], label, names)
+        bound = _bound(item["input"], results[item["id"]], binding)
+        if verdict is not None or bound is not None:
+            return item["id"] if verdict == "yes" and bound and item["id"] not in consumed else ""
     return None
 
 
@@ -960,18 +1062,19 @@ def _lines_backwards(path: str):
             yield carry
 
 
-def prior_dialog(transcript: str, to: str, roots, minutes: float, consumed: dict, now: float = None):
+def prior_dialog(transcript: str, label: str, names: list, binding: list, minutes: float, consumed: dict,
+                 now: float = None):
     """Id of the AskUserQuestion that already gave this send its yes, else None.
 
-    It is the newest dialog of this session answered less than `minutes` ago (the time of its result) that names the
-    recipient's project or the recipient. The newest one decides: a «No» after an older yes leaves nothing, and a
-    dialog already spent on a send (`consumed`) is not used twice. A result that is an error (a hook denied the
+    It is the newest dialog of this session answered less than `minutes` ago (the time of its result) that is
+    about this send (`_dialog_verdict`, or a question that names one of `binding`). The newest one decides: any other
+    answer after an older yes leaves nothing, a yes counts only when every question that names one of `binding` got one,
+    and a dialog already spent on a send (`consumed`) is not used twice. A result that is an error (a hook denied the
     dialog, the developer dismissed it) is no answer, and a result whose answers were not parsed is no yes. A scan
     over its budget finds nothing."""
     if minutes <= 0 or not transcript or not os.path.exists(transcript):
         return None
     cutoff = (time.time() if now is None else now) - minutes * 60
-    names = _recipient_names(to, roots)
     results, seen, deadline = {}, 0, time.monotonic() + PRIOR_SCAN_BUDGET_S
     horizon = _Horizon(cutoff - PRIOR_SLACK_S)
     try:
@@ -990,7 +1093,7 @@ def prior_dialog(transcript: str, to: str, roots, minutes: float, consumed: dict
                 for tid, answers in _answered_in(line, at, cutoff):
                     results.setdefault(tid, answers)
             elif results and b"AskUserQuestion" in line and b'"tool_use"' in line:
-                verdict = _dialog_in(line, results, names, consumed)
+                verdict = _dialog_in(line, results, label, names, binding, consumed)
                 if verdict is not None:
                     return verdict or None
     except OSError:
@@ -1002,6 +1105,13 @@ def consumed_of(state: dict) -> dict:
     """The dialogs of this session already spent on a send, {tool_use id: when}; a mistyped entry counts as none."""
     spent = state.get("consumed")
     return spent if isinstance(spent, dict) else {}
+
+
+def ended_of(state: dict) -> dict:
+    """The dialogs that no longer count as a yes given beforehand: the spent ones, and those opened between a denial and
+    the yes that ended it. These still open the send of another recipient that was denied before them."""
+    aside = state.get("set_aside")
+    return {**(aside if isinstance(aside, dict) else {}), **consumed_of(state)}
 
 
 def spend(state: dict, ids) -> None:
@@ -1054,14 +1164,16 @@ def save_state(sid: str, state: dict) -> None:
         state["approved"] = approved
     else:
         state.pop("approved", None)
-    if "consumed" in state:  # dialogs already spent on a send (`prior_approval_min`): forget those older than a day
-        spent = state["consumed"] if isinstance(state["consumed"], dict) else {}
+    for key in ("consumed", "set_aside"):  # dialogs already used: forget those older than a day
+        if key not in state:
+            continue
+        spent = state[key] if isinstance(state[key], dict) else {}
         keep = consumed_keep()
         kept = {k: v for k, v in spent.items() if isinstance(v, (int, float)) and 0 <= now - v < keep}
         if kept:
-            state["consumed"] = kept
+            state[key] = kept
         else:
-            state.pop("consumed")
+            state.pop(key)
     try:
         os.makedirs(STATE_DIR, exist_ok=True)
         with open(os.path.join(STATE_DIR, f"{sid}.json"), "w") as fh:
@@ -1242,6 +1354,35 @@ def resume_where(ids, project) -> tuple:
     return where, batch_text
 
 
+def resume_exception(payload, sid, to, text, ids, label):
+    """Return a decision, or None to ask the normal approval gate."""
+    exempt = developer_drives(payload, sid)
+    notice = wrapped_text(text).startswith(RESUME_WAKE_PREFIX)
+    if exempt or notice:
+        try:
+            from supervisor import handoff
+            if handoff.protected(ids):
+                if notice:
+                    return deny_old_thread(sid, to, label)
+                exempt = False
+        except Exception as exc:
+            log(sid, "resume-handoff-error", to, type(exc).__name__)
+            return None
+    if exempt:
+        log(sid, "allow-resume-developer", to, "turno que lleva el desarrollador")
+        return False
+    if notice:
+        try:
+            import resume_batch
+            batch = resume_batch.questions_session_of_open_batch(ids)
+        except Exception:
+            batch = None
+        if batch:
+            log(sid, "allow-resume-questions", to, f"aviso del lote {batch} a su sesión de preguntas")
+            return False
+    return None
+
+
 def resume_approval_deny(payload: dict, to: str, sid: str, peek: bool = False) -> bool:
     """True when it denied (it wrote the answer). Deny a message that would wake a stopped local session at a cost its owner has not approved
     (resume-cost-approval). It runs only with the piece on, so every other send is untouched. Passes without asking the
@@ -1275,28 +1416,13 @@ def resume_approval_deny(payload: dict, to: str, sid: str, peek: bool = False) -
         return False
     inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     text = str(inp.get("message") or inp.get("content") or "")
-    exempt = developer_drives(payload, sid)
-    notice = wrapped_text(text).startswith(RESUME_WAKE_PREFIX)
-    if exempt or notice:
-        try:
-            if handoff.protected(ids):
-                if notice:
-                    return deny_old_thread(sid, to, label)
-                exempt = False
-        except Exception:
-            exempt = notice = False
-    if exempt:
-        log(sid, "allow-resume-developer", to, "turno que lleva el desarrollador")
-        return False
-    if notice:
-        try:
-            import resume_batch
-            batch = resume_batch.questions_session_of_open_batch(ids)
-        except Exception:
-            batch = None
-        if batch:
-            log(sid, "allow-resume-questions", to, f"aviso del lote {batch} a su sesión de preguntas")
-            return False
+    decision = resume_exception(payload, sid, to, text, ids, label)
+    if decision is not None:
+        return decision
+    return ask_resume_ledger(resume_admit, sid, to, text, ids, label, peek)
+
+
+def ask_resume_ledger(resume_admit, sid, to, text, ids, label, peek):
     try:
         # the config session's reload notice is a wake like any other: a stopped supervisor waits for the batch
         source = "skill-reload" if RELOAD_MARKER in text else "gate"
@@ -1318,8 +1444,11 @@ def resume_approval_deny(payload: dict, to: str, sid: str, peek: bool = False) -
             return False
         log(sid, "allow-resume-granted", to, verdict)
         return False
-    tokens = (row or {}).get("tokens")
-    pct = (row or {}).get("pct")
+    return explain_resume_denial(sid, to, label, ids, row or {}, verdict)
+
+
+def explain_resume_denial(sid, to, label, ids, row, verdict):
+    tokens, pct = row.get("tokens"), row.get("pct")
     figures = ""
     if isinstance(tokens, (int, float)):
         figures = f" (unos {int(tokens):,} tokens".replace(",", ".")
@@ -1586,27 +1715,51 @@ def _decide() -> int:
         log(sid, "allow-approved-window", to, why)
         return 0
     pending = (state.get("pending") or {}).get(to)
-    after = asked_ids(transcript, pending) if pending else set()
-    if after:
-        state["pending"].pop(to, None)
+    names, binding = _recipient_names(to, roots), _binding_names(to, roots)
+    name = called(state, to, names)
+    option = OPTION + name
+    about = [*dict.fromkeys(names + binding)]
+    answer, chosen = dialog_after(transcript, pending, option, about, consumed_of(state)) if pending else ("", None)
+    passed = "allow-after-dialog"
+    if answer not in ("yes", "no") and PRIOR_APPROVAL_MIN > 0:  # a no after the denial outweighs any older yes
+        chosen = prior_dialog(transcript, option, about, binding, PRIOR_APPROVAL_MIN, ended_of(state))
+        if chosen:
+            answer, passed = "yes", "allow-prior-dialog"
+    if answer == "yes":
+        for waiting in ("pending", "called"):
+            if isinstance(state.get(waiting), dict):
+                state[waiting].pop(to, None)
         state.setdefault("approved", {})[to] = time.time()
-        if PRIOR_APPROVAL_MIN > 0:  # this yes is spent: the prior-approval path below must not take it again
-            spend(state, after)
+        spend(state, {chosen})
+        if PRIOR_APPROVAL_MIN > 0 and passed == "allow-after-dialog":
+            aside = state.get("set_aside") if isinstance(state.get("set_aside"), dict) else {}
+            state["set_aside"] = {**aside, **{i: time.time() for i in asked_ids(transcript, pending) - {chosen}}}
         save_state(sid, state)
-        log(sid, "allow-after-dialog", to, why)
+        log(sid, passed, to, why)
         return 0
-    if PRIOR_APPROVAL_MIN > 0:
-        prior = prior_dialog(transcript, to, roots, PRIOR_APPROVAL_MIN, consumed_of(state))
-        if prior:
-            (state.get("pending") or {}).pop(to, None)
-            state.setdefault("approved", {})[to] = time.time()
-            spend(state, {prior})
-            save_state(sid, state)
-            log(sid, "allow-prior-dialog", to, why)
-            return 0
 
     bypass = (payload.get("permission_mode") or "") == "bypassPermissions"
+    if bypass and answer == "no":
+        # `pending` stays: a later dialog with his yes still opens the send. Not logged as `deny-dialog`, which would let
+        # the ask gate open another dialog for a send he has just refused.
+        log(sid, "deny-after-no", to, why)
+        json.dump({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": (
+                    f"cross-project-message-gate: {why}. El desarrollador ya ha contestado y su respuesta no es un sí a este "
+                    "envío. Si ha dicho que no, no se envía ni se le vuelve a preguntar, y sigues con lo demás. Si pide "
+                    "cambiar el mensaje, haz el cambio y enséñale el texto nuevo en otro diálogo. Si contestaba a otra cosa, "
+                    f"la pregunta por este envío lleva la opción «{option}», tal cual."),
+            },
+            "systemMessage": f"cross-project-message-gate: la respuesta del desarrollador no es un sí; {why}",
+        }, sys.stdout)
+        return 0
     state.setdefault("pending", {})[to] = time.time()
+    if not isinstance(state.get("called"), dict):
+        state["called"] = {}
+    state["called"][to] = name
     save_state(sid, state)
     log(sid, "deny-dialog" if bypass else "ask-prompt", to, why)
 
@@ -1622,20 +1775,31 @@ def _decide() -> int:
         "se informa al desarrollador en una línea."
     )
     if bypass:
+        if answer == "unnamed":
+            reason += (f" Ha contestado un diálogo después de la negativa, pero no ofrecía la opción «{option}»: no cuenta como "
+                       "sí. Si en él ya ha dicho que no a este envío, no se le vuelve a preguntar.")
+        elif answer == "spent":
+            reason += " El sí de ese diálogo ya se ha usado en otro envío: cada diálogo abre uno."
         reason += (
-            " Si crees que el desarrollador quiere este envío, pregúntaselo con AskUserQuestion "
-            "(destinatario, proyecto y texto); solo con su sí, repite el mismo SendMessage. "
-            "Si no, no lo envíes. El diálogo es solo para cuando el desarrollador está delante: "
-            "una sesión desatendida, o una supervisada (o la propia supervisora) en la que el desarrollador no ha "
+            " Lo único que se para es este envío: antes de nada, lanza en segundo plano o termina todo lo "
+            "que no dependa de él. Después, si el desarrollador te ha pedido este envío y está delante, pregúntaselo "
+            f"con AskUserQuestion: la pregunta lleva el texto del mensaje, una opción se llama exactamente «{option}», sin "
+            "añadirle ni quitarle nada, otra empieza por «No», y una línea aparte «Mientras tanto: …» dice qué sigue en "
+            "marcha. Solo esa opción elegida deja pasar el mismo SendMessage: no valen un «Sí» a secas, un texto escrito por "
+            "él ni la respuesta a otra pregunta. Cada diálogo abre un solo envío: con varios destinatarios, uno para cada "
+            "uno. En cualquier otro caso no abras un diálogo ni lo "
+            "envíes. El diálogo es solo para cuando el desarrollador está delante: "
+            "una sesión, libre, supervisada o supervisora, en la que el desarrollador no ha "
             f"escrito en los últimos {CONFIG['presence_min']:g} minutos{dialog_presence_text()}, NO lo abre; no envía el mensaje y, si de verdad hace falta, lo anota con "
             "`~/.claude/scripts/ask-queue add --project \"$PWD\" --question … --default \"No enviarlo\"`. "
             "En una sesión supervisada y en la supervisora, el diálogo solo vale para un envío que el desarrollador pidió en esta "
-            "sesión: si te lo acaba de ordenar aquí, ábrelo ya (el control de la supervisión lo deja pasar)."
+            "sesión: si te lo acaba de ordenar aquí, el control de la supervisión lo deja pasar, con esa línea."
         )
         if PRIOR_APPROVAL_MIN > 0:
             when = "" if math.isinf(PRIOR_APPROVAL_MIN) else f" hace menos de {PRIOR_APPROVAL_MIN:g} minutos"
             reason += (f" Un sí que el desarrollador contestó{when} a un diálogo "
-                       "de esta sesión que nombra a este destinatario o a su proyecto también vale, una sola vez.")
+                       "de esta sesión con esa misma opción también vale, una sola vez, si la pregunta nombra la carpeta "
+                       "del destinatario o su sesión y no hay una respuesta posterior sobre él.")
     json.dump({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",

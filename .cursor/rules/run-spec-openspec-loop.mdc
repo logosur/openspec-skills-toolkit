@@ -39,13 +39,15 @@ Loads on `/run-spec [<slug>]` or the trigger phrases below.
 | Phase | Delegate | Product code |
 |-------|----------|--------------|
 | P1 bootstrap | `prepara-tarea` | **No** |
-| P2 review | `repasa-spec` | Yes (inside its apply phase) |
+| P2 review | `repasa-spec` | Yes (inside its apply phase, once every common piece has its recorded search: `docs/openspec/reuse.md`) |
 | P3 gap-closure ×≤`max_iter` | `repasa-spec` | Yes |
 | P4 confirm | `repasa-spec` (fresh reviewer) | Yes |
 | P5 feature tests | `ejecuta-tests-reporte` (+ fix-forward) | Yes |
 | P6 regression | project full tests + E2E | Yes |
 | P7 publish | `git commit` + `git push -u origin <branch>` | Git only |
 | P8 deploy (pre-production) | the project's deploy command (override `## Deploy`), no dialog | Deploy only, under the developer's standing order |
+
+P1 is skipped only for a prepared change: `proposal.md`, `tasks.md`, a `specs/**/spec.md` and `VERIFY.md` with content.
 
 ### Pipeline override
 

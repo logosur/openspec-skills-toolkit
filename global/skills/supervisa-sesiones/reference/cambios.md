@@ -16,6 +16,36 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2026-12-30: cada sesión de trabajo es de apoyo o de feature, y una feature pasa por sus tres pasos
+
+Motivo: una feature contada con palabras se implementaba sin spec, sin revisión y sin nadie que lo viera. Ahora un hook lo
+retiene en la sesión que la hace, y a ti te toca dar el papel y mirarlo.
+
+1. Lee «Tu papel: apoyo o feature» en `sesion-supervisada.md`, el encargo con su línea en `f6-f9.md` y «El papel de cada
+   sesión» en `vigilancia.md`.
+2. `$L sessions`: a cada sesión abierta con trabajo sin terminar le mandas un solo mensaje, que lleva en una línea entera
+   `[rol de la sesión] feature <cambio o nueva>: <objetivo>` o `[rol de la sesión] apoyo: <motivo>`, y le pide que lea otra
+   vez `sesion-supervisada.md`. No le das trabajo nuevo con él. En un proyecto en pausa no escribes a nadie ni lo reanudas:
+   lo apuntas en el registro y lo haces cuando él lo reanude.
+3. Una feature que ya estaba a medias sin `prepara-tarea` o `repasa-spec` los hace ahora sobre lo que ya tiene escrito; no
+   se tira nada.
+4. Desde este tick: todo encargo lleva la línea, miras `rol=` y `faltan=` en cada ronda, y `$L steps --session <id>` sale
+   con 0 antes de integrar o archivar una feature.
+
+## 2026-12-29: una sola definición de desatendido, y ningún diálogo sin decir qué sigue en marcha
+
+Motivo: una pregunta que no bloqueaba nada paró una spec entera, porque la sesión abrió el diálogo sin lanzar antes lo demás.
+
+1. Vuelve a leer `~/.claude/rules/desatencion-sin-preguntas.md`: es la única que dice cuándo se le interrumpe.
+2. Repasa lo aparcado y lo que tus sesiones tengan parado por una pregunta: si solo una parte la necesita, el resto se
+   lanza en este tick.
+3. Un diálogo tuyo o de una hija lleva la línea «Mientras tanto: …»; el control de preguntas deniega el que no la lleve. La
+   sesión de preguntas no la necesita.
+4. Una sesión parada en un permiso o en un control, o a la que se le negó algo, no se sube de modo: se apunta y se sigue.
+5. El reintento de un mensaje a otro proyecto necesita que él elija la opción «Sí, enviar a <nombre>», tal como la escribe la
+   negativa. Ninguna otra respuesta lo deja pasar, y cada diálogo abre un solo envío.
+6. Un dato legal, fiscal, de identidad o de contacto que falte queda como hueco visible, nunca con un valor provisional.
+
 ## 2026-12-26: en un equipo de poco rendimiento no hay sesión de cierre ni de informes, salvo que él las pida
 
 Motivo: cada una es otro proceso vivo que casi siempre espera, y en un equipo justo de memoria cuesta más de lo que ahorra.

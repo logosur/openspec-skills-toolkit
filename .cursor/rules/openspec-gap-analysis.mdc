@@ -112,6 +112,8 @@ Align with `30-openspec-anti-hallucination/SKILL.md`: unverified identifiers →
 4. **No cheating** — do not reclassify INFERENCE as FACT to continue the loop.
 5. If prior `GAPS.md` claims **HYDRATED**, re-verify with `grep` on `spec.md` before trusting (Mode A).
 
+6. **Reuse** — each gap of "Review of the spec" in `docs/openspec/reuse.md` is a **FACT**, and so is, once the code exists, each FAIL of "Verification of the code". A change of text, style or a configured value has none.
+
 ## Output artifact
 
 Path: **`openspec/changes/<slug>/GAPS.md`** (Mode A: existing change-id; Mode B: derived slug).

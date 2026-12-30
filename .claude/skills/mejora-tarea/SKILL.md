@@ -34,7 +34,7 @@ Re-run `openspec status --change "<slug>" --json` after each artefact until `isC
 
 ## 4. READY TO APPLY
 
-If `GAPS.md` exists, check pending FACT and proposed REQ rows against the actual specs. Hydrate missing requirements in `specs/**/spec.md` before marking READY. Verify HYDRATED claims against those files.
+If `GAPS.md` exists, check pending FACT and proposed REQ rows against the actual specs. Hydrate missing requirements in `specs/**/spec.md` before marking READY. Verify HYDRATED claims against those files. A gap about reuse is hydrated by doing the missing search or declaration, as `docs/openspec/reuse.md` (or its copy under `~/.claude/`) says.
 
 Update or create `openspec/changes/<slug>/READY-TO-APPLY.md` so it matches the project rubric (validate + status gates, verdict). Run:
 

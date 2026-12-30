@@ -8,10 +8,10 @@ import traceback
 from datetime import datetime
 
 from . import (
-    actions, ask_gate, backlog, brief, census, child_skills, closable, closing, cloud,
+    actions, appindex, ask_gate, backlog, brief, census, child_skills, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
-    lock as lock_mod, providers, rc, recycle, recycle_hook, recycle_unseen, reports_stop, session_roles, subprojects,
-    supervised, titles, unshown, util, waits,
+    lock as lock_mod, meanwhile, providers, rc, recycle, recycle_hook, recycle_unseen, reports_stop, session_roles,
+    subprojects, supervised, titles, unshown, util, waits, work_gate,
 )
 
 
@@ -95,11 +95,26 @@ def paused_limit_block(owner, local):
             f'"<qué espera y de quién>".')
 
 
+GATE_LIMIT_S = 4     # what supervisor-stop-gate gives a run (env SUPERVISOR_STOP_GATE_TIMEOUT)
+GATE_RESERVE_S = 1   # kept from that for this process's own start and for the checks after a slow script
+
+
+def answer_deadline():
+    """The time.monotonic() by which a slow optional script must have answered this run; None without a limit."""
+    try:
+        limit = float(os.environ.get('SUPERVISOR_STOP_GATE_TIMEOUT') or GATE_LIMIT_S)
+    except ValueError:
+        limit = GATE_LIMIT_S
+    return time.monotonic() + limit - GATE_RESERVE_S if limit > 0 else None
+
+
 def hook_decide(raw):
     """What the hook prints for a payload (a json string): '' or a json document."""
     session_roles.MEMO = {}  # one role lookup per session in this run
     try:
-        return _hook_decide(raw)
+        # one listing of the app records and one parse of their index in this run, which answers before the gate kills it
+        with appindex.one_run(), backlog.answer_by(answer_deadline()):
+            return _hook_decide(raw)
     finally:
         session_roles.MEMO = None
 
@@ -128,7 +143,8 @@ def _hook_decide(raw):
     if local is None:
         if event == 'SessionStart':
             text = recycle_hook.helper_session_start(payload, locks)
-            text = '\n'.join(filter(None, (text, child_skills.start_context(payload, helper_told=bool(text)))))
+            text = '\n'.join(filter(None, (text, child_skills.start_context(payload, helper_told=bool(text)),
+                                           work_gate.start_context(payload))))
             return recycle_hook.additional_context(text) if text else ''
         if event == 'Stop':
             # the reports session's answer is compared with the stored report on every Stop, retries included
@@ -151,9 +167,12 @@ def _hook_decide(raw):
                 return child_skills.with_reason(json.dumps({'decision': 'block', 'reason': reason}) if reason else '',
                                                 child_skills.stop_reason(payload))
             # a supervised session may not end its turn on a question, nor in English, nor without its skills
-            return child_skills.with_reason(
+            decision = child_skills.with_reason(
                 supervised.stop_supervised_question(payload) or supervised.stop_supervised_english(payload)
                 or waits.stop_supervised(payload), child_skills.stop_reason(payload))
+            return work_gate.at_stop(decision, payload)      # nor with changes its role does not allow
+        if event == 'Stop':
+            return work_gate.at_stop('', payload)
         return ask_gate.ask_gate_decide(payload, locks) if event == 'PreToolUse' else ''
     owner = locks[local]
     if event == 'Stop':
@@ -197,6 +216,9 @@ def _hook_decide(raw):
     where = (f'{owner.get("project")} (cerrojo {owner.get("key")}, fase {owner.get("phase") or "-"}, '
              f'ronda {owner.get("round")}')
     if event == 'PreToolUse':
+        if ask_gate.ask_gate_disabled():    # the switch frees the supervisor too, as in ask_gate_decide
+            ask_gate.ask_gate_log(session, 'allow-off', payload.get('tool_name'), 'kill switch, owner')
+            return ''
         # An owner the developer is driving in person (writing in it right now, or asking to be asked, or giving an
         # order another gate wants confirmed in a dialog) may ask exactly as a supervised session may
         # (present_verdict); otherwise every question is denied, and a plan or an offer card still waits for nobody.
@@ -208,6 +230,7 @@ def _hook_decide(raw):
                 verdict = None
             if verdict:
                 repeated = ask_gate.ask_gate_backstop(payload, session)  # never raises; an answered question is not asked again
+                repeated = repeated or meanwhile.verdict(payload, str(session), owner=True)   # never raises either
                 if repeated:
                     return repeated
                 ask_gate.ask_gate_log(session, f'allow-{verdict[0]}-owner', payload.get('tool_name'), verdict[1])

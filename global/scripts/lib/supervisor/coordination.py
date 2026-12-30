@@ -39,6 +39,21 @@ def compact(text):
     return text
 
 
+def post(path, notes, recipient, args, now):
+    if not recipient or (args.session and recipient != args.session):
+        raise ValueError('No matching supervisor.')
+    text = compact(args.send)
+    for ref, row in notes.items():
+        if row['to'] == recipient and row['text'] == text and not row.get('reply'):
+            return ref
+    if len(notes) >= 64:
+        raise ValueError('Project inbox full.')
+    ref = secrets.token_hex(12)
+    notes[ref] = dict(to=recipient, text=text, until=now + LIFETIME)
+    save(path, notes)
+    return ref
+
+
 def exchange(args):
     project = projects.resolve_supervision(args.dir, args.subproject, args.session)
     key, now = project['key'], time.time()
@@ -48,18 +63,7 @@ def exchange(args):
         owner = store.read(key) or {}
         recipient = owner.get('session_id')
         if args.send is not None:
-            if not recipient or (args.session and recipient != args.session):
-                raise ValueError('No matching supervisor.')
-            text = compact(args.send)
-            for ref, row in notes.items():
-                if row['to'] == recipient and row['text'] == text and not row.get('reply'):
-                    return ref
-            if len(notes) >= 64:
-                raise ValueError('Project inbox full.')
-            ref = secrets.token_hex(12)
-            notes[ref] = dict(to=recipient, text=text, until=now + LIFETIME)
-            save(path, notes)
-            return ref
+            return post(path, notes, recipient, args, now)
         row = notes.get(args.reply or args.read)
         if not row:
             raise ValueError('Unknown or expired reference in this scope.')

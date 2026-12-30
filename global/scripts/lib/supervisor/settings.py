@@ -39,6 +39,8 @@ except ImportError:  # a copy without the library: a project then declares nothi
 DEFAULTS = {
     'account_switch_marker': '[cambio de cuenta]',
     'supervisor_revive_marker': '[reanimar supervisora]',
+    'skill_reload_marker': '[recarga de skill]',
+    'project_resume_marker': '[reanudar proyecto]',
     'supervisor_revive_valid_s': 1800,
     'api_host': 'api.anthropic.com',
     'apierr_max_wakes_per_run': 6,
@@ -145,6 +147,12 @@ DEFAULTS = {
     },
     # what a session under a supervisor has to load before it works (child_skills); an empty list turns it off
     'supervised_session_skills': ['supervisa-sesiones', 'multiagente'],
+    # the support and feature roles of those sessions (work_role): on or off, the branches that mean a feature, the files
+    # (globs from the root of the checkout) anybody may change, and the start of the line of a brief that gives the role
+    'session_roles': True,
+    'feature_branch_globs': ['feature/*', 'feat/*'],
+    'session_role_free_paths': [],
+    'session_role_marker': '[rol de la sesión]',
 }
 # The task watchdog (specs session-wait-watchdog and machine-queue-fairness). Kept apart from DEFAULTS because a wrong
 # value of these is reported on stderr (`_checked`), where load_checked drops it without a word.
@@ -241,9 +249,28 @@ def max_canonical_bound_min(cwd=None):
 
 
 SUPERVISED_SESSION_SKILLS = tuple(CONFIG['supervised_session_skills'])   # see child_skills
+FEATURE_BRANCH_GLOBS = tuple(g for g in CONFIG['feature_branch_globs'] if isinstance(g, str) and g.strip())
+SESSION_ROLE_MARKER = CONFIG['session_role_marker'].strip() or DEFAULTS['session_role_marker']
+
+
+def session_roles_on(cwd=None):
+    """Whether the sessions of the project of `cwd` need a role: the machine's switch, or the project's own when its
+    owner approved the file that says it (class grant)."""
+    return bool(project_get('supervision', 'session_roles', cwd, CONFIG['session_roles']))
+
+
+def session_role_free_paths(cwd=None):
+    """The globs of the files a session without a role may change too: the machine's and the approved ones of the project."""
+    own = project_get('supervision', 'session_role_free_paths', cwd, [])
+    return tuple(g for g in [*CONFIG['session_role_free_paths'], *own] if isinstance(g, str) and g.strip())
+
+
 # markers of automatic messages (the first one also tells an automatic turn from the developer's)
 ACCOUNT_SWITCH_MARKER = CONFIG['account_switch_marker']
 REVIVE_MARKER = CONFIG['supervisor_revive_marker']
+# the start of every notice that carries no new work for the session that receives it
+NOTICE_MARKERS = tuple(m for m in (ACCOUNT_SWITCH_MARKER, REVIVE_MARKER, CONFIG['skill_reload_marker'],
+                                   CONFIG['project_resume_marker']) if m.strip())
 REVIVE_VALID_S = CONFIG['supervisor_revive_valid_s']   # how long a revive plan lets its marker through
 # the API server `revive` must reach (its name must resolve) before it wakes a session that a connection error cut
 API_HOST = CONFIG['api_host']

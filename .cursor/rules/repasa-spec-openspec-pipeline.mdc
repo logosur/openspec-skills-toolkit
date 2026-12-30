@@ -98,7 +98,7 @@ Combine with **`hazlo-en-modo-multiagente.mdc`**.
 | Phase | Proceed when |
 |-------|--------------|
 | 1 → 2 | `GAPS.md` updated; gap loop finished |
-| 2 → 3 | `openspec validate <slug>` exit 0; `READY-TO-APPLY.md` exists; `tasks.md` present |
+| 2 → 3 | `openspec validate <slug>` exit 0; `READY-TO-APPLY.md` exists; `tasks.md` present; every common piece has its recorded search (`docs/openspec/reuse.md`) |
 | 3 → 4 | Apply pass complete or blockers documented; verification evidence collected |
 | 4 → 2 | Post-apply `GAPS.md` updated **and** `gaps_pending` > 0 with progress in this round → another round |
 | 4 → end | Post-apply `GAPS.md` updated **and** `gaps_pending` = 0, or a loop stop condition applies |
@@ -119,7 +119,7 @@ Combine with **`hazlo-en-modo-multiagente.mdc`**.
 ## Deliverables
 
 - `openspec/changes/<slug>/GAPS.md` — phases 1 and 4
-- Hydrated artefacts + `READY-TO-APPLY.md` — phase 2
+- Hydrated artefacts + `VERIFY.md` (written here when missing) + `READY-TO-APPLY.md` — phase 2
 - Implemented tasks + verification — phase 3
 - Chat: `## Pipeline — <slug>` table (**one row per round**) + `## Verification` + `## Resumen`
 - Final line of the report: the `gaps_pending` integer, which must be **0** unless a loop stop applies

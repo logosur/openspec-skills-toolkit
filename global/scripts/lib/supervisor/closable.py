@@ -161,8 +161,10 @@ def cmd_closable(args):
     for e in cut:
         print(f'CUT {e["id"]} {e["reason"]} desde {time.strftime("%H:%M", time.localtime(e["since"]))}: '
               f'reanudar, no cerrar | {e["title"]}')
+    from . import work_role_cmd   # lazily: only this listing needs it
     for e in candidates:
-        print(f'CLOSABLE {e["id"]} {e["reason"]} {util.hours(e["idle_s"])} | {e["title"]}')
+        owed = work_role_cmd.owed(e['id'], project['checkout'])
+        print(f'CLOSABLE {e["id"]} {e["reason"]} {util.hours(e["idle_s"])} | {e["title"]}' + (f' | {owed}' if owed else ''))
     for e in held:
         hold = e['hold']
         since = util.num(hold.get('first_epoch'))

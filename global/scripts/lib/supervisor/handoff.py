@@ -7,7 +7,7 @@ import sys
 import tempfile
 from pathlib import Path
 
-from . import (census, ctxread, handoff_context, lock, projects, providers, recycle, stopped,
+from . import (census, ctxread, handoff_context, lock, projects, recycle, stopped,
                subprojects, titles, transcripts, util)
 
 TTL = 600
@@ -93,7 +93,7 @@ def background_work(sid, cli, cwd):
 
 def source(rec):
     sid, cwd = rec['sessionId'], os.path.realpath(rec['cwd'])
-    require(providers.pause_of(cwd) is None and providers.fallback_of(project=cwd) is None, 'Proyecto en pausa o reserva.')
+    require(stopped._paused_marker(cwd) is None, 'Proyecto en pausa o reserva.')
     require(not background_work(sid, rec['cliSessionId'], cwd), 'Trabajo en segundo plano en curso.')
     path, _ = transcripts.session_files(rec['cliSessionId'], cwd)
     require(not recycle.open_dialog(path), 'Hay una pregunta en curso.')
@@ -111,13 +111,7 @@ def source(rec):
                                 field=field, owner=owner.get('session_id'), started=owner.get('started'))
 
 
-def reserve(target, model, now, batch=None):
-    """A ticket is not a wake grant. The stopped source stays pending until the child accepts."""
-    import resume_ledger as ledger
-    import resume_cost as cost
-    require(cost.sonnet_version(model), 'Falta configurar required_sonnet.')
-    rec = record(target)
-    project, owner, identity = source(rec)
+def openers(project, identity, batch):
     parents = [identity['old']]
     if batch:
         candidates = [q['local'] for q in batch['questions_sessions'] if q.get('local')]
@@ -125,6 +119,17 @@ def reserve(target, model, now, batch=None):
                    and os.path.realpath(parent['cwd']) == project['checkout']]
         require(parents and projects.resolve(batch['cwd'])['key'] == project.get('base_key', project['key']),
                 'Falta una sesión de preguntas del proyecto.')
+    return parents
+
+
+def reserve(target, model, now, batch=None):
+    """A ticket is not a wake grant. The stopped source stays pending until the child accepts."""
+    import resume_ledger as ledger
+    import resume_cost as cost
+    require(cost.sonnet_version(model), 'Falta configurar required_sonnet.')
+    rec = record(target)
+    project, owner, identity = source(rec)
+    parents = openers(project, identity, batch)
     with ledger._lock():
         items = {k: v for k, v in read().items() if v.get('to') or v['expires'] > now}
         require(not redirected(items, [identity['old'], identity['cli']]), 'Sesión ya relevada.')
@@ -176,6 +181,48 @@ def prompt(payload):
         return f'Contexto largo. {exc} Evita duplicar trabajo o releer la conversación.'
 
 
+def recipient(ticket, session, directory, cfg, items):
+    import resume_cost as cost
+    rec = record(session)
+    sid, cli = rec['sessionId'], rec['cliSessionId']
+    require(sid != ticket['old'] and cli != ticket['cli'] and titles.opener_of(rec) in ticket['parents']
+            and (util.num(rec.get('createdAt')) or 0) >= ticket['created'] * 1000
+            and not rec.get('isFork') and not rec.get('forkedFrom'), 'No es la nueva sesión esperada.')
+    require(os.environ.get('CLAUDE_CODE_SESSION_ID', cli) == cli
+            and os.environ.get('CLAUDE_CODE_HOST_SESSION_ID', sid) == sid, 'Identidad distinta.')
+    require(os.path.realpath(directory) == os.path.realpath(rec['cwd']) == ticket['cwd'], 'Directorio distinto.')
+    require(cost.sonnet_version(cfg['required_sonnet'])
+            and cost.sonnet_version(rec.get('model')) >= cost.sonnet_version(ticket['model'])
+            and cost.sonnet_version(rec.get('model')) >= cost.sonnet_version(cfg['required_sonnet']),
+            'Desktop no confirma la versión requerida de Sonnet.')
+    require(not redirected(items, [sid, cli]) and not any(t.get('to') == sid for t in items.values()),
+            'El destino no es nuevo.')
+    require(not any(o.get(k) == sid for o in lock.all_lock_files() for k, _, _ in titles.ROLES),
+            'El destino ya tiene otra responsabilidad.')
+    return rec
+
+
+def transfer(store, project, owner, items, ticket, sid):
+    field = ticket['field']
+    if field:
+        original = owner.copy()
+        owner[field] = sid
+        if field == 'session_id':
+            for key in list(owner):
+                if key.startswith(('skill_seen', 'skill_text_', 'alert')):
+                    del owner[key]
+            owner.update(heartbeat=util.now_iso(), reclaimed_from=ticket['old'])
+        store.write(project['key'], owner)
+    ticket['to'] = sid
+    try:
+        save(items)
+    except OSError:
+        if field:
+            store.write(project['key'], original)
+        raise
+    return field
+
+
 def accept(nonce, session, now, directory):
     import resume_cost as cost
     import resume_ledger as ledger
@@ -186,24 +233,10 @@ def accept(nonce, session, now, directory):
         ticket = items.get(nonce)
         require(ticket and not ticket.get('to') and ticket['created'] <= now < ticket['expires'],
                 'Relevo caducado, desconocido o ya aceptado.')
-        rec = record(session)
+        rec = recipient(ticket, session, directory, cfg, items)
         sid, cli = rec['sessionId'], rec['cliSessionId']
-        require(sid != ticket['old'] and cli != ticket['cli'] and titles.opener_of(rec) in ticket['parents']
-                and (util.num(rec.get('createdAt')) or 0) >= ticket['created'] * 1000
-                and not rec.get('isFork') and not rec.get('forkedFrom'), 'No es la nueva sesión esperada.')
-        require(os.environ.get('CLAUDE_CODE_SESSION_ID', cli) == cli
-                and os.environ.get('CLAUDE_CODE_HOST_SESSION_ID', sid) == sid, 'Identidad distinta.')
-        require(os.path.realpath(directory) == os.path.realpath(rec['cwd']) == ticket['cwd'], 'Directorio distinto.')
-        require(cost.sonnet_version(cfg['required_sonnet'])
-                and cost.sonnet_version(rec.get('model')) >= cost.sonnet_version(ticket['model'])
-                and cost.sonnet_version(rec.get('model')) >= cost.sonnet_version(cfg['required_sonnet']),
-                'Desktop no confirma la versión requerida de Sonnet.')
         project, owner, identity = source(record(ticket['old']))
         require(all(ticket[k] == v for k, v in identity.items()), 'El origen o la supervisión cambió.')
-        require(not redirected(items, [sid, cli]) and not any(t.get('to') == sid for t in items.values()),
-                'El destino no es nuevo.')
-        require(not any(o.get(k) == sid for o in lock.all_lock_files() for k, _, _ in titles.ROLES),
-                'El destino ya tiene otra responsabilidad.')
         pending = ledger._read_json('pending.json', {})
         entry = pending.get(ticket['target'])
         if ticket['batch']:
@@ -218,23 +251,7 @@ def accept(nonce, session, now, directory):
             require(all(subprojects.read_assignment(project, i) in (None, scope) for i in (sid, cli)),
                     'Otro subproyecto ya asignado.')
             subprojects.write_assignments(project, [sid, cli], scope)
-        field = ticket['field']
-        if field:
-            original = owner.copy()
-            owner[field] = sid
-            if field == 'session_id':
-                for key in list(owner):
-                    if key.startswith(('skill_seen', 'skill_text_', 'alert')):
-                        del owner[key]
-                owner.update(heartbeat=util.now_iso(), reclaimed_from=ticket['old'])
-            store.write(project['key'], owner)
-        ticket['to'] = sid
-        try:
-            save(items)
-        except OSError:
-            if field:
-                store.write(project['key'], original)
-            raise
+        field = transfer(store, project, owner, items, ticket, sid)
         for key in {ticket['old'], ticket['cli']}:
             pending.pop(key, None)
         ledger._write_json('pending.json', pending)

@@ -95,7 +95,9 @@ def archived_in_head(path):
 def read_json_files(pattern, live_only=False):
     """The records (dicts) of every file matching `pattern`, in path order. With `live_only` a record whose
     `isArchived` is set is not yielded, and it is not parsed: its first bytes are enough to know."""
-    for path in sorted(glob.glob(pattern)):
+    # in a hook, a scan of every app record for the open ones asks the index which files it may leave unopened
+    paths = appindex.scan_paths(pattern) if live_only and pattern == app_glob() else None
+    for path in sorted(glob.glob(pattern)) if paths is None else paths:
         try:
             st = os.stat(path)
         except OSError:
@@ -304,11 +306,13 @@ def cmd_sessions(args):
     if args.json:
         print(json.dumps(rows, indent=2))
         return 0
-    from . import child_skills   # lazily: only this listing needs it
-    unloaded = child_skills.unloaded(project, rows)
+    from . import child_skills, work_role_cmd   # lazily: only this listing needs them
+    unloaded, roles = child_skills.unloaded(project, rows), work_role_cmd.columns(rows)
     for r in rows:
         print(session_line(r, with_scope=everything and 'subproject' in r)
+              + (f' | {roles[r["id"]]}' if r['id'] in roles else '')
               + (f' | {child_skills.MARK}' if r['id'] in unloaded else ''))
+    child_skills.warn_unloadable(project)
     return 0
 
 

@@ -95,7 +95,7 @@ class FreshTests(BatchHarness):
         nonce = self.ticket()
         self.app()
         for name in ('pause_of', 'fallback_of'):
-            with patch.object(handoff.providers, name, return_value={'active': True}), self.assertRaises(handoff.Refused):
+            with patch.object(handoff.stopped.providers, name, return_value={'active': True}), self.assertRaises(handoff.Refused):
                 handoff.accept(nonce, 'local_child', NOW + 2, self.cwd)
         with handoff.lock.Store() as store:
             store.write(self.key, dict(self.owner, session_id='local_other'))

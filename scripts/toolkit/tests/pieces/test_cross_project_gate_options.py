@@ -25,6 +25,7 @@ ELSEWHERE = 'ffffffff-4444-4444-8444-444444444444'
 UNKNOWN = 'aaaaaaaa-5555-4555-8555-555555555555'
 MARKER = '[cambio de cuenta] Sigue donde lo dejaste.'
 RESUME = '[reanudar proyecto] Sigue.'
+YES = 'Sí, enviar a project-b'   # the exact option the denial prints
 GIT = ['git', '-c', 'user.name=t', '-c', 'user.email=t@t']
 
 
@@ -112,12 +113,12 @@ class GateBase(unittest.TestCase):
     def stamp(ago_min):
         return datetime.fromtimestamp(time.time() - ago_min * 60, timezone.utc).strftime('%Y-%m-%dT%H:%M:%S.000Z')
 
-    def question(self, text='¿Envío el aviso a la sesión del proyecto project-b?', header='Aviso', options=None):
+    def question(self, text='¿Envío el aviso a la sesión del proyecto project-b?', header='Aviso', options=None, yes=YES):
         return {'question': text, 'header': header, 'multiSelect': False,
-                'options': options or [{'label': 'Sí, envíalo', 'description': 'Se manda ahora.'},
+                'options': options or [{'label': yes, 'description': 'Se manda ahora.'},
                                        {'label': 'No', 'description': 'No se manda.'}]}
 
-    def dialog(self, answered_ago=2, answer='Sí, envíalo', tid='toolu_a1', error=False, question=None, parsed=True, gap=0.5):
+    def dialog(self, answered_ago=2, answer=YES, tid='toolu_a1', error=False, question=None, parsed=True, gap=0.5):
         """The two transcript records of an AskUserQuestion: the call and its result."""
         question = question or self.question()
         use = {'type': 'assistant', 'timestamp': self.stamp(answered_ago + gap),
@@ -176,15 +177,184 @@ class DefaultsTest(GateBase):
         self.assertEqual([a for a in self.actions() if a.startswith('allow')], [])
 
     def test_deny_then_dialog_then_allow_is_unchanged_and_leaves_no_trace_of_the_new_state(self):
+        """The dialog that opened the send is spent with the defaults too; nothing else of the options is written."""
         self.options()
         first = self.send()
         self.assertDenied(first)
+        self.assertIn(f'«{YES}»', first['permissionDecisionReason'])
         self.assertNotIn('diálogo de esta sesión en los últimos', first['permissionDecisionReason'])
         self.assertNotIn('una sola vez', first['permissionDecisionReason'])
         time.sleep(1.1)   # the dialog must start after the denial, to the second
-        self.assertIsNone(self.send(transcript=self.prior(answered_ago=0, gap=0)))
-        self.assertEqual(self.actions(), ['deny-dialog', 'allow-after-dialog'])
-        self.assertNotIn('consumed', self.state_of())
+        path = self.prior(answered_ago=0, gap=0)
+        self.assertIsNone(self.send(transcript=path))
+        self.assertIsNone(self.send(transcript=path))   # the second firing of the same send
+        self.assertEqual(self.actions(), ['deny-dialog', 'allow-after-dialog', 'allow-approved-window'])
+        self.assertEqual(list(self.state_of()['consumed']), ['toolu_a1'])
+        self.assertEqual(sorted(self.state_of()), ['approved', 'called', 'consumed', 'pending'])   # no `set_aside`
+
+    def retry_after(self, *records, **kw):
+        """A denied send, then dialogs opened after the denial, then the retry."""
+        self.options()
+        self.assertDenied(self.send())
+        time.sleep(1.1)
+        return self.send(transcript=self.transcript(*records) if records else self.prior(answered_ago=0, gap=0, **kw))
+
+    def test_a_no_after_the_denial_does_not_open_the_send(self):
+        for answer in ('No', 'No, déjalo', 'Mejor no', 'Ahora no', 'Cancelar', '', 'Nunca', 'Prefiero que no', 'Rechazar',
+                       'Enviar más tarde', 'Solo anotarlo en la cola', 'Sí', 'Sí, envíalo', 'Sí, enviar a project-c',
+                       YES + ', pero cambia el final', f'{YES}, No'):
+            with self.subTest(answer=answer):
+                out = self.retry_after(answer=answer)
+                self.assertDenied(out)
+                self.assertNotIn('allow-after-dialog', self.actions())
+        self.assertIn('deny-after-no', self.actions())
+
+    def test_after_a_no_the_text_does_not_send_the_session_to_another_dialog(self):
+        out = self.retry_after(answer='No')
+        self.assertIn('su respuesta no es un sí', out['permissionDecisionReason'])
+        self.assertNotIn('pregúntaselo', out['permissionDecisionReason'])
+        self.assertEqual(self.actions(), ['deny-dialog', 'deny-after-no'])   # no entry that opens the ask gate again
+
+    def test_a_dialog_about_something_else_after_the_denial_does_not_open_the_send(self):
+        out = self.retry_after(question=self.question('¿Qué color prefieres para la portada?', yes='Sí, el azul'), answer='Sí, el azul')
+        self.assertDenied(out)
+        self.assertEqual(self.actions(), ['deny-dialog', 'deny-dialog'])
+
+        self.assertIn(f'no ofrecía la opción «{YES}»', out['permissionDecisionReason'])
+
+    def test_a_yes_to_another_question_that_names_the_project_does_not_open_the_send(self):
+        for text in ('¿Borro la rama vieja de project-b?', '¿Cancelo el envío a project-b?', '¿Lo envío a project-b?'):
+            for yes in ('Sí', 'Sí, envíalo', 'Enviar a project-b', 'sí, enviar a project-b', YES + ' (Recomendado)'):
+                with self.subTest(text=text, yes=yes):
+                    self.assertDenied(self.retry_after(question=self.question(text, yes=yes), answer=yes))
+        which = self.question('¿A quién se lo envío, a project-b o a project-c?', options=[
+            {'label': 'project-b', 'description': ''}, {'label': 'project-c', 'description': ''}])
+        self.assertDenied(self.retry_after(question=which, answer='project-c'))
+        self.assertNotIn('allow-after-dialog', self.actions())
+
+    def test_the_exact_words_typed_by_hand_are_not_the_option(self):
+        self.assertDenied(self.retry_after(question=self.question(yes='Sí'), answer=YES))
+
+    def test_a_no_in_a_dialog_without_the_option_is_not_asked_again(self):
+        out = self.retry_after(question=self.question(yes='Sí'), answer='No')
+        self.assertDenied(out)
+        self.assertEqual(self.actions()[-1], 'deny-after-no')
+        self.assertIn(f'«{YES}»', out['permissionDecisionReason'])   # in case he was answering something else
+
+    def test_a_session_title_is_not_a_name(self):
+        self.row('Tests', UNKNOWN, '')
+        os.remove(os.path.join(self.registry, 'Tests.json'))
+        with open(os.path.join(self.app, 'local_x.json'), 'w') as fh:
+            json.dump({'sessionId': f'local_{UNKNOWN}', 'cliSessionId': UNKNOWN, 'title': 'Tests'}, fh)
+        self.options()
+        name = f'la sesión local_{UNKNOWN}'
+        self.assertIn(f'«Sí, enviar a {name}»', self.send(to=f'local_{UNKNOWN}')['permissionDecisionReason'])
+        time.sleep(1.1)
+        for question, answer in ((self.question('¿Lanzo los tests?', yes='Sí'), 'Sí'),
+                                 (self.question('¿Lo envío?', yes='Sí, enviar a Tests'), 'Sí, enviar a Tests')):
+            self.assertDenied(self.send(to=f'local_{UNKNOWN}', transcript=self.prior(
+                answered_ago=0, gap=0, question=question, answer=answer)))
+        time.sleep(1.1)
+        yes = f'Sí, enviar a {name}'
+        self.assertIsNone(self.send(to=f'local_{UNKNOWN}', transcript=self.prior(
+            answered_ago=0, gap=0, question=self.question('¿Lo envío?', yes=yes), answer=yes)))
+
+    def test_a_removed_worktree_is_named_by_its_project(self):
+        yes = 'Sí, enviar a project-d'
+        for cwd in ('worktrees/project-d/worktree-x-20260101', 'project-d/.claude/worktrees/worktree-x-20260101'):
+            for answer, passes in ((yes, True), ('No', False)):
+                with self.subTest(cwd=cwd, answer=answer):
+                    self.row('target', TARGET, os.path.join(self.tmp, cwd))
+                    self.write_state({})
+                    out = self.retry_after(question=self.question('¿Lo envío?', yes=yes), answer=answer)
+                    self.assertIsNone(out) if passes else self.assertDenied(out)
+
+    def test_one_yes_opens_one_recipient(self):
+        second = 'bbbbbbbb-6666-4666-8666-666666666666'
+        self.row('second', second, self.target_repo)
+        self.options()
+        self.assertIn(f'«{YES}»', self.send()['permissionDecisionReason'])
+        own = f'{YES} ({second})'   # the name is taken: this recipient gets its own
+        self.assertIn(f'«{own}»', self.send(to=second)['permissionDecisionReason'])
+        time.sleep(1.1)
+        path = self.prior(answered_ago=0, gap=0)
+        self.assertDenied(self.send(to=second, transcript=path))   # it does not open the other one, whoever goes first
+        self.assertIsNone(self.send(transcript=path))
+        self.assertDenied(self.send(to=second, transcript=path))
+        time.sleep(1.1)
+        self.assertIsNone(self.send(to=second, transcript=self.prior(
+            answered_ago=0, gap=0, tid='toolu_a2', question=self.question(yes=own), answer=own)))
+
+    def test_a_dialog_with_an_option_for_each_recipient_opens_only_the_first(self):
+        self.options()
+        self.assertDenied(self.send())
+        self.assertDenied(self.send(to=ELSEWHERE))
+        time.sleep(1.1)
+        one, two = self.question('¿A project-b?'), self.question('¿A project-c?', yes='Sí, enviar a project-c')
+        records = self.dialog(answered_ago=0, gap=0, question=one)
+        records[0]['message']['content'][0]['input']['questions'] = [one, two]
+        records[1]['toolUseResult']['answers'][two['question']] = 'Sí, enviar a project-c'
+        path = self.transcript(*records)
+        self.assertIsNone(self.send(transcript=path))
+        out = self.send(to=ELSEWHERE, transcript=path)
+        self.assertDenied(out)
+        self.assertIn('ya se ha usado en otro envío', out['permissionDecisionReason'])
+
+    def test_an_answer_that_cannot_be_read_does_not_open_the_send(self):
+        self.assertDenied(self.retry_after(parsed=False))
+        self.assertEqual(self.actions(), ['deny-dialog', 'deny-dialog'])
+
+    def test_the_newest_answer_about_the_recipient_decides_after_a_denial(self):
+        self.options()
+        self.assertDenied(self.send())
+        time.sleep(1.1)
+        no = self.dialog(answered_ago=0, gap=0, answer='No', tid='toolu_no')
+        yes = self.dialog(answered_ago=0, gap=0, tid='toolu_yes')
+        self.assertDenied(self.send(transcript=self.transcript(*yes, *no)))
+        self.assertEqual(self.actions()[-1], 'deny-after-no')
+        self.assertIsNone(self.send(transcript=self.transcript(*no, *yes)))
+
+    def test_a_no_that_names_only_the_session_title_outweighs_an_older_yes(self):
+        self.options(prior_approval_min=0)
+        self.assertDenied(self.send())
+        time.sleep(1.1)
+        old_yes = self.dialog(answered_ago=600, gap=5, tid='toolu_old')
+        no = self.dialog(answered_ago=0, gap=0, question=self.question(f'¿Se lo envío a {TARGET}?', yes='Sí'), answer='No', tid='toolu_no')
+        self.options(prior_approval_min=60)
+        self.assertDenied(self.send(transcript=self.transcript(*old_yes, *no)))
+        self.assertIn('deny-after-no', self.actions())
+
+    def test_a_newer_answer_that_names_it_without_the_option_outweighs_the_yes(self):
+        for answer in ('Ni hablar', 'Sí', 'No'):
+            for newest, check in (('other', self.assertDenied), ('yes', self.assertIsNone)):
+                with self.subTest(answer=answer, newest=newest):
+                    self.write_state({})     # each one after its own denial: a new denial leaves older dialogs behind
+                    self.options()
+                    self.assertDenied(self.send())
+                    time.sleep(1.1)
+                    yes = self.dialog(answered_ago=0, gap=0, tid='toolu_yes')
+                    other = self.dialog(answered_ago=0, gap=0, tid='toolu_other', answer=answer,
+                                        question=self.question('¿Lo mando a project-b?', yes='Sí'))
+                    check(self.send(transcript=self.transcript(*(yes + other if newest == 'other' else other + yes))))
+
+    def test_a_yes_to_another_recipient_of_the_project_does_not_close_this_one(self):
+        second = 'bbbbbbbb-6666-4666-8666-666666666666'
+        self.row('second', second, self.target_repo)
+        self.options()
+        self.assertDenied(self.send()), self.assertDenied(self.send(to=second))
+        time.sleep(1.1)
+        own = f'{YES} ({second})'
+        path = self.transcript(*self.dialog(answered_ago=0, gap=0), *self.dialog(
+            answered_ago=0, gap=0, tid='toolu_a2', question=self.question(yes=own), answer=own))
+        self.assertIsNone(self.send(transcript=path))
+        self.assertIsNone(self.send(to=second, transcript=path))
+
+    def test_outside_bypass_a_no_still_ends_in_the_approval_card(self):
+        self.options()
+        self.assertDenied(self.send())
+        time.sleep(1.1)
+        out = self.send(transcript=self.prior(answered_ago=0, gap=0, answer='No'), mode='default')
+        self.assertEqual(out['permissionDecision'], 'ask')
 
 
 class PriorApprovalTest(GateBase):
@@ -221,7 +391,8 @@ class PriorApprovalTest(GateBase):
         self.assertDenied(self.send(to=second, transcript=path))
 
     def test_a_dialog_about_another_project_does_not_open_this_recipient(self):
-        other = self.prior(question=self.question('¿Envío el aviso a la sesión del proyecto project-c?'))
+        yes = 'Sí, enviar a project-c'
+        other = self.prior(question=self.question('¿Envío el aviso a project-c?', yes=yes), answer=yes)
         self.assertDenied(self.send(transcript=other))
         self.assertDenied(self.send(to=ELSEWHERE, transcript=self.prior()))   # project-b's yes does not open project-c
 
@@ -236,27 +407,56 @@ class PriorApprovalTest(GateBase):
         self.assertIsNone(self.send(transcript=self.transcript(*records)))
 
     def test_a_dialog_that_does_not_name_the_project_or_the_recipient_does_not_allow(self):
-        generic = self.question('¿Envío el aviso que acabamos de redactar?')
-        self.assertDenied(self.send(transcript=self.prior(question=generic)))
+        for yes in ('Sí, envíalo', 'Sí', 'Sí, enviar'):
+            with self.subTest(yes=yes):
+                generic = self.question('¿Envío el aviso que acabamos de redactar?', yes=yes)
+                self.assertDenied(self.send(transcript=self.prior(question=generic, answer=yes)))
 
     def test_the_name_must_be_a_whole_token(self):
-        for text in ('¿Envío el aviso al proyecto myproject-b?', '¿Envío el aviso al proyecto my-project-b?',
-                     '¿Envío el aviso al proyecto project-bis?', '¿Envío el aviso al proyecto project-b2?',
-                     '¿Envío el aviso al proyecto project_b?'):
-            with self.subTest(text=text):
-                self.assertDenied(self.send(transcript=self.prior(question=self.question(text))))
+        near = ('myproject-b', 'my-project-b', 'project-bis', 'project-b2', 'project_b')
+        for name in near:
+            with self.subTest(name=name):
+                text = f'¿Envío el aviso al proyecto {name}?'
+                for yes in (f'Sí, enviar a {name}', 'Sí, envíalo'):
+                    self.assertDenied(self.send(transcript=self.prior(question=self.question(text, yes=yes), answer=yes)))
+                # and a refusal about the other project takes nothing from this one
+                self.write_state({})
+                no = self.dialog(answered_ago=1, answer='No', tid='toolu_no', question=self.question(text, yes='Sí'))
+                self.assertIsNone(self.send(transcript=self.transcript(*self.dialog(answered_ago=5), *no)))
+                self.write_state({})
         for text in ('¿Envío el aviso al proyecto Project-B?', '¿Envío el aviso (project-b)?', 'Aviso a project-b.'):
             with self.subTest(text=text):
                 self.write_state({})
                 self.assertIsNone(self.send(transcript=self.prior(question=self.question(text), tid='toolu_' + str(len(text)))))
 
     def test_the_name_may_appear_in_the_header_or_an_option(self):
-        in_header = self.question('¿Lo envío?', header='project-b')
-        in_option = self.question('¿Lo envío?', options=[{'label': 'Sí, a project-b', 'description': ''},
-                                                         {'label': 'No', 'description': ''}])
-        self.assertIsNone(self.send(transcript=self.prior(question=in_header)))
+        in_option = self.question('¿Lo envío?')
+        self.assertIsNone(self.send(transcript=self.prior(question=in_option)))
         self.write_state({})
-        self.assertIsNone(self.send(transcript=self.prior(question=in_option, tid='toolu_a2')))
+        loose = self.question('¿Lo envío?', header='project-b', yes='Sí, a project-b')   # it names it, and is no exact option
+        self.assertDenied(self.send(transcript=self.prior(question=loose, answer='Sí, a project-b')))
+        # the option names the project of a removed worktree, so only the header can name its folder
+        self.row('target', TARGET, os.path.join(self.tmp, 'worktrees/project-d/worktree-x-20260101'))
+        yes = 'Sí, enviar a project-d'
+        for header, passes in (('Aviso', False), ('worktree-x-20260101', True)):
+            with self.subTest(header=header):
+                self.write_state({})
+                out = self.send(transcript=self.prior(question=self.question('¿Lo envío?', header=header, yes=yes), answer=yes))
+                self.assertIsNone(out) if passes else self.assertDenied(out)
+
+    def test_an_answer_that_starts_with_no_is_no_yes(self):
+        for answer in ('No', 'no', 'NO', 'No, mejor no', 'Nó', '  No envíes nada', 'No, gracias'):
+            with self.subTest(answer=answer):
+                self.assertDenied(self.send(transcript=self.prior(answer=answer)))
+        self.assertNotIn('allow-prior-dialog', self.actions())
+
+    def test_only_the_exact_option_counts(self):
+        for text, yes in (('¿Envío el aviso a project-b?', 'Sí'), ('¿Envío el aviso a project-b?', 'Sí, envíalo'),
+                          ('¿Borro la rama vieja de project-b?', 'Sí'), ('¿Lo envío?', 'Sí, enviar a my-project-b'),
+                          ('¿Lo envío?', 'Sí, enviar a Project-B'), ('¿Lo envío?', 'Sí, a project-b')):
+            with self.subTest(text=text, yes=yes):
+                self.assertDenied(self.send(transcript=self.prior(question=self.question(text, yes=yes), answer=yes)))
+        self.assertIsNone(self.send(transcript=self.prior(question=self.question('¿Lo envío?'))))
 
     def test_a_result_that_is_an_error_is_no_yes(self):
         self.assertDenied(self.send(transcript=self.prior(error=True)))
@@ -266,8 +466,8 @@ class PriorApprovalTest(GateBase):
         path = self.transcript(self.dialog()[0])
         self.assertDenied(self.send(transcript=path))
 
-    def test_an_answer_that_starts_with_no_is_no_yes(self):
-        for answer in ('No', 'no', 'NO', 'No, mejor no', 'Nó', '  No envíes nada', 'No, gracias'):
+    def test_another_answer_is_no_yes(self):
+        for answer in ('Nunca', 'Rechazar', 'Enviar más tarde', 'Solo anotarlo en la cola'):
             with self.subTest(answer=answer):
                 self.assertDenied(self.send(transcript=self.prior(answer=answer)))
         self.assertNotIn('allow-prior-dialog', self.actions())
@@ -278,7 +478,7 @@ class PriorApprovalTest(GateBase):
 
     def test_the_newest_dialog_about_the_recipient_decides(self):
         refused = self.dialog(answered_ago=1, answer='No', tid='toolu_a2')
-        yes = self.dialog(answered_ago=5, answer='Sí, envíalo', tid='toolu_a1')
+        yes = self.dialog(answered_ago=5, answer=YES, tid='toolu_a1')
         self.assertDenied(self.send(transcript=self.transcript(*(yes + refused))))
         self.assertEqual(self.actions(), ['deny-dialog'])
 
@@ -288,15 +488,60 @@ class PriorApprovalTest(GateBase):
         question = [other, second]
         records = self.dialog(question=other)
         records[0]['message']['content'][0]['input']['questions'] = question
-        records[1]['toolUseResult'] = {'questions': question, 'answers': {other['question']: 'Sí, envíalo',
+        records[1]['toolUseResult'] = {'questions': question, 'answers': {other['question']: YES,
                                                                           second['question']: 'No'}}
         self.assertDenied(self.send(transcript=self.transcript(*records)))
+
+    def test_the_question_has_to_name_the_recipient_as_before(self):
+        """The option alone was never enough: a name too short to be looked for, or the project of a removed worktree."""
+        gone = os.path.join(self.tmp, 'worktrees/project-d/worktree-x-20260101')
+        for cwd, yes in ((self.repo('ab'), 'Sí, enviar a ab'), (gone, 'Sí, enviar a project-d')):
+            with self.subTest(yes=yes):
+                self.row('target', TARGET, cwd)
+                self.write_state({})
+                self.assertDenied(self.send(transcript=self.prior(question=self.question('¿Lo mando?', yes=yes), answer=yes)))
+                self.assertNotIn('allow-prior-dialog', self.actions())
+                self.write_state({})
+                named = self.question(f'¿Lo mando a {TARGET}?', yes=yes)
+                self.assertIsNone(self.send(transcript=self.prior(question=named, answer=yes)))
+                os.remove(os.path.join(self.state, 'decisions.log'))
+
+    def test_every_question_that_names_it_has_to_be_a_yes(self):
+        one, two = self.question('¿Lo mando a project-b?'), self.question('¿Borro la rama de project-b?', yes='Sí')
+        records = self.dialog(question=one)
+        records[0]['message']['content'][0]['input']['questions'] = [one, two]
+        records[1]['toolUseResult']['answers'][two['question']] = 'No'
+        self.assertDenied(self.send(transcript=self.transcript(*records)))
+
+    def test_a_newer_answer_that_is_not_the_option_leaves_nothing(self):
+        yes = self.dialog(answered_ago=9, tid='toolu_yes')
+        for answer in ('Ni hablar', 'Por supuesto que no', 'Sí', 'Luego', ''):
+            for text in ('¿Sigo con project-b?', f'¿Escribo a {TARGET}?'):
+                with self.subTest(answer=answer, text=text):
+                    self.write_state({})
+                    later = self.dialog(answered_ago=5, tid='toolu_later', answer=answer, question=self.question(text, yes='Sí'))
+                    self.assertDenied(self.send(transcript=self.transcript(*yes, *later)))
+        self.write_state({})
+        other = self.dialog(answered_ago=5, tid='toolu_later', answer='Ni hablar', question=self.question('¿Azul?', yes='Sí'))
+        self.assertIsNone(self.send(transcript=self.transcript(*yes, *other)))
+
+    def test_a_dialog_opened_after_a_denial_does_not_open_another_send_later(self):
+        """One yes after a denial ends all the dialogs opened since then, for who had not been denied yet."""
+        self.assertDenied(self.send())
+        time.sleep(1.1)
+        other = 'Sí, enviar a project-c'
+        path = self.transcript(*self.dialog(answered_ago=0, gap=0), *self.dialog(
+            answered_ago=0, gap=0, tid='toolu_c', question=self.question('¿A project-c?', yes=other), answer=other))
+        self.assertIsNone(self.send(transcript=path))
+        self.assertDenied(self.send(to=ELSEWHERE, transcript=path))
+        self.assertNotIn('allow-prior-dialog', self.actions())
 
     def test_a_unknown_recipient_binds_only_through_its_own_id(self):
         """The project of an unknown session cannot be known, so the project name binds nothing."""
         self.assertDenied(self.send(to=UNKNOWN, transcript=self.prior()))
-        named = self.question(f'¿Envío el aviso a la sesión {UNKNOWN}?')
-        self.assertIsNone(self.send(to=UNKNOWN, transcript=self.prior(question=named)))
+        named = self.question('¿Envío el aviso?', yes=f'Sí, enviar a la sesión {UNKNOWN}')
+        self.assertIsNone(self.send(to=UNKNOWN, transcript=self.prior(
+            question=named, answer=f'Sí, enviar a la sesión {UNKNOWN}')))
         self.assertEqual(self.actions()[-1], 'allow-prior-dialog')
 
     def test_the_dialog_that_opened_after_the_denial_is_spent_too(self):
@@ -368,13 +613,14 @@ class PriorApprovalNoLimitTest(GateBase):
 
     def test_a_refusal_newer_than_an_old_yes_leaves_nothing(self):
         refused = self.dialog(answered_ago=1 * self.HOURS, answer='No', tid='toolu_a2')
-        yes = self.dialog(answered_ago=9 * self.HOURS, answer='Sí, envíalo', tid='toolu_a1')
+        yes = self.dialog(answered_ago=9 * self.HOURS, answer=YES, tid='toolu_a1')
         self.assertDenied(self.send(transcript=self.transcript(*(yes + refused))))
 
     def test_errors_and_other_projects_are_still_no_yes(self):
         self.assertDenied(self.send(transcript=self.prior(answered_ago=5 * self.HOURS, error=True)))
-        other = self.question('¿Envío el aviso a la sesión del proyecto project-c?')
-        self.assertDenied(self.send(transcript=self.prior(answered_ago=5 * self.HOURS, question=other)))
+        other = self.question('¿Envío el aviso a project-c?', yes='Sí, enviar a project-c')
+        self.assertDenied(self.send(transcript=self.prior(answered_ago=5 * self.HOURS, question=other,
+                                                          answer='Sí, enviar a project-c')))
         self.assertNotIn('allow-prior-dialog', self.actions())
 
     def test_the_deny_text_gives_no_number_of_minutes(self):

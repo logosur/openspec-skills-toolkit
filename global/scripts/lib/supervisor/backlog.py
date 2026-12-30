@@ -1,4 +1,5 @@
 """Work left in a project and the rules of a supervisor on guard."""
+import contextlib
 import glob
 import hashlib
 import json
@@ -204,6 +205,19 @@ def owner_scope(owner):
 
 USAGE_WATCH = '~/.claude/scripts/usage-watch'   # module `usage`, optional: without it there are no USAGE lines
 USAGE_TIMEOUT_S = 8
+_ANSWER_BY = None   # inside answer_by(): the time.monotonic() by which a slow usage-watch is cut off
+
+
+@contextlib.contextmanager
+def answer_by(deadline):
+    """The scope of a run whose caller kills it (the stop gate): usage-watch is cut off by `deadline`, so that the run
+    still answers with everything else. A run the gate kills answers nothing and the action passes unchecked."""
+    global _ANSWER_BY
+    previous, _ANSWER_BY = _ANSWER_BY, deadline
+    try:
+        yield
+    finally:
+        _ANSWER_BY = previous
 
 
 def usage_items(checkout):
@@ -214,9 +228,12 @@ def usage_items(checkout):
     if not os.path.isfile(script):
         return []
     try:
+        timeout = USAGE_TIMEOUT_S if _ANSWER_BY is None else min(USAGE_TIMEOUT_S, _ANSWER_BY - time.monotonic())
+        if timeout <= 0:
+            raise RuntimeError('usage-watch list not run: the hook has no time left')
         r = subprocess.run([sys.executable, script, 'list', '--project', os.path.realpath(checkout or ''), '--state',
                             'authorized', '--applier', 'project-supervisor', '--json'],
-                           capture_output=True, text=True, timeout=USAGE_TIMEOUT_S)
+                           capture_output=True, text=True, timeout=timeout)
         if r.returncode != 0:
             raise RuntimeError(f'usage-watch list exit {r.returncode}: {r.stderr.strip()[:300]}')
         found = json.loads(r.stdout or '[]')

@@ -420,6 +420,14 @@ def developer_fresh(path, now):
         return True
 
 
+def bound_to_remote_client(record):
+    """The app's own rule for refusing a clear (read in its bundle, D17): the session was started from Remote Control and
+    has not been detached from it. No field of the record says that a client is connected now, and
+    `steeredByRemoteClient` only says who steered last, so neither Remote Control being on nor that flag holds anything."""
+    spawn = (record or {}).get('remoteControlSpawn')
+    return isinstance(spawn, dict) and spawn.get('detachedAt') is None
+
+
 def first_blocker(role, sid, lock, facts, record, now, caller, project_dir=None):
     """The id of the first blocker (D5) that holds the recycle of this session, else None."""
     c = cfg()
@@ -462,7 +470,7 @@ def first_blocker(role, sid, lock, facts, record, now, caller, project_dir=None)
         spawned = (record or {}).get('spawnedFrom')
         if not (isinstance(spawned, dict) and spawned.get('sessionId') == lock.get('session_id')):
             return 'B12'
-    if (record or {}).get('steeredByRemoteClient') is True:
+    if bound_to_remote_client(record):
         return 'B13'
     return None
 
@@ -470,6 +478,15 @@ def first_blocker(role, sid, lock, facts, record, now, caller, project_dir=None)
 # ---------------------------------------------------------------------------------------------------------- report
 
 NO_DATA_SHOWN = ('unreadable', 'budget')   # the reasons of «no data» that the text report prints (D15.22)
+
+
+def hold_reason(due, role, sid, lock, facts, record, now, caller, look, needs_handoff):
+    held, held_why = first_blocker(role, sid, lock, facts, record, now, caller) if due else None, None
+    if due and held is None and needs_handoff:
+        held, held_why = 'handoff', 'Relevo en Sonnet pendiente. Conserva el hilo original.'
+    if due and held is None and role == 'supervisor':   # B14, B15: what the developer has not seen
+        held, held_why = recycle_unseen.hold(lock, sid, facts["path"], facts["marker"], now, **(look or {})) or (None, None)
+    return held, held_why
 
 
 def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=None, only=None, look=None):
@@ -511,11 +528,8 @@ def evaluate(lock, now, caller=None, usage_pct=None, wait_timeout=None, project=
             # a helper that still owes nothing but its role text is not recycled again: what is read is its old transcript
             due = bool(fired) and saving is not None and saving >= min_saving and not failed and not text_due
             trigger = next((t for t in TRIGGERS if t in fired), None) if due else None
-            held, held_why = first_blocker(role, sid, lock, facts, record, now, caller) if due else None, None
-            if due and held is None and resume_cost.needs_fresh(ctx, resume_config):
-                held, held_why = 'handoff', 'Relevo en Sonnet pendiente. Conserva el hilo original.'
-            if due and held is None and role == 'supervisor':   # B14, B15: what the developer has not seen
-                held, held_why = recycle_unseen.hold(lock, sid, path, marker, now, **(look or {})) or (None, None)
+            handoff_due = resume_cost.needs_fresh(ctx, resume_config)
+            held, held_why = hold_reason(due, role, sid, lock, facts, record, now, caller, look, handoff_due)
             ceiling = c['max_context_tokens']
             row = {'session': sid, 'role': role, 'ctx_now': ctx, 'max_context_tokens': ceiling,
                    'tokens_to_ceiling': (max(0, ceiling - ctx) if ceiling and ctx is not None else None),

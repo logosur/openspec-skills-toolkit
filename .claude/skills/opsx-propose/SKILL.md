@@ -11,7 +11,7 @@ I'll create a change with artifacts:
 - design.md (how)
 - tasks.md (implementation steps)
 
-When ready to implement, run /opsx:apply
+This is not the flow of a feature and does not leave a change ready to apply: it writes no `VERIFY.md`, no gap review and no `READY-TO-APPLY.md`. A feature, also one told only in words, goes through `prepara-tarea`, `repasa-spec` and `run-spec`, in that order; a change created here enters the same way, with `prepara-tarea` completing what is missing.
 
 ---
 
@@ -84,8 +84,8 @@ When ready to implement, run /opsx:apply
 After completing all artifacts, summarize:
 - Change name and location
 - List of artifacts created with brief descriptions
-- What's ready: "All artifacts created! Ready for implementation."
-- Prompt: "Run `/opsx:apply` to start implementing."
+- What's ready: "All artifacts created. Not reviewed yet."
+- Prompt: "A feature continues with `/prepara-tarea <name>`; anything else, with `/opsx:apply` when you want it implemented."
 
 **Artifact Creation Guidelines**
 
@@ -98,6 +98,7 @@ After completing all artifacts, summarize:
   - These guide what you write, but should never appear in the output
 
 **Guardrails**
+- Before the design, classify the pieces of the request and search for the common ones as `docs/openspec/reuse.md` (or its copy under `~/.claude/`) says, without being asked
 - Create ALL artifacts needed for implementation (as defined by schema's `apply.requires`)
 - Always read dependency artifacts before creating a new one
 - If context is critically unclear, ask the user - but prefer making reasonable decisions to keep momentum

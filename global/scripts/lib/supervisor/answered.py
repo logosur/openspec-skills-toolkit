@@ -5,7 +5,7 @@ import re
 import time
 from datetime import datetime
 
-from . import ask_gate, human_turns, transcripts, util
+from . import ask_gate, human_turns, meanwhile, transcripts, util
 
 
 # Backstop against asking twice. The queue ids a dialog carries in `metadata.source` ("ask-queue:<id>,<id>") say which
@@ -34,11 +34,22 @@ def ask_questions(tool_input):
 
 
 def norm_question(text):
-    return re.sub(r'[\W_]+', ' ', str(text).casefold()).strip()[:2000]
+    """(the question without its «Mientras tanto» sentence, the same without all that is glued under that line, or None when
+    it has no such line), normalized for `similar_questions`."""
+    def norm(one):
+        return re.sub(r'[\W_]+', ' ', one.casefold()).strip()[:2000]
+    text = str(text)
+    return norm(meanwhile.strip_line(text)), norm(meanwhile.strip_line(text, True)) if meanwhile.LINE.search(text) else None
 
 
 def similar_questions(a, b):
-    """True when two normalized questions reach ASK_GATE_DUP_RATIO (cheap upper bounds first)."""
+    """True when two questions from `norm_question` are the same. Where the line ends and the context begins is a guess, so
+    two that carry it must look alike both ways: neither a different context nor a shared line may be missed."""
+    return _alike(a[0], b[0]) and (a[1] is None or b[1] is None or _alike(a[1], b[1]))
+
+
+def _alike(a, b):
+    """True when two normalized texts reach ASK_GATE_DUP_RATIO (cheap upper bounds first)."""
     if not a or not b:
         return False
     matcher = difflib.SequenceMatcher(None, a, b, autojunk=False)

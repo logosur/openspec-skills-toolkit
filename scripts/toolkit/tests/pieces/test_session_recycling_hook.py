@@ -114,6 +114,50 @@ class SkillProofTest(HookBase):
         self.assertEqual(self.stop(armed=True), '')
 
 
+class AppRecordLagsTest(HookBase):
+    """What the app does at a clear (task 0.3): the next process runs under a new CLI session id and its SessionStart says
+    `startup`; the CLI's own session file names that id at once, the app record only after the hook."""
+
+    def started(self, cli, sid):
+        with open(os.path.join(self.env['SUPERVISOR_SESSIONS_DIR'], f'{sid}-new.json'), 'w') as handle:
+            json.dump({'sessionId': cli, 'hostSessionId': sid, 'pid': os.getpid(), 'cwd': self.repo_dir,
+                       'status': 'busy', 'updatedAt': int(time.time() * 1000)}, handle)
+
+    def closer_recycled(self, record_cli):
+        self.put_marker('local_closer', applied_at=time.time() - 600, queued_at=time.time() - 590, role='closer',
+                        lock=self.key, cli_before='cli-closer')
+        self.record('local_closer', 'Cierre de sesiones de demo', titleSource='tool', cliSessionId=record_cli)
+        self.started('cli-closer-2', 'local_closer')
+
+    def test_a_helper_whose_record_has_no_cli_id_yet_gets_its_role_text(self):
+        self.closer_recycled(None)
+        self.assertIn('wait-closer', self.start('startup', session='cli-closer-2'))
+        self.assertNotIn('rol tras reciclar', self.start('startup', session='cli-closer-2'))   # once
+
+    def test_a_helper_whose_record_still_has_the_old_cli_id_gets_its_role_text(self):
+        self.closer_recycled('cli-closer')
+        self.assertIn('wait-closer', self.start('startup', session='cli-closer-2'))
+        self.assertIn('cleared_at', self.marker('local_closer'))
+
+    def test_a_process_under_the_old_cli_id_is_not_a_clear(self):
+        self.put_marker('local_closer', applied_at=time.time() - 60, role='closer', lock=self.key, cli_before='cli-closer')
+        self.started('cli-closer', 'local_closer')
+        for source in ('startup', 'resume', 'compact'):
+            self.assertNotIn('rol tras reciclar', self.start(source, session='cli-closer'), source)
+        self.assertNotIn('picked_up_at', self.marker('local_closer'))
+
+    def test_a_subagent_of_the_new_process_takes_nothing(self):
+        self.closer_recycled(None)
+        self.assertEqual(self.hook('SessionStart', session='cli-closer-2', source='startup', agent_id='a01'), {})
+        self.assertNotIn('picked_up_at', self.marker('local_closer'))
+
+    def test_the_owner_gets_the_pickup_order_while_its_record_still_has_the_old_cli_id(self):
+        self.put_marker(applied_at=time.time() - 120, role='supervisor', trigger='T7', cli_before='cli-sup',
+                        baton_path=os.path.join(self.folder, 'BATON-supervisor.md'))
+        self.started('cli-sup-2', 'local_sup')
+        self.assertIn('BATON-supervisor.md', self.start('startup', session='cli-sup-2'))
+
+
 class SessionStartTest(HookBase):
     def fresh_marker(self, **extra):
         self.put_marker(applied_at=time.time() - 120, role='supervisor', trigger='T7', cli_before='cli-sup',
