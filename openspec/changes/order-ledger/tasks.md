@@ -1,8 +1,8 @@
 # Tasks — order-ledger
 
 > **State on 2026-12-30: written again, not ready.** The ledger raises its own signals and fills itself until the second delivery of
-> `supervision-inventory` (D6, D11). The order of the requests is new (OL15 to OL20). The third review left 12 open
-> (G-03, G-07, G-12, G-36 to G-44); their text is written after it. Next step: the same reviewer looks at those; with zero open,
+> `supervision-inventory` (D6, D11). The order of the requests is new (OL15 to OL20). The fourth review left 7 open
+> (G-41, G-49 to G-54); their text is written after it. Next step: the same reviewer looks at those; with zero open,
 > `READY-TO-APPLY.md`. Then the red tests. No code exists.
 
 - [ ] 1 Red tests: what is an order, typed, spoken and in the middle of a turn; clauses; claims; limits (OL1 to OL3, OL8)
@@ -22,7 +22,9 @@
 - [ ] 3b The place: brief of the reader with the rules of D17, `orders place`, `orders line`, `orders answering`, `orders.may_begin`,
   and `orders_gate`, that also acts for the owner of a lock (D22)
 - [ ] 3c `refusal(control, text)` and its exits, the names of what `work_gate` and `child_skills` refuse today, the list of files not
-  changed yet, the installer (D16)
+  changed yet, the file of declared names, the search by form, the installer (D16)
+- [ ] 3d With `steps-whoever-launches` and `feature-or-fix-by-vote`: `request` in the record of a piece, written by the vote and by
+  the brief (D19)
 - [ ] 4 Who fills it (D11), release, record of an installation under observation in `lint` (D5), `rollout.acts` (D14), the installer (D16)
 - [ ] 4b With `supervision-inventory`, in its second delivery and not before: the same fields, `raised_by`, `replaced` as a closed
   row. This change does not wait for it

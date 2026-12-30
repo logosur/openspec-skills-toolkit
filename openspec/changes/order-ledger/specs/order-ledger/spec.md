@@ -391,6 +391,16 @@ it is installed, and tried first in a home of its own.
 - **WHEN** it is installed, or the gate runs
 - **THEN** the installation is refused and names the file; and a refusal without a declared name holds nobody, and is in the listing
 
+#### Scenario: A new file that refuses by itself
+- **GIVEN** a new hook that writes its own refusal, and says nothing
+- **WHEN** it is tested or installed
+- **THEN** it is refused, with the name of the file
+
+#### Scenario: The declared names cannot be read
+- **GIVEN** a machine where the file with the names is missing or damaged, and so is the one before
+- **WHEN** a gate that existed has to refuse
+- **THEN** it refuses as always, and the listing says that the names cannot be read
+
 #### Scenario: A later change that says nothing
 - **GIVEN** a later change of the toolkit that adds a control and does not say if it can start in one project
 - **WHEN** it is installed
@@ -506,7 +516,12 @@ loses, adds or repeats a request, save those it opens again by their number.
 #### Scenario: Three things in one message
 - **GIVEN** a message that asks for three things, and says in which order
 - **WHEN** it is read
-- **THEN** there are three requests, each with its place, and an answer that begins with the third is seen as such
+- **THEN** there are three requests, each with its place and its own number, that a session can name, and an answer that begins with the third is seen as such
+
+#### Scenario: A piece that does not say what it is for
+- **GIVEN** a held list, and a session that begins a piece without naming its request
+- **WHEN** it changes the product
+- **THEN** it is refused until it names one; without a hold it is let through as one of a later request, asked once and counted
 
 #### Scenario: What the first one needs
 - **GIVEN** a first request, and a later message that asks for something so that the first comes out right, without saying where it goes
@@ -558,6 +573,16 @@ nothing. «Stop» SHALL stop what is being told, not the work, unless he stops e
 - **WHEN** the reader names it
 - **THEN** it is open and first, also when it was accepted; the answer it had no longer counts, and the complaint is a part of it and not a request
 
+#### Scenario: Three words
+- **GIVEN** nothing open, one request accepted yesterday, and a message of three words that says that it is still wrong
+- **WHEN** it arrives
+- **THEN** it is read, and the accepted one is open again
+
+#### Scenario: One part of three
+- **GIVEN** a message with three things, all accepted, and a complaint about the second
+- **WHEN** the reader names it
+- **THEN** only the second is open again, with the same number it had
+
 #### Scenario: The complaint also asks for something new
 - **GIVEN** a message that complains of one thing and asks for another
 - **WHEN** it is placed
@@ -582,6 +607,11 @@ nothing. «Stop» SHALL stop what is being told, not the work, unless he stops e
 - **GIVEN** the same work and a message that says to stop everything
 - **WHEN** it is placed
 - **THEN** no change of the product is let through in that supervision, all are still in the list, and only later words of his lift it
+
+#### Scenario: Stop everything, with a piece half made
+- **GIVEN** a piece that already changed the product, another with a merge halfway, and a message that says to stop everything
+- **WHEN** their agents write again
+- **THEN** the first is refused; the merge can be finished or undone, with nothing new in it
 
 #### Scenario: Something urgent happens
 - **GIVEN** a first request, and a fact that is causing damage in another
@@ -649,6 +679,16 @@ SHALL show what is open. A reader, not the session, SHALL say whether the text a
 - **GIVEN** a first request whose result he already has, that waits for its acceptance, its review or its real use
 - **WHEN** the session tells him the next one, or is archived
 - **THEN** it is not asked to answer the first one again nor refused: the row stays open, says what it waits for and who has it
+
+#### Scenario: Its acceptance was asked for, and he knows nothing
+- **GIVEN** a first request with its acceptance asked for, and nothing told to him
+- **WHEN** the session tells him the next one
+- **THEN** it says first, in one sentence, what the first one waits for; without it, it is counted
+
+#### Scenario: Three results while he is away
+- **GIVEN** three texts that answer three requests, before he writes again
+- **WHEN** he writes and his message is read
+- **THEN** the reader says of each one whether it answered, and until then none was asked for twice
 
 #### Scenario: Three small ones, and the first untouched
 - **GIVEN** a first request that has not begun and has no recorded wait

@@ -41,16 +41,22 @@
   | `orders[].progress_at`, `held_by`, `asked_at`, `wait_until` | last fact, session that has it, request without a verdict, end of a wait; null when none |
   | `orders[].session_app` | id of the application for that session, or null |
   | `orders[].read_at`, `delivered`, `part_of` | when a reader placed it, or null; false for talk of a call; id of another order, or null |
-  | `requests[]` | the list, in order: one row for each thing he asks that is not closed; `order`, `clause` (1 while nobody cut it) |
+  | `requests[]` | the list, in order: one row for each thing he asks that is not closed; `id`, `order`. The id is that of the order, a point and a number that is never used again: dividing keeps it for the first part and gives new ones to the rest |
   | `requests[].rule`, `placed_at`, `placed_message` | number of the rule (D17); when, and the message with the phrase |
-  | `requests[].holds`, `begun_at`, `told_at` | it holds the list; its first fact of work, or null; when he got its result and a reader saw that it answers it, or null |
-  | `requests[].waits_for`, `passed_over` | `acceptance`, `review`, `use`, `third` or null: with one of them it needs neither work nor an answer now; times another one went before |
+  | `requests[].holds`, `begun_at`, `ready_at` | it holds the list; its first fact of work, or null; when it had a result that he has not got, or null |
+  | `requests[].said_at`, `told_at` | when a session said that its text answers it; when a reader saw that it does; null when none, and both null again when a reader says no |
+  | `requests[].waits_for`, `passed_over` | `acceptance`, `review`, `use`, `third` or null, each with its end in `orders[]` (`asked_at`, `checks`, `wait_until`); times another one went before |
   | `stopped` | moment and message of his that stopped everything, or null |
   | `orders[].reach`, `covers`, `carried_by` | `once` or `always`; `project` or `all`; paths of the rule or control; null until the acceptor says it |
   | `orders[].checks` | list of `id` and `due`, the review of an order closed as answered included |
   | `orders[].clauses` | `total` and `open` |
   | `orders[].accepted` | the moments it was accepted |
   | `orders[].results` | list of `at` and `text`: the acceptance, and the first 16 hex of the sha256 of the sentences that tell it |
+
+  **The first** is the first row with neither `said_at` nor `told_at`: he has no answer to it. If it has a wait with its end, the
+  next one can be told after one sentence that says what the first waits for. Asking for its acceptance is a wait, not an
+  answer. A message whose parts are one complaint and one new thing is `open`, with a row for the new one, and the stretch of the
+  complaint names its request in the private file; it is `joined` only when it has no row of its own.
 
   The digest of `results` is of the text in lower case (`casefold`), with each run of characters that are neither letters nor
   figures as one space, trimmed, without the word that announces it, in UTF-8. A reader ignores a field it does not know.
@@ -144,12 +150,18 @@
 - D16 **A refusal has a name, or it does not act.** What denies a tool, holds a turn or refuses a command goes out as
   `refusal(control, text)`. The exits of the gates (`work_gate._deny`, `child_skills._deny`, `with_reason`, and that of the
   commands of this change) let through only that, with a name that is in `controls`, in the contract of its piece
-  (`global/contracts`), with `starts_in_one_project: true` or why it cannot. A plain text, or a name nobody declared, holds
-  nobody: it is written in the log and in the listing, and a test of each exit fails with it. So a new reason inside an old gate
+  (`global/contracts`), with `starts_in_one_project: true` or why it cannot. Contracts are not installed, so the installer writes the
+  names it read in them in `~/.claude/toolkit/declared-controls.json`, before the gates, and keeps the one before. A plain text,
+  or a name that is not in that file, holds nobody: it is written in the log and in the listing, and a test of each exit fails
+  with it. When neither file can be read, every refusal with a name acts, as today, and the listing says so: a damaged file never
+  turns off a gate that was working. So a new reason inside an old gate
   cannot act in silence. The refusals those files have today get their name in this change, as already proven.
   Other files that refuse and are not changed to this yet are in a list in the repository, that can only get shorter. When one
   of them changes, its contract says `refuses: unchanged` or the new names, with the digest of the file; without that the
   installer refuses. The acceptor of that change is asked whether «unchanged» is true.
+  A test, and the installer, look in every file of `global` for the forms that the host accepts as a refusal
+  (`permissionDecision` with `deny` or `ask`, `decision` with `block`, the exit 2 of a hook). A file that has one, does not use
+  `refusal` and is not in the list is refused by its name: a new file cannot be silent either.
 - D10 **The acceptance is an interface here** (`independent-acceptance`, D21), so this change is written first and tested
   with recorded verdicts.
 - D8 **A new control asks whether it acts here.** One list of projects in the configuration of the machine, for the pieces of
@@ -157,11 +169,14 @@
   of a control is recorded as passed, it acts everywhere and its line in the list means nothing (D14).
 - D17 **Who gives the place, and with what rules.** The program puts each new message last, as one request, so there is always a
   list. A reader cuts it and moves what has to be moved: an agent with no part in the pieces, checked in its transcript as in
-  D15, launched by the session that got the message. A message of fewer than twelve words, with nothing else open and no talk
-  to read, is not read. It gets the message; the open list with its phrases; the closed ones of D12, with their numbers; the
-  last text he got and what the session said that it answered; and these rules. It answers with the stretches (the first cut of
-  D15, that later can only be divided more), the new list, the rule and the phrase of each one it moves, which closed ones it
-  opens, whether the message is a part of another or a direct question, and whether that last text answered what it said:
+  D15, launched by the session that got the message. A message of fewer than twelve words is not read when nothing is open,
+  nothing was closed within the limits of D12 and there is no talk to read, or when it only says to go on (D2). One that is not
+  going to be read is not «not read»: it makes nobody wait. The reader gets the message; the open requests with their ids and
+  phrases; the closed ones of D12, with theirs; every text he got since his message before, with what the session said that each
+  one answered; and these rules.
+
+  It answers with the stretches (the first cut of D15, that later can only be divided more), the new list, the rule and the phrase of each one it moves, which closed ones it
+  opens, whether the message is a part of another or a direct question, and whether each of those texts answered what it said:
 
   1. «First this» puts it above the whole list. «First this, then that»: both on top, in that order.
   2. «Before anything else» is rule 1, and besides nothing else begins until he has the answer.
@@ -185,10 +200,18 @@
   his, never of the voice. That the reader understood him, no program knows.
 
   `orders.may_begin(session, piece)` is asked before the first change of the product of a piece, by whoever makes it, also a
-  subagent. It refuses while `stopped` is set, while another request holds the list, and, within the time of the reader, while
-  a message is not read. When an earlier request has not begun and waits for nothing, it lets it through, names that one once
-  and adds one to its `passed_over`. It does not refuse there: an audit or an answer has no file, and the program does not see
-  it begin until somebody notes a fact. A piece with no order on its record is judged by the first request of its session.
+  subagent. It refuses while another request holds the list, and, within the time of the reader, while a message is not read.
+  While `stopped` is set every change of the product is asked, not only the first of a piece, and refused, in the whole
+  supervision. One thing goes on: what git, or a deployment that holds its lock, has halfway is finished or undone, because
+  leaving it so does harm; nothing new is added to it.
+
+  When an earlier request has not begun and waits for nothing, it lets it through, names that one once and adds one to its `passed_over`. It does not refuse there: an audit or an answer has no file, and the program does not see
+  it begin until somebody notes a fact.
+
+  The record of a piece names its request, in `request` (its `order` is a moment and stays). Whoever launches it writes it: the
+  vote, that is about one; the brief of a subagent, or of a session that another one opens; and, for its own work, the session,
+  with `supervisor-lock role … --request <id>`, before its first change. An id that is not in the list is refused. A piece that
+  names none does not pass a hold, and begins as one of a later request: it is asked once for its name, and counted.
 - D20 **Rule 6 and the count of times.** The reader opens the request and puts it on top at once, because he is waiting; its message
   is `joined` to it. Whether it counts as given again, with its two critics, is still for the voters or the acceptor (D7). If
   they say that it was another thing, it is a request of its own, in the place it already had. That an order replaces another
@@ -203,22 +226,23 @@
 - D22 **Where it is asked.** In a module of its own, `orders_gate`, that `supervised-skills-gate` calls before the other two and that
   does not ask whether the session is outside the roles: the owner of a lock is outside those, and is who gets most of his
   messages. Out are only the sessions that he does not write in: headless ones, and the closing and reports ones. At the end of
-  a turn, `hook.py` treats the owner of a lock apart, so the call there is one line more, asked of who has those texts (task 4d).
+  a turn, `hook.py` treats the owner of a lock apart, so the call there is one line more, asked of who has those texts (task 4d). There only the first of
+  several reasons is given: this one is joined to it (`with_reason`), and does not take the turn of another nor wait for its own.
 
   With each message it gives the list: one line for each request, his words cut, what each one waits for, and the total; and,
   when one is not read, the order to launch its reader before anything else but a direct question. In the middle of a turn the
   next call of a tool carries it, and if the host does not accept text there, the end of the turn.
 - D23 **What was answered.** With two or more requests that need work or an answer, the session says what its text answers:
   `supervisor-lock orders answering <id>` or `--question`. The end of the turn asks once when it is missing or is not the first.
-  That only notes it. `told_at` is written when a reader that did no work has read the text and says that it answers the
-  request: the reader of his next message, or one launched at once when the request holds the list, because that hold ends with
-  it and not with the word of the session. When it says no, `passed_over` goes up and the request needs its answer again. It
+  That only writes `said_at`: the same answer is not asked for again, and nothing is proven. `told_at` is written when a reader that did no work has read the text and says that it answers the
+  request: the reader of his next message, that gets every text since the one before, or one launched at once when the request holds the list, because that hold ends with
+  it and not with the word of the session. When it says no, `said_at` is empty again, `passed_over` goes up and the request needs its answer. It
   cannot take back a text he already has: it corrects the next one, and the count tells whether this works.
 
   **Before closing**, `orders.open_of(session)` is asked by whoever says that a piece is finished, by `closable`, by the archive
-  of a session and by the release of a supervision. A request that needs work or an answer refuses the closing; forced, the
-  reason is kept and it stays with nobody that has it, so it is raised (D6). One that only waits for its acceptance, review or
-  use is named and goes to the supervisor, and refuses the release as OL4 says, not the archive.
+  of a session and by the release of a supervision. A request without an answer refuses the closing; forced, the
+  reason is kept and it stays with nobody that has it, so it is raised (D6). One that he has the answer of, and that waits
+  for its acceptance, review or use, is named and goes to the supervisor, and refuses the release as OL4 says, not the archive.
 - D24 **The line.** `orders line` writes it in the language of the messages of the supervision, with at most twelve words of his
   phrase, when `moved_at` is later than the last line told: his words moved one, or allowed
   two orders and one was taken, although it left it last. That a request closes does not touch it. The session copies it. His phrase goes to him and to the
@@ -265,13 +289,14 @@
   program does with them; an independent judge orders the same sequences, without seeing what is expected, at the acceptance.
 - Whether a text answered the first request is known when a reader reads it, usually with his next message: later than the text. The
   reader shares the model with the session and can share its mistake; the judge reads a whole call.
-- A piece may wait up to the time of the reader after each message. A piece already begun does not.
+- A piece may wait up to the time of the reader after each message. A piece already begun does not, unless he
+  stops everything.
 - A right order does not make a good answer: a «why» badly explained is for the acceptor.
 - The assistant of the call decides what it delivers and what it says by itself. The ledger finds what it left out; it does not
   change what it says.
 - Reading or searching for another request while the list is held is not refused, only changes of the product.
-- The use of the plan by the reader has not been measured: one short reading for each message of twelve words or more, or with
-  something else open.
+- The use of the plan by the reader has not been measured: one short reading for almost every message that is not only to go on.
+- He may be away for hours. Until he writes, what was said to answer a request is not checked; the listing shows it as «said».
 - The part of OL3 that counts the fault is written in `quiet-automatic-turns`. Until it is integrated, OL3 is not ticked.
 - Hooks receive the project and can ask (D14). A supervisor of another project that starts during an observation reads the new
   text: it is not told, but it has it.
