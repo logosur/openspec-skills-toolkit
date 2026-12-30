@@ -5,27 +5,32 @@ apart. States: `pending`, `passed`, `failed`, `blocked`.
 
 | Requirement | Proof | State |
 |-------------|-------|-------|
-| MT1 | judge at 2 s, 12 s, never; CLI missing, without login, out of usage, bad JSON; a message in the middle of a turn; one with no record is listed; his text is byte for byte the same; no exit that blocks | pending |
-| MT2 | notice, scheduled task, report of a subagent, another session, command of the app, headless; talk marked as not typed; an unknown sender; the judge itself; a record of this change offered to a control that asks for his yes | pending |
-| MT3 | recorded answers: a short order, go on, a reflection, a dictation with three things; schema; largest kind | pending |
-| MT4 | what the judge receives: message, last messages, last answer, open requests; pasted text that gives orders; an image alone calls nobody | pending |
-| MT5 | agreement, disagreement after being told, second call that fails or doubts, requests listed with kind conversation; held once and not twice; the reason is kept and the kind does not change | pending |
-| MT6 | text for direct; result of the vote different; without the vote, with 2, 3, 5 and 6 answers; order without change of product | pending |
-| MT7 | one requirement; doubt; feature without a change, and with one; go on | pending |
-| MT8 | without check; quote that is not his; one of three left out, and named as not done | pending |
-| MT9 | recorded answers of the comparison: same, missing, added, changed; two rounds; nobody compared; text for another session | pending |
-| MT10 | edit, commit in a shell, opening and writing to a session, terminal; a subagent launched before and after; what is never held; `openspec/changes/` and scratch; talk while it works | pending |
-| MT11 | judge still working, and past `total_s`; reason for a message not judged, and for one judged; damaged record; another control still denies; no output with «allow» in any test | pending |
-| MT12 | the three values, by voice and typed | pending |
-| MT13 | browser, publishing, archiving, unknown tool, reading tools; says it and has not; owner of the lock, subagent, headless, reserve provider | pending |
-| MT14 | active one hour ago, silent for 24 h, key off; the text says no lock and no pending work | pending |
-| MT15 | false ledger command: two requests, error, missing; the ledger file is the same before and after | pending |
-| MT16 | installed and off; `off` with a hold and with a judge running; `observe`; a past date | pending |
-| MT17 | two homes compared after taking it out; a planted mention in another piece | pending |
+| MT1 | judge at 2 s, 12 s, never; CLI missing, without login, out of usage, bad JSON; one with no record is listed; his text is byte for byte the same; no exit that blocks; time limits of the installed entries; paused project | pending |
+| MT2 | scheduled task, notice, report of a subagent, another session, resume, command of the app, headless; unknown opening with an origin that is not human, and with none: nothing held; talk of a call marked in the transcript and in the ledger | pending |
+| MT3 | recorded answers: a short order, a reflection, a dictation with three things; a stretch that is not in the message; schema; largest kind | pending |
+| MT4 | what the judge receives; an image alone calls nobody and its version is accepted | pending |
+| MT5 | agreement, disagreement after being told, second call that fails, doubts or is late, requests listed with kind conversation | pending |
+| MT6 | text for direct; result of the vote different; role said by him, and invented by the session; order without change of product | pending |
+| MT7 | one requirement; doubt; feature without a change, and with one | pending |
+| MT8 | without check; quote that is not his; one of three left out, and named as not done; accepted with every model down | pending |
+| MT9 | same, missing, added, changed; an answer given; still different holds nothing; text for another session | pending |
+| MT10 | edit, commit in a shell, opening a session, terminal: denied at the first try and passed at the second; reading, tests, agent, question; `openspec/changes/` and scratch; judge that answers while it waits | pending |
+| MT11 | no version, version, reason, taken back; judge pending, and past `total_s`; second end; two orders; named with the next message | pending |
+| MT12 | the three values, by voice and typed; note only in the transcript | pending |
+| MT13 | merge, rebase, cherry-pick, revert, push, deploy, and an edit in the middle of each; middle of a turn; `Skill`, `ToolSearch`, `AskUserQuestion`; supervisor to a session; no judge, damaged record, full disk and exception, each one with two tries; no output with «allow» in any test | pending |
+| MT14 | no agents; two valid; changed brief; three, four and five, tie; extra agents; agents launched before the order; vote piece present: this one does not read | pending |
+| MT15 | closed list with and without a version open; one yes of the small model; a yes to a proposal | pending |
+| MT16 | installed and off; `observe`; a past date | pending |
+| MT17 | two homes compared after using it and taking it out, `__pycache__` too; a planted mention in another piece | pending |
 | MT18 | set with few of a kind, or labelled by the author; private result of real messages | pending |
-| MT19 | planted results: one order lost, each limit passed by one; model or prompt without a measure works as `observe` | pending |
+| MT19 | planted results: one order lost, one request lost, one false «going on», each limit passed by one; without a measure works as `observe` | pending |
 | MT20 | fifth and sixth call, fourth judge, daily bound, reserve provider | pending |
 | MT21 | unique word searched in logs and repository; permissions; 31 days; the report with its differences | pending |
+| MT22 | recorded answers for a note to keep, a rule of one line, something to find out | pending |
+| MT23 | dialog typed, chosen, dismissed; command with and without text; message that loads the skill | pending |
+| MT24 | false CLI that writes down command, folder, environment and input; hung with a child of its own; the judge's prompt judged by nobody | pending |
+| MT25 | each command: no quote, quote from a file, from a notice, of 21 minutes ago, his; terminal outside a session; without variables, detached, terminal of the app; writing the state by hand | pending |
+| MT26 | false ledger command: two requests, error, missing, hung; the ledger is the same before and after | pending |
 
 ## With real models, over invented messages
 
@@ -40,18 +45,20 @@ No order lost among 90 orders still allows a real rate of about 3 % (95 % confid
 
 | What | How | State |
 |------|-----|-------|
-| What the hook gets in the app | task 1.1: typed, in the middle of a turn, voice, notice | pending |
+| What the hook gets in the app | tasks 1.1 and 1.2 | pending, before any code |
+| The judge started by the app's hook | task 1.3: login, account, no tools, no recursion | pending, before any code |
 | Time and cost | two days in `observe` | pending |
 | His real messages | at least 200, labelled by two agents apart and settled by a third one; result not committed | pending |
 | The version against his words | ten real orders, five by voice, read by an agent that did not write them, one line for each request: it matches or not, with the proof | pending |
-| Every session under the skill | in a supervised project, the transcripts of all its sessions for a day: each one loaded the skill before its first acting call | pending |
 | Off, and out | `off`, then an install without the module, then `git diff` of the settings against a copy from before | pending |
 
 ## Not proven by any of this
 
 - That the session thinks from the version and not from its first impression. It is only seen by reading the work (third and
   fourth rows).
-- That the votes are real when `feature-or-fix-by-vote` is not installed.
+- That a session writes the version before it works. It is asked, not forced (D8); the real use counts how often it is not.
+- That the voters saw no opinion before voting, where the vote piece does not act (D5).
+- That every session loads the skill: `skill-every-session` has its own proof.
 
 Do not implement yet.
 

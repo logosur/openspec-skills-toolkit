@@ -3,30 +3,40 @@
 Requirements: `specs/message-triage/spec.md`. Decisions **D** and facts **F** in `design.md`. Each task ends with its own check.
 Suites run in the cloud recipe (`cloud-tests request --affected`). No task edits a file of another piece.
 
-## 1. What is not known yet (before any code)
+## 1. The probe (no code of the piece before it is closed)
 
-- [ ] 1.1 In the desktop app, with a throwaway session and invented text, a hook that writes down what it gets: a typed message, one in
-      the middle of a turn, a voice message and a notice. Settles F6, F7 and U1. If the app does not run it for a message
-      in the middle of a turn, MT1 needs another way in, and the design changes before going on. *Check: `evidence/hook-in-the-app.md`, shapes only*
-- [ ] 1.2 Confirm which text `PreToolUse` and `Stop` can bring to the session in the app (F4). *Check: same file*
+With a throwaway session of the desktop app, a throwaway hook and invented text. Only shapes and results are written down.
+
+- [ ] 1.1 What the hook gets, and what the transcript keeps, for: a typed message, one in the middle of a turn, a voice message, one in the
+      middle of a turn by voice, a scheduled task, a notice, a message of another session, a skill command with text behind,
+      an image alone, and a dialog answered by choosing and by typing. For each: if the hook runs, how the text begins, if the
+      note of the call is there, and which origin the transcript gives and when. *Check: `evidence/hook-in-the-app.md`*
+- [ ] 1.2 Which text `PreToolUse`, `PostToolUse` and `Stop` can bring to the session in the app, and that a second `Stop` passes. *Check: same file*
+- [ ] 1.3 The call of MT24 started from that hook, by the app: if it logs in, with which account (the one in use, told by a count
+      of usage, without writing its name), that it had no tools, that no hook ran in it, that it left no session, its time, and the
+      same after a change of account. *Check: `evidence/judge-from-the-app.md`*
+- [ ] 1.4 If a message in the middle of a turn has no hook, or the call cannot log in, the design changes and goes back to review.
+      *Check: the two files say, one by one, which facts of the design they confirm or deny*
 
 ## 2. Red tests, with a false CLI in the place of the judge
 
-- [ ] 2.1 MT1, MT2: in time, late, missing, hung, without login, bad JSON; senders; no judge inside the judge
-- [ ] 2.2 MT3, MT4, MT5: context, several requests, agreement, disagreement, hold at the end, reason of the session
-- [ ] 2.3 MT6, MT15: with and without the vote, with and without the ledger, both by a false command
-- [ ] 2.4 MT7, MT8, MT9, MT10, MT11, MT12: versions refused and accepted, comparison, holds, what is never held, a broken module
-- [ ] 2.5 MT13, MT14: tools outside the list, project without a lock, 24 hours, proof in the transcript, exemptions
-- [ ] 2.6 MT16, MT17, MT20, MT21: off, observe, taken out against a home that never had it, mentions, bounds, permissions, words in logs
+- [ ] 2.1 MT1, MT2, MT23, MT24: in time, late, missing, hung, without login, bad JSON; senders; dialogs; commands; what the call has
+- [ ] 2.2 MT3, MT4, MT5, MT15, MT22: context, stretches, agreement, disagreement, going on, a yes to a proposal, a note to keep
+- [ ] 2.3 MT6, MT14, MT26: with and without the vote piece, votes invented, changed brief, extra agents; with and without the ledger
+- [ ] 2.4 MT7, MT8, MT9, MT12: versions refused and accepted, comparison, no model at all
+- [ ] 2.5 MT10, MT11, MT13: once and not twice, merge, push and deploy, middle of a turn, supervisor, everything broken at once
+- [ ] 2.6 MT16, MT17, MT20, MT21, MT25: off, observe, who turns it, taken out against a home that never had it, bounds, words in logs
 
 ## 3. The piece
 
-- [ ] 3.1 Module, configuration (`enabled: false`), settings fragment and contract; the header of the module lists its files (D1, D14)
+- [ ] 3.1 Module, configuration (`enabled: false`), settings fragment with its own time limits, and contract; the header of the
+      module lists its files (D1, D2, D14)
 - [ ] 3.2 Library: whose message it is, private records, bounds, detached call (D2, D12, D13, D15). *Check: 2.1, 2.6*
-- [ ] 3.3 Judge: prompt, schema, second model, context (D3, D11). *Check: 2.2, 2.3*
-- [ ] 3.4 Command: `status`, `hydrate`, `show`, `answered`, `report`, `off`, `on`, `purge`, `evaluate` (D6, D7). *Check: 2.4*
-- [ ] 3.5 Hook: message, acting call, end of the turn (D4, D8, D9). *Check: 2.2, 2.4; median of 150 ms or less for a call that is not held*
-- [ ] 3.6 The two gaps of the skill (D10). *Check: 2.5*
+- [ ] 3.3 Judge: prompt, schema, second model, context (D3, D11). *Check: 2.2*
+- [ ] 3.4 Command: `status`, `hydrate`, `show`, `answered`, `reason`, `brief`, `report`, `off`, `on`, `mode`, `purge`, `evaluate` (D4 to D7,
+      D14). *Check: 2.3, 2.4, 2.6*
+- [ ] 3.5 Hook: message, dialog, skill loaded, first acting call, end of the turn (D4, D8, D9, D12). *Check: 2.5; median of 150 ms or
+      less for a call that is not held*
 
 ## 4. The bar
 
@@ -40,9 +50,9 @@ Suites run in the cloud recipe (`cloud-tests request --affected`). No task edits
 
 ## 6. Real use
 
-- [ ] 6.1 [prod-verify] In this machine, `mode: observe` for two days: time, cost, share not judged (U3)
+- [ ] 6.1 [prod-verify] In this machine, `mode: observe` for two days: time, cost, share not judged, senders unknown (U3)
 - [ ] 6.2 [prod-verify] Local evaluation with at least 200 of his real messages: two agents label apart, a third one settles. An order
       that ended as conversation goes back to 3.3. Nothing of it is committed (U2)
 - [ ] 6.3 [prod-verify] `mode: act`. An agent that is not the author reads ten real orders, five of them by voice, against their
-      hydrated version and against what was done
+      hydrated version and against what was done; and counts the orders worked without a version (U6)
 - [ ] 6.4 Tell him how to turn it off and take it out, and the date of `review_after`

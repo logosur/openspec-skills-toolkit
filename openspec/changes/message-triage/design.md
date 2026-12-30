@@ -8,18 +8,18 @@ Paths without a folder are in `global/scripts/lib/supervisor/`.
 | # | What | State |
 |---|------|-------|
 | F1 | `UserPromptSubmit` can add context or block. A block drops the message. Past its timeout the hook is cancelled and its output lost | FACT: https://code.claude.com/docs/en/hooks.md |
-| F2 | It fires for messages of the owner, and also for scheduled tasks, reports of subagents and messages of other sessions. No field tells who sent it | FACT: docs and `evidence/pilot.md` |
+| F2 | It fires for messages of the owner, and also for scheduled tasks, reports of subagents and messages of other sessions. No field tells who sent it. The app opens the prompt of a scheduled task with `<scheduled-task` | FACT: docs, `evidence/pilot.md`, `global/hooks/fallback-gate` |
 | F3 | A hook of type `prompt` answers only yes or no, and a no ends the turn. It cannot give a kind | FACT: same docs |
 | F4 | `PreToolUse`, `PostToolUse` and `Stop` can add context too, and `PreToolUse` and `Stop` carry the `prompt_id` of the message | FACT: docs and pilot |
-| F5 | In the transcript, a message of the owner has `origin.kind: human`, or is a queued command with `humanTurn: true`. The talk of a call is a system record marked as not typed. `human_turns.py` already tells them apart | FACT |
+| F5 | In the transcript, a message of the owner has `origin.kind: human`, or is a queued command with `humanTurn: true`. The talk of a call is a system record marked as not typed. `human_turns.py` already tells them apart, but its list of openings, used when a record has no origin, lacks the one of scheduled tasks | FACT |
 | F6 | A voice message begins with a note of the app saying that it came from a call, was transcribed, and may join several things | FACT in the transcript. That the hook gets the note in `prompt`: UNKNOWN, task 1.1 |
 | F7 | The hook ran for some messages sent in the middle of a turn in the desktop app. That it runs for all: HYPOTHESIS, task 1.1 | — |
 | F8 | The small model answers in 2.6 s (median), 4.6 s at most, for about 0.001 USD at list price | FACT, 16 invented messages |
-| F9 | `supervised-skills-gate` covers every work session of a project with a lock (live, or up to 24 h after its last beat), whoever opened it, and the questions, closing and reports sessions. It tells them, holds their work tools, holds the end of the turn once and marks them in the census | FACT: `child_skills.py`, `judge` and `gate` |
-| F10 | It looks only at `WORK_TOOLS` and the app terminal. The browser tools, publishing an artifact, archiving or changing a session, scheduled tasks and the tools of other connectors pass without the skill | FACT: `child_skills.py:42`, `gate`, and the matcher in `hooks.supervision.json` |
-| F11 | With no lock it holds nobody, even when a session of the project has the skill active. A lock older than 24 h is the same case | FACT: `judge` |
-| F12 | The owner of the lock is exempt there. Its own control asks for proof in the transcript that it loaded the skill, and holds the end of its turn | FACT: `hook.py`, `beat --skill-seen`. Nothing is missing |
-| F13 | Subagents, headless runs and projects on the reserve provider are exempt on purpose | FACT: `pending`, `judge` |
+| F9 | What the present control of the skill leaves out is now in the change `skill-every-session` | see its design |
+| F10 | The answer of a dialog comes as the result of `AskUserQuestion`, with `questions` and `answers` | FACT: 99 answers in local transcripts, only their shape was read. That no `UserPromptSubmit` runs for it: INFERENCE, task 1.1 |
+| F11 | The proof that he typed in the calling session a moment ago exists: `lib/developer_presence.py`, used by `project-pause resume` | FACT |
+| F12 | An uninstall cleans compiled caches; an install that leaves a module out removes its files one by one, and a `__pycache__` beside them would stay | FACT: `apply.py` |
+| F13 | The app hook: which login, account and environment a headless call from it has. The pilot ran outside it, with every `CLAUDE*` variable removed | UNKNOWN, task 1.3 |
 | F14 | With `session_roles` on, a product change waits for a declared role, and a feature for its OpenSpec steps. Any message that is not "go on" asks for the role again | FACT: `work_gate.py` |
 | F15 | `shell_writes.changes(command, cwd)` says which files a command changes and what it commits. It stands alone | FACT |
 | F16 | An install without a module that was there removes its files, its configuration and its hook entries | FACT: `plan.py`, `build`; `apply.py` |
@@ -33,20 +33,28 @@ hook, command `message-triage`, library `lib/message_triage/`, settings fragment
 functions of the supervision library and changes none. If one is missing or fails, that part stands aside and is logged.
 
 **D2. How the judge is called.** `UserPromptSubmit` writes a private job, starts a detached process and waits up to `wait_s`
-(6 s; 10 at most). The process runs the CLI headless with the login of the plan, no tools, no settings, no saved session, a
-fixed system prompt and a JSON schema. The hook then adds one short context, with the kind or with "not judged yet, treat it as
-an order". A late answer comes with the next tool call or at the end of the turn. A detached process, because the time limit
-of a hook would throw away an answer that arrives a second late. A mark in the environment stops the judge from judging itself.
+(6 s; 10 at most). The hook then adds one short context, with the kind or with "not judged yet, treat it as an order". A late
+answer comes with the next acting call or at the end of the turn. A detached process, because the time limit of a hook would
+throw away an answer that arrives a second late. The entries of this module have their own limits, above `wait_s` and `total_s`;
+the 10 s of the other supervision hooks would lose the output.
 
-**D3. The small model judges, and two have to agree on "conversation".** `claude-haiku-5-5` answers with the stretches that ask
-for something, the kind, and whether it only continues something open. The one costly mistake is to call an order talk, so
-"conversation" is told at once and confirmed behind by `claude-sonnet-5-6`. If the second one disagrees, it is an order. "Doubtful"
-goes to the second one too. No answer, no agreement or a second doubt: order. The confidence that a model declares about itself is not
-used: we have no measure that it separates right from wrong.
+The call is `claude -p` with `--safe-mode --tools "" --strict-mcp-config --no-session-persistence`, a fixed system prompt and
+`--json-schema`. The environment is built from a written list (`HOME`, `PATH`, `LANG`, the folder of the login), not copied, so
+no variable of the session, account or key gets in. The recursion is cut twice: no hook is loaded, and a mark in the
+environment makes ours leave. All of it is MT24, with a test. If task 1.3 shows that it cannot log in from the app, the
+design stops there: a service of the user started by `systemd` would be the second way, and it needs its own decision.
+
+**D3. The small model judges, and two have to agree on anything that skips work.** `claude-haiku-5-5` answers with the stretches
+that ask for something, the kind, and whether it only goes on. The costly mistakes are to call an order talk, and to call a
+new order "going on". So both need `claude-sonnet-5-6` to say the same. A closed list of words ("go on" and the like, the one
+the supervision has) needs no model, and only with an accepted version open. A yes to a proposal is a new order: the proposal is
+what gets hydrated. "Doubtful" goes to the second one too. No answer, no agreement or a second doubt: order. The confidence that a model
+declares about itself is not used: we have no measure that it separates right from wrong.
 
 **D4. The session cannot overrule it in silence.** The kind comes from outside the session. If the message is an order and the
-turn ends with no hydrated version and no reason, the end is held once. The session can say that it was talk, with a reason,
-and that disagreement is kept and listed.
+turn ends with no version and no reason, the end is held once. The session can say that it was talk, or that he took it back,
+with a reason; that is kept and listed. The end waits for a judge that is still working, up to `total_s`, so a quick answer in
+words does not escape.
 
 **D5. The vote stays.** The owner wants three to five agents to choose between the full flow and a direct fix. One cheap
 model is not that, so it does not replace the vote, and it does not filter it: "direct" from the judge does not skip the vote,
@@ -54,8 +62,13 @@ and "feature" does not spare it. The judge separates talk from orders, which the
 the voters, because it would lean them. Afterwards the program compares the two and lists where they differ: that is the audit.
 
 - With `feature-or-fix-by-vote` installed, its control asks for the vote and holds the product.
-- Without it, the context asks for three read-only agents, or for the full flow. No program checks that these votes are
-  real. The report says so.
+- Where it does not act (not installed, a project without supervision, or before it is being proven there), this piece reads the
+  vote itself (MT14): `message-triage brief` gives the text and fixes the number, the session launches the agents, and the
+  program finds in the transcripts the agents, that exact text, their votes and the majority. With no valid vote: feature.
+- What that does not enforce, and until the vote piece acts in that project: that the voters did not see an opinion somewhere
+  else in the repository; and that the change stops while it is worked as direct without a vote (the end is held once and it is
+  listed, the edit is not held). A brief asked twice for one order gives the first text again.
+- His own words on the role win over the vote and the judge, if they are in a message of his.
 - An order that changes no product file (wake a session, find out why) needs no vote, as in that change.
 
 **D6. The active session hydrates.** It has the whole conversation, the code and the open work, and its cache is warm. The
@@ -63,44 +76,65 @@ judge sees a few thousand tokens and would invent the rest. A new agent would pa
 session cannot do is check itself, so another model compares (D7). The method is the one of `20-openspec-hydrate-spec`:
 requirements that can fail, a check for each, limits, doubts with a name.
 
-- Direct order: a record, as short as one requirement and its check.
+- Direct order: a private record, as short as one requirement and its check. It uses the method of OpenSpec, and it is not an
+  OpenSpec change: a folder in the repository for each change of a word would bury the real ones. He has to be told this.
 - Feature: the OpenSpec change is the hydration. The private record only ties each stretch of his words to a requirement.
 - Only goes on with something open: no new record; it works under the one that order has.
 
 **D7. The comparison.** `message-triage hydrate` first checks by program: every requirement quotes a stretch that is in the
 message, has its check, and every stretch that the judge saw asking is covered or named as not done. Then the small model
-compares literal and hydrated. A difference goes back to the session, that corrects or answers it. After two rounds the
-stronger model decides. If it still differs, the work goes on with the literal words and the difference is told.
+compares literal and hydrated. A difference goes back to the session, that corrects or answers it. The stronger
+model says who is right about an answer. If it still differs, the work goes on with the literal words and the difference is
+told. The comparison never holds anything: a version is accepted by the program alone, and "not compared" is a valid state.
 
-**D8. What is held.** Before the hydrated version exists: a change to a file, a commit, opening or writing to another session,
-and the app terminal. Not held: reading, searching, tests, agents (the voters and the explorers are agents), questions to the
-owner, `openspec/changes/`, the scratch folder, and the commands of the supervision. A subagent launched after the order is held too,
-or the session would delegate the edit; `work_role.at_work_since` tells it from one that was already at work. A hold only adds a refusal; the hook never
-answers "allow", so no other control is relaxed. An error of the module lifts its own hold.
+**D8. A check at the end of the turn, and one stop before the first change.** The first draft held every change until the version was
+accepted. It is dropped. A tool call does not say which order it serves, so that hold could cut a merge, a deploy or the work
+of an earlier order, and with a judge that was wrong or a version that could not be accepted it had no way out.
+
+What stays is a check when the turn ends: the version, or a reason, exists; if not, that end is held **once**. And one stop at the first
+acting call, because a version written after the work helps nobody: that call is denied **once**, with the command to run, and
+the same call passes the second time. Only for an order that opened the turn: one that arrives in the middle is asked for at the end.
+
+| It ends by | Needs a model | Needs a judge |
+|------------|---------------|---------------|
+| the version, checked by program | no | no |
+| a reason of the session | no | no |
+| repeating the call, or ending the turn again | no | no |
+
+Never held or delayed: a merge, rebase, push or deploy, anything while the repository is in the middle of one (`recycle.py`
+already lists the marks), `Skill`, `ToolSearch`, `AskUserQuestion`, messages between sessions, subagents. The price: a session that
+insists works without a version. It is listed and named with the next message; it is not prevented. We choose that over a
+session stopped for good. The hook never answers "allow", so no other control is relaxed.
+
+"Once" is kept in the record of the order, not read from `stop_hook_active`: another control may have held that end before. With
+that flag set and no record that can be read, ours lets the turn end.
+
+A turn that he interrupts leaves no end. The next message then counts as "in the middle", which only removes the stop.
 
 **D9. Showing him what was understood.** `show_understanding`: `voice` (default), `always` or `never`. Dictation is where words
 arrive changed, so there he gets up to three lines before the work, with the doubts. It never waits for his answer. He has not
-confirmed the default; it is one key.
+confirmed the default; it is one key. If the hook does not get the note of the call, `hydrate` looks for it in the transcript,
+where it is (F6) and where the message already is by then.
 
-**D10. The skill.** What is missing is F10 and F11, and nothing else.
-
-- F10: this hook asks `child_skills.pending` for the tools the other control does not look at. Every tool that is not in a
-  short list of reading tools counts, so a new tool is covered from its first day.
-- F11: when a session loads the supervision or the multi-agent skill, the project counts as under that skill for 24 h after
-  its last sign of life. The other sessions are told to load the same skill, for their own order only: they take no lock and no
-  pending work. INFERENCE from his words. `skill_without_lock` turns off this part.
-
-These two live here so that nothing else is edited. If the module is removed and they are still wanted, they move to the
-supervision piece. That is a decision of that day.
+**D10. The skill is not here.** That every session of a project under the skill loads it is permanent, and this is an experiment. It
+is a change of its own, `skill-every-session`, in the piece that already holds the sessions. A separate change and not a part of this one,
+because it edits files of the supervision, has another life and can land first. It reads nothing of this module, and `off`,
+`observe`, an unmeasured model or the removal do not touch it. This module only asks that piece if a project is under the
+skill; without it, only a lock counts.
 
 **D11. With the ledger, and without it.** Read only, through its command: the open requests as context for the judge, and the
 identifier of the order. This change never marks a request as answered or finished, never orders them, and leaves the talk that
 was not delivered to the ledger. Its reader cuts and places; this judge only gives a kind. Without the ledger, the context is his last
 messages from the transcript.
 
-**D12. Which messages.** Those of a session of a project under the skill, the supervisor's too. Not: subagents, headless
-runs, notices, messages of other sessions, commands of the app. The text of the hook is classified by the same rules as
-`human_turns.py`. What cannot be told apart is judged, and that gives it no authority: this module authorises nothing.
+**D12. Which messages.** Those of a session of a project under the skill, the supervisor's too, and in a paused project only that
+message. Three ways in: the prompt; the answer of a dialog, at `PostToolUse` of `AskUserQuestion`, typed or chosen; and the message
+that made the session load the skill, when `Skill` ends. In a command of a skill, the text behind it is the message.
+
+Not: subagents, headless runs, notices, scheduled tasks, messages of other sessions, commands of the app, talk of a call. The
+hook gets no sender, so it goes in two steps. A known opening is dropped at once. The rest is judged, but it holds and counts as his
+only when the transcript gives it a human origin. When that cannot be seen, nothing is held. That a machine text is never
+taken as his order weighs more here than one order without its reminder, and the report lists each case.
 
 **D13. Bounds.** At most 5 calls for a message, 3 judges at once and `max_usd_per_day` (3 USD at list price). Beyond that, "not
 judged". INFERENCE: 175 messages, the highest day counted, cost between 0.5 and 2.2 USD, depending on how warm the cache of the
@@ -110,9 +144,9 @@ second model is. In an episode of the reserve provider no call goes to the plan.
 
 | What | How | Effect |
 |------|-----|--------|
-| Off | `{"enabled": false}` in the private override, `config/message-triage.json`, and `install`. At once: `message-triage off` | Next message. The hook leaves on its first read |
+| Off | `{"enabled": false}` in the private override, `config/message-triage.json`, and `install`. At once: `message-triage off`, by him or with his words quoted (F11) | Next event. The hook leaves on its first read |
 | Watch only | `"mode": "observe"` | Judges and counts. Says nothing, holds nothing |
-| Out of the machine | take `message-triage` out of `modules` in the override, and `install`; `message-triage purge` before it deletes the records | Files, configuration and hook entries gone |
+| Out of the machine | take `message-triage` out of `modules` in the override, and `install`; `message-triage purge` before it deletes the records | Files, configuration and hook entries gone. No `__pycache__` stays: hook and command run without writing one (F12) |
 | Out of the toolkit | delete the files listed in the header of the module, and its row in `README.md` | The tests that go need the waiver of F17, that is, his order |
 
 `review_after` in the configuration is a date. Past it, `status` and `report` say that it is time to try the app without it.
@@ -130,7 +164,8 @@ in a Claude Code hook returned nothing; the hook projects below came from the we
 |-------|------------------|--------------------------|----------|
 | Whose message it is | domain | here: `human_turns.py` | use |
 | Which files a command changes | common | here: `shell_writes.py` | use |
-| Who needs the skill, and proof of it | domain | here: `child_skills.py` | use, not edited |
+| If a project is under the skill | domain | here: `lock.py`; `child_skills.py` after `skill-every-session` | use, not edited |
+| If he typed it here a moment ago | domain | here: `developer_presence.py` | use |
 | Off by default, private override, removal | domain | here: modules and `toolkit_config`; `resume-approval` is the pattern | use |
 | Hydration method | domain | here: `20-openspec-hydrate-spec` | use |
 | Judge inside a hook | common | platform: hook of type `prompt` | no: F3 |
@@ -141,13 +176,18 @@ in a Claude Code hook returned nothing; the hook projects below came from the we
 | Same, with a small model | common | `SamitMohnot/prompt-preflight`, 1, MIT, read at `ef93e4e0571cb71f2b5e1fb6e7dcd87b35a93a75`; `GaZmagik/claude-prompt-improver`, 4, MIT, read at `690db0b4fa34ce8478e08c38c818cb6c4a3b5846` | no code. The first one agrees with two choices of ours: a failure lets the message through, and the original wins on any conflict. Both skip short prompts, which here would lose the shortest orders |
 | Evaluate prompts | common | `promptfoo/promptfoo`, 29 029, MIT | not added: the set is small and `unittest` runs it |
 
-No project was found that tells talk from orders in a coding session and holds the work until the order is hydrated.
+No project was found that tells talk from orders in a coding session and asks for the hydrated order before the work.
 
 ## Limits
 
 - No program can prove that the session thinks from the hydrated version. It proves that the version exists before the first
   change, and what the comparison said.
 - A program that a command runs can change files that its text does not show (F15).
+- The version is asked before changes. Reading, answering and handing work to a subagent can start from the raw words; a subagent
+  that edits is not stopped, and the end of the turn shows it.
+- After plain talk, the control of roles still asks for the role again (`work_gate.py`). It is of another piece and stays so.
+- The checks on who runs the switch see the command, its session and the terminal it hangs from. A program written to
+  deceive them, by a session with the same user, is not stopped; it is a trace, not a lock.
 - If the app does not run the hook for a message, that message is not judged. `report` counts them from the transcript.
 - A message with an image is judged by its text; an image alone is an order.
 - The two judges are of the same family and can share a mistake. The bar of MT19 measures them together.
@@ -156,21 +196,46 @@ No project was found that tells talk from orders in a coding session and holds t
 
 | # | What | State | Settled by |
 |---|------|-------|-----------|
-| U1 | The exact text the hook gets for a voice message, and if it runs for every message in the middle of a turn | UNKNOWN | task 1.1 |
+| U1 | What the hook gets for voice, in the middle of a turn and in a scheduled task | UNKNOWN | task 1.1 |
 | U2 | If the bar is met with real messages | HYPOTHESIS | task 6.2, local, not committed |
 | U3 | Time of the judge on a machine under more load | UNKNOWN | task 6.1, `observe` |
 | U4 | If he wants the lines of D9 always, only by voice or never | his choice | one key; default `voice` |
+| U5 | If a headless call works from the app's hook | UNKNOWN | task 1.3; without it nothing here is built |
+| U6 | How often a session insists and works without a version | UNKNOWN | task 6.3; if it is often, the design of D8 is not enough |
+
+## The review of 30 December
+
+Numbers of `GAPS.md` against the requirements of today. MT13, MT14 and MT15 there are of the first version. The reviewer
+decides if each one is closed.
+
+| Gap | Where it is answered |
+|-----|----------------------|
+| G-01 | MT10, MT11 (held once; reason; he takes it back), MT13; D8 |
+| G-02 | MT3 (stretches checked), MT4 (image), MT8 (accepted by program, "not compared"); D7 |
+| G-03 | MT10, MT13 (middle of a turn, merge, supervisor); D8 |
+| G-04 | MT25; F11 |
+| G-05 | `skill-every-session` SE1; here MT13 |
+| G-06 | MT5, MT11 |
+| G-07 | MT15, MT19; D3 |
+| G-08 | MT14; D5, with what is not enforced |
+| G-09 | MT2; D12; task 1.1 |
+| G-10 | MT24, MT12; D2, D9; tasks 1.2 and 1.3 |
+| G-11 | `skill-every-session` SE4; MT17; D10 |
+| G-12 | MT23; F10 |
+| G-13 | MT23; D12 |
+| N-1 to N-13 | MT22 · D6 and Limits · Limits · MT1 · SE2 · MT17 · MT18 · MT19 · MT6 · MT22, MT14 · MT2 · MT9 · MT1 |
 
 ## Evidence map
 
 | Requirement | Rests on |
 |-------------|----------|
-| MT1, MT2 | F1, F2, F4, F5, F8; D2, D12 |
-| MT3, MT4, MT5 | F8, pilot; D3, D4 |
-| MT6 | F14, F18; D5 |
-| MT7, MT8, MT9, MT10, MT11 | F15, pilot; D6, D7, D8 |
-| MT12 | D9 |
-| MT13, MT14 | F9 to F13; D10 |
-| MT15 | F18; D11 |
-| MT16, MT17 | F16, F17; D13, D14 |
+| MT1, MT2, MT23 | F1, F2, F4, F5, F8, F10; D2, D12 |
+| MT3, MT4, MT5, MT15, MT22 | F8, pilot; D3, D4 |
+| MT6, MT14 | F14, F18; D5 |
+| MT7, MT8, MT9 | pilot; D6, D7 |
+| MT10, MT11, MT13 | F4, F15; D8 |
+| MT12 | F6; D9 |
+| MT16, MT17, MT25 | F11, F12, F16, F17; D14 |
 | MT18, MT19, MT20, MT21 | pilot; D13, D15 |
+| MT24 | F13; D2 |
+| MT26 | F18; D11 |
