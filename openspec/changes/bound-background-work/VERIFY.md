@@ -5,6 +5,8 @@ not prove the orders: those need the last table.
 
 ## Requirements
 
+R12, R15.1, R7.6, R7.8 and "One signal for one job" belong to the second delivery (`tasks.md`).
+
 Each scenario is one test, named after it, on a simulated clock over the real program; the scenarios that are replays keep the times of
 the records. `test_background_replays` and `test_background_matrix` hold them.
 
