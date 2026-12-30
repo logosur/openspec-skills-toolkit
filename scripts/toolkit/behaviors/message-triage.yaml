@@ -17,7 +17,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_message_triage.py::Shipped::test_the_module_is_not_one_of_the_default_ones_and_ships_off
   - scripts/toolkit/tests/pieces/test_message_triage.py::Shipped::test_installed_and_off_nothing_starts_and_nothing_is_written
   - scripts/toolkit/tests/pieces/test_message_triage.py::Shipped::test_the_limit_of_each_hook_entry_is_above_the_longest_wait_it_can_make
-  - scripts/toolkit/tests/pieces/test_message_triage.py::Shipped::test_a_wait_out_of_range_is_brought_into_it
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Shipped::test_a_time_out_of_range_is_brought_into_it
 - id: MT-JUDGE
   statement: "Each message of a session under the skill is judged by a model started with no tools, hooks or settings; a judge that cannot answer leaves an order and a cause without words."
   since: 999b2313 2026-12-30
@@ -91,7 +91,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_message_triage.py::Holds::test_what_counts_as_an_acting_call
   - scripts/toolkit/tests/pieces/test_message_triage.py::Holds::test_looking_first_and_the_paths_that_are_not_the_product_pass
   - scripts/toolkit/tests/pieces/test_message_triage.py::Holds::test_subagents_launched_after_the_order_are_held_and_the_others_are_not
-  - scripts/toolkit/tests/pieces/test_message_triage.py::Holds::test_it_waits_for_a_judge_that_is_still_working
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Holds::test_a_change_is_held_while_the_reading_is_under_way
   - scripts/toolkit/tests/pieces/test_message_triage.py::Holds::test_left_from_the_turn_before_it_is_asked_at_the_next_change
 - id: MT-NEVER-HELD
   statement: "Observe mode, a damaged state, a broken library, a delivery under way and an order that arrives in the middle of a turn hold nothing."
@@ -106,16 +106,16 @@ behaviors:
   since: 65557d06 2026-12-30
   tests:
   - scripts/toolkit/tests/pieces/test_message_triage.py::Ending::test_an_end_with_words_is_held_once_and_names_every_order
-  - scripts/toolkit/tests/pieces/test_message_triage.py::Ending::test_it_waits_for_the_second_model_before_it_lets_go
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Ending::test_an_order_still_being_read_holds_the_end_once
   - scripts/toolkit/tests/pieces/test_message_triage.py::Ending::test_a_reason_that_takes_it_back_or_says_it_was_talk_lets_it_end
   - scripts/toolkit/tests/pieces/test_message_triage.py::Ending::test_talk_holds_nothing
 - id: MT-SOURCE
-  statement: "Only a message the transcript gives as typed or spoken by him holds; answers of dialogs count."
+  statement: "Only a message the transcript gives another origin is let go; an unreadable sender holds, and answers of dialogs count."
   since: 65557d06 2026-12-30
   tests:
   - scripts/toolkit/tests/pieces/test_message_triage.py::Senders::test_another_origin_is_dropped_and_the_session_told
   - scripts/toolkit/tests/pieces/test_message_triage.py::Senders::test_his_message_that_begins_with_a_mark_is_judged_at_the_first_acting_call
-  - scripts/toolkit/tests/pieces/test_message_triage.py::Senders::test_with_no_record_or_no_origin_nothing_is_held
+  - scripts/toolkit/tests/pieces/test_message_triage.py::Senders::test_with_no_record_or_no_origin_it_counts_as_an_order
   - scripts/toolkit/tests/pieces/test_message_triage.py::Senders::test_a_message_in_the_middle_is_found_by_its_text_and_a_different_text_is_not
   - scripts/toolkit/tests/pieces/test_message_triage.py::Dialogs::test_an_answer_is_judged_with_its_question_and_asked_for_at_the_end
   - scripts/toolkit/tests/pieces/test_message_triage.py::Dialogs::test_a_dismissed_dialog_records_nothing

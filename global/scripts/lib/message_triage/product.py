@@ -58,7 +58,7 @@ def without_vote(data, cwd):
         return []
     out = []
     for message in data['messages']:
-        if not message.get('product_changed') or message['sender'] != 'his':
+        if not message.get('product_changed') or message['sender'] == 'other':
             continue
         if justified(data, message, cwd):
             if message.get('held_vote') and message.get('direct_without_vote'):

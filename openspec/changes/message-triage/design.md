@@ -33,11 +33,13 @@ Paths without a folder are in `global/scripts/lib/supervisor/`. What was seen in
 hook, command `message-triage`, library `lib/message_triage/`, settings fragment, configuration, contract and tests. It calls
 functions of the supervision library and changes none. If one is missing or fails, that part stands aside and is logged.
 
-**D2. How the judge is called.** `UserPromptSubmit` writes a private job, starts a detached process and waits up to `wait_s`
-(6 s; 10 at most). The hook then adds one short context, with the kind or with "not judged yet, treat it as an order". A late
-answer comes with the next acting call or at the end of the turn. A detached process, because the time limit of a hook would
-throw away an answer that arrives a second late. The entries of this module have their own limits, above `wait_s` and `total_s`;
-the 10 s of the other supervision hooks would lose the output.
+**D2. How the judge is called.** `UserPromptSubmit` writes a private job, starts a detached process and returns at once: no
+hook waits for a model, so his message is never delayed. The context it adds says that the message is being read and counts
+as an order until it is. What the reading says is told at the next call of the session (a read too), or at the end of the
+turn. The record of a message keeps the size the transcript had when it arrived, so its sender is found however much the turn
+writes afterwards; what cannot be read counts as his, and only a transcript that names another origin lets it go. A new
+prompt identifier is a new turn, also after an interrupted one; a message with the identifier of the open turn, or whose
+record is a queued command, came in the middle of it.
 
 The call is `claude -p` with `--safe-mode --tools "" --strict-mcp-config --no-session-persistence`, a fixed system prompt and
 `--json-schema`. The environment is built from a written list (`HOME`, `PATH`, `LANG`, the folder of the login), not copied, so
@@ -150,14 +152,14 @@ hook gets no sender and the transcript does not have the message yet (F2, F5), s
 |---|---|---|
 | What is known | the text, and the conversation up to the turn before | the origin, the note of voice, the image |
 | Known opening of the app | not judged | if the origin is human after all, it is judged then |
-| Anything else | judged, and told as "not confirmed as his" | human: his. Another origin: dropped, and the session is told. None: nothing held, listed |
+| Anything else | judged, and told as being read | human: his. Another origin: dropped, and the session is told. None, or no record: held as his, listed |
 | What is held | nothing | MT10, MT11, MT14 |
 | Commands | the text says it: a typed command of a skill counts as its load | a load by the `Skill` tool |
 
 The record is found by its prompt identifier, or by its text and its time when it came in the middle of a turn (F6).
-If the two texts differ, that order is only listed; task 1.1 (e) looks at whether they match. Nothing is lost
-by waiting: nothing was held before the first acting call anyway. That a machine text is never
-taken as his order weighs more here than one order without its reminder, and the report lists each case.
+If the two texts differ, the sender cannot be told and the order is held as his; task 1.1 (e) looks at
+whether they match. Only a transcript that names another origin lets a message go: an order of his that is not held costs
+more than a machine text that asks for one reason, which the reason command closes in one line.
 
 **D16. What proves that he turned the switch.** Recent words are not enough: the order that holds a session is always recent. The
 sentence has to name the piece and the action, in a text the app marks as typed, without what was pasted. If the app

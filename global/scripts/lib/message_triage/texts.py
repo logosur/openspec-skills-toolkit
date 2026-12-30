@@ -34,6 +34,9 @@ def about(message, say_cause=True):
         return f'{head} solo dice que sigas con lo aceptado: sigue, sin versión nueva.'
     if message.get('image_only'):
         return f'{head} solo una imagen. Cuenta como orden y su versión puede citar «image». {how(message["id"])}'
+    if message['status'] == 'judging' and message['kind'] is None:
+        return (f'{head} en lectura, la hace otro modelo aparte. Hasta que llegue cuenta como orden: contéstale lo que '
+                f'pregunte y no cambies nada sin su versión. {how(message["id"])}')
     if message['status'] == 'not-judged' or message['kind'] is None:
         cause = CAUSES.get(message['cause'], '') if say_cause else ''
         return f'{head} Sin juzgar{f" ({cause})" if cause else ""}: trátalo como una orden. {how(message["id"])}'

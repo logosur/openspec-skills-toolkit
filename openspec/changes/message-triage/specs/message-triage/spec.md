@@ -5,29 +5,30 @@
 ### Requirement: MT1 Every message of his is judged, and none is lost
 In a project under the skill (a supervision lock still supervises it, or `skill-every-session` counts it so), each message of
 the owner SHALL be judged by a low-cost model that is not the active session. The hook SHALL NOT block, change or drop a
-message, and SHALL let it go on after `wait_s` seconds, 6 by default and 10 at most. Without an answer the session SHALL be
-told that it is not judged and counts as an order.
+message, and no hook SHALL wait for that model, in any mode: the reading runs in its own process. Until the reading is
+there the session SHALL be told that it is under way and counts as an order, and what it says SHALL be told at the next call
+of the session.
 
-#### Scenario: Judged in time
+#### Scenario: Judged
 - **GIVEN** a judge that answers in 2 seconds
 - **WHEN** he sends a message
-- **THEN** the session gets his words untouched, and beside them the kind and the stretches that ask for something
+- **THEN** the session gets his words untouched at once, told that they are being read, and the kind and the stretches that
+  ask for something at its next call after the answer
 
 #### Scenario: The judge is slow
-- **GIVEN** a judge that takes 12 seconds
-- **WHEN** he sends a message
-- **THEN** the message goes on after 6 seconds marked «not judged», and the kind arrives with the next acting call or, without
-  one, at the end of the turn
+- **GIVEN** a judge that takes 12 seconds, or hangs
+- **WHEN** he sends a message and the session tries to change a file or to end its turn
+- **THEN** neither the message nor the call waits, and both are held as for an order
 
 #### Scenario: The judge cannot be reached
 - **GIVEN** a CLI that is missing, has no login, is out of usage, hangs or answers something that is not in the schema
 - **WHEN** he sends a message
-- **THEN** it goes on within the same time, counts as an order, and the cause is in the log without his words
+- **THEN** it counts as an order, and the cause is in the log without his words
 
 #### Scenario: The time limits of the hook
-- **GIVEN** `wait_s` at 10 and `total_s` at 20
-- **WHEN** the installed hook entries are read
-- **THEN** the limit of each event is above the longest wait it can make, so its answer is never thrown away
+- **GIVEN** a `total_s` out of range
+- **WHEN** it is read
+- **THEN** it is brought into it, and the limit of each hook entry that may call a model is above it
 
 #### Scenario: The hook did not run for one
 - **GIVEN** a message of his in the transcript with no record here
@@ -41,8 +42,10 @@ told that it is not judged and counts as an order.
 
 ### Requirement: MT2 Only what he typed or said counts as his
 When a prompt arrives, one that opens with a known mark of the app SHALL NOT be judged, and any other SHALL be judged and told
-as «not confirmed as his», with nothing held. From the first acting call on, and at the end of the turn, the origin that the
-transcript gives to that message SHALL decide: human is his; any other, or none, holds nothing. Talk of a call marked as not
+as being read. From the first acting call on, and at the end of the turn, the origin that the transcript gives to that
+message SHALL decide: human is his; another origin holds nothing and drops the record. A record that cannot be found or has
+no origin SHALL count as an order: only a transcript that names another origin lets a message go. The record SHALL be looked
+for from the size the transcript had when the message arrived, however long it has grown since. Talk of a call marked as not
 typed SHALL NOT be judged, given to the judge, or be an order. Subagents and headless runs SHALL be left alone.
 
 #### Scenario: A scheduled task
@@ -68,7 +71,12 @@ typed SHALL NOT be judged, given to the judge, or be an order. Subagents and hea
 #### Scenario: The two texts differ
 - **GIVEN** that message, and a record whose text is not the one that the hook got
 - **WHEN** the turn ends
-- **THEN** nothing is held for it, and the report lists it as «sender unknown»
+- **THEN** it is held as an order, and the report lists it as «sender unknown»
+
+#### Scenario: A long reading between the message and the change
+- **GIVEN** an order, and nine megabytes of tool results written after it
+- **WHEN** the session changes a file
+- **THEN** its record is found and it is held as his
 
 #### Scenario: A mark nobody knew
 - **GIVEN** an automatic prompt with a new mark, that the transcript records with an origin that is not human
@@ -79,7 +87,7 @@ typed SHALL NOT be judged, given to the judge, or be an order. Subagents and hea
 #### Scenario: The transcript cannot tell
 - **GIVEN** a prompt whose record cannot be found or has no origin
 - **WHEN** the session works and ends the turn
-- **THEN** nothing is held, and the report lists it as «sender unknown»
+- **THEN** it is held as an order, and the report lists it as «sender unknown»
 
 #### Scenario: Words of a call that were not delivered
 - **GIVEN** talk of a call marked as not typed in the transcript, or as not delivered in the ledger
@@ -252,7 +260,8 @@ listed. It SHALL hold nothing.
 When an order that opened the turn has neither an accepted version nor a recorded reason, each acting call of the session, and
 of a subagent launched after the order, SHALL be denied until one of the two exists, however often it is repeated. An acting
 call changes a file, makes a commit or starts a session with a task; writing under `openspec/changes/` or in the scratch folder
-is not one. While the judge works it SHALL wait up to `total_s` seconds since the message, 20 by default.
+is not one. While the judge works the order SHALL count as one, without waiting for it. A message whose prompt has
+another identifier than the turn that is open opened a new turn, also when the earlier one was interrupted and never ended.
 
 #### Scenario: Straight to the code
 - **GIVEN** an order without its version
@@ -276,9 +285,14 @@ is not one. While the judge works it SHALL wait up to `total_s` seconds since th
 - **THEN** it passes
 
 #### Scenario: The judge is still working
-- **GIVEN** a message of 8 seconds ago that is not judged yet
-- **WHEN** the session edits a file and the judge says conversation, confirmed, 3 seconds later
-- **THEN** the edit waits those 3 seconds and passes
+- **GIVEN** a message that is not judged yet
+- **WHEN** the session edits a file, and repeats it after the judge says conversation, confirmed
+- **THEN** the first is denied at once and the second passes
+
+#### Scenario: After an interrupted turn
+- **GIVEN** a turn that was interrupted and never ended
+- **WHEN** he sends an order and the session edits a file
+- **THEN** it is denied: the order opened a new turn
 
 #### Scenario: Left from the turn before
 - **GIVEN** an order whose turn ended with neither
@@ -287,8 +301,7 @@ is not one. While the judge works it SHALL wait up to `total_s` seconds since th
 
 ### Requirement: MT11 The end of the turn is asked once
 When a turn ends and an order of the session has neither a version nor a reason, that end SHALL be held once, with the
-requests and the command. While a judge or its confirmation is pending, the end SHALL wait for it up to `total_s` seconds
-since the message, and then count it as an order. The next end SHALL NOT be held for this again; the order SHALL be listed, named with the next
+requests and the command. A message still being read SHALL count as an order, and the end SHALL NOT wait for it. The next end SHALL NOT be held for this again; the order SHALL be listed, named with the next
 message and stay open for MT10. An order that only continues (MT15) SHALL hold nothing.
 
 #### Scenario: Answered with words
@@ -296,10 +309,10 @@ message and stay open for MT10. An order that only continues (MT15) SHALL hold n
 - **WHEN** the session answers and ends the turn without a version
 - **THEN** the end is held once, with the stretches that ask for something; a second end passes and the message is listed
 
-#### Scenario: A quick answer to something not confirmed
-- **GIVEN** a message told as «conversation, not confirmed»
-- **WHEN** the session ends its turn before the second model answers, and it answers «direct»
-- **THEN** the end waited for it, and is held once with the request
+#### Scenario: A quick answer to something still being read
+- **GIVEN** a message that is not judged yet
+- **WHEN** the session ends its turn before the judge answers
+- **THEN** the end is held once at once, and a second end passes
 
 #### Scenario: He takes it back
 - **GIVEN** an order without a version and a later message of his that leaves it

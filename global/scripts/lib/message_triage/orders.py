@@ -108,8 +108,9 @@ def waiting(message):
 
 
 def held(message):
-    """True for one that a change or an end waits for: confirmed as his and waiting."""
-    return message['sender'] == 'his' and waiting(message)
+    """True for one that a change or an end waits for. A sender that cannot be read counts as him: only a transcript that
+    names another origin lets a message go."""
+    return waiting(message)
 
 
 def opened_a_turn(message):
@@ -120,10 +121,13 @@ def opened_a_turn(message):
 def resolve(data, transcript):
     """Ask the transcript who sent each message that is still without a sender (MT2). Returns (the ones of another
     origin, that are dropped, and his that carried a mark of the app and have not been judged)."""
-    pending = [one for one in data['messages'] if one['sender'] == 'pending']
+    pending = [one for one in data['messages'] if one['sender'] in ('pending', 'unknown')]
     if not pending:
         return [], []
-    records, used = source.tail(transcript), data.get('used', [])
+    offsets = [one['offset'] for one in pending if isinstance(one.get('offset'), int)]
+    records, used = source.tail(transcript, min(offsets) if offsets else None), data.get('used', [])
+    if offsets and not all(source.find(records, one, set(used)) for one in pending):
+        records += source.tail(transcript)                  # it was rewritten or it is further back than one read
     dropped, late = [], []
     for message in pending:
         found = source.find(records, message, set(used))
@@ -132,6 +136,10 @@ def resolve(data, transcript):
         key, record = found
         used.append(key)
         message['sender'] = source.sender(record)
+        if record.get('type') == 'attachment':
+            message['middle'] = True                        # a queued one: it came while a turn ran
+        elif not message.get('prompt_id'):
+            message['middle'] = False
         if message['sender'] == 'his':
             message.update(voice=source.voice(record), image=source.image(record))
             if message['status'] == 'skipped':

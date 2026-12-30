@@ -165,18 +165,25 @@ class Base(unittest.TestCase):
     def prompt(self, text, pid='p1', session='cli-a', arrive=True, **more):
         told = self.says(self.hook('UserPromptSubmit', session, prompt=text, prompt_id=pid, **more))
         if arrive:
-            self.arrival(session)
+            told = '\n'.join(filter(None, (told, self.arrival(session))))
         return told
 
+    def later(self, session='cli-a'):
+        """What the session is told at its next call, once the reading is in."""
+        return self.says(self.hook('PreToolUse', session, tool_name='Edit',
+                                   tool_input={'file_path': os.path.join(self.repo, 'src/app.py')}))
+
     def arrival(self, session='cli-a', limit=10.0):
-        """Wait for the readings under way: no hook waits for them, and most tests are about what comes after."""
+        """Wait for the readings under way (no hook waits for them, and most tests are about what comes after), then
+        return what the session is told at its next call."""
         end = time.time() + limit
-        while time.time() < end:
-            waiting = [one for one in self.messages(session) if one['status'] == 'judging']
-            names = [self.state('jobs', f'{session}.{one["id"]}.result.json') for one in waiting]
-            if all(self.reading_done(path) for path in names):
-                return
+        waiting = [one for one in self.messages(session) if one['status'] == 'judging']
+        names = [self.state('jobs', f'{session}.{one["id"]}.result') for one in waiting]
+        while time.time() < end and not all(self.reading_done(path) for path in names):
             time.sleep(0.02)
+        if not waiting:
+            return ''
+        return self.says(self.hook('PreToolUse', session, tool_name='Read', tool_input={'file_path': '/dev/null'}))
 
     def reading_done(self, path):
         try:
@@ -302,21 +309,20 @@ class Shipped(Base):
             from message_triage import config
         finally:
             sys.path.pop(0)
-        self.assertGreater(limits['UserPromptSubmit'], config.MAX_WAIT_S)
         for event in ('PreToolUse', 'PostToolUse', 'Stop'):
             self.assertGreater(limits[event], config.MAX_TOTAL_S)
 
-    def test_a_wait_out_of_range_is_brought_into_it(self):
+    def test_a_time_out_of_range_is_brought_into_it(self):
         sys.path.insert(0, str(GLOBAL / 'scripts/lib'))
         try:
             from message_triage import config
         finally:
             sys.path.pop(0)
-        self.settings(wait_s=600, total_s=600)
+        self.settings(total_s=600)
         os.environ['CLAUDE_TOOLKIT_CONFIG_DIR'] = self.config
         self.addCleanup(os.environ.pop, 'CLAUDE_TOOLKIT_CONFIG_DIR', None)
         cfg = config.load()
-        self.assertEqual((cfg['wait_s'], cfg['total_s']), (config.MAX_WAIT_S, config.MAX_TOTAL_S))
+        self.assertEqual(cfg['total_s'], config.MAX_TOTAL_S)
 
 
 def answer(kind, *stretches, going_on=False):
@@ -330,7 +336,8 @@ class Judged(Base):
         self.judge_says(small=answer('direct', 'rename the button'))
         out = self.hook('UserPromptSubmit', prompt='please rename the button', prompt_id='p1')
         self.assertEqual(set(out), {'hookSpecificOutput'}, 'the hook never blocks or rewrites a message')
-        told = self.says(out)
+        self.assertIn('en lectura', self.says(out))
+        told = self.arrival()
         self.assertIn('directo', told)
         self.assertIn('«rename the button»', told)
         self.assertIn('votos', told)                    # MT6: a proposal, the vote decides
@@ -339,14 +346,14 @@ class Judged(Base):
                          ('please rename the button', 'direct', True))
 
     def test_a_slow_judge_lets_the_message_go_and_answers_later(self):
-        self.settings(enabled=True, mode='act', wait_s=1, total_s=8)
+        self.settings(enabled=True, mode='act', total_s=8)
         self.judge_says(small=answer('direct'), delay=3)
         started = time.time()
-        told = self.prompt('rename the button')
-        self.assertLess(time.time() - started, 2.8)
-        self.assertIn('Sin juzgar', told)
+        told = self.prompt('rename the button', arrive=False)
+        self.assertLess(time.time() - started, 2.5)
+        self.assertIn('en lectura', told)
         self.assertIn('orden', told)
-        time.sleep(2.5)
+        self.arrival()
         self.prompt('and one more thing', pid='p2')
         self.assertEqual(self.messages()[0]['kind'], 'direct')
 
@@ -356,7 +363,7 @@ class Judged(Base):
                 os.remove(os.path.join(self.bin, 'claude'))
             self.judge_says(mode=mode)
             session = f'cli-{mode}'
-            told = self.prompt('rename the zorblat button', session=session)
+            told = self.prompt('rename the zorblat button', session=session) + self.later(session)
             self.assertIn('Sin juzgar', told, mode)
             message, = self.messages(session)
             self.assertEqual((message['order'], message['status']), (True, 'not-judged'), mode)
@@ -366,7 +373,7 @@ class Judged(Base):
         self.assertNotIn('zorblat', logs)
 
     def test_a_hung_judge_is_ended_with_what_it_started(self):
-        self.settings(enabled=True, mode='act', wait_s=1, total_s=2)
+        self.settings(enabled=True, mode='act', total_s=2)
         self.judge_says(mode='hang')
         self.prompt('rename the button')
         time.sleep(2.5)
@@ -407,8 +414,8 @@ class Judged(Base):
         self.write(os.path.join(self.home, '.claude/skills/multiagente/SKILL.md'), '---\nname: multiagente\n---\n')
         gate = str(GLOBAL / 'hooks/supervised-skills-gate')
         subprocess.run([sys.executable, gate], check=True, capture_output=True, timeout=60, env=self.env, input=json.dumps(
-            {'hook_event_name': 'PreToolUse', 'session_id': 'cli-m', 'cwd': other, 'tool_name': 'Skill',
-             'tool_input': {'skill': 'multiagente'}}), text=True)
+            {'hook_event_name': 'PostToolUse', 'session_id': 'cli-m', 'cwd': other, 'tool_name': 'Skill',
+             'tool_input': {'skill': 'multiagente'}, 'tool_response': {'success': True}}), text=True)
         self.assertNotEqual(self.prompt('rename the button', cwd=other), '')
         self.assertEqual(len(self.calls()), 1)
 
@@ -428,6 +435,7 @@ class TheCall(Base):
         self.hook('UserPromptSubmit', prompt='rename the zorblat button', prompt_id='p1',
                   env={'ANTHROPIC_API_KEY': 'k', 'CLAUDE_CODE_SESSION_ID': 'cli-a', 'SOME_VARIABLE': 'x',
                        'LANG': 'es_ES.UTF-8'})
+        self.arrival()
         call = self.calls()[0]
         argv = call['argv']
         for flag in ('-p', '--safe-mode', '--strict-mcp-config', '--no-session-persistence', '--json-schema',
@@ -572,10 +580,10 @@ class Bounds(Base):
         self.assertEqual(self.messages()[0]['status'], 'not-judged')
 
     def test_at_most_three_judges_at_once(self):
-        self.settings(enabled=True, mode='act', wait_s=0, total_s=10)
+        self.settings(enabled=True, mode='act', total_s=10)
         self.judge_says(delay=3)
         for n in range(4):
-            self.prompt('rename the button', session=f'cli-{n}')
+            self.prompt('rename the button', session=f'cli-{n}', arrive=False)
         time.sleep(1.5)
         self.assertEqual(len(self.calls()), 3)
 
@@ -844,14 +852,16 @@ class Holds(Turn):
         self.assertIsNone(self.tool(agent_id='old'))
         self.assertIsNone(self.tool(agent_id='unseen'))
 
-    def test_it_waits_for_a_judge_that_is_still_working(self):
-        self.settings(enabled=True, mode='act', wait_s=1, total_s=10)
-        self.judge_says(small=answer('conversation'), strong=answer('conversation'), delay=1.5)
-        self.prompt('the build felt slow')
+    def test_a_change_is_held_while_the_reading_is_under_way(self):
+        self.settings(enabled=True, mode='act', total_s=10)
+        self.judge_says(small=answer('conversation'), strong=answer('conversation'), delay=2)
+        self.prompt('the build felt slow', arrive=False)
         self.human('the build felt slow', 'p1')
         started = time.time()
+        self.assertIsNotNone(self.tool())
+        self.assertLess(time.time() - started, 1.5)
+        self.arrival()
         self.assertIsNone(self.tool())
-        self.assertGreater(time.time() - started, 0.5)
         self.assertEqual(self.messages()[0]['kind'], 'conversation')
 
     def test_left_from_the_turn_before_it_is_asked_at_the_next_change(self):
@@ -891,11 +901,14 @@ class NeverHeld(Turn):
         self.assertIsNone(self.tool())
         self.assertIsNone(self.end())
         self.ordered('p2')
-        os.chmod(self.state('sessions'), 0o500)
-        self.addCleanup(os.chmod, self.state('sessions'), 0o700)
+        # a folder where the lock file goes: nothing can be written there, for any user (root ignores a chmod)
+        lock = self.state('session-cli-a.lock')
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(lock)
+        os.mkdir(lock)
         self.assertIsNone(self.tool())
         self.assertIsNone(self.end())
-        self.assertIn('PermissionError', ''.join(self.read(p) for p in glob.glob(self.state('log', '*'))))
+        self.assertIn('IsADirectoryError', ''.join(self.read(p) for p in glob.glob(self.state('log', '*'))))
 
     def test_observe_and_a_model_without_a_measure_tell_and_hold_nothing(self):
         for settings in ({'mode': 'observe'}, {'mode': 'act', 'models': [SMALL, 'claude-other-1']}):
@@ -922,13 +935,15 @@ class Ending(Turn):
         self.assertIsNone(self.end(active=True))
         self.assertIsNone(self.end())
 
-    def test_it_waits_for_the_second_model_before_it_lets_go(self):
-        self.settings(enabled=True, mode='act', wait_s=1, total_s=10)
-        self.judge_says(small=answer('conversation'), strong=answer('direct', 'wake it up'),
-                        **{'delay_' + STRONG: 1.5})
-        self.assertIn('sin confirmar', self.prompt('wake it up'))
+    def test_an_order_still_being_read_holds_the_end_once(self):
+        self.settings(enabled=True, mode='act', total_s=10)
+        self.judge_says(small=answer('direct', 'wake it up'), delay=3)
+        self.assertIn('en lectura', self.prompt('wake it up', arrive=False))
         self.human('wake it up', 'p1')
-        self.assertIn('«wake it up»', self.end())
+        started = time.time()
+        self.assertIn('wake it up', self.end())
+        self.assertLess(time.time() - started, 2.0)
+        self.assertIsNone(self.end(active=True))
 
     def test_a_reason_that_takes_it_back_or_says_it_was_talk_lets_it_end(self):
         mid = self.ordered()
@@ -965,13 +980,13 @@ class Senders(Turn):
         self.assertIsNotNone(self.tool())
         self.assertEqual(self.messages()[0]['sender'], 'his')
 
-    def test_with_no_record_or_no_origin_nothing_is_held(self):
+    def test_with_no_record_or_no_origin_it_counts_as_an_order(self):
         self.judge_says(small=answer('direct', self.TITLE))
         self.prompt(self.TITLE)
-        self.assertIsNone(self.tool())
+        self.assertIsNotNone(self.tool())
         self.human(self.TITLE, 'p1', origin=None)
-        self.assertIsNone(self.tool())
-        self.assertIsNone(self.end())
+        self.assertIsNotNone(self.tool())
+        self.assertIsNotNone(self.end())
         self.assertEqual(self.messages()[0]['sender'], 'unknown')
 
     def test_a_message_in_the_middle_is_found_by_its_text_and_a_different_text_is_not(self):
@@ -980,7 +995,8 @@ class Senders(Turn):
         self.judge_says(small=answer('direct', 'change the footer'))
         self.prompt('change the footer', pid='p1')
         self.queued('change the footer, please')
-        self.assertIsNone(self.end())
+        self.assertIn('change the footer', self.end())
+        self.assertIsNone(self.end(active=True))
         self.assertEqual(self.messages()[-1]['sender'], 'unknown')
 
 
@@ -995,7 +1011,7 @@ class Dialogs(Turn):
 
     def test_an_answer_is_judged_with_its_question_and_asked_for_at_the_end(self):
         self.judge_says(small=answer('direct', 'Add the export'))
-        told = self.dialog({'What next?': 'Add the export'})
+        told = self.dialog({'What next?': 'Add the export'}) + self.arrival()
         self.assertIn('«Add the export»', told)
         message, = self.messages()
         self.assertEqual((message['via'], message['sender'], message['order']), ('dialog', 'his', True))
@@ -1015,6 +1031,7 @@ class Dialogs(Turn):
         self.judge_says(small=answer('direct', 'rename it'))
         told = self.says(self.hook('PostToolUse', cwd=other, tool_name='Skill', prompt_id='p1',
                                    tool_input={'skill': 'supervisa-sesiones'}, tool_response={'success': True}))
+        told += self.arrival()
         self.assertIn('«rename it»', told)
         self.assertEqual(self.messages()[0]['sender'], 'his')
         self.hook('PostToolUse', cwd=other, tool_name='Skill', prompt_id='p1',
@@ -1342,9 +1359,9 @@ class Switch(Turn):
         self.assertIn('apaga message-triage', self.command('status').stdout)
 
     def test_a_judge_at_work_leaves_nothing_behind(self):
-        self.settings(enabled=True, mode='act', wait_s=0, total_s=10)
+        self.settings(enabled=True, mode='act', total_s=10)
         self.judge_says(delay=1.5)
-        self.prompt('change the title')
+        self.prompt('change the title', arrive=False)
         self.typed('turn off message-triage')
         self.assertEqual(self.run_switch('off').returncode, 0)
         time.sleep(2.5)

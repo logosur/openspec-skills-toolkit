@@ -62,17 +62,23 @@ def on_prompt(payload, cfg):
         return None
     text, mark = judged_text(prompt, cwd)
     with store.session(sid) as data:
-        turn = data.get('turn') or {}
-        middle = bool(turn.get('open'))
-        data['turn'] = {'open': True, 'since': turn.get('since') if middle else time.time()}
+        turn, pid = data.get('turn') or {}, payload.get('prompt_id')
+        # a message that arrives while a turn runs carries the identifier of the one that opened it; another identifier
+        # is a new turn, also when the last one was interrupted and never ended
+        middle = bool(turn.get('open')) and (not pid or pid == turn.get('prompt_id'))
+        if turn.get('open') and not middle:
+            end_turn(data)
+        data['turn'] = {'open': True, 'since': turn.get('since') if middle else time.time(),
+                        'prompt_id': turn.get('prompt_id') if middle else pid}
         data['project'] = project
         data['transcript'] = payload.get('transcript_path')
         orders.absorb(data)
         earlier = [one for one in data['messages'] if orders.held(one) and one.get('turn_over')]
         if text is None:
             return None
-        message = orders.new(data, prompt_id=payload.get('prompt_id'), typed=prompt, text=text, middle=middle,
-                             mark=source.opening(prompt), via='command' if command else 'prompt')
+        message = orders.new(data, prompt_id=pid, typed=prompt, text=text, middle=middle,
+                             mark=source.opening(prompt), via='command' if command else 'prompt',
+                             offset=source.size(payload.get('transcript_path')) or 0)
         if mark:
             message.update(status='skipped', order=False)
             return None
@@ -82,9 +88,7 @@ def on_prompt(payload, cfg):
 
 
 def tell(sid, message, cfg, event, earlier=()):
-    """Wait up to `wait_s` for the judge and tell the session what is known."""
-    if message['status'] == 'judging':
-        judge.wait(f'{sid}.{message["id"]}', message['at'] + cfg['wait_s'])
+    """Tell the session what is known now. The reading is another process: nothing waits for it."""
     with store.session(sid) as data:
         orders.absorb(data)
         message = orders.get(data, message['id'])
@@ -104,14 +108,19 @@ def settle_senders(data, cfg, transcript):
     for message in late:                        # it began like a notice and it is his: judged now (MT2)
         message.update(status='judged', order=True)
         classify(data, message, cfg, data.get('project'), transcript)
-    changed = orders.absorb(data)
+    orders.absorb(data)
     notes = [texts.dropped(one) for one in dropped if one['status'] != 'skipped']
-    for message in changed:
-        if message['status'] != 'judging' and message.get('told') not in (
-                None, [message['kind'], message['order'], message['confirmed']]):
+    for message in data['messages']:
+        if untold(message):
             message['told'] = [message['kind'], message['order'], message['confirmed']]
             notes.append(texts.about(message))
     return notes
+
+
+def untold(message):
+    """True when what is known of a message is not what its session was last told."""
+    return message['status'] != 'judging' and message.get('told') not in (
+        None, [message['kind'], message['order'], message['confirmed']])
 
 
 def launched_after(payload, message):
@@ -122,12 +131,6 @@ def launched_after(payload, message):
     if not any(one.endswith('/' + name) for one in transcripts.session_files(sid, cwd)[1]):
         return False
     return not work_role.at_work_since({'order_at': message['at']}, SimpleNamespace(cli=sid), cwd, agent)
-
-
-def wait_for(sid, messages):
-    for message in messages:
-        if message['status'] == 'judging':
-            judge.wait(f'{sid}.{message["id"]}', message['until'])
 
 
 def guard(payload):
@@ -175,13 +178,18 @@ def on_tool(payload, cfg):
         return denial(refused)
     sid = payload.get('session_id')
     seen = store.read_session(sid) if sid else None
-    if not seen or not (product.candidates(seen) or any(orders.waiting(one) or one['sender'] == 'pending'
-                                                        for one in seen['messages'])):
+    if not seen or not (product.candidates(seen) or any(
+            orders.waiting(one) or untold(one) or one['sender'] == 'pending' or one['status'] == 'judging'
+            for one in seen['messages'])):
         return None
     scratch = payload.get('scratchpad_dir')
     call = acting.acting(payload.get('tool_name') or '', payload.get('tool_input'), payload.get('cwd'), scratch)
-    if not call:
-        return None
+    if not call:                                            # nothing to hold; what was read meanwhile is still told
+        if config.effective_mode(cfg) != 'act' or not any(one['status'] == 'judging' or untold(one)
+                                                           for one in seen['messages']):
+            return None
+        with store.session(sid) as data:
+            return context_of('PreToolUse', settle_senders(data, cfg, payload.get('transcript_path')))
     changes_product = bool(product.candidates(seen)) and any(product.is_product(one) for one in call['paths'])
     mode, transcript = config.effective_mode(cfg), payload.get('transcript_path')
     with store.session(sid) as data:
@@ -189,8 +197,6 @@ def on_tool(payload, cfg):
         watched = [one for one in data['messages'] if orders.held(one) and orders.opened_a_turn(one)]
         if payload.get('agent_id'):
             watched = [one for one in watched if launched_after(payload, one)]
-    if mode == 'act':
-        wait_for(sid, watched)
     wrong, held = [], []
     with store.session(sid) as data:
         notes += [one for one in settle_senders(data, cfg, transcript) if one not in notes]
@@ -225,11 +231,6 @@ def on_stop(payload, cfg):
     mode, transcript = config.effective_mode(cfg), payload.get('transcript_path')
     with store.session(sid) as data:
         settle_senders(data, cfg, transcript)
-        pending = [one for one in data['messages'] if orders.held(one)]
-    if mode == 'act':
-        wait_for(sid, pending)
-    with store.session(sid) as data:
-        settle_senders(data, cfg, transcript)
         for message in [one for one in data['messages'] if orders.held(one)]:
             drop.take(data, message, payload.get('scratchpad_dir'), cwd)
         held = [one for one in data['messages'] if orders.held(one) and not one.get('held_end')]
@@ -250,12 +251,16 @@ def on_stop(payload, cfg):
     return None
 
 
-def close_turn(data):
-    data['turn'] = {'open': False}
+def end_turn(data):
     for message in data['messages']:
         message['turn_over'] = True
         if message['sender'] == 'pending' and message['status'] != 'skipped':
             message['sender'] = 'unknown'
+
+
+def close_turn(data):
+    data['turn'] = {'open': False}
+    end_turn(data)
 
 
 def on_dialog(payload, cfg, data_of):

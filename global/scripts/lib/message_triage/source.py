@@ -15,6 +15,7 @@ APP_MARKS = tuple(human_turns.NOT_HUMAN_PREFIXES) + (
     'Base directory for this skill')
 VOICE_NOTES = ('came from a voice call', 'Spoken on a voice call')
 TAIL_BYTES = 8 << 20
+BEFORE_BYTES = 256 << 10     # a record may be written a moment before the hook of its prompt
 _COMMAND = re.compile(r'^/([\w][\w:.-]*)(?=\s|$)')
 _PASTED = re.compile(r'<pasted_content\b([^>]*)>.*?(?:</pasted_content\1>|$)', re.S)
 _TAG = re.compile(r'^(<[\w-]+|\[[\w -]{1,30})')
@@ -57,12 +58,24 @@ def is_skill(name, cwd):
                or os.path.isfile(os.path.join(one, 'commands', name + '.md')) for one in folders)
 
 
-def tail(path):
-    """The records at the end of a transcript, oldest first."""
+def size(path):
+    try:
+        return os.path.getsize(path)
+    except (OSError, TypeError):
+        return None
+
+
+def tail(path, since=None):
+    """The records at the end of a transcript, oldest first; with `since`, those written from that size on, however long
+    the transcript has grown since."""
     try:
         with open(path, 'rb') as fh:
-            fh.seek(max(0, os.path.getsize(path) - TAIL_BYTES))
-            data = fh.read()
+            length = os.path.getsize(path)
+            start = max(0, length - TAIL_BYTES)
+            if since is not None and since <= length:
+                start = max(0, since - BEFORE_BYTES)
+            fh.seek(start)
+            data = fh.read(TAIL_BYTES)
     except (OSError, TypeError):
         return []
     out = []
@@ -102,7 +115,7 @@ def _same(a, b):
 
 def find(records, message, used):
     """The record of a message: by its prompt identifier, or by its text among those written after it arrived (one that
-    came in the middle of a turn has none). Each record is used once. None when it is not there."""
+    came in the middle of a turn has none of its own). Each record is used once. None when it is not there."""
     fallback = None
     for index, record in enumerate(records):
         key = record.get('uuid') or f'#{index}'
@@ -111,7 +124,7 @@ def find(records, message, used):
         if not message.get('middle') and record.get('promptId') == message.get('prompt_id'):
             return key, record
         stamp = util.parse_ts(record.get('timestamp') or '')
-        if fallback is None and message.get('middle') and stamp and stamp >= message['at'] - 2 \
+        if fallback is None and stamp and stamp >= message['at'] - 2 \
                 and _same(clean(human_turns.block_text(_content(record))[0]), message['typed']):
             fallback = key, record
     return fallback

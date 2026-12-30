@@ -6,9 +6,8 @@ import os
 from toolkit_config import load as load_piece
 
 PIECE = 'message-triage'
-MAX_WAIT_S = 10
-MAX_TOTAL_S = 25      # the time limits of the hook entries are above this
-DEFAULTS = {'enabled': False, 'mode': 'observe', 'wait_s': 6, 'total_s': 20,
+MAX_TOTAL_S = 25      # of one reading; no hook waits for it
+DEFAULTS = {'enabled': False, 'mode': 'observe', 'total_s': 20,
             'models': ['claude-haiku-5-5', 'claude-sonnet-5-6'], 'show_understanding': 'voice',
             'max_usd_per_day': 3, 'review_after': '', 'ledger_command': []}
 MODES = ('observe', 'act')
@@ -30,7 +29,6 @@ def load():
     cfg = dict(DEFAULTS)
     cfg['enabled'] = raw.get('enabled') is True
     cfg['mode'] = raw.get('mode') if raw.get('mode') in MODES else 'observe'
-    cfg['wait_s'] = _seconds(raw.get('wait_s'), DEFAULTS['wait_s'], MAX_WAIT_S)
     cfg['total_s'] = _seconds(raw.get('total_s'), DEFAULTS['total_s'], MAX_TOTAL_S)
     models = raw.get('models')
     if _strings(models) and len(models) == 2:
