@@ -397,3 +397,76 @@ Legend: **FACT** (pending) | **HYDRATED** | **ALREADY** | **INFERENCE** | **REJE
 | Non-blocking (INFERENCE / REJECTED / ALREADY / UNKNOWN) | 2 |
 
 Gaps pending (mejora + apply): 13
+
+## Ninth review
+
+- **Date:** 2026-12-30, on `git diff ab4ca138 de431900`, by an agent that wrote none of it. It read the text, the findings of
+  the refuters and the judge, the code where a sentence rests on it, and 200 agent transcripts of this machine. No suite was
+  run and no probe was run again.
+- **Verdict:** NOT READY. Seven gaps, G-73 to G-79.
+
+### The 24 faults, against an implementer who takes the easiest path
+
+| Fault | Now | What forbids it |
+|-------|-----|-----------------|
+| R1.1, R2.1 the author closes its request | closed for its own commands; see G-74, G-75 | OL21 «The session says that it has answered», «A result without a text». `orders leave` still archives, and the request stays open |
+| R1.2, R2.5 taken back or answered with any word | closed | OL21 «The session takes it back»; OL2 «Words that do not take it back» |
+| R1.3 self-acceptance after others | closed | OL26 «Somebody else asks», «It only named the request»; D29 |
+| R1.4 words file cut | closed | OL27 «The file of words is cut», «Stopped between the two files» |
+| R1.5 half a character | closed | OL1 «Characters that cannot be written as they are» |
+| R1.6 the mark of the host | closed | OL1 «He writes the mark that the host uses» |
+| R1.7 half a line | closed | OL22 «Half a line» |
+| R1.8 equal text | closed | OL1 «The same words in two sessions» |
+| R1.9, R1.10, R2.2 damage, no transcript, hand writes | closed | OL22 (three scenarios); OL27 «A session writes in the files» |
+| R1.11 priority | closed for what a program can check | OL28 «A newer "first"», «Nothing passes the first one», «Any word of his». Left and declared: any two words pass, and the line shows them |
+| R1.12 one reader removes; a reader that edited | closed | OL21 «One reader says that it asks for nothing»; OL26 «A reader that did something else» |
+| R1.13 clock | closed | OL1 «The clock goes back» |
+| R2.3 names file emptied | closed | OL11 «The declared names are there and are fewer» |
+| R2.4 library call, forged reader | closed as written; see G-74 | OL26 «A name instead of an agent», «An agent that nobody launched» |
+| R2.6 stop never lifts | closed | OL16 «He says to go on» |
+| R2.7 stuck piece | closed | OL23 «The request of the piece is closed» |
+| R2.8 folder gone, clear, delete | closed | OL23 «The folder of the session is gone», «The conversation is cleared» |
+| R2.9 his order to close is refused | **open: G-79** | OL23 «He closes the session» holds only for configured words |
+| R2.10 nothing records a review | closed | OL24 «The release without an acceptor» |
+| R2.11 detector | closed (code) | D16 «In doubt it is one»; task 15b |
+
+Blocking items of the judge: answered without review, forbidden by OL21; signals and turn end, wait for task 4d and OL24
+says so; OL6 holding its own project, forbidden by OL6 «No project proves it»; OL9, OL10, OL14 and OL19 missing, each has a
+scenario that fails without it (OL14 across the voters waits for 4f); OL20 sentence, OL20 «No sentence to look for».
+
+### The design of the readers
+
+- **What the host records is enough:** in 200 of 200 recent agents of this machine, `meta.json` has `toolUseId` and the
+  first message is the `prompt` of that call. It also has `agentType`, `isBuiltIn` and `model`, that D28 does not look at.
+- **A session can still satisfy it alone** (G-74, G-75). It is not buildable with the brief in the prompt (G-73).
+- **Cost:** two agents for a question, one for a closing with something unread, and one for almost every message, because
+  with no acceptor something is always open and the short-message exemption of D17 never applies. The ledger cannot be
+  avoided, the reader can: after its time the piece begins (D33), so his «first this» stays last with no hold. That and
+  `orders leave`, that needs no agent, are the cheap ways. The first should be said in Limits.
+
+### X and W
+
+- **X.1 is right.** The host writes the payload, not the session, and a closing with a gate error is refused (OL23). That
+  the host validates the input before the hook is asserted, not shown.
+- **X.2 is right as a class** (no program knows if «unchanged» is true), but its only check, the acceptor, does not exist
+  until 4g. Today the word of the author stands, and the sentence of Limits that the acceptor has the question is not yet true.
+- **W.** With task 16, no verdict or signal is claimed. Not said by `missing`, that D34 closes at three values although OL24
+  says «each step»: the voters (4f) and the reader of the claims (4c). Not counted: nothing claims they work. Task 3d,
+  `READY-TO-APPLY.md` and G-49 say that the owner of a lock cannot name its request; at this commit `cmd_role` with
+  `--request` alone returns before the check of the owner (`work_role_cmd.py:165-176`). Say which it is: if it cannot,
+  a hold said to the supervisor leaves it no exit of its own.
+- Not counted: D6 ends «left by its session» with «another session that takes it», and no requirement says how one takes it.
+
+### Pending
+
+| ID | Gap | Where | What closes it |
+|----|-----|-------|----------------|
+| G-73 | **The brief cannot be copied.** The session has to write the whole brief, letter by letter, in the call that launches the reader. It has the message, every open request, up to 40 closed ones and every text since his message before (the code clips 40 texts to 600 characters each), and the open ones only grow. One changed character refuses the reader, so nothing closes but with `leave` | OL26; D28 «its first message is the brief, letter by letter»; D17 | The prompt is one short fixed line with the token; the reader reads the brief from a file that the program writes and sessions cannot. The answer names only what it moves. Scenario: a brief of 30 000 characters, and 200 open requests |
+| G-74 | **The launcher chooses who reads.** The kind of agent and its model are not checked: an agent defined by the session carries its own instructions, that are not in the first message, and two of them close a question or a withdrawal. Besides, the reason the session gives with `answered` goes into the brief of the next reader | OL26, D28; D27 «the next reader gets it with its reason»; OL21 «The session says that it has answered»; Limits «a brief that it cannot change» | Only a built-in general agent (`agentType`, `isBuiltIn`), with a model from a list. The reason of the session stays in the listing and not in the brief. Scenario: a reader of a kind that the session defined is refused |
+| G-75 | **One mark turns work into a question.** The first reader alone says `question`; the second is only asked whether the text answers. A request to do something, marked wrong once, is closed by «done» with no acceptor | OL21 «Two readers agree»; D27 | The second says too that the message asks for nothing to be done; if not, the mark changes. Scenario: an order to change something marked as a question |
+| G-76 | **Any dialog makes a request wait for him.** `wait --what him` takes any dialog shown, open or dismissed, about anything. The session then says that it waits for his answer, and passes the first one | OL25; D35 «needs one of those … and names it»; no scenario with another dialog | The dialog names the request (its id or its phrase), checked by program or by a reader. Scenario: a dismissed dialog about another thing |
+| G-77 | **The list shown hides the work.** Answered requests stay open (nobody can accept), new ones go last, and five rows are shown. After five answered ones, each message and each compaction shows five finished requests and none that needs work (`render` does this today) | OL18 «the first requests of its list»; D12; D34 | The rows shown are the first that need work or an answer, with what holds; the answered ones are counted. Scenario: five answered and a sixth open |
+| G-78 | **His later order does not end a hold.** A hold ends with an answer. D33 says «his words» but no rule, field or scenario says which; OL28 speaks of position only, and the code keeps `holds` for ever (`order_place.py:362`). He says «leave that for later, do this now», and the changes for this are refused | OL15 «The hold ends»; OL28; D33 | Later words that lower the held request or put another first end its hold, by one reader. Scenario: a hold, then a newer order that passes it |
+| G-79 | **The configured words have no value.** `go_on_phrases` ships empty; `thanks_phrases`, `closing_commands`, `closing_words`, `waiting_phrases` and `publishing_commands` have no value anywhere, and only the old sentence has one (D26). On such a machine his typed order to close is refused, «thanks» is a new request, a deployment passes «stop everything» and the check of «waits for you» finds nothing. The tests plant their own configuration and pass. OL23 says that his order is obeyed «whatever the list says», and its scenario allows a refusal for other words | D2, D12, D19, D33, D35; OL23, OL25 | Shipped values in two languages for each list, an empty one said as «not looked at», and a test with the shipped configuration only |
+
+Gaps pending after the ninth review: 7 (G-73 to G-79).
