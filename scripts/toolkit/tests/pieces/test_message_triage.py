@@ -1516,6 +1516,7 @@ class Records(Turn):
         third = self.messages()[-1]['id']
         brief = self.command('brief', third).stdout.rstrip('\n')
         for name in 'abc':
+            Voting.launch(self, name, brief)
             folder = f'cli-a/subagents/agent-{name}'
             self.record({'type': 'user', 'message': {'role': 'user', 'content': brief}}, session=folder)
             self.record({'type': 'assistant', 'message': {'role': 'assistant', 'content': [
