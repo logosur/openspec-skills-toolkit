@@ -18,6 +18,25 @@ def _covers(quoted, stretch):
     return any(one and (one in stretch or stretch in one) for one in quoted)
 
 
+def made_for(message, repo, change):
+    """True when a file of the change, written since the message arrived, quotes a stretch of it (MT7, MT14): an earlier
+    change, or one about something else, is not the change of this order."""
+    wanted = [fold(one) for one in message.get('stretches') or [message.get('text', '')] if fold(one)]
+    for folder, _, names in os.walk(os.path.join(repo or '.', 'openspec', 'changes', change)):
+        for name in names:
+            path = os.path.join(folder, name)
+            try:
+                if not name.endswith('.md') or os.path.getmtime(path) < message.get('at', 0) - 1:
+                    continue
+                with open(path, encoding='utf-8', errors='replace') as fh:
+                    text = fold(' '.join(line.lstrip('> ') for line in fh.read().splitlines()))
+            except OSError:
+                continue
+            if any(one in text for one in wanted):
+                return True
+    return False
+
+
 def openspec_form(version):
     """The hydrated text of an order that names no OpenSpec change, written as one (MT7)."""
     blocks = [f'### Requirement: {one["requirement"]}\nSus palabras: «{one["quote"]}»\nComprobación: {one["check"]}\n\n'
@@ -58,6 +77,9 @@ def problems(message, version, repo):
     if change and not (re.fullmatch(r'[\w.-]+', str(change))
                        and os.path.isfile(os.path.join(repo or '.', 'openspec', 'changes', str(change), 'proposal.md'))):
         found.append(f'el cambio de OpenSpec «{change}» no existe en este repositorio')
+    elif change and not message.get('image_only') and not made_for(message, repo, str(change)):
+        found.append(f'el cambio de OpenSpec «{change}» no es de este mensaje: ningún fichero suyo escrito desde que '
+                     f'llegó cita sus palabras (cita en él «{message["stretches"][0] if message["stretches"] else message["text"]}»)')
     return found
 
 
@@ -81,7 +103,8 @@ def role_of(data, message, version, repo):
         fields = {'role': 'feature by default', 'role_from': 'default'}
     else:
         fields = {}
-    if fields.get('role') == 'feature' and not version.get('change'):
+    feature = fields.get('role') == 'feature' or (message.get('kind') == 'feature' and fields.get('role') != 'direct')
+    if feature and not version.get('change'):
         return fields, ['es una feature: se hidrata como cambio de OpenSpec, y la versión lo nombra en "change"']
     if fields.get('role') in ('direct', 'feature') and message.get('kind') in ('direct', 'feature'):
         fields['differs_from_judge'] = fields['role'] != message['kind']

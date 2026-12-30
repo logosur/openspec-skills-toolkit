@@ -190,7 +190,9 @@ The active session SHALL be asked to write, before it works, the hydrated versio
 one, what is not asked, and doubts with what is assumed. A direct order MAY have only one requirement with its check. A
 version that names no OpenSpec change SHALL give each requirement a scenario (given, when, then), and its private record
 SHALL carry the text in OpenSpec form. A
-feature SHALL be hydrated as an OpenSpec change, and its record SHALL tie his words to the requirements of that change.
+feature SHALL be hydrated as an OpenSpec change, and its record SHALL tie his words to the requirements of that change: a
+named change counts only when a file of it, written since the message arrived, quotes a stretch of the message. An order
+that the judge read as a feature SHALL name its change, unless his words or a vote say direct.
 
 #### Scenario: A small order
 - **GIVEN** an order to change one text
@@ -203,9 +205,14 @@ feature SHALL be hydrated as an OpenSpec change, and its record SHALL tie his wo
 - **THEN** the version names it as a doubt with what is assumed, and it is accepted
 
 #### Scenario: A feature
-- **GIVEN** an order voted as a feature
+- **GIVEN** an order voted or judged as a feature
 - **WHEN** its record names no OpenSpec change, or one that does not exist
 - **THEN** it is refused
+
+#### Scenario: A change of something else
+- **GIVEN** a change written before the message, or one that does not quote it
+- **WHEN** the version names it
+- **THEN** it is refused, and the text says which words to quote in it
 
 ### Requirement: MT8 An incomplete version is refused
 The program SHALL refuse a version that has a requirement without a check, that quotes a stretch that is not in the message, or

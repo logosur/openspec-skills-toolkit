@@ -661,7 +661,7 @@ class Versions(Ordered):
         code, out = self.hydrate(mid, self.version('add an export button', change='add-export'))
         self.assertEqual(code, 1)
         self.assertIn('add-export', out)
-        self.write(os.path.join(self.repo, 'openspec/changes/add-export/proposal.md'), '# x\n')
+        self.write(os.path.join(self.repo, 'openspec/changes/add-export/proposal.md'), '# x\n> add an export button\n')
         code, out = self.hydrate(mid, self.version('add an export button', change='add-export'))
         self.assertEqual(code, 0, out)
 
@@ -1145,7 +1145,7 @@ class Votes(Voting):
         code, out = self.hydrate(mid, self.as_('direct'))
         self.assertEqual(code, 1, out)          # a voted feature is hydrated as an OpenSpec change
         self.assertIn('OpenSpec', out)
-        self.write(os.path.join(self.repo, 'openspec/changes/new-title/proposal.md'), '# x\n')
+        self.write(os.path.join(self.repo, 'openspec/changes/new-title/proposal.md'), f'# x\n> {self.TITLE}\n')
         code, out = self.hydrate(mid, self.as_('direct', change='new-title'))
         self.assertEqual(code, 0, out)
         self.assertEqual(self.last()['role'], 'feature')
@@ -1155,7 +1155,7 @@ class Votes(Voting):
         brief = self.brief(mid)
         for name in 'abc':
             self.voter(name, brief, 'feature')
-        self.write(os.path.join(self.repo, 'openspec/changes/new-title/proposal.md'), '# x\n')
+        self.write(os.path.join(self.repo, 'openspec/changes/new-title/proposal.md'), f'# x\n> {self.TITLE}\n')
         self.hydrate(mid, self.as_('feature', change='new-title'))
         self.assertEqual((self.last()['kind'], self.last()['role'], self.last()['differs_from_judge']),
                          ('direct', 'feature', True))
@@ -1251,8 +1251,8 @@ class ProductChanged(Voting):
         for name in ('openspec/changes/x/tasks.md', 'build/out.txt', '.claude/context/note.md'):
             self.product(name)
         self.assertIsNone(self.end())
-        self.write(os.path.join(self.repo, 'openspec/changes/x/proposal.md'), '# x\n')
         mid = self.ordered('p2', 'change the footer')
+        self.write(os.path.join(self.repo, 'openspec/changes/x/proposal.md'), '# x\n> change the footer\n')
         self.hydrate(mid, self.version('change the footer', change='x'))
         self.product()
         self.assertIsNone(self.end())
@@ -1522,7 +1522,7 @@ class Records(Turn):
             self.record({'type': 'user', 'message': {'role': 'user', 'content': brief}}, session=folder)
             self.record({'type': 'assistant', 'message': {'role': 'assistant', 'content': [
                 {'type': 'text', 'text': 'VOTE: feature'}]}}, session=folder)
-        self.write(os.path.join(self.repo, 'openspec/changes/logo/proposal.md'), '# x\n')
+        self.write(os.path.join(self.repo, 'openspec/changes/logo/proposal.md'), '# x\n> change the logo\n')
         self.hydrate(third, self.version('change the logo', change='logo'))
         out = self.command('report').stdout
         for piece in (time.strftime('%Y-%m-%d'), 'Mensajes: 3', 'no tiene sesión iniciada', 'the title is already so',
