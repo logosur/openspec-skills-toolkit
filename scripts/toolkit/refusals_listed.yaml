@@ -1,0 +1,31 @@
+# Files of `global` that still refuse on their own (order-ledger D16). The list only gets shorter: a file moves to
+# `refusal(control, text)` and leaves it. When a listed file changes, its contract says `refuses: unchanged` (or the
+# names it now refuses with) and `refuses_digest: <new digest>`, and whoever accepts the change checks that it is true.
+files:
+  global/hooks/actions-launch-gate: 8c1c7b1758a4ea6aedd66a5efb7901863c3baedfd2989d6fdc51f5e8b1613271
+  global/hooks/actions-trigger-gate: a1aa496c4c04a8ba2cc2999ff50d7de54b045f5324a4d5a85d6c7e357e9687a3
+  global/hooks/agent-model-gate: c21257c05232555728d68844dbbc922a96178e4a35f849e95cb971489cf12b2c
+  global/hooks/commit-authorship-gate: 7146e78a3b25b04ddc28d18fc7830840fdaecc18209b6372d4ddfdaa8a459377
+  global/hooks/cross-project-message-gate: f6cdcc67c96a1d6da4f1333c469d94d85ef4010329dc4f9926acd9340a706f96
+  global/hooks/fallback-gate: 93d1ac6efb6d74f4ca877216a4b975baa102af1fe3dabb6f29e60403e9d7ac11
+  global/hooks/heavy-job-gate: 55d94fb17cf3f6527fd75163d67070d66e7ad6fcd37d3895321c62af7d58e4b2
+  global/hooks/mail-send-gate: 04a17d0da02013dc2cb5f206a98e5127fa9cc79995c0f1be3f53994ec4142b58
+  global/hooks/process-kill-gate: 9094072dd5aec4f6ce518668a6aac8ae667e9a66ea377834e0143d300144e713
+  global/hooks/spawn-task-duplicate-gate: 1c7b1ae266ebc1a0eaafb0ad8d59896a354e7b89f6ecde2f52edb2ab1978a4d4
+  global/hooks/start-session-bypass-gate: 7a0745aa5ae65869db9f7693b4bf8fdcc619aa5a67095b580eaa502d11a21982
+  global/hooks/task-review: 779a43c1383f2d9a883aacadfc1f030fc5411ed549369feaee08aeed2174690b
+  global/hooks/usage-apply-gate: 39edb3cbdb4771abc4080a4b0f600345a94425c8c29635f21e8d5721be1e8937
+  global/hooks/wait-gate: 6ed6caa3bb7b085e7024503af34888ba4bbd5eca2f069a3cc853966d5e7e929a
+  global/hooks/worktree-location-gate: d568a1927040f6f958425784dabfbbfe19f15911b74e12cdd4a36137e92a4898
+  global/scripts/account-switch: 492f19f004343a2c98f11709b8d71f8a223a34922ad3e2d6961a790ac12844e0
+  global/scripts/handoff-guard: 8ef3c237f0cc9aa4eed02133b4b0cc83e696e37445501e253e55516d9508b751
+  global/scripts/lib/supervisor/answered.py: 9012a80bce09564f97fadf7d978854fc78e7c230108e680c9e62dcfc99256926
+  global/scripts/lib/supervisor/deny.py: f2e7ea8a1c52f6f258f16796e4e0bb4538f678aa788e85d158a247c9806cc64f
+  global/scripts/lib/supervisor/hook.py: cc0f6e28cb1f07550fdd3b8c22ef529b33523370d3c4a62e72a1de99d7ce807f
+  global/scripts/lib/supervisor/recycle_unseen.py: 2d8fe9c5c8c0e629ff6b38768ec335afdf8222dacd0ec1108d32a2fc3f52ddae
+  global/scripts/lib/supervisor/reviews.py: cf610f03c8982a435d6eb46dae09d3fbcbe2b086f2c6e8e691ba17833b541a9f
+  global/scripts/lib/supervisor/supervised.py: 1bc9e2556ef2d8c4fbbc69d6425a9bc13205caea4acd002c3d68281043488e32
+  global/scripts/lib/supervisor/unshown.py: 8aec997efc6b2e86dc0438c53241a3047f79dd0365ba8753c4615a514ae29ba8
+  global/scripts/lib/supervisor/waits.py: c9b91579c4265f3d9d3bb25bb132ee2c124418616ff74bde985023c514ebf6ac
+  global/scripts/machine-role: 794dc5fbf78272c8cee32466e8da03e2e7c7b603a4c1d3e60a64fccb71d1d61a
+  global/scripts/project-pause: 4078d067d93b765d7e2f3917114cc96fb024138ffc05f7c3638619bb195cbd5b

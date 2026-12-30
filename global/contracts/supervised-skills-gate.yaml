@@ -9,6 +9,17 @@ dest: hooks/supervised-skills-gate
 kind: hook
 event: PreToolUse
 config: supervision
+# The controls that can refuse through this gate and its libraries (order-ledger D16). The installer writes their names
+# into toolkit/declared-controls.json; a refusal under a name that is not there holds nobody.
+controls:
+  - name: order-ledger
+    starts_in_one_project: true
+  - name: session-roles
+    proven: true
+    why: it already refused in every supervised project before controls had names
+  - name: supervised-skills
+    proven: true
+    why: it already refused in every supervised project before controls had names
 probes:
   - name: nobody supervises anything and the call passes silently
     env: {SUPERVISOR_LOCK_HOME: "{dir}/none"}

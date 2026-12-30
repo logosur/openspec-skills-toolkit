@@ -1,0 +1,21 @@
+{
+  "proving": [],
+  "raised_by": "ledger",
+  "texts_against_the_order": [],
+  "go_on_phrases": [],
+  "unfilled_min": 15,
+  "nobody_min": 60,
+  "halfway_min": 120,
+  "request_min": 60,
+  "repeat_h": 6,
+  "wait_h": 72,
+  "review_h": 24,
+  "reader_min": 3,
+  "shown_requests": 5,
+  "phrase_words": 12,
+  "check_days": 7,
+  "closed_days": 60,
+  "closed_orders": 40,
+  "before_days": 30,
+  "before_review_days": 7
+}

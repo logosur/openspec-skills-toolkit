@@ -121,6 +121,7 @@ project_provided:
 files:
   - {src: global/scripts/ask-queue, dest: scripts/ask-queue, mode: "0755"}
   - {src: global/scripts/supervisor-lock, dest: scripts/supervisor-lock, mode: "0755"}
+  - {src: global/scripts/acceptance, dest: scripts/acceptance, mode: "0755"}
   - {src: global/scripts/lib/supervisor/, dest: scripts/lib/supervisor/}
   - {src: global/hooks/supervisor-stop-gate, dest: hooks/supervisor-stop-gate, mode: "0755"}
   - {src: global/hooks/ask-queue-prompt, dest: hooks/ask-queue-prompt, mode: "0755"}
@@ -176,4 +177,4 @@ hooks:
 # supervisa-sesiones/reference/piezas-opcionales.md. Only a default: a machine's own value, or its override's, wins.
 settings:
   - global/settings/base.supervision.json
-config: [supervision, session-nudge, handoff-guard, app-relaunch, resume-approval]
+config: [supervision, session-nudge, handoff-guard, app-relaunch, resume-approval, acceptance]

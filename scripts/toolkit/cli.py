@@ -127,10 +127,22 @@ def cmd_install(args) -> int:
               '(lines RED above; scripts/toolkit/behaviors/README.md says how to fix it, or how the developer waives it)')
         if not args.dry_run:
             return 5
+    from . import contracts, guards
+    nameless = guards.problems()
+    for line in nameless:
+        print(f'ERROR {line}')
+    why, observed = guards.observation(p, args.proves)
+    if why:
+        print(f'ERROR {why}')
+    if nameless or why:
+        print(f'{"note    " if args.dry_run else "install refused:"} see the lines ERROR above')
+        if not args.dry_run:
+            return 6
     if args.dry_run:
         print('dry run: nothing written')
         return 0
     if not p.changes() and p.previous:
+        guards.write_names(target, contracts.load_all())
         print('already installed: nothing to do')
         # Nothing to install: no process, and a write only when the snapshot is missing or stale (the version is the
         # one of the install that put these files there, read from its manifest).
@@ -139,7 +151,6 @@ def cmd_install(args) -> int:
         _record_bases(p, ov)
         report_access_setup(p)
         return 0
-    from . import contracts
     replaced = {d for d, x in p.desired.items() if x.source.startswith('override')}
     if replaced & {c['dest'] for c in contracts.load_all()}:
         ran, failures = contracts.check_plan_in_sandbox(p, {'override', 'override-extra'})
@@ -149,6 +160,7 @@ def cmd_install(args) -> int:
             print('install refused: a piece provided by the override breaks its contract (--allow-contract-failures to force)')
             return 3
     target.mkdir(parents=True, exist_ok=True)
+    guards.record(target, contracts.load_all(), observed)   # before the first file: the gates read the names
     apply_mod.install(p, toolkit_version())
     behavior_check.record_snapshot(target, inventory, toolkit_version())
     print(f'installed into {target}')
@@ -167,6 +179,9 @@ def cmd_uninstall(args) -> int:
             snapshot.unlink()
     for line in apply_mod.uninstall(target, dry_run=args.dry_run):
         print(line)
+    if not args.dry_run:
+        from . import guards
+        guards.forget_names(target)
     if args.dry_run:
         print('dry run: nothing written')
     return 0
@@ -193,6 +208,9 @@ def main(argv: list[str] | None = None) -> int:
     p_install.add_argument('--allow-contract-failures', action='store_true')
     p_install.add_argument('--overwrite-edited', action='store_true',
                            help='replace files edited in place since the last install (backed up first)')
+    p_install.add_argument('--proves', action='append', metavar='ORDER:CHECK',
+                           help='the real test, in the ledger of orders, that proves what this installation changes in the '
+                                'texts and libraries a supervisor reloads; until it passes the others are told nothing new')
     p_install.set_defaults(func=cmd_install)
     p_un = sub.add_parser('uninstall', help='remove what the last install wrote and restore backups')
     p_un.add_argument('--target')
