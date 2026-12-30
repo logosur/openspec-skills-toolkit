@@ -304,13 +304,18 @@ def heavy_job_state():
 
 # ---------------------------------------------------------------- watchdog
 
+def notify_argv(title, text):
+    """The command of a desktop notification (`notify`), [] with none, for a caller that does not wait for it."""
+    cmd = os.environ.get('SUPERVISOR_NOTIFY', '~/.claude/scripts/routines notify')
+    return [os.path.expanduser(part) for part in shlex.split(cmd)] + [title, text] if cmd.strip() else []
+
+
 def notify(title, text):
     """Desktop notification through $SUPERVISOR_NOTIFY (default: the optional `routines notify`); True when it was
     delivered. Without the command nothing is notified."""
-    cmd = os.environ.get('SUPERVISOR_NOTIFY', '~/.claude/scripts/routines notify')
-    if not cmd.strip():
+    argv = notify_argv(title, text)
+    if not argv:
         return False
-    argv = [os.path.expanduser(part) for part in shlex.split(cmd)] + [title, text]
     try:
         return subprocess.run(argv, capture_output=True, text=True, timeout=30).returncode == 0
     except (OSError, subprocess.SubprocessError):

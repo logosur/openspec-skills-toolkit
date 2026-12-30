@@ -8,7 +8,6 @@ rest."""
 import contextlib
 import json
 import os
-import shlex
 import subprocess
 
 from . import config, prompts, store
@@ -116,12 +115,12 @@ def _owns(sid, cwd):
 
 def _notice(text):
     """A desktop notice that nothing waits for: a command of notices that hangs delays no message."""
-    command = os.environ.get('SUPERVISOR_NOTIFY', '~/.claude/scripts/routines notify')
-    with contextlib.suppress(OSError, ValueError):
-        argv = [os.path.expanduser(part) for part in shlex.split(command)]
+    with contextlib.suppress(Exception):
+        from supervisor import providers
+        argv = providers.notify_argv('message-triage', text)
         if argv:
-            subprocess.Popen(argv + ['message-triage', text], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                             stderr=subprocess.DEVNULL, start_new_session=True)
+            subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                             start_new_session=True)
 
 
 def tell(differs, payload):
