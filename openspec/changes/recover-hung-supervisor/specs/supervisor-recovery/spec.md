@@ -217,9 +217,8 @@ enough. Any other end SHALL reach the owner at once, and again until he acknowle
 #### Scenario: On time
 
 - **GIVEN** a supervisor whose last step is at minute 0, the timer every 10 minutes with a delay of up to one, the task every 15, with each possible offset between
-  them, and a
-  recovery that fails at any step, waits its turn or never begins
-- **WHEN** minute 60 comes
+  them, and a recovery that fails at any step, waits its turn or never begins
+- **WHEN** minute 60 comes; and minute 67, if a whole pass of the timer was lost
 - **THEN** it is `recovered`, or the owner has been told, with the reason
 
 #### Scenario: Until he acknowledges it
@@ -409,6 +408,12 @@ written, nothing SHALL be stopped. Cold SHALL be read from the figure of the gat
 - **WHEN** both arrive
 - **THEN** the notice is blocked and kept, and the message passes
 
+#### Scenario: A program resumes the conversation
+
+- **GIVEN** a held and cold session, and a run of the CLI that resumes it with free words: started inside another session, by a timer, and by a person at a terminal
+- **WHEN** its event comes
+- **THEN** the first two are blocked, though the first says the `entrypoint` of the application; the third passes
+
 #### Scenario: Plain words of the application
 
 - **GIVEN** a held session and each fixed phrase of the list, such as that the application was closed or that a limit was hit
@@ -479,10 +484,18 @@ pending. An automatic turn of the records that would be taken for typed, or a co
 
 #### Scenario: A phrase that the list does not have
 
-- **GIVEN** a probe that passed, and in any session of the machine an automatic turn, by its record, that opens with plain words, is not in the list
-  and was not scheduled
+- **GIVEN** a probe that passed, and an automatic turn, by its record, that opens with plain words and is not in the list: in a session of the
+  application after an answer of the model; as the first prompt of a session; in a run without the application; in a session resumed from the CLI; a
+  record with neither `turnOrigin` nor `origin`; one with a `turnOrigin` not known
 - **WHEN** the timer checks the records
-- **THEN** the result is void, he is told with its first words, and nothing is stopped until the list has it; the same if the check is two days old
+- **THEN** the first and the last void the result, he is told with its first words, and nothing is stopped until the list has it; the others do not
+  count
+
+#### Scenario: The check is old
+
+- **GIVEN** a probe that passed and a check of the records two days old
+- **WHEN** the task runs
+- **THEN** nothing is stopped, and the list says why
 
 #### Scenario: Two versions at once
 

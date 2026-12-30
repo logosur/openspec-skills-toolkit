@@ -2,10 +2,10 @@
 
 > **Date:** 2026-12-30
 
-Verdict: **NOT READY** until the parts changed after the sixth review are read
+Verdict: **NOT READY** until G-35 is read
 
-The sixth review said READY over `35cb80a7`, for a text where the event could name who opened the turn. Task 0.3 found that it does not. The parts
-that this breaks were written again, and `main` came in. The list of what changed is at the end of `GAPS.md`. The rest keeps its verdict.
+The seventh review found the parts written again after task 0.3 sound, but for one gap, G-35 (`GAPS.md`). The author has corrected it in the text.
+Only the reviewer can give the verdict back.
 
 **No code yet.** Phase 3 starts when whoever coordinates says so.
 
@@ -13,7 +13,7 @@ that this breaks were written again, and `main` came in. The list of what change
 
 | # | What | Tasks |
 |---|------|-------|
-| 1 | Done: what the event carries. Left: what has not been seen yet, with the passive logger, before the hook is written | 0.3, 0.4 |
+| 1 | Done: what the event carries. Left: what has not been seen yet, with the passive logger, and a program that resumes a conversation from the CLI, before the hook is written | 0.3, 0.4, 0.5 |
 | 2 | First delivery: failing tests, then rules, facts, record and texts, then the pieces that touch what exists | 1.1–1.6, 2.1–2.5, 3.1–3.6 |
 | 3 | The probe on the machine. Until it passes, the mode stays in `look` | 6.2a |
 | 4 | First delivery in `look`, then a hung supervisor provoked in a throwaway project | 6.2 |
@@ -48,6 +48,13 @@ and `order-ledger` are not in `main`.
   without his yes. It is found afterwards and stops every other attempt.
 
 The rest of D12 stays in force.
+
+## For the owner, in his final batch
+
+- **D12.16, to be shown to him.** The application can wake a stopped supervisor with a text of its own that nobody had seen before and that looks like
+  one of his. Then its whole conversation is read again without his yes, once. He is told what it cost, and nothing else is stopped until that text is
+  known. It cannot be prevented without also blocking what he types. Today nothing blocks at that point, so it is no worse than now. By default:
+  accepted, and the recovery stays as designed. The other choice: the recovery only tells him and never stops a supervisor.
 
 ## The two notes of the sixth review, now
 

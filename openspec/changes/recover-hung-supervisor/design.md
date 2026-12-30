@@ -43,6 +43,8 @@ Read in the installed application (its code) and in the transcripts of one machi
 | A23 | FACT | Of about 27,000 automatic turns of 30 days, nearly all open with a tag or marker, or with a fixed phrase that is known. About 40 open with plain words of the application: that a limit was hit, that the application was closed or restarted, that a permission was given, a task from another session | this hook has those phrases, besides the list of `project-pause`. Two were a bare «Try again», which he could type too: that one counts only as the whole text; the next new one passes once (D12.16) |
 | A24 | FACT | A supervisor over `fresh_context_tokens` is not resumed with his yes: the yes opens a new session, which takes the post by a ticket (`supervisor/handoff.py`). The gate says `WAIT` with the rule `handoff`, and `DENIED` for one already replaced | D5, D9 and D20 count with it |
 | A25 | FACT | The unit of the timer has a limit of 10 minutes for each pass | a pass that hangs no longer stops the timer for ever, but it can be lost whole (D6) |
+| A26 | FACT | What delivers a turn of `turnOrigin: sdk`. In the records of 30 days, those that open with words of nobody's list are of runs of the CLI without the application, which nobody can hold: 157 of 158. A run started inside a session inherits its `entrypoint`, so 50 of them look like the application, which has no record of any. In sessions that it has, a turn `sdk` opens with a tag or a known phrase, but for one: a program that resumed that conversation from the CLI (`sdk-cli`), with free words, after answers of the model | one more way to open a cold supervisor, which no phrase can cover; it is told by the process (D22) |
+| A27 | FACT | The process of each session of the application hangs from the application, with one of its own in between. One started inside a session hangs from the CLI of that session. The arguments do not tell them apart: the application too uses `--print --resume` | line 1 of D22 |
 
 ## Reuse
 
@@ -305,16 +307,18 @@ change sends messages to targets, and would send one without a stop.
 ## D12. Weaker than asked, declared
 
 1. **The same session goes on.** If that conversation cannot work any more, nobody opens another one without the owner: the application
-   does not allow it (A8). He is told by minute 56.
+   does not allow it (A8). He is told by minute 56, or 67 if a whole pass of the timer is lost (D6).
 2. If the stop ends the process and the conversation is large, the message is an expensive wake. The gate of costs answers, with
    the rule that is in force (D20). If it says wait, he is asked at once, in the batch that exists for it. The same holds with the process alive
-   when the last answer of the model is `stale_after_min` old or more (60 as shipped): that supervisor stays at rest until he says yes, and he knows it by minute 56.
+   when the last answer of the model is `stale_after_min` old or more (60 as shipped): that supervisor stays at rest until he says yes, and he knows
+   it by minute 56 (67, as above).
 3. The stop from the waking task has not been seen (A10). Until the provoked failure shows it, the switch stays in `look`.
 4. One that gives new orders without a product (`no-product`) is told to the owner and not stopped. One that repeats the same orders gives no step
    and is `quiet`.
 5. With the application closed, nothing can be stopped: that is the second delivery.
 6. A step given in the seconds between the last look and the stop is lost; it is recorded (D5).
-7. In the worst case it is not recovered before minute 60, but he knows (D6). With several hung at once, the second begins when the message of the
+7. In the worst case it is not recovered before minute 60, but he knows; if a whole pass of the timer is lost, he knows at 67 (D6). With several hung
+    at once, the second begins when the message of the
    first has gone, usually in the next run.
 8. Only declared deploy commands are recognised (D9), and `deploy_lock_paths` ships empty.
 9. Every notice to the owner is a notice of the desktop of this machine. Nothing here reaches him outside it: that needs an account or
@@ -334,7 +338,8 @@ change sends messages to targets, and would send one without a stop.
 15. **He is only told, and nobody recovers,** in part (D22, «Where nothing is stopped»): on the whole machine until the ways that any supervisor has
     are proven, and today they are not; after that, only for a supervisor with a wake of its own pending while that way is not proven.
 16. An automatic text that opens with plain words, is not in the list and was not scheduled by that session is taken for his. It wakes a cold
-    supervisor once, without his yes. The same if the list of what was scheduled cannot be read at that moment. No field of the event allows more. It
+    supervisor once, without his yes. The same if the list of what was scheduled, or the processes, cannot be read at that moment. No field of the
+    event allows more. It
     is found from the record after the first call, he is told what it cost, and no other stop is made until the list has it.
 
 ## D13. Risks
@@ -387,13 +392,14 @@ same default; it is not written in the hook nor in the hold.
 
 | | It is |
 |---|---|
-| 1. It equals a prompt that this session scheduled | not typed |
-| 2. It opens with one of the fixed phrases of the application: the list of `project-pause`, and those of A23 in a file that only this hook reads | not typed |
-| 3. It opens with a word, `/`, `!`, or one of the forms in which the records of the machine have shown his texts: pasted text, a command, the view of an artifact, a comment of HTML, the mark of an image | typed |
-| 4. No text, and the event carries an image or a document | typed |
-| 5. Anything else: another tag or marker, known or not; only reminders | not typed |
+| 1. The run is not of the application nor of a person at a terminal: going up from the hook, the first process of the CLI does not hang from the application (A27), and its `entrypoint` is not `cli` | not typed: a program resumed the conversation |
+| 2. It equals a prompt that this session scheduled | not typed |
+| 3. It opens with one of the fixed phrases of the application: the list of `project-pause`, and those of A23 in a file that only this hook reads | not typed |
+| 4. It opens with a word, `/`, `!`, or one of the forms in which the records of the machine have shown his texts: pasted text, a command, the view of an artifact, a comment of HTML, the mark of an image | typed |
+| 5. No text, and the event carries an image or a document | typed |
+| 6. Anything else: another tag or marker, known or not; only reminders | not typed |
 
-  The reason of each block ends by saying that whoever wrote it can put a word before it, or release the hold.
+  The reason of each block ends by saying that whoever wrote it can put a word before it, or release the hold. If the processes cannot be read, it goes on to line 2.
 - **What the session scheduled:** the prompts of its own calls to `ScheduleWakeup` and `CronCreate` in its transcript, all of them, also the cancelled
   ones. Step 3 saves them in the hold, and they are read again when the stop is proven, because one can be set in between. They are compared without
   reminders and with the spaces joined; a command, by its name and arguments, as it was written or in its tag. If the transcript cannot be read whole,
@@ -407,7 +413,7 @@ same default; it is not written in the hook nor in the hold.
 
 | Part | What it does | If it fails |
 |---|---|---|
-| First, in the shell | without a hold with the identifier of this session, it ends. With one, it says by itself if the text is typed, the comparison with what was scheduled included, and lets it pass. If only that comparison cannot be made, it goes on to line 2: he gets in (D12.16). Each pass of the timer reads that list, and writes it again from the transcript if it cannot be read. It starts the second part for the rest | the entry has a limit of 120 seconds |
+| First, in the shell | without a hold with the identifier of this session, it ends. With one, it says by itself if the text is typed, the comparison with what was scheduled included, and lets it pass. If only that comparison cannot be made, it goes on to line 3: he gets in (D12.16). Each pass of the timer reads that list, and writes it again from the transcript if it cannot be read. It starts the second part for the rest | the entry has a limit of 120 seconds |
 | Second, with a limit of 30 seconds | is it cold, is there a granted wake; it keeps what it blocks. For a typed text it only adds the kept notices | what is not typed is blocked; what is typed has passed already |
 
 - **A way out that needs neither the hook nor the model:** `recover --release <session> --order "<his words>"` removes the hold, from any session in
@@ -417,8 +423,9 @@ same default; it is not written in the hook nor in the hold.
 **The probe.** `recover --probe` puts a hold on a throwaway session at rest, with an old last answer, and leads whoever does it through each way of
 opening a turn: a command that ends; a monitor that speaks; a helper that delivers; a wake by a hook with `asyncRewake`; a notice that was waiting
 when the turn was cut; a wake that the session set for itself, once with plain words and once with a `/command`, by each of the two tools; an event of
-a pull request or of another session; a message; remote control; closing and opening the application with a notice waiting; and a session whose
-process is gone. All of them twice: with the second part working, and with it missing.
+a pull request or of another session; a message; remote control; closing and opening the application with a notice waiting; a session whose
+process is gone; and a program that resumes that conversation from the CLI, started inside another session and started by a timer. All of them twice:
+with the second part working, and with it missing.
 
 **What can be known, and when.**
 
@@ -429,20 +436,30 @@ process is gone. All of them twice: with the second part working, and with it mi
 
 A block at the first tool is not added: the conversation is warm by then and what is left of the turn is cheap.
 
-**A way is proven** if the event came, the hook blocked it by one of the lines 1, 2 or 5, and the transcript has no answer of the model. What the
+**A way is proven** if the event came, the hook blocked it by one of the lines 1, 2, 3 or 6, and the transcript has no answer of the model. What the
 owner sends is proven if it passes and is answered: a word, a command, a pasted text, an image alone, in the application. The probe saves the line
 that decided, never the text. A way where the event does not come, or whose text would be taken for typed, is a way not proven.
 
-**The list against the records.** The probe passes the five lines over the automatic turns of the last 30 days in the transcripts of the machine, by
-`turnOrigin`, and the timer does it once a day with the new ones. One that would be taken for typed, and that its session did not schedule, voids the
-result, with its first words in the notice, until the list has it. So a new phrase is usually found in a session that is not held. Runs without the
-application do not count.
+**The list against the records.** The probe passes lines 2 to 6 over the automatic turns of the last 30 days, and the timer does it once a day with
+the new ones. One that would be taken for typed voids the result, with its first words in the notice, until the list has it. So a new phrase is
+usually found in a session that is not held. What counts is only a turn that could reach an open session:
+
+| Condition | Why |
+|---|---|
+| the application has a record of that session | a run without it cannot be the supervisor (A26) |
+| the model had answered in it before | the first prompt opens a session, it does not wake one |
+| its `turnOrigin` is `task_notification`, `peer`, `scheduled`, `host_synthetic`, `auto_continuation`, `system` or `sdk`, or a value not known | `human` is a person. Without `turnOrigin`, `origin` decides; with neither, it is a record of context and not a turn |
+| its `entrypoint` is not `sdk-cli` | a program resumed it: that is line 1, not the list |
+
+Passed by hand over this machine, that rule takes about 11,000 turns, and none is left to void the result. A program started inside a session inherits
+the `entrypoint`, so its record can still look like the application. If it voids the result, whoever looks at it writes in the result that it was a
+program, by its `promptId`, and that one no longer counts.
 
 **Where nothing is stopped** (`look`: the owner is told, and nobody recovers):
 
 | | Where |
 |---|---|
-| a way that any supervisor has is not proven: a command, a monitor, a helper, a hook, a waiting notice, an event, a message, remote control, opening the application again, a process that is gone; or something that he sends does not pass | the whole machine |
+| a way that any supervisor has is not proven: a command, a monitor, a helper, a hook, a waiting notice, an event, a message, remote control, opening the application again, a process that is gone, a program from the CLI; or something that he sends does not pass | the whole machine |
 | the wake that a session sets for itself is not proven, with that tool and that form | only a supervisor with one pending, or not known to be over |
 | the list does not cover the records, or has not been checked for two days | the whole machine |
 

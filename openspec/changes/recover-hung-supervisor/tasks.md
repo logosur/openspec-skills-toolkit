@@ -9,6 +9,9 @@ session, process, unit or project: everything goes through replaced readers and 
 - [ ] 0.4 What is not seen yet, with the passive logger: a wake of plain words and one of a `/command` by each tool, a typed message, an image alone
   and a voice request in the application. **Before 3.4b**, because it fixes the forms of the lists. A way that does not come through the event goes
   back to the design
+- [ ] 0.5 A program that resumes a throwaway conversation from the CLI, started inside another session and by a timer: whether the event comes, with
+  what `entrypoint`, and what processes are above the hook (A26, A27). **Before 3.4b.** If it cannot be told from the application, it comes back to
+  the design
 
 ## First delivery: the supervisor that hangs
 
@@ -47,9 +50,8 @@ unless the event carries something attached.
 - [ ] 3.4c `recover --probe`, its result by machine, CLI, application and digest of the hook, read again at `--begin`, each way with the line that decided;
   `unasked` in the timer (R12)
 - [ ] 3.4d `recover --release` (R13)
-- [ ] 3.4e The file with the phrases of A23, which only the hook reads; `project-pause` is not edited; its check against the records, in the probe and
-  once a day in the
-  timer (R11, R12)
+- [ ] 3.4e The file with the phrases of A23, which only the hook reads; `project-pause` is not edited; its check against
+  the records, only of turns that can reach an open session, in the probe and once a day in the timer (R11, R12)
 - [ ] 3.4f The outcome `replaced`; `former` in the transfer by a ticket (R9, P1)
 - [ ] 3.5 Configuration `recovery` with its limits; shipped in `look` (R8)
 - [ ] 3.6 Text of the task `reanimar-supervisoras`, supervision skill, behaviour contracts, help of the command

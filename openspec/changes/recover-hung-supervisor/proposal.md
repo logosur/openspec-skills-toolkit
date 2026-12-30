@@ -28,7 +28,8 @@ Line numbers are those of `235debaa`, under `global/scripts/lib/supervisor/`. F 
 ## Expected behaviour
 
 From a last step at minute 0: usually found between 14 and 24, stopped in the next run of the task (up to 15 minutes later), and at work a few minutes
-afterwards. In the worst case the owner knows at minute 56 that it is not recovered yet, and is told again until he acknowledges it (design D6).
+afterwards. In the worst case the owner knows at minute 56, or 67 if a whole pass of the timer is lost, that it is not recovered yet, and is told
+again until he acknowledges it (design D6).
 Nobody is stopped only for being silent, and a test, merge or deploy in progress is never cut, neither by the recovery nor by the end of a relief. A test past
 the limit of the inventory is a hung one. No expensive conversation is woken without the owner's yes (design D20).
 
@@ -91,10 +92,11 @@ The recovery kills no process; the relief ends only its own unit. No hook, permi
 ## Accepted when
 
 1. A hung supervisor, provoked by somebody who is not the author in a project made for it, gives results again with nobody helping, before
-   minute 60 in the usual case; and in every case the owner knows before 60 if it does not.
+   minute 60 in the usual case; and in every case the owner knows before 60 if it does not, or by 67 if a whole pass of the
+   timer is lost.
 2. The same with a hung session under it: its supervisor, once recovered, solves it first; the same times.
 3. A supervisor with a test, a merge or a deploy that works is not stopped.
-4. A recovery that fails, stays unknown or runs out of budget reaches the owner before minute 60.
+4. A recovery that fails, stays unknown or runs out of budget reaches the owner before minute 60, or by 67 if a whole pass of the timer is lost.
 5. Everything that was running before the stop is accounted for after it.
    No conversation over the threshold of the gate of costs woke without the owner's yes, neither by a message nor by itself. Two exceptions are known and
    declared: a machine so loaded that the hook does not end in 120 seconds, and an automatic text of plain words that nobody had seen before. If it

@@ -240,6 +240,18 @@ The verdict of the sixth review was over a text where the event could name the o
 
 The two notes of the sixth review about a lost or a different origin have no object now: the first is D12.16, the second cannot happen.
 
+## Answer of the author to the seventh review
+
+The count stays at one until the reviewer has read this.
+
+| ID | Status | Where |
+|----|--------|-------|
+| G-35, the check | CORRECTED | the values of `turnOrigin` that count are named, and only turns that can reach an open session: record of the application, after an answer, not `sdk-cli`. Passed over the records of this machine, none is left to void the result. D22, R12, T 3.4e, V-41 |
+| G-35, what delivers `sdk` | FOUND | runs of the CLI without the application, which inherit its `entrypoint` when started inside a session; and once in 30 days, a program that resumed a session of the application. A26, A27 |
+| G-35, as a way | CORRECTED | told by the process, not by a phrase: line 1 of D22; one more way of the probe that any supervisor has. R11, T 0.5, V-39, P-08 |
+| minute 67 | CORRECTED | criteria 1 and 4, D12.1, D12.2, D12.7, R5, V-15, P-04 |
+| D12.16 | LISTED | `READY-TO-APPLY.md`, for his final batch |
+
 ## Pending count
 
 gaps_pending: 1
