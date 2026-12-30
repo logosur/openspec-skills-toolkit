@@ -53,10 +53,19 @@ time and repeated text SHALL NOT be progress. `unknown` SHALL be treated as due 
 ### Requirement: Only a test or build that executes now has the longer limit
 
 Work SHALL have the test limit only while a test runner or a compiler executes in its process tree, or while its cloud run
-is confirmed as working. A name, a label, `--kind` or a wait SHALL NOT give it. The audit SHALL be due after
-`test_review_min` minutes of execution, or after `task_review_min` when that is already `test_overrun_factor` times its
-usual duration, and again every `test_review_min`. A test that shows no new output and uses no CPU for `task_review_min`
-minutes SHALL lose the longer limit.
+is confirmed as working. A name, a label, `--kind` or a wait SHALL NOT give it.
+
+#### Scenario: Named like a test
+
+- **GIVEN** a command called `run_all_tests` that only sleeps
+- **WHEN** its age is 15
+- **THEN** its check is due
+
+### Requirement: A running test or build is audited
+
+The audit SHALL be due after `test_review_min` minutes of execution, or after `task_review_min` when that is already
+`test_overrun_factor` times its usual duration, and again every `test_review_min`. A test that shows no new output and uses
+no CPU for `task_review_min` minutes SHALL lose the longer limit.
 
 #### Scenario: A suite that advances
 
@@ -162,11 +171,15 @@ no live helper nor other running task, or when no work was done in it for `other
 
 ### Requirement: The supervisor audits by total age
 
-The watcher of the supervision SHALL emit `REVIEWLATE` when a check was not done, `IDLEWAIT` when a session ended its turn
-and all its live work is queued or waiting since minute `task_idle_signal_min`, with who holds the slot and since when, and
-`TASKOVERDUE` when there is neither progress nor a decision in force at `task_supervisor_after_min`, or at
-`task_max_age_min` whatever was answered. Each SHALL be repeated every `task_signal_repeat_min` minutes until an action
-is recorded with `supervisor-lock task-action` and verified, or the task ends. One task SHALL give one alert per step.
+The watcher of the supervision SHALL emit `REVIEWLATE` when a check was not done, `IDLEWAIT` when from
+`task_idle_signal_min` on a session only waits, with who holds the slot and since when, and `TASKOVERDUE` when there is
+neither progress nor a decision in force at `task_supervisor_after_min`, or at `task_max_age_min` whatever was answered.
+
+#### Scenario: One step, one alert
+
+- **GIVEN** a task that several of these rules reach at the same minute
+- **WHEN** the watcher polls
+- **THEN** the supervisor gets one line for it, and not another for `task_signal_repeat_min` minutes
 
 #### Scenario: The child never checks
 
@@ -192,6 +205,11 @@ is recorded with `supervisor-lock task-action` and verified, or the task ends. O
 - **WHEN** it is told
 - **THEN** the line says that the queue is broken, and does not offer to wait
 
+### Requirement: The supervisor answers with an action
+
+A signal SHALL be repeated until an action is recorded with `supervisor-lock task-action` and verified, or the task ends,
+and the Stop hook SHALL hold the turn of a supervisor that owes one, a bounded number of times.
+
 #### Scenario: A turn that ends with an answer owed
 
 - **GIVEN** a supervisor with a signal without action
@@ -202,9 +220,13 @@ is recorded with `supervisor-lock task-action` and verified, or the task ends. O
 
 The machine's watchdog SHALL look at the background work of every live session. When the supervisor's step is
 `owner_notice_after_min` minutes old, the task does not advance and no action is in force, it SHALL send one desktop notice
-in plain Spanish with the project, the title of the session, what is running and since when; once per task and renewal and
-at most three per pass. It SHALL NOT send any for a paused project, a fallback episode, a session the owner drives or a
-standby machine, and SHALL NOT fail the watchdog.
+in plain Spanish with the project, the title of the session, what is running and since when; once per task and renewal.
+
+#### Scenario: Nothing to interrupt for
+
+- **GIVEN** a paused project, a fallback episode, a session the owner drives, a standby machine, or an error in the look
+- **WHEN** the timer runs
+- **THEN** no notice is sent and the rest of the watchdog runs; and never more than three notices in one pass
 
 #### Scenario: The supervisor is dead
 

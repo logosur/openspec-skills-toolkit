@@ -2,11 +2,10 @@
 
 ### Requirement: The session that launched a task reviews it
 
-Each live helper or background command that is not really running a test or a build SHALL become due for review
-`task_review_min` minutes after its goal was first asked for, whether or not it advanced, and again as
-`bounded-background-work` says; a running test or build is audited there too, later. No review restarts its age. The session that launched it
-SHALL be told, with one text for every task due at once: time alive, minutes in waits, newest progress, what it does now,
-and hints of a loop or a dead task. `0` SHALL turn it off.
+Each live helper or background command that does not run a test or a build SHALL become due for review `task_review_min`
+minutes after its goal was first asked for, whether or not it advanced; `bounded-background-work` sets the later reviews
+and the audit of a running test. The session that launched it SHALL be told, with one text for every task due: time alive,
+minutes in waits, newest progress, what it does now, and hints of a loop or a dead task. `0` SHALL turn it off.
 
 #### Scenario: Helper that chains waits
 
