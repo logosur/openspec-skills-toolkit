@@ -1,6 +1,6 @@
 # VERIFY — supervision-structure
 
-> **Date:** 2026-12-30. Written before the code of tasks 1.2 to 7. A row is `pending` until its proof has been run.
+> **Date:** 2026-12-30. Written before the code of tasks 1.2 and 3 to 5. A row is `pending` until its proof has been run.
 
 ## Acceptance criteria
 
@@ -25,24 +25,24 @@
 | V-03 | An observer never acts; each state file has a single writer | structure: a signal, a lock write, a look; a second path, an only path | 1.2 | pending |
 | V-04 | An exception that no longer applies fails | structure | 1.1 | done, same run |
 | V-05 | Recording never accepts worse by itself | structure | 1.1 | done, same run |
-| V-06 | A detector that fails never silences the others | contract: each row of the table made to raise, one at a time; one session among two; one condition among two; `SystemExit` | 4.3 | pending |
-| V-07 | A failure is written down and becomes a signal | contract: line, log, guard, re-arm, five sessions, nothing optional installed, no log; questions queue that raises, in `ASKDUE` and `ANSWERED` | 4.3 | pending |
-| V-08 | A failed census invents no change | contract: at the start, in the middle | 4.3 | pending |
-| V-09 | Every signal has one detector | contract: table against the list | 4.3 | pending |
-| V-10 | Told means printed | contract: closed output for a detector, a reserve run and `wait-closer`, with exit code and journal; working output; a line the gate would hold | 4.4 | pending |
-| V-11 | An observation is not an announcement | contract: questions session, quiet project, thread | 4.4 | pending |
-| V-12 | What was not printed is not told | contract: made-up detector on guard | 4.4 | pending |
-| V-13 | A memory that cannot be written does not cause a loop | contract: the whole folder read-only, timeout over and under the delay, `CUT`; failure after printing | 4.4 | pending |
-| V-14 | What already holds is announced | contract: each of the five; another supervisor | 5 | pending |
-| V-15 | Not told on every re-arm | contract: three re-arms, 121 minutes, new episode, mode lost again, record without time, hold | 5 | pending |
-| V-16 | Repetitions share one wake | contract: three conditions told at different minutes, six hours | 5 | pending |
-| V-17 | The watcher never writes the sign of life | contract: the bytes of the lock; a watcher of somebody else | 3 | pending |
-| V-18 | The post is held while either was heard | contract: at rest, former supervisor, no record, change of account | 3 | pending |
-| V-19 | A live watcher does not hide a supervisor that stopped | contract: cut by an error, at rest, watcher dead; in both checks | 3 | pending |
-| V-20 | The fixes cannot be undone unnoticed | undoings by hand (guard, save before printing, muting, sign of life), each with the test that turned red | 6 | pending |
-| V-21 | Nothing earlier breaks | pins, self-test, `skill-lint`, `behavior_check`, `validate-toolkit`, `privacy-check` | 2 to 7 | pending |
-| V-22 | The complete suite | cloud | 8 | pending |
-| V-23 | It works in a real supervision | live | 9 | pending |
+| V-06 | A detector that fails never silences the others | contract: each row of the table made to raise, one at a time; one session among two; one condition among two; `SystemExit` | 3.3 | pending |
+| V-07 | A failure is written down and becomes a signal | contract: line, log, guard, re-arm, five sessions, nothing optional installed, no log; questions queue that raises, in `ASKDUE` and `ANSWERED`; machine queue that raises, with `ALLIDLE` | 3.3 | pending |
+| V-08 | A failed census invents no change | contract: at the start, in the middle | 3.3 | pending |
+| V-09 | Every signal has one detector | contract: table against the list | 3.3 | pending |
+| V-10 | Told means printed | contract: closed output for a detector, a reserve run and `wait-closer`, with exit code and journal; working output; a line the gate would hold | 3.4 | pending |
+| V-11 | An observation is not an announcement | contract: questions session, quiet project, thread | 3.4 | pending |
+| V-12 | What was not printed is not told | contract: made-up detector on guard | 3.4 | pending |
+| V-13 | A memory that cannot be written does not cause a loop | contract: the whole folder read-only, timeout over and under the delay, `CUT`; failure after printing | 3.4 | pending |
+| V-14 | What already holds is announced | contract: each of the five; another supervisor | 4 | pending |
+| V-15 | Not told on every re-arm | contract: three re-arms, 121 minutes, new episode, mode lost again, record without time, hold beside a due one, hold for days | 4 | pending |
+| V-16 | Repetitions share one wake | contract: three conditions told at different minutes, six hours | 4 | pending |
+| V-17 | The watcher never writes the sign of life | contract: the bytes of the lock; a watcher of somebody else; a pause | 8 | pending |
+| V-18 | The post is held while either was heard | contract: at rest, former supervisor, no record; change of account, with a questions session after 30 hours on guard | 8 | pending |
+| V-19 | A live watcher does not hide a supervisor that stopped | contract: cut by an error, waiting for a person, at rest, watcher heard ten minutes ago, watcher dead; in both checks | 8 | pending |
+| V-20 | The fixes cannot be undone unnoticed | undoings by hand (guard, save before printing, muting, sign of life), each with the test that turned red | 5 | pending |
+| V-21 | Nothing earlier breaks | pins, self-test, `skill-lint`, `behavior_check`, `validate-toolkit`, `privacy-check` | 2 to 5 | pending |
+| V-22 | The complete suite | cloud | 6 | pending |
+| V-23 | It works in a real supervision | live | 7 | pending |
 
 ## Expected and observed
 

@@ -2,7 +2,7 @@
 
 > **Date:** 2026-12-30
 > **Mode:** A, before the implementation, by a reviewer who did not write the change
-> **Real status:** hydrated; second look of the reviewer pending
+> **Real status:** hydrated. The second look closed 18 of 20 rows, reopened 2 and found 13; the author closed those 15 afterwards, and nobody independent has read that
 
 Paths without a folder are under `global/scripts/lib/supervisor/`. `watch.py` is the same as at `235debaa` (`git diff
 --stat` is empty), so the line numbers below and those of the proposal count the same lines.
@@ -21,6 +21,10 @@ belong to it and whether what is left out is said openly.
 | **3** | Guard, pause, fallback hold, other readers of `announced/`, optional pieces absent | G-06, G-15, G-19; pause and fallback hold need no new rule (see Useful casuistics) |
 | **4** | Main specs, active changes, the structure check run against the planned modules, the request | G-07, G-09, G-13, G-14, G-17, G-18, G-20 |
 | **5** | Stop check | nothing new that is FACT; the rest is INFERENCE |
+
+Second look, after the hydration and the change of scope. The text of each of the 20 rows was read again in the specs and the
+design, without trusting its mark, and the new parts (D2, D5, D8, D9, the two rules of the check, the declaration, the MODIFIED
+requirements) were compared with the code and the main specs. Result: G-10 and G-13 go back to PENDING; G-27 to G-41 are new.
 
 ## Consolidated matrix
 
@@ -54,6 +58,21 @@ Legend: **PENDING** (FACT, not in the spec yet) | **HYDRATED** | **ALREADY** | *
 | G-24 | — | The seven deliberate violations as tests, and an exception that no longer applies fails. | `scripts/toolkit/tests/test_structure_check.py`; `scripts/catalog/structure.py`, `differences`. | ALREADY | — |
 | G-25 | — | Reuse: search with places and reasons for each common piece; nothing copied from outside. | `design.md:89-102` against "Review of the spec" of `docs/openspec/reuse.md`. | ALREADY | — |
 | G-26 | — | The change says openly that it does not make the whole system SOLID, and lists its sources with what each changed. | `proposal.md`, Excluded; `design.md:104-112`. | ALREADY | — |
+| G-27 | must | There is one watcher record per project, not per watcher. Two watchers of one project overwrite each other each minute. While the record names the other session, the post is judged by the old `heartbeat` alone: a supervisor at rest looks stale and "idle without a watcher". | Design D8, `watching/<key>.json`; `specs/supervisor-sign-of-life/spec.md:6-7` ("a file that only it writes"). A watcher left by a former supervisor is a known case: comment at `watch.py:808`. Today `beat_owner` writes only when the owner matches: `lock.py:727`. | HYDRATED | supervisor-sign-of-life |
+| G-28 | must | The watcher also writes the lock when it adopts a reports session. "SHALL NOT write the supervisor lock" is false after this change, D9 counts three places that act and there are four, and no task covers it. | `watch.py:746` calls `reports.adopt_one`, which calls `store.write`: `reports.py:430-435`. The active change `status-report-session` orders that adoption to the watcher: its `specs/supervisor-status-reports/spec.md:113`. | HYDRATED | supervisor-sign-of-life; D9 |
+| G-29 | must | A change of account loses the questions session of a supervisor on guard. The watcher used to renew the `heartbeat`; now it stays still, and after 24 hours that session is out of the list. D8 speaks only of "sessions to resume". If both times are used instead, the main requirement is contradicted and has no MODIFIED. | `account-switch`: `mailbox_ids`, `lock_roles` and `lock_scopes` all use `beat_within`, which reads the `heartbeat`. "A heartbeat at most 24 hours old": `openspec/specs/account-switch-questions-resume/spec.md:14`, `59`, `64`. | HYDRATED | supervisor-sign-of-life; MODIFIED in account-switch-questions-resume |
+| G-30 | should | "An observer never acts" cannot be checked as written. No text says which modules observe. The list of acting calls leaves out the attempt of `APIERR`, although D9 says that it stays in the baseline. Acting through another module is not seen. | Design D9; `specs/supervision-code-structure/spec.md:47`. Attempt: `revival.py:732-762` writes `revive.json`, called at `watch.py:840-848`. Through others: `reports.py:435` from `watch.py:746`; admission at `rc.py:562`. | HYDRATED | An observer never acts |
+| G-31 | should | "Whoever cannot name a file cannot write it" is false, so counting who builds the path misses real writers. "Every module past the first" gives no order, so the baseline could name the owner and not the intruder. Paths with a variable name have no rule, and scripts outside the package are not looked at. | `recycle_apply.py:46` writes `recycle.marker_path(sid)`, a path of another module. Variable names: `cloud.py:336`, `questions_wake.py:62`. Scripts that build paths of the state: `account-switch:575-578`, `project-pause:676`. | HYDRATED | Each state file has a single writer |
+| G-32 | should | The list of readers in D8 is not complete, though the risks say that every reader is there. With a `heartbeat` that stands still, a second death with no command in between is the same incident and its attempts are not reset, and the texts give the time of the last command as the time of the death. | Incident key: `revival.py:789`, `1158-1159`, `1203-1205`. Texts and times: `revival.py:143`, `222-223`, `1174`, `1219`, `1256`; `watchdog.py:197`, `200`. Also `hook.py:244` and the functions of G-29. | HYDRATED | D8 |
+| G-33 | should | The requirement says 5 minutes and its scenario says "longer ago than the limit", which is 45. What happens in minute 10 is not decided. The 5 minutes are also a new threshold, which the proposal excludes. A supervisor waiting for a person is hidden today, and the text does not say whether it stays so. | `specs/supervisor-sign-of-life/spec.md:39-41` against `53-56`; `revival.py:38` and `cli.py:209` (2700 seconds); `proposal.md:73`; `watchdog.py:36-38`. | HYDRATED | A live watcher does not hide a supervisor that stopped |
+| G-34 | should | Two sentences on a held session contradict each other: "told once per episode and not repeated", and a repetition prints "every other condition that still holds". Its mark also expires 48 hours after it was told, so a hold renewed for longer is told again. | `specs/watcher-standing-conditions/spec.md:28-29` against `62-64`; design D5 ("does not start a repetition"); `cloud.py:341`; a hold is at most 12 hours but can be renewed: `closable.py:16`, `227`. | HYDRATED | Repetitions share one wake |
+| G-35 | should | When the check of the queue fails, `ALLIDLE` would disappear. A main requirement orders the opposite, and it has no MODIFIED. | "Treated as not queued and `ALLIDLE` follows its normal rule": `openspec/specs/supervisor-wake-economy/spec.md:82-84`. The handler (`watch.py:576`) is in E7 as a swallowed failure, and `specs/watcher-detector-isolation/spec.md:33` drops the lines of a detector that fails. | HYDRATED | A failure is written down… |
+| G-36 | low | Two of the lines of E11 are wrong. The fact is true. | `proposal.md:27` cites `revival.py:178` and `192`; the checks of age are at `185` and `196`. | HYDRATED | proposal, table |
+| G-37 | low | Work with no task. Texts that become false; the correction of `supervisor-subprojects` that D8 promises; and where the two paths of the reserve mode go when `wake_next` stops importing `watch`. | `vigilancia.md:17`, `226`; `arranque.md:81-82`; help of `cli.py:183`; `openspec/changes/supervisor-subprojects/specs/subproject-locks/spec.md:38`; `wake_next.py:36`, `48`. None is in `tasks.md`. | HYDRATED | tasks |
+| G-38 | low | The record is not renewed while the watcher holds for a pause or an episode of the reserve mode, although D8 says "every `--beat-every` seconds". Today the `heartbeat` has the same gap. | `watch.py:863-866`: the hold comes before the beat; `hold_while_fallback` (`275-320`) and `hold_while_paused` (`101-102`) do not beat. | HYDRATED | supervisor-sign-of-life |
+| G-39 | low | "At most one wake every 120 minutes, however many" is not true of `IDLE` and `MODE`, which have their own 48 hours. | `specs/watcher-standing-conditions/spec.md:63-64` against the table of design D5. | HYDRATED | Repetitions share one wake |
+| G-40 | — | The declaration of the outside repository meets section 4 of `docs/openspec/reuse.md`. | The commit of the clone is the declared one, `65a985b3`; its licence is Apache 2.0 and it has no NOTICE file; the pattern is in its `docs/architecture.md:270-276`, and the lines cited of `reaper.go` say what the table says. | ALREADY | — |
+| G-41 | — | What D2 says about leaving the import cycle is true. | The planned imports simulated on the real graph: 378 entries today, 337 without `lint -> watch` and `wake_next -> watch`, with `watch` out. The new modules add none, as long as `told` does not import `closable` for its 48 hours. | ALREADY | — |
 
 ## Proposed fix of each gap
 
@@ -84,6 +103,28 @@ Legend: **PENDING** (FACT, not in the spec yet) | **HYDRATED** | **ALREADY** | *
 - **G-18:** a scenario and a row for (a); (b) and (c) in the exclusions, with who will do them.
 - **G-19:** the `cierre-ok` line marks the plain one too; scenario off guard and then on guard.
 - **G-20:** a fixed episode for "no recorded activity".
+- **G-10, what is missing:** D4 says that nothing can take the attempt back, but the file is the package's own
+  (`revival.py:732-762`). Defer it with `told.after`, or name it in the requirement with its real reason.
+- **G-13, what is missing:** a pattern in the check for marks of "told" outside `announced/`, or say openly that it does not
+  see them. The scenario "A state file with one owner" accepts such a file today.
+- **G-27:** write the record only while the lock names that session, or one file per project and session. Scenario: two
+  watchers of one project.
+- **G-28:** name the adoption as the one exception, never touching the `heartbeat`, and put it in the baseline; or take it out
+  of the watcher, with its delta in `status-report-session`.
+- **G-29:** the newest of both times in the three functions, and a MODIFIED requirement with its scenario.
+- **G-30:** write the list of observing modules in the spec; add the attempt to the acting calls; count calls to functions of
+  other modules that act, or state the limit.
+- **G-31:** declare the owner of each state file; count writes over a path of another module; say that two paths are the same
+  file by folder and suffix; say that scripts outside the package are not covered.
+- **G-32:** add the rows to D8, and use the newest of both times for "since" and for the incident.
+- **G-33:** one figure in requirement and scenario, declared in the proposal; scenarios for minute 10 and for a supervisor
+  that waits for a person.
+- **G-34:** say that held sessions do not join a repetition, and keep the mark while the hold lasts.
+- **G-35:** report the failure of the check and keep the normal rule for `ALLIDLE`. Scenario with the queue unreadable.
+- **G-36:** correct the two lines.
+- **G-37:** one task for the texts, one for the other change, and the new home of the two paths in D2 and 4.1.
+- **G-38:** renew the record in both holds, or say that it is not renewed there.
+- **G-39:** limit the sentence to the conditions of the 120 minutes.
 
 ## Useful casuistics (documentation, not always new REQ)
 
@@ -104,10 +145,10 @@ Legend: **PENDING** (FACT, not in the spec yet) | **HYDRATED** | **ALREADY** | *
 | Metric | Count |
 |--------|------:|
 | FACT pending hydrate (`/mejora-tarea`) | 0 |
-| HYDRATED (spec OK; `/aplica-tarea` only) | 20 |
-| Non-blocking (INFERENCE / REJECTED / ALREADY / UNKNOWN) | 6 |
+| HYDRATED (spec OK; `/aplica-tarea` only) | 18 |
+| Non-blocking (INFERENCE / REJECTED / ALREADY / UNKNOWN) | 8 |
 
-By severity: must 9, should 9, low 2.
+Pending by severity: must 3, should 8, low 4. All the FACT rows: must 12, should 15, low 6.
 
 Gaps pending (mejora + apply): 0
 
@@ -118,6 +159,10 @@ Gaps pending (mejora + apply): 0
   imports of G-09 and the handlers of G-13 were run through the functions of the check, without writing anything.
 - **Not verified:** no test suite was run and no watcher was started. G-02, G-03 and G-04 are read from the code, not
   reproduced. The outside tools of the reuse table and the SOLID sources were not opened.
+- **Second look, verified:** all 20 rows were compared with the text of the specs and the design; the lines cited in G-27 to
+  G-39 were read in the code; G-41 is a simulation over the real graph, without writing in the repository.
+- **Second look, not verified:** G-27, G-29, G-32 and G-34 are read from the code, not reproduced. No suite was run and no
+  watcher was started.
 
 ## Proposed spec deltas
 
@@ -125,4 +170,5 @@ Gaps pending (mejora + apply): 0
 - G-05 → "An observation is not an announcement"
 - G-06, G-07, G-17 → MODIFIED in `watch-duty-coverage`, `developer-question-batches`, `questions-session-top-level` and
   `supervisor-wake-economy`
+- G-29 → MODIFIED in `account-switch-questions-resume`; G-35 → a scenario, or MODIFIED in `supervisor-wake-economy`
 - The rest change requirements that this change already has.

@@ -42,7 +42,9 @@ developer present, who may be woken. `told.py` exists from this change. The othe
 
 `Store` moves to `lock_store.py`, which imports only `util`, and the list of signals to `signals.py`, which imports nothing.
 Then `told.py` and `detectors.py` are outside every cycle, and `watch.py` leaves the one it is in, because only the list of
-signals and two paths of the reserve mode were pulling it. `lock.Store` and `watch.SIGNALS` stay as names.
+signals and two paths of the reserve mode were pulling it; those two paths move to `told.py`, because what they name is the
+memory of what was told about a reserve episode. `told.py` must not import `closable`, or it joins the cycle. `lock.Store`,
+`watch.SIGNALS`, `watch.fallback_root` and `watch.fallback_watch_path` stay as names.
 
 ### D3. The runner owns the guarantees
 `detectors.Round` is one poll. `run(name, detect)` keeps the detector's lines or, if it raises, writes the traceback and
@@ -70,8 +72,14 @@ marks. In the same second both could tell the same line: accepted, because losin
 A flush that succeeds proves the line left the process, not that anybody read it. No stronger proof exists at this end. One
 that fails ends the wait with exit code 1; the journal keeps only what left.
 
-Three things are not deferred, and the specification names them. A grant of the wake budget, an approval and an attempt of
-`APIERR` are spent by asking for them: the program that answers has no way to take one back. A closed output costs one.
+Three things are not deferred, and the specification names them. A grant of the wake budget and an approval are spent by
+asking for them: the program that answers has no way to take one back. An attempt of `APIERR` is counted to know whether the
+limit was reached, and with it whether there is a line. A closed output costs one of each; the mark of the error that was
+told does wait for the line, so the next watcher tries again.
+
+`ALLIDLE` asks whether a job of the project is queued, and a main requirement says that a failed answer counts as "not
+queued". So a detector can also report the failure of a secondary question (`round.failed(error)`) and go on: its line comes
+out, and so does `WATCHFAIL`.
 
 **Printed is not taken.** A line can come out and its supervisor be cut or die before acting on it. A later change can tell it
 again, and this one leaves the place ready: the journal of wakes keeps, by owner and time, exactly the lines that left, so the
@@ -96,7 +104,9 @@ A record without a time takes the time of its file, as today; no record at all i
 
 **One clock.** A condition never told is due. If one that repeats at 120 minutes is due again, all of them that still hold
 are printed and stamped together. So N unchanged conditions cost one wake every 120 minutes, not N. `WATCHFAIL` is in the
-same group. A session under a `hold` is told once and does not start a repetition: somebody already decided to leave it.
+same group. A session under a `hold` is told once per episode; it neither starts a repetition nor joins one: somebody
+already decided to leave it. A mark is dropped after 48 hours only if its condition no longer holds, so a hold that is
+renewed does not bring it back.
 
 `IDLE` says that a session ended a turn, which is no fault, and `MODE` can be the developer's choice; 48 hours is how long
 the memory lasts. The table is one constant in `conditions.py`, not a key of the configuration: `queued_reannounce_min`
@@ -121,7 +131,7 @@ is read without its lock, and the list of finished sessions is returned even if 
 ### D8. Who proves what
 | Question | Fact | Writer |
 |---|---|---|
-| Is a watcher running? | `watching/<key>.json`: session and time | the watcher, every `--beat-every` seconds |
+| Is a watcher running? | `watching/<key>.json`: session and time | the watcher of the session that the lock names, every `--beat-every` seconds, also while it holds for a pause or a reserve episode |
 | Is the post held? | the newest of that time, if it names the owner, and the `heartbeat` | nobody: `lock.held_age` computes it |
 | Does the supervisor work? | the `heartbeat`, then its transcript | commands that the supervisor runs |
 
@@ -131,24 +141,39 @@ rewrite the state that a command may be changing.
 | Reader | Asks | Uses |
 |---|---|---|
 | `lock.is_stale`, `lock_still_supervises` and all that call them | is the post held? | `held_age` |
-| `account-switch`, sessions to resume | is it a live supervision? | the newest of both |
+| `account-switch`: sessions to resume, and `mailbox_ids`, `lock_roles`, `lock_scopes` | is it a live supervision? | the newest of both |
+| `revival`, key of an incident and "dead since" / "quiet since"; `watchdog`, the same texts; `hook`, minutes without a sign | since when? | the newest of both, so that a second death is another incident |
 | `revival.dead_supervisors`, `watchdog` DEAD | no process, and since when | `held_age`, as grace |
-| `revival.stalled_supervisors`, `watchdog` STALE | does it work? | `heartbeat`, transcript; "idle" and "unknown" do not count while a watcher was heard within 5 minutes |
+| `revival.stalled_supervisors`, `watchdog` STALE | does it work? | `heartbeat`, transcript; "idle" and "unknown" do not count while a watcher was heard within the limit that check already has (45 minutes) |
 | `reports`, `status` | shown to people | `heartbeat` |
+
+One write of the lock stays in the watcher: adopting a session of reports, which the change `status-report-session` orders.
+It never touches the `heartbeat`, and it is an entry of the baseline.
+
+This part is written and not started: the four steps before it do not need it.
 
 `beat_owner` goes away; `test_beat_owner_uses_the_scoped_project_key` keeps its question (each scope writes its own) over the
 new file. The change `supervisor-subprojects` names that function in its text, which is corrected here. The change on the
 inventory had planned a field in the lock for the same purpose; it reads `watching.heard` instead.
 
 ### D9. An observer never acts
-The pattern comes from outside (see the declaration). Here the watcher does act in three places: it asks for wakes and
-approvals (`FALLBACK_END`, `RCOFF`), counts an attempt (`APIERR`), and wrote the sign of life. The last one goes away; the
-others stay in the baseline by name and cannot grow. What counts as acting is a short list of calls: a signal other than 0,
-a write of a lock, a notice to a person, an admission that is not a peek. The list of observing modules is written in the check.
+The pattern comes from outside (see the declaration). Here the watcher does act in four places: it asks for wakes and
+approvals (`FALLBACK_END`, `RCOFF`), counts an attempt (`APIERR`), adopts a session of reports, and writes the sign of life.
+They stay in the baseline by name and cannot grow; the last one goes away with D8. What counts as acting is a list of calls:
+a signal other than 0, a write of a lock, a notice to a person, an admission that is not a peek, `record_apierr_wake`,
+`adopt_one` and `beat_owner`.
 
-"One writer" is measured by who can build the path of a file: whoever cannot name it cannot write it. A lock is written
-through `Store`, so there the call itself is counted. Two processes of the same module can still write the same file; that is
-what the lock of the folder is for.
+The observing modules are `watch`, `conditions`, `detectors`, `census`, `transcripts`, `human_turns`, `machine_queue`, `cloud`,
+`interrupted`, `verdicts`, `closable`, `questions_wake`, `askdue`, `backlog`, `waits`, `stalls`, `reviews`, `unshown`, `actions`, `rc`
+and `recycle`. **Limit:** the check reads calls by name; acting through a function of another module that is not in the
+list is not seen, and a reviewer has to look for it.
+
+"One writer" is measured by who builds the path of a file. Two paths are the same file when they have the same first name
+under the state folder, which is how the state is divided. When more than one module builds it, each of them is an entry, so
+no order decides who is the owner. A lock is written through `Store`, so there the call itself is counted. **Limits:** a
+module that writes a path another one hands to it, a path whose first name is a variable, and commands outside the
+package are not seen. Nor is a new store of "what was told" with a name of its own: the check knows today's names. Two
+processes of one module can still write the same file; that is what the lock of the folder is for.
 
 ## Reuse
 

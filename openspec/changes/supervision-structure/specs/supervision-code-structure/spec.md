@@ -44,9 +44,9 @@ other names their body uses), and questions answered outside their one home.
 - **THEN** it includes the tests of this check
 
 ### Requirement: An observer never acts
-The modules that find out what is happening SHALL be named in the check. In them, stopping a process, writing a lock,
-notifying a person and spending a wake or an approval SHALL each count as an entry of the baseline; a new one SHALL fail.
-Looking (signal 0, a peek at an approval) does not count.
+The modules that find out what is happening SHALL be named in one list of the check. In them, each call that stops a
+process, writes a lock, notifies a person, or spends a wake, an approval or an attempt SHALL be an entry of the baseline; a
+new one SHALL fail. Looking (signal 0, a peek at an approval) does not count.
 
 #### Scenario: An observer that stops a process
 - **GIVEN** an observing module that gains a call that sends a signal other than 0
@@ -65,8 +65,8 @@ Looking (signal 0, a peek at an approval) does not count.
 
 ### Requirement: Each state file has a single writer
 The path of each file of the supervision state SHALL be built in one module, so that the others go through it, and only the
-module of the locks SHALL write a lock. Every module past the first that builds the path of the same file, and every write
-of a lock elsewhere, SHALL be an entry of the baseline; a new one SHALL fail.
+module of the locks SHALL write a lock. When several modules build a path under the same first name of the state folder, each
+of them SHALL be an entry of the baseline, and so SHALL every write of a lock elsewhere; a new one SHALL fail.
 
 #### Scenario: A second module that knows the path
 - **GIVEN** a state file whose path one module builds

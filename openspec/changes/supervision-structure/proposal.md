@@ -24,8 +24,13 @@ Line numbers are those of `235debaa`, under `global/scripts/lib/supervisor/`. F 
 | E8 | F | `actions`, `rc` and `recycle` log their own failure and answer "nothing to say" | `actions.py:194-196` and the same shape in the other two |
 | E9 | F | 59 of the 79 modules form one import cycle; no test measures it | `scripts/structure-baseline.json` |
 | E10 | F | The supervisor re-arms after every turn, so E1 hides whatever began during that turn | `watch.py:909-914` (the comment that made `NOWAKE` an exception) |
-| E11 | F | The watcher renews the `heartbeat` of the lock every minute, so the checks of stopped supervisors, which begin with its age, never look at one whose watcher is running | `watch.py:865-867`; `lock.py:722`; `revival.py:178`, `192`; `watchdog.py:165-169` |
+| E11 | F | The watcher renews the `heartbeat` of the lock every minute, so the checks of stopped supervisors, which begin with its age, never look at one whose watcher is running | `watch.py:865-867`; `lock.py:722`; `revival.py:185`, `196`; `watchdog.py:165-169` |
 | E12 | UNKNOWN | How many past losses each fault caused | not needed for the decision |
+
+## Order
+
+First the check, the pins, the isolation of the detectors and what already holds at the start: other changes need them. The
+sign of life is specified here and comes afterwards.
 
 ## Expected behaviour
 
@@ -44,7 +49,8 @@ One specification for each job:
 - `watcher-standing-conditions`: what is announced when it already holds, and how often it repeats.
 - `supervisor-sign-of-life`: who proves that a supervisor lives, that its post is held and that it works.
 
-Two rules of `developer-question-batches` and `questions-session-top-level` that ordered silence on a failed read change.
+Two rules of `developer-question-batches` and `questions-session-top-level` that ordered silence on a failed read change, and
+one of `account-switch-questions-resume` that looked only at the `heartbeat`.
 
 ## Scope
 

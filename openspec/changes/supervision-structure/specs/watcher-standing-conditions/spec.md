@@ -26,7 +26,7 @@ supervisor SHALL NOT count as told to the one that replaces it.
 An episode SHALL be identified by what the machine recorded (the record a dialog stands on, the last activity, the mode),
 never by a figure rebuilt from the clock; a session without any recorded activity SHALL have one fixed episode. While it
 lasts, it SHALL be told again after 120 minutes, and `IDLE` and `MODE` only after 48 hours. A session under a hold SHALL be
-told once per episode and not repeated.
+told once per episode and SHALL NOT be repeated, by itself or with others, however long the hold lasts.
 
 #### Scenario: Re-armed without any change
 - **GIVEN** the five conditions, already told
@@ -54,14 +54,19 @@ told once per episode and not repeated.
 - **THEN** it is not printed again
 
 #### Scenario: Under a hold
-- **GIVEN** a session under a hold whose `HANDOFF` was told 121 minutes ago
+- **GIVEN** a session under a hold whose `HANDOFF` was told 121 minutes ago, and another one whose `HANDOFF` is due again
+- **WHEN** the watcher polls
+- **THEN** only the other one is printed
+
+#### Scenario: Under a hold for days
+- **GIVEN** a session whose `HANDOFF` was told 49 hours ago and still holds, under a renewed hold
 - **WHEN** the watcher polls
 - **THEN** it is not printed
 
 ### Requirement: Repetitions share one wake
 When the repetition of one condition is due, the watcher SHALL print with it every other condition of the same supervisor
-that repeats at 120 minutes and still holds, and SHALL count all of them from then. So unchanged conditions SHALL cause at
-most one wake every 120 minutes, however many there are.
+that repeats at 120 minutes, still holds and is not under a hold, and SHALL count all of them from then. So unchanged
+conditions of that group SHALL cause at most one wake every 120 minutes, however many there are.
 
 #### Scenario: Told at different minutes
 - **GIVEN** three conditions that nobody fixes, told at minutes 0, 40 and 80

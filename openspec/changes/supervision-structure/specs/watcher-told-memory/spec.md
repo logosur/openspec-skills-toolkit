@@ -29,8 +29,9 @@ a wait before its first poll.
 
 ### Requirement: What may be saved without a line is named
 Nothing SHALL be saved or spent when its line does not come out, except: the reviews of background work, which another
-change rewrites; a line of the reserve mode that the prompt gate would hold; and a wake or an approval already spent by
-the program that grants it, which cannot be given back.
+change rewrites; a line of the reserve mode that the prompt gate would hold; a wake or an approval already spent by
+the program that grants it, which cannot be given back; and the attempt of `APIERR`, because counting it is what decides
+whether there is a line.
 
 #### Scenario: A line that the gate would hold
 - **GIVEN** a finished reserve run whose line the prompt gate would hold for this supervisor

@@ -53,6 +53,11 @@ a failure and SHALL be silent. Writing the failure down SHALL never fail itself:
 - **WHEN** the watcher polls
 - **THEN** one `WATCHFAIL` line is printed
 
+#### Scenario: A secondary question that fails
+- **GIVEN** a quiet project past its threshold and a machine queue whose answer raises
+- **WHEN** the watcher polls
+- **THEN** it prints `ALLIDLE`, as when nothing is queued, and `WATCHFAIL` for that question
+
 ### Requirement: A failed census invents no change
 While the list of sessions cannot be read, the watcher SHALL report the failure, SHALL keep the detectors that do not need
 it working, and SHALL report no session as new, gone or changed. Comparison SHALL resume against the last good list.
