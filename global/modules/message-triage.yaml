@@ -17,6 +17,9 @@ files:
   - {src: global/scripts/message-triage, dest: scripts/message-triage, mode: "0755"}
   - {src: global/scripts/lib/message_triage/, dest: scripts/lib/message_triage/}
 config: [message-triage]
+on_removal:
+  delete: [state/message-triage, state/message-triage-switch.json]
+  forget: {message-triage: [enabled, mode]}
 hooks:
   - global/settings/hooks.message-triage.json
 notes:

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from . import config as config_mod
@@ -33,11 +33,12 @@ class Desired:
 
 @dataclass
 class Action:
-    kind: str             # create | update | chmod | unchanged | remove | keep-edited
+    kind: str             # create | update | chmod | unchanged | remove | keep-edited | purge | forget
     dest: str
     desired: Desired | None = None
     backup: bool = False
     edited: bool = False  # update of a file the toolkit wrote and someone changed since: install refuses by default
+    keys: tuple = ()      # forget: the keys to take out of the override file at `dest`
 
 
 @dataclass
@@ -54,6 +55,7 @@ class Plan:
     settings_changes: list[settings_layer.Change] = field(default_factory=list)   # non-hook keys of settings.json
     warnings: list[str] = field(default_factory=list)
     hook_result: dict = field(default_factory=dict)   # settings_merge.reconcile: add, retarget, drop, dedupe, warn
+    on_removal: dict = field(default_factory=dict)    # module -> what leaves with it, kept in the manifest
 
     def hooks_changed(self) -> int:
         r = self.hook_result
@@ -70,7 +72,7 @@ class Plan:
         return out
 
     def changes(self) -> bool:
-        return any(a.kind in ('create', 'update', 'chmod', 'remove') for a in self.actions) or bool(self.hooks_to_add) or bool(self.hooks_changed()) or bool(self.settings_changes)
+        return any(a.kind in ('create', 'update', 'chmod', 'remove', 'purge', 'forget') for a in self.actions) or bool(self.hooks_to_add) or bool(self.hooks_changed()) or bool(self.settings_changes)
 
     def edited(self) -> list[str]:
         return [a.dest for a in self.actions if a.edited]
@@ -147,9 +149,30 @@ def hook_records(mods: list[Module], ov: Override, target: Path) -> list[dict]:
     return records
 
 
+def _leaving(target: Path, previous: dict, mods: list[Module], ov: Override) -> tuple[Override, list[Action]]:
+    """What leaves with the modules that were installed and no longer are: their records, and the keys they wrote in the
+    override, which is read without them from here on."""
+    names = {m.name for m in mods}
+    actions, configs = [], dict(ov.configs)
+    for module, rule in sorted(previous.get('on_removal', {}).items()):
+        if module in names:
+            continue
+        actions += [Action('purge', dest) for dest in rule.get('delete', []) if (target / dest).exists()]
+        for piece, keys in rule.get('forget', {}).items():
+            written = [key for key in keys if key in configs.get(piece, {})]
+            if not written:
+                continue
+            kept = {key: value for key, value in configs.pop(piece).items() if key not in written}
+            if kept:
+                configs[piece] = kept
+            actions.append(Action('forget', str(ov.root / 'config' / f'{piece}.json'), keys=tuple(written)))
+    return (replace(ov, configs=configs) if actions else ov), actions
+
+
 def build(target: Path, mods: list[Module], ov: Override) -> Plan:
-    desired, configs = desired_files(mods, ov)
     previous = read_manifest(target)
+    ov, leaving = _leaving(target, previous, mods, ov)
+    desired, configs = desired_files(mods, ov)
     prev_files = previous.get('files', {})
     actions: list[Action] = []
     for dest, d in sorted(desired.items()):
@@ -192,5 +215,5 @@ def build(target: Path, mods: list[Module], ov: Override) -> Plan:
     layers = [settings_layer.load_layer(path) for m in mods for path in m.settings] + [ov.settings]
     settings_changes = settings_layer.plan(settings, settings_layer.combine(layers))
     notes = [n for m in mods for n in m.notes]
-    return Plan(target, [m.name for m in mods], desired, actions, records, to_add, previous, configs, notes,
-                settings_changes, list(ov.warnings), hook_result)
+    return Plan(target, [m.name for m in mods], desired, actions + leaving, records, to_add, previous, configs, notes,
+                settings_changes, list(ov.warnings), hook_result, {m.name: m.on_removal for m in mods if m.on_removal})

@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 
 import yaml
 
@@ -41,6 +41,21 @@ class Module:
     config: list[str] = field(default_factory=list)
     depends: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
+    on_removal: dict = field(default_factory=dict)   # what leaves with the module: state it wrote, override keys it set
+
+
+def _on_removal(data: dict, name: str) -> dict:
+    """`on_removal: {delete: [state/<path>], forget: {<piece>: [<key>]}}`: the records a module writes itself, which no
+    list of installed files names. Only paths under `state/` can be listed."""
+    rule = data.get('on_removal') or {}
+    if set(rule) - {'delete', 'forget'}:
+        raise ManifestError(f'{name}: on_removal takes `delete` and `forget`')
+    for path in rule.get('delete') or []:
+        parts = PurePosixPath(path).parts
+        if len(parts) < 2 or parts[0] != 'state' or '..' in parts:
+            raise ManifestError(f'{name}: on_removal can only delete a path under state/, not {path!r}')
+    return {'delete': list(rule.get('delete') or []),
+            'forget': {piece: list(keys) for piece, keys in (rule.get('forget') or {}).items()}} if rule else {}
 
 
 def available() -> list[str]:
@@ -83,7 +98,8 @@ def load(name: str) -> Module:
         raise ManifestError(f'{path.name}: name must be {name!r}')
     mod = Module(name=name, summary=data.get('summary', ''), requires=data.get('requires') or {},
                  optional=data.get('optional') or {}, config=list(data.get('config') or []),
-                 depends=list(data.get('depends') or []), notes=list(data.get('notes') or []))
+                 depends=list(data.get('depends') or []), notes=list(data.get('notes') or []),
+                 on_removal=_on_removal(data, name))
     for entry in data.get('files') or []:
         mod.files.extend(_expand(entry, name))
     for frag in data.get('hooks') or []:

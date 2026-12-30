@@ -202,7 +202,7 @@ second model is. In an episode of the reserve provider no call goes to the plan.
 |------|-----|--------|
 | Off | `message-triage off`, from his terminal, or with a typed sentence of his that asks for it (D16). It records the choice and writes the private override, so the next install keeps it | Next event. The hook only keeps the switch: it judges, says and holds nothing |
 | Watch only | `"mode": "observe"` | Judges and counts. Says nothing, holds nothing |
-| Out of the machine | take `message-triage` out of `modules` in the override, and `install`; `message-triage purge` before it deletes the records | Files, configuration and hook entries gone. No `__pycache__` stays: hook and command run without writing one (F12) |
+| Out of the machine | take `message-triage` out of `modules` in the override, and `install` (or `uninstall`) | Files, configuration and hook entries gone, and what `purge` deletes: the module lists its records and the two override keys its switch writes under `on_removal`, which the installer applies when it leaves, after its hooks. No `__pycache__` stays (F12). A version left in the temporary folder of the machine stays until that folder is cleared |
 | Out of the toolkit | delete the files listed in the header of the module, and its row in `README.md` | The tests that go need the waiver of F17, that is, his order |
 
 `review_after` in the configuration is a date. Past it, `status` and `report` say that it is time to try the app without it.

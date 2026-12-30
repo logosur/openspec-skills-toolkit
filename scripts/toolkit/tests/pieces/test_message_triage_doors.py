@@ -176,13 +176,19 @@ class Switching(Door):
         self.addCleanup(base.shutil.rmtree, home, True)
         env = {k: v for k, v in os.environ.items() if not k.startswith('CLAUDE')}
         env['HOME'] = home
+        override = os.path.join(home, 'override')
+        kept = os.path.join(override, 'config', 'message-triage.json')
 
-        def install(*names):
-            done = subprocess.run([sys.executable, '-B', '-m', 'scripts.toolkit', 'install', '--modules',
-                                   ','.join(names), '--override', '', '--target', os.path.join(home, '.claude')],
+        def toolkit(*args):
+            done = subprocess.run([sys.executable, '-B', '-m', 'scripts.toolkit', *args, '--override', override,
+                                   '--target', os.path.join(home, '.claude')],
                                   cwd=REPO_ROOT, env=env, capture_output=True, text=True, timeout=200)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
 
+        def install(*names):
+            toolkit('install', '--modules', ','.join(names))
+
+        self.write(kept, {'enabled': True, 'mode': 'act', 'total_s': 8})
         install('core', 'supervision', 'message-triage')
         record = os.path.join(home, '.claude/state/message-triage/sessions/x.json')
         switched = os.path.join(home, '.claude/state/message-triage-switch.json')
@@ -190,6 +196,22 @@ class Switching(Door):
         self.write(switched, {'enabled': True, 'mode': 'act'})
         install('core', 'supervision')
         self.assertEqual([path for path in (record, switched) if os.path.exists(path)], [])
+        with open(kept) as fh:
+            self.assertEqual(json.load(fh), {'total_s': 8})       # what the switch wrote leaves, the rest of his stays
+        self.assertFalse(os.path.exists(os.path.join(home, '.claude/config/message-triage.json')) and
+                         json.load(open(os.path.join(home, '.claude/config/message-triage.json'))).get('enabled'))
+
+        self.write(kept, {'enabled': True})
+        install('core', 'supervision', 'message-triage')
+        self.write(record, {'session': 'x', 'messages': []})
+        toolkit('uninstall')
+        self.assertEqual([path for path in (record, kept) if os.path.exists(path)], [])
+
+    def test_only_records_under_state_can_be_listed_for_removal(self):
+        from scripts.toolkit import modules
+        for rule in ({'delete': ['state']}, {'delete': ['state/../hooks']}, {'delete': ['hooks/x']}, {'other': []}):
+            with self.subTest(rule=rule), self.assertRaises(modules.ManifestError):
+                modules._on_removal({'on_removal': rule}, 'x')
 
 
 class Votes(base.Voting):

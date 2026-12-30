@@ -165,7 +165,7 @@ def cmd_uninstall(args) -> int:
         print(f'remove    {SNAPSHOT_REL}')
         if not args.dry_run:
             snapshot.unlink()
-    for line in apply_mod.uninstall(target, dry_run=args.dry_run):
+    for line in apply_mod.uninstall(target, dry_run=args.dry_run, override_root=resolve_override(args.override)):
         print(line)
     if args.dry_run:
         print('dry run: nothing written')
@@ -197,6 +197,7 @@ def main(argv: list[str] | None = None) -> int:
     p_un = sub.add_parser('uninstall', help='remove what the last install wrote and restore backups')
     p_un.add_argument('--target')
     p_un.add_argument('--dry-run', action='store_true')
+    p_un.add_argument('--override', help='override dir, for the keys a module wrote there ("" for none)')
     p_un.set_defaults(func=cmd_uninstall)
     p_status = sub.add_parser('status', help='what is installed and what an install would change')
     _common(p_status)

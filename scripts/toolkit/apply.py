@@ -104,6 +104,12 @@ def install(plan: Plan, toolkit_version: str) -> dict:
         hooks_added = settings_merge.keys_after(hooks_added, changed)
         settings_layer.apply(settings, plan.settings_changes)
         write_atomic(settings_path, settings_merge.dumps(settings), 0o600 if not settings_path.exists() else None)
+    # after the hooks are gone, so that nothing of the module writes its records again
+    for action in plan.actions:
+        if action.kind == 'purge':
+            _delete(target / action.dest, target)
+        elif action.kind == 'forget':
+            _forget(Path(action.dest), action.keys)
     manifest = {
         'schema': SCHEMA,
         'toolkit_version': toolkit_version,
@@ -115,12 +121,34 @@ def install(plan: Plan, toolkit_version: str) -> dict:
         'hooks_added': hooks_added,
         'settings_added': settings_layer.merge_records(previous.get('settings_added', []), plan.settings_changes),
         'originals': originals,
+        'on_removal': plan.on_removal,
     }
     write_atomic(target / MANIFEST_REL, (json.dumps(manifest, indent=2, sort_keys=True) + '\n').encode())
     return manifest
 
 
-def uninstall(target: Path, dry_run: bool = False) -> list[str]:
+def _delete(path: Path, target: Path) -> None:
+    if path.is_dir() and not path.is_symlink():
+        shutil.rmtree(path, ignore_errors=True)
+    elif path.exists() or path.is_symlink():
+        path.unlink()
+    _prune_empty(path.parent, target)
+
+
+def _forget(path: Path, keys: tuple) -> None:
+    """Take out of an override file the keys a module wrote there itself; a file with nothing else in it goes."""
+    try:
+        data = json.loads(path.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        return
+    kept = {key: value for key, value in data.items() if key not in keys}
+    if kept:
+        write_atomic(path, (json.dumps(kept, indent=2, ensure_ascii=False) + '\n').encode())
+    else:
+        path.unlink()
+
+
+def uninstall(target: Path, dry_run: bool = False, override_root: Path | None = None) -> list[str]:
     """Undo the install recorded in the manifest. Returns report lines."""
     manifest = read_manifest(target)
     if not manifest:
@@ -163,6 +191,7 @@ def uninstall(target: Path, dry_run: bool = False) -> list[str]:
                 _prune_empty(path.parent / '__pycache__', target)
                 _prune_empty(path.parent, target)
     keys = [tuple(k) for k in manifest.get('hooks_added', [])]
+    rules = [rule for _, rule in sorted(manifest.get('on_removal', {}).items())]
     records = manifest.get('settings_added', [])
     settings_path = target / 'settings.json'
     if (keys or records) and settings_path.exists():
@@ -178,6 +207,18 @@ def uninstall(target: Path, dry_run: bool = False) -> list[str]:
                 settings_path.unlink()
             else:
                 write_atomic(settings_path, settings_merge.dumps(settings))
+    for rule in rules:
+        for dest in rule.get('delete', []):
+            if (target / dest).exists():
+                report.append(f'purge     {dest}')
+                if not dry_run:
+                    _delete(target / dest, target)
+        for piece, forgotten in rule.get('forget', {}).items():
+            path = override_root / 'config' / f'{piece}.json' if override_root else None
+            if path and path.is_file():
+                report.append(f'forget    {path}')
+                if not dry_run:
+                    _forget(path, tuple(forgotten))
     if not dry_run:
         (target / MANIFEST_REL).unlink()
         _prune_empty((target / MANIFEST_REL).parent, target)

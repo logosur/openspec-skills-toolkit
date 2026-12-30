@@ -528,13 +528,20 @@ After `review_after`, `status` SHALL say that it is time to try without it.
 
 ### Requirement: MT17 It comes out whole
 An install without the module SHALL leave the installed files, the configuration and the hook entries as if it had never been
-there, with no `__pycache__` of its own. `message-triage purge` SHALL delete its records. No file of another piece SHALL name
+there, with no `__pycache__` of its own. `message-triage purge` SHALL delete its records, and an install or an uninstall
+that takes the module out SHALL do what `purge` does: its records go, and the two keys its switch wrote leave the override.
+No file of another piece SHALL name
 it, except the table of modules in `README.md`. Taking it out SHALL NOT change which sessions have to load the skill.
 
 #### Scenario: Taken out
 - **GIVEN** one home where the module was installed, used and then left out, and another that never had it
-- **WHEN** they are compared, after `message-triage purge` in the first
+- **WHEN** they are compared
 - **THEN** the installed files, the folders and the settings are the same
+
+#### Scenario: Records after the removal
+- **GIVEN** a home with records, a recorded switch and an override where he switched it on, and another key of his there
+- **WHEN** the module is left out of an install
+- **THEN** records and recorded switch are gone, and the override keeps only his other key
 
 #### Scenario: A mention somewhere else
 - **GIVEN** a change that names this module in a file of another piece
