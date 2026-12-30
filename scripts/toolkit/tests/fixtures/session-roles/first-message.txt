@@ -1,0 +1,13 @@
+<system-reminder>
+Links in this conversation open in the app.
+</system-reminder>
+
+Background (from the session that started this one):
+The demo project keeps its source in `src/`. Nothing else is in flight.
+
+Task:
+[rol de la sesión] feature nueva: a table view in the demo
+
+Build the table view described above, in a worktree of its own.
+
+Files of this session (shared with the session that started it): /srv/demo/side-session-files/local_00000000

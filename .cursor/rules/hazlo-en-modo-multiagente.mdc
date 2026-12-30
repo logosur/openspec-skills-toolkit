@@ -55,6 +55,8 @@ Cumplir la tarea sin intervención manual entre iteraciones, salvo bloqueo real.
 
 ## OpenSpec
 
+Una feature contada con palabras es un cambio: en un proyecto con `openspec/` pasa por `prepara-tarea`, `repasa-spec` y `run-spec`, en ese orden, antes de tocar código del producto.
+
 Durante `apply`, `/aplica-tarea`, `/opsx-apply`, `/verifica-tarea` o validaciones OpenSpec:
 
 - No dejar tareas a medias sin decirlo claramente.

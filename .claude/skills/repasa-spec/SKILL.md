@@ -93,14 +93,15 @@ cycle found defects and left them written down instead of fixed.
 | Item | Detail |
 |------|--------|
 | Input | Change folder + Phase 1 `GAPS.md` |
-| Output | `proposal`, `design`, `specs`, `tasks` done; `READY-TO-APPLY.md`; `openspec validate <slug>` exit 0 |
+| Output | `proposal`, `design`, `specs`, `tasks` done; `VERIFY.md`; `READY-TO-APPLY.md`; `openspec validate <slug>` exit 0 |
 
 **Steps (from mejora-tarea):**
 
 1. `openspec status --change "<slug>" --json`
 2. Create pending artefacts in dependency order
-3. Update `READY-TO-APPLY.md`
-4. `openspec validate "<slug>"` — fix errors before exit
+3. When `VERIFY.md` is missing or has only headings, write it: each requirement with the proof it needs and its state
+4. Update `READY-TO-APPLY.md`, with its verdict in a line: `Verdict: **READY TO APPLY**`, or what is missing
+5. `openspec validate "<slug>"` — fix errors before exit
 
 **Exit criteria (all required before Phase 3):**
 

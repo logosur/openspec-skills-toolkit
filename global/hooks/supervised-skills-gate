@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""PreToolUse and UserPromptSubmit gate: a session of a supervised project loads its skills before it works.
+"""PreToolUse and UserPromptSubmit gate: a session of a supervised project loads its skills before it works, and has a
+role, with the steps of its change when it is a feature, before it changes the product.
 
 Why: a session under a supervisor is governed by the supervision skill, in its own role in it, whoever
 opened it. Nothing told it so, and a rule nobody enforces is not followed. The logic, who is held and who is not, and
@@ -8,6 +9,9 @@ supervisor-stop-gate. Never both for the same event.
 
 PreToolUse: notes a `Skill` call, and denies a work tool while a required skill is missing.
 UserPromptSubmit: notes a typed `/skill`, and adds what is missing to the prompt.
+
+The second control is lib/supervisor/work_gate.py (config key `session_roles`): it speaks when the first one says
+nothing, and each fails open by itself.
 
 It runs before the tools of every session of the machine, so a session that already passed costs one small file. It
 fails open: any error is logged to hook-errors.log in the supervisor home and the call goes ahead. The config key
@@ -28,14 +32,16 @@ LIB = os.environ.get('SUPERVISED_SKILLS_LIB') or os.path.join(os.path.dirname(HE
 PACKAGE = '_supervised_skills_gate'
 
 
-def load():
-    """The child_skills module of the supervision package installed next to this hook."""
+def load(name='child_skills'):
+    """A module of the supervision package installed next to this hook."""
+    if PACKAGE in sys.modules:
+        return importlib.import_module(f'{PACKAGE}.{name}')
     spec = importlib.util.spec_from_file_location(PACKAGE, os.path.join(LIB, '__init__.py'),
                                                   submodule_search_locations=[LIB])
     package = importlib.util.module_from_spec(spec)
     sys.modules[PACKAGE] = package
     spec.loader.exec_module(package)
-    return importlib.import_module(PACKAGE + '.child_skills')
+    return importlib.import_module(f'{PACKAGE}.{name}')
 
 
 def log_error():
@@ -50,13 +56,37 @@ def log_error():
         pass
 
 
+def ask(name, payload):
+    """What one of the two controls says. An error in it is logged and never costs the other one."""
+    try:
+        return load(name).gate(payload) or ''
+    except Exception:
+        log_error()
+        return ''
+
+
+def joined(first, second):
+    """The context of both controls for one prompt, in one JSON."""
+    if not (first and second):
+        return first or second
+    out, more = json.loads(first), json.loads(second)['hookSpecificOutput']['additionalContext']
+    out['hookSpecificOutput']['additionalContext'] += '\n' + more
+    return json.dumps(out)
+
+
 def main():
     try:
         payload = json.load(sys.stdin)
-        out = load().gate(payload) if isinstance(payload, dict) else ''
     except Exception:
         log_error()
         return
+    if not isinstance(payload, dict):
+        return
+    out = ask('child_skills', payload)
+    if payload.get('hook_event_name') == 'UserPromptSubmit':
+        out = joined(out, ask('work_gate', payload))       # an order counts also for a session that lacks a skill
+    elif not out:
+        out = ask('work_gate', payload)
     if out:
         print(out)
 

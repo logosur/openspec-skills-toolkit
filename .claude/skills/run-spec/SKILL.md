@@ -36,7 +36,7 @@ This skill **orchestrates**. It does not re-implement gap analysis, hydration, a
 | # | Phase | Delegate | Exit gate (read from disk) |
 |---|-------|----------|----------------------------|
 | **P0** | Parse + state | — | slug valid; `RUN-LOOP.md` created or resumed |
-| **P1** | Bootstrap | `prepara-tarea` + description | `proposal.md` + `tasks.md` + `specs/**/spec.md` exist |
+| **P1** | Bootstrap | `prepara-tarea` + description | `proposal.md` + `tasks.md` + `specs/**/spec.md` + `VERIFY.md` exist |
 | **P2** | Review pipeline | `repasa-spec` | `GAPS.md` has the pending line; `READY-TO-APPLY.md` exists |
 | **P3** | Gap-closure loop | `repasa-spec` × ≤ `max_iter` | gate `PASS` (§4) |
 | **P4** | Confirm review | `repasa-spec` (fresh reviewer) | gate still `PASS` |
@@ -120,10 +120,10 @@ Every repasa-spec delegation runs **one round only**. Pass that limit explicitly
 
 ### P1 — Bootstrap (`prepara-tarea`)
 
-- **Skip** with status `skipped (proposal exists)` when `openspec/changes/<slug>/proposal.md` is already on disk.
+- **Skip** with status `skipped (change prepared)` only when `proposal.md`, `tasks.md`, a `specs/**/spec.md` and a `VERIFY.md` with content are already in `openspec/changes/<slug>/`. A change without its `VERIFY.md` goes through this phase, which completes what is missing and keeps what is written.
 - Otherwise delegate to `.claude/skills/prepara-tarea/SKILL.md` with the verbatim description.
 - Its mandatory closing (`Do not implement yet.` / `No implementes todavía.`) is a **phase boundary, not a loop stop** — record `done` and continue.
-- **Exit gate:** `proposal.md`, `tasks.md` and at least one `specs/**/spec.md` exist.
+- **Exit gate:** `proposal.md`, `tasks.md`, at least one `specs/**/spec.md` and `VERIFY.md` with content exist.
 
 ### P2 — Review pipeline (`repasa-spec`)
 

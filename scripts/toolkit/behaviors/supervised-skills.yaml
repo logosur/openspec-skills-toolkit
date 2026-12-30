@@ -31,7 +31,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::HelperSessionTest::test_a_delivered_report_survives_the_block
 - id: SK-EXEMPT
   statement: The supervisor, a subagent, a headless run, a session nobody supervises and a project in fallback mode
-    are never held.
+    are never held for skills.
   since: d02ffb29 2026-12-25
   tests:
   - scripts/toolkit/tests/pieces/test_supervised_skills_gate.py::ExemptTest::test_the_supervisor

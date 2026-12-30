@@ -22,6 +22,8 @@ Use the project OpenSpec prompt architecture:
 
 For this flow, **HYDRATE** means completing OpenSpec **artefact markdown** under `openspec/changes/<the change folder matching Spec name above>/` only — not executing product work from `tasks.md` in this turn.
 
+**VERIFY** leaves `VERIFY.md` in the same folder: each requirement with the proof it needs (a test, a command, a screen) and its state, `pending` until the proof exists. A change without it is not prepared.
+
 If the user ends the message with **No implementes todavía.** (Spanish), treat it as **exactly the same** as **Do not implement yet.** in the callout above — no implementation or product code changes in this turn.
 
 First, explore the existing project:

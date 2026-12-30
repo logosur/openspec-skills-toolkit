@@ -11,8 +11,9 @@ Who is held, and for what:
 Never held: the lock owner; the usage role, which only gets one line at its start; a session nobody supervises; a
 subagent's call (the payload has `agent_id`); a headless run (`headless`); a project in provider-fallback mode.
 
-The list is config `supervision.supervised_session_skills`, minus the skills that are not installed or that only a
-person can start. An empty list turns the control off. The question dialog is not a work tool: a questions session can
+The list is config `supervision.supervised_session_skills`, minus the names that a session cannot start here (not
+installed, or only for a person): those hold nobody, and the start of a work session and the census say which and why.
+An empty list turns the control off. The question dialog is not a work tool: a questions session can
 always open one, and an open one is never touched.
 
 Evidence: <supervisor home>/child-skills/<CLI session id>/
@@ -31,6 +32,7 @@ import json
 import os
 import re
 import shutil
+import sys
 import time
 import traceback
 from collections import namedtuple
@@ -246,28 +248,57 @@ def headless():
 
 # ---------------------------------------------------------------- who is held, and for what
 
-def required():
-    """The skills of the list that a session can load here."""
+def required(cwd=None):
+    """The skills of the list that a session working in `cwd` can load."""
+    return [name for name, reason in _listed(cwd) if not reason]
+
+
+def _listed(cwd):
+    """[(name, why a session in `cwd` cannot load it, or '')] of the configured list."""
     from . import settings
     if os.environ.get(NO_SKILLS_ENV):
         return []
-    names = []
-    for name in map(short_name, settings.SUPERVISED_SESSION_SKILLS):
-        if name and name not in names and _loadable(name):
-            names.append(name)
-    return names
+    names = dict.fromkeys(filter(None, map(short_name, settings.SUPERVISED_SESSION_SKILLS)))
+    folders = _claude_folders(cwd) if names else []
+    return [(name, _unloadable(name, folders)) for name in names]
 
 
-def _loadable(name):
-    """True when the skill is installed and a session may start it by itself (one that only a person can start would
-    hold the session for ever)."""
-    try:
-        with open(os.path.expanduser(f'~/.claude/skills/{name}/SKILL.md'), encoding='utf-8', errors='replace') as fh:
-            text = fh.read(8192)
-    except OSError:
-        return False
-    head = text.split('\n---', 1)[0] if text.startswith('---') else ''
-    return not _PERSON_ONLY.search(head)
+def _claude_folders(cwd):
+    """Where a session in `cwd` finds skills and commands: its person's folder and those of its checkout."""
+    found, folder = [os.path.expanduser('~/.claude')], os.path.abspath(cwd) if isinstance(cwd, str) and cwd else None
+    inside = []
+    while folder and folder != os.path.dirname(folder):
+        inside.append(os.path.join(folder, '.claude'))
+        if os.path.exists(os.path.join(folder, '.git')):
+            return found + inside
+        folder = os.path.dirname(folder)
+    return found
+
+
+def _unloadable(name, folders):
+    """Why no session can start `name` by itself, or ''. A skill only a person can start does not hide a command of the
+    same name; held for one that cannot be started, a session would never get out."""
+    files = [os.path.join(folder, *parts) for folder in folders
+             for parts in (('skills', name, 'SKILL.md'), ('commands', name + '.md'))]
+    seen = False
+    for path in files:
+        try:
+            with open(path, encoding='utf-8', errors='replace') as fh:
+                text = fh.read(8192)
+        except OSError:
+            continue
+        seen = True
+        if not _PERSON_ONLY.search(text.split('\n---', 1)[0] if text.startswith('---') else ''):
+            return ''
+    return ('solo la puede iniciar una persona (`disable-model-invocation`)' if seen else
+            'no está instalada, ni como skill ni como comando')
+
+
+def unloadable_text(cwd):
+    """The line that names the required skills no session can load in `cwd`, or ''."""
+    lacking = [f'`{name}`: {reason}' for name, reason in _listed(cwd) if reason]
+    return (f'Skills exigidas a las sesiones supervisadas que aquí no se pueden cargar, y por eso no se exigen: '
+            f'{"; ".join(lacking)}. Se corrige instalándolas o quitándolas de `supervised_session_skills`.') if lacking else ''
 
 
 def _needed(role, skills):
@@ -348,7 +379,7 @@ def pending(payload):
     session, names = payload.get('session_id'), lock_names()
     if payload.get('agent_id') or not names or not _folder(session) or _passes(session, names) or headless():
         return [], None
-    listed, known = required(), loaded(session)
+    listed, known = required(payload.get('cwd')), loaded(session)
     if listed and known.issuperset(listed):
         _remember(session, 'loaded', names)
         return [], None
@@ -451,15 +482,19 @@ def gate(payload):
 @_fails_open('')
 def start_context(payload, helper_told=False):
     """The SessionStart text of a session that owns no lock: what it has to load or, for a helper session with nothing
-    to load, which role of the skill governs it (not when the recycling text already told it)."""
-    missing, verdict = pending(payload)
+    to load, which role of the skill governs it (not when the recycling text already told it). A work session is also
+    told which required skills cannot be loaded, so that it says so."""
+    cwd, (missing, verdict) = payload.get('cwd'), pending(payload)
     if missing:
-        return _instruction(missing, verdict)
+        lacking = unloadable_text(cwd) if verdict.role == 'work' else ''
+        return '\n'.join(filter(None, (_instruction(missing, verdict), lacking)))
     session = payload.get('session_id')
-    if helper_told or payload.get('agent_id') or not lock_names() or not _folder(session) or headless() or not required():
+    if helper_told or payload.get('agent_id') or not lock_names() or not _folder(session) or headless() or not _listed(cwd):
         return ''
-    verdict = judge(session, payload.get('cwd'))
-    if verdict.role not in HELPERS:
+    verdict = judge(session, cwd)
+    if verdict.role == 'work':
+        return unloadable_text(cwd)
+    if verdict.role not in HELPERS or not required(cwd):
         return ''
     return (f'Esta sesión es {_helper_name(verdict)}: la rige la skill `{SUPERVISION_SKILL}` en ese papel. Sigue '
             f'{_reference(HELPERS[verdict.role][1])} y no tomes el cerrojo de supervisión. {_helper_off(verdict)}'.rstrip())
@@ -478,9 +513,9 @@ def with_reason(decision, reason):
     """A Stop decision (its json, or '') that also carries `reason`: a turn gets one block, with everything in it."""
     if not reason:
         return decision
-    if decision:
-        reason = f'{reason}\n\n{json.loads(decision).get("reason") or ""}'.rstrip()
-    return json.dumps({'decision': 'block', 'reason': reason})
+    data = json.loads(decision) if decision else {}
+    reason = f'{reason}\n\n{data.get("reason") or ""}'.rstrip()
+    return json.dumps({**data, 'decision': 'block', 'reason': reason})
 
 
 # ---------------------------------------------------------------- the census
@@ -490,7 +525,7 @@ def unloaded(project, rows):
     """The ids of the census rows of `project` whose session lacks a skill of its role. One whose transcript could not be
     read in time is left out: a doubt is not a finding."""
     from . import closing, lock as lock_mod, providers
-    listed = required()
+    listed = required(project.get('checkout'))
     locks = {lock.get('subproject'): lock for lock in lock_mod.all_lock_files()
              if lock_mod.lock_still_supervises(lock) and lock_mod.base_key_of(lock) == project.get('base_key', project['key'])}
     if not listed or not locks:
@@ -512,3 +547,14 @@ def unloaded(project, rows):
         if missing:
             found.add(row['id'])
     return frozenset(found)
+
+
+@_fails_open(None)
+def warn_unloadable(project):
+    """Say on stderr which required skills no session of a supervised `project` can load."""
+    from . import lock as lock_mod
+    base = project.get('base_key', project['key'])
+    if any(lock_mod.lock_still_supervises(lock) and lock_mod.base_key_of(lock) == base for lock in lock_mod.all_lock_files()):
+        text = unloadable_text(project.get('checkout'))
+        if text:
+            print(f'AVISO {text}', file=sys.stderr)

@@ -47,6 +47,8 @@ Loads on `/run-spec [<slug>]` or the trigger phrases below.
 | P7 publish | `git commit` + `git push -u origin <branch>` | Git only |
 | P8 deploy (pre-production) | the project's deploy command (override `## Deploy`), no dialog | Deploy only, under the developer's standing order |
 
+P1 is skipped only for a prepared change: `proposal.md`, `tasks.md`, a `specs/**/spec.md` and `VERIFY.md` with content.
+
 ### Pipeline override
 
 The delegated skills normally **stop** and tell the user to run the next command. Inside `/run-spec` the orchestrator **continues** to the next phase unless a stop condition below applies.

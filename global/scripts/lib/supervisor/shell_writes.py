@@ -1,0 +1,852 @@
+"""Which files a shell command changes, read from its text.
+
+`changes(command, cwd)` answers what a person can see in the command: the targets of its redirections and of the usual
+file commands, the commits it makes, the OpenSpec changes it creates and the `supervisor-lock` calls it holds. It
+follows `cd`, assignments, wrappers, nested shells, substitutions and heredocs a shell reads. It never runs anything
+but read-only git, never raises on odd input, and a target it cannot resolve is left out: the caller denies on what is
+found, so a doubt must not become a finding. What a program writes by itself (`python3 build.py`) is not seen here.
+
+It stands alone (standard library, no other module of the package) and is imported before every shell call of a
+supervised machine, so it stays small. `heavy_job_classifier` reads shell too, but it drops the redirections and costs
+several times more to import.
+"""
+import glob
+import os
+import re
+import subprocess
+from collections import namedtuple
+
+MAX_TEXT = 1 << 18
+MAX_DEPTH = 8
+MAX_ALTERNATIVES = 60
+MAX_PATCH = 1 << 21
+
+Commit = namedtuple('Commit', 'folder all amend paths')      # paths: absolute pathspecs of the command, or ()
+OPERATORS = ('&>>', '<<<', '<<-', ';;&', '&>', '>>', '>|', '>&', '<&', '<>', '<<', '&&', '||', '|&', ';;', ';&', '>', '<',
+             '|', '&', ';', '(', ')', '\n')
+WRITING = {'>', '>>', '>|', '&>', '&>>', '<>', '>&'}
+KEYWORDS = {'then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', '{', '}', 'fi', 'done', 'esac', 'time'}
+SHELLS = {'bash', 'sh', 'zsh', 'dash', 'ash', 'ksh'}
+ASSIGN = re.compile(r'([A-Za-z_]\w*)\+?=')
+NAME = re.compile(r'[A-Za-z_]\w*')
+SPECIAL = set(' \t\n;&|()<>')
+_CHANGE = re.compile(r'(.*?)/openspec/changes/([^/]+)(?:/.*)?')
+
+# wrappers that run the rest of their line: the options that take a value, and how many operands come before the command
+WRAPPERS = {
+    'env': ({'-u', '--unset', '-S', '--split-string'}, 0), 'nice': ({'-n', '--adjustment'}, 0),
+    'ionice': ({'-c', '--class', '-n', '--classdata', '-p', '-P', '-u'}, 0), 'timeout': ({'-s', '--signal', '-k',
+                                                                                     '--kill-after'}, 1),
+    'nohup': (set(), 0), 'setsid': (set(), 0), 'stdbuf': ({'-i', '-o', '-e'}, 0), 'command': (set(), 0),
+    'builtin': (set(), 0), 'exec': ({'-a'}, 0), 'time': ({'-f', '--format', '-o', '--output'}, 0),
+    'sudo': ({'-u', '-g', '-h', '-p', '-C', '-D', '-R', '-T', '-U', '--user', '--group', '--host', '--chdir'}, 0),
+    'flock': ({'-w', '--timeout', '-E', '--conflict-exit-code'}, 1), 'chronic': (set(), 0),
+    'xargs': ({'-n', '-L', '-P', '-I', '-d', '-E', '-s', '-a', '--max-args', '--max-lines', '--max-procs',
+               '--delimiter', '--eof', '--max-chars', '--arg-file', '--replace'}, 0),
+    'xvfb-run': ({'-e', '-f', '-n', '-p', '-s', '-w'}, 0)}
+
+
+class Found:
+    """What a command does: `paths` changed (absolute), `commits`, `created` (folder and name of each OpenSpec change it
+    makes), `lock_calls` (the arguments of each `supervisor-lock`) and `folders` it works in."""
+
+    def __init__(self):
+        self.paths, self.commits, self.created, self.lock_calls, self.folders = [], [], [], [], []
+
+    def __bool__(self):
+        return bool(self.paths or self.commits or self.created or self.lock_calls)
+
+
+class _Bad(ValueError):
+    """The text is not a shell command that would run."""
+
+
+# ------------------------------------------------------------------------------------------------------------ reading
+
+def _closing(text, i, opened, closed):
+    """The index after the `closed` that matches an `opened` already read before `i`, minding quotes."""
+    depth = 1
+    while i < len(text):
+        c = text[i]
+        if c == '\\':
+            i += 1
+        elif c == "'":
+            i = text.find("'", i + 1)
+            if i < 0:
+                break
+        elif c == '"':
+            i += 1
+            while i < len(text) and text[i] != '"':
+                if text.startswith('$(', i):
+                    i = _closing(text, i + 2, '(', ')') - 1
+                i += 2 if text[i:i + 1] == '\\' else 1
+        elif c == opened:
+            depth += 1
+        elif c == closed:
+            depth -= 1
+            if not depth:
+                return i + 1
+        i += 1
+    raise _Bad('no closing ' + closed)
+
+
+def _dollar(text, i, quoted):
+    """(part, next index) of what starts with `$` at `i`."""
+    after = text[i + 1:i + 2]
+    if text.startswith('$((', i):
+        end = _closing(text, i + 2, '(', ')')
+        return ('unknown',), end
+    if after == '(':
+        end = _closing(text, i + 2, '(', ')')
+        return ('run', text[i + 2:end - 1]), end
+    if after == '{':
+        end = _closing(text, i + 2, '{', '}')
+        inside = re.fullmatch(r'([A-Za-z_]\w*)(?::?[-=](.*))?', text[i + 2:end - 1], re.S)
+        return (('var', inside.group(1), inside.group(2), quoted) if inside else ('unknown',)), end
+    name = NAME.match(text, i + 1)
+    if name:
+        return ('var', name.group(), None, quoted), name.end()
+    if after and after in '0123456789?#$!@*-':
+        return ('unknown',), i + 2
+    if after == "'" and not quoted:
+        end = i + 2
+        while end < len(text) and text[end] != "'":
+            end += 2 if text[end] == '\\' else 1
+        return ('text', text[i + 2:end], True), end + 1
+    return ('text', '$', True), i + 1
+
+
+def _word(text, i):
+    """(parts, next index) of the word at `i`. A part is ('text', value, quoted), ('var', name, default, quoted),
+    ('run', command) or ('unknown',)."""
+    parts = []
+    while i < len(text):
+        c = text[i]
+        if c in '<>' and text[i + 1:i + 2] == '(' and not parts:
+            end = _closing(text, i + 2, '(', ')')
+            parts.append(('run', text[i + 2:end - 1]))
+            i = end
+        elif c in SPECIAL:
+            break
+        elif c == '\\':
+            if text[i + 1:i + 2] != '\n':
+                parts.append(('text', text[i + 1:i + 2], True))
+            i += 2
+        elif c == "'":
+            end = text.find("'", i + 1)
+            if end < 0:
+                raise _Bad('no closing quote')
+            parts.append(('text', text[i + 1:end], True))
+            i = end + 1
+        elif c == '"':
+            i += 1
+            parts.append(('text', '', True))
+            while text[i:i + 1] != '"':
+                if i >= len(text):
+                    raise _Bad('no closing quote')
+                if text[i] == '\\':
+                    follows = text[i + 1:i + 2]
+                    parts.append(('text', '' if follows == '\n' else follows if follows in '$`"\\' else '\\' + follows, True))
+                    i += 2
+                elif text[i] == '$':
+                    part, i = _dollar(text, i, True)
+                    parts.append(part)
+                elif text[i] == '`':
+                    part, i = _ticks(text, i)
+                    parts.append(part)
+                else:
+                    end = i
+                    while end < len(text) and text[end] not in '"\\$`':
+                        end += 1
+                    parts.append(('text', text[i:end], True))
+                    i = end
+            i += 1
+        elif c == '$':
+            part, i = _dollar(text, i, False)
+            parts.append(part)
+        elif c == '`':
+            part, i = _ticks(text, i)
+            parts.append(part)
+        else:
+            end = i
+            while end < len(text) and text[end] not in SPECIAL and text[end] not in '\\\'"$`':
+                end += 1
+            parts.append(('text', text[i:end], False))
+            i = end
+    return parts, i
+
+
+def _ticks(text, i):
+    end = i + 1
+    while end < len(text) and text[end] != '`':
+        end += 2 if text[end] == '\\' else 1
+    if end >= len(text):
+        raise _Bad('no closing `')
+    return ('run', re.sub(r'\\([\\`$])', r'\1', text[i + 1:end])), end + 1
+
+
+def _plain(parts):
+    """The text of a word made only of text, else None."""
+    return ''.join(part[1] for part in parts) if all(part[0] == 'text' for part in parts) else None
+
+
+def _tokens(text):
+    """[('word', parts) | ('op', operator) | ('to', operator, parts)] of a shell text. The parts of a heredoc (`<<`) are
+    [its body, whether the shell expands it], filled when its lines are read."""
+    out, waiting, i, start, n = [], [], 0, True, len(text)      # `start`: a command begins here
+    while i < n:
+        c = text[i]
+        if c in ' \t':
+            i += 1
+            continue
+        if text.startswith('\\\n', i):
+            i += 2
+            continue
+        if c == '#':
+            while i < n and text[i] != '\n':
+                i += 1
+            continue
+        if start and text.startswith('((', i):
+            i = _closing(text, i + 1, '(', ')')
+            continue
+        op = next((o for o in OPERATORS if text.startswith(o, i)), None)
+        if op in ('<', '>') and text[i + 1:i + 2] == '(':
+            op = None
+        if op is None:
+            digits = re.compile(r'(?:\d+|\{\w+\})(?=[<>])').match(text, i)
+            if digits:
+                i = digits.end()
+                continue
+            parts, i = _word(text, i)
+            word = _plain(parts)
+            if start and word == '[[':
+                end = re.compile(r'\s\]\](?=[\s;&|)]|$)').search(text, i)
+                if not end:
+                    raise _Bad('no ]]')
+                i = end.end()
+            out.append(('word', parts))
+            start = word in KEYWORDS or start and bool(word and ASSIGN.match(word))
+            continue
+        i += len(op)
+        if op == '\n':
+            for mark, strip, box in waiting:
+                body, i = _heredoc(text, i, _plain(mark) or '', strip)
+                box += [body, not any(part[-1] is True for part in mark)]
+            waiting = []
+        if op in WRITING or op in ('<', '<&', '<<<', '<<', '<<-'):
+            while text[i:i + 1] in (' ', '\t'):
+                i += 1
+            parts, i = _word(text, i)
+            if op in ('<<', '<<-'):
+                box = []
+                waiting.append((parts, op == '<<-', box))
+                out.append(('to', '<<', box))
+            else:
+                out.append(('to', op, parts))
+            continue
+        out.append(('op', op))
+        start = True
+    for _mark, _strip, box in waiting:
+        box += ['', False]          # no line follows: an empty body
+    return out
+
+
+def _heredoc(text, i, mark, strip):
+    """(body, index after its last line). Without its last line a heredoc runs to the end, as in the shell."""
+    lines = []
+    while i < len(text):
+        end = text.find('\n', i)
+        end = len(text) if end < 0 else end
+        line = text[i:end]
+        i = min(end + 1, len(text))
+        if (line.lstrip('\t') if strip else line) == mark:
+            break
+        lines.append(line)
+    return '\n'.join(lines), i
+
+
+# ------------------------------------------------------------------------------------------------------------ walking
+
+class _Walk:
+    def __init__(self, cwd):
+        self.found, self.cwd, self.vars, self.depth = Found(), cwd, {}, 0
+
+    def text(self, text):
+        """Read a shell text. A nested one keeps its own folder and variables."""
+        if self.depth >= MAX_DEPTH:
+            return
+        saved, self.depth = (self.cwd, dict(self.vars)), self.depth + 1
+        try:
+            self._commands(_tokens(text))
+        finally:
+            self.depth -= 1
+            self.cwd, self.vars = saved
+
+    def _commands(self, tokens):
+        words, targets, inputs, stack = [], [], [], []
+        for token in tokens:
+            if token[0] == 'word':
+                words.append(token[1])
+            elif token[0] == 'to':
+                (targets if token[1] in WRITING else inputs).append(
+                    token[1:] if token[1] != '<<' else ('<<', *token[2]))
+            elif token[0] == 'op':
+                self._command(words, targets, inputs)
+                words, targets, inputs = [], [], []
+                if token[1] == '(':
+                    stack.append((self.cwd, dict(self.vars)))
+                elif token[1] == ')' and stack:
+                    self.cwd, self.vars = stack.pop()
+        self._command(words, targets, inputs)
+
+    # ---------------------------------------------------------------------------------------------------- expansion
+
+    def expand(self, parts):
+        """Every value a word may take: a list of texts, None in the place of one that is not known."""
+        values, globs = [''], False
+        for part in parts:
+            if part[0] == 'text':
+                adds = [part[1]]
+                globs = globs or (not part[2] and bool(re.search(r'[*?\[{]', part[1])))
+            elif part[0] == 'var':
+                adds = self.vars.get(part[1])
+                if adds is None:
+                    known = os.environ.get(part[1])
+                    adds = [known] if known is not None else [part[2]] if part[2] and '$' not in part[2] else [None]
+            else:
+                if part[0] == 'run':
+                    self.text(part[1])
+                adds = self._folder_of(part)
+            values = [None if a is None or b is None else a + b for a in values for b in adds][:MAX_ALTERNATIVES]
+        if parts and parts[0][0] == 'text' and not parts[0][2] and parts[0][1].startswith('~'):
+            values = [value and os.path.expanduser(value) for value in values]
+        return [one for value in values for one in self._glob(value)] if globs else values
+
+    def _folder_of(self, part):
+        """`$(pwd)` and `$(git rev-parse --show-toplevel)` are how a command names its own checkout."""
+        said = part[1].split() if part[0] == 'run' else []
+        if said == ['pwd']:
+            return [self.cwd]
+        if said == ['git', 'rev-parse', '--show-toplevel'] and self.cwd:
+            top = _git(self.cwd, 'rev-parse', '--show-toplevel')
+            return [top.strip() if top else None]
+        return [None]
+
+    def _glob(self, value):
+        if value is None:
+            return [None]
+        found = re.search(r'\{([^{}]*,[^{}]*)\}', value)
+        if found:
+            return [one for option in found.group(1).split(',')
+                    for one in self._glob(value[:found.start()] + option + value[found.end():])][:MAX_ALTERNATIVES]
+        path = self.path(value)
+        if path is None or not re.search(r'[*?\[]', value):
+            return [value]
+        return sorted(glob.iglob(path, recursive=True))[:MAX_ALTERNATIVES] or [value]
+
+    def path(self, word):
+        """The absolute path of a word, or None when it or the folder is not known."""
+        if not word or '\0' in word:
+            return None
+        if os.path.isabs(word):
+            return os.path.normpath(word)
+        return os.path.normpath(os.path.join(self.cwd, word)) if self.cwd else None
+
+    def changed(self, *words):
+        for word in words:
+            path = self.path(word)
+            if path and path not in self.found.paths:
+                self.found.paths.append(path)
+
+    # -------------------------------------------------------------------------------------------------- one command
+
+    def _command(self, words, targets, inputs):
+        for op, parts in targets:
+            for word in self.expand(parts):
+                if op == '>&' and (word is None or re.fullmatch(r'\d*-?', word)):
+                    continue
+                self.changed(word)
+        for entry in inputs:
+            if entry[0] == '<<' and entry[2]:
+                for part in self._doc_parts(entry[1]):
+                    self.text(part)
+            elif entry[0] != '<<':
+                self.expand(entry[1])
+        if not words:
+            return
+        first = _plain(words[0])
+        if first == 'for' and len(words) > 2 and _plain(words[2]) == 'in':
+            self.vars[_plain(words[1]) or ''] = [v for parts in words[3:] for v in self.expand(parts)][:MAX_ALTERNATIVES] \
+                or [None]
+            return
+        while words and _plain(words[0]) in KEYWORDS:
+            words = words[1:]
+        while words:
+            said = words[0][0] if words[0] else None
+            match = ASSIGN.match(said[1]) if said and said[0] == 'text' and not said[2] else None
+            if not match:
+                break
+            rest = [('text', said[1][match.end():], False)] + list(words[0][1:])
+            value = [None] if said[1][match.end():].startswith('(') else self.expand(rest)
+            self.vars[match.group(1)] = value
+            words = words[1:]
+        argv = [value for parts in words for value in self.expand(parts)]
+        if argv:
+            self.argv(argv, inputs)
+
+    def _doc_parts(self, body):
+        """The commands a heredoc with a plain mark runs while it is read."""
+        out, i = [], 0
+        while i < len(body):
+            try:
+                if body[i] == '\\':
+                    i += 2
+                    continue
+                if body[i] in '$`':
+                    part, i = _ticks(body, i) if body[i] == '`' else _dollar(body, i, True)
+                    if part[0] == 'run':
+                        out.append(part[1])
+                    continue
+            except _Bad:
+                return out
+            i += 1
+        return out
+
+    def argv(self, argv, inputs=()):
+        for _ in range(20):
+            if not argv or argv[0] is None:
+                return
+            prog, args = os.path.basename(argv[0]), argv[1:]
+            if prog == 'env':
+                while args and args[0] and (ASSIGN.match(args[0]) or args[0] in ('-i', '-', '--ignore-environment')):
+                    args = args[1:]
+            if prog == 'heavy-job':
+                if '--' not in args or not args or args[0] not in ('run', 'hold'):
+                    return
+                argv = args[args.index('--') + 1:]
+                continue
+            if prog not in WRAPPERS:
+                break
+            takes, operands = WRAPPERS[prog]
+            if prog == 'command' and args[:1] in (['-v'], ['-V']):
+                return
+            i = 0
+            while i < len(args) and args[i] and args[i].startswith('-') and args[i] != '--':
+                i += 2 if args[i] in takes else 1
+            i += args[i:i + 1] == ['--']
+            argv = args[i + operands:]
+            while prog in ('env', 'sudo') and argv and argv[0] and ASSIGN.match(argv[0]):
+                argv = argv[1:]
+        if self.cwd and self.cwd not in self.found.folders:
+            self.found.folders.append(self.cwd)
+        if prog in SHELLS:
+            self._shell(args, inputs)
+        else:
+            handler = getattr(self, 'do_' + prog.replace('-', '_'), None)
+            if handler:
+                handler(args, inputs)
+
+    def _shell(self, args, inputs):
+        i = 0
+        while i < len(args) and args[i] and args[i][0] in '-+':
+            if args[i].startswith('-') and not args[i].startswith('--') and 'c' in args[i]:
+                script = next((a for a in args[i + 1:] if a is None or not a.startswith('-')), None)
+                if script:
+                    self.text(script)
+                return
+            i += 2 if args[i] in ('-o', '-O', '--rcfile', '--init-file') else 1
+        if i >= len(args) or '-s' in args[:i]:
+            for entry in inputs:
+                if entry[0] == '<<':
+                    self.text(entry[1])
+                elif entry[0] == '<<<':
+                    for text in self.expand(entry[1]):
+                        if text:
+                            self.text(text)
+
+    # ------------------------------------------------------------------------------------------------- the commands
+
+    def do_eval(self, args, _):
+        if None not in args:
+            saved = self.depth
+            self.depth += 1
+            if self.depth < MAX_DEPTH:
+                self._commands(_tokens(' '.join(args)))      # in this shell: its `cd` stays
+            self.depth = saved
+
+    def do_cd(self, args, _):
+        where = [a for a in args if a is None or not a.startswith('-') or a == '-']
+        self.cwd = os.path.expanduser('~') if not where else None if where[0] in (None, '-') else self.path(where[0])
+
+    do_pushd = do_cd
+
+    def do_popd(self, args, _):
+        self.cwd = None
+
+    def do_export(self, args, _):
+        for word in args:
+            match = ASSIGN.match(word) if word else None
+            if match:
+                self.vars[match.group(1)] = [word[match.end():]]
+
+    do_declare = do_local = do_readonly = do_typeset = do_export
+
+    def do_tee(self, args, _):
+        self.changed(*_operands(args))
+
+    def do_rm(self, args, _):
+        self.changed(*_operands(args))
+
+    do_unlink = do_rm
+
+    def do_touch(self, args, _):
+        self.changed(*_operands(args, {'-d', '--date', '-r', '--reference', '-t'}))
+
+    def do_truncate(self, args, _):
+        self.changed(*_operands(args, {'-s', '--size', '-r', '--reference'}))
+
+    def do_mkdir(self, args, _):
+        """An empty folder changes nothing git keeps, but the one of a change says who created it."""
+        for path in map(self.path, _operands(args, {'-m', '--mode'})):
+            match = _CHANGE.fullmatch(path or '')
+            if match and match.group(2) != 'archive' and (match.group(1) or '/', match.group(2)) not in self.found.created:
+                self.found.created.append((match.group(1) or '/', match.group(2)))
+
+    def do_dd(self, args, _):
+        self.changed(*(a[3:] for a in args if a and a.startswith('of=')))
+
+    def _copy(self, args, takes=()):
+        """The targets of a command whose last operand, or `-t`, is where the others go. Returns its sources."""
+        takes = {'-S', '--suffix', *takes}
+        into = None
+        for i, arg in enumerate(args):
+            if arg in ('-t', '--target-directory'):
+                into = args[i + 1] if i + 1 < len(args) else None
+            elif arg and arg.startswith('--target-directory='):
+                into = arg.partition('=')[2]
+        sources = _operands(args, takes | {'-t', '--target-directory'})
+        if into is None:
+            if len(sources) < 2:
+                return sources
+            sources, into = sources[:-1], sources[-1]
+            path = self.path(into)
+            if path is None:
+                return sources
+            if '-T' in args or not (into.endswith('/') or os.path.isdir(path)):
+                self.changed(into)
+                return sources
+        for source in sources:
+            if source and into:
+                self.changed(os.path.join(into, os.path.basename(source.rstrip('/')) or '.'))
+        return sources
+
+    def do_cp(self, args, _):
+        self._copy(args)
+
+    def do_install(self, args, _):
+        if not {'-d', '--directory'} & set(args):
+            self._copy(args, {'-m', '--mode', '-o', '--owner', '-g', '--group'})
+
+    def do_mv(self, args, _):
+        self.changed(*self._copy(args))
+
+    def do_ln(self, args, _):
+        sources = self._copy(args)
+        if len(sources) == 1 and len(_operands(args, {'-S', '--suffix', '-t'})) == 1 and '-t' not in args and sources[0]:
+            self.changed(os.path.basename(sources[0]))
+
+    def do_sed(self, args, _):
+        inplace, script, files, i = False, False, [], 0
+        while i < len(args):
+            arg = args[i]
+            i += 1
+            if arg == '--':
+                files += args[i:]
+                break
+            if arg is None or not arg.startswith('-') or arg == '-':
+                files.append(arg)
+            elif arg.startswith('--'):
+                inplace = inplace or arg.split('=')[0] == '--in-place'
+                if arg.split('=')[0] in ('--expression', '--file'):
+                    script, i = True, i if '=' in arg else i + 1
+                elif arg == '--line-length':
+                    i += 1
+            else:
+                for n, letter in enumerate(arg[1:], 2):
+                    if letter == 'i':
+                        inplace = True
+                        break
+                    if letter in 'efl':
+                        script = script or letter != 'l'
+                        i += n == len(arg)
+                        break
+        if inplace:
+            self.changed(*(files if script else files[1:]))
+
+    def do_perl(self, args, _):
+        inplace, script, i = False, False, 0
+        while i < len(args) and args[i] and args[i].startswith('-') and args[i] != '-':
+            arg = args[i]
+            i += 1
+            if arg == '--':
+                break
+            for n, letter in enumerate(arg[1:], 2):
+                if letter == 'i':
+                    inplace = True
+                    break
+                if letter in 'eE':
+                    script = True
+                    i += n == len(arg)
+                    break
+                if letter in 'IMmFCxD':
+                    i += n == len(arg) and letter == 'I'
+                    break
+        if inplace:
+            self.changed(*(args[i:] if script else args[i + 1:]))
+
+    def do_find(self, args, _):
+        roots = []
+        for arg in args:
+            if arg is None or arg.startswith(('-', '(', '!')):
+                break
+            roots.append(arg)
+        names = [os.path.join(root, '*') for root in roots or ['.']]
+        if '-delete' in args:
+            self.changed(*names)
+        for opt in ('-fprint', '-fprintf', '-fls'):
+            if opt in args[:-1]:
+                self.changed(args[args.index(opt) + 1])
+        for i, arg in enumerate(args):
+            if arg in ('-exec', '-execdir', '-ok', '-okdir'):
+                rest = args[i + 1:]
+                end = next((n for n, a in enumerate(rest) if a in (';', '+')), len(rest))
+                for name in names:
+                    self.argv([a and a.replace('{}', name) for a in rest[:end]])
+
+    def do_patch(self, args, inputs):
+        if '--dry-run' in args:
+            return
+        takes = {'-p', '--strip', '-i', '--input', '-d', '--directory', '-o', '--output', '-r', '--reject-file', '-B', '-z',
+                 '-F', '-D', '-V', '-Y', '-g'}
+        value = {a: args[i + 1] for i, a in enumerate(args[:-1]) if a in takes}
+        for arg in args:
+            if arg and arg.startswith('--') and '=' in arg:
+                value[arg.split('=')[0]] = arg.split('=', 1)[1]
+            elif arg and re.fullmatch(r'-[pidorF].+', arg):
+                value[arg[:2]] = arg[2:]
+        saved = self.cwd
+        where = value.get('-d') or value.get('--directory')
+        text = self._input(value.get('-i') or value.get('--input'), inputs)
+        if where:
+            self.cwd = self.path(where)
+        files = _operands(args, takes)
+        output = value.get('-o') or value.get('--output')
+        if output or files:
+            self.changed(output or files[0])
+        else:
+            strip = value.get('-p') or value.get('--strip')
+            self.changed(*_patched(text, int(strip) if strip and strip.isdigit() else None, self.cwd))
+        self.cwd = saved
+
+    def _input(self, name, inputs):
+        """The text a command reads: a file by its name, its heredoc, or the file sent to it."""
+        for entry in () if name else inputs:
+            if entry[0] in ('<<', '<<<'):
+                return entry[1] if entry[0] == '<<' else ''
+            name = next(iter(self.expand(entry[1])), None)
+        path = self.path(name) if name else None
+        try:
+            with open(path, encoding='utf-8', errors='replace') as handle:
+                return handle.read(MAX_PATCH)
+        except (OSError, TypeError, ValueError):
+            return ''
+
+    # -------------------------------------------------------------------------------------------------------- others
+
+    def do_openspec(self, args, _):
+        words = _operands(args, {'--schema', '--description'})
+        if words[:2] == ['new', 'change'] and len(words) > 2 and words[2] and self.cwd:
+            self.found.created.append((self.cwd, words[2]))
+
+    def do_npx(self, args, inputs):
+        rest = [a for a in args if a is None or not a.startswith('-')]
+        if rest and rest[0] and re.fullmatch(r'(?:@fission-ai/)?openspec(?:@.*)?', rest[0]):
+            self.do_openspec(rest[1:], inputs)
+
+    def do_supervisor_lock(self, args, _):
+        self.found.lock_calls.append([a or '' for a in args])
+
+    def do_python3(self, args, inputs):
+        if args and args[0] and os.path.basename(args[0]) == 'supervisor-lock':
+            self.do_supervisor_lock(args[1:], inputs)
+
+    do_python = do_python3
+
+    def do_git(self, args, inputs):
+        saved = self.cwd
+        try:
+            while args and args[0] and args[0].startswith('-'):
+                if args[0] == '-C' and len(args) > 1:
+                    self.cwd = self.path(args[1])
+                elif args[0].startswith('--work-tree='):
+                    self.cwd = self.path(args[0].partition('=')[2])
+                args = args[2 if args[0] in ('-C', '-c', '--git-dir', '--work-tree', '--namespace') else 1:]
+            if self.cwd and self.cwd not in self.found.folders:
+                self.found.folders.append(self.cwd)
+            handler = getattr(self, 'git_' + (args[0] or '').replace('-', '_'), None) if args else None
+            if handler:
+                handler(args[1:], inputs)
+        finally:
+            self.cwd = saved
+
+    def git_rm(self, args, _):
+        if not {'--cached', '-n', '--dry-run'} & set(args):
+            self.changed(*_operands(args))
+
+    def git_mv(self, args, _):
+        if not {'-n', '--dry-run'} & set(args):
+            self.changed(*self._copy(args))
+
+    def git_apply(self, args, inputs):
+        if {'--check', '--stat', '--numstat', '--summary', '--cached'} & set(args) and '--apply' not in args:
+            return
+        takes = {'-p', '-C', '--directory', '--exclude', '--include', '--whitespace', '--build-fake-ancestor'}
+        self._apply(_operands(args, takes), args, inputs)
+
+    def git_am(self, args, inputs):
+        if not {'--abort', '--skip', '--quit', '--continue', '-r', '--resolved', '--show-current-patch'} & set(args):
+            self._apply(_operands(args, {'-p', '-C', '--directory', '--patch-format'}), args, inputs)
+
+    def _apply(self, files, args, inputs):
+        top = (_git(self.cwd, 'rev-parse', '--show-toplevel') or '').strip() if self.cwd else ''
+        if not top:
+            return
+        strip = next((a[2:] for a in args if a and re.fullmatch(r'-p\d+', a)), '1')
+        under = next((a.partition('=')[2] for a in args if a and a.startswith('--directory=')), '')
+        for name in files or [None]:
+            for path in _patched(self._input(name, inputs), int(strip), None):
+                self.changed(os.path.join(top, under, path))
+
+    def git_cherry_pick(self, args, _):
+        if {'--abort', '--skip', '--quit', '--continue'} & set(args) or not self.cwd:
+            return
+        commits = _operands(args, {'-m', '--mainline', '-s', '--strategy', '-X', '--strategy-option', '--cleanup'})
+        if not commits or None in commits:
+            return
+        single = [] if any('..' in c for c in commits) else ['--no-walk']
+        top = (_git(self.cwd, 'rev-parse', '--show-toplevel') or '').strip()
+        names = _git(self.cwd, 'log', '-z', '--format=', '--name-only', *single, *commits, '--')
+        self.changed(*(os.path.join(top, n.strip('\n')) for n in (names or '').split('\0') if top and n.strip('\n')))
+
+    def git_commit(self, args, _):
+        takes = {'-m', '--message', '-F', '--file', '-C', '--reuse-message', '-c', '--reedit-message', '--author', '--date', '-t',
+                 '--template', '--fixup', '--squash', '--trailer', '--cleanup', '--pathspec-from-file'}
+        everything, amend, paths, i = False, False, [], 0
+        while i < len(args):
+            arg = args[i]
+            i += 1
+            if arg == '--':
+                paths += args[i:]
+                break
+            if arg is None or not arg.startswith('-'):
+                paths.append(arg)
+            elif arg.startswith('--'):
+                if arg == '--dry-run':
+                    return
+                everything, amend = everything or arg == '--all', amend or arg == '--amend'
+                i += arg in takes
+            else:
+                for n, letter in enumerate(arg[1:], 2):
+                    everything = everything or letter == 'a'
+                    if letter in 'mFCct':
+                        i += n == len(arg)
+                        break
+                    if letter in 'uS':
+                        break
+        if self.cwd:
+            known = tuple(path for path in map(self.path, paths) if path)
+            self.found.commits.append(Commit(self.cwd, everything, amend, known))
+
+
+def _operands(args, takes=()):
+    """The arguments that are neither options nor the value of one in `takes`."""
+    out, i = [], 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if arg == '--':
+            return out + args[i:]
+        if arg is not None and arg.startswith('-') and arg != '-':
+            i += arg in takes
+            continue
+        out.append(arg)
+    return out
+
+
+def _patched(text, strip, folder):
+    """The files a patch changes, with `strip` leading folders taken away (as `patch` guesses them when None)."""
+    out = []
+    names = re.findall(r'^(?:---|\+\+\+) ("?)([^\t\n"]+)\1', text or '', re.M)
+    names += [('', n) for n in re.findall(r'^rename (?:from|to) (.+)$', text or '', re.M)]
+    renamed = len(re.findall(r'^rename (?:from|to) ', text or '', re.M))
+    for n, (_quote, name) in enumerate(names):
+        name = name.strip()
+        if name == '/dev/null':
+            continue
+        if n >= len(names) - renamed:
+            cut = name
+        elif strip is None:
+            tries = [name, name.partition('/')[2], os.path.basename(name)]
+            cut = next((t for t in tries if t and folder and os.path.exists(os.path.join(folder, t))), tries[1] or name)
+        else:
+            cut = '/'.join(name.split('/')[strip:])
+        if cut and cut not in out:
+            out.append(cut)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------- git
+
+def _git(folder, *args):
+    env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
+    env['GIT_OPTIONAL_LOCKS'] = '0'
+    try:
+        done = subprocess.run(['git', '-C', folder, *args], stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              stdin=subprocess.DEVNULL, timeout=5, env=env)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return done.stdout.decode('utf-8', 'surrogateescape') if done.returncode == 0 else None
+
+
+def committed(commit):
+    """The absolute paths a `git commit` would record. One that ends a merge counts only what differs from both sides,
+    because the rest was already committed; an amend, only what it adds."""
+    top = (_git(commit.folder, 'rev-parse', '--show-toplevel') or '').strip()
+    if not top:
+        return []
+
+    def names(*args):
+        return {n for n in (_git(commit.folder, 'diff', '-z', '--no-renames', '--no-ext-diff', '--name-only', *args)
+                            or '').split('\0') if n}
+    head = 'HEAD' if _git(commit.folder, 'rev-parse', '-q', '--verify', 'HEAD') else _EMPTY_TREE
+    if commit.paths:
+        found = names(head, '--', *commit.paths)
+    else:
+        found = names(head) if commit.all else names('--cached', head)
+        if _git(commit.folder, 'rev-parse', '-q', '--verify', 'MERGE_HEAD'):
+            found &= names('MERGE_HEAD') if commit.all else names('--cached', 'MERGE_HEAD')
+    return sorted(os.path.join(top, name) for name in found)
+
+
+_EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
+
+
+def changes(command, cwd):
+    """The `Found` of a shell command started in `cwd`."""
+    walk = _Walk(os.path.abspath(cwd) if cwd else None)
+    if isinstance(command, str) and command.strip() and len(command) <= MAX_TEXT:
+        try:
+            walk.text(command)
+        except (_Bad, RecursionError):
+            pass            # the shell would refuse it too, or nobody writes it by hand; what was read so far counts
+    return walk.found

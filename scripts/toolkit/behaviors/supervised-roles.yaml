@@ -1,0 +1,246 @@
+# The role of each work session of a supervised project and the steps a feature owes. One behaviour per requirement of the
+# change supervised-session-roles, plus its acceptance scenarios. See README.md here.
+contract: supervised-roles
+summary: In a supervised project a session declares support or feature, and a feature changes the product only after its steps.
+paths:
+- global/scripts/lib/supervisor/work_*.py
+- global/scripts/lib/supervisor/shell_writes.py
+- global/hooks/supervised-skills-gate
+- global/contracts/supervised-skills-gate.yaml
+- global/skills/supervisa-sesiones/reference/*.md
+- .claude/skills/prepara-tarea/SKILL.md
+- .claude/skills/repasa-spec/SKILL.md
+- .claude/skills/run-spec/SKILL.md
+behaviors:
+- id: SR-ROLES
+  statement: "A work session of a supervised project is support or feature; support works as before and a feature owes
+    the steps of its change."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateFileTest::test_support_works_as_before
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateFileTest::test_a_feature_before_and_after_its_steps
+  - scripts/toolkit/tests/pieces/test_work_role.py::TransitionTest::test_support_stays_without_a_signal
+- id: SR-NO-ROLE
+  statement: "Without a role no product file is changed, reading and openspec/changes stay free, and the denial says
+    how to declare one."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateFileTest::test_a_feature_told_in_words_to_a_child
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateFileTest::test_what_is_free_without_a_role
+  - scripts/toolkit/tests/pieces/test_work_role.py::TransitionTest::test_no_role
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateTextTest::test_no_text_is_long
+- id: SR-PRODUCT
+  statement: "A product file is one of the checkout that holds it, links followed, outside openspec/changes, .git,
+    ignored files and the free paths."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_role.py::ProductFileTest::test_files_of_a_checkout
+  - scripts/toolkit/tests/pieces/test_work_role.py::ProductFileTest::test_the_checkout_is_the_one_of_the_file
+  - scripts/toolkit/tests/pieces/test_work_role.py::ProductFileTest::test_a_link_is_judged_where_it_is_and_through_its_folder
+  - scripts/toolkit/tests/pieces/test_work_role.py::ProductFileTest::test_free_paths
+- id: SR-SHELL
+  statement: "A shell command that writes a product file is judged like an edit, and one that only reads or tests is
+    not held."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateShellTest::test_changes_through_the_shell
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateShellTest::test_reading_and_updating_pass
+  - scripts/toolkit/tests/pieces/test_shell_writes.py::RedirectionTest::test_each_operator
+  - scripts/toolkit/tests/pieces/test_shell_writes.py::CommandTest::test_each_command
+  - scripts/toolkit/tests/pieces/test_shell_writes.py::CommandTest::test_wrappers_and_nested_shells
+  - scripts/toolkit/tests/pieces/test_shell_writes.py::ReadOnlyTest::test_reading_testing_and_scratch_commands_change_nothing
+- id: SR-COMMIT
+  statement: "A commit is judged by the files it would record, and one that ends a merge only by what differs from
+    both sides."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateShellTest::test_a_commit_is_judged_by_what_it_records
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateShellTest::test_the_commit_that_ends_a_merge
+  - scripts/toolkit/tests/pieces/test_shell_writes.py::CommitTest::test_what_is_staged
+  - scripts/toolkit/tests/pieces/test_shell_writes.py::CommitTest::test_a_merge_counts_what_differs_from_both_sides
+- id: SR-SIGNALS
+  statement: "A feature branch or a new change makes the session a feature whatever it declared."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_role.py::SignalTest::test_the_branch
+  - scripts/toolkit/tests/pieces/test_work_role.py::SignalTest::test_a_new_change_of_a_worktree
+  - scripts/toolkit/tests/pieces/test_work_role.py::TransitionTest::test_a_branch_forces_a_feature_from_none_and_from_support
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateFileTest::test_support_that_creates_a_change
+- id: SR-NEW-CHANGE
+  statement: "A change is new while no integration branch has it; in the main checkout only what the session created
+    counts."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_steps.py::FindChangeTest::test_a_folder_that_no_merge_base_has_is_new_committed_or_not
+  - scripts/toolkit/tests/pieces/test_work_steps.py::FindChangeTest::test_a_change_of_a_branch_ahead_of_the_default_one_is_not_new
+  - scripts/toolkit/tests/pieces/test_work_role.py::SignalTest::test_the_main_checkout_counts_only_what_this_session_created
+- id: SR-DECLARE
+  statement: "A session declares feature always and support only without a feature signal; a subagent declares
+    nothing."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_role.py::RoleCommandTest::test_what_a_session_declares_for_itself
+  - scripts/toolkit/tests/pieces/test_work_role.py::RoleCommandTest::test_support_with_a_signal_in_sight
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateSubagentTest::test_it_declares_nothing_and_is_asked_for_no_skill
+- id: SR-RELEASE
+  statement: "Only the supervisor of the project or the typed words of the developer turn a feature into support, and
+    only for what stands then."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_role.py::RoleCommandTest::test_the_supervisor_gives_and_releases
+  - scripts/toolkit/tests/pieces/test_work_role.py::RoleCommandTest::test_the_words_of_the_developer
+  - scripts/toolkit/tests/pieces/test_work_role.py::RoleCommandTest::test_the_owner_counts_at_any_age_and_only_for_its_project
+  - scripts/toolkit/tests/pieces/test_work_role.py::TransitionTest::test_a_release_covers_what_stands_now_and_nothing_later
+- id: SR-STEPS
+  statement: "Each step is done only when its files exist with content; an empty VERIFY.md, a missing GAPS.md, a
+    negative verdict or a raw run template do not count."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_steps.py::PreparaTest::test_headings_and_an_empty_table_are_no_verification
+  - scripts/toolkit/tests/pieces/test_work_steps.py::RepasaTest::test_a_new_change_without_its_review
+  - scripts/toolkit/tests/pieces/test_work_steps.py::RepasaTest::test_verdicts
+  - scripts/toolkit/tests/pieces/test_work_steps.py::RunTest::test_the_raw_template
+  - scripts/toolkit/tests/pieces/test_work_steps.py::FindChangeTest::test_an_archived_change_is_followed
+- id: SR-FEATURE-HELD
+  statement: "A feature session changes no product file until prepara-tarea and repasa-spec are on disk."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateFileTest::test_a_feature_before_and_after_its_steps
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateFileTest::test_the_feature_touches_another_worktree
+- id: SR-WHICH-CHANGE
+  statement: "The change that counts is the one of the record or the only new one; several are asked about."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateFileTest::test_several_changes_and_no_change
+  - scripts/toolkit/tests/pieces/test_work_role.py::WhichChangeTest::test_several_new_ones_are_asked_about_and_one_is_enough
+  - scripts/toolkit/tests/pieces/test_work_role.py::WhichChangeTest::test_another_one_that_appears_is_asked_about
+- id: SR-SUBAGENT
+  statement: "A subagent works under the role and the steps of the session that launched it, and one of the supervisor
+    is not held."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateSubagentTest::test_it_works_under_the_role_of_its_session
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateSubagentTest::test_the_one_of_the_supervisor
+- id: SR-TURN-END
+  statement: "The end of a turn is blocked once when product files changed without a call that showed it, and not for
+    what a branch update brought."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_gate.py::StopTest::test_written_by_a_program
+  - scripts/toolkit/tests/pieces/test_work_gate.py::StopTest::test_committed_by_a_program
+  - scripts/toolkit/tests/pieces/test_work_gate.py::StopTest::test_one_block_with_every_reason
+  - scripts/toolkit/tests/pieces/test_work_gate.py::StopTest::test_the_branch_was_updated
+- id: SR-OWED-LINE
+  statement: "The turn of a feature that owes steps ends with a line that names them."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_gate.py::StopLineTest::test_the_line_of_a_feature
+  - scripts/toolkit/tests/pieces/test_work_gate.py::StopLineTest::test_nothing_for_the_others
+- id: SR-STEPS-COMMAND
+  statement: "`steps` exits 0 only when nothing is owed, for the session itself or for the supervisor before
+    integrating."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_role.py::StepsCommandTest::test_nothing_declared_and_support
+  - scripts/toolkit/tests/pieces/test_work_role.py::StepsCommandTest::test_artefacts_written_by_hand
+  - scripts/toolkit/tests/pieces/test_work_role.py::StepsCommandTest::test_the_supervisor_before_integrating
+- id: SR-LISTING
+  statement: "`sessions` and `closable` show the role of each work session and the steps it owes."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_role.py::ListingTest::test_the_round_of_the_supervisor
+  - scripts/toolkit/tests/pieces/test_work_role.py::ListingTest::test_denied_without_a_role
+  - scripts/toolkit/tests/pieces/test_work_role.py::ListingTest::test_a_candidate_to_close_says_what_it_owes
+  - scripts/toolkit/tests/pieces/test_work_role.py::ListingTest::test_a_broken_record_costs_the_columns_and_not_the_listing
+- id: SR-BRIEF
+  statement: "Opening a session for a supervised project without the line of its role is denied; helpers and
+    supervisors need none."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_gate.py::BriefTest::test_a_brief_says_its_role
+  - scripts/toolkit/tests/pieces/test_work_gate.py::BriefTest::test_what_needs_no_marker
+- id: SR-MARKER
+  statement: "The first message gives the role; a later one only turns a feature into support when the supervisor or
+    the developer wrote it."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_gate.py::MarkerTest::test_the_first_message_as_the_app_writes_it
+  - scripts/toolkit/tests/pieces/test_work_gate.py::MarkerTest::test_support_given_by_a_feature_without_its_steps
+  - scripts/toolkit/tests/pieces/test_work_gate.py::MarkerTest::test_later_messages_count_by_their_sender
+  - scripts/toolkit/tests/pieces/test_work_gate.py::MarkerTest::test_a_frame_that_is_not_exact_has_no_authority
+- id: SR-ONE-ORDER
+  statement: "A new order leaves a support to be confirmed; an automatic notice does not."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_gate.py::OrderTest::test_new_work
+  - scripts/toolkit/tests/pieces/test_work_gate.py::OrderTest::test_what_is_no_order
+  - scripts/toolkit/tests/pieces/test_work_role.py::TransitionTest::test_a_new_order_leaves_support_to_be_confirmed
+- id: SR-NEXT-FEATURE
+  statement: "A finished feature does not cover the next one."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_role.py::TransitionTest::test_a_finished_feature_covers_its_last_fixes_until_another_order
+  - scripts/toolkit/tests/pieces/test_work_role.py::TransitionTest::test_a_second_feature_owes_the_steps_of_another_change
+- id: SR-SURVIVES
+  statement: "The role survives a compaction, a resume and another CLI id, and concurrent writers lose nothing."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_gate.py::SurvivalTest::test_what_it_is_told_after_each_start
+  - scripts/toolkit/tests/pieces/test_work_gate.py::SurvivalTest::test_another_cli_id
+  - scripts/toolkit/tests/pieces/test_work_gate.py::SurvivalTest::test_clear
+  - scripts/toolkit/tests/pieces/test_work_role.py::StoreTest::test_twenty_writers_lose_nothing
+  - scripts/toolkit/tests/pieces/test_work_role.py::StoreTest::test_a_record_moves_to_the_app_id_and_survives_another_cli_id
+- id: SR-UNLOADABLE
+  statement: "A required skill that a session cannot load holds nobody and is announced with its reason."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_role.py::UnloadableWarningTest::test_it_is_said_with_its_reason_and_holds_nobody
+  - scripts/toolkit/tests/pieces/test_work_role.py::LoadableTest::test_a_command_of_the_same_name
+- id: SR-OUTSIDE
+  statement: "Supervisors, helper sessions, headless runs, projects in fallback mode and projects without a lock are
+    outside."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_role.py::WhoTest::test_who_is_outside
+  - scripts/toolkit/tests/pieces/test_work_role.py::WhoTest::test_a_project_in_fallback_mode
+  - scripts/toolkit/tests/pieces/test_work_role.py::WhoTest::test_a_lock_of_any_age_and_no_lock
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateConfigTest::test_no_lock_no_control
+- id: SR-OFF-AND-OPEN
+  statement: "It can be turned off, a project only with approval, and a broken store or library never blocks work nor
+    the skills control."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateConfigTest::test_off_and_on
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateConfigTest::test_a_project_file_counts_only_once_approved
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateFailOpenTest::test_a_broken_store
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateFailOpenTest::test_a_broken_control_does_not_cost_the_other_one
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateFailOpenTest::test_a_payload_that_makes_no_sense
+- id: SR-TEXTS
+  statement: "The supervision references, multiagente and the propose skills send a feature told in words to its
+    steps."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervised_roles_texts.py::RoleTextTest::test_the_supervised_session_knows_both_roles_and_the_steps
+  - scripts/toolkit/tests/pieces/test_supervised_roles_texts.py::RoleTextTest::test_the_brief_template_carries_the_marker_the_code_reads
+  - scripts/toolkit/tests/pieces/test_supervised_roles_texts.py::RoleTextTest::test_integrating_and_archiving_ask_for_the_steps
+  - scripts/toolkit/tests/pieces/test_supervised_roles_texts.py::RoleTextTest::test_multiagente_and_the_propose_skills_send_a_feature_to_the_flow
+- id: SR-FLOW-WRITES
+  statement: "prepara-tarea writes VERIFY.md, repasa-spec writes it when missing and run-spec only skips a prepared
+    change."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervised_roles_texts.py::FlowTextTest::test_prepara_tarea_writes_the_verification
+  - scripts/toolkit/tests/pieces/test_supervised_roles_texts.py::FlowTextTest::test_repasa_spec_writes_it_when_missing_and_before_applying
+  - scripts/toolkit/tests/pieces/test_supervised_roles_texts.py::FlowTextTest::test_run_spec_skips_its_first_phase_only_for_a_prepared_change
+  - scripts/toolkit/tests/pieces/test_work_gate.py::GateTextTest::test_the_step_names_its_skill_file
+- id: SR-ACCEPTANCE
+  statement: "The six acceptance scenarios hold with the real hook and the real command."
+  since: 3fd42200 2026-12-30
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervised_roles_e2e.py::AcceptanceTest::test_1_a_feature_told_in_words_to_a_child
+  - scripts/toolkit/tests/pieces/test_supervised_roles_e2e.py::AcceptanceTest::test_2a_the_same_in_a_session_the_developer_opened
+  - scripts/toolkit/tests/pieces/test_supervised_roles_e2e.py::AcceptanceTest::test_2b_and_with_a_supervisor_that_is_not_alive
+  - scripts/toolkit/tests/pieces/test_supervised_roles_e2e.py::AcceptanceTest::test_3_a_support_child_works_as_today
+  - scripts/toolkit/tests/pieces/test_supervised_roles_e2e.py::AcceptanceTest::test_4_declared_support_and_then_creates_a_change
+  - scripts/toolkit/tests/pieces/test_supervised_roles_e2e.py::AcceptanceTest::test_5_the_role_after_a_compaction_and_an_account_switch
+  - scripts/toolkit/tests/pieces/test_supervised_roles_e2e.py::AcceptanceTest::test_6_a_required_skill_nobody_can_load

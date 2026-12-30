@@ -5,7 +5,7 @@ import sys
 from . import (
     actions, backlog, baton, brief, census, closable, closing, cloud, fairness, helper_switch, hook as hook_mod, integration,
     lint, lock as lock_mod, projects, rc, recycle, reports, reviews, revival, settings, subprojects, titles, unshown, usage_role,
-    wake_next, watch, waits, watchdog, workmode,
+    wake_next, watch, waits, watchdog, work_role_cmd, workmode,
 )
 
 
@@ -143,6 +143,16 @@ def build_parser():
         p.add_argument('--order', help="the developer's words, quoted, that ask for it (required with on and off; refused, "
                        'exit 3, unless he typed in the calling session within `presence_min` minutes)')
         p.add_argument('--session', help='local id of the session that records it')
+    p = add('role', work_role_cmd.cmd_role, json_out=True, directory=False)
+    p.add_argument('role', nargs='?', choices=('feature', 'support'), help='declare it (without one: show the record)')
+    p.add_argument('--slug', help='with feature: the OpenSpec change of this work, new or with an open task')
+    p.add_argument('--why', help='with support: the concrete reason')
+    p.add_argument('--session', metavar='ID', help="another session's role: only for the supervisor of its project")
+    p.add_argument('--order', help="the developer's words, quoted, that make it support; refused, exit 3, unless he typed in "
+                   'the calling session within `presence_min` minutes')
+    p = add('steps', work_role_cmd.cmd_steps, json_out=True, directory=False)
+    p.add_argument('--session', metavar='ID', help='the session to look at (default: this one). Exit 0 for support, or for '
+                   'a feature with every step; 1 otherwise')
     p = add('review', reviews.cmd_review, json_out=True)
     p.add_argument('--session', help='CLI session id (default: the session this runs in)')
     p.add_argument('--task', metavar='ID', help='record the review of this background task (without it: list them)')

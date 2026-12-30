@@ -10,6 +10,7 @@ Use the supplied task or ask once if absent. Define acceptance criteria, project
 - Do short lookups (about five calls), tightly coupled edits and routine checks directly. Delegate only when independent work saves more than starting a new context or independent review is required.
 - One agent per independent piece, with all questions, relevant paths, constraints and expected evidence together. Parallelize only disjoint material. Follow up with the exact error on the same agent within five minutes or when its context is smaller. Otherwise carry the previous result into the new brief.
 - Agents return changed paths, checks, results and blockers. Inspect evidence before accepting it. Repair ordinary failures and retest affected behavior. Never relax assertions.
+- A feature told in words is a change, not a list of edits: in a project with `openspec/`, take it through `prepara-tarea`, `repasa-spec` and `run-spec`, in that order and following their `SKILL.md`, before any product code. The end of one step is not the end of the task.
 - For OpenSpec, the active apply or verification procedure owns CLI calls, artifacts and task order. Never recursively invoke it. Check off only implemented and verified tasks.
 - Stop for human access, unresolved product ambiguity, interruption or missing authorization for risky operations or Git mutations. Continue independent authorized work.
 
