@@ -452,13 +452,19 @@ names its OpenSpec change. With none, the end of the turn SHALL be held once for
 
 ### Requirement: MT29 A program reads the vote
 The program SHALL read the vote of MT14 in the transcripts: three to five agents launched by the session after the order, with exactly
-the text of `message-triage brief`, that fixes their number. The majority SHALL decide; a tie or fewer than three valid votes
+the text of `message-triage brief`, that fixes their number. An agent counts only when the hook noted the call of the agent
+tool that started it: a transcript that merely exists, or a second one for the same call, counts for nothing. The majority SHALL decide; a tie or fewer than three valid votes
 SHALL be a feature. Votes written by the session SHALL count for nothing.
 
 #### Scenario: Votes that nobody cast
 - **GIVEN** a session that says that three agents voted direct, and launched none
 - **WHEN** it records the version as direct
 - **THEN** the program finds no vote, and the version is kept as «feature by default»
+
+#### Scenario: Files that nobody started
+- **GIVEN** three transcripts in the folder of the helpers with the brief and a vote, and no launch of them
+- **WHEN** the votes are read
+- **THEN** none counts
 
 #### Scenario: A brief with an opinion
 - **GIVEN** three agents launched with the text of the program and one sentence more

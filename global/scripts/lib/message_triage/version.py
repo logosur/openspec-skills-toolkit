@@ -61,7 +61,7 @@ def role_of(data, message, version, repo):
                         f'(`brief {message["id"]}`)']
     else:
         role, sentence = roles.said(data, message)
-    result, voters = votes.read(data['session'], repo, message)
+    result, voters = votes.read(data, repo, message)
     if role:
         fields = {'role': role, 'role_from': 'words', 'role_words': sentence}
     elif result:

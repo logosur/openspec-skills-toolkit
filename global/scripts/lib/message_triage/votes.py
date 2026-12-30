@@ -4,7 +4,7 @@ import os
 import re
 import time
 
-from . import source
+from . import source, store
 
 DEFAULT, FEWEST, MOST = 3, 3, 5
 _VOTE = re.compile(r'VOTE:\s*(direct|feature)\s*$')
@@ -66,14 +66,34 @@ def _transcript_of_agent(path):
     return first, stamp, last
 
 
-def read(sid, cwd, message):
+def launched(data, tool, tool_input, call_id):
+    """A launch of the agent tool, noted by the hook: only the agents it started with the text of a vote can vote."""
+    prompt = tool_input.get('prompt') if isinstance(tool_input, dict) else None
+    if tool not in ('Agent', 'Task') or not call_id or not isinstance(prompt, str):
+        return False
+    if not any(one['brief']['text'].strip() == prompt.strip() for one in data['messages'] if one.get('brief')):
+        return False
+    data.setdefault('launched', {})[call_id] = time.time()
+    return True
+
+
+def _call_of(path):
+    """The call that started a subagent, as the app notes it beside its transcript."""
+    return (store.read_json(path[:-len('.jsonl')] + '.meta.json') or {}).get('toolUseId')
+
+
+def read(data, cwd, message):
     """(result, the agents counted): the result is 'direct', 'feature', or None when nobody voted on this order."""
     asked = message.get('brief')
     if not asked:
         return None, []
     from supervisor import transcripts
-    cast = []
-    for path in transcripts.session_files(sid, cwd)[1]:
+    cast, seen = [], set(data.get('launched') or ())
+    for path in transcripts.session_files(data['session'], cwd)[1]:
+        call = _call_of(path)
+        if call not in seen:
+            continue                        # a file nobody started, or a second one for the same launch
+        seen.discard(call)
         first, stamp, last = _transcript_of_agent(path)
         if first == asked['text'].strip() and stamp >= message['at'] - 1:
             cast.append((stamp, os.path.getmtime(path), os.path.basename(path)[:-len('.jsonl')], last))

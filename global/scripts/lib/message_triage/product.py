@@ -49,7 +49,7 @@ def justified(data, message, cwd):
         return True
     if roles.said(data, message)[0] == 'direct':
         return True
-    return votes.read(data['session'], cwd, message)[0] == 'direct'
+    return votes.read(data, cwd, message)[0] == 'direct'
 
 
 def without_vote(data, cwd):

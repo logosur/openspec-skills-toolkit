@@ -5,7 +5,7 @@ from types import SimpleNamespace
 
 from supervisor import child_skills
 
-from . import acting, config, drop, judge, orders, product, source, store, texts
+from . import acting, config, drop, judge, orders, product, source, store, texts, votes
 
 ASKED = 'AskUserQuestion'
 
@@ -141,6 +141,9 @@ def denial(reason):
 def on_tool(payload, cfg):
     sid = payload.get('session_id')
     seen = store.read_session(sid) if sid else None
+    if seen and any(one.get('brief') for one in seen['messages']):
+        with store.session(sid) as data:
+            votes.launched(data, payload.get('tool_name'), payload.get('tool_input'), payload.get('tool_use_id'))
     if not seen or not (product.candidates(seen) or any(
             orders.waiting(one) or untold(one) or one['sender'] == 'pending' or one['status'] == 'judging'
             for one in seen['messages'])):
