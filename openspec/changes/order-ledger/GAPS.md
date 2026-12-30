@@ -495,3 +495,49 @@ By the author of the amendment, on the commit of the review. Not reviewed.
   request that was left is in OL12. The sentence of Limits about «unchanged» says that today only the word of its author
   stands. That the host checks the input before a hook sees it (X.1) is still an inference.
 - **R2.9** is closed by OL23 and OL31, without a word in any configuration.
+
+## Tenth review
+
+> **Date:** 2026-12-30. By an agent that wrote none of the text. Read: `git diff bb004ba1 f0830b0f` of this change, the hook
+> entries of `global/settings/hooks.supervision.json`, `orders_gate.py`, the hooks page of the host (section «Timeouts»), and
+> the design and evidence of `message-triage` in its branch (`01dfbafe`). No suite run.
+
+| ID | Closed | Line (`spec.md` / `design.md`) | Note, not counted |
+|----|--------|--------------------------------|-------------------|
+| G-73 | yes | OL26 «A long brief» 1110, OL29 «Many and long» 1187; D28, D36 | A brief split in two calls must be recorded as one reading: D19 and «A message that already has its place» refuse a second answer for the same message |
+| G-74 | yes | OL29 1166, 1177, 1192; OL26 1090 | «No tool» needs `CLAUDE_CODE_DISABLE_ADVISOR_TOOL=1`: `message-triage` measured that `--tools ""` leaves the advisor of the server on (`evidence/judge-from-the-app.md`). F8 and D36 do not name it |
+| G-75 | yes | OL21 894, «Work marked as a question» 926; D27 | The answer of D17 has no «asks» for the earlier message whose text it judges; OL21 needs it |
+| G-76 | yes | OL25 1043, 1069; D35 | A request of one or two words is found in almost any dialog |
+| G-77 | yes | OL18 726, 828; D22 | |
+| G-78 | yes | OL15 604, 609; D32 | What it leaves below an unread message is G-81 |
+| G-79 | yes | OL31 1228-1250, OL23 967; D37 | R2.9 is closed with it |
+
+**His «first» after two failed readings.** It goes against his order, and it is G-81. A program cannot know that the message
+says «first», and does not need to: an unread message can be shown above the list without moving any row, and stop being held
+by what is below his newest words.
+
+**Failure and cost of the call.** His message is never delayed nor blocked: the reading is started apart. No network and no use
+of the plan are said (OL29 «The call fails», Limits). Not said: a time limit for one call, so a call that hangs is never
+«failed» nor tried again, and a cap of calls at once or by day (`message-triage` D13 has both). The waits inside the hooks are
+G-80.
+
+**Overlap with `message-triage`.** Yes, two separate calls on each message, over the same questions: what it asks, stretch by
+stretch; whether it orders something or is talk; whether it only says to go on. Its judge is the small model, with a second,
+stronger one when the answer would skip work, up to five calls; the reading here is one more. They can disagree, and each cuts
+the message its own way. Neither breaks the other (its MT26 only reads the ledger), so it is not counted. One shared reading
+needs: one call of one program in the supervision, on which that module already depends, so that the ledger works without it;
+one answer form that has both (stretches and marks, kind, go on, moves, what it asks, texts answered, order to close), stored
+once and read by both; its second model and the second reading here as one rule, the strictest stands; one environment
+(written list, advisor off, mark against recursion, budget, reserve episode); and one identity of a message. That last one
+the ledger lacks today: when the prompt hook runs there is no origin and no record in the transcript, automatic prompts fire it
+too, and a message in the middle of a turn has the identifier of the one that opened it (`message-triage` F2, F5, its
+evidence). Its two steps (read at arrival, keep only when the record says it is his) serve here.
+
+### Pending
+
+| ID | What | Where | What closes it |
+|----|------|-------|----------------|
+| G-80 | **The wait is longer than the hook that makes it.** The gate «waits for that call itself, up to 20 seconds» (D19), and the closing «makes the reading» (D33). Both run in `supervised-skills-gate` and `supervisor-stop-gate`, whose entries have `timeout: 10` (D22: no hook more; no task raises it). The host cancels a `PreToolUse` command hook at its timeout and the tool goes ahead. So a slow call lets through the change under «stop everything» or under a hold, and the archive with open requests, and drops the two other controls of the same hook (skills, roles) | D19, D22, D23, D33, D36; `hooks.supervision.json` lines 18-19, 48-49 | A wait that fits inside the limit with margin, or a longer limit for those entries; a time limit for each call; a test that reads the installed limits and compares them |
+| G-81 | **With the reading failing, his newer order stays under the older one.** The unread message is last, and «a piece that names none does not pass a hold» (D19): after «this before anything else», his next «no, do this first» is refused while it is not read. Every way out that is his words needs a reading (D33), and so does the answer that would end the hold; what is left is to name the piece as of the request that holds, a false record. A call can fail while the session works: a quotation refused twice, a model or a binary that is not there, a hung call (G-80) | OL15 «Nobody reads it» 584, OL23 961; D19, D33, Limits | By program: an unread message is shown above the list, as «not read, may go first», and no hold made before it refuses its piece; under «stop everything» the refusal says the exact words to type. Scenario: the call always fails, he holds, then puts another first, and its change goes ahead |
+
+Gaps pending after the tenth review: 2 (G-80, G-81).
