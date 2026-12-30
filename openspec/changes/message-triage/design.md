@@ -124,7 +124,8 @@ then counts as "in the middle", which only removes the hold.
 **D9. Showing him what was understood.** `show_understanding`: `voice` (default), `always` or `never`. Dictation is where words
 arrive changed, so there he gets up to three lines before the work, with the doubts. It never waits for his answer. He has not
 confirmed the default; it is one key. `hydrate` looks for the note of the call in the record of the message, which is there by
-then (F5, F7), so this does not hang from what the hook gets.
+then (F5, F7), so this does not hang from what the hook gets. An order worked with a reason gets the lines too: `reason` answers
+like `hydrate`.
 
 **D10. The skill is not here.** That every session of a project under the skill loads it is permanent, and this is an experiment. It
 is a change of its own, `skill-every-session`, in the piece that already holds the sessions. A separate change and not a part of this one,
@@ -152,7 +153,8 @@ hook gets no sender and the transcript does not have the message yet (F2, F5), s
 | What is held | nothing | MT10, MT11, MT14 |
 | Commands | the text says it: a typed command of a skill counts as its load | a load by the `Skill` tool |
 
-The record is found by its prompt identifier, or by its text and its time when it came in the middle of a turn (F6). Nothing is lost
+The record is found by its prompt identifier, or by its text and its time when it came in the middle of a turn (F6).
+If the two texts differ, that order is only listed; task 1.1 (e) looks at whether they match. Nothing is lost
 by waiting: nothing was held before the first acting call anyway. That a machine text is never
 taken as his order weighs more here than one order without its reminder, and the report lists each case.
 

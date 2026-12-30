@@ -25,6 +25,6 @@
 ## Not seen yet
 
 - That the hook runs in the app for a typed message, a voice one, one in the middle of a turn, or a wake inside a session.
-- If the text the hook gets has the note of the call.
+- If the text the hook gets has the note of the call, and if, in the middle of a turn, it is the text of the record.
 - If a pasted block has a mark; what comes for an image alone; the record at the end of a turn with no tool call; the end of `Skill`.
 - What `PreToolUse`, `PostToolUse` and `Stop` can bring to a session of the app (task 1.2), and the call to the judge (task 1.3).

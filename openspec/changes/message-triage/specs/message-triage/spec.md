@@ -65,6 +65,11 @@ typed SHALL NOT be judged, given to the judge, or be an order. Subagents and hea
 - **WHEN** the next event looks for it
 - **THEN** it is found by its text among the records after its arrival, each one used once, and its human origin counts
 
+#### Scenario: The two texts differ
+- **GIVEN** that message, and a record whose text is not the one that the hook got
+- **WHEN** the turn ends
+- **THEN** nothing is held for it, and the report lists it as «sender unknown»
+
 #### Scenario: A mark nobody knew
 - **GIVEN** an automatic prompt with a new mark, that the transcript records with an origin that is not human
 - **WHEN** the session works and ends the turn
@@ -314,13 +319,18 @@ message and stay open for MT10. An order that only continues (MT15) SHALL hold n
 ### Requirement: MT12 He can see what was understood
 With `show_understanding` in `voice`, the default, the session SHALL be told to show him, before it works on an order given by
 voice, up to three lines with what it understood and its doubts, and to go on without waiting. `always` SHALL do it for every
-order and `never` for none. It SHALL NOT open a question because of this. The sign of voice SHALL be the note of the call in the
-record of the message, read when the version is recorded; without it the message SHALL be taken as typed.
+order and `never` for none. It SHALL NOT open a question for this. The sign of voice SHALL be the note of the call in the record of
+the message, read when the version or the reason is recorded; without it, it is typed.
 
 #### Scenario: By voice
 - **GIVEN** the default, and an order whose record begins with the note of the call although the hook did not get it
 - **WHEN** its version is accepted
 - **THEN** the answer of the command has the lines to show, and says not to wait
+
+#### Scenario: By voice, with a reason
+- **GIVEN** the default and an order by voice
+- **WHEN** the session records a reason in the place of the version
+- **THEN** the answer of the command asks for the same lines, together with the reason
 
 #### Scenario: Typed
 - **GIVEN** the default and a typed order

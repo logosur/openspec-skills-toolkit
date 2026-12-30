@@ -1,7 +1,7 @@
 # Proposal — message-triage
 
 > **Created by:** `/prepara-tarea message-triage`, 2026-12-30
-> **Status:** PROPOSED. Documentation only; nothing is implemented.
+> **Status:** reviewed, no gap pending; see `READY-TO-APPLY.md`. Documentation only; nothing is implemented.
 > **Kind:** experimental, off by default, made to be removed when the desktop app no longer needs it.
 > **Related:** `order-ledger` and `feature-or-fix-by-vote` (both in review, not merged), `supervised-session-roles`, and
 > `skill-every-session`, that takes out of this experiment the permanent guarantee that every session uses the skill.

@@ -6,7 +6,7 @@ apart. States: `pending`, `passed`, `failed`, `blocked`.
 | Requirement | Proof | State |
 |-------------|-------|-------|
 | MT1 | judge at 2 s, 12 s, never; CLI missing, without login, out of usage, bad JSON; one with no record is listed; his text is byte for byte the same; no exit that blocks; time limits of the installed entries; paused project | pending |
-| MT2 | no record at the prompt, then one with the same identifier; middle of a turn, found by text, the same text twice; known opening with a human origin; note corrected; scheduled task, notice, report of a subagent, another session, resume, command of the app, headless; unknown opening with an origin that is not human, and with none: nothing held; talk of a call marked in the transcript and in the ledger | pending |
+| MT2 | no record at the prompt, then one with the same identifier; middle of a turn, found by text, the same text twice, another text; known opening with a human origin; note corrected; scheduled task, notice, report of a subagent, another session, resume, command of the app, headless; unknown opening with an origin that is not human, and with none: nothing held; talk of a call marked in the transcript and in the ledger | pending |
 | MT3 | recorded answers: a short order, a reflection, a dictation with three things; a stretch that is not in the message; schema; largest kind | pending |
 | MT4 | what the judge receives; no transcript yet; an image alone calls nobody and its version is accepted | pending |
 | MT5 | agreement, disagreement after being told, second call that fails, doubts or is late, requests listed with kind conversation | pending |
@@ -16,7 +16,7 @@ apart. States: `pending`, `passed`, `failed`, `blocked`.
 | MT9 | same, missing, added, changed; an answer given; still different holds nothing; text for another session | pending |
 | MT10 | edit, commit in a shell, opening a session, terminal: denied four times, and passed after a version and after a reason, with every model down; subagent launched before and after; left from the turn before; reading, tests, agent, question; `openspec/changes/` and scratch; judge that answers while it waits | pending |
 | MT11 | no version, version, reason, taken back; judge pending, and past `total_s`; second end; two orders; named with the next message | pending |
-| MT12 | the three values, by voice and typed; note only in the transcript | pending |
+| MT12 | the three values, by voice and typed, with a version and with a reason; note only in the transcript | pending |
 | MT13 | merge, rebase, cherry-pick, revert, push, deploy, and an edit in the middle of each; middle of a turn; `Skill`, `ToolSearch`, `AskUserQuestion`; supervisor to a session; damaged record, full disk and exception pass at the first try; no output with «allow» in any test | pending |
 | MT14 | product changed under a direct version, a reason and neither, each with no vote: held once, second end passes with every model down, listed; vote after the hold; reason with no change; his words; OpenSpec change; two orders, the change counts for the last recorded and for each one that waits for its record; second order added in the middle, with a vote only for the first; vote piece present: this one does not act | pending |
 | MT29 | no agents; two valid; changed brief; three, four and five, tie; extra agents; agents launched before the order | pending |
@@ -67,4 +67,4 @@ Do not implement yet.
 
 No implementes todavía.
 
-**Stop.** Run `/aplica-tarea message-triage` in a new message, after an independent review of the gaps.
+**Stop.** Run `/aplica-tarea message-triage` in a new message, and begin with tasks 1.1 to 1.4.

@@ -11,14 +11,16 @@ happen, or with a throwaway session, a throwaway hook and invented text. Only sh
 - [ ] 1.1 In the app, what is still not seen: (a) if the hook runs for a typed message, a voice one, one in the middle of a turn, typed and by
       voice, and a wake inside a session; (b) if its text has the note of the call; (c) if a pasted block has a mark, in the text and
       in the record; (d) what the hook gets for an image alone and for a skill command with text; (e) if the record is there at the end of
-      a turn that called no tool, and at the next event for a message in the middle of a turn; (f) the end of `Skill`, and
+      a turn that called no tool, and at the next event for a message in the middle of a turn, and if the text of
+      that record is the one the hook got: plain, by voice, with a pasted block and with a command; (f) the end of `Skill`, and
       what comes when he types the command himself. *Check: the file has a line for each one*
 - [ ] 1.2 Which text `PreToolUse`, `PostToolUse` and `Stop` can bring to the session in the app, and that a second `Stop` passes. *Check: same file*
 - [ ] 1.3 The call of MT24 started from that hook, by the app: if it logs in, with which account (the one in use, told by a count
       of usage, without writing its name), that it had no tools, that no hook ran in it, that it left no session, its time, and the
       same after a change of account. *Check: `evidence/judge-from-the-app.md`*
 - [ ] 1.4 Each fact that the probe denies, whichever it is, sends the design back to review before any code: a message of his for
-      which the hook does not run, a record that is not there at the end of the turn, a text that does not reach the session, a pasted block without
+      which the hook does not run, a record that is not there at the end of the turn, a record in the middle of a turn
+      with another text (that order would only be listed, never held), a text that does not reach the session, a pasted block without
       a mark, a flag of MT24 that does nothing, a login that fails. *Check: the two files say, one by one, which facts, decisions and
       requirements they confirm or deny, and none is left out*
 
