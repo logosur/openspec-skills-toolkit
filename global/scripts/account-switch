@@ -609,6 +609,13 @@ def lock_roles():
     return roles
 
 
+def lock_owners():
+    """The local session ids that own a supervisor lock, however old its heartbeat: a supervisor the account's limit cut
+    cannot beat, so after a long limit the age says nothing about it. A released lock has no file."""
+    return {lock["session_id"] for lock in supervisor_locks()
+            if isinstance(lock.get("session_id"), str) and lock["session_id"]}
+
+
 def mailbox_ids():
     """The questions sessions (`mailbox`, a local session id) of the locks within MAILBOX_LOOKBACK."""
     return {lock["mailbox"] for lock in supervisor_locks()
@@ -1363,12 +1370,17 @@ def destination_quota():
     return is_low_cap_plan(org_type), org_type, five_hour_pct
 
 
-def _is_supervisor_row(row, roles=None):
-    if row.get("kind") == "watcher":
-        return True
-    if roles is None:
-        roles = lock_roles()
-    return row.get("sessionId") in roles
+def wake_order():
+    """The sort key of the rows a switch wakes: the supervisors (the owner of a lock, or an idle watcher), then the
+    questions sessions that owe a dialog, then the rest; those of a paused project last in each class."""
+    owners = lock_owners()
+    closers = {sid for sid, role in lock_roles().items() if role == "closer"}
+
+    def key(row):
+        sid, kind = row.get("sessionId"), row.get("kind")
+        rank = 0 if sid in owners or (kind == "watcher" and sid not in closers) else 1 if kind == "questions" else 2
+        return rank, bool(row.get("paused")), kind != "watcher", row.get("title") or ""
+    return key
 
 
 def wake_budget_on():
@@ -1417,8 +1429,7 @@ def admit_resume_memory(event):
     adm.pop("memory_deferred", None)
     if not live:
         return
-    roles = lock_roles()
-    live.sort(key=lambda s: 0 if _is_supervisor_row(s, roles) else 1)   # stable: the plan's order inside each class
+    live.sort(key=wake_order())
     granted = wake_budget([s["sessionId"] for s in live])
     if granted is None:
         adm.pop("memory", None)
@@ -1479,8 +1490,7 @@ def admit_resume_approval(event):
     live = [s for s in rows if not s.get("resume_deferred") and not settled(s, event["at"])]
     if not live:
         return
-    roles = lock_roles()
-    live.sort(key=lambda s: 0 if _is_supervisor_row(s, roles) else 1)
+    live.sort(key=wake_order())
     answer = resume_approval([s["sessionId"] for s in live], texts={s["sessionId"]: row_text(s) for s in live})
     if answer is None:
         adm.pop("approval", None)
@@ -1560,10 +1570,8 @@ def admit_resume_plan(event):
     can_open_wave = (not pct_blocked) and (wave == 0 or (t - wave_at) >= wave_every)
     room = wave_max if can_open_wave else (max(0, wave_max - len(admitted)) if (not pct_blocked and wave == 1) else 0)
     if room > 0:
-        roles = lock_roles()
         candidates = [s for s in rows if s["sessionId"] not in admitted_set and not settled(s, event["at"])]
-        candidates.sort(key=lambda s: (0 if _is_supervisor_row(s, roles) else 1, s.get("kind") != "watcher",
-                                       s.get("title") or ""))
+        candidates.sort(key=wake_order())
         picked = candidates[:room]
         for s in picked:
             admitted.append(s["sessionId"])
