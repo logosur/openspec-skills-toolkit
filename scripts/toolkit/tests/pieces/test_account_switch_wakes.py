@@ -273,6 +273,69 @@ class AskHereTests(SwitchWorld):
         self.assertIn('ASK HIM HERE', self.mine())
 
 
+class StoppedSupervisorsTests(SwitchWorld):
+    """Some minutes after a switch, a supervisor that is still stopped is said to be, with its reason (item E)."""
+
+    def setUp(self):
+        super().setUp()
+        self.notes = []
+        patch = mock.patch.object(self.mod, 'notify', side_effect=lambda *a, **k: self.notes.append(a))
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.fake.verdicts({'local_sup0': ['WAIT', 'tokens'], 'local_sup1': ['DENIED', 'denied']})
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.mod.admit_resume(self.event)
+        self.mod.save(self.mod.EVENT, self.event)
+
+    def later(self, minutes):
+        event = self.stored()
+        event['at'] = time.time() - minutes * 60
+        self.mod.save(self.mod.EVENT, event)
+
+    def test_each_stopped_supervisor_has_its_reason(self):
+        rows = {r['sessionId']: r['why'] for r in self.mod.supervisors_stopped(self.stored())}
+        self.assertEqual(self.SUPERVISORS, len(rows), 'every one of them, and no other session')
+        self.assertIn('visto bueno', rows['local_sup0'])
+        self.assertIn('rechazó', rows['local_sup1'])
+        self.assertIn('ola', rows['local_sup9'])
+
+    def test_he_is_told_once_with_the_names_and_not_in_the_first_minutes(self):
+        self.later(5)
+        self.assertEqual([], self.mod.supervisors_notice())
+        self.assertEqual([], self.notes)
+        self.later(25)
+        lines = self.mod.supervisors_notice()
+        self.assertTrue(any('local_sup0' in line for line in lines), lines)
+        self.mod.supervisors_notice()
+        self.assertEqual(1, len(self.notes), self.notes)
+        self.assertIn('local_sup0', self.notes[0][1])
+
+    def test_nothing_is_said_when_they_work_or_he_refused_them(self):
+        self.later(25)
+        self.settled = {f'local_sup{n}' for n in range(self.SUPERVISORS) if n != 1}
+        self.mod.supervisors_notice()
+        self.assertEqual([], self.notes)
+
+    def test_status_says_it_and_a_closed_switch_does_not_hide_it(self):
+        self.later(25)
+        event = self.stored()
+        event['done'] = True
+        self.mod.save(self.mod.EVENT, event)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.mod.cmd_status(argparse.Namespace())
+        self.assertIn('Supervisoras paradas', out.getvalue())
+        self.assertIn('local_sup0', out.getvalue())
+
+    def test_the_watchdog_carries_it(self):
+        from scripts.toolkit.tests.pieces.test_resume_approval_batch import cost
+        watchdog, providers = cost.supervisor_module('watchdog'), cost.supervisor_module('providers')
+        self.later(25)
+        with mock.patch.object(providers, 'account_switch_module', return_value=self.mod):
+            self.assertTrue(any('local_sup0' in line for line in watchdog.switch_lines()))
+        with mock.patch.object(providers, 'account_switch_module', side_effect=OSError):
+            self.assertEqual([], watchdog.switch_lines())
+
+
 class LifetimeTests(SwitchWorld):
     """D. The switch does not expire while a listed session waits for quota, memory or approval, in none of its readers."""
 

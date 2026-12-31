@@ -283,6 +283,16 @@ def resume_batch_lines():
         return []
 
 
+def switch_lines():
+    """The `SWITCH-STOPPED` lines of the supervisors an account switch left stopped (account-switch's supervisors_notice(),
+    which tells the owner once). Nothing without account-switch or on any error: advisory, like the rest."""
+    try:
+        fn = getattr(providers.account_switch_module(), 'supervisors_notice', None)
+        return list(fn()) if callable(fn) else []
+    except Exception:
+        return []
+
+
 def cmd_watchdog_with_nudge(args):
     if providers.machine_standby():
         # a standby machine only reports: no wake-up, no desktop notice, no rename of the remote copies
@@ -304,6 +314,9 @@ def cmd_watchdog_with_nudge(args):
     batch_lines = resume_batch_lines()
     if batch_lines:
         print('\n'.join(batch_lines))
+    stopped = switch_lines() if args.notify else []
+    if stopped:
+        print('\n'.join(stopped))
     try:
         titles.watchdog_sync()   # `titles --fix`: it never changes the watchdog's output contract or exit code
     except Exception as err:

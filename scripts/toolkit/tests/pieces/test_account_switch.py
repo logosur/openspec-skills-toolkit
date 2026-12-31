@@ -2434,7 +2434,7 @@ class AccountSwitchTest(unittest.TestCase):
         data = json.loads(out)
         self.assertEqual((code, data['result']), (0, 'igual'), out)
         self.assertEqual({c['check']: c['status'] for c in data['checks']},
-                         {'records': 'ok', 'app_init': 'ok', 'resumed': 'ok', 'remote_control': 'ok', 'sidebar': 'ok',
+                         {'records': 'ok', 'app_init': 'ok', 'resumed': 'ok', 'supervisors': 'ok', 'remote_control': 'ok', 'sidebar': 'ok',
                           'projects_order': 'ok'})
         self.assertEqual(data['sidebar_plan'], {'sections': [], 'view': {}})
         self.assertEqual(self.saved_event()['audit']['result'], 'igual')

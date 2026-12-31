@@ -181,7 +181,7 @@ _REMOTE_DEFAULTS = {"recent_h": 72, "max_per_switch": 6, "per_pass": 2, "pass_mi
                     "skip_on_small_plan": True, "give_up_min": 60, "tool_from_task": False}
 _SIDEBAR_DEFAULTS = {"apply_grace_min": 30, "claim_min": 15}
 _RESUME_ADMISSION_DEFAULTS = {"enabled": True, "low_cap_plans": ["pro"], "first_wave_max": 2, "wave_every_min": 10,
-                              "stop_at_five_hour_pct": 60, "cold_start_min": 15}
+                              "stop_at_five_hour_pct": 60, "cold_start_min": 15, "supervisors_late_min": 20}
 _MACHINE = _toolkit_config("account-switch", {"task_cwd": "~", "task_name": "Reanudar las sesiones tras un cambio de cuenta",
                                               "remote": dict(_REMOTE_DEFAULTS), "sidebar": dict(_SIDEBAR_DEFAULTS),
                                               "resume_admission": dict(_RESUME_ADMISSION_DEFAULTS)})
@@ -3200,6 +3200,9 @@ def cmd_status(args):
     for s in event["sessions"]:
         extra = f" · {remote_words(s)}" if s.get("kind") == "remote" else ""
         print(f"  {s['kind']:7}  {s['sessionId']}  {s['title']}{extra}")
+    stopped = supervisors_stopped(event)
+    if stopped:
+        print("Supervisoras paradas desde el cambio:\n" + "\n".join("  - " + supervisor_words(r) for r in stopped))
     print(sidebar_words(event))
     return 0
 
@@ -3508,6 +3511,68 @@ def audit_resumed(event):
     return _check("resumed", title, "ok", [summary] + deferred)
 
 
+def supervisors_stopped(event):
+    """Every supervisor listed in the event that has not worked since the switch, with the one reason that holds it, whether
+    or not the switch was closed: [{sessionId, title, why, denied}]."""
+    if not event or not isinstance(event.get("sessions"), list):
+        return []
+    owners, out = lock_owners(), []
+    for s in event["sessions"]:
+        if s.get("kind") == "remote" or s.get("sessionId") not in owners or settled(s, event["at"]):
+            continue
+        why = s.get("resume_why") or ("cupo" if s.get("resume_deferred") else None)
+        words = {"aprobación": "espera tu visto bueno por lo que cuesta",
+                 "denegada": "la rechazó él",
+                 "memoria": "espera a que haya memoria libre",
+                 "cupo": f"espera su turno: cada ola lleva {RESUME_ADMISSION['first_wave_max']:g} y no se abre otra con el "
+                         f"uso de 5 horas en el {RESUME_ADMISSION['stop_at_five_hour_pct']:g} % o más"}.get(why)
+        if (event.get("not_before") or 0) > now():
+            words = f"la cuenta nueva no tiene uso hasta {until_text(event['not_before'])}"
+        elif not words and cut_again_at(s.get("cliSessionId") or "", event["at"]):
+            words = "la cortó otra vez el límite de uso"
+        elif not words:
+            words = "su aviso no se ha enviado o no le llegó" if event.get("claimed_by") else "nadie ha reclamado el cambio"
+        out.append({"sessionId": s["sessionId"], "title": s.get("title") or "?", "why": words, "denied": why == "denegada"})
+    return out
+
+
+def supervisor_words(row):
+    return f"{row['title']} ({row['sessionId']}) · {row['why']}"
+
+
+def supervisors_late(event):
+    return now() - event_start(event) >= RESUME_ADMISSION["supervisors_late_min"] * 60
+
+
+def audit_supervisors(event):
+    """(c2) Every supervisor works on the new account. One still stopped after `supervisors_late_min` is a difference whatever
+    holds it, because nothing else in its project moves; one he refused himself is only named."""
+    title = "las supervisoras trabajan en la cuenta nueva"
+    rows = supervisors_stopped(event)
+    stopped = [supervisor_words(r) for r in rows if not r["denied"]]
+    refused = [supervisor_words(r) for r in rows if r["denied"]]
+    if not stopped:
+        return _check("supervisors", title, "ok", refused or ["ninguna parada"])
+    return _check("supervisors", title, "difference" if supervisors_late(event) else "unknown", stopped + refused)
+
+
+def supervisors_notice():
+    """For the watchdog, at every tick: the lines of the supervisors a switch left stopped too long. He is told once, by
+    name, through the same record as `audit --notify`, so the two never repeat each other. The Remote Control still missing
+    when its time is over goes the same way, for a switch nobody audited."""
+    event = load(EVENT, None)
+    if not event or not event.get("to"):
+        return []
+    checks = []
+    if supervisors_late(event):
+        checks.append(audit_supervisors(event))
+    if rc_overdue(event) and event.get("remote_had"):
+        checks.append(audit_remote(event, app_log_since(event["at"] - LOGOUT_BEFORE)))
+    audit_notify(event, checks)
+    return [f"SWITCH-STOPPED {d}" for c in checks if c["check"] == "supervisors" and c["status"] == "difference"
+            for d in c["details"]]
+
+
 def audit_remote(event, lines):
     """(d) Every open session that had Remote Control at the logout has it again, resumed or not. One that has not is a
     difference with its reason, whatever deferred it; the ones left out on purpose are named, so nobody reads "all"."""
@@ -3559,7 +3624,8 @@ def run_audit(event):
     lines = app_log_since(event["at"] - LOGOUT_BEFORE)
     items = read_storage()
     sidebar, plan = audit_sidebar(event, items)
-    checks = [audit_records(), audit_app_init(event, lines), audit_resumed(event), audit_remote(event, lines), sidebar,
+    checks = [audit_records(), audit_app_init(event, lines), audit_resumed(event), audit_supervisors(event),
+              audit_remote(event, lines), sidebar,
               audit_projects_order(event, items)]
     return checks, plan
 
@@ -3638,6 +3704,9 @@ def schedule_late_audit(event_id, delay):
         pass
 
 
+NOTICE_LINES = 10
+
+
 def audit_notify(event, checks):
     """Tell him the differences not told yet for this event (`audit.notified` keeps which checks were). A sidebar
     difference waits for sidebar_due(): before that, a supervisor may still apply the plan, and a timer audits again."""
@@ -3674,7 +3743,7 @@ def audit_notify(event, checks):
         return
     lines = [f"{c['title']}: {d}" for c in due for d in c["details"]]
     notify("Claude: el cambio de cuenta dejó diferencias",
-           "\n".join(lines[:6] + hints + ["Detalle: ~/.claude/scripts/account-switch audit"]), "critical")
+           "\n".join(lines[:NOTICE_LINES] + ([f"y {len(lines) - NOTICE_LINES} más"] if len(lines) > NOTICE_LINES else []) + hints + ["Detalle: ~/.claude/scripts/account-switch audit"]), "critical")
     with locked():
         late = load(EVENT, None)
         if late and late.get("id") == event.get("id"):
