@@ -67,3 +67,14 @@ without opening a question.
 ### Requirement: What waits for its wave is not woken by its own stopped tasks
 A row deferred for quota SHALL be held from the notices of its stopped tasks for as long as it is deferred, as the rows
 deferred for memory or approval are.
+
+### Requirement: A refused relay leaves one owner and tells it
+No relay SHALL be issued or accepted for a stopped session that is awake again. A relay refused to the session it was meant for
+SHALL be over: its ticket SHALL NOT be accepted later, the new session SHALL be told to archive itself, and the original SHALL
+be told, once, in its next turn. A session that is not the expected one SHALL NOT end a ticket. The control that makes a new
+session load its skills SHALL let the acceptance command through when it is alone.
+
+#### Scenario: The original woke up first
+- **GIVEN** a relay ticket for a stopped supervisor that then woke up
+- **WHEN** the new session accepts it
+- **THEN** it is refused and told to archive itself, and the original keeps the supervision and learns of it

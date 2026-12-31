@@ -11,6 +11,10 @@ from . import (census, ctxread, handoff_context, lock, projects, recycle, stoppe
                subprojects, titles, transcripts, util)
 
 TTL = 600
+TOLD_FOR = 86400   # how long a refusal waits for the original's next turn
+AWAKE = 'La sesión original ya está despierta y sigue ella con el trabajo.'
+DUPLICATE = (' No hagas nada del trabajo ni lo intentes otra vez: esta sesión es un duplicado. Ponte el título «Relevo no '
+             'usado» y archívate con archive_session. La original recibe el aviso en su próximo turno.')
 MARK = '[relevo-sonnet]'
 
 
@@ -122,18 +126,46 @@ def openers(project, identity, batch):
     return parents
 
 
+def require_asleep(target, batch, now):
+    """A relay asked for in the questions session replaces a stopped session. One that woke up meanwhile keeps its work. (A
+    ticket the original asks for in its own turn is another case: it is awake by definition.)"""
+    info = stopped.stopped_info(target, now=now) if batch else None
+    require(info is None or info['stopped'], AWAKE)
+    return info
+
+
+def refused_notice(payload, now):
+    """What the original is told, once, of a relay that was refused: any turn it runs will do."""
+    import resume_ledger as ledger
+    sid = payload.get('session_id')
+    if not sid or payload.get('agent_id') or not any(
+            t.get('refused') and not t.get('told') and sid in (t['old'], t['cli']) for t in read().values()):
+        return ''
+    with ledger._lock():
+        items, said = read(), []
+        for ticket in items.values():
+            if ticket.get('refused') and not ticket.get('told') and sid in (ticket['old'], ticket['cli']):
+                ticket['told'] = now
+                said.append(ticket['refused'])
+        save(items)
+    return '\n'.join(f"El relevo a la sesión {r['child']} se ha rechazado: {r['why']} El trabajo sigue siendo tuyo, no hay "
+                     f"nadie más con él. Si esa sesión sigue abierta, archívala con archive_session." for r in said)
+
+
 def reserve(target, model, now, batch=None):
     """A ticket is not a wake grant. The stopped source stays pending until the child accepts."""
     import resume_ledger as ledger
     import resume_cost as cost
     require(cost.sonnet_version(model), 'Falta configurar required_sonnet.')
     rec = record(target)
+    require_asleep(target, batch, now)
     project, owner, identity = source(rec)
     parents = openers(project, identity, batch)
     with ledger._lock():
-        items = {k: v for k, v in read().items() if v.get('to') or v['expires'] > now}
+        items = {k: v for k, v in read().items() if v.get('to') or v['expires'] > now
+                 or (v.get('refused') and not v.get('told') and v['refused']['at'] > now - TOLD_FOR)}
         require(not redirected(items, [identity['old'], identity['cli']]), 'Sesión ya relevada.')
-        require(not any(t['old'] == identity['old'] for t in items.values()), 'Hay un relevo en curso.')
+        require(not any(t['old'] == identity['old'] and not t.get('refused') for t in items.values()), 'Hay un relevo en curso.')
         require(not any(t.get('to') == identity['old'] and t['expires'] > now for t in items.values()),
                 'La sesión acaba de recibir un relevo.')
         waiting = ledger._read_json('pending.json', {}).get(target)
@@ -223,6 +255,32 @@ def transfer(store, project, owner, items, ticket, sid):
     return field
 
 
+def take_over(ticket, rec, items, store, now):
+    """The checks of the original and the transfer. Refused leaves it as it was."""
+    import resume_ledger as ledger
+    sid, cli = rec['sessionId'], rec['cliSessionId']
+    info = require_asleep(ticket['target'], ticket['batch'], now)
+    project, owner, identity = source(record(ticket['old']))
+    require(all(ticket[k] == v for k, v in identity.items()), 'El origen o la supervisión cambió.')
+    pending = ledger._read_json('pending.json', {})
+    entry = pending.get(ticket['target'])
+    if ticket['batch']:
+        parent = record(titles.opener_of(rec))
+        require(os.path.realpath(parent['cwd']) == project['checkout'], 'Otro proyecto.')
+        require(entry and info['event'] == ticket['event'] == entry.get('event'), 'La parada o la aprobación cambió.')
+    packet = handoff_context.render(project, owner, ticket, entry)
+    if 'subproject' in project:
+        scope = project.get('subproject') or 'main'
+        require(all(subprojects.read_assignment(project, i) in (None, scope) for i in (sid, cli)),
+                'Otro subproyecto ya asignado.')
+        subprojects.write_assignments(project, [sid, cli], scope)
+    field = transfer(store, project, owner, items, ticket, sid)
+    for key in {ticket['old'], ticket['cli']}:
+        pending.pop(key, None)
+    ledger._write_json('pending.json', pending)
+    return project, field, packet
+
+
 def accept(nonce, session, now, directory):
     import resume_cost as cost
     import resume_ledger as ledger
@@ -231,30 +289,15 @@ def accept(nonce, session, now, directory):
     with ledger._lock(), lock.Store() as store:
         items = read()
         ticket = items.get(nonce)
-        require(ticket and not ticket.get('to') and ticket['created'] <= now < ticket['expires'],
+        require(ticket and not ticket.get('to') and not ticket.get('refused') and ticket['created'] <= now < ticket['expires'],
                 'Relevo caducado, desconocido o ya aceptado.')
         rec = recipient(ticket, session, directory, cfg, items)
-        sid, cli = rec['sessionId'], rec['cliSessionId']
-        project, owner, identity = source(record(ticket['old']))
-        require(all(ticket[k] == v for k, v in identity.items()), 'El origen o la supervisión cambió.')
-        pending = ledger._read_json('pending.json', {})
-        entry = pending.get(ticket['target'])
-        if ticket['batch']:
-            parent = record(titles.opener_of(rec))
-            require(os.path.realpath(parent['cwd']) == project['checkout'], 'Otro proyecto.')
-            info = stopped.stopped_info(ticket['target'], now=now)
-            require(entry and info['stopped'] and info['event'] == ticket['event'] == entry.get('event'),
-                    'La parada o la aprobación cambió.')
-        packet = handoff_context.render(project, owner, ticket, entry)
-        if 'subproject' in project:
-            scope = project.get('subproject') or 'main'
-            require(all(subprojects.read_assignment(project, i) in (None, scope) for i in (sid, cli)),
-                    'Otro subproyecto ya asignado.')
-            subprojects.write_assignments(project, [sid, cli], scope)
-        field = transfer(store, project, owner, items, ticket, sid)
-        for key in {ticket['old'], ticket['cli']}:
-            pending.pop(key, None)
-        ledger._write_json('pending.json', pending)
+        try:
+            project, field, packet = take_over(ticket, rec, items, store, now)
+        except Refused as exc:   # it is the expected session: this ticket is over, and both sides are told
+            ticket['refused'] = {'at': now, 'why': str(exc), 'child': rec['sessionId']}
+            save(items)
+            raise Refused(f'{exc}{DUPLICATE}') from exc
     if ticket['batch']:
         import resume_batch
         resume_batch.settle_handoff(ticket['batch'], ticket['target'], now)

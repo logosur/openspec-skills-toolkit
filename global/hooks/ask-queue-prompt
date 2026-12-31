@@ -431,6 +431,12 @@ def main():
             context = supervisor._module('handoff').prompt(payload)
             if context:
                 decision = 'long-context'
+        if supervisor:
+            try:
+                refused = supervisor._module('handoff').refused_notice(payload, time.time())
+            except Exception:       # a damaged record of relays takes nothing else from this prompt
+                refused = ''
+            context = '\n\n'.join(part for part in (context, refused) if part)
         if context:
             print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
                                                      'additionalContext': context}}, ensure_ascii=False))
