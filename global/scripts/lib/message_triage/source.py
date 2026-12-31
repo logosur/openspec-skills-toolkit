@@ -163,6 +163,11 @@ def text_of(record):
     return human_turns.block_text(_content(record))[0]
 
 
+def said(record):
+    """The words of a record that is a prompt, without the reminders of the app; None for any other record."""
+    return human_turns.strip_reminders(text_of(record)) if _is_prompt(record) else None
+
+
 def context(path, text, count=3, now=None):
     """(his last messages before this one, the last answer of the session) from the transcript, as short data."""
     mine, answer = [], ''

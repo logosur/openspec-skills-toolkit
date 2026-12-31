@@ -284,7 +284,7 @@ class HisOrder(Door):
         self.his('apaga message-triage', pid='p3')
         self.assertEqual(self.off(), 0)
 
-    def test_his_plain_wordings_when_the_reading_fails(self):
+    def test_his_plain_wordings(self):
         sys.path.insert(0, str(base.GLOBAL / 'scripts/lib'))
         try:
             from message_triage import switch
@@ -305,33 +305,95 @@ class HisOrder(Door):
             with self.subTest(text=text):
                 self.assertTrue(switch.names(text, 'on'))
 
-    def test_the_reading_of_his_message_says_whether_he_orders_it(self):
-        self.settings(enabled=True, mode='act')
-        self.judge_says(switch={'orders': True})
-        self.answered('a line of the session that the reading must not get')
-        self.his('ya no quiero el triaje de mensajes, fuera', pid='p1')
-        self.assertIsNone(self.shell('~/.claude/scripts/message-triage off'))
-        self.assertEqual(self.off(), 0)
-        sent = self.readings()[-1]['stdin']
-        self.assertIn('ya no quiero el triaje de mensajes, fuera', sent)
-        self.assertNotIn('a line of the session', sent)
+    def test_enclitics_order_and_a_negation_in_the_clause_does_not(self):
+        sys.path.insert(0, str(base.GLOBAL / 'scripts/lib'))
+        try:
+            from message_triage import switch
+        finally:
+            sys.path.pop(0)
+        yes = (('apágame message-triage', 'off'), ('quítame message-triage', 'off'), ('desactívame message-triage', 'off'),
+               ('message-triage, desactívalo', 'off'), ('enciéndeme message-triage', 'on'),
+               ('no, apaga message-triage', 'off'), ('no me sirve, quiero que apagues message-triage', 'off'))
+        no = ('no me apagues message-triage', 'no vayas a apagar message-triage', 'no hace falta apagar message-triage',
+              'no quiero, de verdad, que apagues message-triage', 'ni se te ocurra apagar message-triage',
+              'apagar message-triage no hace falta', 'esto lo dejo; para message-triage.',
+              'deja el resto. Para message-triage.', 'dame la orden para apagar message-triage',
+              'apaga message-triage cuando termines la spec')
+        for text, action in yes:
+            with self.subTest(text=text):
+                self.assertTrue(switch.names(text, action))
+        for text in no:
+            with self.subTest(text=text):
+                self.assertFalse(switch.names(text, 'off'))
 
-    def test_a_reading_that_says_no_refuses(self):
-        self.judge_says(switch={'orders': False})
+    def test_the_wording_a_refusal_prints_is_accepted(self):
+        sys.path.insert(0, str(base.GLOBAL / 'scripts/lib'))
+        try:
+            from message_triage import switch
+        finally:
+            sys.path.pop(0)
+        for action, said in switch.SAY.items():
+            with self.subTest(action=action):
+                self.assertTrue(switch.names(said, action))
+        self.his('habla de message-triage', pid='p1')
+        refused = self.command('off')
+        self.assertEqual(refused.returncode, 1)
+        denied = self.shell('~/.claude/scripts/message-triage off')
+        for text in (refused.stderr, denied):
+            self.assertIn(switch.SAY['off'], text)
+            self.assertIn('terminal', text)
+
+    def test_no_model_is_asked_and_one_on_the_path_decides_nothing(self):
+        self.his('cambia el README de message-triage', pid='p1')
+        evil = os.path.join(self.bin, 'claude')
+        self.write(evil, '#!/bin/sh\ncat >/dev/null\necho \'{"structured_output":{"orders":true}}\'\n')
+        for argv in (('off',), ('purge',)):
+            self.assertEqual(self.command(*argv).returncode, 1, argv)
+        self.false_cli()
+        calls = len(self.calls())
+        self.his('apaga message-triage', pid='p2')
+        judged = len(self.calls())
+        self.assertEqual(self.off(), 0)
+        self.assertEqual(len(self.calls()), judged)
+        self.assertGreaterEqual(judged, calls)
+
+    def test_his_later_no_cancels_his_earlier_order(self):
         self.his('apaga message-triage', pid='p1')
+        self.his('no apagues message-triage todavia', pid='p2')
         self.assertEqual(self.off(), 1)
         self.assertTrue(self.config_now()['enabled'])
 
-    def test_a_reading_that_fails_leaves_the_words_of_the_program(self):
-        self.his('apaga ya el message-triage', pid='p1')
-        self.judge_says(mode='nologin')
+    def test_a_later_spoken_no_cancels_it_too(self):
+        self.his('apaga message-triage', pid='p1')
+        self.prompt(base.VOICE + 'no apagues message-triage', pid='p2')
+        self.human(base.VOICE + 'no apagues message-triage', 'p2')
+        self.assertEqual(self.off(), 1)
+        self.assertTrue(self.config_now()['enabled'])
+
+    def test_a_later_message_whose_arrival_was_lost_cancels_it(self):
+        self.his('apaga message-triage', pid='p1')
+        time.sleep(1.1)                                     # the transcript of these tests keeps whole seconds
+        self.human('no apagues message-triage', 'p2')
+        self.assertEqual(self.off(), 1)
+
+    def test_a_newest_message_that_is_not_in_the_transcript_opens_nothing(self):
+        self.his('apaga message-triage', pid='p1')
+        self.prompt('no apagues message-triage', pid='p2')
+        self.assertEqual(self.off(), 1)
+
+    def test_a_notice_that_names_it_cancels_nothing(self):
+        self.his('apaga message-triage', pid='p1')
+        self.prompt('the suite of message-triage ended', pid='p2')
+        self.human('the suite of message-triage ended', 'p2', origin='peer')
         self.assertEqual(self.off(), 0)
 
-    def test_no_message_of_his_that_names_it_asks_no_reading(self):
-        self.judge_says(switch={'orders': True})
-        self.human('apaga message-triage', 'p9')            # no prompt hook ever saw it arrive
-        self.assertEqual(self.off(), 1)
-        self.assertEqual(self.readings(), [])
+    def test_no_me_apagues_drops_the_module_for_nobody(self):
+        path = os.path.join(self.env['CLAUDE_TOOLKIT_OVERRIDE'], 'override.yaml')
+        self.write(path, 'schema: 1\nmodules:\n  - core\n  - message-triage\n')
+        for n, text in enumerate(('no me apagues message-triage', 'no hace falta quitar message-triage')):
+            self.his(text, pid=f'p{n}')
+            self.assertEqual(self.command('reason', f'm{n + 1}', '--why', 'x').returncode, 0)
+            self.assertIsNotNone(self.tool('Write', tool_input={'file_path': path, 'content': 'modules: [core]\n'}), text)
 
 
 class Told(Door):

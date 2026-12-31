@@ -113,7 +113,7 @@ def cmd_show(args, cfg):
             print(f'Razón: {one["reason"]}')
 
 
-def ordered(action, args, cfg):
+def ordered(action, args):
     """(his words for this action, the mark to spend once it is done), ('', None) from a terminal of his. Raises
     Refused (MT25)."""
     if switch.his_terminal(sys.stdin.isatty(), os.environ, switch.ancestors()):
@@ -125,11 +125,10 @@ def ordered(action, args, cfg):
         if not transcript:
             from supervisor import transcripts
             transcript = transcripts.session_files(sid, os.getcwd())[0]
-    words, mark = switch.his_order(cfg, transcript, action, sid)
+    words, mark = switch.order(transcript, action, sid)
     if not words:
         store.event('refused switch', action=action)
-        raise Refused(f'`{action}` solo lo ordena él: en una terminal suya (gnome-terminal, konsole, ssh…), o con una frase '
-                      f'escrita por él en esta sesión en los últimos 20 minutos que nombre message-triage y esa acción; cada frase vale para un cambio.')
+        raise Refused(f'`{action}` solo lo ordena él. {switch.way_out(action)}')
     return words, (sid, mark)
 
 
@@ -140,28 +139,28 @@ def done(action, words, mark):
 
 
 def cmd_off(args, cfg):
-    words, mark = ordered('off', args, cfg)
+    words, mark = ordered('off', args)
     switch.put('enabled', False)
     done('off', words, mark)
     print('message-triage apagado: desde el siguiente evento no juzga, no dice ni retiene nada.')
 
 
 def cmd_on(args, cfg):
-    words, mark = ordered('on', args, cfg)
+    words, mark = ordered('on', args)
     switch.put('enabled', True)
     done('on', words, mark)
     print('message-triage encendido.')
 
 
 def cmd_mode(args, cfg):
-    words, mark = ordered(f'mode {args.value}', args, cfg)
+    words, mark = ordered(f'mode {args.value}', args)
     switch.put('mode', args.value)
     done(f'mode {args.value}', words, mark)
     print(f'Modo: {args.value}.')
 
 
 def cmd_purge(args, cfg):
-    ordered('purge', args, cfg)
+    ordered('purge', args)
     switch.purge()
     print('Registros de message-triage borrados. Queda apagado aquí hasta `message-triage on` o el siguiente install.')
 

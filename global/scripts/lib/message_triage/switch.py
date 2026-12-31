@@ -16,19 +16,18 @@ from . import acting, owner, source, store, texts
 
 FRESH_S = 20 * 60
 ARRIVALS = 'arrivals.json'
-READ = ('off', 'on', 'purge')      # the switches whose order the cheap reading is asked about
 MARK = 'MESSAGE_TRIAGE_JUDGE'
 _N = r'(?:message[- ]triage|triaje de mensajes)\b'
 NAME = re.compile(rf'\b{_N}')
 # the words that may stand between a verb and the name of the piece it governs
 _F = (r'(?:(?:el|la|los|las|de|del|the|of|a|su|experimento|experiment|pieza|piece|modulo|module|plugin|lo|config|'
       r'configuracion|configuration|ajustes|settings|modo|mode|ya|ahora|mismo|por|favor|del|todo|este|ese)\s+)*')
-_OFF = (r'(?:apaga|apagalo|apagar|apagues|desactiva|desactivalo|desactivar|desactives|quita|quitalo|quitar|quites|'
-        r'desconecta|desconectalo|desconectar|desconectes|paralo|parar|que pares|elimina|eliminalo|eliminar|elimines|'
-        r'disable|turn off|switch off)')
-_ON = r'(?:enciende|enciendelo|encender|enciendas|activa|activalo|activar|actives|enable|turn on|switch on)'
-# «para» is also «for»: an order only when it opens the sentence and nothing but the name follows it
-_STOP = rf'^(?:(?:oye|vale|venga|pues|y|ahora|por favor)\W+)*(?P<verb>para)\s+'
+_CLITIC = r'(?:me)?(?:lo|la)?'
+_OFF = (rf'(?:(?:apaga|desactiva|quita|desconecta|elimina)r?{_CLITIC}|apagues|desactives|quites|desconectes|elimines|'
+        r'paralo|parame(?:lo)?|parar|que pares|disable|turn off|switch off)')
+_ON = (rf'(?:(?:activar?|encender){_CLITIC}|enciende(?:me)?(?:lo|la)?|enciendas|actives|enable|turn on|switch on)')
+# «para» is also «for»: an order only when the whole message is that and the name
+_STOP = r'^(?:(?:oye|vale|venga|pues|y|ahora|por favor)\W+)*(?P<verb>para)\s+'
 _PURGE = r'(?:purga|purgalo|purgar|purge|borra (?:sus|los) registros|delete (?:its|the) records)'
 _SET = r'(?:pon|ponlo|poner|set|cambia|pasa|pasalo|deja|dejalo|activa|switch|put)'
 _OBSERVE = r'(?:(?:en |a |to |into )?(?:el )?(?:modo observe|observe mode|modo observacion|solo observar|solo observe)|' \
@@ -46,9 +45,9 @@ def _named(said):
 
 
 ACTIONS = {
-    'off': (_orders(_OFF), _named(r'off|apagalo|desactivalo'), rf'\b(?P<verb>turn|switch)\s+{_F}{_N}\s+off\b',
-            rf'{_STOP}{_F}{_N}(?=\s*(?:[.!;]|$| ya\b| por favor\b))'),
-    'on': (_orders(_ON), _named(r'on|enciendelo|activalo'), rf'\b(?P<verb>turn|switch)\s+{_F}{_N}\s+on\b'),
+    'off': (_orders(_OFF), _named(r'off|(?:apaga|desactiva)(?:lo|melo)'),
+            rf'\b(?P<verb>turn|switch)\s+{_F}{_N}\s+off\b'),
+    'on': (_orders(_ON), _named(r'on|(?:enciende|activa)(?:lo|melo)'), rf'\b(?P<verb>turn|switch)\s+{_F}{_N}\s+on\b'),
     'mode observe': (_orders(_SET, rf'\s+{_OBSERVE}'), rf'\b(?P<verb>{_SET})\s+{_F}{_OBSERVE}\s+{_F}(?:en |for )?{_N}',
                      _named(_OBSERVE)),
     'mode act': (_orders(_SET, rf'\s+{_ACT}'), rf'\b(?P<verb>{_SET})\s+{_F}{_ACT}\s+{_F}(?:en |for )?{_N}',
@@ -60,9 +59,16 @@ _QUOTED = re.compile(r'"[^"]*"|«[^»]*»|“[^”]*”|‘[^’]*’|`[^`]*`|(?
 _REPORTED = re.compile(r'\b(dice|dijo|dicen|decia|pone|ponia|says|said|shows|muestra|muestran|escribe|escribio|writes|'
                        r'wrote)\b')
 _ASKS = re.compile(r'[?¿]|\b(como|how)\b')
-# what turns a verb into something else than an order, when it stands right before it
-_NOT_AN_ORDER = re.compile(r'\b(no|not|never|nunca|tampoco|sin|dont|don\'t|si|if|cuando|when|antes de|despues de|before|'
-                           r'after)\s+(?:(?:lo|la|le|quiero|que|you|to)\s+)*$')
+# what turns a verb into something else than an order, anywhere before it in its clause
+_NEGATION = re.compile(r'\b(no|not|never|nunca|jamas|tampoco|ni|sin|dont|don\'t|evita|evitar|prohibido|deja de|si|if|'
+                       r'cuando|when|antes de|despues de|before|after|unless)\b')
+_PURPOSE = re.compile(r'\b(para|de|en vez de|en lugar de)\s+$')
+_CONDITION = re.compile(r'\s*(si|cuando|if|when|unless|antes de|despues de|before|after)\b')
+_CLAUSE = re.compile(r'[,:()—]|\s-\s')
+# a clause that begins so leans on what was said before it: the whole sentence is its scope
+_LEANS = re.compile(r'(que|a|de|to|apagar|desactivar|quitar|desconectar|parar|eliminar|encender|activar|apagues|'
+                    r'desactives|quites|desconectes|pares|elimines|enciendas|actives)\b')
+_INFINITIVE = re.compile(r'\w+(ar|er|ir)(me)?(lo|la)?$')
 _SENTENCE = re.compile(r'[^.!?;\n]+[.!?;]?')
 TERMINALS = ('gnome-terminal', 'ptyxis', 'kgx', 'konsole', 'xfce4-terminal', 'tilix', 'terminator', 'kitty', 'alacritty',
              'wezterm', 'foot', 'xterm', 'urxvt', 'lxterminal', 'mate-terminal', 'qterminal', 'guake', 'sshd', 'login')
@@ -138,10 +144,24 @@ def invoked(command, depth=0):
     return out
 
 
+def _negated(sentence, found):
+    """True when the verb that was found is negated, made a condition or only a purpose."""
+    before = sentence[:found.start()]
+    clause = _CLAUSE.split(before)[-1]
+    scope = before if _LEANS.match((clause + sentence[found.start():]).strip()) else clause
+    if _NEGATION.search(scope) or _PURPOSE.search(sentence[:found.start('verb')]):
+        return True
+    after = sentence[found.end():]
+    return bool(_CONDITION.match(after) or (_INFINITIVE.match(found.group('verb').split()[-1])
+                                            and _NEGATION.search(_CLAUSE.split(after)[0])))
+
+
 def names(text, action):
     """True when `text` orders that action on this piece itself: a verb of the action governs its name. What is quoted or
     reported, a question, and a verb negated or made a condition order nothing."""
     folded = util.fold_text(_QUOTED.sub(' ', text))
+    if action == 'off' and re.match(rf'{_STOP}{_F}{_N}(?:\s+(?:ya|por favor))*[\s.!]*$', ' '.join(folded.split())):
+        return True
     for sentence in _SENTENCE.findall(folded):
         sentence = ' '.join(_REPORTED.split(sentence)[0].split())
         if not NAME.search(sentence):
@@ -149,7 +169,7 @@ def names(text, action):
         for pattern in ACTIONS[action]:
             found = re.search(pattern, sentence)
             if found and not _ASKS.search(sentence[:found.start('verb')]) and not sentence.endswith('?') \
-                    and '¿' not in sentence and not _NOT_AN_ORDER.search(sentence[:found.start('verb')]):
+                    and '¿' not in sentence and not _negated(sentence, found):
                 return True
     return False
 
@@ -213,30 +233,36 @@ def arrived(payload, now=None):
     _rewrite(lambda data: data.__setitem__(sid, data.get(sid, [])[-20:] + [one]), now)
 
 
-def _typed(record, now):
-    """The words of a record that he typed in the last 20 minutes, else None."""
-    if not source.typed_by_him(record) or source.voice(record):
-        return None
-    if (util.parse_ts(record.get('timestamp') or '') or 0) < now - FRESH_S:
-        return None
-    return human_turns.strip_reminders(source.text_of(record))
+def _at(record):
+    return util.parse_ts(record.get('timestamp') or '') or 0
+
+
+def _named_after(records, at):
+    """True when the transcript has a message of his after `at` that names the piece, whether its arrival was noted
+    or not."""
+    return any(_at(one) > at and source.typed_by_him(one) and NAME.search(util.fold_text(source.said(one) or ''))
+               for one in records)
 
 
 def latest(transcript, sid, now=None):
-    """(mark, spent, words, what he typed after it) of his newest message that names the piece, or None. It arrived as a
-    prompt of this session in the last 20 minutes and the transcript gives it as typed by him. It is looked for from where
-    the transcript ended when it arrived, however much was written since."""
+    """(mark, spent, words) of his newest message that names the piece, typed or spoken, when an order can be taken from
+    it, else None: it arrived as a prompt of this session in the last 20 minutes and the transcript gives it as typed by
+    him. A spoken one orders nothing and cancels what came before it, and so does one that cannot be read: an older one
+    never decides for a newer one."""
     now = now or time.time()
     for mark, _, offset, spent in reversed(_arrivals(now)[0].get(sid) or []):
-        for record in reversed(source.tail(transcript, since=offset or 0)):     # no size then: there was none yet
-            said = _typed(record, now)
-            if said is None or _digest(said) != mark:
-                continue
-            at = util.parse_ts(record['timestamp'])
-            later = [source.without_pasted(text) for one in source.tail(transcript)
-                     if (util.parse_ts(one.get('timestamp') or '') or 0) > at
-                     for text in [_typed(one, now)] if text]
-            return mark, spent, source.without_pasted(said), later
+        # looked for from where the transcript ended when it arrived, however much was written since
+        same = [one for one in reversed(source.tail(transcript, since=offset or 0))
+                if source.said(one) is not None and _digest(source.said(one)) == mark]
+        if not same:
+            return None
+        record = next((one for one in same if source.typed_by_him(one)), None)
+        if record is None:
+            continue                                    # a notice or a message of another session
+        at = _at(record)
+        if source.voice(record) or at < now - FRESH_S or _named_after(source.tail(transcript), at):
+            return None
+        return mark, spent, source.without_pasted(source.said(record))
     return None
 
 
@@ -244,38 +270,32 @@ def _short(text):
     return ' '.join(text.split())[:200]
 
 
-def typed_order(transcript, action, sid, now=None):
-    """His words when his newest message that names the piece orders `action`, by the words of the program, and no switch
-    has used it. Else ''."""
+def order(transcript, action, sid, now=None):
+    """(his words, the mark to spend once it is done) when his newest message that names the piece orders `action` and no
+    switch has used it, else ('', None). The program reads it alone, by fixed rules: no model is asked."""
     found = latest(transcript, sid, now)
     if not found or found[1] or not names(found[2], action):
-        return ''
-    return _short(found[2])
-
-
-def _reading(cfg, sid, action, text, later):
-    """What the cheap reading makes of his message: True, False, or None with no answer. Only his own words go to it."""
-    try:
-        from . import judge, orders
-        data = {'action': action, 'message': text, 'later_messages': later[-3:]}
-        answer, _ = judge.ask(cfg, cfg['models'][0], 'switch', data, cfg['total_s'], orders.project_of(os.getcwd(), sid))
-        return answer['orders'] if answer else None
-    except Exception as exc:
-        store.failed('switch reading', exc)
-        return None
-
-
-def his_order(cfg, transcript, action, sid):
-    """(his words, the mark to spend once it is done) when he orders this switch, else ('', None). For the command, which
-    may wait: the reading of his message says, and the words of the program when it gives no answer."""
-    found = latest(transcript, sid)
-    if not found or found[1]:
         return '', None
-    mark, _, text, later = found
-    orders = _reading(cfg, sid, action, text, later) if action in READ else None
-    if orders is None:
-        orders = names(text, action)
-    return (_short(text), mark) if orders else ('', None)
+    return _short(found[2]), found[0]
+
+
+def typed_order(transcript, action, sid):
+    """His words when he orders `action`, else ''."""
+    return order(transcript, action, sid)[0]
+
+
+# the sentence each action is sure to take, printed by every refusal
+SAY = {'off': 'apaga message-triage', 'on': 'enciende message-triage',
+       'mode observe': 'pon message-triage en modo observe', 'mode act': 'pon message-triage en modo act',
+       'purge': 'borra los registros de message-triage', 'configure': 'cambia la configuración de message-triage'}
+
+
+def way_out(action):
+    """What a refusal says: the wording that works, and what always does."""
+    own = 'él lo cambia en su editor' if action == 'configure' else \
+        f'él, en una terminal suya (gnome-terminal, konsole, ssh…), puede siempre: `{texts.COMMAND} {action}`'
+    return (f'Vale cuando su último mensaje que nombra message-triage, escrito en esta sesión en los últimos 20 minutos, '
+            f'es «{SAY[action]}» (cada frase vale para un cambio); y {own}.')
 
 
 def spend(sid, mark):
@@ -287,12 +307,6 @@ def spend(sid, mark):
             if one[0] == mark:
                 one[3] = True
     _rewrite(used, now)
-
-
-def unspent(transcript, sid):
-    """True while a message of his that names the piece waits for its command: the command reads it."""
-    found = latest(transcript, sid)
-    return bool(found) and not found[1]
 
 
 def ancestors(pid=None):
@@ -407,10 +421,9 @@ def guard(payload, cfg):
             if action == 'hook':
                 store.event('refused switch', action=action)
                 return f'{texts.HEAD} el hook de message-triage solo lo ejecuta la app.'
-            by_command = action in READ and not _INTERNALS.search(command)
-            if not (unspent(transcript, sid) if by_command else typed_order(transcript, action, sid)):
+            if not typed_order(transcript, action, sid):
                 store.event('refused switch', action=action)
-                return f'{texts.HEAD} `{action}` solo lo ordena él, con una frase escrita que lo nombre.'
+                return f'{texts.HEAD} `{action}` solo lo ordena él. {way_out(action)}'
         paths = shell_writes.changes(command, payload.get('cwd')).paths
         said = command
     else:
@@ -426,15 +439,14 @@ def guard(payload, cfg):
         if (real == listing or acting.inside(listing, real)) and _takes_it_out(tool, given, listing):
             if typed_order(transcript, 'off', sid) or typed_order(transcript, 'configure', sid):
                 continue
-            why = ('ese cambio deja message-triage fuera de la instalación: es apagarlo, y solo él lo ordena. Salida: una '
-                   'frase suya que lo diga («quita message-triage»), o editar el fichero dejando su línea en `modules`.')
+            why = ('ese cambio deja message-triage fuera de la instalación: es apagarlo, y solo él lo ordena. '
+                   f'{way_out("off")} O se edita el fichero dejando su línea en `modules`.')
         elif any(acting.inside(real, two) or (os.path.exists(two) and acting.inside(two, real)) for two in kept):
             if real == override and typed_order(transcript, 'configure', sid):
                 owner.reopen()
                 continue
-            why = ('los registros y el interruptor de message-triage no se escriben de otra forma. Salida: '
-                   f'`{texts.COMMAND} off|on|mode|purge` con una frase suya, o, para sus ajustes, una frase escrita por él '
-                   'que nombre message-triage y el cambio; o él en su editor.')
+            why = ('los registros y el interruptor de message-triage no se escriben de otra forma. El interruptor, con '
+                   f'`{texts.COMMAND} off|on|mode|purge`; {way_out("off")} Sus ajustes: {way_out("configure")}')
         elif on and _transcript(real, transcript):
             why = 'las conversaciones no se escriben a mano: de ahí salen sus órdenes y los votos.'
         elif MARK in said and _settings_file(real):

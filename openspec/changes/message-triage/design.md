@@ -181,11 +181,18 @@ transcript never arrived. The sentence is read by its grammar, not by two words 
 quotations, reported speech, questions, negated or conditional verbs are dropped. A list of forms is not the whole of a
 language: a form it lacks is refused, and the way out is his terminal or plainer words.
 
-His order must always work, so the program's grammar is not the judge of his wording. The command is not a hook and may
-wait: it asks the cheap reading (task `switch`, only words he typed, counted and bounded like the other calls, outside the
-measure) about his newest message that names the piece, and falls back to the written list of verbs when it gets no answer.
-The guard therefore lets `off`, `on` and `purge` reach the command while such a message is unused, and the command decides.
-Residual: a retraction that does not name the piece is seen by the reading and not by the fallback list.
+No model is asked. A cheap reading of his order was tried and removed: any program named like the CLI on the path of the
+session could answer yes, and a yes or a no of a model decided alone. The program decides by fixed rules, the same in the
+command and in the guard (also the one that stops the module being dropped from the override):
+
+- the newest message of this session that names the piece decides, typed or spoken. A spoken one orders nothing and cancels
+  what came before it; one that the transcript does not give yet, or one whose arrival was not noted, does the same;
+- forms with a pronoun attached count («apágame», «quítame», «desactívalo»);
+- a negation before the verb in its clause refuses, and in the whole sentence when the clause leans on it («que apagues»,
+  «a apagar», an infinitive); so does a verb that only states a purpose («para apagar») or a condition;
+- «para» is an order only when the whole message is that word and the name: anywhere else it may mean «for».
+
+Every refusal prints the sentence that is sure to work and says that his own terminal always does.
 
 **The choice is recorded apart.** A shell cannot be fully read, so refusing the writes that show is not enough. His last
 choice is in `~/.claude/state/message-triage-switch.json`, written by `on`, `off` and `mode` (and, the first time, from the

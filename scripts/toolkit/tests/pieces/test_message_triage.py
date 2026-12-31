@@ -261,8 +261,6 @@ elif 'compare' in text.split('\n', 1)[0]:
     answer = plan.get('compare_' + model, {'differences': []})
 elif 'settle' in text.split('\n', 1)[0]:
     answer = plan.get('settle', {'differs': False, 'why': ''})
-elif text.split('\n', 1)[0] == 'switch':
-    answer = plan.get('switch')          # None is no usable answer: the program's own words decide then
 else:
     answer = plan.get(model)
     if isinstance(answer, list):
@@ -1368,7 +1366,7 @@ class Switch(Turn):
         with open(os.path.join(self.env['CLAUDE_TOOLKIT_OVERRIDE'], 'config/message-triage.json')) as fh:
             self.assertFalse(json.load(fh)['enabled'])
         self.assertIsNone(self.tool())
-        calls = len(self.calls())                   # the order to switch it off was read too, while it was on
+        calls = len(self.calls())                   # every call so far was made while it was on
         self.assertEqual(self.prompt('change the footer', pid='p2'), '')
         self.assertEqual(len(self.calls()), calls)
         self.assertIn('apaga message-triage', self.command('status').stdout)

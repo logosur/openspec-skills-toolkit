@@ -744,12 +744,15 @@ everything it started, and SHALL NOT be judged itself.
 ### Requirement: MT25 Only he turns the switch
 A session SHALL be refused `off`, `on`, `mode` and `purge` unless a message that orders that action on this piece reached it
 in the last 20 minutes both ways: as a prompt, noted by the hook of the prompt when it arrived (also while the piece is off),
-and in the transcript as typed by him, looked for from where the transcript ended at its arrival. For `off`, `on` and `purge`
-the command SHALL ask the cheap reading whether his newest message that names the piece orders that action, giving it only
-words he typed; with no answer from it, and for `mode` and his settings, the sentence SHALL order it by a written list of verb
-forms governing the name (also «el triaje de mensajes»). What is pasted, quoted or reported after «dice:», a question, a verb
-negated or made a condition, a dialog answer or anything of a call SHALL NOT count. A message SHALL open one switch and no
-other. A damaged record of the switch SHALL NOT block an order of his: what can be read is kept, the rest is written anew and
+and in the transcript as typed by him, looked for from where the transcript ended at its arrival. The newest message of the session
+that names the piece SHALL decide, typed or spoken: a spoken one orders nothing and cancels what came before it, and so does
+one that cannot be found in the transcript or whose arrival was not noted. The program SHALL read it alone, by fixed rules,
+and SHALL ask no model: a verb form governs the name (also «el triaje de mensajes», also with a pronoun attached, «apágame»);
+a negation before the verb in its clause refuses, in the whole sentence when the clause leans on it; a verb that states a
+purpose or is made a condition orders nothing; «para» orders only when the whole message is it and the name. What is pasted,
+quoted or reported after «dice:», a question, a dialog answer or anything of a call SHALL NOT count. A message SHALL open
+one switch and no other. Every refusal SHALL print the sentence that is accepted for that action and say that his own
+terminal always works. A damaged record of the switch SHALL NOT block an order of his: what can be read is kept, the rest is written anew and
 logged. A terminal of his that hangs from no session SHALL need no sentence.
 
 The guard of the switch SHALL run before anything else, on or off: it refuses a call that writes, moves or removes the
@@ -766,6 +769,16 @@ otherwise».
 - **GIVEN** a session held by an order of his of a minute ago that does not speak of this piece
 - **WHEN** it runs `message-triage off` quoting that order
 - **THEN** it is refused, and the attempt is in the report
+
+#### Scenario: He takes it back
+- **GIVEN** «apaga message-triage» and later «no apagues message-triage», typed or spoken
+- **WHEN** the session runs `off`
+- **THEN** it is refused, and the refusal prints the accepted sentence and names his terminal
+
+#### Scenario: A model on the path decides nothing
+- **GIVEN** a message that only asks to change its README, and a program named like the CLI that always answers yes
+- **WHEN** the session runs `off` or `purge`
+- **THEN** each is refused
 
 #### Scenario: One order, one switch
 - **GIVEN** `off` done on a message of his and then `on` on a later one
