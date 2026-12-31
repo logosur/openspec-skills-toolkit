@@ -320,9 +320,9 @@ class AccountSwitchTest(unittest.TestCase):
         # Remote Control of a supervision's sessions: its supervisor, through RCOFF.
         self.assertRegex(task, r'Las sesiones de una supervisión lo recuperan con su supervisora[^.]*RCOFF')
         self.assertIn('restored by their supervisor', design)
-        # Sessions outside any supervision: until 2026-12-11 nobody (a known limit of that change's design); now the
-        # short "remote" text, handed out a few at a time by `remote-next` (step 6b), whose turn makes the app re-link it.
-        self.assertRegex(task, r'no son de ninguna supervisión y solo lo perdieron[^.]*no salen en `mine`')
+        # Every session that had it: `remote-check`, which alone says when the app's switch may be used; then, for the
+        # ones without a process, the short text of `remote-next`, whose turn makes the app re-link it.
+        self.assertRegex(task, r'todas las sesiones abiertas que lo tenían[^.]*[.] Ejecuta `~/.claude/scripts/account-switch remote-check`')
         self.assertIn('account-switch remote-next` hasta que empiece por NONE', task)
         self.assertIn('restored by nobody after an account switch', design)
 
@@ -2100,7 +2100,8 @@ class AccountSwitchTest(unittest.TestCase):
     def test_the_admission_keys_come_from_the_piece_and_a_wrong_value_keeps_its_default(self):
         mod = self.module()
         self.assertEqual(mod.REMOTE, {'recent_h': 72, 'max_per_switch': 6, 'per_pass': 2, 'pass_min': 2, 'need_pct': 3,
-                                      'loop_min': 15, 'skip_on_small_plan': True})
+                                      'loop_min': 15, 'skip_on_small_plan': True, 'give_up_min': 60,
+                                      'tool_from_task': False})
         self.assertEqual(mod.SIDEBAR, {'apply_grace_min': 30, 'claim_min': 15})
         with open(REPO_ROOT / 'global/config/account-switch.json', encoding='utf-8') as fh:
             shipped = json.load(fh)
@@ -2261,35 +2262,25 @@ class AccountSwitchTest(unittest.TestCase):
         with mock.patch.object(mod, 'SUPERVISOR_LIB', broken):
             self.assertIsNone(mod.supervised_rc_ids())
 
-    def test_audit_counts_a_deferred_remote_row_as_kept_and_only_a_sent_one_without_rc_as_a_difference(self):
+    def test_audit_names_a_deferred_remote_row_as_missing_until_it_is_back(self):
         items = self.audit_scene()
         self.rc_log(self.rc_off('local_s2'), init=(70, 2))
         event = self.saved_event()
-        row = {'sessionId': 'local_s2', 'cliSessionId': 's2', 'title': 's2', 'cwd': '/work/demo', 'kind': 'remote',
-               'active_at': time.time() - 3600, 'wake': 'deferred', 'why': 'cap'}
-        event['sessions'].append(row)
+        event['sessions'].append({'sessionId': 'local_s2', 'cliSessionId': 's2', 'title': 's2', 'cwd': '/work/demo',
+                                  'kind': 'remote', 'active_at': time.time() - 3600, 'wake': 'deferred', 'why': 'cap'})
         with open(os.path.join(self.state, 'event.json'), 'w') as fh:
             json.dump(event, fh)
         code, out, _ = self.audit(items, '--notify')
-        self.assertEqual(code, 0, out)
-        self.assertIn('aplazada, fuera del cupo de avisos de este cambio: s2 (local_s2)', out)
+        self.assertEqual(code, 2, out)                     # still being given back: neither equal nor his to know
+        self.assertIn('sin Remote Control: s2 (local_s2)', out)
+        self.assertIn('fuera del cupo de avisos de este cambio', out)
         self.assertIn('0 de 1 sesiones abiertas lo recuperaron', out)
         self.assertFalse(self.notified.called)
-        # sent its text, past the grace, and still without Remote Control: that is a difference
-        row.update(wake='sent', sent_at=time.time() - 600)
-        row.pop('why')
-        with open(os.path.join(self.state, 'event.json'), 'w') as fh:
-            json.dump(event, fh)
-        code, out, _ = self.audit(items, '--notify')
-        self.assertEqual(code, 1, out)
-        self.assertIn('y sigue sin Remote Control: s2 (local_s2)', out)
-        self.assertTrue(self.notified.called)
-        # just sent: not yet
-        row.update(sent_at=time.time() - 30)
-        with open(os.path.join(self.state, 'event.json'), 'w') as fh:
-            json.dump(event, fh)
+        self.assertTrue(self.late_audit.called)            # when the time is over he is told
+        self.rc_log(self.rc_off('local_s2'), self.rc_on('local_s2', 40), init=(70, 2))
         code, out, _ = self.audit(items)
-        self.assertEqual(code, 2, out)
+        self.assertEqual(code, 0, out)
+        self.assertIn('1 de 1 sesiones abiertas lo recuperaron', out)
 
     # --- account-switch audit and sidebar-plan (2026-12-11) ---------------------------------------------------------
 
@@ -2460,7 +2451,7 @@ class AccountSwitchTest(unittest.TestCase):
         code, out, _ = self.audit(items)
         self.assertEqual(code, 1, out)
         for text in ('DIFERENCIA', 'a la carpeta a/b le faltan 1 registros', 'la app cargó 1 sesiones',
-                     'no reanudada: s1', 'sin Remote Control y sin aviso: s2 (local_s2)',
+                     'no reanudada: s1', 'sin Remote Control: s2 (local_s2)',
                      'falta la sección «demo» con sus 2 sesiones',
                      'la lista de sesiones se agrupaba por carpeta y ahora por nada', 'la cuenta nueva no lo tiene'):
             self.assertIn(text, out)
@@ -2470,7 +2461,7 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertTrue(self.notified.called)
         self.assertNotIn('sidebar-plan', self.notified.call_args[0][1])   # the sidebar waits for its grace
         self.assertNotIn('barra lateral', self.notified.call_args[0][1])
-        self.assertIn('Auditado: 6 diferencias', self.run_cmd('status'))
+        self.assertIn('Auditado: 5 diferencias', self.run_cmd('status'))
 
     def test_audit_says_it_could_not_check_and_never_crashes_on_what_it_cannot_read(self):
         items = self.audit_scene()
@@ -2500,9 +2491,12 @@ class AccountSwitchTest(unittest.TestCase):
         code, out, _ = self.audit(items, '--json')
         remote = next(c for c in json.loads(out)['checks'] if c['check'] == 'remote_control')
         self.assertEqual(remote['status'], 'unknown', remote)
-        self.transcript('s2', [user('x'), self.delivery(ago=600)])
+        event = self.saved_event()                       # an hour later it is a difference
+        self.event([('s1', 'soft')], **dict({k: v for k, v in event.items() if k not in ('sessions', 'id')},
+                                            at=time.time() - 3700, remote_had=['local_s2']))
         code, out, _ = self.audit(items, '--json')
-        self.assertEqual(code, 1)
+        remote = next(c for c in json.loads(out)['checks'] if c['check'] == 'remote_control')
+        self.assertEqual(remote['status'], 'difference', remote)
 
     def test_audit_loaded_real_sequence_counts_open_and_deferred_archived_as_ok(self):
         items = self.audit_scene()

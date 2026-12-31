@@ -99,3 +99,22 @@ relay from the session where he typed it.
 #### Scenario: Nobody has answered
 - **WHEN** the session that holds the place records an approval without a recent message of his
 - **THEN** it is refused and the sessions keep waiting
+
+### Requirement: Remote Control comes back in every session that had it
+After an account switch every open session that had Remote Control before it, resumed or not and whatever its project, SHALL be
+listed by `account-switch remote-check` until it reads "on". A session with a process SHALL be given it with the app's own
+switch, which costs it no turn, without a quota per switch. One without a process SHALL be named as such: it gets it back with
+its next turn. A refusal (an open question, still connecting) SHALL be tried again. The switch SHALL NOT end while one is
+missing, for `remote.give_up_min` minutes; what is missing then SHALL reach the owner once, by name. Paused projects and
+retired helper sessions SHALL be left out, and every count SHALL say how many are out.
+
+A run of a scheduled task SHALL use the app's switch only where `remote.tool_from_task` says that it may; elsewhere one session
+the owner opens SHALL be asked to do it.
+
+#### Scenario: A resumed supervisor without Remote Control
+- **WHEN** a session of the switch has been resumed and its Remote Control is still off
+- **THEN** it stays listed and the switch is not finished
+
+#### Scenario: The time is over
+- **WHEN** one is still missing after the limit
+- **THEN** he gets one notice with its name, and the switch can end

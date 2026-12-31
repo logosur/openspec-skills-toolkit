@@ -178,7 +178,7 @@ def _toolkit_config(piece, defaults):
 _SWITCH = _toolkit_config("supervision", {"account_switch_marker": "[cambio de cuenta]", "account_switch_ttl_s": 6 * 3600,
                                           "account_switch_claim_window_s": 30 * 60, "message_exceptions": []})
 _REMOTE_DEFAULTS = {"recent_h": 72, "max_per_switch": 6, "per_pass": 2, "pass_min": 2, "need_pct": 3, "loop_min": 15,
-                    "skip_on_small_plan": True}
+                    "skip_on_small_plan": True, "give_up_min": 60, "tool_from_task": False}
 _SIDEBAR_DEFAULTS = {"apply_grace_min": 30, "claim_min": 15}
 _RESUME_ADMISSION_DEFAULTS = {"enabled": True, "low_cap_plans": ["pro"], "first_wave_max": 2, "wave_every_min": 10,
                               "stop_at_five_hour_pct": 60, "cold_start_min": 15}
@@ -938,13 +938,16 @@ def rc_restored(event, lines=None):
     lines = app_log_since(event["at"] - LOGOUT_BEFORE) if lines is None else lines
     start = logout_moment(event, lines) or event["at"] - TASKS_BEFORE
     on, failed = {}, {}
+    for sid, state in (event.get("remote_state") or {}).items():   # what the app answered to `remote-check`
+        if state.get("state") == "on":
+            on[sid] = state.get("at") or 0
     for at, text in lines:
         if at < start:
             continue
-        for regex, into in ((RC_ON, on), (RC_FAILED, failed)):
+        for regex, into in ((RC_ON, on), (RC_FAILED, failed), (RC_OFF, failed)):   # the last line of a session decides
             m = regex.search(text)
             if m:
-                into[m.group(1)] = at
+                into[m.group(1)] = max(at, into.get(m.group(1), 0))
     # a failure stamped in the same second as the attempt follows it: the attempt failed
     return {sid for sid, at in on.items() if sid not in failed or failed[sid] < at}
 
@@ -960,6 +963,98 @@ def rc_wanted(rec):
     prefs = load(APP_CONFIG, {})
     prefs = prefs.get("preferences") if isinstance(prefs, dict) else None
     return not (isinstance(prefs, dict) and prefs.get("ccRemoteControlDefaultEnabled") is False)
+
+
+RC_RETRY = 2 * 60   # a refusal (an open question, still connecting) is tried again after this
+RC_ANSWERS = {"on": "activado", "connecting": "conectando", "question": "tiene una pregunta abierta para él",
+              "no-process": "sin proceso", "refused": "la app no lo permitió"}
+
+
+def live_process(sid, rows=None):
+    """Whether the session has a process now (Remote Control needs one); None when that cannot be told."""
+    try:
+        if SUPERVISOR_LIB not in sys.path:
+            sys.path.insert(0, SUPERVISOR_LIB)
+        from supervisor import cold_wake
+        return bool(cold_wake.alive(cold_wake.matching(cold_wake.registry_rows() if rows is None else rows, [sid])))
+    except Exception:
+        return None
+
+
+def rc_view(event, lines=None):
+    """How every open session that had Remote Control before the switch stands now, resumed or not: {"on", "owed", "out"},
+    each a list of {sessionId, title, process, answer, retry_at, why}. `out` is left out on purpose, with its reason; an
+    archived one, a run of a scheduled task or one he switched off himself is no longer expected to have it."""
+    view = {"on": [], "owed": [], "out": []}
+    if not event or not event.get("to") or len(event["to"]) < 2:
+        return view
+    lines = app_log_since(event["at"] - LOGOUT_BEFORE) if lines is None else lines
+    had = set(event.get("remote_had") or []) | set(rc_lost_at_logout(event, lines))
+    if not had:
+        return view
+    back, retired, answers = rc_restored(event, lines), retired_helpers(), event.get("remote_state") or {}
+    for sid in sorted(had):
+        rec = load(os.path.join(APP_SESSIONS, *event["to"][:2], sid + ".json"), None)
+        if not isinstance(rec, dict) or rec.get("isArchived") or is_scheduled_run(rec) or not rc_wanted(rec):
+            continue
+        said = answers.get(sid) or {}
+        row = {"sessionId": sid, "title": rec.get("title") or "?", "answer": said.get("state"),
+               "retry_at": (said.get("at") or 0) + RC_RETRY if said else 0}
+        if sid in back:
+            view["on"].append(row)
+        elif sid in retired or paused_project(rec.get("cwd")):
+            view["out"].append(dict(row, why=REMOTE_REASONS["helper"] if sid in retired else "proyecto en pausa"))
+        else:
+            view["owed"].append(dict(row, process=live_process(sid)))
+    return view
+
+
+def rc_overdue(event):
+    """Whether the time to give Remote Control back is over: what is missing is his to know, and the switch may end."""
+    return now() - event_start(event) >= REMOTE["give_up_min"] * 60
+
+
+def rc_name(row):
+    why = RC_ANSWERS.get(row.get("answer")) if row.get("answer") != "on" else "lo perdió otra vez"
+    why = "sin proceso: lo recupera en su próximo turno" if row.get("process") is False else why
+    return f"{row['title']} ({row['sessionId']})" + (f" · {why}" if why else "")
+
+
+def cmd_remote_check(args):
+    """Give Remote Control back with the app's own tool, which costs the session no turn, and check it: every open session
+    that had it before the switch stays in this list until it reads "on". `--report` notes what the app answered."""
+    caller = caller_id(args)
+    if args.report:
+        with locked():
+            event = load(EVENT, None)
+            if event:
+                event.setdefault("remote_state", {})[args.report] = {"state": args.state, "at": now(), "by": caller}
+                save(EVENT, event)
+    event = load(EVENT, None)
+    view = rc_view(event)
+    if args.json:
+        print(json.dumps(view, ensure_ascii=False, indent=1))
+        return 0
+    can = REMOTE["tool_from_task"] or not (caller and task_run_of(caller.removeprefix("scheduled-task:")))
+    due = [r for r in view["owed"] if r["process"] is not False and r["retry_at"] <= now()]
+    later = [r for r in view["owed"] if r["process"] is not False and r["retry_at"] > now()]
+    asleep = [r for r in view["owed"] if r["process"] is False]
+    if due and can:
+        print("ACTIVA: a cada una, mcp__ccd_session_mgmt__set_remote_control con su `session_id` y `enabled` en true (no le "
+              "envía ningún mensaje). Anota lo que conteste con `~/.claude/scripts/account-switch remote-check --report <id> "
+              "--state on|connecting|question|no-process|refused` y vuelve a ejecutar `remote-check`:")
+    elif due:
+        print("DÉJALAS: desde una tarea programada la app le pediría permiso a él. Las activa su supervisora o la primera "
+              "sesión que él abra; no uses la herramienta:")
+    for title, rows in (("", due), ("WAIT: se reintenta en unos minutos (no han quedado activadas):", later),
+                        ("SIN PROCESO: la herramienta no sirve; lo recuperan al ejecutar su próximo turno:", asleep),
+                        ("FUERA A PROPÓSITO:", view["out"])):
+        if rows:
+            print("\n".join(([title] if title else []) + [
+                "- " + (f"{r['title']} ({r['sessionId']}) · {r['why']}" if r.get("why") else rc_name(r)) for r in rows]))
+    print(f"{len(view['on'])} de {len(view['on']) + len(view['owed'])} con Remote Control" +
+          (f"; {len(view['out'])} fuera a propósito." if view["out"] else "."))
+    return 0
 
 
 REMOTE_REASONS = {
@@ -1090,6 +1185,9 @@ def refresh_remote(event, own_cli=None):
     lost = rc_lost_at_logout(event, lines)
     if not lost:
         return False
+    had = sorted(set(event.get("remote_had") or []) | set(lost))   # the app log rotates; the event remembers
+    noted = had != event.get("remote_had")
+    event["remote_had"] = had
     back = rc_restored(event, lines)
     known = {s.get("sessionId") for s in event["sessions"]}
     added = []
@@ -1122,7 +1220,7 @@ def refresh_remote(event, own_cli=None):
         event["sessions"] += added
         event["sessions"].sort(key=lambda s: (s["kind"], s["title"]))
     changed = admit_remote(event)
-    return bool(added) or changed
+    return bool(added) or changed or noted
 
 
 def remote_words(row):
@@ -2399,6 +2497,10 @@ def something_can_go(event):
     """False when every row that is left waits for quota or approval and would go on waiting if it were asked now: a rescue
     would spend a turn to send nothing. Asked on a copy, so no wave opens; any doubt gives True."""
     left = [s for s in event.get("sessions") or [] if s.get("kind") != "remote"]
+    if not remote_queue(event) and all(settled(s, event["at"]) for s in left) and not rc_overdue(event):
+        owed = rc_view(event)["owed"]      # only Remote Control is missing: a run that may not use the tool can do nothing
+        if owed:
+            return REMOTE["tool_from_task"] and any(r["process"] is not False for r in owed)
     if not left or not all(s.get("resume_deferred") and s.get("resume_why") in ("cupo", "aprobación", "denegada")
                            for s in left) or remote_queue(event):
         return True
@@ -2568,7 +2670,8 @@ def send_blocks(sessions):
     return lines
 
 
-REMOTE_LOOP = ("ejecuta `~/.claude/scripts/account-switch remote-next` hasta que empiece por NONE: con SEND, envía con "
+REMOTE_LOOP = ("ejecuta `~/.claude/scripts/account-switch remote-check` y haz lo que diga hasta que no liste ninguna que "
+               "activar (también las que acabas de reanudar). Después ejecuta `~/.claude/scripts/account-switch remote-next` hasta que empiece por NONE: con SEND, envía con "
                "mcp__ccd_session_mgmt__send_message a cada sesión que liste exactamente su texto; con WAIT, vuelve a "
                "ejecutarlo (espera dentro, unos minutos como mucho).")
 
@@ -2663,6 +2766,21 @@ def task_run_of(session_id):
     return ""
 
 
+def rc_errand(sid):
+    """The one session he opens that is asked, while Remote Control is missing somewhere, to give it back: a run of a
+    scheduled task may not be able to. '' for the others, for RC_ERRAND seconds."""
+    with locked():
+        event = load(EVENT, None)
+        if not event or event.get("done") or now() - ((event.get("remote_errand") or {}).get("at") or 0) < RC_ERRAND:
+            return ""
+        if not any(r["process"] is not False for r in rc_view(event)["owed"]):
+            return ""
+        event["remote_errand"] = {"by": sid, "at": now()}
+        save(EVENT, event)
+    return ("CAMBIO DE CUENTA (account-switch): hay sesiones abiertas que perdieron el Remote Control. Antes de seguir con "
+            "lo tuyo, ejecuta `~/.claude/scripts/account-switch remote-check` y haz lo que diga; no les envíes mensajes.")
+
+
 def cmd_hook(args):
     try:
         payload = json.load(sys.stdin)
@@ -2683,8 +2801,9 @@ def cmd_hook(args):
         # here took the event for a session whose prompt the gate then held, leaving a hollow claim for CLAIM_TTL.
         return 0
     event = claim(sid, payload.get("permission_mode"))
-    if event:
-        json.dump({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": steps(event)}},
+    text = steps(event) if event else rc_errand(sid)
+    if text:
+        json.dump({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}},
                   sys.stdout, ensure_ascii=False)
     return 0
 
@@ -2879,6 +2998,12 @@ def cmd_done(args):
                     f"- {s.get('title') or '?'} ({s['sessionId']}) · {s.get('resume_why') or 'cortada otra vez por el límite'}"
                     for s in owed) + "\nVuelve a ejecutar `~/.claude/scripts/account-switch mine` más tarde. Si tu turno "
                     "acaba antes, no hagas nada: la tarea de reanimación sigue con ellas.")
+                return 1
+            missing = [] if args.force or not caller or rc_overdue(event) else rc_view(event)["owed"]
+            if missing:
+                print("No: el cambio no ha terminado; a estas sesiones les falta el Remote Control:\n" + "\n".join(
+                    "- " + rc_name(r) for r in missing) + "\nEjecuta `~/.claude/scripts/account-switch remote-check` y haz "
+                    "lo que diga. Si tu turno acaba antes, no hagas nada más: pasado el plazo se le avisa a él.")
                 return 1
             event["done"] = True
             save(EVENT, event)
@@ -3089,7 +3214,7 @@ def cmd_status(args):
 APP_STORAGE = os.environ.get("ACCOUNT_SWITCH_APP_STORAGE") or os.path.join(os.path.dirname(APP_SESSIONS), "Local Storage",
                                                                            "leveldb")
 SETTLE = 120   # a record written this recently may not have been copied to the other folders yet
-RC_GRACE = 3 * 60   # a session sent the short "remote" text this recently may not have run its turn yet
+RC_ERRAND = 10 * 60
 # The view the app shows for a `sessions` section that stores no value. A `groupBy` it never stored shows as grouped
 # by project (storage "folder"): on 2026-12-11 the new account's section had no `groupBy` and the app's own
 # list_sections reported `group_by: "project"` for it. Grouping by nothing is stored as "none".
@@ -3384,47 +3509,26 @@ def audit_resumed(event):
 
 
 def audit_remote(event, lines):
-    """(d) Every open session that had Remote Control at the logout has it again, or is deferred on purpose (a row of
-    kind "remote" with its reason: not a difference). A difference is a session sent its notice that still has no
-    Remote Control after RC_GRACE, or one that lost it and was not listed at all."""
+    """(d) Every open session that had Remote Control at the logout has it again, resumed or not. One that has not is a
+    difference with its reason, whatever deferred it; the ones left out on purpose are named, so nobody reads "all"."""
     title = "las sesiones abiertas recuperaron el Remote Control"
     lost = rc_lost_at_logout(event, lines)
-    if not lost and logout_moment(event, lines) is None:
+    if not lost and not event.get("remote_had") and logout_moment(event, lines) is None:
         return _check("remote_control", title, "unknown", ["el registro de la app ya no llega a la salida de la cuenta anterior"])
-    back = rc_restored(event, lines)
+    view = rc_view(event, lines)
     rows = {s.get("sessionId"): s for s in event.get("sessions") or []}
-    details, waiting, deferred = [], [], []
-    kept = 0
-    for sid in sorted(lost):
-        rec = load(os.path.join(APP_SESSIONS, *event["to"], sid + ".json"), None)
-        if not isinstance(rec, dict) or rec.get("isArchived") or is_scheduled_run(rec) or not rc_wanted(rec):
-            continue
-        kept += 1
-        if sid in back:
-            continue
-        name = f"{rec.get('title') or '?'} ({sid})"
-        row = rows.get(sid) or {}
-        if row.get("kind") == "remote" and row.get("wake") == "deferred":
-            deferred.append(f"aplazada, {REMOTE_REASONS.get(row.get('why'), row.get('why'))}: {name}")
-            continue
-        if row.get("kind") == "remote" and row.get("wake") in (None, "queued"):
-            waiting.append(f"en cola, todavía sin aviso: {name}")
-            continue
-        got = row.get("sent_at") if row.get("wake") == "sent" else None
-        if got is None and rec.get("cliSessionId"):
-            got = delivered_at(rec["cliSessionId"], event["at"])
-        if got is not None and now() - got < RC_GRACE:   # just sent its notice: its turn may not have run yet
-            waiting.append(f"aviso enviado a las {hhmm(got)}, aún sin Remote Control: {name}")
-        elif got is not None:
-            details.append(f"avisada a las {hhmm(got)} y sigue sin Remote Control: {name}")
-        else:
-            details.append(f"sin Remote Control y sin aviso: {name}")
-    if details:
-        return _check("remote_control", title, "difference", details + waiting + deferred)
-    if waiting:
-        return _check("remote_control", title, "unknown", waiting + deferred)
-    back_n = kept - len(deferred)
-    return _check("remote_control", title, "ok", [f"{back_n} de {kept} sesiones abiertas lo recuperaron"] + deferred)
+    missing = []
+    for r in view["owed"]:
+        row = rows.get(r["sessionId"]) or {}
+        why = f" · {remote_words(row)}" if row.get("kind") == "remote" else ""
+        missing.append(f"sin Remote Control: {rc_name(r)}{why}")
+    out = [f"fuera a propósito: {r['title']} ({r['sessionId']}) · {r['why']}" for r in view["out"]]
+    total = len(view["on"]) + len(view["owed"])
+    tail = [f"{len(view['on'])} de {total} sesiones abiertas lo recuperaron" +
+            (f"; {len(out)} fuera a propósito" if out else "")] + out
+    if missing and not rc_overdue(event):     # still being given back: not equal, and not yet his to know
+        return _check("remote_control", title, "unknown", missing + tail)
+    return _check("remote_control", title, "difference" if missing else "ok", missing + tail)
 
 
 def audit_sidebar(event, items):
@@ -3510,7 +3614,7 @@ def cmd_audit(args):
             print(f"  {words[c['status']]:13} {c['title']}")
             for detail in c["details"]:
                 print(f"                - {detail}")
-    if getattr(args, "notify", False) and differences:
+    if getattr(args, "notify", False) and code:
         audit_notify(event, checks)
     return code
 
@@ -3539,6 +3643,14 @@ def audit_notify(event, checks):
     difference waits for sidebar_due(): before that, a supervisor may still apply the plan, and a timer audits again."""
     told = set((load(EVENT, {}).get("audit_notified") or {}).get(str(event.get("id")), []))
     due, hints = [], []
+    if not event.get("remote_audit") and any(c["check"] == "remote_control" and c["status"] == "unknown" for c in checks):
+        # what is still missing when the time to give it back is over is told then, once, by name
+        schedule_late_audit(event["id"], max(60, event_start(event) + REMOTE["give_up_min"] * 60 - now()))
+        with locked():
+            late = load(EVENT, None)
+            if late and late.get("id") == event.get("id"):
+                late["remote_audit"] = now()
+                save(EVENT, late)
     for c in checks:
         if c["status"] != "difference" or c["check"] in told:
             continue
@@ -3557,7 +3669,7 @@ def audit_notify(event, checks):
                          "sesión tuya en Bypass permissions, `~/.claude/scripts/account-switch sidebar-plan --claim` y "
                          "lo que diga, con las herramientas de la barra lateral.")
         if c["check"] == "remote_control":
-            hints.append("Una sesión recupera el Remote Control en cuanto ejecuta un turno.")
+            hints.append("Una sesión recupera el Remote Control en cuanto ejecuta un turno, o con su interruptor en la app.")
     if not due:
         return
     lines = [f"{c['title']}: {d}" for c in due for d in c["details"]]
@@ -3775,6 +3887,11 @@ def main():
     p.add_argument("--claim", action="store_true")
     p.add_argument("--applied", action="store_true")
     p.add_argument("--session")
+    p = sub.add_parser("remote-check")
+    p.add_argument("--json", action="store_true")
+    p.add_argument("--session")
+    p.add_argument("--report", metavar="ID")
+    p.add_argument("--state", choices=sorted(RC_ANSWERS), default="on")
     p = sub.add_parser("remote-next")
     p.add_argument("--json", action="store_true")
     p.add_argument("--session")
@@ -3782,7 +3899,7 @@ def main():
     args = ap.parse_args()
     return {"detect": cmd_detect, "on-switch": cmd_on_switch, "after-reset": cmd_after_reset, "rescue-check": cmd_rescue_check, "login": cmd_login, "arm": cmd_arm,
             "brief": cmd_brief, "hook": cmd_hook, "done": cmd_done, "release": cmd_release, "mine": cmd_mine, "status": cmd_status,
-            "doctor": cmd_doctor, "connectors": cmd_connectors, "audit": cmd_audit, "remote-next": cmd_remote_next,
+            "doctor": cmd_doctor, "connectors": cmd_connectors, "audit": cmd_audit, "remote-next": cmd_remote_next, "remote-check": cmd_remote_check,
             "sidebar-plan": cmd_sidebar_plan}[args.cmd](args)
 
 
