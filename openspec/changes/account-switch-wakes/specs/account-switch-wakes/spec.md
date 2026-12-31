@@ -128,3 +128,13 @@ and SHALL NOT cause a notice.
 #### Scenario: Supervisors waiting twenty minutes after the switch
 - **WHEN** the watchdog runs and some supervisors wait for approval and others for their wave
 - **THEN** each has its own reason and he gets one notice, however many times the watchdog runs
+
+### Requirement: Damaged state never reads as nothing pending
+When the record of the switch or a store of the resume approval is damaged, its last good copy SHALL be read, the damaged file
+SHALL be kept beside it and the owner SHALL be told once. His decisions SHALL have no copy: when that file is damaged every
+long resume asks again, because an older copy could give the same yes twice. With no good copy of the switch, `status` SHALL
+say that it is not known whether something is left, and SHALL NOT say that there was no switch.
+
+#### Scenario: The list of waiting resumes is cut in half
+- **WHEN** `pending.json` cannot be parsed
+- **THEN** the resumes that waited are still listed and he is told once

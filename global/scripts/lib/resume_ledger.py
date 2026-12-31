@@ -25,6 +25,7 @@ import time
 
 import resume_calibration as calibration
 import resume_cost as cost
+import safe_state
 import switch_pass
 
 GRANT = 'GRANT'
@@ -50,12 +51,17 @@ def _lock():
 
 
 def _read_json(name, default):
-    try:
-        with open(_path(name), encoding='utf-8') as fh:
-            data = json.load(fh)
-        return data if isinstance(data, type(default)) else default
-    except (OSError, ValueError):
-        return default
+    """A store file. A damaged one is kept aside, its last good copy is read and he is told once: it is never taken for an
+    empty one. His decisions have no copy, because an older one could give the same yes twice; without them, all ask again."""
+    return safe_state.read(_path(name), default, kind=type(default), on_damage=lambda kept: _say_damaged(name, kept))
+
+
+def _say_damaged(name, kept):
+    import resume_batch     # it imports this module
+    resume_batch.notify('Claude: un registro de las reanudaciones estaba dañado',
+                        f'{name}: ' + ('se sigue con la última copia buena.' if kept else 'no había copia buena; lo que '
+                                       'esperaba tu visto bueno se te volverá a preguntar.')
+                        + f' El dañado queda en {_path(name)}{safe_state.DAMAGED}')
 
 
 def _write_json(name, data):
@@ -64,6 +70,8 @@ def _write_json(name, data):
     with open(tmp, 'w', encoding='utf-8') as fh:
         json.dump(data, fh, ensure_ascii=False, indent=1, sort_keys=True)
     os.replace(tmp, _path(name))
+    if name != 'approvals.json':
+        safe_state.copy(_path(name), data)
 
 
 def _read_decisions():

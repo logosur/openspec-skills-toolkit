@@ -273,6 +273,7 @@ RESCUE_DEADLINE = 35 * 60      # only after this (two runs of the revive task, w
 TORN_DOWN = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\S* .*?\bSession (local_[0-9A-Za-z_-]+) torn down with "
                        r"(\d+) live task")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+import safe_state  # noqa: E402  a damaged record of the switch is not "no switch"
 import switch_event  # noqa: E402  the rules its hooks share with it: when the event is over, since when a row is settled
 
 LIMIT_TEXT = switch_event.LIMIT_TEXT
@@ -287,11 +288,29 @@ def hhmm(ts):
 
 
 def load(path, default):
+    if path == EVENT:      # a damaged one is not "no switch": its last good copy is read
+        return safe_state.read(path, default, on_damage=lambda kept: notify(
+            "Claude: el registro del cambio de cuenta estaba dañado",
+            "Se sigue con la última copia buena." if kept else "No hay copia buena: revisa qué sesiones siguen paradas.",
+            "critical"))
     try:
         with open(path) as fh:
             return json.load(fh)
     except (OSError, ValueError):
         return default
+
+
+def damage_words():
+    """The `status` line of a record of the switch that was found damaged, or ''."""
+    try:
+        at = os.path.getmtime(EVENT + safe_state.DAMAGED)
+    except OSError:
+        return ""
+    event = load(EVENT, None)
+    if event and event.get("at", 0) > at:
+        return ""          # of an earlier switch
+    return (f"El registro del cambio se encontró dañado ({EVENT}{safe_state.DAMAGED}); " +
+            ("se sigue con la última copia buena." if event else "no hay copia buena: revisa a mano qué sesiones siguen paradas."))
 
 
 def save(path, data):
@@ -300,6 +319,8 @@ def save(path, data):
     with open(tmp, "w") as fh:
         json.dump(data, fh, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
+    if path == EVENT:
+        safe_state.copy(path, data)
 
 
 class locked:
@@ -307,6 +328,10 @@ class locked:
         os.makedirs(STATE_DIR, exist_ok=True)
         self.fh = open(LOCK, "w")
         fcntl.flock(self.fh, fcntl.LOCK_EX)
+        if safe_state.damaged(EVENT):      # the hooks read the file themselves: put the good copy back for them
+            event = load(EVENT, None)
+            if event:
+                save(EVENT, event)
         return self
 
     def __exit__(self, *exc):
@@ -3168,8 +3193,10 @@ def remote_print(args, status, rows=(), counts=None, why="", next_at=None):
 def cmd_status(args):
     state, event = load(STATE, {}), refreshed_event()
     print(f"App: cuenta {state.get('account')} · organización {state.get('org')}")
+    if damage_words():
+        print(damage_words())
     if not event:
-        print("Ningún cambio registrado.")
+        print("Ningún cambio registrado." if not damage_words() else "No se sabe si queda algo por reanudar.")
         return 0
     print(f"Último cambio: {time.strftime('%d-%m %H:%M', time.localtime(event['at']))}, de {'/'.join(map(str, event['from']))}"
           f" a {'/'.join(event['to'])}")
@@ -3560,7 +3587,8 @@ def supervisors_notice():
     """For the watchdog, at every tick: the lines of the supervisors a switch left stopped too long. He is told once, by
     name, through the same record as `audit --notify`, so the two never repeat each other. The Remote Control still missing
     when its time is over goes the same way, for a switch nobody audited."""
-    event = load(EVENT, None)
+    with locked():
+        event = load(EVENT, None)
     if not event or not event.get("to"):
         return []
     checks = []
