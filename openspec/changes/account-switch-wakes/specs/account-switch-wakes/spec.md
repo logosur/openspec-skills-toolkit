@@ -108,8 +108,8 @@ its next turn. A refusal (an open question, still connecting) SHALL be tried aga
 missing, for `remote.give_up_min` minutes; what is missing then SHALL reach the owner once, by name. Paused projects and
 retired helper sessions SHALL be left out, and every count SHALL say how many are out.
 
-A run of a scheduled task SHALL use the app's switch only where `remote.tool_from_task` says that it may; elsewhere one session
-the owner opens SHALL be asked to do it.
+A run of a scheduled task SHALL NOT use the app's switch, because the app asks the owner there: one session in bypass
+permissions that starts, opened or resumed, SHALL be asked to do it.
 
 #### Scenario: A resumed supervisor without Remote Control
 - **WHEN** a session of the switch has been resumed and its Remote Control is still off

@@ -178,7 +178,7 @@ def _toolkit_config(piece, defaults):
 _SWITCH = _toolkit_config("supervision", {"account_switch_marker": "[cambio de cuenta]", "account_switch_ttl_s": 6 * 3600,
                                           "account_switch_claim_window_s": 30 * 60, "message_exceptions": []})
 _REMOTE_DEFAULTS = {"recent_h": 72, "max_per_switch": 6, "per_pass": 2, "pass_min": 2, "need_pct": 3, "loop_min": 15,
-                    "skip_on_small_plan": True, "give_up_min": 60, "tool_from_task": False}
+                    "skip_on_small_plan": True, "give_up_min": 60}
 _SIDEBAR_DEFAULTS = {"apply_grace_min": 30, "claim_min": 15}
 _RESUME_ADMISSION_DEFAULTS = {"enabled": True, "low_cap_plans": ["pro"], "first_wave_max": 2, "wave_every_min": 10,
                               "stop_at_five_hour_pct": 60, "cold_start_min": 15, "supervisors_late_min": 20}
@@ -1060,7 +1060,7 @@ def cmd_remote_check(args):
     if args.json:
         print(json.dumps(view, ensure_ascii=False, indent=1))
         return 0
-    can = REMOTE["tool_from_task"] or not (caller and task_run_of(caller.removeprefix("scheduled-task:")))
+    can = not (caller and task_run_of(caller.removeprefix("scheduled-task:")))   # there the app always shows him a card
     due = [r for r in view["owed"] if r["process"] is not False and r["retry_at"] <= now()]
     later = [r for r in view["owed"] if r["process"] is not False and r["retry_at"] > now()]
     asleep = [r for r in view["owed"] if r["process"] is False]
@@ -2523,9 +2523,8 @@ def something_can_go(event):
     would spend a turn to send nothing. Asked on a copy, so no wave opens; any doubt gives True."""
     left = [s for s in event.get("sessions") or [] if s.get("kind") != "remote"]
     if not remote_queue(event) and all(settled(s, event["at"]) for s in left) and not rc_overdue(event):
-        owed = rc_view(event)["owed"]      # only Remote Control is missing: a run that may not use the tool can do nothing
-        if owed:
-            return REMOTE["tool_from_task"] and any(r["process"] is not False for r in owed)
+        if rc_view(event)["owed"]:      # only Remote Control is missing, and a run of a task may not use the tool
+            return False
     if not left or not all(s.get("resume_deferred") and s.get("resume_why") in ("cupo", "aprobación", "denegada")
                            for s in left) or remote_queue(event):
         return True
@@ -2791,9 +2790,12 @@ def task_run_of(session_id):
     return ""
 
 
-def rc_errand(sid):
-    """The one session he opens that is asked, while Remote Control is missing somewhere, to give it back: a run of a
-    scheduled task may not be able to. '' for the others, for RC_ERRAND seconds."""
+def rc_errand(sid, mode):
+    """The one session that starts, opened or resumed, that is asked to give Remote Control back while it is missing
+    somewhere: a run of a scheduled task cannot. In Bypass permissions only, where the app asks him nothing. '' for the
+    others, for RC_ERRAND seconds."""
+    if mode != "bypassPermissions":
+        return ""
     with locked():
         event = load(EVENT, None)
         if not event or event.get("done") or now() - ((event.get("remote_errand") or {}).get("at") or 0) < RC_ERRAND:
@@ -2826,7 +2828,7 @@ def cmd_hook(args):
         # here took the event for a session whose prompt the gate then held, leaving a hollow claim for CLAIM_TTL.
         return 0
     event = claim(sid, payload.get("permission_mode"))
-    text = steps(event) if event else rc_errand(sid)
+    text = steps(event) if event else rc_errand(sid, payload.get("permission_mode"))
     if text:
         json.dump({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}},
                   sys.stdout, ensure_ascii=False)

@@ -84,3 +84,11 @@ waivers:
   reason: The client retires the advisor tool, so its daily cap, its refusal in reserve mode and the measurement of its excess
     have nothing left to act on. The control of models by task is unchanged and keeps its tests.
   order: Retire the advisor from the toolkit and keep the automatic control of models by task.
+- id: AS-REMOTE-CONTROL-test-20261231
+  contract: accounts
+  behavior: AS-REMOTE-CONTROL
+  what: test
+  reason: The audit counted an open session whose Remote Control was deferred as kept, so nobody acted on it. It now stays
+    named as missing until it is back; test_audit_names_a_deferred_remote_row_as_missing_until_it_is_back replaces the test.
+  order: After an account switch Remote Control must come back in all the open sessions, and somebody must check it.
+  test: scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_audit_counts_a_deferred_remote_row_as_kept_and_only_a_sent_one_without_rc_as_a_difference

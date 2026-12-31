@@ -140,21 +140,21 @@ class RemoteBackTests(base.AccountSwitchTest):
             self.assertIn('proyecto en pausa', text)
             self.assertNotIn('ACTIVA', self.check())
 
-    def test_a_run_of_a_scheduled_task_uses_the_tool_only_where_the_machine_allows_it(self):
+    def test_a_run_of_a_scheduled_task_never_uses_the_tool(self):
         self.scene(('a',))
         with mock.patch.object(self.mod, 'task_run_of', return_value=self.mod.TASK_ID):
             self.assertNotIn('set_remote_control con', self.check())
-            with mock.patch.dict(self.mod.REMOTE, tool_from_task=True):
-                self.assertIn('set_remote_control con', self.check())
+        self.assertIn('set_remote_control con', self.check())
 
     def test_a_session_he_opens_gets_what_the_task_could_not_do_and_only_one(self):
         self.scene(('a',))
+        self.assertEqual('', self.hook_in(self.mod, 'asks', 'default'), 'there the app would ask him')
         first = self.hook_in(self.mod, 'first')
         self.assertIn('remote-check', first)
         self.assertEqual('', self.hook_in(self.mod, 'second'))
 
-    def hook_in(self, mod, sid):
-        payload = base.io.StringIO(json.dumps({'session_id': sid, 'permission_mode': 'bypassPermissions'}))
+    def hook_in(self, mod, sid, mode='bypassPermissions'):
+        payload = base.io.StringIO(json.dumps({'session_id': sid, 'permission_mode': mode}))
         with mock.patch('sys.stdin', payload), mock.patch('sys.stdout', new=base.io.StringIO()) as out, \
                 mock.patch.dict(os.environ, CLAUDE_CODE_ENTRYPOINT='claude-desktop'):
             mod.cmd_hook(None)

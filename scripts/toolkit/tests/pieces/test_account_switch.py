@@ -2100,8 +2100,7 @@ class AccountSwitchTest(unittest.TestCase):
     def test_the_admission_keys_come_from_the_piece_and_a_wrong_value_keeps_its_default(self):
         mod = self.module()
         self.assertEqual(mod.REMOTE, {'recent_h': 72, 'max_per_switch': 6, 'per_pass': 2, 'pass_min': 2, 'need_pct': 3,
-                                      'loop_min': 15, 'skip_on_small_plan': True, 'give_up_min': 60,
-                                      'tool_from_task': False})
+                                      'loop_min': 15, 'skip_on_small_plan': True, 'give_up_min': 60})
         self.assertEqual(mod.SIDEBAR, {'apply_grace_min': 30, 'claim_min': 15})
         with open(REPO_ROOT / 'global/config/account-switch.json', encoding='utf-8') as fh:
             shipped = json.load(fh)
