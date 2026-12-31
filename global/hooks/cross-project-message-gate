@@ -86,6 +86,10 @@ try:
 except ImportError:  # no library: a project then declares nothing about itself
     def _project_flag(piece, key, cwd=None, approved_only=False):
         return False
+try:
+    import switch_event as _switch_event
+except ImportError:  # no library: the switch keeps its plain lifetime and only its first cut counts
+    _switch_event = None
 CONFIG = _load_config("supervision", {
     "account_switch_marker": "[cambio de cuenta]",
     "project_resume_marker": "[reanudar proyecto]",
@@ -512,6 +516,16 @@ def supervisor_revive(to: str, inp: dict, cwd: str, sid: str = ""):
     return "allow", lock.get("project") or key
 
 
+def _counted_from(cli_session_id: str, since: float):
+    """Since when a resume or a turn settles this session: the switch, or the usage-limit error that cut it again."""
+    for path in glob.glob(os.path.join(SWITCH_PROJECTS, "*", f"{cli_session_id}.jsonl")) if _switch_event else ():
+        try:
+            since = _switch_event.counted_from(since, _switch_event.limit_cut_at(_lines_backwards(path)))
+        except OSError:
+            continue
+    return since
+
+
 def account_switch_resume(to: str, inp: dict, sid: str):
     """Verdict on a «[cambio de cuenta]» message: None (no marker), ("allow", ""), ("duplicate", HH:MM it got it),
     ("ran", HH:MM of its latest turn since the switch) or ("stale", reason).
@@ -534,7 +548,8 @@ def account_switch_resume(to: str, inp: dict, sid: str):
         return "stale", "el cambio de cuenta ya terminó"
     # Age counts from `not_before` when the new account had no usage at the switch.
     at = event.get("at") or 0
-    if not at <= now or now - max(at, event.get("not_before") or 0) >= SWITCH_TTL:
+    if _switch_event.expired(event, now, SWITCH_TTL) if _switch_event else (
+            not at <= now or now - max(at, event.get("not_before") or 0) >= SWITCH_TTL):
         return "stale", "el cambio de cuenta ya terminó o es demasiado antiguo"
     if not event.get("claimed_by"): 
         return "stale", ("nadie lo ha reclamado todavía (lo reclama la tarea de la app o la primera sesión que "
@@ -552,11 +567,12 @@ def account_switch_resume(to: str, inp: dict, sid: str):
     listed = next((s for s in event.get("sessions") or [] if to in (s.get("sessionId"), s.get("cliSessionId"))), None)
     if not listed:
         return "stale", f"«{to}» ya no está en la lista"
-    got = delivered_at(listed.get("cliSessionId") or to, event.get("at") or 0)
+    since = _counted_from(listed.get("cliSessionId") or to, at)
+    got = delivered_at(listed.get("cliSessionId") or to, since)
     if got is not None:
         return "duplicate", time.strftime("%H:%M", time.localtime(got))
     if listed.get("kind") != "questions":
-        ran = ran_turn_at(listed.get("cliSessionId") or to, event.get("at") or 0)
+        ran = ran_turn_at(listed.get("cliSessionId") or to, since)
         if ran is not None:
             return "ran", time.strftime("%H:%M", time.localtime(ran))
     return "allow", ""

@@ -23,3 +23,25 @@ had. The next candidate SHALL be asked and take the place in the same pass. A wa
 - **GIVEN** a wave in which every row waits for approval
 - **WHEN** the owner approves one
 - **THEN** it takes a place of that same wave
+
+### Requirement: The switch does not end while a session waits
+While a listed session waits for quota, memory or the owner's approval, the switch SHALL NOT expire, in any of its readers
+(account-switch, the sender gate, the pause and the fallback hold), and a claimant SHALL NOT close it. After the last wait there
+SHALL be a whole lifetime to send that wave. Seven days SHALL bound it. The owner SHALL be able to close it by hand. A rescue
+SHALL NOT be due while no waiting session could go.
+
+#### Scenario: A quota window that takes hours
+- **GIVEN** a switch twenty hours old with a row deferred for quota
+- **WHEN** the claimant sends it the resume in its wave
+- **THEN** the sender gate and the pause let it through
+
+### Requirement: A session cut again goes on in the next waves
+A session whose last answer is a usage-limit error dated after the switch SHALL count as stopped again, whatever it received or
+ran before that error, also when an earlier claim dropped it from the list. It SHALL queue again, in waves of the configured
+size and with the configured stop, also on a plan that let everything through at once. The place it used in the open wave SHALL
+stay used. The sender gate SHALL judge a repeated resume from that error on.
+
+#### Scenario: The window fills minutes after the first wave
+- **GIVEN** two supervisors woken by the first wave and cut by the limit, and fourteen sessions still waiting
+- **WHEN** the window resets hours later
+- **THEN** the sixteen go on in waves of two, the supervisors first

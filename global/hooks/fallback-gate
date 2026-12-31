@@ -1806,14 +1806,18 @@ def usable_fallback(current, now, session=None):
 
 def memory_hold_open(event, now):
     """True while the budget's hold may still apply to a deferred row: the switch is not done and is younger than
-    `account_switch_ttl_s`, counted from `max(at, not_before)` as `account-switch` counts it."""
+    `account_switch_ttl_s`, counted as `account-switch` counts it (`switch_event.expired`: not while a row waits)."""
     if event.get('done'):
         return False
     ttl = load_checked('supervision', {'account_switch_ttl_s': 21600}).get('account_switch_ttl_s')
     ttl = float(ttl) if isinstance(ttl, (int, float)) and not isinstance(ttl, bool) and ttl > 0 else 21600.0
-    not_before = event.get('not_before')
-    start = max(float(event['at']), float(not_before) if isinstance(not_before, (int, float)) else 0.0)
-    return now - start < ttl
+    try:
+        import switch_event
+        return not switch_event.expired(event, now, ttl)
+    except ImportError:
+        not_before = event.get('not_before')
+        start = max(float(event['at']), float(not_before) if isinstance(not_before, (int, float)) else 0.0)
+        return now - start < ttl
 
 
 def cold_start_stopped_task_decision(payload, now):

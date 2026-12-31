@@ -776,6 +776,9 @@ class AccountSwitchTest(unittest.TestCase):
                           f'def usage():\n    return {usage_json!r}\n\n\nif __name__ == "__main__":')
         with open(path, 'w') as fh:
             fh.write(src)
+        lib = os.path.join(self.state, 'lib')   # beside the copy, as it is installed
+        if not os.path.exists(lib):
+            os.symlink(os.path.join(os.path.dirname(os.path.realpath(SCRIPT)), 'lib'), lib)
         return path
 
     def status_with(self, org, usage_json, tz=None, **event_extra):

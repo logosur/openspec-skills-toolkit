@@ -1,0 +1,83 @@
+"""What every reader of the account-switch event (`account-switch/event.json`) must agree on (change account-switch-wakes).
+
+account-switch writes the event; cross-project-message-gate, project-pause and fallback-gate judge messages by it. Two rules
+live here so that they cannot drift apart:
+
+- `expired`: when the event is over. A switch with nobody waiting lasts `account_switch_ttl_s`. While a listed session waits
+  for quota, memory or the owner's approval it does not run out, and after the last wait there is a whole lifetime again to
+  send that wave; `MAX_OPEN_S` bounds it all.
+- `counted_from`: since when a delivery or a turn settles a session. It is the switch, or the later moment at which the usage
+  limit cut that session again: what it received before that cut did not leave it working.
+
+Pure: nothing here reads configuration, writes or raises on a damaged event.
+"""
+import calendar
+import json
+import re
+import time
+
+MAX_OPEN_S = 7 * 86400
+WAITS = ("cupo", "memoria", "aprobación")   # `resume_why` of a row that still has to be woken; "denegada" is settled
+LIMIT_TEXT = re.compile(r"hit your (weekly|session|usage|daily)? ?limit|usage limit|rate limit|límite de uso|"
+                        r"se ha alcanzado tu límite|se alcanzó el límite|Usage limit reached", re.I)
+
+
+def _number(value):
+    return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
+def waiting(event):
+    """The rows the switch still owes a wake that something holds back."""
+    return [s for s in event.get("sessions") or [] if isinstance(s, dict) and s.get("kind") != "remote"
+            and s.get("resume_deferred") and s.get("resume_why") in WAITS]
+
+
+def expired(event, now, ttl):
+    """True when nobody may act on the event any more: its lifetime ran out, or it is dated in the future."""
+    at = _number(event.get("at"))
+    if not 0 < at <= now:
+        return True
+    start = max(at, _number(event.get("not_before")))
+    if now - start >= max(MAX_OPEN_S, ttl):
+        return True
+    if waiting(event):
+        return False
+    admission = event.get("admission") if isinstance(event.get("admission"), dict) else {}
+    held = _number(admission.get("held_at"))
+    return now - max(start, held if held <= now else 0.0) >= ttl
+
+
+def _epoch(stamp):
+    try:
+        base, _, fraction = str(stamp).rstrip("Z").partition(".")
+        return calendar.timegm(time.strptime(base[:19], "%Y-%m-%dT%H:%M:%S")) + float("0." + (fraction or "0"))
+    except ValueError:
+        return None
+
+
+def limit_cut_at(lines):
+    """Epoch of the usage-limit error that is the last answer of a transcript, or None. `lines`: its raw lines as bytes, last
+    first, so only the end of the file is read."""
+    for raw in lines:
+        if b'"type":"assistant"' not in raw:
+            continue
+        try:
+            entry = json.loads(raw)
+        except ValueError:
+            continue
+        if not isinstance(entry, dict) or entry.get("type") != "assistant":
+            continue
+        if not entry.get("isApiErrorMessage"):
+            return None
+        content = (entry.get("message") or {}).get("content")
+        text = content if isinstance(content, str) else " ".join(
+            c.get("text") or "" for c in content or [] if isinstance(c, dict))
+        if entry.get("error") != "rate_limit" and not LIMIT_TEXT.search(text):
+            return None
+        return _epoch(entry.get("timestamp"))
+    return None
+
+
+def counted_from(since, cut):
+    """The later of the switch and the session's limit cut (`cut`: `limit_cut_at`, or None)."""
+    return max(since, cut) if isinstance(cut, (int, float)) and not isinstance(cut, bool) else since

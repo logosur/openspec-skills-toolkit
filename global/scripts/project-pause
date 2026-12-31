@@ -784,7 +784,15 @@ def switch_notice(payload, ids):
     at = event.get('at') if isinstance(event.get('at'), (int, float)) else 0
     start = max(at, event.get('not_before') if isinstance(event.get('not_before'), (int, float)) else 0)
     ttl = CONFIG['account_switch_ttl_s'] if isinstance(CONFIG.get('account_switch_ttl_s'), (int, float)) else 21600
-    if not at or not at <= time.time() or time.time() - start >= ttl:
+    lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
+    try:
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        import switch_event
+        over = switch_event.expired(event, time.time(), ttl)
+    except ImportError:
+        over = not at or not at <= time.time() or time.time() - start >= ttl
+    if over:
         return False
     wanted = {i for i in ids if isinstance(i, str) and i}
     return any(isinstance(s, dict) and wanted & {s.get('sessionId'), s.get('cliSessionId')} and switch_text_ok(prompt, s)
