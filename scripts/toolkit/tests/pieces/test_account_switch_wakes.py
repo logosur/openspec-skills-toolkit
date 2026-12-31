@@ -255,6 +255,24 @@ class SupervisorPassTests(SwitchWorld):
                 self.assertEqual('switch-1' if named else None, ask.call_args.kwargs.get('switch'))
 
 
+class AskHereTests(SwitchWorld):
+    """The session that has the switch asks him, when he is in it; otherwise it says where the question will come."""
+
+    def mine(self):
+        stored = self.stored()
+        stored.update(claimed_by='claimer', claimed_at=time.time())
+        self.mod.save(self.mod.EVENT, stored)
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            self.mod.cmd_mine(argparse.Namespace(session='claimer', wait=0))
+        return out.getvalue()
+
+    def test_the_claimer_gets_the_question_only_when_the_approval_gives_it(self):
+        self.fake.verdicts({s['sessionId']: ['WAIT', 'tokens'] for s in self.event['sessions']})
+        self.assertIn('primera sesión en la que escriba', self.mine())
+        self.fake.config(desk='ASK HIM HERE')
+        self.assertIn('ASK HIM HERE', self.mine())
+
+
 class LifetimeTests(SwitchWorld):
     """D. The switch does not expire while a listed session waits for quota, memory or approval, in none of its readers."""
 

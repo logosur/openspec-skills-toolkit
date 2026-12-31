@@ -78,3 +78,24 @@ session load its skills SHALL let the acceptance command through when it is alon
 - **GIVEN** a relay ticket for a stopped supervisor that then woke up
 - **WHEN** the new session accepts it
 - **THEN** it is refused and told to archive itself, and the original keeps the supervision and learns of it
+
+### Requirement: The approval question has one live place
+When no questions session of a batch can ask (it does not run, it waits for approval itself, or its wake has been owed for
+more than five minutes), the question SHALL go to one live session the owner is in: the session that has the account switch, if
+he has just typed there, or the first session he types in. That session SHALL ask about every such project in one question with
+the total cost. While it holds the place no other session SHALL be told and no wake SHALL be owed for those batches; the place
+SHALL pass on when its session has no process, or after an hour without a dialog on screen. Several projects stopped at once
+SHALL give one desktop notice.
+
+An approval SHALL be recorded only by the session that asks about the batch, and there, outside a questions session, only with
+his message in it. No session SHALL approve its own resume. His typed order for a session that needs a relay SHALL open the
+relay from the session where he typed it.
+
+#### Scenario: Every questions session is stopped
+- **GIVEN** two projects whose batches wait and no questions session that can ask
+- **WHEN** the owner types in any session
+- **THEN** that session gets one question for both, and a second session he types in gets none
+
+#### Scenario: Nobody has answered
+- **WHEN** the session that holds the place records an approval without a recent message of his
+- **THEN** it is refused and the sessions keep waiting

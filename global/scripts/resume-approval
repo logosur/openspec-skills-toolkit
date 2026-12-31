@@ -253,7 +253,21 @@ def cmd_approve(args):
     now = cost.now_of(args.now)
     estimator = cost.Estimator(now=now, cfg=cfg)
     estimates = {target: estimator.estimate(target) for target in dict.fromkeys(args.target)}
-    if any(cost.needs_fresh(e['first_call']['tokens'], cfg) for e in estimates.values()):
+    long = [t for t, e in estimates.items() if cost.needs_fresh(e['first_call']['tokens'], cfg)]
+    waiting = {t: bid for bid, b in batches.open_batches().items() for t in b.get('targets') or []}
+    if long and all(t in waiting for t in long):     # his order has a way out: the relay, opened from this session
+        for target in long:
+            batches.desk.take(os.environ.get('CLAUDE_CODE_SESSION_ID', ''), now=now, only=waiting[target])
+            try:
+                done = batches.answer(waiting[target], approve=[target], now=now)
+            except batches.AnswerError as err:
+                print(f'resume-approval: {err}', file=sys.stderr)
+                return 3
+            print('\n'.join(done.get('handoffs', [])))
+        estimates = {t: e for t, e in estimates.items() if t not in long}
+        args.target = list(estimates)
+        long = []
+    if long:
         print('Relevo necesario. Usa el lote de resume-approval para pasar a una sesión nueva de Sonnet. '
               'No se ha autorizado reabrir el historial.', file=sys.stderr)
         return 3
@@ -271,6 +285,16 @@ def cmd_log(args):
         figure = f" {cost.fmt_tokens(row.get('tokens'))} ≈ {cost.fmt_price(row.get('price'))}" \
             if row.get('tokens') is not None else ''
         print(f"{_time_str(row.get('at'))} {row.get('verdict')} {row.get('target')} ({row.get('source')}){figure}")
+    return 0
+
+
+def cmd_desk(args):
+    """Ask here, once, about the batches no questions session can ask about: only where he has just typed."""
+    if not cost.load()['enabled'] or not _developer_ordered_here()[0]:
+        return 0
+    held = batches.desk.take(os.environ.get('CLAUDE_CODE_SESSION_ID', ''), now=args.now)
+    if held:
+        print(batches.desk.instructions(len(held)))
     return 0
 
 
@@ -308,7 +332,7 @@ def cmd_list(args):
 
 
 def cmd_show(args):
-    if batches.find_batch(args.batch) is None:
+    if args.batch != batches.DESK and batches.find_batch(args.batch) is None:
         print(f'resume-approval: no batch {args.batch}', file=sys.stderr)
         return 2
     view = batches.dialog(args.batch, now=args.now)
@@ -408,6 +432,8 @@ def build_parser():
     p.add_argument('--order', required=True, metavar='TEXT', help='his own words')
     p.set_defaults(func=cmd_approve)
 
+    p = sub.add_parser('desk', parents=[common], help='take the questions no questions session can ask, where he is')
+    p.set_defaults(func=cmd_desk)
     p = sub.add_parser('log', parents=[common], help='the newest decisions with their figures (read only)')
     p.add_argument('--last', type=int, default=50, help='how many decisions to print (newest last)')
     p.set_defaults(func=cmd_log)

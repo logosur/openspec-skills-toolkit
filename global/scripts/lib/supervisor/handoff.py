@@ -121,6 +121,8 @@ def openers(project, identity, batch):
         candidates = [q['local'] for q in batch['questions_sessions'] if q.get('local')]
         parents = [sid for sid, parent in titles.app_records(candidates).items() if parent.get('cwd')
                    and os.path.realpath(parent['cwd']) == project['checkout']]
+        if batch.get('desk'):     # the session he answered in, when no questions session could ask (`resume_desk`)
+            parents.append(batch['desk'])
         require(parents and projects.resolve(batch['cwd'])['key'] == project.get('base_key', project['key']),
                 'Falta una sesión de preguntas del proyecto.')
     return parents
@@ -173,7 +175,8 @@ def reserve(target, model, now, batch=None):
         nonce = secrets.token_hex(16)
         items[nonce] = dict(identity, model=model, created=now, expires=now + TTL, parents=parents,
                             batch=batch.get('id') if batch else None, target=target,
-                            event=waiting.get('event') if waiting else None)
+                            event=waiting.get('event') if waiting else None,
+                            desk=(batch or {}).get('desk'))
         save(items)
     extra = ('Incluye un resumen de hasta 1600 caracteres con la petición actual, decisiones, restricciones, '
              'archivos, pruebas, trabajos en curso, bloqueos y próximo paso. Omite secretos.' if not batch else
@@ -266,7 +269,7 @@ def take_over(ticket, rec, items, store, now):
     entry = pending.get(ticket['target'])
     if ticket['batch']:
         parent = record(titles.opener_of(rec))
-        require(os.path.realpath(parent['cwd']) == project['checkout'], 'Otro proyecto.')
+        require(parent['sessionId'] == ticket.get('desk') or os.path.realpath(parent['cwd']) == project['checkout'], 'Otro proyecto.')
         require(entry and info['event'] == ticket['event'] == entry.get('event'), 'La parada o la aprobación cambió.')
     packet = handoff_context.render(project, owner, ticket, entry)
     if 'subproject' in project:

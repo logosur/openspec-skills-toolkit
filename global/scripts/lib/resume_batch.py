@@ -31,6 +31,7 @@ import sys
 
 import resume_calibration as calibration
 import resume_cost as cost
+import resume_desk as desk
 import resume_ledger as ledger
 
 KEY_PREFIX = 'resume-approval:'
@@ -41,7 +42,8 @@ NOTIFY_TITLE = 'Reanudaciones esperando tu visto bueno'
 
 # ---------------------------------------------------------------- the ask-queue
 
-CALLER_ENV = ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CLAUDE_CODE_HOST_SESSION_ID')
+CALLER_ENV = desk.CALLER_ENV
+DESK = 'desk'                     # stands for every batch the calling session asks about (`resume_desk`)
 
 
 def _ask_queue(*args):
@@ -375,6 +377,14 @@ def sync(now=None, cfg=None):
         stored.update(batches)
         ledger._write_json('batches.json', stored)
     _note_unresolved(unresolved, now, cfg)
+    if len(notices) > 1 and cfg.get('notify', True):      # an account switch stops every project at once: one notice
+        rows = sum(len(view['rows']) for _, _, view, _ in notices)
+        text = (f"{_sessions(rows)} de {', '.join(sorted(p for p, *_ in notices))}. Se te pregunta en sus sesiones de "
+                'preguntas o, si no pueden, en la primera sesión en la que escribas.')
+        if notify(NOTIFY_TITLE, text):
+            for _, item_id, _, _ in notices:
+                _stamp_notified(item_id, now)
+        notices = []
     for project, item_id, view, has_session in notices:
         if cfg.get('notify', True):
             where = f'en «{cost.supervisor_module("settings").questions_title(project)}»' if has_session \
@@ -416,9 +426,10 @@ def pending_wakes(delivered=False):
     """The wakes owed: [{session, text, requested_at, delivered_at, batch, project, cwd}]. A batch whose only stopped
     session is the one that would ask has nothing to decide, and owes none. With `delivered`, also those already
     delivered whose batch is still open: `revive` looks whether their dialog was lost with its process."""
+    elsewhere = desk.held_elsewhere()   # one session is already asking him about these
     return [dict(b['wake'], batch=bid, project=b.get('project'), cwd=b.get('cwd'))
             for bid, b in sorted(open_batches().items())
-            if isinstance(b.get('wake'), dict) and (delivered or not _delivered(b)) and set(b.get('targets') or []) - _askers(b)]
+            if bid not in elsewhere and isinstance(b.get('wake'), dict) and (delivered or not _delivered(b)) and set(b.get('targets') or []) - _askers(b)]
 
 
 def refreshed_wakes(batch_ids, now=None, cfg=None, delivered=False):
@@ -511,23 +522,26 @@ def dialog(batch_id, now=None, cfg=None):
     question; `groups` the sessions of «Elegir cuáles», at most four per question, most expensive first."""
     cfg = cfg if cfg is not None else cost.load()
     now = cost.now_of(now)
-    batch_id = current_id(batch_id)
-    batch = find_batch(batch_id)
-    if batch is None:
+    batch_ids = desk.held_by(desk.caller(), now) if batch_id == DESK else [current_id(batch_id)]
+    found = [find_batch(b) for b in batch_ids]
+    if None in found:
         raise KeyError(batch_id)
-    targets = _leave_awake(batch.get('targets') or [], now)
+    project_of = {t: b['project'] for b in found for t in b.get('targets') or []}
+    several = len(set(project_of.values())) > 1
+    project = '», «'.join(sorted(set(project_of.values()))) or (found[0]['project'] if found else 'ningún proyecto')
+    targets = _leave_awake(list(project_of), now)
     if not targets:
-        return {'batch': batch_id, 'project': batch['project'], 'text': NOTHING_LEFT.format(project=batch['project']),
+        return {'batch': batch_id, 'project': project, 'text': NOTHING_LEFT.format(project=project),
                 'choices': [], 'groups': [], 'sonnet': None, 'required_model': None, 'sessions': []}
     pending = ledger.pending()
-    titles = {t: (pending[t] or {}).get('title') for t in targets}
+    titles = {t: (f'{project_of[t]}: ' if several else '') + ((pending[t] or {}).get('title') or t) for t in targets}
     view = figures(targets, now, cfg)
     for row in view['rows']:
         row['title'] = titles.get(row['session'])
     fresh = [r['session'] for r in view['rows'] if cost.needs_fresh(r['first_call']['tokens'], cfg)
              or cost.needs_fresh(((pending.get(r['session']) or {}).get('estimate') or {}).get('tokens'), cfg)]
     n = len(view['rows'])
-    lines = [f"Hay {_sessions(n)} de «{batch['project']}» parada{'s' if n != 1 else ''} que se "
+    lines = [f"Hay {_sessions(n)} de «{project}» parada{'s' if n != 1 else ''} que se "
              f"reanudar{'ían' if n != 1 else 'ía'} sola{'s' if n != 1 else ''}. "
              'Reanudar una sesión parada hace que vuelva a leer toda su conversación, y eso gasta tokens del plan: por '
              'eso no sale sin tu visto bueno. Las reanudaciones baratas ya salen solas y no están aquí.', '']
@@ -563,7 +577,7 @@ def dialog(batch_id, now=None, cfg=None):
                         'description': f"Cada sesión se reanuda con Sonnet: {_total_words(sview['total'])}."})
     rows = view['rows']
     groups = [[r['session'] for r in rows[i:i + GROUP_SIZE]] for i in range(0, len(rows), GROUP_SIZE)]
-    return {'batch': batch_id, 'project': batch['project'], 'text': '\n'.join(lines), 'choices': choices,
+    return {'batch': batch_id, 'project': project, 'text': '\n'.join(lines), 'choices': choices,
             'groups': groups, 'sonnet': sonnet, 'fresh': fresh, 'required_model': view.get('required_model'),
             'sessions': [{'session': r['session'], 'title': r.get('title'), 'model': r['model'], 'cache': r['cache'],
                           'tokens': r['first_call']['tokens'], 'price': r['sum']['price'], 'pct': r['pct']}
@@ -576,6 +590,46 @@ class AnswerError(Exception):
     pass
 
 
+def _may_approve(batch_id, batch, targets, now, cfg):
+    """An approval is his. A session records one only where he was asked: the questions session of the batch, or the
+    session that holds the place (`resume_desk`) with his message in it; and never its own. A terminal has no session."""
+    ids = desk.caller()
+    if not ids:
+        return batch
+    if ids & set(targets):
+        raise AnswerError('a session cannot approve its own resume')
+    if batch_id in desk.held_by(ids, now):
+        from developer_presence import ordered_here
+        readers = cost.supervisor_module('transcripts'), cost.supervisor_module('human_turns')
+        reader = type('Reader', (), {'session_files': staticmethod(readers[0].session_files),
+                                     'last_human_input': staticmethod(readers[1].last_human_input)})
+        cli = next((i for i in ids if not i.startswith('local_')), '')
+        ok, why = ordered_here(reader, cfg.get('presence_min') or 20, session_id=cli, now=now)
+        if not ok:
+            raise AnswerError(f'{why}: an approval needs his answer in this session')
+        return dict(batch, desk=next((i for i in ids if i.startswith('local_')), None))
+    asks = _askers(batch) | _askers({'questions_sessions': questions_sessions(batch.get('project'), cfg)})
+    if not ids & asks:
+        raise AnswerError('this session does not ask about this batch: he answers in its questions session, or types his '
+                          'order here (`resume-approval approve --order`)')
+    return batch
+
+
+def _answer_desk(approve, deny, sonnet, now, cfg):
+    """His one answer about several batches, given to each of them. Everything is checked before the first is recorded."""
+    held = {b: set(find_batch(b).get('targets') or []) for b in desk.held_by(desk.caller(), now)}
+    unknown = [t for t in (*approve, *deny, *sonnet) if not any(t in targets for targets in held.values())]
+    if unknown or not held:
+        raise AnswerError('this session is not asking about: ' + (', '.join(unknown) or 'anything'))
+    total = {'approved': [], 'denied': [], 'sonnet': [], 'left': [], 'handoffs': []}
+    for bid, targets in held.items():
+        mine = [[t for t in chosen if t in targets] for chosen in (approve, deny, sonnet)]
+        done = answer(bid, *mine, now=now, cfg=cfg) if any(mine) else {'left': sorted(targets)}
+        for key, rows in done.items():
+            total[key] += rows
+    return total
+
+
 def answer(batch_id, approve=(), deny=(), sonnet=(), now=None, cfg=None):
     """Record his choice for the sessions of one batch: each `approve`d one gets a one-shot approval of the figure the
     batch showed, each `deny`ed one a denial, each `sonnet` one an approval priced on Sonnet (only while the piece's
@@ -583,6 +637,8 @@ def answer(batch_id, approve=(), deny=(), sonnet=(), now=None, cfg=None):
     left. Returns {'approved', 'denied', 'sonnet', 'left'}."""
     cfg = cfg if cfg is not None else cost.load()
     now = cost.now_of(now)
+    if batch_id == DESK:
+        return _answer_desk(approve, deny, sonnet, now, cfg)
     batch_id = current_id(batch_id)
     batch = find_batch(batch_id)
     if batch is None or batch.get('status') != 'open':
@@ -595,6 +651,8 @@ def answer(batch_id, approve=(), deny=(), sonnet=(), now=None, cfg=None):
     unknown = [t for t in wanted if t not in (batch.get('targets') or [])]
     if unknown:
         raise AnswerError('not in this batch: ' + ', '.join(unknown))
+    if approve or sonnet:
+        batch = _may_approve(batch_id, batch, [*approve, *sonnet], now, cfg)
     pending = ledger.pending()
     estimator = cost.Estimator(now=now, cfg=cfg)
     required = estimator.required_sonnet

@@ -1486,6 +1486,18 @@ def resume_approval(ids, source="account-switch", texts=None, peek=True, switch=
     return resume_admit.admit(source, ids, peek=peek, text=texts, **({"switch": switch} if switch else {}))
 
 
+def ask_here():
+    """What to do when this session may ask him about every waiting resume (`resume-approval desk`: only where he has just
+    typed, and only one session), or '' when it may not."""
+    try:
+        from supervisor import resume_admit   # its folder is on the path since the approval was asked
+        argv = resume_admit.command()
+        done = subprocess.run([*argv, "desk"], capture_output=True, text=True, timeout=30, stdin=subprocess.DEVNULL)
+        return done.stdout.strip() if done.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
 def row_text(s):
     """The exact text `send_blocks` gives this row (stored with a waiting wake, so that an approval delivers it)."""
     kind, paused = s.get("kind"), bool(s.get("paused"))
@@ -2811,10 +2823,14 @@ def cmd_mine(args):
                                   f"{s.get('resume_why') or 'cupo'}")
     if by_approval:
         deferred_block.append("Aplazadas por aprobación (no enviar: reanudarlas gastaría muchos tokens y espera el visto "
-                              "bueno del desarrollador en la sesión de preguntas de su proyecto; vuelve a ejecutar "
+                              "bueno del desarrollador, que se le pide en la sesión de preguntas de su proyecto o, si no puede, en la "
+                              "primera sesión en la que escriba; vuelve a ejecutar "
                               "`~/.claude/scripts/account-switch mine` más tarde, salen en cuanto lo da):")
         for s in by_approval:
             deferred_block.append(f"- {s.get('title') or '?'} ({s['sessionId']}) · aplazada: aprobación")
+        question = ask_here()
+        if question:
+            deferred_block.append(question)
     if by_memory:
         deferred_block.append("Aplazadas por memoria (no enviar ahora: la máquina despierta pocas sesiones a la vez; "
                               "vuelve a ejecutar `~/.claude/scripts/account-switch mine --wait 100` hasta que no quede "

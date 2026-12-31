@@ -140,6 +140,7 @@ files:
   - {src: global/scripts/lib/resume_calibration.py, dest: scripts/lib/resume_calibration.py, mode: "0755"}
   - {src: global/scripts/lib/resume_ledger.py, dest: scripts/lib/resume_ledger.py, mode: "0755"}
   - {src: global/scripts/lib/resume_batch.py, dest: scripts/lib/resume_batch.py, mode: "0755"}
+  - {src: global/scripts/lib/resume_desk.py, dest: scripts/lib/resume_desk.py, mode: "0755"}
   - {src: global/scripts/lib/switch_pass.py, dest: scripts/lib/switch_pass.py, mode: "0755"}
   - {src: global/scripts/handoff-guard, dest: scripts/handoff-guard, mode: "0755"}
   - {src: global/scripts/app-relaunch, dest: scripts/app-relaunch, mode: "0755"}

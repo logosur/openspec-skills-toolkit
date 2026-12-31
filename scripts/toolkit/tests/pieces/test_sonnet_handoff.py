@@ -71,6 +71,29 @@ class FreshTests(BatchHarness):
             self.assertEqual(ledger.DENIED, self.admit('revive', [alias])['results'][0]['verdict'])
         self.assertNotIn('despertador', handoff.state().read_text())
 
+    def test_his_typed_order_in_another_session_opens_the_relay_from_there(self):
+        import time
+        from datetime import datetime, timezone
+        self.waiting('proj-a', 'original', ctx=200000)
+        batches.sync(now=NOW)
+        self.registry('here', host='local_here', cwd=self.project('proj-b'))
+        self.app('local_here', 'here', cwd=self.project('proj-b'))
+        command = [sys.executable, os.path.join(REPO_ROOT, 'global', 'scripts', 'resume-approval'), 'approve', '--target',
+                   self.old, '--order', 'resume it', '--now', str(NOW)]
+        env = dict(os.environ, CLAUDE_CODE_SESSION_ID='here', CLAUDE_CODE_HOST_SESSION_ID='local_here',
+                   SUPERVISOR_LOCK_BIN=os.path.join(REPO_ROOT, 'global', 'scripts', 'supervisor-lock'))
+        self.assertEqual(3, subprocess.run(command, env=env, capture_output=True).returncode, 'without his message: no')
+        self.assertFalse(handoff.read())
+        stamps = [datetime.fromtimestamp(t, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ') for t in (NOW - 60, time.time())]
+        self.transcript('here', [{'type': 'user', 'timestamp': s, 'message': {'content': 'resume it'}} for s in stamps],
+                        cwd=self.project('proj-b'))
+        out = subprocess.run(command, env=env, capture_output=True, text=True, cwd=self.project('proj-b'))
+        self.assertEqual(0, out.returncode, out.stderr)
+        self.assertIn('start_session', out.stdout)
+        (nonce,) = handoff.read()
+        self.app(parent='local_here')
+        self.assertIn('RELEVO OK', handoff.accept(nonce, 'local_child', NOW + 2, self.cwd))
+
     def test_recipient_model_parent_age_directory_expiry_and_replay(self):
         nonce = self.ticket()
         with self.assertRaises(handoff.Refused):

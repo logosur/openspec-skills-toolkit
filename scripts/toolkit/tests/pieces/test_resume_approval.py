@@ -60,7 +60,10 @@ class Harness(unittest.TestCase):
             'HOME', 'SUPERVISOR_SESSIONS_DIR', 'SUPERVISOR_APP_SESSIONS_GLOB', 'SUPERVISOR_PROJECTS_DIR',
             'SUPERVISOR_LOCK_HOME', 'SUPERVISOR_ACCOUNT_SWITCH', 'ACCOUNT_SWITCH_STATE', 'PROJECT_PAUSE_BIN',
             'FALLBACK_MODE_HOME', 'CLAUDE_TOOLKIT_CONFIG_DIR', 'RESUME_APPROVAL_STATE', 'RESUME_APPROVAL_NOW',
-            'SUPERVISOR_NUDGE', 'SUPERVISOR_NOTIFY')}
+            'SUPERVISOR_NUDGE', 'SUPERVISOR_NOTIFY', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID',
+            'CLAUDE_CODE_HOST_SESSION_ID')}
+        for name in ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CLAUDE_CODE_HOST_SESSION_ID'):
+            os.environ.pop(name, None)       # the session that runs the tests is nobody in this world
         os.environ['HOME'] = self.dirs['home']
         os.environ['SUPERVISOR_SESSIONS_DIR'] = self.dirs['sessions']
         os.environ['SUPERVISOR_APP_SESSIONS_GLOB'] = os.path.join(self.dirs['app'], '*', '*', 'local_*.json')
