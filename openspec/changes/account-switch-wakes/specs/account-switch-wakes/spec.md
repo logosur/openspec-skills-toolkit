@@ -45,3 +45,25 @@ stay used. The sender gate SHALL judge a repeated resume from that error on.
 - **GIVEN** two supervisors woken by the first wave and cut by the limit, and fourteen sessions still waiting
 - **WHEN** the window resets hours later
 - **THEN** the sixteen go on in waves of two, the supervisors first
+
+### Requirement: An optional pass for the supervisors of a switch
+With `after_switch_supervisors` on (off by default), a session that owns a supervisor lock and is listed in the live switch
+SHALL be resumed without the cost approval, in its own conversation, two per wave and with no new wave from the configured
+stop on, on every plan. The pass SHALL be spent once per supervisor and switch, bound to the switch and logged with its cost.
+The sender gate SHALL ask for it only for a message it let through as a resume of that switch. A refusal by the owner, a wake
+that would bill extra usage and every other session SHALL keep the approval as it is. Another waker SHALL wait for the switch
+without opening a question.
+
+#### Scenario: A supervisor above the threshold
+- **GIVEN** the key on and a supervisor of 300000 tokens in the open wave
+- **WHEN** the claimant sends it the resume
+- **THEN** it goes without a question, and a second resume of the same switch asks
+
+#### Scenario: Outside a switch
+- **GIVEN** the key on and no live switch
+- **WHEN** something would wake that supervisor
+- **THEN** it waits for the owner's approval
+
+### Requirement: What waits for its wave is not woken by its own stopped tasks
+A row deferred for quota SHALL be held from the notices of its stopped tasks for as long as it is deferred, as the rows
+deferred for memory or approval are.

@@ -211,6 +211,50 @@ class SlotTests(SwitchWorld):
         self.assertEqual([], self.admit())
 
 
+class SupervisorPassTests(SwitchWorld):
+    """F. The optional pass of the supervisors after a switch: two per wave and the stop, on every plan."""
+
+    def turn_on(self):
+        with open(os.path.join(self.config, 'resume-approval.json'), 'w') as fh:
+            json.dump({'enabled': True, 'after_switch_supervisors': True}, fh)
+
+    def test_a_large_plan_wakes_the_supervisors_in_waves_and_the_rest_at_once(self):
+        self.plan = LARGE
+        self.turn_on()
+        now = self.admit()
+        self.assertEqual({'local_sup0', 'local_sup1'}, set(now) & set(self.supervisors()))
+        self.assertEqual(6, len(set(now) - set(self.supervisors())))
+        self.settled |= set(now)
+        self.assertEqual([], self.admit())
+        self.next_wave()
+        self.pct = 60
+        self.assertEqual([], self.admit())
+        self.pct = 59
+        self.assertEqual(['local_sup2', 'local_sup3'], self.admit())
+
+    def test_the_question_names_the_switch_only_with_the_key_on(self):
+        self.admit()
+        self.assertFalse([c for c in self.fake.admits() if '--switch' in c['args']])
+        self.turn_on()
+        self.next_wave()
+        self.admit()
+        self.assertIn('switch-1', self.fake.admits()[-1]['args'])
+
+    def test_the_gate_names_the_switch_only_for_a_send_it_allows_as_one(self):
+        self.turn_on()
+        self.event['claimed_at'] = time.time()
+        self.save(self.event)
+        gate = self.load('hooks/cross-project-message-gate')
+        for text, named in (('[cambio de cuenta] sigue', True), ('hola', False)):
+            with self.subTest(text=text), mock.patch.object(gate, 'enabled', return_value=True):
+                gate._RUN.update(switch=None)
+                gate.note_switch(gate.account_switch_resume('local_sup0', {'message': text}, 'caller'))
+                from supervisor import resume_admit
+                with mock.patch.object(resume_admit, 'ask', return_value=None) as ask:
+                    gate.ask_resume_ledger(resume_admit, 'caller', 'local_sup0', text, ['local_sup0'], 'x', False)
+                self.assertEqual('switch-1' if named else None, ask.call_args.kwargs.get('switch'))
+
+
 class LifetimeTests(SwitchWorld):
     """D. The switch does not expire while a listed session waits for quota, memory or approval, in none of its readers."""
 
@@ -276,6 +320,22 @@ class LifetimeTests(SwitchWorld):
         self.pct = 0
         self.assertEqual(0, self.mod.rescue_due()['due_in'])
         self.assertEqual({'cupo'}, {s.get('resume_why') for s in self.stored()['sessions']})
+
+    def test_a_row_waiting_for_quota_is_not_woken_by_its_stopped_tasks_either(self):
+        self.pct = 90
+        self.event['at'] = time.time() - 3 * HOUR
+        self.mod.admit_resume(self.event)
+        self.save(self.event)
+        gate = self.load('hooks/fallback-gate')
+        note = '<task-notification><status>stopped</status></task-notification>'
+        with mock.patch.object(gate, 'journal'), mock.patch.object(gate, 'block'):
+            held = lambda: gate.cold_start_stopped_task_decision({'prompt': note, 'session_id': 'cli_sup9'}, time.time())
+            self.assertTrue(held())
+            self.pct = 0
+            self.settled = {s['sessionId'] for s in self.event['sessions'][:-1]}
+            self.mod.admit_resume(self.event)
+            self.save(self.event)
+            self.assertFalse(held())
 
     def test_done_does_not_close_it_over_a_waiting_row(self):
         for why in ('cupo', 'memoria', 'aprobación'):

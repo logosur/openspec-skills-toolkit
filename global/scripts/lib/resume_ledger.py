@@ -25,6 +25,7 @@ import time
 
 import resume_calibration as calibration
 import resume_cost as cost
+import switch_pass
 
 GRANT = 'GRANT'
 BELOW = 'GRANT below threshold'
@@ -192,23 +193,24 @@ def _app_closure(target, info, now, cfg, decision_rows):
     return None
 
 
-def admit(source, targets, text=None, now=None, cfg=None, estimator=None, peek=False):
+def admit(source, targets, text=None, now=None, cfg=None, estimator=None, peek=False, switch=None):
     """The verdict for every target of one waker (D4). Returns {'enabled', 'results': [{target, verdict, reason,
     tokens, cold_tokens, price, pct, project, rule}]}; the exit code is 0 when every target was granted, else 75.
     Nothing is written with the piece off. With `peek` an approval that grants is not spent: a waker that delivers
     through a message (the sender gate asks again and spends it) only looks; a waker that delivers on its own asks
     without `peek`, and that ask spends. `text` is the waker's message for a waiting target: one string for all, or a
-    {target: text} dict."""
+    {target: text} dict. `switch` is the account switch the waker acts for (`switch_pass`): it changes nothing unless
+    `after_switch_supervisors` is on."""
     now = cost.now_of(now)
     cfg = cfg if cfg is not None else cost.load()
     targets = list(dict.fromkeys(t for t in targets if isinstance(t, str) and t))
     if not cfg['enabled']:
         return {'enabled': False, 'results': [{'target': t, 'verdict': GRANT, 'reason': 'off'} for t in targets]}
     with cost.records_scope():   # the call records are read once for every target and every calibration
-        return _admit(source, targets, text, now, cfg, estimator, peek)
+        return _admit(source, targets, text, now, cfg, estimator, peek, switch)
 
 
-def _admit(source, targets, text, now, cfg, estimator, peek):
+def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
     stopped = cost.supervisor_module('stopped')
     registry = list(stopped.cold_wake.registry_rows())   # read once; a generator would be empty for the second target
     if estimator is None:
@@ -280,16 +282,28 @@ def _admit(source, targets, text, now, cfg, estimator, peek):
                             verdict, reason = WAIT, why
                         else:
                             verdict, reason = BELOW, 'below threshold'
+            passed = event_id = None
+            if verdict == WAIT:
+                passed, event_id = switch_pass.verdict(target, info.get('ids') or [], switch, peek, approvals, windows,
+                                                       extra, cfg, now)
+            if passed == 'grant':
+                verdict, reason, rule = GRANT, 'after an account switch', None
+                if not peek:
+                    approvals.append(switch_pass.spent(target, event_id, now, est['first_call']['tokens']))
+            elif passed == 'wave':
+                reason, rule = 'the account switch wakes it in its wave', 'switch'
             row = {'at': now, 'target': target, 'verdict': verdict, 'reason': reason, 'source': source,
                    'tokens': est['first_call']['tokens'], 'cold_tokens': est['cold_tokens'], 'price': price,
                    'pct': pct, 'account': account, 'project': est['project'], 'figure_from': est['source']}
             if app_closed is not None:
                 row['app_closed'] = app_closed
+            if passed:
+                row['switch'] = event_id
             if peek:
                 row['peek'] = True
             _log_decision(row)
             this_call.append(row)
-            if verdict == WAIT:
+            if verdict == WAIT and passed is None:
                 old = pending.get(target) if isinstance(pending.get(target), dict) else {}
                 title = info.get('title')
                 entry = {'target': target, 'project': est['project'], 'source': source, 'reasons': info['reasons'],

@@ -578,6 +578,18 @@ def account_switch_resume(to: str, inp: dict, sid: str):
     return "allow", ""
 
 
+def note_switch(verdict):
+    """Remember the switch a send belongs to, only when it was let through as one of its resumes: the approval ledger may
+    then give a supervisor the pass of that switch (`after_switch_supervisors`), and it checks everything again."""
+    _RUN["switch"] = None
+    if verdict and verdict[0] == "allow":
+        try:
+            with open(SWITCH_EVENT) as fh:
+                _RUN["switch"] = json.load(fh).get("id")
+        except (OSError, ValueError, AttributeError):
+            pass
+
+
 def project_root(cwd: str) -> str:
     if not cwd:
         return ""
@@ -1442,7 +1454,8 @@ def ask_resume_ledger(resume_admit, sid, to, text, ids, label, peek):
     try:
         # the config session's reload notice is a wake like any other: a stopped supervisor waits for the batch
         source = "skill-reload" if RELOAD_MARKER in text else "gate"
-        data = resume_admit.ask(source, [ids[0]], peek=peek, text=text or None)
+        data = resume_admit.ask(source, [ids[0]], peek=peek, text=text or None,
+                                **({"switch": _RUN["switch"]} if _RUN.get("switch") else {}))
     except Exception as exc:
         data = {"error": {ids[0]: ("WAIT", resume_admit.ERROR_REASON)}}
         log(sid, "resume-approval-error", to, type(exc).__name__)
@@ -1527,7 +1540,7 @@ def dialog_presence_text() -> str:
 
 
 # What the run knows before it can fail: the recipient and, once identified, why it is outside the project.
-_RUN = {"sid": "unknown", "to": "", "outside": None, "payload": None}
+_RUN = {"sid": "unknown", "to": "", "outside": None, "payload": None, "switch": None}
 
 
 def main() -> int:
@@ -1615,7 +1628,7 @@ def _decide() -> int:
     if not to:
         return 0
     sid = payload.get("session_id") or "unknown"
-    _RUN.update(sid=sid, to=to, outside=None, payload=payload)
+    _RUN.update(sid=sid, to=to, outside=None, payload=payload, switch=None)
     transcript = payload.get("transcript_path") or ""
     mine = project_root(payload.get("cwd") or os.getcwd())
 
@@ -1656,6 +1669,7 @@ def _decide() -> int:
 
     # Before the same-project shortcut: a stale resume to a sibling of the same project is just as wrong.
     switch = account_switch_resume(to, payload.get("tool_input") or {}, sid) if enabled("account_switch") else None
+    note_switch(switch)
     if switch and switch[0] == "allow":
         log(sid, "allow-account-switch", to, "reanudación tras un cambio de cuenta")
         return 0

@@ -68,6 +68,8 @@ DEFAULTS = {
     'required_sonnet': '',   # optional minimum installed Sonnet id for costly, approved wakes
     # What the app's own closing stopped resumes without his answer when it was in use this many minutes before (0: off)
     'app_close_grace_min': 0,
+    # After an account switch, and only then, the supervisors it lists resume without the cost approval, once each
+    'after_switch_supervisors': False,
 }
 # A project name or null: where a batch goes when its project has no questions session (used by the batch, group 4).
 FALLBACK_QUESTIONS_PROJECT = None

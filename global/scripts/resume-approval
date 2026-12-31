@@ -176,7 +176,8 @@ def cmd_admit(args):
         except (OSError, ValueError) as err:
             print(f'resume-approval: cannot read {path}: {err}', file=sys.stderr)
             return 2
-    answer = ledger.admit(args.source, args.target, text=text, now=args.now, peek=args.peek)
+    answer = ledger.admit(args.source, args.target, text=text, now=args.now, peek=args.peek,
+                          switch=args.switch)
     if args.json:
         print(json.dumps(answer, ensure_ascii=False, indent=1))
     else:
@@ -391,6 +392,7 @@ def build_parser():
     p = sub.add_parser('admit', parents=[common], help='the verdict every waker asks for before it delivers')
     p.add_argument('--source', required=True, metavar='S', help='the waker (nudge-limit, revive, account-switch…)')
     p.add_argument('--target', nargs='+', required=True, metavar='ID', help='the exact session ids it would wake')
+    p.add_argument('--switch', metavar='ID', help='the account switch this waker acts for (after_switch_supervisors)')
     p.add_argument('--text-file', metavar='F', help='the waker\'s text for the pending entry')
     p.add_argument('--texts-file', metavar='F', help='a JSON object {target: text}, one text per target')
     p.add_argument('--peek', action='store_true',
