@@ -138,5 +138,53 @@ class OrderTests(SwitchWorld):
         self.assertEqual(['local_q0', 'local_q1'], self.admit())
 
 
+class SlotTests(SwitchWorld):
+    """B. A row he has not approved, or refused, never takes a place in a wave."""
+
+    def hold(self, names, verdict='WAIT'):
+        self.fake.verdicts({'local_' + n: [verdict, 'tokens'] for n in names})
+
+    def test_the_next_candidates_take_the_places_of_the_rows_that_wait_for_approval(self):
+        self.hold(['sup0', 'sup1', 'sup2'])
+        self.assertEqual(['local_sup3', 'local_sup4'], self.admit())
+        self.assertEqual({'aprobación'}, {self.why()[f'local_sup{i}'] for i in range(3)})
+        self.assertEqual(['local_sup3', 'local_sup4'], self.event['admission']['admitted'])
+
+    def test_a_refused_row_takes_no_place_either(self):
+        self.hold(['sup0'], 'DENIED')
+        self.assertEqual(['local_sup1', 'local_sup2'], self.admit())
+        self.assertEqual('denegada', self.why()['local_sup0'])
+
+    def test_when_everything_waits_for_approval_the_wave_stays_open_and_the_first_yes_uses_it(self):
+        everyone = [s['sessionId'][len('local_'):] for s in self.event['sessions']]
+        self.hold(everyone)
+        self.assertEqual([], self.admit())
+        self.assertEqual({'aprobación'}, set(self.why().values()))
+        self.hold([n for n in everyone if n != 'sup7'])
+        self.assertEqual(['local_sup7'], self.admit())
+
+    def test_a_place_given_before_the_approval_was_asked_is_given_back(self):
+        self.assertEqual(['local_sup0', 'local_sup1'], self.admit())
+        self.hold(['sup0'])
+        self.assertEqual(['local_sup1', 'local_sup2'], self.admit())
+
+    def test_a_wave_never_grows_beyond_its_size(self):
+        self.hold(['sup0', 'sup1', 'sup2'])
+        self.admit()
+        self.fake.verdicts({})   # he said yes to the three: they wait for the next wave
+        self.assertEqual(['local_sup3', 'local_sup4'], self.admit())
+        self.assertEqual('cupo', self.why()['local_sup0'])
+        self.settled |= {'local_sup3', 'local_sup4'}
+        self.next_wave()
+        self.assertEqual(['local_sup0', 'local_sup1'], self.admit())
+
+    def test_no_new_wave_at_the_stop_percentage(self):
+        self.admit()
+        self.settled |= {'local_sup0', 'local_sup1'}
+        self.next_wave()
+        self.pct = 60
+        self.assertEqual([], self.admit())
+
+
 if __name__ == '__main__':
     unittest.main()

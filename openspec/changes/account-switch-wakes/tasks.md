@@ -1,7 +1,7 @@
 # Tasks — account-switch-wakes
 
 - [x] A. Supervisors first by lock ownership, with tests.
-- [ ] B. A place in a wave only for a row that can go, with tests.
+- [x] B. A place in a wave only for a row that can go, with tests.
 - [ ] C. One live place for the question nobody can present, with tests.
 - [ ] D. The switch lives while rows wait; a second cut continues in waves, with tests.
 - [ ] E. The detector of supervisors still stopped, with tests.

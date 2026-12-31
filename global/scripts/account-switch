@@ -1478,30 +1478,49 @@ def row_text(s):
     return resume_text() + (PAUSED_NOTE if paused else "")
 
 
-def admit_resume_approval(event):
-    """The resume approval on top of the plan admission and before the memory budget, on every plan: the rows still admitted are asked
-    (`resume-approval admit --source account-switch --peek`), supervisors first. One that waits keeps `resume_deferred`
-    with `resume_why: "aprobación"` (he decides in the project's questions session; a «denegada» one is settled); the claim
-    is renewed while such rows wait. `admission.approval` says the approval is in use and `admission.approval_deferred`
-    lists the ids (local and CLI) of the rows still waiting, which fallback-gate holds like the memory ones."""
+class Approvals:
+    """The answers of the resume approval in one admission pass (`resume-approval admit --source account-switch --peek`),
+    asked once per row: which rows it holds, and why. With the approval off, or not installed, it holds none."""
+
+    def __init__(self):
+        self.held, self.asked, self.in_use = {}, set(), None
+
+    def ask(self, rows):
+        """The rows of `rows` that may go now, in order."""
+        new = [s for s in rows if s["sessionId"] not in self.asked]
+        if new and self.in_use is not False:
+            answer = resume_approval([s["sessionId"] for s in new], texts={s["sessionId"]: row_text(s) for s in new})
+            self.in_use = answer is not None
+            for s in new:
+                verdict = (answer or {}).get(s["sessionId"])
+                if verdict is not None:
+                    self.held[s["sessionId"]] = "denegada" if verdict[0] == "DENIED" else "aprobación"
+        self.asked |= {s["sessionId"] for s in new}
+        return [s for s in rows if s["sessionId"] not in self.held]
+
+
+def admit_resume_approval(event, approvals):
+    """The resume approval on top of the plan admission and before the memory budget, on every plan: the rows still
+    admitted are asked, supervisors first. One that waits keeps `resume_deferred` with `resume_why: "aprobación"` (he decides
+    in the project's questions session; a «denegada» one is settled). `admission.approval` says the approval is in use and
+    `admission.approval_deferred` lists the ids (local and CLI) of the rows still waiting, which fallback-gate holds like
+    the memory ones."""
     adm = event.setdefault("admission", {})
     adm.pop("approval_deferred", None)
     rows = [s for s in event["sessions"] if s.get("kind") != "remote"]
-    live = [s for s in rows if not s.get("resume_deferred") and not settled(s, event["at"])]
-    if not live:
-        return
-    live.sort(key=wake_order())
-    answer = resume_approval([s["sessionId"] for s in live], texts={s["sessionId"]: row_text(s) for s in live})
-    if answer is None:
-        adm.pop("approval", None)
+    live = sorted((s for s in rows if not settled(s, event["at"])), key=wake_order())
+    approvals.ask([s for s in live if not s.get("resume_deferred")])
+    if not approvals.in_use:
+        if live:
+            adm.pop("approval", None)
         return
     adm["approval"] = True
     waiting = []
     for s in live:
-        verdict = answer.get(s["sessionId"])
-        if verdict is not None:
+        why = approvals.held.get(s["sessionId"])
+        if why:
             s["resume_deferred"] = True
-            s["resume_why"] = "denegada" if verdict[0] == "DENIED" else "aprobación"
+            s["resume_why"] = why
             waiting += [i for i in (s["sessionId"], s.get("cliSessionId")) if i]
     adm["approval_deferred"] = waiting
 
@@ -1518,23 +1537,28 @@ def admit_resume(event):
         return json.dumps({"rows": [s for s in event["sessions"] if s.get("kind") != "remote"],
                            "admission": event.get("admission")}, sort_keys=True)
     before = snapshot()
+    approvals, again = Approvals(), []
     for s in event["sessions"]:
         if s.get("kind") != "remote" and s.get("resume_why") in APPROVAL_WHY:   # asked again: his answer may have come
             s.pop("resume_deferred", None)
             s.pop("resume_why", None)
-    admit_resume_plan(event)
-    admit_resume_approval(event)
+            again.append(s)
+    approvals.ask(sorted((s for s in again if not settled(s, event["at"])), key=wake_order()))
+    admit_resume_plan(event, approvals)
+    admit_resume_approval(event, approvals)
     admit_resume_memory(event)
     return snapshot() != before
 
 
-def admit_resume_plan(event):
+def admit_resume_plan(event, approvals=None):
     """Plan and 5-hour quota admission for non-remote resume notices (2026-12-13).
     On non-low-cap plans (e.g. Max) with a usage reading, or when disabled, all sessions are admitted as before.
     On low-cap plans (or without a usage reading), admits up to `first_wave_max` per wave (supervisors first), spaced
     by `wave_every_min`, and opens no new wave once 5-hour usage reaches `stop_at_five_hour_pct`. Deferred rows keep
     `resume_deferred: True` and `resume_why: "cupo"` so they stay visible in `mine`/`brief` and `audit` does not count
-    them as a difference. Returns True when `event` changed."""
+    them as a difference. A place in a wave is for a row that can go: one that `approvals` holds takes none, gives back the
+    one it had, and the next candidate is asked in the same pass. Returns True when `event` changed."""
+    approvals = approvals or Approvals()
     if not event or not isinstance(event.get("sessions"), list):
         return False
     rows = [s for s in event["sessions"] if s.get("kind") != "remote"]
@@ -1558,27 +1582,33 @@ def admit_resume_plan(event):
                               "admitted_cli": [s.get("cliSessionId") for s in rows if s.get("cliSessionId")]}
         return json.dumps({"rows": rows, "admission": event.get("admission")}, sort_keys=True) != before
     adm = dict(event.get("admission") or {})
-    admitted = list(adm.get("admitted") or [])
-    admitted_set = set(admitted)
     wave = int(adm.get("wave") or 0)
     wave_at = float(adm.get("wave_at") or 0)
     stop_pct = float(RESUME_ADMISSION["stop_at_five_hour_pct"])
     wave_max = int(RESUME_ADMISSION["first_wave_max"])
     wave_every = float(RESUME_ADMISSION["wave_every_min"]) * 60
     t = now()
+    admitted = list(adm.get("admitted") or [])
+    # the places of the wave that is open; an event written before they were kept has only those of its first wave
+    placed = list(adm["wave_admitted"]) if isinstance(adm.get("wave_admitted"), list) else admitted[-wave_max:]
+    unsettled = {s["sessionId"]: s for s in rows if not settled(s, event["at"])}
+    approvals.ask([unsettled[i] for i in admitted if i in unsettled])
+    admitted = [i for i in admitted if i not in approvals.held or i not in unsettled]
+    placed = [i for i in placed if i in admitted]
     pct_blocked = five_hour_pct is not None and five_hour_pct >= stop_pct
     can_open_wave = (not pct_blocked) and (wave == 0 or (t - wave_at) >= wave_every)
-    room = wave_max if can_open_wave else (max(0, wave_max - len(admitted)) if (not pct_blocked and wave == 1) else 0)
+    room = 0 if pct_blocked else wave_max if can_open_wave else max(0, wave_max - len(placed))
+    picked = []
     if room > 0:
-        candidates = [s for s in rows if s["sessionId"] not in admitted_set and not settled(s, event["at"])]
-        candidates.sort(key=wake_order())
-        picked = candidates[:room]
-        for s in picked:
-            admitted.append(s["sessionId"])
-            admitted_set.add(s["sessionId"])
+        candidates = sorted((s for i, s in unsettled.items() if i not in admitted), key=wake_order())
+        while candidates and len(picked) < room:
+            asked, candidates = candidates[:room - len(picked)], candidates[room - len(picked):]
+            picked += [s["sessionId"] for s in approvals.ask(asked)]
         if can_open_wave and (picked or wave == 0):
-            wave += 1
-            wave_at = t
+            wave, wave_at, placed = wave + 1, t, []
+        admitted += picked
+        placed += picked
+    admitted_set = set(admitted)
     admitted_cli = [s.get("cliSessionId") for s in rows if s["sessionId"] in admitted_set and s.get("cliSessionId")]
     for s in rows:
         if s["sessionId"] in admitted_set:
@@ -1589,7 +1619,8 @@ def admit_resume_plan(event):
             s["resume_why"] = "cupo"
     event["admission"] = {"enabled": True, "low_cap": True, "plan": org_type or None,
                           "five_hour_pct": five_hour_pct, "checked_at": t, "wave": wave, "wave_at": wave_at,
-                          "pct_blocked": pct_blocked, "admitted": admitted, "admitted_cli": admitted_cli}
+                          "pct_blocked": pct_blocked, "admitted": admitted, "admitted_cli": admitted_cli,
+                          "wave_admitted": placed}
     return json.dumps({"rows": rows, "admission": event.get("admission")}, sort_keys=True) != before
 
 
