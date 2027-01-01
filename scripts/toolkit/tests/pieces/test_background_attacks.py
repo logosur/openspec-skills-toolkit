@@ -6,7 +6,7 @@ import json
 import os
 import re
 
-from scripts.toolkit.tests.pieces.background_world import WORDS, simulate_all
+from scripts.toolkit.tests.pieces.background_world import WORDS, simulate_all, unreadable
 from scripts.toolkit.tests.pieces.test_background_replays import ReplayBase, answer, refused, sentence, writes
 from scripts.toolkit.tests.pieces.test_supervisor_waits import JOB_ID, RUN_ID
 
@@ -179,7 +179,7 @@ class LostEndTest(AttackBase):
                     paths = {name: w.transcript(f'cli-a/subagents/agent-{name}') for name in names}
                     os.unlink(paths['erased'])
                     w.case.write(paths['halved'], '{"type": "assist')
-                    os.chmod(paths['closed'], 0)
+                    unreadable(paths['closed'])
             w.run(30, script)
             return {name: both(w, f'ayudante {name}') for name in names}, w.text('session', 15)
         told, text = self.replay(scenario)
@@ -638,6 +638,6 @@ class FailingLookTest(AttackBase):
             w.call(helper, 'Bash', {'command': 'python3 x.py'}, None)
             w.command('crawl', 'python3 crawl.py').run()
             w.say('cli-a', 'espero')
-            w.run(15, lambda m: os.chmod(w.transcript(helper), 0) if m == 10 else None)
+            w.run(15, lambda m: unreadable(w.transcript(helper)) if m == 10 else None)
             return sorted(ASKED.findall(w.text('session', 15)))
         self.assertEqual(self.replay(scenario), ['closed', 'crawl'])

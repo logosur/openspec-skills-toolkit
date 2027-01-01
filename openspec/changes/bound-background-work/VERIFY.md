@@ -63,7 +63,7 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R16b | R16.3, R16.4, R16.5, R16.6, R16.7 | passed |
 | R16c | R16.13, R16.14 | passed |
 | R16d | R16.15 to R16.19, R16.21, R16.22 | passed |
-| R16e | R16.26 to R16.33: `OwnerTest`, `NobodyIsToldTest`, `HealthyWorkTest` | passed, in the simulated machine |
+| R16e | R16.26 to R16.34: `OwnerTest`, `NobodyIsToldTest`, `HealthyWorkTest` | passed, in the simulated machine |
 | fairness | the scenarios of its delta, `test_supervisor_fairness` | passed |
 
 Combinations, generated: kind of task × state × answers so far × below or above each limit × who it belongs to, with the rules of the
@@ -202,10 +202,14 @@ Of the second attack (`test_bounded_refuted_again`) these asked for something el
 |---|---|---|---|
 | the detached loop | somebody hears of it | its session at 240, and its supervisor | R16a; 240 is the decision of the one who ordered the change |
 | the justified work | its session is woken twice at most in those three hours | it is asked every 15 minutes, every answer is accepted, the text names the hour and never says to cut | `SV-REVIEW-OWNER-LIMIT` promises the question; less often is in GAPS, for after the answer of the owner |
+| the session that ended | it ends at 10 and its command is told to somebody | it dies by itself at 30 | R16e: the owner is interrupted only for that; any other cut is a line of the periodic report (R16.33) |
 | the session that ended, the work of the supervisor | only the watchers ran | the watchdog runs too, every 10 minutes, as on a machine | the notice of R16e leaves from there |
 
 `MachineRoleStandbyTest` (of `main`) has a table of processes of its own: with that of the real machine, its old loose processes gave a second notice. No expected
 value of it changed.
+
+The full run in the cloud, as root, failed in R16.2: a folder without permissions does not stop root. Now a file is where the folder goes, and a record that cannot be
+read (R0.9, R13.4, R16.31) is refused by the simulated machine itself, `unreadable`. No expected value changed.
 
 The older replays were written for a grace of 15 and a second look at 10. The amended text says 10 and 5 (D8), and that gives most of the rows:
 

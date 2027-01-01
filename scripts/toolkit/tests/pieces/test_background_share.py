@@ -8,9 +8,11 @@ import importlib
 import json
 import os
 import re
+import subprocess
+import tempfile
 import time
 
-from scripts.toolkit.tests.pieces.background_world import COMPILER, WORDS, simulate
+from scripts.toolkit.tests.pieces.background_world import COMPILER, WORDS, simulate, unreadable
 from scripts.toolkit.tests.pieces.test_background_attacks import answers, both, chain, heard
 from scripts.toolkit.tests.pieces.test_background_replays import ReplayBase, answer, answering, refused, writes
 from scripts.toolkit.tests.pieces.test_supervisor_waits import RUN_ID
@@ -412,13 +414,13 @@ class RecordTest(ShareBase):
     def test_r16_2_the_file_cannot_be_written(self):
         def scenario(w, refuses):
             if refuses:
-                os.makedirs(folder(w))
-                os.chmod(folder(w), 0o500)
+                w.case.write(folder(w), '')         # a file where the folder goes: nobody can write in it, root neither
             w.command('crawl', NEW).run()
             lost = w.command('lost', 'python3 publish.py', ['python3', 'publish.py']).run()
             w.say('cli-a', 'espero')
             w.run(56, lambda m: lost.end() if m == 17 else None)
-            os.chmod(folder(w), 0o700)
+            if refuses:
+                os.unlink(folder(w))
             w.now += DAY
             days = check(w)[2]['days']
             return [(m, who, text.replace(w.case.tmp, '')) for m, who, text in w.log], len(days)
@@ -1075,7 +1077,7 @@ class OwnerTest(ShareBase):
             w.cli_call('watchdog', '--notify')
 
     def owner(self, w):
-        return [(m, text) for m, who, text in w.log if who == 'owner' and 'Trabajo sin decidir' in text]
+        return [(m, text) for m, who, text in w.log if who == 'owner' and ('Trabajo sin decidir' in text or 'cortado' in text)]
 
     def hangs(self, w, whose):
         """A command that prints nothing, of each one of R16.27, and a look at the machine each 10 minutes."""
@@ -1137,9 +1139,6 @@ class OwnerTest(ShareBase):
         for whose, at in (('own', 180), ('alone', 180), ('dead', 200), ('silent', 180)):
             with self.subTest(whose=whose):
                 told = self.replay(scenario, whose)
-                if whose == 'dead':                 # its command was cut with it, and nobody is left to close that: said once
-                    self.assertEqual(told[0][0], 90)
-                    self.assertIn('se cortó hace 1 h', told.pop(0)[1])
                 self.assertEqual([m for m, _ in told], [at, at + 1440])
                 self.assertIn('demo', told[0][1])
                 self.assertIn('3 h', told[0][1])
@@ -1190,6 +1189,88 @@ class OwnerTest(ShareBase):
         self.assertIn('left_behind', told[0][1])
         self.assertEqual(self.replay(scenario, True), [])
 
+    def test_r16_33_cut_with_its_session(self):
+        """Only a session that died by itself, with long work, interrupts the owner, and it asks him nothing."""
+        def scenario(w, alone, at, archived, supervised):
+            w.command('crawl', NEW).run()
+            if not supervised:
+                w.unsupervised()
+
+            def script(minute):
+                if minute == at:
+                    w.die(alone=alone)
+                    if archived:
+                        path = os.path.join(w.case.tmp, 'app', 'x', 'y', 'local_a.json')
+                        with open(path) as fh:
+                            record = dict(json.load(fh), isArchived=True)
+                        w.case.write(path, json.dumps(record))
+                self.dog(w, minute)
+            w.run(0, script, range(0, 26 * 60 + 1, 10))
+            from supervisor.bounded import owner as bounded
+            from supervisor import report_render
+            cut = bounded.cut(bounded.goals.key_of(w.case.repo_dir), w.start + at * 60 + 7200)
+            return self.owner(w), list(w.screen.values()), [c['title'] for c in cut], report_render._section_work(
+                {'work': {'cut': [{'title': c['title'], 'at': '10:00'} for c in cut]}}, 8)
+        told, screen, cut, shown = self.replay(scenario, True, 30, False, False)
+        self.assertEqual([m for m, _ in told], [90])
+        for word in ('crawl', 'demo', '«Capturas»', '21 min', 'No tienes que decidir nada'):
+            self.assertIn(word, told[0][1])
+        self.assertNotIn('needs', screen[0])
+        self.assertEqual(len(cut), 1)
+        self.assertIn('crawl', '\n'.join(shown))
+        for name, case in (('closed', (False, 30, False, False)), ('short', (True, 10, False, False)),
+                           ('archived', (True, 30, True, False)), ('supervised', (True, 30, False, True))):
+            with self.subTest(name):
+                told, _, cut, _ = self.replay(scenario, *case)
+                self.assertEqual((told, len(cut)), ([], 1))
+
+    def test_r16_34_one_notice_for_each_and_withdrawn(self):
+        """With the notice center: a key for each, taken away when it is decided, when it is gone, and not when nobody could look."""
+        def scenario(w, how):
+            w.groups = True
+            works, seen = [self.hangs(w, 'silent'), w.command('publish', 'python3 publish.py', ['python3', 'publish.py']).run()], {}
+
+            def script(minute):
+                if minute == 200 and how == 'decided':
+                    w.case_exit('crawl', '--decide', 'justified', '--until', w.case_time(400), *self.WHY, by='cli-sup')
+                if minute == 200 and how == 'gone':
+                    works[0].end()
+                if minute == 200 and how == 'blind':
+                    engine = importlib.import_module(w.reviews.__package__ + '.bounded.engine')
+                    engine.look = lambda *a: (_ for _ in ()).throw(PermissionError('denied'))
+                self.dog(w, minute)
+                seen[minute] = sorted(n['title'].rsplit(' ', 1)[-1].split('.')[0] for n in w.screen.values())
+            w.run(0, script, range(0, 251, 10))
+            return seen[170], seen[190], seen[210], all(n['needs'].startswith('hand:') for n in w.screen.values())
+        for how, left in (('decided', ['publish']), ('gone', ['publish']), ('blind', ['crawl', 'publish'])):
+            with self.subTest(how):
+                self.assertEqual(self.replay(scenario, how), ([], ['crawl', 'publish'], left, True))
+
+    def test_r16_34_through_the_notice_center(self):
+        """The same with the real command of the center and its store."""
+        def scenario(w, folder):
+            for name, real in w.center.items():
+                setattr(w.providers, name, real)
+            os.environ.pop('SUPERVISOR_NOTIFY', None)
+            os.environ.update(NOTICES_HOME=folder, NOTICES_NOTIFY_SEND='/nonexistent/notify-send')
+            self.hangs(w, 'silent')
+            seen = {}
+
+            def opened():
+                out = subprocess.run([w.providers._notices().NOTICE, 'list', '--json'], capture_output=True, text=True, timeout=30).stdout
+                return [(i['key'], i['needs'][:5]) for i in json.loads(out) if i['key'].startswith('work:')]
+
+            def script(minute):
+                if minute == 200:
+                    w.case_exit('crawl', '--decide', 'justified', '--until', w.case_time(400), *self.WHY, by='cli-sup')
+                if minute >= 170:
+                    self.dog(w, minute)
+                    seen[minute] = opened()
+            w.run(0, script, range(0, 211, 10))
+            return seen[170], seen[190], seen[210]
+        before, while_it_hangs, after = self.replay(scenario, tempfile.mkdtemp(prefix='center-', dir=self.tmp))
+        self.assertEqual((before, [need for _, need in while_it_hangs], after), ([], ['hand:'], []))
+
     def test_r16_31_what_cannot_be_read(self):
         """A record that cannot be read, and a look that fails whole: an hour of it reaches the owner, once in a day."""
         def scenario(w, whole):
@@ -1197,17 +1278,15 @@ class OwnerTest(ShareBase):
             w.unsupervised()
             path = w.transcript(helper)
             def script(minute):
+                if minute == 20:
+                    unreadable(path)
                 if minute >= 20:                            # it goes on writing, and nobody can read it
-                    os.chmod(path, 0)
                     os.utime(path, (w.now, w.now))
                 if minute == 20 and whole:
                     engine = importlib.import_module(w.reviews.__package__ + '.bounded.engine')
                     engine.look = lambda *a: (_ for _ in ()).throw(PermissionError('denied'))
                 self.dog(w, minute)
-            try:
-                w.run(0, script, range(0, 181, 10))
-            finally:
-                os.chmod(path, 0o600)
+            w.run(0, script, range(0, 181, 10))
             return self.owner(w)
         for whole in (False, True):
             with self.subTest(whole=whole):
@@ -1222,12 +1301,9 @@ class OwnerTest(ShareBase):
             w.say('cli-a', 'espero')
             w.run(5)
             path = w.transcript('cli-a')
-            os.chmod(path, 0)
+            unreadable(path)
             w.now = w.case.now = w.start + 20 * 60
-            try:
-                return 'crawl' in w.reviews.due_now('cli-a', w.case.repo_dir, True, w.now, w.reviews.stalls.Machine())[1]
-            finally:
-                os.chmod(path, 0o600)
+            return 'crawl' in w.reviews.due_now('cli-a', w.case.repo_dir, True, w.now, w.reviews.stalls.Machine())[1]
         self.assertTrue(self.replay(scenario))
         self.assertTrue(simulate(self, scenario))
 

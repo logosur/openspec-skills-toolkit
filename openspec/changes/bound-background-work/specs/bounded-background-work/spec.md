@@ -1054,10 +1054,16 @@ from the record of the call that the CLI keeps, never from what the answer says:
 another session. The main thread of its own session SHALL be refused; it can only say that the work was relieved or stopped. What R3 to R10 tell does not change.
 
 When live work, or a loose process past its most, has gone 60 minutes past it, or past the last hour given, without a decision, whoever supervises it, the watchdog SHALL
-give the owner of the machine one desktop notice, with the project, the work and its age; several in one. The same work SHALL NOT be told again
+give the owner of the machine a desktop notice, with the project, the work and its age, through the notice center: a key for each work, which the center groups in
+one; without the center, one notice for all of them. It SHALL be withdrawn when the work is decided or gone, and SHALL NOT be while nobody could look. The same work SHALL NOT be told again
 for 24 hours, unless a decision about it was made since. Work set aside, a paused project and a standby machine SHALL NOT be told. `relieved` or `stopped`
 SHALL put the notice off once, by `task_review_min`. In the same way the owner SHALL be told of work that could not be looked at for 60 minutes, because of any
-error of reading, and, once and no more, of work cut with a session that ended 60 minutes ago in a project that nobody supervises.
+error of reading.
+
+Work that was cut with its session SHALL reach the desktop of the owner only when nobody supervises the project, the work had been going on for more than
+`task_review_min`, and that session died by itself 60 minutes ago: its process is gone and the record that the CLI removes when it ends is still there, of this boot,
+and the session is not archived. It SHALL be told once, as news that asks for no decision, with the work, the session and the hour. Any other cut, closed, archived,
+stopped or by an account switch, SHALL only be a line of the periodic report of its project, for a day.
 
 Until an hour given by who can give it, no limit of that work is past: its session SHALL be asked as at any other time, `correcto` SHALL be accepted, also
 without measured progress, unless it repeats itself or its processes are gone, and the notice SHALL name that hour and SHALL NOT say to cut the work. Its supervisor
@@ -1073,7 +1079,7 @@ SHALL NOT be told before that hour while the session answers.
 
 - **GIVEN** a command that hangs, of the supervisor itself, of a session without one, of a session that ended, or of a supervisor that does not answer
 - **WHEN** 28 hours pass and nobody decides
-- **THEN** the owner gets a notice at 180 and another 24 hours later, and no more
+- **THEN** the owner gets a notice at 180 and another 24 hours later, and no more; of a session that ended, at 60 minutes past the most of what it left going on
 
 #### Scenario: R16.28 Decided
 
@@ -1107,9 +1113,16 @@ SHALL NOT be told before that hour while the session answers.
 
 #### Scenario: R16.33 Cut and nobody left
 
-- **GIVEN** a command cut with its session, in a project without a supervisor
+- **GIVEN** a command of 30 minutes cut with its session, in a project without a supervisor; that session died by itself, or was closed, or was archived after it died; or the
+  command was of 10 minutes; or somebody supervises the project
 - **WHEN** a day passes
-- **THEN** the owner is told once, 60 minutes after the cut
+- **THEN** only the first is told to the owner, once, 60 minutes after the cut, and asks for no decision; each of them is a line of the periodic report
+
+#### Scenario: R16.34 Withdrawn
+
+- **GIVEN** two works that hang and were told to the owner, each under its own key
+- **WHEN** one is decided, or ends, or the look fails
+- **THEN** its notice is withdrawn in the two first, the other stays, and nothing is withdrawn when nobody could look
 
 ### Requirement: R16b The records switch it on
 

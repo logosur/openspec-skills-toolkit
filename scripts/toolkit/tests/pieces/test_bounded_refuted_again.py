@@ -1,7 +1,7 @@
 """Second refutation of the limits of background work: the cases that broke it, kept as tests."""
 import os
 
-from scripts.toolkit.tests.pieces.background_world import WORDS, simulate
+from scripts.toolkit.tests.pieces.background_world import WORDS, simulate, unreadable
 from scripts.toolkit.tests.pieces.test_background_replays import ReplayBase, answering
 
 DAY = 86400
@@ -77,12 +77,14 @@ class NobodyIsToldTest(ReplayBase):
         self.assertEqual(simulate(self, scenario, speaks=False), (['session', 'supervisor'], 240))
 
     def test_the_command_of_a_dead_session_without_a_supervisor_is_told_to_someone(self):
+        """Of 30 minutes, and of a session that died by itself: any other cut is a line of the periodic report, by decision of the
+        one who orders this work (`OwnerTest`, R16.33)."""
         def scenario(w):
             w.command('build', 'python3 build.py', ['python3', 'build.py']).run()
             w.unsupervised()
             w.timer = True
             w.say('cli-a', 'espero')
-            w.run(0, lambda m: m == 10 and w.die(), NIGHT)
+            w.run(0, lambda m: m == 30 and w.die(alone=True), NIGHT)
             return heard(w)
 
         self.assertNotEqual(simulate(self, scenario, speaks=False), [])
@@ -141,14 +143,12 @@ class StillOpenFromTheFirstRefutationTest(ReplayBase):
             w.say('cli-a', 'espero')
             w.run(5)
             path = os.path.join(w.transcript('cli-a')[:-len('.jsonl')], 'subagents', 'agent-h1.jsonl')
-            os.chmod(path, 0)
+            unreadable(path)
             w.now = w.case.now = w.start + 20 * 60
             try:
                 text = w.reviews.due_now('cli-a', w.case.repo_dir, True, w.now, w.reviews.stalls.Machine())[1]
             except OSError as error:
                 return type(error).__name__
-            finally:
-                os.chmod(path, 0o600)
             return 'told of the command' if 'crawl' in text else text[:200]
 
         self.assertEqual(simulate(self, scenario, speaks=False), 'told of the command')

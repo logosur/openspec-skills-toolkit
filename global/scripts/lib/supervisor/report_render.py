@@ -284,8 +284,8 @@ def _section_objectives(snap, limits):
 def _section_work(snap, cap):
     work = snap.get('work') or {}
     sessions, flight = work.get('sessions') or [], work.get('in_flight') or []
-    long = work.get('justified') or []
-    if not sessions and not flight and not long:
+    long, lost = work.get('justified') or [], work.get('cut') or []
+    if not sessions and not flight and not long and not lost:
         return [NO_WORK]
     out = []
     if sessions:
@@ -307,6 +307,11 @@ def _section_work(snap, cap):
             out.append('')
         out.append('Trabajo largo que sigue hasta una hora, con su motivo:')
         out += _folded(long, cap, lambda w: f'- {w.get("title")}: hasta las {w.get("until")}, {w.get("reason")}')
+    if lost:
+        if out:
+            out.append('')
+        out.append('Trabajo que se cortó porque su sesión se cerró:')
+        out += _folded(lost, cap, lambda w: f'- {w.get("title")}, a las {w.get("at")}')
     return out
 
 

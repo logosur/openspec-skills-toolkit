@@ -318,9 +318,13 @@ def notify(title, text, key, **fields):
 
 
 def notice_over(*keys):
-    """What those notices said no longer holds."""
-    if os.environ.get('SUPERVISOR_NOTIFY') is None:
-        _notices().resolve(*keys)
+    """What those notices said no longer holds. True when there is nothing of them left to take away."""
+    return os.environ.get('SUPERVISOR_NOTIFY') is not None or _notices().resolve(*keys)
+
+
+def notices_grouped():
+    """Whether each matter can be told on its own, because the screen groups them."""
+    return _notices().grouped('SUPERVISOR_NOTIFY')
 
 
 def run_nudge():

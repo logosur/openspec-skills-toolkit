@@ -5,8 +5,10 @@ It knows nothing about how the code decides. A test says what happens at each mi
 result is the timeline of who was told what. Each world runs in its own forked process, so a scenario is plain Python
 and the library is loaded fresh with the paths of that world."""
 import atexit
+import builtins
 import contextlib
 import copy
+import errno
 import fcntl
 import functools
 import glob
@@ -271,6 +273,17 @@ class Work:
             self.world.notify(self.session, self.call, self.name, code)
 
 
+def unreadable(path):
+    """Nobody in this process can open `path`, root neither: without its permissions it would read it all the same."""
+    real, closed = builtins.open, os.path.abspath(path)
+
+    def refusing(file, *args, **kw):
+        if isinstance(file, (str, os.PathLike)) and os.path.abspath(file) == closed:
+            raise PermissionError(errno.EACCES, os.strerror(errno.EACCES), file)
+        return real(file, *args, **kw)
+    builtins.open = refusing
+
+
 class World:
     def __init__(self, case, speaks=True):
         """With `speaks`, the check of the records passed for this version of the rule (R16b): every notice is told."""
@@ -310,7 +323,17 @@ class World:
         cli.build_parser = functools.lru_cache(None)(cli.build_parser)
         self.lib_cli, self.reviews, self.providers = cli, reviews, providers
         providers.heavy_job_state = self.heavy
-        providers.notify = lambda title, text: self.log.append((self.minute, 'owner', f'{title}: {text}')) or True
+        # the screen of the owner: what the notice center has open, by key; `groups`, whether there is a center at all
+        self.screen, self.groups = {}, False
+        self.center = {name: getattr(providers, name) for name in ('notify', 'notice_over', 'notices_grouped')}
+        providers.notices_grouped = lambda: self.groups
+
+        def notify(title, text, key, **fields):
+            self.log.append((self.minute, 'owner', f'{title}: {text}'))
+            self.screen[key] = {'title': title, 'text': text, **fields}
+            return True
+        providers.notify = notify
+        providers.notice_over = lambda *keys: [self.screen.pop(key, None) for key in keys] and True
         # the account of R16d goes with every answer: the latest hour that the program admits
         self.hours = {}
         self.accounts = '--until' in self.cli_call('review', '--help')[1]
@@ -453,8 +476,9 @@ class World:
                        capture_output=True)
         return path
 
-    def die(self, cli='cli-a'):
-        """The application closes: the process of the session and everything below it are gone."""
+    def die(self, cli='cli-a', alone=False):
+        """The application closes: the process of the session and everything below it are gone. `alone`: nobody closed it, so
+        the record that the CLI takes away when it ends stays."""
         for work in self.works:
             if work.session == cli and work.alive:
                 work.alive = False
@@ -462,7 +486,13 @@ class World:
                     self.remove(pid)
                 self.queue.pop(work.name, None)
         self.remove(self.cli[cli])
-        os.unlink(os.path.join(self.case.cli, f'{self.cli[cli]}.json'))
+        record = os.path.join(self.case.cli, f'{self.cli[cli]}.json')
+        if alone:
+            with open(record) as fh:
+                data = dict(json.load(fh), startedAt=int(self.start * 1000))
+            self.case.write(record, json.dumps(data))
+        else:
+            os.unlink(record)
         for row in self.rows:
             if row['cli'] == cli:
                 row['live'] = False

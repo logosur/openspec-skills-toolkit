@@ -238,7 +238,7 @@ def end(session, cwd, state, rec, table, machine, ended, main, now):
         or goals.too_many(found, clock_now)
     if opens and how != 'neither' and not inner:
         found['case'] = {'id': rec['id'], 'type': rec['type'], 'title': rec['title'], 'session': session, 'cwd': cwd, 'at': at, 'how': how,
-                         'env': how == 'environment', 'sure': how in SURE and not rec.get('loose')}
+                         'env': how == 'environment', 'ran': at - rec['start'], 'pid_of': rec.get('pid_of'), 'sure': how in SURE and not rec.get('loose')}
         share.case(session, rec, found, now)
     return True
 
@@ -248,7 +248,7 @@ def end(session, cwd, state, rec, table, machine, ended, main, now):
 def new_record(session, state, task, table, machine, now):
     rec = {'id': task['id'], 'type': task['type'], 'title': task['title'], 'session': session, 'start': task['start'],
            'goal': goals.goal_of(task), 'parent': task.get('parent', ''), 'command': task['command'], 'path': task.get('path', ''),
-           'loose': bool(task.get('loose'))}
+           'loose': bool(task.get('loose')), 'pid_of': machine.cli_pids.get(session)}
     if task['type'] == 'agent':
         rec['goal'] = goals.same_order(table, rec['goal'], task['order'], session, now)
         goals.entry(table, rec['goal'])['order'] = task['order']
