@@ -99,7 +99,7 @@ the change, or it does not prove the requirement.
 | A change with open tasks that nobody carries, while another one advances | No signal | H7 | `test_hierarchy_findings.NobodySpecifiedTest.test_open_changes_nobody_carries_in_one_line` |
 | A command that `shell_writes` cannot read | Dropped in silence | H37 | `test_hierarchy_findings.NobodySpecifiedTest.test_callers_that_could_not_be_read` |
 | The carrier of a feature integrates it | Refused | H9 | `test_hierarchy_integrate.WhoTest.test_a_session_that_carries_it`, `test_a_subagent_hosted_by_the_session` |
-| Ten «Confirmar» at the end of a cycle | Ordered by the text | I3, I7 | `test_question_queue.ReasonTest.test_a_confirmation_is_refused_with_or_without_a_reason` |
+| Ten «Confirmar» at the end of a cycle | Ordered by the text | I3, I7 | `test_question_queue.ReasonTest.test_a_confirmation_is_no_default` |
 | A dialog with two recommended options, 93 seconds after a message of his | Allowed | I2, I5 | `test_question_gate.CaseSetTest.test_every_case_through_the_command_and_the_hook` |
 | The same dialog repeated after its denial | Allowed | I2 | `test_question_gate.KindsTest.test_the_identical_retry_is_denied_again` |
 | A dialog allowed because he answered another two days before | Allowed | I5 | `test_question_gate.KindsTest.test_no_kind_of_session_opens_one_without_a_reason_even_if_he_is_there` |
