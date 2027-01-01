@@ -1,0 +1,20 @@
+{
+ "run": "20270101-140133-2b98",
+ "suite": "affected",
+ "sha": "59ba61fa8c115209c3e9ab56bccc24339453ec3f",
+ "tree": "65090840f861d3a21df64223b40011b86f18d74f",
+ "exit": 0,
+ "duration_s": 915,
+ "cores": 4,
+ "machine": {
+  "model": "Intel(R) Xeon(R) Processor @ 2.30GHz",
+  "busy_pct": 32,
+  "taken_pct": 0
+ },
+ "tests_file": null,
+ "tests_counts": null,
+ "summary": "affected: 11 pasos, 0 fallidos; piezas 2712 tests OK (38 skipped), contract-probes 46 sin fallos, validate-toolkit 125 OK, privacy-check 33 OK, behavior_check GREEN y 850 tests de contrato (65 de 65 ficheros) OK; no hay resultado por test (tests_file null) ni recuento de aserciones",
+ "failures": [],
+ "log_tail": "..\n----------------------------------------------------------------------\nRan 2 tests in 0.909s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_session_message.py: 2 contract tests, 0s: passed\n..\n----------------------------------------------------------------------\nRan 2 tests in 0.000s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_heavy_job_scope.py: 2 contract tests, 1s: passed\n..\n----------------------------------------------------------------------\nRan 2 tests in 1.366s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_account_switch_unread_use.py: 2 contract tests, 1s: passed\n..\n----------------------------------------------------------------------\nRan 2 tests in 0.603s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_heavy_job_priority.py: 2 contract tests, 0s: passed\n..\n----------------------------------------------------------------------\nRan 2 tests in 0.135s\n\nOK\n\n=== scripts/toolkit/tests/test_installer.py: 2 contract tests, 0s: passed\n..\n----------------------------------------------------------------------\nRan 2 tests in 0.006s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_cross_project_gate_options.py: 1 contract tests, 0s: passed\n.\n----------------------------------------------------------------------\nRan 1 test in 0.383s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_remote_control_always.py: 1 contract tests, 4s: passed\n.\n----------------------------------------------------------------------\nRan 1 test in 4.020s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_session_nudge.py: 1 contract tests, 0s: passed\n.\n----------------------------------------------------------------------\nRan 1 test in 0.016s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_account_switch_refutation_proof.py: 1 contract tests, 1s: passed\n.\n----------------------------------------------------------------------\nRan 1 test in 0.580s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_notice_senders.py: 1 contract tests, 0s: passed\n.\n----------------------------------------------------------------------\nRan 1 test in 0.038s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_project_override.py: 1 contract tests, 0s: passed\n.\n----------------------------------------------------------------------\nRan 1 test in 0.037s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_access_setup.py: 1 contract tests, 6s: passed\n.\n----------------------------------------------------------------------\nRan 1 test in 3.446s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_heavy_job_pressure.py: 1 contract tests, 0s: passed\n.\n----------------------------------------------------------------------\nRan 1 test in 0.125s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_cloud_tests_affected.py: 1 contract tests, 0s: passed\n.\n----------------------------------------------------------------------\nRan 1 test in 0.289s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_heavy_job_orphans.py: 1 contract tests, 0s: passed\n.\n----------------------------------------------------------------------\nRan 1 test in 0.144s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_heavy_job_samples.py: 1 contract tests, 0s: passed\n.\n----------------------------------------------------------------------\nRan 1 test in 0.120s\n\nOK\n\nbehavior-check: 65 of 65 files passed their contract tests\naffected: steps=11 failed=0",
+ "finished_at": "2027-01-01T13:17:39+00:00"
+}
