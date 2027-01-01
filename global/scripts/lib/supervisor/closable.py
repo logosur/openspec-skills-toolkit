@@ -5,7 +5,7 @@ import os
 import time
 from datetime import datetime
 
-from . import census, closing, interrupted, lock as lock_mod, projects, settings, transcripts, unshown, util, verdicts
+from . import census, closing, interrupted, lock as lock_mod, projects, providers, settings, transcripts, unshown, util, verdicts
 
 
 # ---------------------------------------------------------------- finished sessions (F4b, mechanical)
@@ -97,6 +97,7 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
             scan.update(snap=snap, env=waits.Env(snap, now, budget_s=budget_s))
         return waits.stuck_waits(cli_pid, scan['snap'], scan['env'])
 
+    by_switch = providers.switch_cuts()
     for r in rows:
         if (not census.is_app_session(r) or r['id'] in mine or r.get('cli') in mine or closing.is_helper_row(r, owner)
                 or closing.is_other_supervision_row(r, other)):
@@ -105,7 +106,7 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
             continue
         idle = r.get('idle_s')
         retired = closing.retired_role(r, owner)   # a helper whose role is off here: close it, never resume it
-        stop = None if retired else interrupted.cut_info(r)
+        stop = None if retired else interrupted.cut_info(r) or by_switch.get(r['id'])
         verdict = None if stop else verdicts.close_verdict(r)
         if not stop and not verdict and r['live'] and (idle is None or idle < CLOSE_IDLE_S):
             continue
@@ -161,7 +162,7 @@ def cmd_closable(args):
         print(unshown.hold_line(e))
     for e in cut:
         print(f'CUT {e["id"]} {e["reason"]} desde {time.strftime("%H:%M", time.localtime(e["since"]))}: '
-              f'reanudar, no cerrar | {e["title"]}')
+              f'{"la cortó un cambio de cuenta: decide si la reanudas" if e["reason"] == "switch" else "reanudar, no cerrar"} | {e["title"]}')
     from . import work_role_cmd   # lazily: only this listing needs it
     for e in candidates:
         owed = work_role_cmd.owed(e['id'], project['checkout'])

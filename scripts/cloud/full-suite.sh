@@ -7,7 +7,8 @@
 #
 # Every step runs even when an earlier one failed, so a single run shows all the red at once instead of one failure per
 # run. It exits 0 only when every step passed. The last line is the summary the cloud runner reports:
-#   full-suite: tests=<N> failures=<F> errors=<E> steps_failed=<S> [failed: <step>, ...]
+#   full-suite: tests=<N> failures=<F> errors=<E> [expected_failures=<X>] steps_failed=<S> [failed: <step>, ...]
+# `expected_failures`, when there are any: tests that fail and are declared so. They are no failures, and they did not pass.
 # `tests`, `failures` and `errors` add up the three unittest steps (the `discover` step alone ran 2795 tests on the last
 # green GitHub Actions run, the number to compare with). The steps are the ones the retired
 # .github/workflows/validate-toolkit.yml ran, in the same order.
@@ -31,11 +32,12 @@ step_seconds=()
 total_tests=0
 total_failures=0
 total_errors=0
+total_expected=0
 
 # run_step <label> <command...>: run it, keep its output on the screen, add its unittest counts, remember a failure.
 run_step() {
   local label=$1; shift
-  local log code ran failures errors started elapsed
+  local log code ran failures errors expected started elapsed
   log=$(mktemp)
   echo "=== $label: $*"
   started=$SECONDS
@@ -44,11 +46,14 @@ run_step() {
   elapsed=$((SECONDS - started))
   step_seconds+=("$label: ${elapsed}s")
   ran=$(sed -n 's/^Ran \([0-9][0-9]*\) tests\{0,1\} in .*/\1/p' "$log" | tail -n 1)
-  failures=$(sed -n 's/^FAILED (.*failures=\([0-9][0-9]*\).*/\1/p' "$log" | tail -n 1)
+  # "expected failures=" ends like "failures=": it is taken out first
+  failures=$(sed -n 's/expected failures=[0-9]*//; s/^FAILED (.*failures=\([0-9][0-9]*\).*/\1/p' "$log" | tail -n 1)
   errors=$(sed -n 's/^FAILED (.*errors=\([0-9][0-9]*\).*/\1/p' "$log" | tail -n 1)
+  expected=$(grep -E '^(OK|FAILED)( \(|$)' "$log" | tail -n 1 | sed -n 's/.*[( ]expected failures=\([0-9][0-9]*\).*/\1/p')
   total_tests=$((total_tests + ${ran:-0}))
   total_failures=$((total_failures + ${failures:-0}))
   total_errors=$((total_errors + ${errors:-0}))
+  total_expected=$((total_expected + ${expected:-0}))
   rm -f "$log"
   if [ "$code" -ne 0 ]; then
     failed_steps+=("$label")
@@ -113,7 +118,8 @@ contracts_step() {
 }
 
 summary() {
-  local list=""
+  local list="" expected=""
+  [ "$total_expected" -eq 0 ] || expected=" expected_failures=$total_expected"
   if [ "${#step_seconds[@]}" -gt 0 ]; then
     echo "=== seconds per step"
     printf '    %s\n' "${step_seconds[@]}"
@@ -121,7 +127,7 @@ summary() {
   if [ "${#failed_steps[@]}" -gt 0 ]; then
     list=" failed: $(IFS=,; echo "${failed_steps[*]}" | sed 's/,/, /g')"
   fi
-  echo "full-suite: tests=$total_tests failures=$total_failures errors=$total_errors steps_failed=${#failed_steps[@]}$list"
+  echo "full-suite: tests=$total_tests failures=$total_failures errors=$total_errors$expected steps_failed=${#failed_steps[@]}$list"
   [ "${#failed_steps[@]}" -eq 0 ]
 }
 
