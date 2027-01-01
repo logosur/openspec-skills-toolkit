@@ -38,17 +38,21 @@ _OUTPUT = re.compile(r'written to: ([^\s"]+\.output)')
 
 # ------------------------------------------------------------------------------------------------------- the metadata
 
+def projects_dir():
+    """`transcripts.projects_dir`, without loading that module and the twenty it brings before every tool."""
+    return os.path.expanduser(os.environ.get('SUPERVISOR_PROJECTS_DIR', '~/.claude/projects'))
+
+
 def _folders(session, transcript=None):
     """The folders where the subagents of a CLI session are kept."""
     if not isinstance(session, str) or not _ID.fullmatch(session):
         return []
-    from . import transcripts
     near = []
     if isinstance(transcript, str) and os.path.basename(transcript) == session + '.jsonl':
         near = [os.path.join(transcript[:-len('.jsonl')], 'subagents')]
         if os.path.isdir(near[0]):
             return near
-    return near + sorted(glob.glob(os.path.join(glob.escape(transcripts.projects_dir()), '*', session, 'subagents')))
+    return near + sorted(glob.glob(os.path.join(glob.escape(projects_dir()), '*', session, 'subagents')))
 
 
 def _meta(folders, agent):
