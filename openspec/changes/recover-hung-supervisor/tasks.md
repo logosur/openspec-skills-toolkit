@@ -36,7 +36,7 @@ unless the event carries something attached.
 - [ ] 2.2 `recovery/facts.py`; the readers of `fallback-gate` loaded from its file, without editing it; `recycle.py` lists open git operations by checkout
 - [ ] 2.2b `resume-approval admit --as-stopped` (R9)
 - [ ] 2.2c `stopped.py`: after a stop, only the last answer of the model counts (R10)
-- [ ] 2.3 `recovery/record.py`
+- [x] 2.3 `recovery/record.py`
 - [ ] 2.4 `recovery/texts.py`: message and notices
 - [ ] 2.5 `recovery/run.py` and `supervisor-lock recover` (`--begin`, `--answer`, `--prove`, `--show`, `--list`, `--keep`, `--ack`, `--rearm`)
 - [ ] 3.1 `revival.py`: the field `recover` and the kind of the plan; no other reason while an attempt is open (R3, R8)

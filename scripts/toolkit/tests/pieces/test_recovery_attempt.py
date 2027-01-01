@@ -54,7 +54,7 @@ class Machine:
         one = self.supervisors[session]
         return {'process': one['process'], 'in_turn': one['in_turn'], 'last_step': one['last_step']}
 
-    def saved(self, session):
+    def saved(self, session, row):
         return self.supervisors[session]['saved']
 
     def holds(self, session):
@@ -89,10 +89,13 @@ class AttemptBase(unittest.TestCase):
         patch.start()
         self.addCleanup(patch.stop)
         self.home = home
-        self.run_ = module('recovery.run')
         self.record = module('recovery.record')
         self.machine = Machine()
         self.machine.add('local_a')
+
+    @property
+    def run_(self):
+        return module('recovery.run')
 
     def plan(self, session='local_a', project=None):
         project = project or self.machine.supervisors[session]['project']
@@ -107,6 +110,33 @@ class AttemptBase(unittest.TestCase):
         self.assertEqual(self.run_.begin(self.machine, rid)['do'], 'stop')
         self.machine.stop(session)
         return rid, self.run_.answer(self.machine, rid, 'Stopped the session.')
+
+
+class RecordTest(AttemptBase):
+    def test_what_is_written_and_what_cannot_be_read(self):
+        self.assertEqual(self.record.load()['attempts'], {})
+        with self.record.locked() as data:
+            rid = self.record.add(data, {'session': 'local_a', 'project': 'alpha', 'at': NOW})
+        self.assertEqual(self.record.get(rid)['step'], 'planned')
+        self.assertIsNone(self.record.get('r-none'))
+        with open(os.path.join(self.home, 'recovery', 'attempts.json'), 'w') as fh:
+            fh.write('[]')
+        self.assertIsNone(self.record.load())
+        self.assertIsNone(self.record.get(rid))
+        with self.assertRaises(self.record.Unwritable), self.record.locked():
+            pass
+
+    def test_which_is_in_course(self):
+        with self.record.locked() as data:
+            first = self.record.add(data, {'session': 'local_a', 'project': 'alpha', 'at': NOW})
+            self.assertIsNone(self.record.in_course(data))
+            data['attempts'][first]['step'] = 'stopped'
+            self.assertEqual(self.record.in_course(data)['id'], first)
+            data['attempts'][first]['held'] = 'pause'
+            self.assertIsNone(self.record.in_course(data))
+            self.assertEqual(self.record.open_of(data, 'local_a')['id'], first)
+            data['attempts'][first]['step'] = 'ended'
+            self.assertIsNone(self.record.open_of(data, 'local_a'))
 
 
 class OneAttemptTest(AttemptBase):
@@ -142,9 +172,9 @@ class OneAttemptTest(AttemptBase):
         rid = self.plan()
         real = self.machine.saved
 
-        def restarted(session):
+        def restarted(session, row):
             self.machine.supervisors[session]['process'] = (4000, 'start-2')
-            return real(session)
+            return real(session, row)
         self.machine.saved = restarted
         self.assertEqual(self.run_.begin(self.machine, rid), {'do': 'none', 'why': 'went-on'})
 
@@ -152,9 +182,9 @@ class OneAttemptTest(AttemptBase):
         rid = self.plan()
         real = self.machine.saved
 
-        def stepped(session):
+        def stepped(session, row):
             self.machine.supervisors[session]['last_step'] = self.machine.time
-            return real(session)
+            return real(session, row)
         self.machine.saved = stepped
         self.assertEqual(self.run_.begin(self.machine, rid), {'do': 'none', 'why': 'went-on'})
 
