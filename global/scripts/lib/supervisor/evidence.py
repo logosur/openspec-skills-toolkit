@@ -168,6 +168,12 @@ def live_batch(batch_id):
     return batches.open_batches().get(batches.current_id(batch_id))
 
 
+def _went_out(approval, target, now):
+    """Whether his yes was used: the wake it let out reached the session, or may still do so."""
+    from . import stopped
+    return approval.get('spent_at') is not None and _lib('resume_ledger')._spent(approval, stopped.stopped_info(target, now=now), now)
+
+
 def target_state(target):
     """'asleep' (by his order), 'paused' (its project), 'approved' (his yes is not spent yet) or '' for a session to wake."""
     cost, ledger = _lib('resume_cost'), _lib('resume_ledger')
@@ -185,6 +191,6 @@ def target_state(target):
     if providers.pause_of(cwd):
         return 'paused'
     if any(isinstance(a, dict) and a.get('target') in ids and a.get('decision') in ('approve', 'sonnet')
-           and a.get('spent_at') is None and (a.get('expires') or 0) > now for a in ledger._read_json('approvals.json', [])):
+           and (a.get('expires') or 0) > now and not _went_out(a, target, now) for a in ledger._read_json('approvals.json', [])):
         return 'approved'
     return ''

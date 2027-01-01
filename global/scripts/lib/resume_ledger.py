@@ -463,6 +463,38 @@ def approved_unspent(now=None, cfg=None, settle=True):
     return out
 
 
+def undelivered(now=None, cfg=None, after_s=0):
+    """[{target, ids, at, cwd, key}] of the sessions he said yes to `after_s` ago or more and that ran nothing since, sent or
+    not, expired or not: a yes of his is owed until its session has a turn. Left out: his newer no, one that sleeps by his
+    order, one of a paused project and one that is gone or was replaced. Read only."""
+    now = cost.now_of(now)
+    cfg = cfg if cfg is not None else cost.load()
+    if not cfg['enabled']:
+        return []
+    newest = {}
+    for entry in _read_json('approvals.json', []):
+        if isinstance(entry, dict) and entry.get('decision') in DECISIONS and entry.get('target') \
+                and (entry.get('at') or 0) >= (newest.get(entry['target']) or {}).get('at', 0):
+            newest[entry['target']] = entry
+    owed = [a for a in newest.values() if a['decision'] != 'deny' and not a.get('settled')
+            and now - (a.get('at') or 0) >= after_s]
+    if not owed:
+        return []
+    stopped, asleep, providers, kinds, handoff, locks = (cost.supervisor_module(one) for one in (
+        'stopped', 'asleep', 'providers', 'kinds', 'handoff', 'lock'))
+    transfers, out = handoff.read(), []
+    for entry in owed:
+        target = entry['target']
+        info = stopped.stopped_info(target, now=now)
+        ids, cwd = info.get('ids') or [target], info.get('cwd')
+        if not cwd or _ran_since(info, entry.get('at') or 0) or asleep.holds(target, cwd, ids) \
+                or providers.pause_of(cwd) or handoff.redirected(transfers, ids) \
+                or kinds.gone(target, locks.repository_of(cwd)):
+            continue
+        out.append({'target': target, 'ids': ids, 'at': entry.get('at'), 'cwd': cwd, 'key': locks.repository_of(cwd)})
+    return out
+
+
 def _iso(epoch):
     return time.strftime('%Y-%m-%dT%H:%M:%S', time.localtime(epoch))
 

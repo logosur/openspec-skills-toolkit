@@ -126,6 +126,14 @@ def base_key_of(owner):
     return key[:-len(suffix)] if suffix and isinstance(key, str) and key.endswith(suffix) else key
 
 
+def repository_of(cwd):
+    """The repository key of the project in a folder, or None when it is not a repository any more."""
+    try:
+        return base_key_of(projects.resolve(cwd))
+    except (OSError, SystemExit):
+        return None
+
+
 def scope_lost(owner, cache):
     """True for a scoped lock whose repository's `subprojects` declaration no longer validates: every session of the
     repository then reads as main and the lock's scope is gone (the reason is in hook-errors.log). `cache` maps a

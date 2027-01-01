@@ -272,6 +272,10 @@ class ResumeTest(QuestionBase):
         done = self.resume('--batch', 'q20270101000000-ffffff')
         self.assertEqual(done.returncode, 2)
         self.assertIn('already has his yes', done.stderr)
+        with open(os.path.join(self.resumes, 'approvals.json'), 'w') as fh:     # let out, and the session had no turn
+            json.dump([{'target': 'local_a', 'decision': 'approve', 'at': time.time() - 1800, 'expires': time.time() + 3600,
+                        'spent_at': time.time() - 1200}], fh)
+        self.assertIn('already has his yes', self.resume('--batch', 'q20270101000000-ffffff').stderr)
         os.remove(os.path.join(self.resumes, 'approvals.json'))
         with open(os.path.join(self.resumes, 'pending.json'), 'w') as fh:
             json.dump({'local_a': {'target': 'local_a', 'cwd': self.project}}, fh)
