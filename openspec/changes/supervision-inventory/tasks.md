@@ -8,16 +8,17 @@
 
 ## First delivery: find what hangs, and raise it
 
-- [ ] 2.1 Failing tests of the sources, one planted thing for each case (`test_inventory_sources`)
-- [ ] 2.2 Failing tests of the rules (`test_inventory_rules`)
-- [ ] 2.3 Failing tests of the pass and the memory (`test_inventory_pass`)
-- [ ] 2.4 Failing tests of the wiring and the command (`test_inventory_wiring`)
+- [x] 2.1 Failing tests of the sources, one planted thing for each case (`test_inventory_sources`)
+- [x] 2.2 Failing tests of the rules (`test_inventory_rules`)
+- [x] 2.3 Failing tests of the pass and the memory (`test_inventory_pass`)
+- [x] 2.4 Failing tests of the wiring and the command (`test_inventory_wiring`)
 - [x] 3.1 `sources/__init__.py`, `rules.py`
-- [ ] 3.2 `sources/sessions.py`, `sources/helpers.py`, `sources/processes.py`, one at a time
-- [ ] 3.3 `memory.py`, `run.py`: isolation, limits of time, lock, `together`, coming back
-- [ ] 3.4 `output.py` and `supervisor-lock inventory`
+- [x] 3.2 `sources/sessions.py`; helpers and processes as rows are out (design D13, border)
+- [x] 3.3 `memory.py`, `run.py`: isolation, limits of time, lock, coming back
+- [ ] 3.3b `together` (V-39, V-40)
+- [x] 3.4 `output.py` and `supervisor-lock inventory`
 - [ ] 3.5 The calls from `watchdog.py`, `watch.py` (with both lists of signals) and `hook.py`
-- [ ] 3.6 Configuration, signal and deadline tables of the skill, behaviour contracts
+- [x] 3.6 Configuration, signal and deadline tables of the skill, behaviour contracts
 - [ ] 4.1 `skill-lint`, `validate-toolkit`, `privacy-check`, `behavior_check`, focused tests
 - [ ] 4.2 One pass over a real machine, read only, with a temporary state folder: time, rows, every alarm explained
 - [ ] 4.3 Full suite in the cloud. Owner: the supervisor

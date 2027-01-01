@@ -224,11 +224,28 @@ ayudantes y de sus órdenes en segundo plano, y tú solo de las tuyas y de que l
 | Espera externa (CI, despliegue) | La del runbook o 30 min | La salida del comando | ninguno (solo texto) |
 | Comando en segundo plano | 10 min sin salida nueva | Líneas nuevas | `DEADWAIT` |
 | El cerrojo | 30 min de latido, 2 h en `paused` | Su latido | `supervisor-lock revive` |
+| Supervisora o sesión en un turno que no avanza, con el inventario encendido | 14 min sin un paso; sin nada nuevo, 120 la supervisora y 60 la sesión | Un paso del turno y un producto | `supervisor-lock inventory` |
 
 `supervisor-lock skill-lint` comprueba que cada fila nombra su detector y cuenta cuántos plazos son solo texto: un plazo
 sin detector no se vigila, solo se escribe.
 
 Son mínimos: cuando el proyecto documenta una duración, manda el runbook, y el plazo se anota al lanzar.
+
+### Inventario de lo que no avanza
+
+Apagado de fábrica (`inventory.mode` en `supervision.json`: `off`, `shadow`, `on`). Mira en disco cada sesión sin archivar y
+dice cuál no avanza y desde cuándo; no para, no escribe ni despierta a nadie. No mira ayudantes ni órdenes en segundo plano
+por sí mismos (los cubren los límites del trabajo en segundo plano), ni contenedores, colas o la nube.
+
+| Orden | Qué da |
+|-------|--------|
+| `$L inventory [--project <checkout>] [--json]` | Las filas de ahora; no usa la memoria salvo para decir a quién se avisó |
+| `$L inventory --hung --json` | Solo las supervisoras que dejaron de avanzar (lo lee la recuperación) |
+| `$L inventory --pass timer` | Una pasada con memoria; en `shadow` apunta, en `on` avisa en el escritorio pasados 30 min |
+| `$L inventory --would` | A quién habrían avisado las pasadas en `shadow` |
+
+La línea `UNACCOUNTED` del vigilante y del final de turno todavía no se emite: llega con su fila en la tabla de señales
+cuando `watch.py` y `hook.py` llamen a la pasada.
 
 ### Guardia, después de la tanda final
 

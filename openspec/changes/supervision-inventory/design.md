@@ -206,13 +206,17 @@ time; no supervisor would have had more than one signal an hour; and no legitima
 
 Built: `steps.py` (a module added to D3: D4's step and product, for every reader), `sources/__init__.py`,
 `sources/sessions.py`, `rules.py`, `run.py` without memory, `output.py` and the command. Not built: the helpers and processes
-sources, `memory.py`, the limits of time of a pass, the calls from `watchdog.py`, `watch.py` and `hook.py`, `mode`, `--would`,
-`together` and coming back. The command works whatever `mode` says, because it only reads.
+sources, the calls from `watchdog.py`, `watch.py` and `hook.py`, and `together`. The command works whatever `mode` says,
+because it only reads.
+
+**Border.** Helpers and background processes are no rows of their own: the limits of background work (the change that bounds
+it) cover them, and a second detector would tell of the same thing twice. Here they are only a wait of their session, or its
+absence. `V-01` to `V-07`, `V-16`, `V-17` and `V-19` stay with that border.
 
 The rows (format 1), a contract with `recover-hung-supervisor`: `supervisor-lock inventory --hung --json` gives the supervisors
 in alarm for `quiet`, `no-product`, `approval`, `dead`, `vacant` or `no-watcher`; `--json --project DIR` gives every session of
 one project, each with `alarm`. Fields in `inventory/output.py`. A machine that cannot be read gives exit 1 and no output, so
-that nothing is taken for "nothing hung". `told` is empty until there is memory. A row that cannot be read is `unread`: it is in
+that nothing is taken for "nothing hung". `told` comes from the memory of the passes: empty while `mode` is `off` or `shadow`. A row that cannot be read is `unread`: it is in
 the listing and in `--project`, said on the error output, and not in `--hung`.
 
 Decided while building, where the text above did not say:
@@ -237,3 +241,32 @@ Decided while building, where the text above did not say:
 10. `--hung` runs often on a busy machine, so it opens only the records of the sessions that hold a supervision, and looks
     for waits and background commands only for a row that is in alarm without them, then judges again. On a real machine
     with 11 supervisions and 60 sessions: 0.7 s of user processor time, of which 0.4 s is loading the command.
+    With one row in alarm, on synthetic data at a load of 35 on 12 threads (user processor time of the whole command):
+    0.5 s with a turn of 300 orders, 2.3 s with one of 1500 orders of 2 kB (1.4 s for the same turn in time). It was 11 s
+    before three things: a command that names no test or build runner is not given to the classifier, the orders a turn
+    waits in are read from the turn and not from a second scan of the transcript, and the main thread is not scanned to
+    list the helpers. A turn of that size stays over the second.
+
+### D14. The pass and its memory
+
+`run.one_pass(maker='timer'|'watcher')`, also `supervisor-lock inventory --pass <maker>`, is one pass; `None` and nothing
+written when `mode` is `off` or another pass keeps the lock for 5 s. `run.notice(<supervisor app session>)` gives the
+`UNACCOUNTED` line due now, or `None`, and counts it as told. Both are for the calls of `watchdog.py`, `watch.py` and
+`hook.py`, which are not made yet, so nothing runs a pass by itself and the signal is not in the table of the skill.
+
+Decided while building:
+
+1. The file is D7's, without the grouped ones of `together`. Beside it `inventory.seen` tells a memory that is gone from one
+   that never was. `memory:lost` stays 240 min.
+2. Limits: `pass_budget_s` 20, `source_budget_s` 8 to list, `thing_budget_s` 2 for each thing (an alarm signal, so only in the
+   main thread; elsewhere the child process of the caller is the limit). What there was no time for keeps its row, and the
+   longest unread are looked at first the next time.
+3. A source that cannot list is a row `source:<name>`; a list of processes that cannot be read is `source:processes`, and
+   every other row stays, stale. A row that cannot be read keeps its dates and is `unread` at the second pass.
+4. An alarm keeps its first `since` while it lasts, whatever its reason becomes. The reasons without a deadline of their own
+   (`dead`, `vacant`, `unread`, `source`, `memory`, unknown) are told from the second pass and age from the first.
+5. Coming back: after more than `gap_min` without a complete pass, what was in time gets one quiet limit (`grace_until`).
+6. In `shadow` each row and party is written down once. In `off` and `shadow` `notice` gives nothing.
+7. The brief look of `--hung` is also the look of a pass: waits only for what is in alarm without them.
+8. Not built of D6: the repeats of the supervisor by new row are by row (a new one is due at once and takes the others of
+   that supervisor with it); `presence_min` and `backstop_min` change nothing yet, since no source reports them.
