@@ -52,6 +52,7 @@ class NeededAgainTest(refuted.RefuteBase):
         item_id = self.admitted(question='¿Qué teléfono va en la página?')
         plain = 'La web ya está terminada, pero falta el número al que llaman los clientes y solo lo sabes tú.\n\n¿Cuál ponemos?'
         self.assertIn('reword', self.dialog(item_id, plain))        # its text is the one of the item: that is written again first
+        self.seen('reword', item_id, '--question', plain)
         self.assertEqual(self.run_cli('reword', item_id, '--question', plain).returncode, 0)
         self.assertTrue(self.dialog(item_id, plain))                # and signed again
         self.assertEqual(self.sign(item_id).returncode, 0)

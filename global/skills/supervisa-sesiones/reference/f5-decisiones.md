@@ -64,19 +64,21 @@ ask-queue add --project "$PWD" --reason <motivo> --tried "<qué se probó, se le
 | `--reason` | Cuándo | Su prueba, además de `--tried` |
 |---|---|---|
 | `authorization` | Una regla o un control le reserva ese acto | `--rule <fichero> --says "<la frase>"`, o `--denied "<la negativa>"` |
-| `datum` | Solo él lo sabe | `--looked <ruta u orden>` por cada sitio donde se buscó, y una firma |
-| `asked` | Pidió que se le pregunte eso | `--words "<sus palabras>"`, y una firma |
+| `datum` | Solo él lo sabe | `--looked <ruta u orden>` por cada sitio donde se buscó |
+| `asked` | Pidió que se le pregunte eso | `--words "<sus palabras>"` |
 | `radical` | Elegir mal tiraría una parte grande del trabajo futuro | Los tres `--vote "radical: …"` del panel, unánimes, y `--cost` |
 | `undetermined` | Seguir podría hacer daño y nadie ha podido determinarlo | `--sources`, cada `--option` y cada `--vote` del panel |
 | `cost` | Despertar sesiones caras | `--batch <lote de resume-approval>`; lo apunta esa pieza |
 
 - Si falta algo, la orden dice qué campo: se completa en ese turno. Si no hay motivo que poner, no era una pregunta: se decide.
-- **La firma.** Un `datum` o un `asked` no se puede probar del todo, así que lo lee otro: tú, si no lo preguntaste tú; sin
+- **La firma.** Toda pregunta la lee otro antes que él (menos la tanda de `resume-approval`): tú, si no lo preguntaste tú; sin
   supervisora despierta, un subagente distinto. `ask-queue sign <id>` enseña la entrada y el único criterio: se le pregunta solo si
   ni la IA ni sus subagentes pueden determinar si es seguro seguir; el miedo a hacerlo mal no es motivo. Si se cumple,
   `--why "…"` (y `--not-enough "…"` si hay una opción recomendada); si no, se decide. Sin firma no se le enseña.
-- **El diálogo lleva el texto de la entrada, letra por letra**, y su línea «Mientras tanto». Para decirlo más claro,
-  `ask-queue reword <id> --question "…"`, que pide otra firma.
+- **El diálogo lleva el texto y las opciones de la entrada, letra por letra**, y su línea «Mientras tanto». Además solo caben su valor
+  por defecto y «Preguntarme más tarde», que vuelve a salir a los 60 minutos. Cada `--option` se escribe como él la va a ver
+  («etiqueta: descripción»). Para cambiarlo, `ask-queue reword <id> --question "…" --option "…"`, que pide otra firma.
+- **Su respuesta es la que consta como suya** en una conversación, la más reciente. Lo que apuntes y no conste queda como «reported».
 - **Si no contesta**, se aplica el valor por defecto, que nunca es seguir ni aceptar: quien pueda hacer eso lo decide.
 - `--blocks` nombra solo la pieza que no puede dar su paso siguiente, o «nada». Si él ordenó esa pieza, añade
   `--order "<sus palabras>"`.

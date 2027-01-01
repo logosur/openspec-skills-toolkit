@@ -32,7 +32,8 @@ def _change(change):
         fcntl.flock(lock, fcntl.LOCK_EX)
         now = time.time()
         kept = util.read_json(path, [])
-        kept = [t for t in kept if isinstance(t, dict) and now - t.get('at', 0) < TICKET_S] if isinstance(kept, list) else []
+        kept = [t for t in kept if isinstance(t, dict) and isinstance(t.get('at'), (int, float)) and now - t['at'] < TICKET_S] \
+            if isinstance(kept, list) else []
         result = change(kept)
         util.write_json_atomic(path, kept[-KEEP:])
         os.chmod(path, 0o600)
@@ -52,26 +53,28 @@ def note(payload):
 
 
 def _words(text):
-    return re.sub(r'[\W_]+', ' ', str(text or '').casefold()).strip()
+    return re.sub(r'(?:\\n|[\W_])+', ' ', str(text or '').casefold()).strip()
 
 
-def askers(session, question):
-    """[{session, agent}] of who may be adding this question from this session: those whose command has its text, or else all
-    that added one lately; with no command seen, somebody of the session and it is not known who (agent None)."""
+def askers(session, *texts):
+    """[{session, agent}] of who may be adding this question from this session: those whose command has its texts. With no such
+    command seen, somebody of the session and it is not known who (agent None), and then nobody signs it."""
     try:
         seen = [t for t in _change(list) if t.get('session') == session and {'add', 'reword'} & set(t.get('verbs') or [])]
     except OSError:
         seen = []
-    own = [t for t in seen if _words(question) in (t.get('said') or '')] or seen
+    own = [t for t in seen if all(_words(one) in (t.get('said') or '') for one in texts)]
     return [{'session': session, 'agent': one} for one in sorted({t.get('agent') or '' for t in own})] \
         or [{'session': session, 'agent': None}]
 
 
-def taken(session, item_id):
-    """The agent of this session that the hook saw signing this item ('' for the session itself), or None: nobody, or several
-    at once. A ticket is used once, also when what it asks for is refused."""
+def taken(session, item_id, *said):
+    """The agent of this session that the hook saw signing this item with these words ('' for the session itself), or None:
+    nobody, or several at once. Who only read it, without the words of a signature, left no ticket for one. A ticket is used once,
+    also when what it asks for is refused."""
     def take(tickets):
-        mine = [t for t in tickets if t.get('session') == session and 'sign' in t.get('verbs', ()) and item_id in t.get('ids', ())]
+        mine = [t for t in tickets if t.get('session') == session and 'sign' in t.get('verbs', ()) and item_id in t.get('ids', ())
+                and all(_words(one) in (t.get('said') or '') for one in said if one)]
         for ticket in mine:
             ticket['ids'] = [one for one in ticket['ids'] if one != item_id]
         found = {t.get('agent') or '' for t in mine}

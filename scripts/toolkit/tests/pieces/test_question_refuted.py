@@ -77,6 +77,7 @@ class NeededTest(RefuteBase):
         self.says(*self.answered(first, 'sí', 300))
         done = self.put(*self.authorization(), question=second)
         self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.sign(done.stdout.strip()).returncode, 0)
         told = self.dialog(done.stdout.strip(), second)
         self.assertNotIn('aplica esa respuesta', told)      # «sí» to 12 dollars, applied to 95
         self.assertEqual(told, '')
@@ -143,7 +144,7 @@ class NeededTest(RefuteBase):
         for question in ('La versión está en la cola de revisión y el despliegue espera. ¿Autorizas 30 dólares por la revisión prioritaria?',
                          'The release build sits in the review queue. Do you authorize 30 dollars for the priority review?'):
             with self.subTest(question=question):
-                self.assertTrue(self.reaches_him(question, *self.authorization()))
+                self.assertTrue(self.reaches_him(question, *self.authorization(), signed=True))
 
     def test_a_default_that_does_nothing_is_no_confirmation(self):
         for default in ('Confirmar solo con su firma: mientras, no enviar nada', 'Está bien esperar: no publicar'):
@@ -180,6 +181,7 @@ class NeedlessTest(RefuteBase):
         batch = 'q20270101000000-ffffff'
         self.batch(batch, ['local_a'])
         item_id = self.put('--reason', 'cost', '--batch', batch, question='Wake them?', default='Not done').stdout.strip()
+        self.assertEqual(self.sign(item_id).returncode, 0)          # an agent wrote this one, and not resume-approval
         self.assertEqual(self.dialog(item_id, 'Wake them?'), '')
         self.assertTrue(self.dialog(item_id, 'Wake them?', '¿Qué color te gusta más?', '¿Sigo con la segunda parte?'))
 

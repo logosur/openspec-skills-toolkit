@@ -277,7 +277,20 @@ def reason_denial(payload, session):
         return ''
     ask_gate_log(session, f'deny-{code}', payload.get('tool_name'), f'{asked(payload)}: {wrong}')
     role, lock = session_roles.session_role(session, payload.get('cwd'))
-    return deny.deny_reason(code, wrong, payload.get('tool_name') == WRAP_UP_TOOL, lock if role == 'supervised' else None)
+    if code == 'unsigned' and role != 'owner':
+        lock = root_that_signs(payload.get('cwd'))      # it signs, whoever asks: its questions session is not «supervised»
+    elif role != 'supervised':
+        lock = None
+    return deny.deny_reason(code, wrong, payload.get('tool_name') == WRAP_UP_TOOL, lock)
+
+
+def root_that_signs(directory):
+    """The live lock of the root that signs the questions of the project of a folder, or None."""
+    try:
+        from . import signing
+        return signing.root_of(providers.ask_queue_module().project_root(directory))[0]
+    except (Exception, SystemExit):
+        return None
 
 
 def denied_questions(since):
@@ -300,7 +313,7 @@ def denied_questions(since):
     return found
 
 
-REASON_DENIALS = tuple('deny-' + code for code in ('unnamed', 'unadmitted', 'unsigned', 'unlike', 'card-repeated', 'recommended',
+REASON_DENIALS = tuple('deny-' + code for code in ('unnamed', 'unadmitted', 'unsigned', 'options', 'unlike', 'card-repeated', 'recommended',
                                                        'queue-order', 'error'))
 
 

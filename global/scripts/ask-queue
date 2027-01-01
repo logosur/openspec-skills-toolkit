@@ -664,9 +664,9 @@ def batch_state(items, now=None):
     asked = [i.get('asked_ts') or (i.get('asked_lost_ts') if i.get('put_off_ts') else None) for i in items
              if not i.get('radical') and not i.get('resume')]
     stamps = [(parse_ts(stamp), stamp) for stamp in asked]
-    stamps = [s for s in stamps if s[0] is not None]
-    last = max(stamps, default=None, key=lambda s: s[0])
     current = datetime.now(timezone.utc) if now is None else datetime.fromtimestamp(now, timezone.utc)
+    stamps = [s for s in stamps if s[0] is not None and s[0] <= current + timedelta(minutes=1)]     # a clock that was ahead
+    last = max(stamps, default=None, key=lambda s: s[0])
     opens = last[0] + timedelta(hours=due_hours('ask_partial_batch_window_h')) if last else None
     window_open = opens is None or current >= opens
     allowed = bool(due) and (window_open or any(i['due_reason'] == 'order' for i in due))
@@ -833,7 +833,7 @@ def admit(item, args):
         return []
     if not lacks:
         item['admitted'] = item['reason']
-        if item.get('order') and item['reason'] in interruptions.SIGNED and proves_order(item, args):
+        if item.get('order') and proves_order(item, args):
             item['order_proved'] = True
         if item.get('rule'):
             item['rule_proved'] = dict(item['rule'])    # it was read now: the folder it is in may be a worktree that is retired
@@ -877,6 +877,9 @@ def sign_help(item):
         root = supervisor_part('signing').root_of(item.get('project'), item_subproject(item))[0]
     except Exception:       # the state of the locks cannot be read
         root = None
+    if {'agent': None} in [{'agent': one.get('agent')} for one in item.get('asked_by') or [] if isinstance(one, dict)]:
+        return ('And nobody can sign it: no control saw who added it. Run that `ask-queue add` again in a command of its own, with the '
+                'text of the question written in it, not in a variable or a file')
     return (f'The root of the project («{root.get("title") or root.get("session_id")}») sees it in its next round, and signs it or '
             'decides it' if root else f'Launch a subagent that reads it and signs it or decides it: ask-queue sign {item["id"]}')
 
@@ -884,6 +887,19 @@ def sign_help(item):
 def is_shown(item):
     """True for an item that a dialog may show: admitted, and signed when nothing proves its reason."""
     return is_admitted(item) and not supervisor_part('interruptions').unsigned(item)
+
+
+def who_read(item):
+    """Who signed an item, and why, in a few words: every list that shows it says so."""
+    if supervisor_part('interruptions').one_reader(item):
+        return 'without a second reader: nobody signed it, and it blocks an order of his'
+    signed = item.get('signed') or {}
+    return f'signed by {signed.get("agent") or signed.get("session")}: {signed.get("why")}' if signed else ''
+
+
+def shell_breaks(text):
+    """A text whose line breaks a shell left as two characters."""
+    return text.replace('\\n', '\n') if '\n' not in text else text
 
 
 def why_not_admitted(item):
@@ -948,6 +964,7 @@ def refuse_nothing(args, item_id=None):
 
 
 def store_item(args):
+    args.question = shell_breaks(args.question)
     root = project_root(args.project)
     path = queue_path(root)
     fields = {'question': args.question, 'default': args.default, 'why': args.why, 'blocks': args.blocks, **reason_fields(args)}
@@ -991,6 +1008,8 @@ def store_item(args):
                     print(f'ask-queue: he already answered it in {now["recovered_from"]}: «{now["answer"]}»', file=sys.stderr)
                     return 0
                 changed, lacks, refused = dict(now, **changes), [], []
+                if 'question' in changes:
+                    changed['former_texts'] = [*(now.get('former_texts') or []), {'question': now.get('question'), 'until': now_iso()}]
                 if asked_by and any(k in changes for k in JUDGED):
                     changed['asked_by'] = [*(existing.get('asked_by') or []),
                                            *(one for one in asked_by if one not in (existing.get('asked_by') or []))]
@@ -1071,6 +1090,10 @@ def cmd_list(args):
             print(f'    reason: {i.get("reason") or "none"}{"" if is_admitted(i) else " (not admitted: no dialog may show it)"}')
         if unread(i):
             print(f'    asked in a session that is gone, and it is not known whether he answered: {unread(i)}')
+        if i.get('options'):
+            print(f'    options: {" / ".join(i["options"])}')
+        if i.get('signed'):
+            print(f'    {who_read(i)}')
         if i.get('cost'):
             print(f'    cost: {i["cost"]}')
         if i.get('answer'):
@@ -1101,8 +1124,11 @@ def list_due(paths, as_json, subproject=None):
         print(f'{i["id"]}  due:{i["due_reason"]}  {i["age_h"]:g} h  {os.path.basename(i.get("project", ""))}  '
               f'{mark}{i.get("question")}')
         print(f'    default: {i.get("default")}  |  why: {i.get("why")}  |  blocks: {i.get("blocks")}')
+        if i.get('options'):
+            print(f'    options: {" / ".join(i["options"])}')
         if i.get('order'):
             print(f'    order: {i["order"]}')
+        print(f'    {who_read(i)}')
         if proof_to_check(i):
             print(f'    its proof is old: check it, then ask-queue recheck {i["id"]} --tried … (without it no dialog opens)')
     for root, state in states:
@@ -1403,7 +1429,7 @@ def cmd_sign(args):
               f'Decidirla: {interruptions.RECORD}, y ask-queue close {args.id} --note "<la decisión>"')
         return 0
     session = origin_from_env()[0]
-    agent, wrong = signing.taken(session, args.id) if session else None, ''
+    agent, wrong = signing.taken(session, args.id, args.why, args.not_enough, args.not_answer) if session else None, ''
     refused = args.not_answer and not said_by_him(found, args.not_answer)
     marked = [o for o in found.get('options') or [] if interruptions.RECOMMENDED.search(str(o))]
     if found.get('status') not in UNANSWERED and not (args.not_answer and found.get('status') == 'answered'):
@@ -1411,8 +1437,8 @@ def cmd_sign(args):
     elif not is_admitted(found):
         wrong = 'no tiene un motivo admitido: la firma no lo sustituye'
     elif agent is None:
-        wrong = ('ningún control vio quién la firma: escribe la orden tal cual, con el id en ella, en una llamada propia, y sin otra igual a '
-                 'la vez')
+        wrong = ('ningún control vio quién la firma. Escribe la orden entera en una llamada propia, sin variables ni guiones: '
+                 f'`~/.claude/scripts/ask-queue sign {args.id} --why "<tus palabras>"`')
     elif refused:
         wrong = 'esas palabras no son su respuesta a esta pregunta'
     elif args.not_answer and was_chosen(found, args.not_answer):
@@ -1471,7 +1497,7 @@ def said_by_him(item, text):
 
 def cmd_reword(args):
     """Say the question of an item in other words: the same controls, its former text kept, and another signature."""
-    told, text = '', args.question.strip()
+    told, text, options = '', shell_breaks(args.question or '').strip(), args.option
 
     def change(item):
         nonlocal told
@@ -1479,18 +1505,22 @@ def cmd_reword(args):
             told = f'is already {item.get("status")}'
         elif item.get('resume'):
             told = 'is a batch of resumes: its text is written by resume-approval'
-        elif not text:
-            told = 'needs a text'
-        elif supervisor_part('interruptions').same_text(text, item.get('question')):
+        elif not text and not options:
+            told = 'needs a text or its options'
+        elif supervisor_part('interruptions').same_text(text or item.get('question'), item.get('question')) \
+                and options in (None, item.get('options')):
             told = 'already says that'
         elif item.get('reason') != 'asked' and supervisor_part('interruptions').asks_queue_order(text):
             told = 'would ask which work of a queue goes first: ' + supervisor_part('interruptions').REFUSED['queue-order']
         if told:
             return False
-        item['former_texts'] = [*(item.get('former_texts') or []), {'question': item.get('question'), 'until': now_iso()}]
-        item['question'] = text
+        if text:
+            item['former_texts'] = [*(item.get('former_texts') or []), {'question': item.get('question'), 'until': now_iso()}]
+            item['question'] = text
+        if options:
+            item['options'] = options
         item.pop('signed', None)
-        by = supervisor_part('signing').askers(origin_from_env()[0] or '', text)
+        by = supervisor_part('signing').askers(origin_from_env()[0] or '', *filter(None, [text, *(options or [])]))
         item['asked_by'] = [*(item.get('asked_by') or []), *(one for one in by if one not in (item.get('asked_by') or []))]
         return True
 
@@ -1634,7 +1664,8 @@ def build_parser():
     p.set_defaults(func=cmd_sign)
     p = sub.add_parser('reword', help='say the question of an item in other words; it needs another signature')
     p.add_argument('id')
-    p.add_argument('--question', required=True)
+    p.add_argument('--question', help='the new text')
+    p.add_argument('--option', action='append', help='its options from now on, each as its dialog shows it; repeat it')
     p.set_defaults(func=cmd_reword)
     p = sub.add_parser('recheck', help='the proof of an item was checked again and still holds')
     p.add_argument('id')

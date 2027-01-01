@@ -513,9 +513,12 @@ class PathsTest(CommandBase):
 class RejectedTest(CommandBase):
     """H49: after two deliveries he rejected, the third is shown to him before more changes."""
 
+    minute = None       # of the first message: the same words with the same second are the same message, whatever the clock does
+
     def rejected(self, made, words, code=0, second=0):
+        self.minute = self.minute or time.strftime('%Y-%m-%dT%H:%M:', time.gmtime())
         row = {'type': 'user', 'origin': {'kind': 'human'},
-               'timestamp': time.strftime('%Y-%m-%dT%H:%M:', time.gmtime()) + f'{second:02d}.999Z',
+               'timestamp': self.minute + f'{second:02d}.999Z',
                'message': {'role': 'user', 'content': words}}
         folder = os.path.join(self.home, 'projects', 'demo')
         os.makedirs(folder, exist_ok=True)

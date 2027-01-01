@@ -68,9 +68,13 @@ def deny_reason(code, wrong, card=False, lock=None):
     if code == 'queue-order':
         return _deny(f'Deja el trabajo en su sitio y sigue con lo demás: esta pregunta {wrong}.')
     if code == 'unsigned':
-        return _deny(f'Sigue con lo que no dependa de ella: nada prueba por sí solo que esta pregunta le toque a él, y la tiene que firmar '
-                     f'otro agente ({wrong}). {"La firma la supervisora, que ya la ve en su ronda" if lock else "Lanza un subagente que lea la entrada entera y la firme o la decida"}: '
+        return _deny(f'Sigue con lo que no dependa de ella: quien pregunta no decide solo que esta pregunta le toca a él, y la tiene que '
+                     f'firmar otro agente ({wrong}). {"La firma la supervisora, que ya la ve en su ronda" if lock else "Lanza un subagente que lea la entrada entera y la firme o la decida"}: '
                      f'`~/.claude/scripts/ask-queue sign <id>` le enseña la entrada y el criterio. Firmada, el mismo diálogo se abre.')
+    if code == 'options':
+        return _deny(f'Repite el diálogo con las opciones firmadas, tal cual, y como mucho su valor por defecto y «{interruptions.LATER}»: '
+                     f'{wrong}. Deja vacía la `description` que no esté en la firma. Para cambiarlas, antes `~/.claude/scripts/ask-queue '
+                     'reword <id> --option "…" --option "…"`, que pide otra firma.')
     if code == 'unlike':
         return _deny(f'Repite el diálogo con el texto de la entrada, letra por letra, y su línea «Mientras tanto: …»: {wrong}. Si ese texto '
                      'no se entiende sin haber seguido la sesión, escríbelo antes de nuevo con `~/.claude/scripts/ask-queue reword <id> '

@@ -116,7 +116,10 @@ autorizado.
 ~/.claude/scripts/supervisor-lock mission done <id>
 ```
 
-- Sale con `6` y dice qué falta: lo haces y repites.
+- Sale con `6` y dice qué falta: lo haces y repites. Commits tuyos que no van a la rama principal: `--discarded "<por qué>"`. Rama
+  ya borrada: `--commit <sha de la principal que la contiene>`.
+- **Las pruebas y el despliegue los firma otro**, nunca quien lleva el cometido: `mission sign <id> proofs deployment`.
+- **Apartarlo un rato** (como mucho un día): `mission park <id> --why "…" --minutes N`.
 - **Solo queda algo de otro** (la revisión de una tienda, un límite duro que ya está en la cola, una publicación que junta
   varios cometidos): `mission done <id> --remaining "<qué>" "<quién>"`. Lo que puedas hacer tú no es de otro, y se rechaza.
 - Tu último mensaje dice, en pocas líneas: qué quedó hecho, cómo se comprobó, qué decidiste y qué falta y de quién.
