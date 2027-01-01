@@ -200,7 +200,7 @@ with one warning and leaves only `main`. Subprojects do not nest, do not span re
 session by themselves, and the heavy-job slots are untouched. Removing a declaration first requires closing and releasing
 its supervisors.
 `examples/override-full/` has a synthetic `demo-repo` example, and the operating detail is in the `supervisa-sesiones`
-skill's `reference/subproyectos.md`.
+skill's `reference/arranque.md`.
 
 **Contracts.** A piece the override replaces must behave like the one it replaces (Liskov).
 `global/contracts/<piece>.yaml` lists probes (input, expected exit code and output); `install` runs
@@ -477,7 +477,7 @@ Runs phases **one after another** (never in parallel) for an existing change und
 | State | `openspec/changes/<slug>/RUN-LOOP.md` — written after every phase, so the loop resumes after a compaction, a new session or a `/loop` tick |
 | Paced mode | `/loop /run-spec <slug>` runs one phase per tick (`ScheduleWakeup` in Claude Code, monitored-shell sentinel in Cursor) |
 | Git | One authorized mutation: commit + `git push -u origin <current-branch>`. Never a merge, rebase, tag, force-push or another branch, and nothing at all on the production branch |
-| Deploy (pre-production) | **No dialog.** A project's "deploy to production" is, by the developer's standing order (the developer's global rules or the project's docs, never this toolkit), a deploy to pre-production, and that order is the approval. A supervised session (a supervisor owns the deploy), an excluded project, a project no standing order covers, or `--no-deploy` ends at `READY TO DEPLOY` |
+| Deploy (pre-production) | **No dialog.** A project's "deploy to production" is, by the developer's standing order (the developer's global rules or the project's docs, never this toolkit), a deploy to pre-production, and that order is the approval. In a supervised project, whoever carries the mission of the change deploys it. Another session's change, an excluded project, a project no standing order covers, or `--no-deploy` ends at `READY TO DEPLOY` |
 | Verdict | Last line, always: `Run-spec verdict: DEPLOYED (pre-production) \| READY TO DEPLOY \| BLOCKED (<reason>) \| NO PROGRESS` |
 
 When it deploys, the deploy is **delegated** to the consuming project's `/deploy` command with its own safeguards (backup, dry run, verification from outside). A project without a deploy command ends at `READY TO DEPLOY (no deploy command)`, and a failed deploy is reverted and ends at `BLOCKED (deploy failed, reverted)` — the loop never improvises an FTP sync, an SSH release or a CI dispatch. See `.cursor/commands/run-spec.md` (Cursor) / `.claude/commands/run-spec.md` (Claude Code).

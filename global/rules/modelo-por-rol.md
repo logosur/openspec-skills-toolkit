@@ -6,7 +6,8 @@ proyecto.
 
 | Rol | Qué hace | Modelo | Esfuerzo |
 |-----|----------|--------|----------|
-| Supervisor | Censo, turnos, decisiones e integración autorizada | El que eligió quien la abrió | Alto |
+| Supervisor | La raíz: audita, ordena, reparte y cierra; no escribe código, no integra y no despliega | El que eligió quien la abrió | Alto |
+| Encargado de un cometido | Lleva un cambio entero: spec, implementación, integración y, donde está autorizado, despliegue | El de la pieza, según las líneas de abajo | Medio o alto |
 | Orquestador | Reparte una spec en micro-tareas; no escribe código | El de la supervisora; más barato si el reparto es simple | Alto |
 | Implementador | Escribe código en micro-tareas, cada una con su comprobación | Más barato; más capaz para una pieza compleja | Medio o alto |
 | Panel | Tres agentes de solo lectura que votan (cinco como máximo al elegir proyectos base) | Más capaz | Alto |

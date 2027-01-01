@@ -1,6 +1,6 @@
-# supervisa-sesiones: modo reserva (el plan se agota)
+# Modo reserva: el plan se agota
 
-> Referencia del núcleo (`../SKILL.md`). Cuando el plan está a punto de agotarse, el trabajo nuevo pasa al proveedor de
+> La lee la raíz al recibir una señal `FALLBACK…`. Cuando el plan está a punto de agotarse, el trabajo nuevo pasa al proveedor de
 > reserva: un endpoint de modelo que la máquina tiene configurado en el módulo `provider-fallback`. Sin el módulo
 > instalado (`fallback-mode status` no responde) no hay modo reserva y esta página no se aplica.
 
@@ -42,7 +42,7 @@ En cada turno: rearmar el vigilante y terminar.
    fallback-mode run add --cwd <worktree> --brief-file <brief> --check '<orden de comprobación>' --label <etiqueta>
    ```
 
-   Cómo empaquetar el trabajo delegado: `~/.claude/rules/orquestacion-de-subagentes.md`; no se repite aquí.
+   Cómo empaquetarlo: `~/.claude/rules/orquestacion-de-subagentes.md`.
 3. **Las sesiones hijas ocupadas se dejan en paz** hasta que termine su operación: con merge, rebase o cherry-pick en
    curso, o un deploy con su cerrojo, terminan primero la operación y sus salvaguardas (copia, comprobación desde
    fuera y rollback si falla). Nada se corta a medias.
@@ -148,9 +148,11 @@ las sesiones del plan y se reencola solo si hay otro episodio.
   dueño haya aprobado ese fichero exacto y sin que editar la lista de la máquina pueda deshacerlo) lo declara o porque
   figura en `plan_projects` (lista de la máquina en la configuración del módulo, nombres o rutas)— ignora el episodio:
   ni `FALLBACK` ni retención de avisos, despertares o nudges, y todo lo de abajo no se le aplica. `fallback-mode status`
-  y `doctor` dicen de dónde sale cada uno. Existe para que el propio toolkit (o cualquier proyecto aprobado así) se
-  pueda arreglar y mejorar mientras la máquina espera al plan.
+  y `doctor` dicen de dónde sale cada uno.
 
+- **Integra tú misma lo revisado.** Aquí no hay encargado en el plan que lo haga, así que durante el episodio, en un proyecto
+  sujeto a él, la integración de una cuarentena es tuya y la puerta de la raíz solo la cuenta. Nada más cambia: ni el
+  contenido del producto ni un despliegue sin autorización escrita.
 - **Decide con los documentos** (reglas del proyecto, `Decisiones.md`, memorias) y anota cada decisión con su fuente.
   Lo que no zanjan, con la opción más reversible, anotada para el panel.
 - **No usa** subagentes, sesiones nuevas ni mensajes a otras sesiones, salvo la revisión marcada de arriba.
@@ -177,4 +179,3 @@ las sesiones del plan y se reencola solo si hay otro episodio.
   `head_before` a `quarantine_ref`, con las opciones de arriba) y los ficheros que toca, no otra vez todo el cambio.
 - **Tests:** solo los ficheros de test que toca el cambio o selecciones con `-k`. Nunca toda la suite dentro de una
   ejecución de reserva.
-- **Por qué:** cada petición reenvía toda la conversación, así que el coste lo domina el contexto y no la salida.

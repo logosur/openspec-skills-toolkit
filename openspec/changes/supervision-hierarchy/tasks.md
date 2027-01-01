@@ -52,11 +52,11 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [ ] 4.2 `mission_watch.py`: findings, one finding with the open changes without a mission, also while others work, callers that could not be read, the two steps with `carriers.state`, what is left out, with a fixed clock (H7, H8, H16, H20, H39, H42, H44)
 - [ ] 4.3 The end of a turn: the root held once for each set printed, his line after three ignored rounds with what the root failed to do, whoever ended can rest, the free line of the round; a broken store holds nothing (H7, H16, H17, H24)
 ## 5. Text — today
-- [ ] 5.1 `SKILL.md`, `raiz.md` and `cometido.md` (H23, I1)
-- [ ] 5.2 The other references without isolation nor permanence, and the six files deleted, in the commit that 7.7 joins (H15, H18, H23)
-- [ ] 5.3 `lint.py`: sizes, what each role reads, forbidden statements, dead links (H23)
-- [ ] 5.4 `run-spec`, `multiagente`, and the rows of «Texts that push towards asking» that are commands or skills; parity between `.claude` and `.cursor`
-- [ ] 5.5 The rules of the repository: unattended work, what the supervisor decides, deployment and hard limits, model of each role (I1, `unattended-questions`)
+- [x] 5.1 `SKILL.md`, `raiz.md` and `cometido.md` (H23, I1)
+- [x] 5.2 The other references without isolation nor permanence, and the six files deleted, in the commit that 7.7 joins (H15, H18, H23)
+- [x] 5.3 `lint.py`: sizes, what each role reads, forbidden statements, dead links (H23)
+- [x] 5.4 `run-spec`, `multiagente`, and the rows of «Texts that push towards asking» that are commands or skills; parity between `.claude` and `.cursor`
+- [x] 5.5 The rules of the repository: unattended work, what the supervisor decides, deployment and hard limits, model of each role (I1, `unattended-questions`)
 ## 6. Who is who — today
 - [ ] 6.1 `kinds.py`; `closing`, `session_roles` and `usage_role` call it, with their present tests unchanged; `gone`, by the app id and by the CLI id (H3, I16)
 - [ ] 6.2 The whole project for the root in the census, `closable` and `backlog`; the same output as today in a project without scopes (H5, `subproject-membership`)

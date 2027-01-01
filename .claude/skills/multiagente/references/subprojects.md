@@ -1,7 +1,7 @@
-A repository can have several supervisors when the machine's private supervision override declares subprojects for it (`supervisor-lock project --json` then shows a `subproject`). If the project declares no subprojects, skip this section: there is one supervisor per repository, as before.
+Detail of «Supervision and subprojects». It applies only when the machine's private supervision override declares subprojects for the repository (`supervisor-lock project --json` then shows a `subproject`).
 
-- Before acquiring or reporting a supervisor lock, resolve the scope: the explicit `--subproject <id|main>` you were given, otherwise the scope of your own session and directory (`supervisor-lock project --session <id> --json`). The main agent never defaults to `main` just because it was opened at the repository root.
-- Take the lock for that scope: `supervisor-lock acquire --session <id> --subproject <id>`. Scopes coexist, but a second live supervisor for the same scope is refused (`HELD`, exit 3): that session does not supervise the subproject.
-- For every session you open whose inferred scope (directory, then branch prefix) is not already the right one, run `supervisor-lock assign --session <id> --subproject <id>` once it exists. Question and closing sessions are assigned by registering them with `beat --mailbox` or `--closer`. An assignment is deliberate and is never rewritten automatically.
-- Census, backlog, parks, questions and watchers are scoped. Integration and deployment stay shared per repository: run authorized integration commands through `supervisor-lock integrate --session <id> -- <command>`, which serializes them and grants no permission.
-- The detail is in `reference/subproyectos.md` of the `supervisa-sesiones` skill, when it is installed.
+- A subproject is a set of paths, with the branches and changes that belong to it. It says who writes where. It has a supervisor of its own only while an open mission names one; when that mission ends, the scope goes back to the root supervisor with nothing else to do.
+- Taking a lock: resolve the scope first and use `supervisor-lock acquire --session <id> --subproject <id>`. A second live supervisor for the same scope is refused (`HELD`, exit 3): that session goes on as a supervised session.
+- Census, backlog, parks and questions can be read per scope. The root supervisor sees them all, and a scope hides nothing from it.
+- Integration and deployment are shared by the repository and serialized by `supervisor-lock integrate`.
+- More in `reference/arranque.md` of the `supervisa-sesiones` skill, when it is installed.

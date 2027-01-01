@@ -15,9 +15,9 @@ On the **first line**, parse the target as the **first token after** `sumario-sp
 
 **Caso B — sin argumento:** identificar qué specs/changes aparecen mencionados en la ventana de chat actual (rutas `openspec/changes/<slug>/...`, `openspec/specs/<capability>/...`, o nombres de slug/capability citados en el texto de la conversación — no en todo el repo, solo en lo que se ha hablado en esta conversación).
 
-- **Ninguna spec detectada:** ejecutar `openspec list --json` y `openspec list --specs --json`, y preguntar al desarrollador cuál quiere resumir (AskUserQuestion, opciones = changes/specs más recientes). No adivinar.
+- **Ninguna spec detectada:** ejecutar `openspec list --json` y resumir el change en el que se ha trabajado más recientemente (si no hay ninguno activo, la spec canónica modificada más recientemente). La primera línea dice cuál es y por qué, y que con el nombre detrás del comando se resume otro. No se pregunta.
 - **Exactamente una spec/change detectada:** usarla directamente, sin preguntar. Ir al paso 2.
-- **Varias specs/changes detectadas en la misma conversación:** abrir un diálogo con AskUserQuestion listando cada una como opción individual **más una opción "Todas"** para resumir todas en la misma respuesta. Esperar la respuesta del desarrollador antes de continuar.
+- **Varias specs/changes detectadas en la misma conversación:** resumir la última en la que se ha trabajado, decir cuál es y nombrar las demás en una línea. Si pidió «todas», todas (paso 4). No se pregunta.
 
 ## 2. Leer el contenido fuente (nunca inventar)
 
@@ -35,7 +35,7 @@ Para una **spec canónica** (`openspec/specs/<capability>/`):
 openspec show "<capability>" --type spec --json
 ```
 
-Si el nombre es ambiguo entre change y spec, usar `--type change` o `--type spec` explícitamente, o preguntar.
+Si el nombre es ambiguo entre change y spec, usar `--type change` (el trabajo vivo) y decirlo.
 
 ## 3. Redactar el sumario en lenguaje natural
 
@@ -49,10 +49,10 @@ Reglas de redacción (obligatorias):
 
 ## 4. Si se resumen varias specs/changes ("Todas")
 
-Un sumario por cada una, cada uno con su propio encabezado (`### <nombre>`), en el mismo orden en que se detectaron o se listaron en el diálogo. No fusionar el contenido de specs distintas en un único párrafo.
+Un sumario por cada una, cada uno con su propio encabezado (`### <nombre>`), en el mismo orden en que se detectaron. No fusionar el contenido de specs distintas en un único párrafo.
 
 ## 5. Prohibido
 
 - Inventar funcionalidad, estado o alcance que no esté respaldado por `proposal.md`, `design.md`, `spec.md` o `openspec status`.
 - Pegar el YAML/Gherkin crudo como sustituto del resumen.
-- Preguntar cuando solo hay una spec candidata (ni en el argumento explícito ni cuando la detección en el chat arroja un único resultado).
+- Preguntar cuál resumir: se elige, se dice cuál y él nombra otra si quiere.

@@ -19,14 +19,13 @@ This is not the flow of a feature and does not leave a change ready to apply: it
 
 **Steps**
 
-1. **If no input provided, ask what they want to build**
+1. **Work out what to build**
 
-   Use the **AskUserQuestion tool** (open-ended, no preset options) to ask:
-   > "What change do you want to work on? Describe what you want to build or fix."
+   Take it from the input. With none, take it from this conversation or the brief, and say what you understood in one line. If nothing anywhere says what to build, report that and stop: there is no change to propose and nothing to ask in a dialog.
 
-   From their description, derive a kebab-case name (e.g., "add user authentication" → `add-user-auth`).
+   From the description, derive a kebab-case name (e.g., "add user authentication" → `add-user-auth`).
 
-   **IMPORTANT**: Do NOT proceed without understanding what the user wants to build.
+   **IMPORTANT**: Do NOT invent a feature nobody asked for.
 
 2. **Create the change directory**
    ```bash
@@ -70,8 +69,10 @@ This is not the flow of a feature and does not leave a change ready to apply: it
       - Check if every artifact ID in `applyRequires` has `status: "done"` in the artifacts array
       - Stop when all `applyRequires` artifacts are done
 
-   c. **If an artifact requires user input** (unclear context):
-      - Use **AskUserQuestion tool** to clarify
+   c. **If the context is unclear**:
+      - Settle it with the rules and documents of the project; if they say nothing, take the reversible option you would recommend
+      - Write it in `design.md` as a decision: what, why and how it is undone
+      - A legal, tax, identity or contact datum that is missing stays as a visible gap; never invent it
       - Then continue with creation
 
 5. **Show final status**
@@ -101,6 +102,6 @@ After completing all artifacts, summarize:
 - Before the design, classify the pieces of the request and search for the common ones as `docs/openspec/reuse.md` says, without being asked
 - Create ALL artifacts needed for implementation (as defined by schema's `apply.requires`)
 - Always read dependency artifacts before creating a new one
-- If context is critically unclear, ask the user - but prefer making reasonable decisions to keep momentum
-- If a change with that name already exists, ask if user wants to continue it or create a new one
+- Do not ask the user to settle a doubt: decide, record it in `design.md` and keep going
+- If a change with that name already exists and is about the same thing, continue it; if it is about something else, use another name. Say which
 - Verify each artifact file exists after writing before proceeding to next

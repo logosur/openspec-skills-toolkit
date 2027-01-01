@@ -127,11 +127,56 @@ SKILL_CORE_MAX_CHARS = 17500      # the body, without the frontmatter
 SKILL_FILE_MAX_BYTES = 20000      # the whole file: the strictest reading of «the first 20,000»
 SKILL_ANCHORS = settings.SKILL_ANCHORS   # what the core must keep within the part a compaction keeps
 SKILL_STALE = (
-    (r'TANDA FINAL`? y libera el cerrojo', 'tras la tanda final no se libera el cerrojo: se queda de guardia'),
-    (r'el cerrojo sin liberar', 'el cerrojo no se libera al terminar: guardia'),
+    (r'TANDA FINAL`? y libera el cerrojo', 'tras la tanda final la raíz no libera el cerrojo: se queda de guardia'),
+    (r'el cerrojo sin liberar', 'la raíz no libera el cerrojo al terminar: guardia'),
     (r'ni aunque (?:[eé]l )?acabe de escribir', 'una sesión que el desarrollador lleva en persona sí puede preguntarle'),
     (r'tambi[eé]n la deniega\s+aunque haya escrito', 'con el desarrollador delante la pregunta pasa'),
     (r'Al recargarla tras el (?:segundo )?cambio', 'los pasos de recarga van en reference/cambios.md, no en el núcleo'),
+)
+
+# What each role reads to start, and how long each page may be, in characters. A page nobody finishes is a page nobody
+# obeys; the whole is what an overlay left in place makes grow.
+REFERENCE_MAX_CHARS = {
+    'raiz.md': 14000, 'cometido.md': 16000, 'arranque.md': 20000, 'f4b-cierre-de-sesiones.md': 14000,
+    'f5-decisiones.md': 15000, 'vigilancia.md': 47000, 'registro-y-cierre.md': 12000, 'informes.md': 13500,
+    'modo-reserva.md': 14300, 'subsupervision-consumo.md': 5800, 'piezas-opcionales.md': 11700, 'cambios.md': 10000,
+}
+SKILL_MAX_CHARS = 205000
+ROLE_READS = (
+    ('raíz', ('SKILL.md', 'reference/raiz.md', 'reference/arranque.md'), 50000),
+    ('sesión con cometido', ('SKILL.md', 'reference/cometido.md'), 32000),
+)
+RETIRED_REFERENCES = {
+    'f1-f4.md': 'raiz.md', 'f6-f9.md': 'cometido.md', 'sesion-supervisada.md': 'cometido.md',
+    'subproyectos.md': 'arranque.md', 'anti-patrones.md': 'la página de cada papel', 'modo-publicar-primero.md': 'cometido.md',
+}
+# A file the core names «if it is there»: a machine adds it in its own overlay, and no machine has to.
+OPTIONAL_REFERENCES = ('reference/politica-de-la-maquina.md',)
+# Sentences that are no longer true, or that sent a session to ask, to wait or to do the work itself. They are looked for
+# sentence by sentence, without line breaks or emphasis: (pattern, what makes the sentence right, why).
+ROOT_ONLY = r'ra[ií]z|\broot\b'
+FORBIDDEN_SENTENCES = (
+    (r'supervisora\b.{0,80}\b(?:nunca|no) se (?:cierra|archiva)|no se cierra ni se archiva|supervisor\b.{0,60}\bnever '
+     r'(?:archived|closed)', ROOT_ONLY + r'|mientras|hasta que', 'solo la raíz es permanente'),
+    (r'sesi[oó]n de (?:preguntas|informes|cierre)\b.{0,80}\bnunca se (?:cierra|archiva)', r'mientras',
+     'una sesión auxiliar se archiva cuando ya no tiene nada que hacer'),
+    (r'supervisora\b.{0,60}\b(?:conserva|mantiene|guarda)\b.{0,20}\bcerrojo', ROOT_ONLY, 'solo la raíz conserva el cerrojo'),
+    (r'supervisora\b.{0,60}\b(?:queda|sigue|est[aá]) de guardia', ROOT_ONLY + r'|\bno (?:se )?(?:queda|sigue|est[aá])',
+     'solo la raíz se queda de guardia'),
+    (r'(?:despliega|integra)n? (?:solo |[uú]nicamente )?la supervisora|solo (?:la supervisora|ella) (?:despliega|integra)'
+     r'|(?:integrar|desplegar|despliegue|integraci[oó]n)\b.{0,30}\b(?:es|son|siguen siendo) (?:solo )?de la supervisora'
+     r'|desplegar no es tuyo|only the supervisor (?:deploys|integrates|merges)|\bthe supervisor does\W*$',
+     None, 'quien lleva el cometido integra y despliega donde está autorizado; la raíz, nunca'),
+    (r'(?:le puedes preguntar|puedes preguntarle|le preguntas) (?:aqu[ií]|all[ií])|escribiendo\b.{0,60}\bpuedes preguntarle',
+     None, 'que él esté delante dice dónde se muestra una pregunta admitida, no que se pueda preguntar'),
+    (r'«Confirmar» como opci[oó]n|para que (?:la|las|lo|los) confirme|decisi[oó]n(?:es)? (?:a|para|por) confirmar'
+     r'|cada decisi[oó]n para confirmar', None, 'lo decidido se cuenta en la página; no se pide confirmarlo'),
+    (r'¿Quieres modificar algo m[aá]s', None, 'no es una pregunta con motivo'),
+    (r'con las opciones y la que recomiendas', None, 'si recomiendas una, la aplicas y lo cuentas'),
+    (r'necesita una sesi[oó]n con cometido', None, 'una orden dice quién, qué y cuándo: «abre su cometido y lánzalo ahora»'),
+    (r'toma(?:s)? t[uú] (?:el relevo|el trabajo)|\btake over the work yourself', None, 'la raíz releva al encargado, no lo sustituye'),
+    (r'ask (?:the user |the developer |him )?once\b|ask which files belong', None,
+     'se deduce, se dice cuál y se sigue; lo demás, el motivo de `ask-queue`'),
 )
 
 
@@ -142,6 +187,62 @@ def lint_roots():
     claude = os.path.expanduser('~/.claude')
     return [os.path.dirname(skill_file()), os.path.join(claude, 'rules'),
             os.path.join(claude, 'commands', 'supervisa-sesiones.md')] + [os.path.expanduser(p) for p in settings.SKILL_LINT_ROOTS]
+
+
+def chars_of(path):
+    """Length of a text in characters, 0 when it is missing."""
+    try:
+        with open(path, encoding='utf-8', errors='replace') as handle:
+            return len(handle.read())
+    except OSError:
+        return 0
+
+
+def size_problems(folder):
+    """What is longer than it may be: each reference, what a role reads to start, and the whole skill."""
+    references = sorted(glob.glob(os.path.join(glob.escape(folder), 'reference', '*.md')))
+    sizes = {os.path.basename(path): chars_of(path) for path in references}
+    problems = [f'REFERENCE_TOO_LONG reference/{name} {size} caracteres (máximo {REFERENCE_MAX_CHARS[name]})'
+                for name, size in sizes.items() if size > REFERENCE_MAX_CHARS.get(name, size)]
+    for role, names, limit in ROLE_READS:
+        total = sum(chars_of(os.path.join(folder, name)) for name in names)
+        if total > limit:
+            problems.append(f'ROLE_READS_TOO_MUCH {role}: {total} caracteres para empezar (máximo {limit}): {", ".join(names)}')
+    total = chars_of(os.path.join(folder, 'SKILL.md')) + sum(sizes.values())
+    if total > SKILL_MAX_CHARS:
+        problems.append(f'SKILL_TOO_LONG {total} caracteres en toda la skill (máximo {SKILL_MAX_CHARS})')
+    return problems
+
+
+def sentences(content):
+    """(line, sentence) of a text: each on one line, without emphasis. A blank line, a list item, a title, a row or a
+    quote also ends a sentence."""
+    start = 0
+    for end in re.finditer(r'(?<=[.;:!?])\s+|\n\s*\n|\n(?=\s*(?:[-*>|#]|\d+\.)\s?)|\Z', content):
+        piece = content[start:end.start()]
+        if piece.strip():
+            lead = len(piece) - len(piece.lstrip())
+            yield content.count('\n', 0, start + lead) + 1, ' '.join(re.sub(r'[*_`]', '', piece).split())
+        start = end.end()
+
+
+def sentence_problems(name, content):
+    """Sentences of `FORBIDDEN_SENTENCES` in one file."""
+    return [f'STALE {name}:{line} «{found.group(0)}»: {why}'
+            for line, sentence in sentences(content) for pattern, right, why in FORBIDDEN_SENTENCES
+            for found in [re.search(pattern, sentence, re.I)]
+            if found and not (right and re.search(right, sentence, re.I))]
+
+
+def link_problems(name, content, folder):
+    """Links of one file to a reference that was retired or that is not there."""
+    problems = [f'REFERENCE_RETIRED {old} en {name}: ahora es {new}' for old, new in RETIRED_REFERENCES.items()
+                if re.search(r'(?<![\w-])' + re.escape(old), content)]
+    if os.path.dirname(name) == os.path.join(folder, 'reference'):
+        problems += [f'REFERENCE_MISSING {link} en {name}' for link in sorted(set(re.findall(r'reference/[\w.-]+\.md', content)))
+                     if os.path.basename(link) not in RETIRED_REFERENCES and link not in OPTIONAL_REFERENCES
+                     and not os.path.isfile(os.path.join(folder, link))]
+    return problems
 
 
 def skill_lint():
@@ -163,8 +264,10 @@ def skill_lint():
         if anchor not in kept:
             problems.append(f'ANCHOR_MISSING «{anchor}» no está en la parte del núcleo que sobrevive a una compactación')
     for ref in sorted(set(re.findall(r'reference/[\w.-]+\.md', text))):
-        if not os.path.isfile(os.path.join(os.path.dirname(path), ref)):
+        if ref not in OPTIONAL_REFERENCES and not os.path.isfile(os.path.join(os.path.dirname(path), ref)):
             problems.append(f'REFERENCE_MISSING {ref}')
+    folder = os.path.dirname(path)
+    problems += size_problems(folder)
     files = []
     for root in lint_roots():
         if os.path.isfile(root):
@@ -172,12 +275,16 @@ def skill_lint():
         else:
             files += [f for f in glob.glob(os.path.join(glob.escape(root), '**', '*.md'), recursive=True)]
     for name in sorted(set(files)):
-        if '.bak' in os.path.basename(name) or os.path.basename(name) == 'cambios.md':
-            continue  # a history of the fixes quotes what each one replaced
+        if '.bak' in os.path.basename(name):
+            continue
         try:
             content = open(name, encoding='utf-8', errors='replace').read()
         except OSError:
             continue
+        problems += link_problems(name, content, folder)
+        if os.path.basename(name) == 'cambios.md':
+            continue  # a history of the fixes quotes what each one replaced
+        problems += sentence_problems(name, content)
         for pattern, why in SKILL_STALE:
             for m in re.finditer(pattern, content, re.I):
                 line = content.count('\n', 0, m.start()) + 1

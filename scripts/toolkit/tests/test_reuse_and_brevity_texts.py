@@ -20,7 +20,7 @@ class ReuseContract(unittest.TestCase):
         paths = [f'{tree}/skills/{stage}/SKILL.md' for tree in ('.claude', '.cursor') for stage in STAGES]
         paths += [f'.cursor/rules/{rule}.mdc' for rule in RULES]
         paths += ['docs/openspec/prompts/master-openspec-prompt.md', 'docs/openspec/README.md',
-                  'global/skills/panel-de-decision/SKILL.md', 'global/skills/supervisa-sesiones/reference/f6-f9.md']
+                  'global/skills/panel-de-decision/SKILL.md', 'global/skills/supervisa-sesiones/reference/raiz.md']
         for path in paths:
             with self.subTest(path=path):
                 self.assertIn(CONTRACT, read(path))
