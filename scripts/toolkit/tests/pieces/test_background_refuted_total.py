@@ -1,6 +1,7 @@
 """Cases run against the total of one piece of work (R16f), all while the rest is only recorded, as installed."""
 import glob
 import os
+import unittest
 
 from scripts.toolkit.tests.pieces import test_background_total as total
 from scripts.toolkit.tests.pieces.background_world import simulate
@@ -103,6 +104,7 @@ class Refuted(total.TotalBase):
             with self.subTest(args=args):
                 self.assertEqual(self.run_as_installed(self.passes, *args), ([], []))
 
+    @unittest.expectedFailure       # W-61 in the GAPS of the change
     def test_passes_that_end_with_the_same_line_and_an_error_code(self):
         """Informative: R1c counts them as one piece of work that never ended."""
         self.assertEqual(self.run_as_installed(self.passes, 50, 10, 1), ([], []))
@@ -192,7 +194,6 @@ class Refuted(total.TotalBase):
         for harm in ('gone', 'damaged', 'clock'):
             with self.subTest(harm=harm):
                 out = self.run_as_installed(scenario, harm)
-                print(f'\n{harm}: {out}')
                 self.assertEqual((out['unsigned'][0], out['same message'][0]), (2, 2))
 
     def test_a_signature_one_minute_before_the_total_and_a_message_of_a_third_session(self):

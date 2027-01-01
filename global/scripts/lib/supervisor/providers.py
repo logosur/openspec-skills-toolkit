@@ -3,6 +3,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -26,6 +27,17 @@ def account_switch_module():
         loader.exec_module(module)
         _ACCOUNT_SWITCH[:] = [path, module]
     return _ACCOUNT_SWITCH[1]
+
+
+def switch_cuts():
+    """{session id: cut} of the work sessions that were stopped at an account switch and are sent no notice
+    (account-switch, `found_late`). Empty without account-switch or on any error."""
+    try:
+        module = account_switch_module()
+        event = module.load(module.EVENT, None) or {}
+        return {row['sessionId']: {'reason': 'switch', 'since': event['at'], 'text': ''} for row in module.found_late(event)}
+    except Exception:
+        return {}
 
 
 def account_has_usage():
@@ -163,6 +175,26 @@ def gate_admitted(sessions, episode, marker, since=None):
         from fallback_mode import signals
         return any(signals.admitted(session, episode, marker, since) for session in sessions)
     except Exception:
+        return False
+
+
+def deploy_patterns():
+    """What the toolkit already knows as the command of a deploy: `deploy_patterns` of the piece `fallback-mode`, with what
+    this machine adds to it. Any doubt answers nothing."""
+    try:
+        lib = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from fallback_mode import config
+        return [p for p in config.load()['deploy_patterns'] if compiles(p)]
+    except Exception:
+        return []
+
+
+def compiles(pattern):
+    try:
+        return bool(re.compile(pattern))
+    except (re.error, TypeError):
         return False
 
 

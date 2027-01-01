@@ -48,6 +48,9 @@ def resumable_cuts(cuts, now=None):
         age = now - e['since']
         if age > CUT_RESUME_MAX_S:
             continue
+        if e['reason'] == 'switch':      # an account switch: its supervisor decides, whatever the use
+            out.append(e)
+            continue
         if e['reason'] == 'api':
             if age > (APIERR_WAKE_MIN_S if is_transient(e) else CUT_API_MIN_S):
                 out.append(e)
@@ -106,7 +109,7 @@ def cut_block(owner, local):
     holds = closable.read_holds(key)
     pending = []
     for e in cache.get('cut') or []:
-        if not isinstance(e, dict) or e.get('id') in holds:
+        if not isinstance(e, dict) or e.get('id') in holds or e.get('reason') == 'switch':   # that one is hers to decide
             continue
         recs = list(census.read_json_files(os.path.join(os.path.dirname(census.app_glob()), glob.escape(str(e.get('id'))) + '.json')))
         if any(rec.get('isArchived') for rec in recs):

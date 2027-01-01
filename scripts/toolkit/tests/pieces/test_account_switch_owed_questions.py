@@ -42,12 +42,22 @@ class OwedQuestionsTests(SwitchWorld):
         batches.sync(now=NOW - 60)
         return next(bid for bid, b in batches.open_batches().items() if b['project'] == project)
 
+    def transcript(self, cli, records, mtime=None, **where):
+        """As the CLI writes it, without spaces: the script looks for the entries in the bytes of the file."""
+        path = super().transcript(cli, records, mtime=mtime, **where)
+        st = os.stat(path)
+        with open(path, 'w') as fh:
+            fh.writelines(json.dumps(rec, separators=(',', ':')) + '\n' for rec in records)
+        os.utime(path, (st.st_atime, st.st_mtime))
+        return path
+
     def deliver(self, sid, text):
         row = next(s for s in self.event['sessions'] if s['sessionId'] == sid)
         at = self.iso(self.now + 1)
         self.transcript(row['cliSessionId'], [
             {'type': 'user', 'timestamp': at, 'isMeta': True, 'origin': {'kind': 'peer', 'body': text}, 'message': {'content': text}},
-            {'type': 'assistant', 'timestamp': at, 'message': {'content': []}}], cwd=row['cwd'], mtime=self.now + 1)
+            {'type': 'assistant', 'timestamp': self.iso(self.now + 2), 'message': {
+                'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': 'Sigo.'}]}}], cwd=row['cwd'], mtime=self.now + 2)
         self.mod._TAILS.clear()
         self.texts[sid] = text
 

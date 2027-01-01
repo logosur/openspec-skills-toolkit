@@ -1157,12 +1157,22 @@ of a turn SHALL NOT start it again. The commands that it launches have a clock o
 
 After that minute only an order of the owner of the machine SHALL give more: `--order` names one message of his by its id, typed by him in the session that signs or
 in that of the work, and later than that minute. What it means SHALL NOT be judged by the program. It SHALL be kept whole with its hour and shown in the periodic
-report, it SHALL give one hour within those of R16d, and it SHALL NOT be used twice. A message of another session, a notice or the answer to a dialog is not one. A
-refusal SHALL show the latest ones that he wrote, with their ids.
+report, it SHALL give one hour within those of R16d, and it SHALL NOT be used twice, neither for the same work nor for another one. A message of another session, a
+notice or the answer to a dialog is not one. A refusal SHALL show the latest ones that he wrote, with their ids.
 
-Work in the middle of a merge, a rebase or a deploy SHALL never be told to be cut, whatever its hour: the line SHALL say to wait until it ends. It is in one when
-a process of it runs one, or, for a helper, when the folder in which it works has one begun in the last `task_max_min`. Its hours have the same limit, and its notice
-to the owner SHALL say that it is not to be cut.
+The messages already used SHALL be in one table for the whole machine, written under its lock before the hour counts, and nothing SHALL clean it. While that table is
+there and cannot be read, no message SHALL be accepted, and the refusal SHALL say why: the work does not go on.
+
+Before it is told to be cut, the work SHALL be in one of three states about a merge, a rebase or a deploy:
+
+- **Proved**: git has one open in the folder in which it runs, begun in the last `task_max_min`; or what it runs is, whole, one of those orders of git, a program or an
+  order called deploy, or a command that the machine already knows as a deploy (`deploy_patterns`). It SHALL never be told to be cut, whatever its hour: the line SHALL
+  say to wait until it ends, and its notice to the owner, that it is not to be cut.
+- **In doubt**: none of that, and its command, its name or a process of it mentions one. The line SHALL say what it mentions, to look whether one is under way, and, if
+  not, to cut it keeping what it did.
+- **Neither**: it is told to be cut.
+
+The three have the same limit of hours, are told again every `task_review_min`, and reach the owner at the same minute.
 
 #### Scenario: R16.37 Extended again and again
 
@@ -1193,7 +1203,19 @@ to the owner SHALL say that it is not to be cut.
 
 - **GIVEN** a command that runs a rebase or a deploy, or a helper whose folder has a merge begun a moment ago, past 360
 - **WHEN** the watchers look and the supervisor ends its turn
-- **THEN** nothing says to cut it; and a test whose name speaks of a deploy, or a helper whose folder has a merge of hours ago, is told to be cut
+- **THEN** nothing says to cut it; and a helper whose folder has a merge of hours ago is told to be cut
+
+#### Scenario: R16.42 It only speaks of a merge or a deploy
+
+- **GIVEN** a hung wait on `git merge-base`, a reader of `deploy.log`, or a test whose name speaks of a deploy, past 360
+- **WHEN** the watchers look and the supervisor ends its turn
+- **THEN** both texts say to look whether one is under way and, if not, to cut it; none says that it is not to be cut; it is told again every 15 minutes, and the owner at 420
+
+#### Scenario: R16.43 One message is one yes
+
+- **GIVEN** two commands past 360 and one message of the owner, used for the first
+- **WHEN** it is given for the second; and again with the goals of the project gone or damaged, after nine days of quiet, or with the table of used messages damaged
+- **THEN** it is refused each time; and with that table damaged a new message is refused too, with the reason
 
 ### Requirement: R16b The records switch it on
 

@@ -12,6 +12,7 @@ from scripts.toolkit.tests.pieces.test_background_replays import answer, killed,
 STEP = 5
 WHY = ('--reason', 'avanza en cada paso y falta la última parte')
 SPENT, CUT = 'ha gastado todo el tiempo que se le puede dar', 'se corta ahora'
+LOOK = 'mira ahora si hay uno en curso'
 FAILED = 'La supervisión ha fallado'
 
 
@@ -230,6 +231,42 @@ class OrderTest(TotalBase):
         self.assertEqual(told[:3], [360, 500, 515])
         self.assertEqual(owner, [560])
 
+    def test_r16_43_what_was_used_is_known_or_nothing_is_a_yes(self):
+        """One table for the machine: with it damaged no message is accepted, and the sweep of old files leaves it."""
+        def scenario(w, harm):
+            w.timer, out = True, []
+            works = [w.command(name, f'python3 {name}.py').run() for name in ('crawl', 'index')]
+            path = os.path.join(w.case.env['SUPERVISOR_LOCK_HOME'], 'reviews', 'used-orders.json')
+
+            def decide(name, minute, *extra):
+                return w.case_exit(name, '--decide', 'justified', '--until', w.case_time(minute), *WHY, *extra, by='cli-sup')
+
+            def script(minute):
+                for work in works:
+                    work.print(f'step {minute}/90000')
+                if minute in (110, 340):
+                    for name in ('crawl', 'index'):
+                        decide(name, 340 if minute == 110 else 360)
+                if minute == 365:
+                    w.record('cli-sup', 'user', 'que siga el rastreo', origin={'kind': 'human'}, uuid='m-one')
+                    out.append(decide('crawl', 420, '--order', 'm-one')[0])
+                if minute == 380:
+                    if harm == 'old':
+                        from supervisor import reviews
+                        os.utime(path, (w.now - 9 * 86400,) * 2)
+                        reviews.sweep(w.now)
+                    else:
+                        w.case.write(path, harm)
+                    w.record('cli-sup', 'user', 'y que siga el índice', origin={'kind': 'human'}, uuid='m-two')
+                    out.extend(decide('index', 430, '--order', name) for name in ('m-one', 'm-two'))
+            w.run(0, script, range(0, 386, STEP))
+            return out
+        for harm in ('old', '{"used": [', '[]', '{"used": []}', '{"used": {"m-one": 3}}', '{}'):
+            with self.subTest(harm=harm):
+                first, used, new = simulate(self, scenario, harm)
+                self.assertEqual((first, used[0], new[0]), (0, 2, 0 if harm == 'old' else 2))
+                self.assertEqual('no se puede leer cuáles se usaron ya' in new[1], harm != 'old')
+
     def test_what_nobody_cut_stays_in_the_report(self):
         def scenario(w):
             w.timer = True
@@ -269,7 +306,8 @@ class UnderWayTest(TotalBase):
                 work.print(f'step {minute}/90000')
         w.run(0, script, range(0, 421, STEP))
         told = [text for m, who, text in w.log if who == 'supervisor' and m >= 360]
-        return [(CUT in t, 'Haz que cambie' in t, 'no se corta, sea la hora que sea' in t) for t in told[:1]], w.stop().count(CUT), self.owner(w)
+        return [(CUT in t, 'Haz que cambie' in t, 'no se corta, sea la hora que sea' in t, LOOK in t) for t in told[:1]], \
+            w.stop().count(CUT), self.owner(w)
 
     def test_r16_41_never_told_to_be_cut(self):
         for command, worker, merging in (('git rebase origin/main', ['git', 'rebase', 'origin/main'], False),
@@ -277,11 +315,36 @@ class UnderWayTest(TotalBase):
                                          ('npm run app:deploy', ['node', 'send.js'], False), ('', '', 'now')):
             with self.subTest(command=command or 'helper'):
                 told, held, owner = self.replay(self.told_of, command, worker, merging)
-                self.assertEqual((told, held, owner), ([(False, False, True)], 0, [180]))
+                self.assertEqual((told, held, owner), ([(False, False, True, False)], 0, [180]))
 
-    def test_r16_41_a_name_or_an_old_merge_is_not_one(self):
-        for command, worker, merging in (('python3 -m pytest tests/test_deploy.py', ['python3', 'crawl.py'], False),
-                                         ('node deployment_notes.js', ['node', 'deployment_notes.js'], False), ('', '', 'old')):
-            with self.subTest(command=command or 'helper'):
-                told, held, _ = self.replay(self.told_of, command, worker, merging)
-                self.assertEqual((told, held), ([(True, False, False)], 1))
+    def test_r16_42_a_word_is_looked_at_before_the_cut(self):
+        """Neither left alone for ever nor cut blind: whoever is told looks whether there is one."""
+        wait = 'until git merge-base --is-ancestor HEAD origin/main; do sleep 30; done'
+        for command, worker in (('python3 -m pytest tests/test_deploy.py', ['python3', 'crawl.py']),
+                                ('node deployment_notes.js', ['node', 'deployment_notes.js']),
+                                (wait, ['bash', '-c', wait]), ('tail -f logs/deploy.log', ['tail', '-f', 'logs/deploy.log'])):
+            with self.subTest(command=command):
+                told, held, owner = self.replay(self.told_of, command, worker)
+                self.assertEqual((told, held, owner), ([(True, False, False, True)], 1, [180]))
+
+    def test_r16_41_an_old_merge_is_not_one(self):
+        self.assertEqual(self.replay(self.told_of, '', '', 'old')[:2], ([(True, False, False, False)], 1))
+
+    def test_what_runs_is_one_only_when_it_is_the_whole_order(self):
+        def scenario(w, extra):
+            w.case.write(os.path.join(w.case.env['CLAUDE_TOOLKIT_CONFIG_DIR'], 'fallback-mode.json'), json.dumps({'deploy_patterns': extra}))
+            from supervisor.bounded import total
+            return {line: total.runs(line.split()) for line in (
+                'git merge --no-ff x', 'git -C /x -c a.b=c rebase main', '/usr/bin/git cherry-pick abc', 'git am x.patch',
+                'git merge-base a b', 'git log --merge', 'git -C merge status', 'git', 'bash scripts/deploy.sh', './deploy', 'npm run app:deploy',
+                'make -s deploy', 'node deploy-notes.js', 'tail -f logs/deploy.log', 'grep -r deploy .', 'bash tools/send.sh now',
+                '/usr/bin/kubectl apply -f x', 'echo kubectl apply')}
+        for extra in (['kubectl apply', r'(^|[\s;&|/])tools/send\.sh\b', '('], 'damaged'):
+            with self.subTest(extra=extra):
+                found = simulate(self, scenario, extra)
+                merges = {k for k, v in found.items() if v == 'un merge o un rebase'}
+                self.assertEqual(merges, {'git merge --no-ff x', 'git -C /x -c a.b=c rebase main', '/usr/bin/git cherry-pick abc', 'git am x.patch'})
+                deploys = {'bash scripts/deploy.sh', './deploy', 'npm run app:deploy', 'make -s deploy', '/usr/bin/kubectl apply -f x'}
+                if extra != 'damaged':
+                    deploys.add('bash tools/send.sh now')
+                self.assertEqual({k for k, v in found.items() if v == 'un despliegue'}, deploys)
