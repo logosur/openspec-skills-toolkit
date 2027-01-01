@@ -639,6 +639,69 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::CutInsideATurnTests::test_one_that_cannot_be_read_for_a_moment_is_not_lost
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::CutInsideATurnTests::test_a_turn_that_ended_by_itself_was_not_cut
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::CutInsideATurnTests::test_a_row_that_left_for_a_reason_that_is_over_comes_back_at_the_next_claim
+- id: AS-EVERY-WORK-SESSION
+  statement: A work session that the switch cut in the middle of a command, a thought or a turn, or that could not be read then, is looked at again in every pass like a supervisor and sent its notice once.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_cut_in_the_middle_of_a_command_a_thought_or_before_its_tool
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_what_could_not_be_read_at_the_switch_is_read_later
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_a_closed_switch_opens_again_for_it
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_one_that_works_ended_or_is_his_gets_nothing
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_one_cut_in_which_he_writes_now_is_his
+- id: AS-FOUND-LATE
+  statement: A work session found more than an hour after the switch, or that had any turn since, is sent nothing; the first is a difference of the audit, told to the supervisor of its project or, without one, to the owner.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_found_an_hour_after_the_switch_it_is_named_and_not_sent
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_any_turn_since_the_switch_whoever_started_it_is_enough
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_a_supervisor_found_later_than_that_is_sent_its_wake
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_found_late_in_a_project_without_a_supervisor_he_is_told
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_found_late_makes_the_audit_say_that_something_differs
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_work_session_found_in_time_is_sent_once
+- id: AS-ONLY-WHAT-IT-CUT
+  statement: A work session is sent the notice of a switch only when it was running then, by its last entry or by the app's log; one stopped before is named, one of which the log says nothing is a difference that somebody hears, and one that he or the pause of its project stopped is left alone.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_stopped_hours_before_the_switch_is_not_a_cut_of_the_switch
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_what_the_pause_of_its_project_stopped_is_not_woken_by_the_switch
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_he_interrupted_it_before_the_switch
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_a_command_of_forty_minutes_whose_process_the_app_closed
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_the_logout_may_be_long_before_the_new_account_signs_in
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_the_log_that_says_it_comes_later
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_an_interruption_is_the_apps_only_in_the_moment_it_closes_it
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_what_the_pause_stopped_minutes_before
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_the_mark_of_the_pause_says_since_when
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_a_prompt_answered_in_the_first_seconds_is_a_turn
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_a_log_that_shows_nothing_of_the_switch_proves_nothing
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_a_log_that_cannot_be_read_proves_nothing
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_a_log_that_was_read_and_rotates_still_counts
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_proof.py::LateOnes::test_a_long_command_without_the_log_and_without_a_supervisor_is_heard_of
+- id: AS-TWO-NOTICES
+  statement: A notice without an answer is followed by one more and never a third, and one that the app refused is not a notice; then the session is named as not recovered, and the switch is not closed before that.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_unanswered_twice_it_is_named_and_the_switch_ends
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_sessions_that_answered_no_notice_are_named_until_they_are_back
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_done_waits_for_the_answer_or_the_second_notice
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_the_gate_lets_no_third_one_go
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_the_second_one_is_not_asked_about_again
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_a_long_thought_after_the_notice_is_no_silence
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_a_later_cut_by_the_limit_counts_anew
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::Cases::test_6_a_notice_that_never_lands_is_sent_twice_at_most
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_one_the_app_refused_is_no_notice_and_is_tried_until_the_hour_is_over
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_two_sends_that_the_app_refused_are_not_two_notices
+- id: AS-NO-DOUBT-FOR-EVER
+  statement: One that may be working is held for the gate as for the list, whatever its kind, at most fifteen minutes since its last entry; a file dated in the future proves nothing.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::Cases::test_2_relaunched_listed_as_a_watcher
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::Cases::test_2_relaunched_and_it_thinks_for_three_minutes
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::Cases::test_2_the_same_silence_is_a_cut_without_such_a_process
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::Cases::test_5_the_gate_holds_the_one_in_doubt
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::Cases::test_7_a_date_of_the_file_in_the_future
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::Cases::test_2_a_silence_without_end_is_sent_one_at_fifteen_minutes
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::Cases::test_8_one_in_doubt_for_ever_ends
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_the_doubt_of_hours_ago_is_not_the_one_of_now
 - id: AS-HIS-NO
   statement: His refusal of a wake stands until he says otherwise or works there, through the time, an idle session and another switch.
   since: '2027-01-01'
