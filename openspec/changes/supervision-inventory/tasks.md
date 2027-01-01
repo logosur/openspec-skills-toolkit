@@ -21,7 +21,7 @@
 - [x] 3.6 Configuration, signal and deadline tables of the skill, behaviour contracts
 - [x] 4.1 `skill-lint`, `validate-toolkit`, `privacy-check`, `behavior_check`, focused tests
 - [x] 4.2 One pass over a real machine, read only, with a temporary state folder: time, rows, every alarm explained
-- [ ] 4.3 Full suite in the cloud. Owner: the supervisor
+- [x] 4.3 Full suite in the cloud. Owner: the supervisor. Full cloud run of 2027-01-01: 9,826 tests; its only two reds were a sample message without the mark of the app, corrected in c2cbad9f. Installed.
 - [ ] 4.4 [prod-verify] 48 hours in shadow, then `on` in one project (design D9). Owner: the supervisor; judged by somebody who is
   not the author
 

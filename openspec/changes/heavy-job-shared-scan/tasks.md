@@ -14,4 +14,4 @@
 - [x] 9. Affected tests of 6, 7 and 8 in the cloud, and its install, checked on the machine.
 - [x] 10. A script that is not shell is no longer read as shell in the second look, which is skipped when nothing read names an
   analysis and reuses the split of the first.
-- [ ] 11. 10 in the cloud with the next whole round, and its install.
+- [x] 11. 10 in the cloud with the next whole round, and its install. Full cloud run of 2027-01-01: 9,826 tests; its only two reds were a sample message without the mark of the app, corrected in c2cbad9f. Installed.

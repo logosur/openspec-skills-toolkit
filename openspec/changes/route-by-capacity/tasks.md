@@ -71,4 +71,5 @@
   Done for the chosen files (`suite_shards.py run FILE...`) and for the contract tests that follow them
   (`behavior_check run`), three at a time. Three agents voted it a fix, 3 to 0, with one condition that has its test: a file
   that discover does not load stops the run by name
-- [ ] 7.7 The `here` line is offered to the projects that wait most, each in its own recipe
+- [x] 7.7 The `here` line is offered to the projects that wait most, each in its own recipe. Covered by the rule of the
+  machine: it already tells every project that sees waits in the cloud queue to add its `here` line.

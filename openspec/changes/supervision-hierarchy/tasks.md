@@ -77,8 +77,9 @@ means that it waits for that branch to be merged. A file belongs to one track on
 
 ## 8. On the machine, by whoever installs
 - [x] 8.1 The three trials of `cases/agent-scenarios.md`, one run each, read by somebody who did not write the text. Before installing. Run on 2027-01-01 by someone who did not write the text: the three pass; one sentence of `raiz.md` corrected (the root signed a deployment it had not seen from outside)
-- [ ] 8.2 The overlay cut down to the policy file; the rules of the machine in `design.md`, «Rules of the machine that contradict this»; the written authorization to archive what ended. Before 8.4: a carrier that reads «only the supervisor deploys» refuses
-- [ ] 8.3 Install. Each awake root runs `mission audit` that day; asleep, paused and expensive ones untouched (H20, H22)
+- [x] 8.2 The overlay cut down to the policy file; the rules of the machine in `design.md`, «Rules of the machine that contradict this»; the written authorization to archive what ended. Before 8.4: a carrier that reads «only the supervisor deploys» refuses. Done with c2cbad9f
+- [x] 8.3 Install. Done with c2cbad9f
+- [ ] 8.3b Each awake root runs `mission audit` that day; asleep, paused and expensive ones untouched (H20, H22)
 - [ ] 8.4 Once 8.2 and 8.3 are done, one real merge was made by a subagent that carries a mission, and each case of the table of D7 passes over the installed files: `root_executes: deny` in the override of this toolkit's own project, and the denials read by somebody who did not write the control (H9, H13, H20, H38, H39, H42, H44)
 - [ ] 8.5 With the conditions of D7, the reserve mode seen reading as `count` in an episode among them, `deny` becomes the value shipped. Looked at on the third day and on the seventh; if one fails, the root of this project opens the mission that corrects it. H38 changes in the same commit (H38)
 - [ ] 8.6 Acceptance by somebody who did not write the code: a project with one session of each kind, its root forbidden to execute, a mission from its opening to its archive without the developer
