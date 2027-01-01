@@ -557,22 +557,41 @@ def switch_record():
     return event, event is not None
 
 
-def switch_notice_exact(text: str, row: dict) -> bool:
-    """True when `text` is exactly a notice that account-switch prints for this row of the event (`notice_forms`, the same
-    test project-pause makes when it arrives). False when account-switch cannot say."""
+def account_switch():
+    """The account-switch script as a module, or None: what it lists and what this gate lets through is one rule."""
     path = os.path.expanduser(os.environ.get("ACCOUNT_SWITCH_BIN") or os.path.join(
         os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "scripts", "account-switch"))
     try:
         loader = importlib.machinery.SourceFileLoader("account_switch_for_gate", path)
         module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
         loader.exec_module(module)
+        module.now = lambda: time.time()      # one clock for the two
+        return module
+    except Exception:
+        return None
+
+
+def switch_notice_exact(module, text: str, row: dict) -> bool:
+    """True when `text` is exactly a notice that account-switch prints for this row of the event (`notice_forms`, the same
+    test project-pause makes when it arrives). False when account-switch cannot say."""
+    try:
         return any(form.fullmatch(text.strip()) for form in module.notice_forms(row))
     except Exception:
         return False
 
 
+def note_send():
+    """Write down in the switch that one of its notices leaves now: the second is the last one (`account-switch`, `not_now`)."""
+    try:
+        if _RUN["switch"]:
+            account_switch().note_send(_RUN["switch"], _RUN["to"])
+    except Exception as exc:
+        log(_RUN["sid"], "switch-send-not-noted", _RUN["to"], type(exc).__name__)
+
+
 def account_switch_resume(to: str, inp: dict, sid: str):
-    """Verdict on a «[cambio de cuenta]» message: None (no marker), ("allow", ""), ("duplicate", HH:MM it got it),
+    """Verdict on a «[cambio de cuenta]» message: None (no marker), ("allow", ""), ("duplicate", HH:MM it got it), ("wait",
+    reason) when account-switch sends it nothing now (it may be working, or its notice has not been answered yet, or two were not),
     ("ran", HH:MM of its latest turn since the switch), ("stale", reason) or ("other", reason): the sender and the session
     are right but the text is not the notice printed for it, so it is a message like any other, without the switch's pass.
 
@@ -611,13 +630,22 @@ def account_switch_resume(to: str, inp: dict, sid: str):
         return "stale", f"«{to}» ya no está en la lista"
     since = _counted_from(listed.get("cliSessionId") or to, at)
     got = delivered_at(listed.get("cliSessionId") or to, since)
-    if got is not None:
+    module = account_switch()
+    try:
+        held = None if listed.get("kind") == "remote" else module.not_now(listed, at)
+        again = got is None or not (listed.get("kind") == "remote" or held or module.settled(listed, at))
+    except Exception:      # without the rule there is no second notice
+        held, again = None, got is None
+    if not again:
         return "duplicate", time.strftime("%H:%M", time.localtime(got))
     if listed.get("kind") != "questions":
         ran = ran_turn_at(listed.get("cliSessionId") or to, since)
         if ran is not None:
             return "ran", time.strftime("%H:%M", time.localtime(ran))
-    if not switch_notice_exact(text, listed):
+    if held:
+        return "wait", ("ya recibió dos avisos y no los contestó: no hay un tercero" if held == "perdida" else
+                        "acaba de escribir o de recibir su aviso y puede que siga trabajando")
+    if not switch_notice_exact(module, text, listed):
         return "other", "el texto no es el que imprime `account-switch mine` para esa sesión"
     return "allow", " (su registro está dañado: se ha usado su última copia buena)" if copied else ""
 
@@ -1689,8 +1717,9 @@ def _main() -> int:
                 return code
         except Exception as exc:  # the extra rule never breaks a send: it fails open, and says so in the log
             log(_RUN["sid"], "cold-wake-error", _RUN["to"], type(exc).__name__)
-        if _RUN["spend"]:
-            approval(False)
+        if _RUN["spend"] and approval(False):
+            return code
+        note_send()
     return code
 
 
@@ -1786,6 +1815,21 @@ def _decide() -> int:
                 ),
             },
             "systemMessage": f"cross-project-message-gate: aviso de cambio de cuenta a una sesión que ya trabajó rechazado ({to[:60]})",
+        }, sys.stdout)
+        return 0
+    if switch and switch[0] == "wait":
+        log(sid, "deny-early-account-switch", to, switch[1])
+        json.dump({
+            "hookSpecificOutput": {
+                "hookEventName": "PreToolUse",
+                "permissionDecision": "deny",
+                "permissionDecisionReason": (
+                    f"cross-project-message-gate: esta sesión no recibe ahora el aviso de cambio de cuenta ({switch[1]}). No lo "
+                    "reintentes ni preguntes al desarrollador: `~/.claude/scripts/account-switch mine` la vuelve a listar si "
+                    "hace falta."
+                ),
+            },
+            "systemMessage": f"cross-project-message-gate: aviso de cambio de cuenta aplazado ({to[:60]})",
         }, sys.stdout)
         return 0
     if switch:

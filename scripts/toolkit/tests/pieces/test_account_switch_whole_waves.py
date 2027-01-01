@@ -260,6 +260,7 @@ class CutInsideATurnTests(Cut):
                     self.say(sid.removeprefix('local_'), self.now)
                 elif name == 'told':
                     self.land(sid)
+                    self.say(sid.removeprefix('local_'), self.now + 1)      # and it answered: `TwoNoticesAtMost` has the rest
                 asleep = (lambda s, cwd=None: s == sid) if name == 'asleep' else (lambda s, cwd=None: False)
                 with mock.patch.object(self.mod, 'kept_asleep', asleep):
                     for minute in (4, 15, 30):
@@ -377,3 +378,43 @@ class WorkSessionsTests(Cut):
         for minute in (0, 3, 15):
             self.clock(NOW + minute * MIN)
             self.assertEqual([], self.mine('task'))
+
+    def test_any_turn_since_the_switch_whoever_started_it_is_enough(self):
+        limit = dict(self.parts('text', NOW - 15, 'stop_sequence'), isApiErrorMessage=True, error='rate_limit')
+        limit['message']['content'] = [{'type': 'text', 'text': "You've hit your session limit"}]
+        for name, after in {'a turn': [self.parts('text', NOW - 20, 'end_turn')],
+                            'a turn, and the limit later': [self.parts('text', NOW - 20, 'end_turn'), limit]}.items():
+            with self.subTest(name):
+                self.unlisted([self.parts('tool_use'), *after], touched=NOW - 15)
+                self.assertFalse(self.mod.catch_up())
+                self.follow()
+                self.assertEqual([], self.sends)
+                self.assertEqual([], self.event()['sessions'] + self.event().get('found_late', []))
+
+    def test_found_an_hour_after_the_switch_it_is_named_and_not_sent(self):
+        from supervisor import closable, interrupted, providers
+        for closed in (True, False):
+            with self.subTest(closed=closed):
+                sid = self.unlisted([self.parts('tool_use')])
+                self.mod.save(self.mod.EVENT, dict(self.event(), done=closed))
+                self.clock(self.event()['at'] + 61 * MIN)
+                self.assertTrue(self.mod.catch_up())
+                self.assertFalse(self.mod.catch_up(), 'found once')
+                event = self.event()
+                self.assertEqual((closed, [], [sid]), (bool(event['done']), event['sessions'], [s['sessionId'] for s in event['found_late']]))
+                self.follow(claim='later', sid='later')
+                self.assertEqual([], self.sends)
+                self.assertIn(sid, str(self.mod.audit_resumed(dict(event, done=True))['details']))
+                row = {'id': sid, 'app': True, 'cli': sid.removeprefix('local_'), 'cwd': self.tmp, 'live': False, 'title': 'a piece'}
+                with mock.patch.object(providers, 'account_switch_module', lambda: self.mod):
+                    cut = closable.closable_report({'key': 'demo', 'checkout': self.tmp}, {}, rows=[row], kids={}, now=self.now)[3]
+                    self.assertEqual(['switch'], [c['reason'] for c in interrupted.resumable_cuts(cut, self.now)])
+                    self.assertEqual([f'CUT {sid} switch'], interrupted.announce_cuts(f'demo-{closed}', cut, self.now), 'its supervisor is told')
+                    self.write(sid, [self.parts('text', self.now - 5, 'end_turn')], self.now - 5)
+                    self.assertEqual({}, providers.switch_cuts(), 'until it moves')
+
+    def test_a_supervisor_found_later_than_that_is_sent_its_wake(self):
+        sid = self.unlisted([self.parts('tool_use')], supervisor=True)
+        self.clock(NOW + 61 * MIN)
+        self.follow(claim='later', sid='later')
+        self.assertEqual([sid], self.sends)

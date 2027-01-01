@@ -28,6 +28,17 @@ def account_switch_module():
     return _ACCOUNT_SWITCH[1]
 
 
+def switch_cuts():
+    """{session id: cut} of the work sessions an account switch cut that were found too late to be sent its notice
+    (account-switch, `found_late`). Empty without account-switch or on any error."""
+    try:
+        module = account_switch_module()
+        event = module.load(module.EVENT, None) or {}
+        return {row['sessionId']: {'reason': 'switch', 'since': event['at'], 'text': ''} for row in module.found_late(event)}
+    except Exception:
+        return {}
+
+
 def account_has_usage():
     """True when the app's account has no exhausted window now, False when it has a limit, None when that cannot be
     told (the CLI is logged into another organization than the app, no answer, any error). The answer is cached

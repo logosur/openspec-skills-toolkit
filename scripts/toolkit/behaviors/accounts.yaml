@@ -648,6 +648,34 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_a_closed_switch_opens_again_for_it
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_one_that_works_ended_or_is_his_gets_nothing
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_one_cut_in_which_he_writes_now_is_his
+- id: AS-FOUND-LATE
+  statement: A work session found more than an hour after the switch, or that had any turn since, is sent nothing; the first is named in the audit and to the supervisor of its project.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_found_an_hour_after_the_switch_it_is_named_and_not_sent
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_any_turn_since_the_switch_whoever_started_it_is_enough
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_a_supervisor_found_later_than_that_is_sent_its_wake
+- id: AS-TWO-NOTICES
+  statement: A notice without an answer is followed by one more and never a third; then the session is named as not recovered, and the switch is not closed before that.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_unanswered_twice_it_is_named_and_the_switch_ends
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_done_waits_for_the_answer_or_the_second_notice
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_the_gate_lets_no_third_one_go
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_the_second_one_is_not_asked_about_again
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_a_long_thought_after_the_notice_is_no_silence
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_a_later_cut_by_the_limit_counts_anew
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::Cases::test_6_a_notice_that_never_lands_is_sent_twice_at_most
+- id: AS-NO-DOUBT-FOR-EVER
+  statement: One that may be working is held for the gate as for the list, whatever its kind, at most fifteen minutes; a file dated in the future proves nothing.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::Cases::test_2_relaunched_listed_as_a_watcher
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::Cases::test_2_relaunched_and_it_thinks_for_three_minutes
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::Cases::test_2_the_same_silence_is_a_cut_without_such_a_process
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::Cases::test_5_the_gate_holds_the_one_in_doubt
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::Cases::test_7_a_date_of_the_file_in_the_future
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::Cases::test_8_one_in_doubt_for_ever_ends
 - id: AS-HIS-NO
   statement: His refusal of a wake stands until he says otherwise or works there, through the time, an idle session and another switch.
   since: '2027-01-01'

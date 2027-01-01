@@ -1,0 +1,489 @@
+"""Refutation of «only what is settled leaves the list» (a session cut inside a turn moments before the switch).
+
+Run:  python3 -m unittest scripts.toolkit.tests.pieces.test_account_switch_refutation_recent -v   (from the repository root)
+The list is the one `detect` makes; every send is judged by the real message gate.
+"""
+import json
+import os
+import time
+import unittest
+from unittest import mock
+
+from scripts.toolkit.tests.pieces import test_account_switch_hard_cases as hard
+from scripts.toolkit.tests.pieces.test_account_switch_hard_cases import HOUR, NOW, ledger
+from scripts.toolkit.tests.pieces.test_account_switch_refutation_wakes import MIN, Steps, cli, sid
+
+DAY = 24 * HOUR
+
+
+def call(at):
+    return {'type': 'assistant', 'timestamp': hard.iso(at), 'message': {'model': 'claude-opus-5-5', 'stop_reason': 'tool_use',
+            'content': [{'type': 'tool_use', 'id': 't', 'name': 'Bash', 'input': {}}]}}
+
+
+def result(at):
+    return {'type': 'user', 'timestamp': hard.iso(at), 'message': {'content': [{'type': 'tool_result', 'content': 'ok'}]}}
+
+
+def block(at, kind='text', stop=None):
+    """One block of an answer, as the CLI writes them: a line each, before the tool call of the same answer."""
+    return {'type': 'assistant', 'timestamp': hard.iso(at), 'message': {'model': 'claude-opus-5-5', 'stop_reason': stop,
+            'content': [{'type': kind, kind: 'I run the tests now.'}]}}
+
+
+SHAPES = {'result': lambda at: [call(at - 20), result(at)], 'call': lambda at: [result(at - 20), call(at)],
+          'text before its call': lambda at: [call(at - 30), result(at - 20), block(at, 'text', 'tool_use')],
+          'thinking': lambda at: [call(at - 30), result(at - 20), block(at, 'thinking')]}
+
+
+class Recent(Steps):
+
+    def setUp(self):
+        super().setUp()
+        self.sends, self.trace = [], []
+        self.answers = True
+
+    def again(self):
+        super().again()
+        for name in os.listdir(os.path.join(self.dirs['locks'], 'locks')):   # no supervisor of the case before
+            os.remove(os.path.join(self.dirs['locks'], 'locks', name))
+
+    def path(self, n):
+        name = cli(n)
+        return os.path.join(self.dirs['projects'], self.project('p-' + name).replace('/', '-').strip('-'), name + '.jsonl')
+
+    def write(self, n, entries, raw='', mtime=None):
+        with open(self.path(n), 'a') as fh:
+            for entry in entries:
+                fh.write(json.dumps(entry, separators=(',', ':')) + '\n')
+            fh.write(raw)
+        at = mtime if mtime is not None else self.now
+        os.utime(self.path(n), (at, at))
+        self.mod._TAILS.clear()
+
+    def make(self, n, supervisor=True, entries=(), **kw):
+        with mock.patch.object(hard, 'BIG', 300000):
+            self.session(cli(n), supervisor=supervisor)
+        last = max([hard_at(e) for e in entries] or [NOW - 600])
+        self.write(n, entries, mtime=kw.pop('mtime', last), **kw)
+        if not supervisor:
+            ledger.record_decision(sid(n), 'approve', at=self.now, estimate={'tokens': 300000})
+
+    def process(self, n, born, alive=True):
+        """The record of its process in the CLI's registry."""
+        with open(os.path.join(self.dirs['sessions'], f'{n}.json'), 'w') as fh:
+            json.dump({'pid': os.getpid() if alive else 2 ** 22 + 1, 'sessionId': cli(n), 'startedAt': born * 1000}, fh)
+
+    def switch(self, at=NOW, **kw):
+        self.clock(at)
+        return self.detect(**kw)
+
+    def send_all(self, caller):
+        for s in self.mine(caller):
+            said = self.send(caller, s)
+            self.trace.append((round(self.now - NOW), s[-2:], said and said[:90]))
+            if said is None:
+                self.sends.append(s)
+                self.land(s) if self.answers else self.only_land(s)
+
+    def only_land(self, s):
+        self.write(int(s[-12:], 16), [{'type': 'user', 'isMeta': True, 'timestamp': hard.iso(self.now + 1),
+                                       'origin': {'kind': 'peer', 'body': '[cambio de cuenta] sigue'}}])
+
+    def work(self, caller, until, events=()):
+        """The prompt of the task to the letter, with what happens meanwhile: `events` is [(second, function)]."""
+        events = sorted(events, key=lambda e: e[0])
+        self.send_all(caller)
+        while self.now - NOW < until:
+            while events and self.now - NOW >= events[0][0]:
+                events.pop(0)[1]()
+            status = self.next_remote(caller, wait=100)['status']
+            if status == 'mine':
+                self.send_all(caller)
+            elif status not in ('wait', 'send'):
+                self.done(caller)
+                return status
+            self.clock(self.now + 10)
+        return 'too long'
+
+    def rescues(self, until, every=15 * MIN):
+        n = 0
+        while self.now - NOW < until:
+            n += 1
+            self.clock(self.now + every)
+            if self.take(f'r{n}', False):
+                self.work(f'r{n}', self.now - NOW + 10 * MIN)
+
+    def whole(self, claim_at=30, until=45 * MIN, events=()):
+        for at, happens in sorted(events, key=lambda e: e[0]):
+            if at <= claim_at:
+                self.clock(NOW + at)
+                happens()
+        events = [e for e in events if e[0] > claim_at]
+        self.clock(NOW + claim_at)
+        status = self.take() and self.work('task', until / 2, events)
+        self.rescues(until)
+        return status
+
+
+def hard_at(entry):
+    return hard.switch_event._iso_epoch(entry['timestamp']) if hasattr(hard, 'switch_event') else \
+        __import__('calendar').timegm(time.strptime(entry['timestamp'][:19], '%Y-%m-%dT%H:%M:%S'))
+
+
+class Cases(Recent):
+
+    def each(self, supervisor):
+        for shape, entries in SHAPES.items():
+            for before in (5, 119, 121, 0, -2):
+                with self.subTest(shape=shape, before=before, supervisor=supervisor):
+                    self.again()
+                    self.sends, self.trace = [], []
+                    self.use()
+                    self.make(0, supervisor, entries(NOW - before))
+                    event = self.switch()     # -2: the process wrote that line two seconds after the switch was noticed, and died
+                    listed = [s['kind'] for s in event['sessions']]
+                    status = self.whole(until=20 * MIN)
+                    answered = before <= 0 and shape != 'result'      # an answer dated at the switch or later is a turn: G-01
+                    self.assertEqual([] if answered else [sid(0)], self.sends, (listed, status, self.trace))
+
+    def test_1_supervisor_cut(self):
+        self.each(True)
+
+    def test_1_worker_cut(self):
+        self.each(False)
+
+    def relaunched(self, entries, written, supervisor=True, claim_at=20):
+        self.use()
+        self.make(0, supervisor, entries)
+        kinds = [s['kind'] for s in self.switch()['sessions']]
+        self.whole(claim_at, 30 * MIN, [(at, lambda e=e: self.write(0, [e])) for at, e in written])
+        self.assertEqual([], self.sends, (kinds, self.trace))
+
+    def test_2_relaunched_and_it_answers_soon(self):
+        self.relaunched([call(NOW - 20), result(NOW - 3)], [(10, result(NOW + 10)), (40, call(NOW + 40)), (200, result(NOW + 200))])
+
+    def test_2_relaunched_listed_as_a_watcher(self):
+        """Its last entry was the call of a tool, so the list took it for a supervisor at rest."""
+        self.relaunched([result(NOW - 20), call(NOW - 3)], [(10, result(NOW + 10)), (40, call(NOW + 40))])
+
+    def test_2_relaunched_and_it_thinks_for_three_minutes(self):
+        """Silent for longer than the two minutes, in a process that was born after the switch and lives."""
+        self.process(0, NOW + 5)
+        self.relaunched([call(NOW - 20), result(NOW - 3)], [(10, result(NOW + 10)), (200, call(NOW + 200))])
+
+    def test_2_the_same_silence_is_a_cut_without_such_a_process(self):
+        for name, born, alive in (('born before', NOW - 60, True), ('dead', NOW + 5, False)):
+            with self.subTest(name):
+                self.again()
+                self.sends, self.trace = [], []
+                self.use()
+                self.process(0, born, alive)
+                self.make(0, True, [call(NOW - 20), result(NOW - 3)])
+                self.switch()
+                self.whole(20, 30 * MIN, [(10, lambda: self.write(0, [result(NOW + 10)]))])
+                self.assertEqual([sid(0)], self.sends, self.trace)
+
+    def ended(self, supervisor, late):
+        """The app says that it closed it with a task in the background."""
+        self.use()
+        end = block(NOW - 3, 'text', 'end_turn')
+        self.make(0, supervisor, [call(NOW - 20), result(NOW - 8)] + ([] if late else [end]))
+        log = os.path.join(self.tmp, 'main.log')
+        with open(log, 'w') as fh:
+            fh.write(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(NOW - 1))
+                     + f' [info] Session {sid(0)} torn down with 1 live task(s)\n')
+        with mock.patch.object(self.mod, 'APP_LOG', log):
+            torn = self.mod.torn_down_sessions()
+            kinds = [s['kind'] for s in self.switch()['sessions']]
+            if late:
+                self.write(0, [end], mtime=NOW + 1)
+            self.whole(until=40 * MIN)
+        self.assertEqual([sid(0)], self.sends, (torn, kinds, self.trace, self.event()['done']))
+
+    def test_3_ended_by_itself_with_a_background_task(self):
+        for supervisor in (False, True):
+            for late in (False, True):
+                with self.subTest(supervisor=supervisor, last_line_written_after_the_list=late):
+                    self.again()
+                    self.sends, self.trace = [], []
+                    self.ended(supervisor, late)
+
+    def test_4_back_within_ten_minutes(self):
+        for answers in (True, False):
+            for second in (60, 140, 420):
+                with self.subTest(second=second, the_first_notice_is_answered=answers):
+                    self.again()
+                    self.sends, self.trace, self.answers = [], [], answers
+                    self.use()
+                    self.make(0, True, [call(NOW - 20), result(NOW - 3)])
+                    self.make(1, True, [call(NOW - 20), result(NOW - 300)])
+                    self.switch()
+                    for n in (0, 1):
+                        name = f'local_{cli(n)}.json'
+                        os.makedirs(os.path.join(self.dirs['app'], 'a', 'o1'), exist_ok=True)
+                        with open(os.path.join(self.dirs['app'], 'b', 'o2', name)) as fh, \
+                                open(os.path.join(self.dirs['app'], 'a', 'o1', name), 'w') as out:
+                            out.write(fh.read())
+                    self.clock(NOW + 8)
+                    self.write(0, [result(NOW + 8)])
+                    self.clock(NOW + 20)
+                    self.take()
+                    self.work('task', second - 10)
+                    first = list(self.sends)
+                    self.clock(NOW + second)
+                    self.accounts['new'] = ({'uuid': 'o1', 'organization_type': 'claude_max'}, self.accounts['new'][1])
+                    for path in hard.glob.glob(self.mod.USAGE_CACHE):
+                        os.remove(path)
+                    self.sends, self.answers = [], True
+                    listed = [s['sessionId'] for s in self.detect('a', 'o1', ('b', 'o2'))['sessions']]
+                    self.clock(NOW + second + 20)
+                    self.take('second')
+                    self.work('second', second + 20 * MIN)
+                    self.rescues(50 * MIN)
+                    self.assertEqual(listed, sorted(self.sends), (first, self.trace))
+                    self.assertIn(sid(0), self.sends if not (first and answers) else [*self.sends, sid(0)])
+                    self.assertTrue(self.event()['done'])
+
+    def test_5_the_gate_holds_the_one_in_doubt(self):
+        self.use()
+        self.make(0, True, [call(NOW - 20), result(NOW - 3)])
+        self.switch()
+        self.clock(NOW + 8)
+        self.write(0, [result(NOW + 8)])
+        self.clock(NOW + 20)
+        self.take()
+        self.assertEqual([], self.mine('task'))
+        self.assertIsNotNone(self.send('task', sid(0)), 'the gate lets through a notice that the list holds')
+
+    def test_5_then_another_claims_it(self):
+        self.use()
+        self.make(0, True, [call(NOW - 20), result(NOW - 3)])
+        self.switch()
+        self.clock(NOW + 8)
+        self.write(0, [result(NOW + 8)])
+        self.clock(NOW + 20)
+        self.take()
+        self.assertEqual([], self.mine('task'))
+        self.rescues(60 * MIN)
+        self.assertEqual([sid(0)], self.sends, self.trace)
+        self.assertTrue(self.event()['done'])
+
+    def test_6_transcripts_that_cannot_be_read(self):
+        half = '{"type":"assistant","timestamp":"' + hard.iso(NOW - 1) + '","message":{"content":[{"type":"te'
+        cases = {'half line after a result': ([call(NOW - 20), result(NOW - 3)], half, 1),
+                 'half line of the final answer': ([call(NOW - 20), result(NOW - 3)], half, 1),
+                 'half line after an ended turn': ([block(NOW - 3, 'text', 'end_turn')], half, 1)}
+        for supervisor in (True, False):
+            for name, (entries, raw, expected) in cases.items():
+                with self.subTest(name, supervisor=supervisor):
+                    self.again()
+                    self.sends, self.trace = [], []
+                    self.use()
+                    self.make(0, supervisor, entries, raw=raw)
+                    if not supervisor and 'ended' in name:
+                        expected = 0
+                    kinds = [s['kind'] for s in self.switch()['sessions']]
+                    self.whole()
+                    self.assertEqual([sid(0)] * expected, self.sends, (kinds, self.trace))
+                    self.assertTrue(self.event()['done'])
+
+    def test_6_truncated_or_unreadable_after_the_list(self):
+        for supervisor in (True, False):
+            for how in ('empty', 'garbage', 'no permission'):
+                with self.subTest(how, supervisor=supervisor):
+                    self.again()
+                    self.sends, self.trace = [], []
+                    self.use()
+                    self.make(0, supervisor, [call(NOW - 20), result(NOW - 3)])
+                    self.switch()
+                    path = self.path(0)
+                    if how != 'no permission':
+                        with open(path, 'w') as fh:
+                            fh.write('' if how == 'empty' else '\x00\x01{]\n' * 50)
+                        os.utime(path, (NOW - 3, NOW - 3))
+                        self.whole()
+                    else:
+                        os.chmod(path, 0)
+                        self.land = lambda s: None
+                        try:
+                            self.whole()
+                        finally:
+                            os.chmod(path, 0o644)
+                            del self.land
+                    self.assertEqual(2 if how == 'no permission' else 1, len(self.sends), self.trace)   # no answer can be seen
+
+    def test_6_a_notice_that_never_lands_is_sent_twice_at_most(self):
+        self.use()
+        self.make(0, True, [call(NOW - 300), result(NOW - 290)])
+        self.land = lambda s: None
+        self.switch()
+        self.whole()
+        self.assertEqual([sid(0)] * 2, self.sends, self.trace)
+        self.assertTrue(self.event()['done'])
+
+    def test_1_an_error_of_the_api_after_the_switch_is_not_coming_back(self):
+        """The token of the old account is refused (401) just after the switch: the session is as stopped as before."""
+        for supervisor in (True, False):
+            for before in (False, True):
+                with self.subTest(supervisor=supervisor, error_before_the_switch=before):
+                    self.again()
+                    self.sends, self.trace = [], []
+                    self.use()
+                    at = NOW - 2 if before else NOW + 5
+                    error = dict(block(at, 'text', 'stop_sequence'), isApiErrorMessage=True)
+                    error['message']['content'][0]['text'] = 'API Error: 401 authentication_error'
+                    self.make(0, supervisor, [call(NOW - 20), result(NOW - 8)] + ([error] if before else []))
+                    self.switch()
+                    self.whole(until=40 * MIN, events=[] if before else [(5, lambda: self.write(0, [error]))])
+                    self.assertEqual([sid(0)], self.sends, self.trace)
+
+    def test_7_a_date_of_the_file_in_the_future(self):
+        for ahead in (90, 10 * MIN, 3 * HOUR, 30 * DAY):
+            with self.subTest(ahead=ahead):
+                self.again()
+                self.sends, self.trace = [], []
+                self.use()
+                self.make(0, True, [call(NOW - 20), result(NOW - 3)], mtime=NOW + ahead)
+                self.switch()
+                status = self.whole(until=60 * MIN)
+                self.assertEqual([sid(0)], self.sends, (status, self.trace, self.event()['done'], self.supervisors_left()))
+
+    def test_8_one_in_doubt_for_ever_ends(self):
+        self.use()
+        self.make(0, True, [call(NOW - 20), result(NOW - 3)], mtime=NOW + 400 * DAY)
+        self.make(1, True, [call(NOW - 20), result(NOW - 3)])
+        self.switch()
+        status = self.whole(until=60 * MIN)
+        seen = {}
+        for days in (0.1, 1, 3, 6.9, 7.1, 15):
+            self.clock(NOW + days * DAY)
+            event = self.event()
+            seen[days] = (event['done'], self.mod.event_expired(event), bool(self.mod.rescue_due(event)))
+        self.assertEqual([True, True], [seen[7.1][0] or seen[7.1][1], seen[15][0] or seen[15][1]])
+        self.assertIn(sid(1), self.sends)
+        self.assertNotEqual('too long', status, 'the task that claimed it never ends')
+        self.assertTrue(seen[1][0] or seen[1][1], 'open for a day because of one file')
+
+    def test_8_the_late_notice_names_it_and_the_audit_ends(self):
+        self.use()
+        self.answers = False
+        self.make(0, True, [call(NOW - 20), result(NOW - 3)], mtime=NOW + 400 * DAY)
+        self.switch()
+        self.whole(until=20 * MIN)
+        self.clock(NOW + 40 * MIN)
+        with mock.patch.object(self.mod, 'catch_up', lambda: None):
+            self.assertIn(sid(0), ' '.join(self.mod.supervisors_notice()))
+        found = self.mod.audit_supervisors(self.event())
+        self.assertEqual('difference', found['status'])
+
+    def test_8_the_next_switch_replaces_it(self):
+        self.use()
+        self.make(0, True, [call(NOW - 20), result(NOW - 3)], mtime=NOW + 400 * DAY)
+        self.switch()
+        self.clock(NOW + 20)
+        self.take()
+        old = self.event()['id']
+        self.clock(NOW + HOUR)
+        os.makedirs(os.path.join(self.dirs['app'], 'a', 'o1'), exist_ok=True)
+        self.detect('a', 'o1', ('b', 'o2'))
+        self.assertNotEqual(old, self.event()['id'])
+
+
+
+class TwoNoticesAtMost(Recent):
+    """A notice settles nothing: the answer after it does. The second one is the last."""
+
+    def setUp(self):
+        super().setUp()
+        self.answers = False      # the message arrives, and its process dies before it answers
+
+    def one(self, supervisor):
+        self.again()
+        self.sends, self.trace = [], []
+        self.use()
+        self.make(0, supervisor, [call(NOW - 300), result(NOW - 290)])
+        self.switch()
+
+    def row(self):
+        (row,) = self.event()['sessions'] + self.event().get('woken', [])
+        return row
+
+    def test_unanswered_twice_it_is_named_and_the_switch_ends(self):
+        for supervisor in (True, False):
+            for lands in (True, False):
+                with self.subTest(supervisor=supervisor, lands=lands):
+                    self.one(supervisor)
+                    with mock.patch.object(self, 'only_land', self.only_land if lands else lambda s: None):
+                        self.whole(until=40 * MIN)
+                    self.assertEqual([sid(0)] * 2, self.sends, self.trace)
+                    first, second = [at for at, _, said in self.trace if said is None]
+                    self.assertGreaterEqual(second - first, 10 * MIN)
+                    event = self.event()
+                    self.assertTrue(event['done'])
+                    self.assertEqual('perdida', self.mod.not_now(self.row(), event['at']))
+                    self.notes.clear()
+                    self.clock(NOW + 50 * MIN)
+                    with mock.patch.object(self.mod, 'catch_up', lambda: None):
+                        for _ in range(2):
+                            self.assertIn(sid(0), ' '.join(self.mod.supervisors_notice()))
+                    self.assertEqual(1, len(self.notes), 'he is told once')
+                    self.assertIn('no recuperada', str(self.notes))
+                    found = [c for c in (self.mod.audit_supervisors(event), *self.mod.audit_unanswered(event))
+                             if c['status'] == 'difference']
+                    self.assertEqual([['supervisors'], ['unanswered']][not supervisor], [c['check'] for c in found])
+
+    def test_done_waits_for_the_answer_or_the_second_notice(self):
+        for supervisor in (True, False):
+            with self.subTest(supervisor=supervisor):
+                self.one(supervisor)
+                self.clock(NOW + 30)
+                self.take()
+                self.send_all('task')
+                self.assertEqual([sid(0)], self.sends)
+                for minute in (1, 6, 9):
+                    self.clock(NOW + minute * MIN)
+                    self.assertIn('no ha terminado', self.done())
+                self.assertFalse(self.event().get('done'))
+                self.write(0, [call(self.now)])
+                self.done()
+                self.assertTrue(self.event()['done'])
+
+    def test_the_gate_lets_no_third_one_go(self):
+        self.one(False)
+        self.clock(NOW + 30)
+        self.take()
+        self.assertIsNone(self.send('task', sid(0)))
+        self.assertIsNotNone(self.send('task', sid(0)), 'nor a second one at once')
+        self.clock(NOW + 11 * MIN)
+        self.assertIsNone(self.send('task', sid(0)))
+        for minute in (12, 22):
+            self.clock(NOW + minute * MIN)
+            self.assertIn('no recibe ahora', self.send('task', sid(0)))
+        self.assertEqual(2, len(self.event()['sessions'][0]['sent']))
+
+    def test_the_second_one_is_not_asked_about_again(self):
+        self.assertGreaterEqual(self.mod.ANSWER_WAIT, ledger.RETURN_S)
+        self.one(False)
+        self.whole(until=40 * MIN)
+        self.assertEqual(2, len(self.sends))
+        self.assertEqual({}, ledger.pending(), 'he said yes to it once')
+
+    def test_a_long_thought_after_the_notice_is_no_silence(self):
+        self.one(True)
+        self.process(0, NOW + 40)
+        self.whole(until=30 * MIN, events=[(9 * MIN, lambda: self.write(0, [call(NOW + 9 * MIN)]))])
+        self.assertEqual([sid(0)], self.sends, self.trace)
+        self.assertTrue(self.event()['done'])
+
+    def test_a_later_cut_by_the_limit_counts_anew(self):
+        self.one(False)
+        self.whole(until=20 * MIN)
+        self.assertEqual(2, len(self.sends))
+        self.say(cli(0), self.now, limit=True)
+        self.clock(self.now + MIN)
+        self.assertEqual([], self.mod.notices(self.row(), self.event()['at']))
+
+
+if __name__ == '__main__':
+    unittest.main()

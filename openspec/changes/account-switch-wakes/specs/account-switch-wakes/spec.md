@@ -68,9 +68,47 @@ expensive resume, the admission by memory and the text of a paused project stay 
 - **WHEN** the account changes
 - **THEN** it is listed by the switch, or by the next pass when it could not be read then, and it is sent its notice once
 
+#### Scenario: Found too late
+- **GIVEN** a work session that the switch cut and that no pass could see
+- **WHEN** it is found more than 60 minutes after the switch, whether or not the switch was closed
+- **THEN** it is sent nothing and the switch does not open again: the audit names it, and `supervisor-lock wait --owner` tells the
+  supervisor of its project, who decides
+
+#### Scenario: It had a turn since
+- **WHEN** it ran any turn after the switch, whoever started it
+- **THEN** the switch did not leave it stopped, and it is sent nothing
+
 #### Scenario: Nothing was cut
 - **WHEN** it works, ended its turn by itself, is archived, was quiet long before the switch or the owner is writing in it
 - **THEN** it is sent nothing
+
+### Requirement: A notice settles nothing, the answer after it does
+A session that was sent a notice and did not answer SHALL be sent a second one ten minutes later (fifteen when its process was born
+after the switch and lives), and never a third: it is then named as not recovered in the audit and in the late notice. The message
+gate writes down each notice it lets go, and judges each send with the same rule as the list. `done` does not close the switch
+while a notice waits for its answer. A later cut by the limit counts anew.
+
+#### Scenario: It died before answering
+- **GIVEN** a session that holds its notice and has no answer after it
+- **WHEN** ten minutes have passed
+- **THEN** it is listed again and sent the second one, by the same claimant or another
+
+#### Scenario: Two without an answer
+- **WHEN** the second one is not answered either
+- **THEN** the gate refuses a third, `done` closes the switch, and the owner is told its name once
+
+### Requirement: No doubt is for ever
+A session that wrote after the switch and has not answered yet SHALL be held as one that may be working for two minutes since it wrote,
+or longer while its process, born after the switch, lives; whatever its kind, for the gate as for the list, and fifteen minutes at
+most. A file dated in the future says nothing: the date inside its last line decides, and without one the session was cut.
+
+#### Scenario: A file dated in the future
+- **WHEN** its conversation has a date later than now
+- **THEN** it is sent its notice as any other, and the claimant ends
+
+#### Scenario: A long thought
+- **GIVEN** a session that the app opened again after the switch and that is silent for three minutes
+- **THEN** it is sent nothing, and it is settled when it answers
 
 ### Requirement: A place in a wave is for a row that can go
 A row that waits for the approval, or that the owner refused, SHALL NOT take a place in a wave, and SHALL give back the one it
