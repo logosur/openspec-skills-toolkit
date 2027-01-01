@@ -171,7 +171,8 @@ its next turn. A refusal (an open question, still connecting) SHALL be tried aga
 missing, for `remote.give_up_min` minutes; what is missing then SHALL reach the owner once, by name. Paused projects and
 retired helper sessions SHALL be left out, and every count SHALL say how many are out. Neither a claimant with nothing to send nor
 the age of the notices SHALL end the switch before. A notice already sent is not a Remote Control: that session SHALL stay
-listed, and the audit SHALL count it as a difference.
+listed, and the audit SHALL count it as a difference. So SHALL a session whose notice was deferred: the registered behaviour
+`AS-REMOTE-NOTICE` says so and replaces `AS-REMOTE-CONTROL`, which said the opposite.
 
 What a session reports SHALL be kept as reported. Where the app's log shows Remote Control being enabled, only that SHALL
 confirm it. An open session whose record is missing or damaged in the new account SHALL stay listed, by the name another account

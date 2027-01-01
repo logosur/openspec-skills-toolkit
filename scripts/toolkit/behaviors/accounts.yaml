@@ -406,9 +406,9 @@ behaviors:
   since: 208a9ba 2026-11-26
   tests:
   - scripts/toolkit/tests/pieces/test_session_nudge.py::TestOptionalPieces::test_without_account_switch_a_limit_waits_for_its_reset
-- id: AS-REMOTE-CONTROL
+- id: AS-REMOTE-NOTICE
   statement: After a switch an open idle session that only lost Remote Control gets one short notice (its turn makes the app link it again), last, most recent first, a few per pass; none for a session its supervisor restores, on a small plan, under memory pressure or past the cap; a deferred one stays named as missing until its Remote Control is back.
-  since: 80c4d9d 2026-12-11
+  since: 3af4dc7d 2026-12-31
   tests:
   - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_an_open_idle_session_that_lost_remote_control_is_listed_and_gets_the_short_text_last
   - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_session_whose_supervisor_restores_remote_control_is_deferred_and_the_rest_stays_a_candidate

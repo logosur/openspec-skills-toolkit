@@ -22,3 +22,8 @@ Found in a real switch:
 
 - [x] O. The previous account's quota is never taken for the new one's, and a stored stop is worked out again, with tests.
 - [x] P. A large plan without a 5-hour window is a large plan, with tests.
+
+Registry of behaviours:
+
+- [x] Q. The revised requirement has its own id, `AS-REMOTE-NOTICE`, and `AS-REMOTE-CONTROL` is removed by the waiver
+  `AS-REMOTE-CONTROL-behavior-20270101`, which counts only once the owner approves it.

@@ -92,3 +92,25 @@ waivers:
     named as missing until it is back; test_audit_names_a_deferred_remote_row_as_missing_until_it_is_back replaces the test.
   order: After an account switch Remote Control must come back in all the open sessions, and somebody must check it.
   test: scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_audit_counts_a_deferred_remote_row_as_kept_and_only_a_sent_one_without_rc_as_a_difference
+- id: AS-REMOTE-CONTROL-behavior-20270101
+  contract: accounts
+  behavior: AS-REMOTE-CONTROL
+  what: behavior
+  reason: Its last clause (a deferred session is not a difference in the audit) let an open session without Remote Control
+    pass as kept, so nobody acted on it. AS-REMOTE-NOTICE keeps every other clause word for word with the same eight tests,
+    and says that a deferred session stays named as missing until its Remote Control is back; the ninth test is replaced by
+    test_audit_names_a_deferred_remote_row_as_missing_until_it_is_back.
+  order: After an account switch Remote Control must come back in all the open sessions, and somebody must check it.
+  statement: After a switch an open idle session that only lost Remote Control gets one short notice (its turn makes the app
+    link it again), last, most recent first, a few per pass; none for a session its supervisor restores, on a small plan,
+    under memory pressure or past the cap, and a deferred one is not a difference in the audit.
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_an_open_idle_session_that_lost_remote_control_is_listed_and_gets_the_short_text_last
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_session_whose_supervisor_restores_remote_control_is_deferred_and_the_rest_stays_a_candidate
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_supervised_rc_ids_are_exactly_what_supervisor_lock_rc_covers
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_wakes_go_most_recent_first_at_most_six_and_old_ones_never
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_next_hands_out_two_per_pass_with_a_fake_clock_and_ends_with_none
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_next_stops_after_its_time_and_leaves_the_rest_deferred
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_next_asks_heavy_job_and_a_wait_defers_by_memory_and_sends_nothing
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_no_remote_wake_at_all_on_a_small_plan_or_an_account_without_usage
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_audit_counts_a_deferred_remote_row_as_kept_and_only_a_sent_one_without_rc_as_a_difference
