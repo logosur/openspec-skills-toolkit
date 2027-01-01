@@ -149,7 +149,8 @@ not been counted.
 
 What grants something on his word reads only what is his for certain (`proven_human_input`, `last_proven_human_input`,
 `developer_presence.ordered_here`): the message control, the approval of a resume, `work-role`, `helper-switch`, `order-add`, the
-order to open work in another project, the words behind an admitted reason, and his words that let a question in prose pass.
+order to open work in another project, the order to recover a supervisor (`recovery.run.owner_said`), the alarm
+that the inventory keeps quiet for him, the words behind an admitted reason, and his words that let a question in prose pass.
 
 These stay on the reader for which doubt is «it may be him», because what they do with the doubt protects him or keeps his words:
 
@@ -165,6 +166,7 @@ These stay on the reader for which doubt is «it may be him», because what they
 | `mission_progress._conversation` | takes the work as not answered yet, so a mission is not called finished |
 | `handoff_context` | carries his last message to the new session |
 | `reports_stop` (two calls) | treats the turn as his, so no report takes its place |
+| `recovery.facts` | does not recover a supervisor in which he may be writing |
 | `developer` | keeps the message in the list of his requests |
 | `human_seen_since` in `watch`, `waits`, `mission_watch`, `closable` | does not write to, cut or close a session in which he may be |
 

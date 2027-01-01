@@ -40,13 +40,13 @@ def acting(machine, project):
 
 
 def owner_said(words, session=None):
-    """Whether the developer typed `words` in this session within `presence_min`."""
+    """Whether the developer typed `words` in this session within `presence_min`, for certain: a recovery rests on it."""
     cli = session or os.environ.get('CLAUDE_CODE_SESSION_ID')
     path = transcripts.session_files(cli, os.getcwd())[0] if cli else None
     if not path or not words or not words.strip():
         return False
     presence = settings._load_raw('supervision', {}).get('presence_min', 20) * 60
-    found = human_turns.last_human_input(path, time.time() - presence, with_text=True)
+    found = human_turns.last_proven_human_input(path, time.time() - presence, with_text=True)
     return bool(found) and ' '.join(words.split()).lower() in ' '.join(str(found[1]).split()).lower()
 
 
