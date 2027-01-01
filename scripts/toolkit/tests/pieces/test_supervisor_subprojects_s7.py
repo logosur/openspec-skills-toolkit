@@ -37,7 +37,8 @@ class SubprojectSkillLintTest(sl.Base):
         return self.run_cli('skill-lint', env={
             'SUPERVISOR_SKILL_FILE': os.path.join(copy, 'SKILL.md'), 'SUPERVISOR_LINT_ROOTS': copy})
 
-    def test_the_core_points_to_the_reference_within_the_limits(self):
+    def test_the_new_reference_exists_and_the_core_points_to_it_within_the_limits(self):
+        self.assertIn(SECTION, REFERENCE.read_text(encoding='utf-8'))
         copy = self.installed_copy()
         r = self.lint(copy)
         self.assertEqual(r.returncode, 0, r.stdout)
@@ -57,7 +58,7 @@ class SubprojectSkillLintTest(sl.Base):
         self.assertEqual(r.returncode, 1, r.stdout)
         self.assertIn('REFERENCE_MISSING reference/arranque.md', r.stdout)
 
-    def test_the_section_names_the_commands_the_spec_defines(self):
+    def test_the_reference_names_the_commands_the_spec_defines(self):
         text = REFERENCE.read_text(encoding='utf-8')
         section = text.split(SECTION, 1)[1].split('\n## ', 1)[0]
         for needle in ('--subproject', '$L assign --session', '$L integrate --session', 'registry-dir', '$L release --handover'):
@@ -65,12 +66,19 @@ class SubprojectSkillLintTest(sl.Base):
         for link in reference_names(text):
             self.assertTrue((SKILL_DIR / 'reference' / link).is_file(), link)
 
-    def test_a_scope_needs_no_supervisor_and_one_opened_for_it_has_a_mission_and_an_end(self):
+    def test_the_reference_says_who_opens_the_missing_supervisors(self):
+        """Nobody has to: a scope needs none, and one that is opened for it has a mission and an end."""
         text = ' '.join(REFERENCE.read_text(encoding='utf-8').split(SECTION, 1)[1].split('\n## ', 1)[0].split())
         self.assertIn('**No necesita supervisora**', text)
         self.assertRegex(text, r'Primero su cometido, que nombra el ámbito y tiene su final')
         self.assertRegex(text, r'Cuando acaba, entrega .{0,40} y se archiva')
         self.assertNotIn('Supervisoras que faltan', text)
+
+    def test_the_subprojects_reload_entry_tells_a_running_supervisor_what_to_do(self):
+        text = (SKILL_DIR / 'reference/cambios.md').read_text(encoding='utf-8')
+        entry = ' '.join(text[text.index('**Si supervisas un ámbito'):].split('**La raíz', 1)[0].split())
+        for needle in ('no rearmes el vigilante', '$L release --session <id> --handover', 'la raíz lo recoge y te archiva'):
+            self.assertIn(needle, entry)
 
 
 class SubprojectDocumentationTest(unittest.TestCase):

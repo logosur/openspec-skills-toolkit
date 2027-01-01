@@ -178,7 +178,8 @@ class SubprojectBacklogCliTest(BacklogBase):
                               'local_app-web', '--unpark', 'marketing-launch')
         self.assertEqual(unpark.returncode, 5, unpark.stderr)   # a session owns only its own lock
 
-    def test_a_scope_is_refused_guard_whatever_its_backlog_says(self):
+    def test_guard_refusal_lists_only_the_own_scope(self):
+        """A scope never goes on guard (H10), whatever its backlog says: it hands over, and no work of another scope is named."""
         for park in (False, True):
             if park:
                 self.assertEqual(self.park('app-web', 'app-web-ui').returncode, 0)
@@ -187,6 +188,11 @@ class SubprojectBacklogCliTest(BacklogBase):
             self.assertIn('--handover', r.stderr)
             self.assertNotIn('marketing-launch', r.stderr)
             self.assertNotIn('shared-foundations', r.stderr)
+        other = self.run_cli('beat', '--dir', self.repo_path, '--session', 'local_marketing', '--phase', 'guardia')
+        self.assertEqual(other.returncode, 7, other.stderr)
+        self.assertIn('--handover', other.stderr)
+        self.assertNotIn('app-web-ui', other.stderr)
+        self.assertNotIn('shared-foundations', other.stderr)
 
     def test_the_idle_block_and_the_guard_block_read_the_scoped_backlog(self):
         body = f'''

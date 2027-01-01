@@ -176,7 +176,7 @@ class SkillExampleTest(CoverageBase):
         core = (SKILL_DIR / 'SKILL.md').read_text(encoding='utf-8')
         self.assertLessEqual(len(core.encode('utf-8')), 20000)
 
-    def test_the_signals_and_the_rule_line_exist(self):
+    def test_the_reload_entry_and_the_rule_line_exist(self):
         vigilance = (SKILL_DIR / 'reference/vigilancia.md').read_text(encoding='utf-8')
         for needle in ('$L waits', 'queue-exit', 'slot-decision'):
             self.assertIn(needle, vigilance)
@@ -192,6 +192,8 @@ class SkillExampleTest(CoverageBase):
         self.assertIn('una llamada', row)
         self.assertIn('cuota del plan', vigilance)
         self.assertIn('basta con el vigilante', vigilance)
+        changes = (SKILL_DIR / 'reference/cambios.md').read_text(encoding='utf-8')
+        self.assertIn('Rearma el vigilante', changes)
 
 
 if __name__ == '__main__':

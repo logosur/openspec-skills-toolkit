@@ -120,7 +120,17 @@ class ReserveReferenceTest(unittest.TestCase):
         self.assertLessEqual(len(read(SKILL_DIR / 'SKILL.md').encode('utf-8')), CORE_MAX_BYTES)
 
 
-class ReloadEntryTest(unittest.TestCase):
+class ReserveChangeLogTest(unittest.TestCase):
+    def test_the_entry_exists(self):
+        """The entry in force replaces that of the reserve mode: what to read again, the watcher armed once more, and no work in a pause."""
+        log = read(SKILL_DIR / 'reference/cambios.md')
+        entry = log[log.index('## 2027-01-01: la raíz ya no ejecuta'):]
+        self.assertIn('Sustituye a todas las entradas anteriores', entry)
+        self.assertRegex(entry, r'Lee `SKILL\.md` entero y la página de tu papel')
+        self.assertRegex(entry, r'(?i)rearma el vigilante: el que tienes no trae las señales nuevas')
+        self.assertRegex(entry, r'(?i)no reanudas el trabajo')
+        self.assertIn('modo-reserva.md', read(SKILL_DIR / 'reference/vigilancia.md'))
+
     def test_a_paused_project_only_reloads(self):
         log = read(SKILL_DIR / 'reference/cambios.md')
         paused = log[log.index('**Proyecto en pausa:**'):]

@@ -1193,7 +1193,15 @@ class MinorFixesTest(Base):
         self.assertNotIn('RCOFF', self.wait())
         self.assertIn('usage error (exit 2)', self.rc_log())
 
-    def test_a_declined_session_is_not_in_rcoff_and_an_on_report_clears_the_mark(self):
+    def test_the_changelog_says_what_the_code_does_with_a_declined_mark(self):
+        text = (sl.REPO_ROOT / 'global/skills/supervisa-sesiones/reference/vigilancia.md').read_text(encoding='utf-8')
+        (row,) = [line for line in text.splitlines() if line.startswith('| `RCOFF <n> <ids>`')]
+        self.assertNotIn('inténtalo igual', row)
+        self.assertIn('`$L rc --declined <id>` (no se insiste en 24 h)', row)
+        # a session without a process is woken through the same memory check, a few at a time (second review)
+        self.assertIn('heavy-job memory --need', row)
+        self.assertIn('rc_wakes_per_pass', row)
+        self.assertIn('No despiertes las aplazadas', row)
         self.off('local_child', 20)
         self.assertEqual(self.rc('--declined', 'local_child').returncode, 0)
         self.assertNotIn('RCOFF', self.wait())                         # not in RCOFF while declined

@@ -1017,12 +1017,35 @@ class TestOpenDialog(NudgeTestCase):
         return [('assistant', {}, [{'type': 'tool_use', 'id': 'toolu_9', 'name': 'AskUserQuestion',
                                     'input': {'questions': questions}}], time.time() - minutes_ago * 60)]
 
-    def test_an_open_dialog_is_nudged_once_and_never_copied_to_the_queue(self):
+    def fake_queue(self):
         queue, ran = os.path.join(self.tmp, 'fake-ask-queue'), os.path.join(self.tmp, 'queue.ran')
         with open(queue, 'w') as fh:
             fh.write(f'#!/bin/sh\necho "$@" >> {ran}\n')
         os.chmod(queue, 0o755)
         os.environ['SESSION_NUDGE_ASK_QUEUE'] = queue
+        return ran
+
+    def test_answered_dialog_is_not_queued(self):
+        ran = self.fake_queue()
+        answered = ('user', {}, [{'type': 'tool_result', 'tool_use_id': 'toolu_9', 'content': 'ok'}], time.time() - 3000)
+        self.session(records=[*self.dialog_records(60), answered])
+        self.run_cli('stuck', '--send')
+        self.assertFalse(os.path.exists(ran))
+
+    def test_dialog_in_the_questions_session_is_never_queued(self):
+        ran = self.fake_queue()
+        self.session(records=self.dialog_records(60), name='Preguntas de la supervisión de demo')
+        self.run_cli('stuck', '--send')
+        self.assertFalse(os.path.exists(ran))
+
+    def test_dialog_younger_than_fifteen_minutes_is_not_queued(self):
+        ran = self.fake_queue()
+        self.session(records=self.dialog_records(10))
+        self.run_cli('stuck', '--send')
+        self.assertFalse(os.path.exists(ran))
+
+    def test_an_open_dialog_is_nudged_once_and_never_copied_to_the_queue(self):
+        ran = self.fake_queue()
         s = self.session(records=self.dialog_records(20))
         _, out, _ = self.run_cli('stuck', '--send', '--json')
         self.assertEqual([row['kind'] for row in json.loads(out)], ['QUESTION'])

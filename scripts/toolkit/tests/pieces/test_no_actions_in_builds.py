@@ -48,6 +48,13 @@ class NoActionsOutsideIosTest(unittest.TestCase):
             with self.subTest(file=path.name):
                 self.check(path.name, docstring(path))
 
+    def test_the_android_cloud_build_entry_of_the_supervisor_changes_file(self):
+        """What that entry asked for is what an order to build says now, in the page of the optional pieces."""
+        text = (REPO_ROOT / 'global/skills/supervisa-sesiones/reference/piezas-opcionales.md').read_text(encoding='utf-8')
+        entry = text[text.index('- una app nunca se compila en local'):].split('\n- ', 1)[0]
+        self.assertIn('cloud-tests build', entry)
+        self.check('piezas-opcionales.md (order to build)', entry)
+
     def test_the_heavy_jobs_note_and_the_supervisor_reference_describe_the_cloud_runner(self):
         note = (REPO_ROOT / 'global/modules/heavy-jobs.yaml').read_text(encoding='utf-8')
         reference = (REPO_ROOT / 'global/skills/supervisa-sesiones/reference/piezas-opcionales.md').read_text(encoding='utf-8')
