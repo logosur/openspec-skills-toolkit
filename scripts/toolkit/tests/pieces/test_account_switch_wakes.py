@@ -40,6 +40,10 @@ class SwitchWorld(unittest.TestCase):
     QUESTIONS = 2
     WORKERS = 4
 
+    def notice(self, sid):
+        """The exact text printed for that row: the gate passes no other as the switch's."""
+        return self.mod.row_text(next(s for s in self.event['sessions'] if s['sessionId'] == sid))
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix='switch-wakes-')
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -247,7 +251,7 @@ class SupervisorPassTests(SwitchWorld):
         self.event['claimed_at'] = time.time()
         self.save(self.event)
         gate = self.load('hooks/cross-project-message-gate')
-        for text, named in (('[cambio de cuenta] sigue', True), ('hola', False)):
+        for text, named in ((self.notice('local_sup0'), True), ('[cambio de cuenta] sigue', False), ('hola', False)):
             with self.subTest(text=text), mock.patch.object(gate, 'enabled', return_value=True):
                 gate._RUN.update(switch=None)
                 gate.note_switch(gate.account_switch_resume('local_sup0', {'message': text}, 'caller'))
@@ -305,7 +309,7 @@ class StoppedSupervisorsTests(SwitchWorld):
         self.later(5)
         self.assertEqual([], self.mod.supervisors_notice())
         self.assertEqual([], self.notes)
-        self.later(25)
+        self.later(35)
         lines = self.mod.supervisors_notice()
         self.assertTrue(any('local_sup0' in line for line in lines), lines)
         self.mod.supervisors_notice()
@@ -313,13 +317,13 @@ class StoppedSupervisorsTests(SwitchWorld):
         self.assertIn('local_sup0', self.notes[0][1])
 
     def test_nothing_is_said_when_they_work_or_he_refused_them(self):
-        self.later(25)
+        self.later(35)
         self.settled = {f'local_sup{n}' for n in range(self.SUPERVISORS) if n != 1}
         self.mod.supervisors_notice()
         self.assertEqual([], self.notes)
 
     def test_status_says_it_and_a_closed_switch_does_not_hide_it(self):
-        self.later(25)
+        self.later(35)
         event = self.stored()
         event['done'] = True
         self.mod.save(self.mod.EVENT, event)
@@ -331,7 +335,7 @@ class StoppedSupervisorsTests(SwitchWorld):
     def test_the_watchdog_carries_it(self):
         from scripts.toolkit.tests.pieces.test_resume_approval_batch import cost
         watchdog, providers = cost.supervisor_module('watchdog'), cost.supervisor_module('providers')
-        self.later(25)
+        self.later(35)
         with mock.patch.object(providers, 'account_switch_module', return_value=self.mod):
             self.assertTrue(any('local_sup0' in line for line in watchdog.switch_lines()))
         with mock.patch.object(providers, 'account_switch_module', side_effect=OSError):
@@ -384,7 +388,7 @@ class LifetimeTests(SwitchWorld):
         event['claimed_at'] = time.time()
         self.save(event)
         gate = self.load('hooks/cross-project-message-gate')
-        text = {'message': '[cambio de cuenta] sigue'}
+        text = {'message': self.notice('local_sup9')}
         self.assertEqual(('allow', ''), gate.account_switch_resume('local_sup9', text, 'caller'))
         self.assertTrue(self.load('hooks/fallback-gate').memory_hold_open(event, time.time()))
         self.age(20)
@@ -533,7 +537,7 @@ class CutAgainTests(SwitchWorld):
 
     def test_the_sender_gate_counts_from_the_second_cut(self):
         gate = self.load('hooks/cross-project-message-gate')
-        text = {'message': '[cambio de cuenta] sigue'}
+        text = {'message': self.notice('local_sup0')}
         self.say('cli_sup0', time.time() - 30, prompt='[cambio de cuenta] sigue')
         self.assertEqual('duplicate', gate.account_switch_resume('local_sup0', text, 'caller')[0])
         self.wake_and_cut(['local_sup0'])

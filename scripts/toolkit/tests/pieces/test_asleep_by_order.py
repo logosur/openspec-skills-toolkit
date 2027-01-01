@@ -80,13 +80,45 @@ class SwitchTests(hard.World):
         self.scene(('other',), 'puzzles')
         self.assertFalse(self.mod.kept_asleep('local_sup1'))
 
+    def test_a_subproject_asleep_beside_a_live_supervisor_of_the_same_repository(self):
+        """Both supervisors have the same checkout: only the one of the declared scope stays asleep."""
+        self.scene(('puzzles',), 'puzzles')
+        for name, scope in (('p-sup0', None), ('p-sup2', 'games')):
+            path = os.path.join(self.dirs['locks'], 'locks', name + '.json')
+            with open(path) as fh:
+                lock = json.load(fh)
+            with open(path, 'w') as fh:
+                json.dump(dict(lock, key=name, subproject=scope, checkout=self.quiet), fh)
+        woken = []
+        for n in range(3):
+            self.clock(NOW + n * 700)
+            sent = self.claim(f'c{n}') or self.mine(f'c{n}')
+            self.wake([s for s in sent if 'sup' in s])
+            woken += sent
+        self.assertNotIn('local_sup1', woken)
+        self.assertLessEqual({'local_sup0', 'local_sup2'}, set(woken))
+
+    def test_the_installation_check_fails_while_one_he_ordered_asleep_is_not_declared(self):
+        self.scene(('puzzles',), 'puzzles')
+        other = self.project('p-sup0')
+        self.set_piece({'asleep_ordered': [self.quiet + '#puzzles', other], 'after_switch_supervisors': True})
+        self.assertEqual([other], self.mod.asleep_undeclared())
+        self.assertIn('MAL sin declarar dormido', self.text(self.mod.cmd_doctor))
+        declare(other, ['*'])
+        self.assertEqual([], self.mod.asleep_undeclared())
+        self.assertNotIn('MAL sin declarar dormido', self.text(self.mod.cmd_doctor))
+        self.set_piece({'asleep_ordered': [self.quiet], 'after_switch_supervisors': True})
+        self.assertEqual([self.quiet], self.mod.asleep_undeclared(), 'one scope asleep is not the whole project')
+        self.set_piece({'asleep_ordered': [self.quiet], 'after_switch_supervisors': False})
+        self.assertEqual([], self.mod.asleep_undeclared(), 'no wave wakes anybody then')
+
     def test_the_remote_control_list_leaves_it_out(self):
         self.scene()
         event = dict(self.event(), remote_had=['local_sup0', 'local_sup1'])
         with mock.patch.object(self.mod, 'rc_wanted', return_value=True):
             view = self.mod.rc_view(event)
-        self.assertEqual(['local_sup0'], [r['sessionId'] for r in view['owed']])
-        self.assertEqual([('local_sup1', 'dormida por orden')], [(r['sessionId'], r['why']) for r in view['out']])
+        self.assertEqual(['local_sup0', 'local_sup2'], [r['sessionId'] for r in view['owed']], 'every other supervisor has it on')
+        self.assertNotIn('local_sup1', str(view), 'neither named nor counted')
 
     def test_no_question_offers_it_nor_counts_it_and_a_yes_to_all_does_not_wake_it(self):
         self.set_piece({'after_switch_supervisors': False})
@@ -145,6 +177,37 @@ class ReviveTests(look.ReviveWorld):
         self.assertIn('DEAD', told)
         self.assertNotIn('sup-2', told)
         self.assertNotIn('sup-3', told)
+
+    def test_no_reload_notice_is_planned_for_a_subproject_left_asleep(self):
+        """After a change of the skill: not named, not asked about, not counted and not even written down as planned."""
+        awake, _ = self.supervisor(1)
+        quiet, cwd = self.supervisor(2)
+        for path in self.locks():
+            with open(path) as fh:
+                lock = json.load(fh)
+            if lock['session_id'] == quiet:
+                with open(path, 'w') as fh:
+                    json.dump(dict(lock, subproject='puzzles'), fh)
+        skill = os.path.join(self.mkdir('skill'), 'SKILL.md')
+        with open(skill, 'w') as fh:
+            fh.write('changed')
+        os.utime(skill, (1, 1))
+        env = {'SUPERVISOR_SKILL_FILE': skill}
+
+        def named(*args):
+            out = self.run_cli('revive', '--skill-after', '0', '--json', *args, env=env)
+            self.assertEqual(0, out.returncode, out.stderr)
+            return {t['session_id'] for t in json.loads(out.stdout)['targets'] if t['reason'] == 'skill'}, out.stdout
+        self.assertEqual({awake, quiet}, named('--look')[0], 'the control: the change reaches both')
+        declare(cwd, ['puzzles'])
+        found, text = named()
+        self.assertEqual({awake}, found)
+        self.assertNotIn(quiet, text)
+        self.assertNotIn(quiet, json.dumps(self.fake.calls()))
+        for base, _, names in os.walk(os.path.join(self.home, '.claude', 'supervisor')):
+            if 'revive.log' in names:
+                with open(os.path.join(base, 'revive.log')) as fh:
+                    self.assertNotIn(quiet, fh.read())
 
     def locks(self):
         folder = os.path.join(self.home, '.claude', 'supervisor', 'locks')

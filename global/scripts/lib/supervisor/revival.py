@@ -337,7 +337,7 @@ def skill_supervisors(after_s=None, now=None):
     for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
         key = os.path.basename(path)[:-5]
         owner = store.read(key)
-        if not owner or not owner.get('session_id'):
+        if not owner or not owner.get('session_id') or asleep.lock(owner):
             continue
         paused = bool(providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout')))
         changed = lint.skill_newer(owner, include_scripts=lint.broad_reload(owner.get('checkout')))
@@ -800,6 +800,9 @@ def account_switch_rescue():
     pending and nobody claimed it (2026-12-11: the app spawned the resume task's session and never gave it its prompt),
     else None. Advisory: an absent or older account-switch, or any error, gives None."""
     try:
+        again = getattr(providers.account_switch_module(), 'catch_up', None)
+        if callable(again) and not util.looking():
+            again()      # it may owe a wake it did not know of: a supervisor cut after the close, or listed late
         due = getattr(providers.account_switch_module(), 'rescue_due', None)
         found = due() if callable(due) else None
         return found if isinstance(found, dict) and found.get('command') else None

@@ -11,7 +11,9 @@ usage still asks, and so does every session that is not a supervisor.
 - 'grant': the caller named this switch and, when it spends, the session holds a place of a wave and the 5-hour window still
   has room;
 - 'spent': it used its passes and the limit cut it every time: he is asked, and told by name;
-- 'wave': it will get the pass from the switch, in its wave. Whoever asked waits, and no question is opened for it.
+- 'wave': it will get the pass from the switch, in its wave; of a closed switch, once `account-switch` opens it again for it.
+  Whoever asked waits, and no question is opened for it.
+`holds` says the same of a wake so cheap that the approval asks nothing: the waves are for every size.
 
 A lock that cannot be read gives None: it then waits for his approval as always. The event is read from its good copy when it is
 damaged. Whoever can write these files as this user can also write his approvals, so a forged event is out of scope.
@@ -22,13 +24,14 @@ import json
 import os
 
 import switch_event
+import unread_use
 
 REASON = 'after an account switch'   # of the verdict in the log
 SPENT = 'the account has no usage left until its window resets'
 DECISION = 'switch'      # what a spent pass is called in approvals.json
 MAX_PASSES = 3           # wakes that reached one supervisor in one switch; after them he is asked, and told by name
 BACK_S = 6 * 3600        # a cut later than this after its wake (a 5-hour window and a margin) is not the switch's
-END_S = 48 * 3600        # no pass later than this after the switch could begin: about nine resets of the 5-hour window
+END_S = 48 * 3600        # no pass later than this after the account answers: about nine resets of the 5-hour window
 STOP_PCT = 60            # the admission's stop, for an event that does not carry it
 
 
@@ -42,7 +45,7 @@ def _load(path):
 
 
 def live_event(now):
-    """The account switch that is still open, or {}."""
+    """The account switch that is still within its life, closed or not, or {}."""
     event = switch_event.read() or {}
     ttl = 21600
     try:
@@ -50,7 +53,7 @@ def live_event(now):
         ttl = load_checked('supervision', {'account_switch_ttl_s': ttl})['account_switch_ttl_s']
     except Exception:
         pass
-    if not event.get('id') or event.get('done') or not isinstance(event.get('sessions'), list) \
+    if not event.get('id') or not isinstance(event.get('sessions'), list) \
             or switch_event.expired(event, now, ttl):
         return {}
     return event
@@ -98,9 +101,13 @@ def spent(windows, extra, now):
 
 
 def full(windows, event):
-    """True when no wave may go now: the 5-hour window reached the stop of the admission, or its use cannot be read. A large plan
-    without that window (the admission says so) has room while the rest of its use can be read."""
+    """True when no wave may go now: the 5-hour window reached the stop of the admission. A large plan without that window (the
+    admission says so) has room while the rest of its use can be read. With a use that cannot be read there is room only for who
+    got a place knowing it (`unread_use`: the one that tries, or the waves after it)."""
     admission = event.get('admission') or {}
+    if not windows:
+        unread = admission.get('unread')
+        return not isinstance(unread, dict) or unread.get('mode') not in unread_use.GO
     if 'five_hour' not in (windows or {}) and any(k.startswith('seven_day') for k in windows or {}) and admission.get('no_five_hour') is True:
         return False
     used = ((windows or {}).get('five_hour') or {}).get('utilization')
@@ -119,7 +126,7 @@ def rounds(ids, event_id, approvals):
 def still_down(info, event, used, now):
     """True while the supervisor is stopped by what the switch stopped. It is back once it answered and the limit did not cut it
     again within BACK_S of its wake: a later cut is an ordinary one. END_S ends the pass whatever happened."""
-    at, start = event['at'], max(event['at'], switch_event._number(event.get('not_before')))
+    at, start = event['at'], switch_event.start(event)
     if now - start >= END_S:
         return False
     woken = max([at] + [a.get('at') or 0 for a in used])
@@ -135,8 +142,11 @@ def verdict(target, info, switch, peek, approvals, windows, extra, cfg, now):
         return None, None
     ids = {i for i in (*(info.get('ids') or []), target) if i}
     event = live_event(now)
+    closed = bool(event.get('done'))
     listed = any(isinstance(s, dict) and s.get('kind') != 'remote' and ids & {s.get('sessionId'), s.get('cliSessionId')}
-                 for s in event.get('sessions') or [])
+                 for s in (event.get('sessions') or []) + (closed and event.get('woken') or []))
+    if closed and (info.get('limit_cut') or 0) <= max(event['at'], switch_event._number(event.get('forced_at'))):
+        return None, None       # only one that the limit cut after its wake is still the switch's
     if not listed or not supervises(ids) or bills_extra(windows, extra, cfg):
         return None, None
     used = rounds(ids, event['id'], approvals)
@@ -146,8 +156,24 @@ def verdict(target, info, switch, peek, approvals, windows, extra, cfg, now):
         return 'spent', event['id']
     admission = event.get('admission') if isinstance(event.get('admission'), dict) else {}
     placed = ids & set(admission.get('admitted') or [])
-    goes = switch == event['id'] and (peek or placed and not full(windows, event))
+    goes = not closed and switch == event['id'] and (peek or placed and not full(windows, event))
     return ('grant' if goes else 'wave'), event['id']
+
+
+def holds(target, info, switch, peek, approvals, windows, extra, cfg, now):
+    """The id of the switch in whose waves this session still has to wait though its wake is cheap, or None. What the waves and
+    their stop protect is the window of the account, so the size of one conversation changes nothing: a supervisor with the pass
+    goes when its wave does, whoever asks; any other session in waves is looked at again when it is sent, with the use of then."""
+    answer, event_id = verdict(target, info, switch, peek, approvals, windows, extra, cfg, now)
+    if answer == 'wave':
+        return event_id
+    if answer is not None or not switch or peek:
+        return None
+    event = live_event(now)
+    admission = event.get('admission') if isinstance(event.get('admission'), dict) else {}
+    used = _number(((windows or {}).get('five_hour') or {}).get('utilization'))
+    return event['id'] if event and not event.get('done') and switch == event['id'] and admission.get('low_cap') \
+        and used is not None and full(windows, event) else None
 
 
 def delivered(info, entry):

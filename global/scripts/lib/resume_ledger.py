@@ -349,7 +349,11 @@ def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
                         else:
                             verdict, reason = BELOW, 'below threshold'
             passed = event_id = None
-            if verdict == WAIT and not unknown and rule != 'spent':
+            if verdict == BELOW or app_closed is not None:     # cheap enough to ask him nothing, and still one of a wave
+                event_id = switch_pass.holds(target, info, switch, peek, approvals, windows, extra, cfg, now)
+                if event_id:
+                    verdict, passed, app_closed = WAIT, 'wave', None
+            elif verdict == WAIT and not unknown and rule != 'spent':
                 passed, event_id = switch_pass.verdict(target, info, switch, peek, approvals, windows, extra, cfg, now)
             if passed == 'grant':
                 verdict, reason, rule = GRANT, switch_pass.REASON, None
