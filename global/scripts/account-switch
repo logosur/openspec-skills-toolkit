@@ -964,9 +964,6 @@ def rc_restored(event, lines=None):
     lines = app_log_since(event["at"] - LOGOUT_BEFORE) if lines is None else lines
     start = logout_moment(event, lines) or event["at"] - TASKS_BEFORE
     on, failed = {}, {}
-    for sid, state in (event.get("remote_state") or {}).items():   # what the app answered to `remote-check`
-        if state.get("state") == "on":
-            on[sid] = state.get("at") or 0
     for at, text in lines:
         if at < start:
             continue
@@ -1007,6 +1004,13 @@ def live_process(sid, rows=None):
         return None
 
 
+def record_elsewhere(sid):
+    """The app's record of a session in any account, newest first, for one the new account lacks or cannot read; {} without one."""
+    found = [(rec.get("lastActivityAt") or 0, rec) for path in glob.glob(os.path.join(APP_SESSIONS, "*", "*", sid + ".json"))
+             for rec in [load(path, None)] if isinstance(rec, dict)]
+    return max(found, key=lambda f: f[0])[1] if found else {}
+
+
 def rc_view(event, lines=None):
     """How every open session that had Remote Control before the switch stands now, resumed or not: {"on", "owed", "out"},
     each a list of {sessionId, title, process, answer, retry_at, why}. `out` is left out on purpose, with its reason; an
@@ -1019,14 +1023,20 @@ def rc_view(event, lines=None):
     if not had:
         return view
     back, retired, answers = rc_restored(event, lines), retired_helpers(), event.get("remote_state") or {}
+    shows = any(regex.search(text) for _, text in lines for regex in (RC_ON, RC_OFF, RC_FAILED))
     for sid in sorted(had):
-        rec = load(os.path.join(APP_SESSIONS, *event["to"][:2], sid + ".json"), None)
-        if not isinstance(rec, dict) or rec.get("isArchived") or is_scheduled_run(rec) or not rc_wanted(rec):
+        rec, unread = load(os.path.join(APP_SESSIONS, *event["to"][:2], sid + ".json"), None), False
+        if not isinstance(rec, dict):      # not "closed": its record in the other accounts says what it is
+            rec, unread = record_elsewhere(sid), True
+            if not rec and live_process(sid) is False:
+                continue      # no account knows it and nothing runs it: he deleted it
+        if rec.get("isArchived") or is_scheduled_run(rec) or not rc_wanted(rec):
             continue
         said = answers.get(sid) or {}
-        row = {"sessionId": sid, "title": rec.get("title") or "?", "answer": said.get("state"),
+        row = {"sessionId": sid, "title": rec.get("title") or "?", "answer": said.get("state"), "unread": unread,
                "retry_at": (said.get("at") or 0) + RC_RETRY if said else 0}
-        if sid in back:
+        # What a session reported is only its word: the app writes a line when it turns one on, and that line confirms it.
+        if sid in back or (said.get("state") == "on" and not shows):
             view["on"].append(row)
         elif sid in retired or paused_project(rec.get("cwd")):
             view["out"].append(dict(row, why=REMOTE_REASONS["helper"] if sid in retired else "proyecto en pausa"))
@@ -1041,7 +1051,9 @@ def rc_overdue(event):
 
 
 def rc_name(row):
-    why = RC_ANSWERS.get(row.get("answer")) if row.get("answer") != "on" else "lo perdió otra vez"
+    why = RC_ANSWERS.get(row.get("answer")) if row.get("answer") != "on" else \
+        "se anotó como activado, pero la app no lo confirma"
+    why = "la cuenta nueva no tiene su registro, o está dañado" if row.get("unread") else why
     why = "sin proceso: lo recupera en su próximo turno" if row.get("process") is False else why
     return f"{row['title']} ({row['sessionId']})" + (f" · {why}" if why else "")
 
@@ -1054,7 +1066,8 @@ def cmd_remote_check(args):
         with locked():
             event = load(EVENT, None)
             if event:
-                event.setdefault("remote_state", {})[args.report] = {"state": args.state, "at": now(), "by": caller}
+                event.setdefault("remote_state", {})[args.report] = {"state": args.state, "at": now(), "by": caller,
+                                                                           "reported": True}   # not confirmed: see rc_view
                 save(EVENT, event)
     event = load(EVENT, None)
     view = rc_view(event)
@@ -2600,7 +2613,8 @@ def claim(sid, mode=None, force=False, rescue=False):
         event["woken"] = list(known.values())   # not stopped now; the limit may cut them again before the switch ends
         event["sessions"] = left + remote
         if not [x for x in event["sessions"] if x.get("kind") != "remote"] and not remote_queue(event):
-            event["done"] = True
+            # Remote Control still missing keeps it open until its time is over: the caller gets that errand (`rc_errand`)
+            event["done"] = rc_overdue(event) or not rc_view(event)["owed"]
             save(EVENT, event)
             return None
         admit_resume(event)
@@ -2792,19 +2806,14 @@ def task_run_of(session_id):
 
 
 def rc_errand(sid, mode):
-    """The one session that starts, opened or resumed, that is asked to give Remote Control back while it is missing
-    somewhere: a run of a scheduled task cannot. In Bypass permissions only, where the app asks him nothing. '' for the
-    others, for RC_ERRAND seconds."""
-    if mode != "bypassPermissions":
+    """What every session that starts, opened or resumed, is asked while Remote Control is missing somewhere: a run of a
+    scheduled task cannot give it back, and the one asked before may have died. In Bypass permissions only, where the app asks
+    him nothing. Repeating it is harmless: the switch of the app only turns it on."""
+    if mode != "bypassPermissions" or task_run_of(sid):
         return ""
-    with locked():
-        event = load(EVENT, None)
-        if not event or event.get("done") or now() - ((event.get("remote_errand") or {}).get("at") or 0) < RC_ERRAND:
-            return ""
-        if not any(r["process"] is not False for r in rc_view(event)["owed"]):
-            return ""
-        event["remote_errand"] = {"by": sid, "at": now()}
-        save(EVENT, event)
+    event = load(EVENT, None)
+    if not event or event.get("done") or not any(r["process"] is not False for r in rc_view(event)["owed"]):
+        return ""
     return ("CAMBIO DE CUENTA (account-switch): hay sesiones abiertas que perdieron el Remote Control. Antes de seguir con "
             "lo tuyo, ejecuta `~/.claude/scripts/account-switch remote-check` y haz lo que diga; no les envíes mensajes.")
 
@@ -3247,7 +3256,6 @@ def cmd_status(args):
 APP_STORAGE = os.environ.get("ACCOUNT_SWITCH_APP_STORAGE") or os.path.join(os.path.dirname(APP_SESSIONS), "Local Storage",
                                                                            "leveldb")
 SETTLE = 120   # a record written this recently may not have been copied to the other folders yet
-RC_ERRAND = 10 * 60
 # The view the app shows for a `sessions` section that stores no value. A `groupBy` it never stored shows as grouped
 # by project (storage "folder"): on 2026-12-11 the new account's section had no `groupBy` and the app's own
 # list_sections reported `group_by: "project"` for it. Grouping by nothing is stored as "none".

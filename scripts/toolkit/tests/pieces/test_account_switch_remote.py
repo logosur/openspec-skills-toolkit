@@ -2,6 +2,7 @@
 
 Run:  python3 -m unittest scripts.toolkit.tests.pieces.test_account_switch_remote -v   (from the repository root)
 """
+import glob
 import json
 import os
 import time
@@ -80,8 +81,72 @@ class RemoteBackTests(base.AccountSwitchTest):
             with mock.patch.object(self.mod, 'now', return_value=time.time() + 300):
                 again = self.check()
             self.assertIn('local_a', again.split('WAIT')[0], 'after a while it is tried again')
-        self.check('--report', 'local_a', '--state', 'on')
+        self.on('a')
         self.assertEqual('on', self.status('local_a'))
+
+    def test_a_report_is_a_word_and_the_line_of_the_app_confirms_it(self):
+        self.scene(('a',))
+        self.check('--report', 'local_a', '--state', 'on')
+        self.assertTrue(self.saved_event()['remote_state']['local_a']['reported'])
+        self.assertEqual('owed', self.status('local_a'), 'the app wrote no line')
+        self.assertIn('la app no lo confirma', self.check())
+        self.assertEqual(1, self.run_done())
+        self.on('a', ago=0)
+        self.assertEqual('on', self.status('local_a'))
+
+    def test_without_a_log_that_shows_it_the_report_is_all_there_is(self):
+        self.scene(('a',), remote_had=['local_a'])
+        self.check('--report', 'local_a', '--state', 'on')
+        self.rc_log()
+        self.mod._APP_LINES.clear()
+        self.assertEqual('on', self.status('local_a'))
+
+    def test_a_session_whose_record_cannot_be_read_stays_named(self):
+        for how in ('{"half', None):
+            with self.subTest(how=how):
+                self.scene(('a', 'b'))
+                self.on('a')
+                for path in glob.glob(os.path.join(self.mod.APP_SESSIONS, '*', '*', 'local_b.json')):
+                    if how is None:
+                        os.remove(path)
+                    else:
+                        with open(path, 'w') as fh:
+                            fh.write(how)
+                self.assertEqual('owed', self.status('local_b'))
+                self.assertIn('dañado', self.check())
+                self.assertEqual(1, self.run_done())
+        self.live = set()
+        self.assertIsNone(self.status('local_b'), 'no account knows it and nothing runs it: deleted')
+
+    def test_a_session_already_sent_its_notice_and_still_without_it_is_a_difference(self):
+        self.scene(('a', 'b'), ago=2 * 3600, remote_had=['local_a', 'local_b'])
+        event = self.saved_event()
+        event['sessions'] = [{'sessionId': 'local_' + n, 'cliSessionId': n, 'title': n, 'cwd': '/work/demo', 'kind': 'remote',
+                              'wake': 'sent', 'sent_at': time.time() - 7000} for n in 'ab']
+        self.mod.save(self.mod.EVENT, event)
+        self.on('a')
+        self.assertEqual('owed', self.status('local_b'))
+        check = self.mod.audit_remote(event, self.mod.app_log_since(event['at'] - 600))
+        self.assertEqual('difference', check['status'])
+        self.assertIn('local_b', check['details'][0])
+        self.assertNotIn('local_a', check['details'][0])
+
+    def test_a_claim_does_not_close_the_switch_while_one_is_missing(self):
+        for wake in ('time', 'sent', 'cap'):
+            with self.subTest(wake=wake):
+                self.scene(('a', 'b'), ago=1800, remote_had=['local_a', 'local_b'])
+                event = self.saved_event()
+                event['sessions'] = [{'sessionId': 'local_' + n, 'cliSessionId': n, 'title': n, 'cwd': '/work/demo',
+                                      'kind': 'remote', 'wake': 'sent' if wake == 'sent' else 'deferred',
+                                      'why': None if wake == 'sent' else wake, 'sent_at': time.time() - 900} for n in 'ab']
+                self.mod.save(self.mod.EVENT, event)
+                self.assertIn('remote-check', self.hook_in(self.mod, 'first'))
+                self.assertFalse(self.saved_event()['done'])
+                self.assertIn('remote-check', self.hook_in(self.mod, 'second'), 'the first one may have died')
+                event = dict(self.saved_event(), at=time.time() - 3700)
+                self.mod.save(self.mod.EVENT, event)
+                self.hook_in(self.mod, 'late')
+                self.assertTrue(self.saved_event()['done'], 'the time is over: he is told and it ends')
 
     def test_a_session_without_a_process_is_not_given_to_the_tool(self):
         self.scene(('a', 'b'))
@@ -146,12 +211,14 @@ class RemoteBackTests(base.AccountSwitchTest):
             self.assertNotIn('set_remote_control con', self.check())
         self.assertIn('set_remote_control con', self.check())
 
-    def test_a_session_he_opens_gets_what_the_task_could_not_do_and_only_one(self):
+    def test_every_session_he_opens_gets_what_the_task_could_not_do(self):
         self.scene(('a',))
         self.assertEqual('', self.hook_in(self.mod, 'asks', 'default'), 'there the app would ask him')
         first = self.hook_in(self.mod, 'first')
         self.assertIn('remote-check', first)
-        self.assertEqual('', self.hook_in(self.mod, 'second'))
+        self.assertIn('remote-check', self.hook_in(self.mod, 'second'), 'the first one may have died')
+        self.on('a')
+        self.assertEqual('', self.hook_in(self.mod, 'third'))
 
     def hook_in(self, mod, sid, mode='bypassPermissions'):
         payload = base.io.StringIO(json.dumps({'session_id': sid, 'permission_mode': mode}))
