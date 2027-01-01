@@ -143,9 +143,9 @@ to go on. A job that runs already, and a `--no-wait` try, SHALL NOT change.
 
 ### Requirement: LR27 — A long job gives back the slots that others wait for
 A `run` that has held two or more slots for `full_pool_hold_max_min` (30; 0 turns it off) SHALL give back all but its first, once, when a
-job of its pool waits for a slot, whatever the size of the pool. It SHALL keep them while nobody waits, or while who waits lacks anything
-else. Its command SHALL get no signal. A `hold` SHALL never give any back, and `status` SHALL mark one of two or more slots `no-demote`.
-This replaces the condition of `heavy-job-queue-fairness` that the job fills its pool.
+job of its pool waits for a slot and would start with them. It SHALL keep them otherwise. Its command SHALL get no signal. A `hold` SHALL
+never give any back, and `status` SHALL mark one of two or more slots `no-demote`. This replaces the condition of
+`heavy-job-queue-fairness` that the job fills its pool.
 
 #### Scenario: Two of three slots
 - **GIVEN** a pool of 3, a job of weight 2 that has run for longer than the limit, and one of weight 1 in the third slot
@@ -155,20 +155,30 @@ This replaces the condition of `heavy-job-queue-fairness` that the job fills its
 #### Scenario: Who waits lacks memory
 - **GIVEN** the same job of weight 2, a free slot, and a job that waits for memory
 - **WHEN** the limit passes
+- **THEN** the job of weight 2 keeps its two slots, and the same with no slot free, when the one that waits says only that it needs a slot
+
+#### Scenario: Slots that make no room
+- **GIVEN** a job of weight 2 that hardly uses the processor, whose slots do not count, and open places for more
+- **WHEN** a job of weight 3 waits and the limit passes
 - **THEN** the job of weight 2 keeps its two slots
 
 ### Requirement: LR29 — A job that writes to disk is not called stalled
 The `vitals` of a running job SHALL carry `written_kib`: what its processes sent to disk since the last look, or null without a reading. A
-job that would be `stalled` SHALL be `progressing` when that is 1 MiB or more, and `unknown` when it is less but not nothing, when its
-processes cannot be read, when the last look kept no figure, or when it has written before and the look lasted one second. On a system that
-does not count what a process writes, nothing SHALL change.
+job that would be `stalled` SHALL be `progressing` when that is 1 MiB or more, and `unknown` when it is less but not nothing or when it
+cannot be told. On a system that does not count what a process writes, nothing SHALL change.
 
 #### Scenario: A browser that saves pictures
 - **GIVEN** a job with 4 % of a thread and no output for 19 minutes, whose processes save files
 - **WHEN** `status` is asked
 - **THEN** it says `progressing` and how much was written, and nobody takes it for a job to stop
 
+#### Scenario: What cannot be told
+- **GIVEN** the same job, and processes that cannot be read, a last look without a figure or of more than ten minutes ago with something
+  written since, or no last look of a job that has written
+- **WHEN** `status` is asked
+- **THEN** it says `unknown`
+
 #### Scenario: Nothing at all
 - **GIVEN** a job without CPU, without output and without one more byte on disk since the last look
 - **WHEN** `status` is asked
-- **THEN** it says `stalled`, as before
+- **THEN** it says `stalled`, as before, also when it had written something and the last look was eleven minutes ago

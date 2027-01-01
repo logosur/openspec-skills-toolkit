@@ -243,7 +243,9 @@ and today a queue has no owner that can die.
 With two slots, a job of weight 2 filled the pool, and that was the condition to give one back after half an hour. With a third slot the
 condition never holds: the job keeps two of three for hours while others wait. What matters is that somebody waits for a slot, and the
 ticket of a waiter already says it (`reason`). A waiter that lacks memory or finds the processor full would not enter with one more, and
-the job would only look smaller than it is, so it keeps them.
+the job would only look smaller than it is, so it keeps them. The ticket is not enough to know it: with no slot free, a waiter never gets as
+far as asking for memory. So the long job asks the same rules that admit everybody, with its own slots taken as free, and gives them back
+only when somebody starts with them.
 
 ## D18 — The machine of a result (LR28)
 
@@ -257,7 +259,8 @@ come from `/proc/stat` before and after the command, for the whole machine, whic
 end. The kernel already counts what each process sends to disk and adds the finished children to who waited for them, so it costs one small
 file per process and nobody walks folders. `write_bytes` and not `wchar`: the second also counts pipes and terminals, where a job that only
 talks to itself would look alive. Less than 1 MiB is not proof of work (a browser left open touches its profile), and that is why it says
-`unknown` and not `progressing`.
+`unknown` and not `progressing`. The figure is a running total, so unlike the processor sample it does not age: a job that wrote once and
+hung is `stalled` also for who looks every quarter of an hour.
 
 ## D20 — The list of tests, not only their number
 

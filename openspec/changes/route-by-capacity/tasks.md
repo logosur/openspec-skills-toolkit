@@ -53,6 +53,8 @@
 - [x] 7.2b The 17 findings corrected, each reproducible one with its test
 - [x] 7.2c Independent review of section 8 (one blocker, three important, ten minor findings), corrected with their tests
 - [x] 7.2d Independent review of section 9 (five important findings) and of LR24 (one medium), corrected with their tests
+- [x] 7.2e Independent review of LR27 to LR29 and the pool of files (one important and seven minor findings; five broken suites, none
+  green), corrected with their tests
 - [x] 7.3 Full suite in the cloud (LR1 to LR25)
 - [ ] 7.3b Full suite in the cloud with LR26
 - [ ] 7.3c Full suite in the cloud with LR27 to LR29 and the pool of files, under 15 minutes

@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import argparse
 import ast
+import faulthandler
 import hashlib
 import json
 import os
@@ -224,7 +225,9 @@ class RecordingResult(unittest.TextTestResult):
 
 
 def shard_command(args) -> int:
-    """Run the modules as `python3 -m unittest` does, from the current folder, and write the record."""
+    """Run the modules as `python3 -m unittest` does, from the current folder, and write the record. The SIGTERM of a job
+    past its time first prints where every thread is: the test that hung."""
+    faulthandler.register(signal.SIGTERM, all_threads=True, chain=True)
     sys.path[0] = os.getcwd()   # what `-m` puts there; a script puts its own folder
     runner = unittest.TextTestRunner(resultclass=RecordingResult)
     result = unittest.main(module=None, argv=['python3 -m unittest', *args.modules], testRunner=runner, exit=False).result
@@ -419,8 +422,13 @@ def _run(args, root: Path, plan, weights, work: Path, out) -> int:
         files = names.get(job, [])
         return f' ({files[0]})' if len(files) == 1 else ''
 
+    def unrecorded(job: Job) -> bool:
+        """It left in the middle with a good exit code: it says nothing of its tests."""
+        return job is not counter and job.code == 0 and not job.record.exists()
+
     def done(job: Job) -> None:
-        state = 'timed out' if job.timed_out else 'ok' if job.code == 0 else f'FAILED (exit {job.code})'
+        state = 'timed out' if job.timed_out else 'FAILED (it ended before its tests did)' if unrecorded(job) else \
+            'ok' if job.code == 0 else f'FAILED (exit {job.code})'
         print(f'suite-shards: {job.name} finished in {job.elapsed:.0f}s: {state}{file_of(job)}', file=out, flush=True)
 
     run_jobs(jobs, done, workers)
@@ -448,7 +456,7 @@ def _run(args, root: Path, plan, weights, work: Path, out) -> int:
                   file=out)
         if ran is None or job.timed_out or (job.code != 0 and not failures and not errors):
             errors += 1   # no result, or a failing exit with nothing counted: it must not look green
-        if job.timed_out or job.code != 0:
+        if job.timed_out or job.code != 0 or unrecorded(job):
             bad.append(job.name + (' (timed out)' if job.timed_out else ''))
         ran_total += ran or 0
         failures_total += failures
@@ -507,6 +515,10 @@ def names_command(args) -> int:
             print(f'suite-shards: discover could not list the tests (exit {job.code}):\n{job.text()}', file=sys.stderr)
             return 1
         print('\n'.join(sorted(names)))
+        broken = {name for name in names if name.startswith('unittest.loader._FailedTest.')}
+        if broken:
+            print(f'suite-shards: did not load ({len(broken)}): {some(broken)}\n{job.text()}', file=sys.stderr)
+            return 1
         print(f'suite-shards: list of {len(names)} tests: {digest(names)}', file=sys.stderr)
         return 0
     finally:

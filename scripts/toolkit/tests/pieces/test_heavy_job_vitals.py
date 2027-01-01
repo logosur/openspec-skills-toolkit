@@ -209,6 +209,20 @@ class TreeVitalsTest(VitalsCase):
         self.written(101, 9000)
         self.assertEqual(self.read(info)['verdict'], 'unknown')
 
+    def test_a_hung_job_that_wrote_once_is_stalled_however_far_apart_the_looks(self):
+        """What it wrote is a running total: the last figure is good for the next look, also when its processor sample is old."""
+        path = os.path.join(self.state, HJ.VITALS_FILE)
+        for kib, verdict in ((9000, 'stalled'), (20000, 'unknown')):      # it wrote, but nobody knows when
+            info = self.quiet_job(written=9000)
+            self.written(101, kib)
+            with open(path) as handle:
+                stored = json.load(handle)
+            for sample in stored.values():
+                sample['ts'] -= 11 * 60
+            with open(path, 'w') as handle:
+                json.dump(stored, handle)
+            self.assertEqual(self.read(info)['verdict'], verdict)
+
     def test_the_disk_of_this_process_is_read(self):
         path = os.path.join(self.tmp, 'file')
         before = HJ.tree_written('/proc', [os.getpid()])

@@ -184,6 +184,7 @@ class RunnerTests(Tree):
         self.assertEqual(done.returncode, 1, out)
         # the shard that overstays is named, and was killed
         self.assertRegex(out, r'suite-shards: shard \d/3 TIMED OUT after 3s and was killed')
+        self.assertRegex(out, r'File ".*test_slow\.py", line \d+ in test_sleeps', 'the test it was in')
         # 3 + 2 tests ran; the sleeping shard printed no result and counts as one error, the failure as one failure
         self.assertIn('Ran 5 tests in ', out)
         self.assertEqual(out.splitlines()[-1], 'FAILED (failures=1, errors=2)', out)   # timeout + guard (5 of 6 ran)
@@ -292,6 +293,8 @@ class RunnerTests(Tree):
                                           f'    def test_a(self): pass\n    def test_b(self): {cut}\n    def test_c(self): pass\n')
             done = self.run_runner(timeout=60, shards_n=0)
             self.assertEqual(done.returncode, 1, name + done.stdout)
+            self.assertRegex(done.stdout, r'finished in \d+s: FAILED \(.*\) \(tests/test_cut\.py\)')
+            self.assertRegex(done.stdout, r'problem\(s\): shard \d/2, guard')
             self.assertIn('GUARD never ended (3): tests.test_cut.K.test_a, tests.test_cut.K.test_b, tests.test_cut.K.test_c',
                           done.stdout)
             self.assertRegex(done.stdout.splitlines()[-1], r'^FAILED \(failures=0, errors=\d\)$')
@@ -316,6 +319,15 @@ class RunnerTests(Tree):
                                                  'tests.test_skip.E.test_skips_itself'])
         mark = re.search(r'list of 5 tests: ([0-9a-f]{16})$', listed.stderr.strip()).group(1)
         self.assertIn(f'suite-shards: list of the 5 tests that ended: {mark}', self.run_runner(timeout=60, shards_n=0).stdout)
+
+    def test_the_list_is_red_when_a_file_does_not_load(self):
+        self.put('tests/test_ok.py', PASSING)
+        self.put('tests/test_gone.py', 'import no_such_module_at_all\n')
+        listed = subprocess.run([sys.executable, str(SHARDS_PY), 'names', '--root', str(self.root), '--tests-dir', 'tests'],
+                                capture_output=True, text=True, timeout=60)
+        self.assertEqual(listed.returncode, 1, listed.stderr)
+        self.assertIn('did not load (1): ', listed.stderr)
+        self.assertIn('test_gone', listed.stderr)
 
     def test_more_shards_than_files_run_one_shard_per_file(self):
         self.put('tests/test_ok.py', PASSING)

@@ -96,5 +96,10 @@ Third pass, on LR26, found when the change was installed on a machine with a que
 | G-36 | A slot given back to somebody who waits for memory only hides the real weight of the job | LR27, «Who waits lacks memory» |
 | G-37 | A job that saves files and says nothing reads as `stalled`, and somebody may stop it | LR29 |
 | G-38 | The guard of the suite compares numbers: a lost test and one more cancel out | D20 |
+| G-39 | With no slot free, who waits for memory says only that it needs a slot, and the long job gives one back for nothing | LR27, «Who waits lacks memory» |
+| G-40 | The slots of a quiet job do not count: giving them back makes no room | LR27, «Slots that make no room» |
+| G-41 | A job that wrote once and hung is never `stalled` for who looks every quarter of an hour | LR29, «Nothing at all» |
+| G-42 | A file of tests that leaves half way with exit code 0 reads as `ok` in its line; one that hangs does not say in which test | D20; the guard was already red |
+| G-43 | A step of the example depends on a process of a test that runs next to it | the example starts its own |
 
 Gaps pending (mejora + apply): 0

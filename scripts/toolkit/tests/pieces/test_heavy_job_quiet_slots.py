@@ -588,6 +588,38 @@ class PartialEntryTest(PoolCase):
                                                    900: lambda: setattr(rule, 'return_value', None)})
         self.assertEqual(found, (1205, [2]), '295 s before, and the rest from the first look without it')
 
+    def gives_back(self, free_slot=False, weight=2, quiet=False, extra=0, **rule):
+        """Does a job of weight 2, four hours in slots 0 and 1 of three, give one back to the first of the queue? `rule` is what
+        `resource_block` answers."""
+        for handle in list(self.open):
+            self.end(handle)
+        self.machine(running=2 if free_slot else 3, extra=extra)
+        long_job = dict(self.job(50), started_ts=self.now - 4 * 3600, weight=2, slots=[0, 1])
+        for slot in (0, 1):
+            HJ.write_info(self.tmp, slot, long_job)
+        key = {HJ.holder_key(long_job)} if quiet else set()
+        with mock.patch.object(HJ, 'resource_block', **rule), mock.patch.object(HJ, 'quiet_jobs', return_value=key):
+            ticket = self.queued(weight, 50)
+            self.assertIsNone(self.wait(ticket, limit=60))
+            self.assertEqual(ticket['info']['reason'], 'slots')
+            due = HJ.demotion_due(HJ.pool_spec(HJ.CPU_POOL), self.tmp, [0, 1], long_job, HJ.fairness_settings())
+        HJ.leave_queue(ticket)
+        return due
+
+    def test_a_long_job_gives_a_slot_to_who_enters_with_it(self):
+        self.assertTrue(self.gives_back(return_value=None))
+        self.assertTrue(self.gives_back(weight=1, return_value=None))
+
+    def test_it_keeps_it_when_who_waits_lacks_anything_else(self):
+        denied = {'reason': 'memory', 'wait': None, 'text': 'memory: too little'}
+        self.assertFalse(self.gives_back(free_slot=True, return_value=denied))
+        self.assertFalse(self.gives_back(return_value=denied), 'with no slot free, who waits has not asked for the memory yet')
+        self.assertFalse(self.gives_back(weight=1, return_value=denied))
+
+    def test_it_keeps_it_when_giving_it_makes_no_room(self):
+        self.assertFalse(self.gives_back(weight=3, quiet=True, extra=2, return_value=None), 'the slots of a quiet job do not count')
+        self.assertTrue(self.gives_back(quiet=True, return_value=None), 'but without extra places nobody else fits in them')
+
     def lane(self):
         """Why no short job may enter now, or None."""
         return HJ.short_lane_block(self.tmp, 1, None, HJ.fairness_settings(), HJ.time.time())

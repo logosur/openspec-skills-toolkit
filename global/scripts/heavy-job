@@ -4447,13 +4447,14 @@ def vitals_verdict(cpu, output_age, window, running_s, min_cpu, stale_s):
 
 def verdict_by_disk(written, before, window):
     """What the disk says of a job that would be `stalled`: no CPU and no output, but it may be saving files. `progressing`
-    when it wrote enough in the window, `unknown` when it wrote something, when that cannot be read, or when the window is too
-    short to tell for a job that has written before; `stalled` otherwise."""
+    when it wrote enough in the window, `unknown` when it wrote something or nobody knows when in a window of more than
+    VITALS_FRESH_S, when that cannot be read, or when the window is too short to tell for a job that has written before;
+    `stalled` otherwise: not one more byte since the last look, however old."""
     if written is None:
         return 'stalled'
     if written is False or not isinstance(before, int) or isinstance(before, bool):
         return 'unknown'
-    if written - before >= VITALS_WRITTEN_KIB:
+    if written - before >= VITALS_WRITTEN_KIB and window <= VITALS_FRESH_S:
         return 'progressing'
     return 'unknown' if written != before or (window < VITALS_KEEP_S and written) else 'stalled'
 
@@ -4490,17 +4491,19 @@ def job_vitals(holders, now=None, sleep=time.sleep):
             key = f'{info["pid"]}:{info.get("started_ts")}'
             base = stored.get(key) if isinstance(stored.get(key), dict) else None
             if base and 0 < now - base.get('ts', 0) <= VITALS_FRESH_S:
-                work.append((info, vitals, key, pids, ticks, now, base, False))
+                work.append((info, vitals, key, pids, ticks, now, base, base, False))
             else:
-                work.append((info, vitals, key, pids, ticks, now,
-                             {'ts': now, 'ticks': ticks, 'written': tree_written(root, pids)}, True))
+                sample = {'ts': now, 'ticks': ticks, 'written': tree_written(root, pids)}
+                # what was written is a running total: the last figure is good for a comparison however old it is
+                last = base if base and base.get('ts', now) < now else sample
+                work.append((info, vitals, key, pids, ticks, now, sample, last, True))
         except Exception:
             continue
     if any(item[-1] for item in work):
         sleep(VITALS_SAMPLE_S)
     end = now + VITALS_SAMPLE_S if any(item[-1] for item in work) else now
     fresh = {}
-    for info, vitals, key, pids, ticks, taken, base, spot in work:
+    for info, vitals, key, pids, ticks, taken, base, last, spot in work:
         try:
             if spot:
                 pids2 = tree_pids(root, int(info['pid']))
@@ -4520,11 +4523,11 @@ def job_vitals(holders, now=None, sleep=time.sleep):
             started = info.get('started_ts')
             running = (end - started) if isinstance(started, (int, float)) else None
             vitals['verdict'] = vitals_verdict(cpu, vitals['output_age_s'], window, running, min_cpu, stale_s)
-            before = base.get('written')
+            before = last.get('written')
             if all(isinstance(value, int) and not isinstance(value, bool) for value in (written, before)):
                 vitals['written_kib'] = max(0, written - before)
             if vitals['verdict'] == 'stalled':
-                vitals['verdict'] = 'unknown' if vitals['container'] else verdict_by_disk(written, before, window)
+                vitals['verdict'] = 'unknown' if vitals['container'] else verdict_by_disk(written, before, latest['ts'] - last['ts'])
             fresh[key] = latest if (spot or window >= VITALS_KEEP_S) else base
         except Exception:
             continue
@@ -6617,14 +6620,35 @@ def yield_due(state, mine, config, now, track, cache=None):
 
 
 def demotion_due(spec, directory, slots, info, fair):
-    """True when a run has held two or more slots for `full_pool_hold_max_min` and a live ticket of its pool waits for a
-    slot (design D4). A ticket that waits for memory or for the pressure to go down would not enter with one more."""
+    """True when a run has held two or more slots for `full_pool_hold_max_min`, a live ticket of its pool waits for a slot and
+    the ones this run would give back let it in (design D4). One that waits for memory or for the pressure to go down would
+    not enter with one more, whether it says so itself (its reason, or its `partly`) or has not got as far as asking."""
     if fair.full_pool_hold_max_s <= 0 or len(slots) < 2:
         return False
     started = info.get('started_ts')
     if not isinstance(started, (int, float)) or time.time() - started < fair.full_pool_hold_max_s:
         return False
-    return any(item['info'].get('reason') == 'slots' for item in read_queue(directory, prune=False))
+    waiting = [item for item in read_queue(directory, prune=False)
+               if item['info'].get('reason') == 'slots' and not isinstance(item['info'].get('partly'), str)]
+    return bool(waiting) and room_after_giving(pool_spec(spec['name']), directory, slots[1:], waiting)
+
+
+def room_after_giving(spec, directory, given, waiting):
+    """Would one of the `waiting` tickets start, with what there is then, if the slots `given` were free? Not when they make no
+    room (those of a quiet job do not count, or unwrapped jobs take them), nor when any other admission rule says no."""
+    n = spec['n']
+    shown = mark_covered(scan_unwrapped()) if scan_enabled() else []
+    unwrapped = counted_unwrapped(shown)
+    taken = slots_taken([u for u in unwrapped if unwrapped_pool(u) == spec['name']])
+    quiet = quiet_alone(quiet_jobs(spec, directory), directory, shown)
+    held = held_slots(directory, places_of(spec))
+    left = [i for i in held if i not in given]
+    room = free_weight(n, spec, left, busy_slots(directory, left, quiet), taken)
+    if room <= max(0, free_weight(n, spec, held, busy_slots(directory, held, quiet), taken)):
+        return False
+    can_start = admission_context(spec, directory, n, left, unwrapped, memory_settings, quiet)
+    return any(can_start(ticket_of(item['info'], item['ts'], min(item['info'].get('weight') or 1, room), spec['name']))
+               for item in waiting)
 
 
 def demote(spec, directory, slots, fds, info):
@@ -6636,7 +6660,7 @@ def demote(spec, directory, slots, fds, info):
     for i in give:
         remove_info(directory, i, info.get('pid'))
     info.update(weight=1, slots=[keep], slot=keep, shown_slots=[spec['offset'] + keep], demoted_from=n,
-                demoted_at=now_iso())
+                demoted_at=now_iso(), partial=False)      # it did hold these, whatever it asked for
     write_info(directory, keep, info)
     for handle in give_fds:
         try:
