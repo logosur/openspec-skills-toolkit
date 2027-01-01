@@ -8,7 +8,7 @@ One implementer, in this order, one commit for each task. Each check is `python3
 - [x] 2. `--process` with `--his-words` in place of `--votes` (R9). Check: `test_effort_process test_mission_cmd`
 - [x] 3. Spending of a mission, of its helpers and of the root, by offset; the stored file; no second read (R2, R7). Check:
   `test_effort_measure`
-- [ ] 4. Findings: over, advancing, enough, asked again, review rounds, root and standing watchers, joined in `mission_watch.findings`;
+- [x] 4. Findings: over, advancing, enough, asked again, review rounds, root and standing watchers, joined in `mission_watch.findings`;
   the hold of the turn (R2, R4, R5, R6). Check: `test_effort_findings test_hierarchy_stop test_hierarchy_clock`
 - [ ] 5. Checks and helpers in `reviews.due_now`: usual length over the level, serial files, twice the budget goes up (R2, R3, R6).
   Check: `test_effort_tasks test_supervisor_reviews`

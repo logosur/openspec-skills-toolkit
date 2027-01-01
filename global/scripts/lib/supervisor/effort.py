@@ -7,7 +7,7 @@ import statistics
 import time
 import traceback
 
-from . import carriers, mission_clock, missions, settings, stalls, transcripts, util
+from . import carriers, mission_clock, mission_progress, missions, settings, stalls, transcripts, util
 
 CLASSES = ('answer', 'small', 'normal', 'large')
 DAMAGE = ('low', 'high')
@@ -19,6 +19,10 @@ REVIEW = re.compile(r'^\W*Review:\s*(.+?)\s*$', re.I | re.M)
 ASKS = re.compile(r'\b(?:cloud-tests|heavy-job|gh\s+run)\b')
 ASKED = re.compile(r'(?<![\w-])(\d{8}-\d{6}-[0-9a-f]{4,6}|\d{9,})(?![\w-])')       # a run or a job, by its id
 USAGE = ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens')
+LOOK_S = 300                    # how often the watcher of the root measures
+ENOUGH_MIN = 15                 # the work a mission may go on with once its finish is proved
+STANDING_S = 600                # a watcher this old is a standing one
+HOLDS = 'holds'                 # the last fact of a line that holds the end of the turn of the root
 LINE = re.compile(r'^\W*Budget:\s*(\d+)\s*min(?:\W+(\d+(?:\.\d+)?)\s*Mtok)?(?:\W+check\s+(touched|full))?', re.I | re.M)
 
 
@@ -206,7 +210,7 @@ def spent(key, rec, state, now):
         seen = paths.setdefault(path, {})
         read(path, seen)
         tokens += tokens_since(seen, since)
-    return {'minutes': int(seconds // 60), 'tokens': tokens, 'budget': budget}
+    return {'minutes': int(seconds // 60), 'tokens': tokens, 'budget': budget, 'worked': int(clock['worked'] // 60)}
 
 
 def root_spent(local, state, now):
@@ -217,3 +221,131 @@ def root_spent(local, state, now):
         read(path, seen)
         tokens += tokens_since(seen, now - 3600)
     return tokens
+
+
+# ------------------------------------------------------------------------------------------------------------- findings
+
+def findings(key, owner, records, skip, now, measure=True):
+    """[(kind, subject, facts, text)] of what parted from its budget. Measuring is the watcher's, every `LOOK_S`; whoever
+    only ends a turn reads what the last look left."""
+    state = load(key)
+    if measure and abs(now - state.get('looked', 0)) >= LOOK_S:
+        found = []
+        for rec in records:
+            if rec.get('state') == missions.OPEN and not skip(rec):
+                try:
+                    found += _of_one(key, missions.get(key, rec['id']) or rec, state, now)
+                except Exception:       # pylint: disable=broad-except  # one record never silences the rest
+                    _log(rec.get('id'))
+        for part in (_of_root, _of_watchers):
+            try:
+                found += part(owner, records, state, now)
+            except Exception:           # pylint: disable=broad-except
+                _log(part.__name__)
+        state.update(found=found, looked=now)
+        save(key, state)
+    known = {'root', 'watchers'} | {rec['id'] for rec in records if rec.get('state') == missions.OPEN}
+    return [('BUDGET', subject, tuple(facts), text) for subject, facts, text in state.get('found') or ()
+            if subject.split()[0] in known]
+
+
+def _hour(at):
+    return time.strftime('%H:%M', time.localtime(at))
+
+
+def _asked(subject, seens):
+    """The runs and jobs asked about more than `wait_asks` times with no other work between."""
+    allowed = settings.effort('wait_asks')
+    return [[f'{subject} ask {run}', [run],
+             f'BUDGET {subject} asked {times} times about {run} with no other work in between, {reread / MTOK:.1f} Mtok '
+             'read again: wait once, with a limit']
+            for seen in seens for run, (times, reread) in (seen.get('asks') or {}).items() if times > allowed]
+
+
+def _of_one(key, rec, state, now):
+    got = spent(key, rec, state, now)
+    budget, minutes, tokens, mid = got['budget'], got['minutes'], got['tokens'], rec['id']
+    since, out = budget.get('since'), []
+    # with no token and no minute of work since the budget started there is nothing to audit: the ladder says who is idle
+    if (tokens or got['worked']) and (minutes >= budget['minutes'] or tokens >= budget['tokens']):
+        progressed = util.parse_ts((rec.get('progress') or {}).get('at')) or 0
+        advancing = now - progressed < settings.progress_min(rec.get('kind'), rec.get('repo')) * 60
+        twice = minutes >= 2 * budget['minutes'] or tokens >= 2 * budget['tokens']
+        holds = [HOLDS] if twice or not advancing else []
+        text = (f'BUDGET {mid} {minutes} of {budget["minutes"]} min, {tokens / MTOK:.1f} of {budget["tokens"] / MTOK:g} '
+                f'Mtok, {"advancing, product at" if advancing else "no product since"} {_hour(progressed)}')
+        if holds:
+            text += f': record an exit with `mission budget {mid}`'
+        out.append([mid, [since, advancing, twice, *holds], text])
+    proved = state.setdefault('proved', {})
+    if rec.get('finish') and not mission_progress.missing(rec):
+        if (proved.get(mid) or [None])[0] != since:
+            proved[mid] = [since, got['worked']]
+        more = got['worked'] - proved[mid][1]
+        if more >= ENOUGH_MIN:
+            out.append([f'{mid} enough', [since], f'BUDGET {mid} enough: its finish is proved and it went on for {more} '
+                        f'min of work: end it with `mission budget {mid} --decide enough`'])
+    else:
+        proved.pop(mid, None)
+    seens = [state['paths'][path] for path in sorted(mission_clock._paths(rec)) if path in state.get('paths', {})]
+    out += _asked(mid, seens)
+    rounds = {}
+    for seen in seens:
+        for piece, times in (seen.get('reviews') or {}).items():
+            rounds[piece] = rounds.get(piece, 0) + times
+    allowed = int(settings.effort('review_rounds')) + (budget['size'] == 'large' or budget['damage'] == 'high')
+    out += [[f'{mid} review {piece}', [times], f'BUDGET {mid} review «{util.clip(piece, 60)}»: {times} of {allowed} '
+             'rounds: one more needs a case of the order or of the finish that fails; rare cases are noted, not done']
+            for piece, times in rounds.items() if times > allowed]
+    return out
+
+
+def _acted(records, since):
+    """True when a mission was opened, ordered, replaced, signed or closed since then."""
+    return any((util.parse_ts(stamp) or 0) >= since for rec in records for stamp in (
+        *(one.get('at') for one in rec.get('history') or ()), (rec.get('order') or {}).get('at'),
+        *(one.get('at') for one in (rec.get('signed') or {}).values() if isinstance(one, dict))))
+
+
+def _of_root(owner, records, state, now):
+    local = owner.get('session_id')
+    tokens, limit = root_spent(local, state, now), int(settings.effort('root_hour_mtok') * MTOK)
+    out = _asked('root', [state['paths'][path] for path in session_paths(local) if path in state['paths']])
+    if tokens <= limit or _acted(records, now - 3600):
+        state.pop('root_since', None)
+        return out
+    since = state.setdefault('root_since', now)
+    return [*out, ['root', [since, HOLDS], f'BUDGET root {tokens / MTOK:.1f} of {limit / MTOK:g} Mtok in the last hour, and '
+                   'no mission opened, ordered, replaced, signed or closed in it: only a subagent justifies it '
+                   '(`mission budget root`)']]
+
+
+def standing_watchers():
+    """[(age s, CPU s)] of the `supervisor-lock wait` processes of the machine, their ended children included."""
+    tick, found = os.sysconf('SC_CLK_TCK'), []
+    with open('/proc/uptime') as fh:
+        up = float(fh.read().split()[0])
+    for pid in filter(str.isdigit, os.listdir('/proc')):
+        try:
+            with open(f'/proc/{pid}/cmdline', 'rb') as fh:
+                argv = fh.read().split(b'\0')
+            if not any(one.endswith(b'supervisor-lock') and argv[at + 1:at + 2] == [b'wait'] for at, one in enumerate(argv)):
+                continue
+            with open(f'/proc/{pid}/stat') as fh:
+                fields = fh.read().rsplit(')', 1)[1].split()
+        except (OSError, IndexError):
+            continue
+        found.append((up - int(fields[19]) / tick, sum(map(int, fields[11:15])) / tick))
+    return found
+
+
+def _of_watchers(_owner, _records, _state, now):
+    old = [(age, cpu) for age, cpu in standing_watchers() if age > STANDING_S]
+    cores, limit = sum(cpu / age for age, cpu in old), len(old) * settings.effort('standing_cores')
+    if not old or cores <= limit:
+        return []
+    block = settings.CONFIG.get('effort')
+    where = block.get('standing_to') if isinstance(block, dict) else None
+    return [['watchers', [time.strftime('%Y-%m-%d', time.localtime(now))],
+             f'BUDGET watchers {len(old)} standing watchers use {cores:.1f} cores of the {limit:.2f} budgeted: its exit '
+             'is a mission of support' + (f' in {where}' if isinstance(where, str) and where else '')]]
