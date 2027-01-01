@@ -1,5 +1,6 @@
 """Second attempt to break the control of questions and of his orders (sections 4, 5 and 6 of ATTACK.md), by somebody who did
 not write it. The tests that fail are findings: each one is repaired in the code, or answered in the specification."""
+import importlib
 import json
 import os
 import re
@@ -100,6 +101,11 @@ class TextTest(refuted.RefuteBase):
         told = self.dialog(item_id, question)
         self.assertTrue(told)
         self.assertNotRegex(told, r'\b(?:missing|those words are|in no message)\b')
+
+    def test_the_denial_of_a_supervised_session_does_not_say_that_he_is_away(self):
+        # it is not told when he wrote: the same text goes out five minutes after his message, for a question of another kind
+        said = json.loads(importlib.import_module(f'{library().__name__}.deny').deny_supervised({'title': 'S', 'project': 'p'}, 20))
+        self.assertNotIn('está delante (no ha escrito en los últimos 20 min', said['short'])
 
 
 class OrderAgainTest(test_order_rows.OrderRowsTest):
