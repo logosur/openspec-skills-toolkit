@@ -62,12 +62,13 @@ HOLD_HISTORY_S = 48 * 3600  # an expired hold is remembered this long: holding i
 def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=None):
     """(candidates, held, working, cut): sessions of the project that F4b must close now, oldest first.
 
-    A candidate is any non-archived session except the lock owner and its questions session (by lock field or
-    title) that is not busy, not awaiting the developer, has no Bash/heavy-job process running under its CLI
-    process, no subagent transcript written in the last 10 min, and has been quiet for CLOSE_IDLE_S, or has no
-    process at all. `held` are candidates the owner parked with `hold` (reason and expiry); `working` the quiet ones
-    that still run something of their own (for the report). `cut` are sessions whose last record is an API error: not
-    finished, never candidates (entries {id, title, idle_s, reason: limit|api, since, text}); a held one is in `held`.
+    A candidate is any non-archived app session (census.is_app_session) except the lock owner and its questions
+    session (by lock field or title) that is not busy, not awaiting the developer, has no Bash/heavy-job process
+    running under its CLI process, no subagent transcript written in the last 10 min, and has been quiet for
+    CLOSE_IDLE_S, or has no process at all. `held` are candidates the owner parked with `hold` (reason and expiry);
+    `working` the quiet ones that still run something of their own (for the report). `cut` are sessions whose last
+    record is an API error: not finished, never candidates (entries {id, title, idle_s, reason: limit|api, since,
+    text}); a held one is in `held`.
     While the project has deliverables nobody has shown the developer (`unshown`), there are no candidates at all.
     A session whose last message is the /cierra-sesion verdict «Sí, puedes cerrar» is a candidate at once, whatever
     its idle time, and a hold does not park it (entry `verdict`: when it said so).
@@ -97,7 +98,7 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
         return waits.stuck_waits(cli_pid, scan['snap'], scan['env'])
 
     for r in rows:
-        if (r['id'] in mine or r.get('cli') in mine or closing.is_helper_row(r, owner)
+        if (not census.is_app_session(r) or r['id'] in mine or r.get('cli') in mine or closing.is_helper_row(r, owner)
                 or closing.is_other_supervision_row(r, other)):
             continue
         if r['live'] and (r.get('status') not in (None, 'idle') or r.get('awaiting')):

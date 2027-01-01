@@ -8,8 +8,16 @@ from . import appindex, projects, settings, subprojects, transcripts, usage_role
 from helper_policy import CLOSER, REPORTS, active_of, retired_of   # scripts/lib: settings puts it on the path
 
 
+def is_app_session(row):
+    """True when the census row is a session of the desktop app, the only kind there is to close and archive: it has an
+    app record, or its CLI record names a `local_…` host session. A CLI record with neither (a Remote Control
+    connection, a `claude` run in a terminal or headless) is a process the app cannot archive: it answers «not found».
+    `bridgeSessionId` does not tell them apart, an app session with Remote Control on carries one too."""
+    return bool(row.get('app')) or str(row.get('id')).startswith('local_')
+
+
 def open_sessions(project, owner, rows=None):
-    """Census rows still open: every non-archived session of the project except the lock owner, its questions and
+    """Census rows still open: every non-archived app session of the project except the lock owner, its questions and
     closing sessions, and the machine-wide usage role holder. A leftover helper (its role is off: helper_policy) counts.
 
     `owner` is the lock dict (or None). Ids match on the row id (`local_…`) or on its CLI session id. `rows` is an
@@ -20,7 +28,7 @@ def open_sessions(project, owner, rows=None):
     # the reports session and its previous ones are helpers, not project work
     mine |= set(util.reports_ids(owner)) - {retired_of(owner, REPORTS)}
     mine |= usage_role.ids()
-    return [r for r in rows if r['id'] not in mine and r.get('cli') not in mine]
+    return [r for r in rows if is_app_session(r) and r['id'] not in mine and r.get('cli') not in mine]
 
 
 def open_lines(rows):
