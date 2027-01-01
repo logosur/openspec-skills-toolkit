@@ -299,20 +299,16 @@ def _end(args):
     return _stamp(until)
 
 
-def _known(key, mission_id, kind, one):
-    from . import waits
-    if kind == 'cloud':
-        found = waits.cloud_run_state(one) is not None
-    elif kind == 'job':
-        found = waits.detached_state(one, waits.snapshot())[0] != 'unknown'
-    elif kind == 'mission':
-        other = None if one == mission_id else missions.get(key, one)
+def _waitable(key, rec, kind, one):
+    """A wait on what is not there, or has already ended, would hold nothing."""
+    if kind == 'mission':
+        other = None if one == rec['id'] else missions.get(key, one)
         found = bool(other and other['state'] == missions.OPEN)
     else:
-        found = True
+        found = not mission_progress.over(rec, kind, one)
     if not found:
-        _fail(missions.EXIT_USAGE, f'there is no {kind} «{one}» to wait for' + (
-            ': another mission that is open' if kind == 'mission' else ''))
+        _fail(missions.EXIT_USAGE, f'{kind} «{one}» is not there or has already ended: there is nothing to wait for' + (
+            ' (it takes another mission that is open)' if kind == 'mission' else ''))
 
 
 def _new_day(value):
@@ -337,8 +333,8 @@ def _put_off(key, args, rec):
                                      'and where it was looked up with --where')
 
     def change(one):
-        one['remaining'] = dict(one['remaining'], next=again, moved=(rest.get('moved') or 0) + 1, answered=said[0],
-                                where=said[1])
+        one['remaining'] = dict(one['remaining'], next=again, moved=(rest.get('moved') or 0) + 1,
+                                answered=said[0] or rest.get('answered'), where=said[1] or rest.get('where'))
         _note({'what': 'put off', 'next': again, 'answered': said[0], 'where': said[1]}, one)
     missions.update(key, rec['id'], change)
     print(f'DAY {rec["id"]} {args.day}')
@@ -356,11 +352,24 @@ def _settle(key, args, rec):
     print(f'SETTLED {rec["id"]}: {rest["what"]}')
 
 
+def _confirm(key, args, rec):
+    rest = rec.get('remaining')
+    if not rest or rest.get('class') != 'third' or rest.get('confirmed'):
+        _fail(missions.EXIT_REFUSED, 'nothing of this mission is left to a third party without being confirmed')
+
+    def change(one):
+        one['remaining'] = dict(one['remaining'], confirmed=True)
+        _note({'what': 'third party confirmed', 'who': rest['who']}, one)
+    missions.update(key, rec['id'], change)
+    print(f'CONFIRMED {rec["id"]}: «{rest["what"]}» depends on {rest["who"]}')
+
+
 def cmd_wait(args):
     _, key = _project(args)
     rec = _existing(key, args.id)
-    if args.day or args.settled:
-        (_put_off if args.day else _settle)(key, args, rec)
+    on_rest = _put_off if args.day else _settle if args.settled else _confirm if args.confirm else None
+    if on_rest:
+        on_rest(key, args, rec)
         return 0
     if args.clear:
         missions.update(key, rec['id'], lambda one: one.update(wait=None))
@@ -371,7 +380,7 @@ def cmd_wait(args):
     if kind not in mission_progress.WAIT_KINDS or not one.strip():
         _fail(missions.EXIT_USAGE, f'--on: <{"|".join(mission_progress.WAIT_KINDS)}>:<id>')
     wait = {'kind': kind, 'id': one.strip(), 'until': _end(args), 'at': util.now_iso()}
-    _known(key, rec['id'], kind, wait['id'])
+    _waitable(key, rec, kind, wait['id'])
 
     def change(found):
         found['wait'] = wait
@@ -416,7 +425,10 @@ def _rest(project, key, args, rec):
     elif who.lower() in ASKED_OF_HIM:
         refuse('what only he can give goes to the question queue first (`ask-queue add`), and is named as ask:<id>')
     else:
-        rest['class'] = 'third'
+        where = (args.where or '').strip()
+        if not where:
+            _fail(missions.EXIT_USAGE, f'--where: say where it was looked up that «{what}» depends on {who}')
+        rest.update({'class': 'third', 'where': where, 'confirmed': False})
     rest['next'] = _new_day(args.day) if args.day else _stamp(time.time() + 86400)
     return rest
 
@@ -440,6 +452,8 @@ def cmd_done(args):
 
     def change(one):
         one.update(state=missions.DONE, remaining=rest, wait=None, order=dict(NO_ORDER))
+        if rest:
+            _note({'what': 'left to the root', 'who': rest['who'], 'where': rest.get('where')}, one)
     missions.update(key, rec['id'], change)
     print(f'DONE {rec["id"]}' + (f'; the root keeps «{rest["what"]}» ({rest["who"]}) until {rest["next"]}' if rest else ''))
     return 0
@@ -571,6 +585,12 @@ def cmd_audit(args):
             print(f'LOCK {one["subproject"]}: its session {one.get("session_id")} is not open; release it or give it a '
                   f'mission')
             found += 1
+    for rec in missions.all(key):
+        rest = rec.get('remaining')
+        if isinstance(rest, dict) and rest.get('class') == 'third' and not rest.get('confirmed'):
+            print(f'CONFIRM {rec["id"]}: «{rest["what"]}» is left to «{rest["who"]}», looked up at «{rest.get("where")}»; '
+                  f'once checked: mission wait {rec["id"]} --confirm')
+    print('NOT KNOWN asleep: sessions asleep by order (`asleep` in the project override) are not read here yet (track 7)')
     print(f'{found} without a mission. Nothing was written.')
     return 0
 
@@ -623,12 +643,14 @@ def register(sub):
     p.add_argument('--clear', action='store_true', help='it waits no more')
     p.add_argument('--day', metavar='YYYY-MM-DD', help='the next day the root looks at what was left to it')
     p.add_argument('--settled', metavar='WHAT', help='the rest is over: what happened')
+    p.add_argument('--confirm', action='store_true', help='the root has checked that its rest depends on that third party')
     p.add_argument('--answered', help='with --day, from the second time: what the third party answered')
     p.add_argument('--where', help='with --day, from the second time: where that was looked up')
     p = add('done', cmd_done, text='end it, with its finish proved on disk')
     p.add_argument('--slug', help='name the change of a mission opened without one')
     p.add_argument('--remaining', nargs=2, metavar=('WHAT', 'WHO'),
                    help='what is left is not its own. WHO: a third party, ask:<queue item>, or root with --by')
+    p.add_argument('--where', help='needed with a third party: where it was looked up that it depends on them')
     p.add_argument('--by', metavar='ID', help='the open mission that will do what is left to the root')
     p.add_argument('--day', metavar='YYYY-MM-DD', help='when the root looks at it again (default: tomorrow)')
     p = add('close', cmd_close, text='close it after looking at the disk')

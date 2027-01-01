@@ -178,6 +178,25 @@ class StepTest(CommandBase):
                          (None, ['cli-w'], None))
 
 
+class ReplaceGoneTest(CommandBase):
+    order = StepTest.order
+
+    def test_a_carrier_that_is_gone_is_replaced_before_its_hour(self):
+        made = self.carried_feature()
+        missions.update(self.key, made['id'], missions.drop_carrier)
+        made = missions.update(self.key, made['id'], lambda rec: missions.set_carrier(rec, 'session', 'local_w'))
+        record = {'sessionId': 'local_w', 'cliSessionId': 'cli-w', 'cwd': self.tree}
+        app = self.write(os.path.join(self.home, 'app'), 'local_w.json', json.dumps(record))
+        made = self.idle(made)
+        self.told(ORDER)
+        self.order(made)
+        self.run_('step', made['id'], 'replace', '--dir', self.repo, code=3)
+        with open(app, 'w') as fh:
+            json.dump(dict(record, isArchived=True), fh)
+        self.run_('step', made['id'], 'replace', '--dir', self.repo)
+        self.assertIsNone(self.get(made)['carrier'])
+
+
 class WaitTest(CommandBase):
     def wait(self, made, *extra, code=0):
         return self.run_('wait', made['id'], *extra, '--dir', self.repo, code=code)
@@ -196,6 +215,23 @@ class WaitTest(CommandBase):
         self.wait(made, '--on', 'third:x', '--until', '2001-01-01T00:00:00+00:00', code=2)
         self.write(os.path.join(self.home, 'cloud'), 'demo.json', json.dumps({'runs': {'run-1': {'state': 'sent'}}}))
         self.wait(made, '--on', 'cloud:run-1', '--minutes', '30')
+
+
+    def test_a_job_that_runs_and_a_mission_that_is_open_are_waited_for_and_ended_ones_are_not(self):
+        made, other = self.open(), self.open('--finish', 'commit', slug=None)
+        job = os.path.join(self.home, 'jobs', 'job-1')
+        self.write(job, 'job.json', json.dumps({'requested_ts': time.time()}))
+        for target in ('job:job-1', f'mission:{other["id"]}'):
+            with self.subTest(target):
+                self.wait(made, '--on', target, '--minutes', '30')
+                self.assertTrue(progress.waiting(self.get(made)))
+        self.write(job, 'exit.json', json.dumps({'code': 0}))
+        self.run_('close', other['id'], '--why', 'dropped', '--dir', self.repo)
+        self.assertFalse(progress.waiting(self.get(made)))
+        self.write(os.path.join(self.home, 'cloud'), 'demo.json', json.dumps({'runs': {'run-2': {'state': 'done'}}}))
+        for target in ('job:job-1', f'mission:{other["id"]}', 'cloud:run-2'):
+            with self.subTest(ended=target):
+                self.assertIn('ended', self.wait(made, '--on', target, '--minutes', '30', code=2))
 
 
 class DoneTest(CommandBase):
@@ -234,10 +270,18 @@ class DoneTest(CommandBase):
     def test_the_rest_of_a_third_party_passes_to_the_root_with_a_day(self):
         made = self.deploy_missing()
         self.done(made, code=6)
-        self.done(made, '--remaining', 'publication', 'the review of the store')
+        self.assertIn('--where', self.done(made, '--remaining', 'publication', 'the review of the store', code=2))
+        self.done(made, '--remaining', 'publication', 'the review of the store', '--where', 'the store console')
         made = self.get(made)
         rest = made['remaining']
         self.assertEqual((rest['what'], rest['who'], rest['mission']), ('publication', 'the review of the store', None))
+        self.assertEqual((rest['where'], rest['confirmed']), ('the store console', False))
+        audit = self.run_('audit', '--dir', self.repo)
+        self.assertIn(f'CONFIRM {made["id"]}', audit)
+        self.assertIn('the store console', audit)
+        self.run_('wait', made['id'], '--confirm', '--dir', self.repo)
+        self.assertNotIn('CONFIRM', self.run_('audit', '--dir', self.repo))
+        self.run_('wait', made['id'], '--confirm', '--dir', self.repo, code=3)
         self.assertAlmostEqual(progress._moment(rest['next']), time.time() + 86400, delta=60)
         self.assertFalse(progress.rest_due(made))
         self.assertTrue(progress.rest_due(made, time.time() + 90000))
@@ -263,13 +307,14 @@ class DoneTest(CommandBase):
         made = self.carried_feature()
         self.flow(self.tree, ticked=False)
         self.commit(self.tree, 'work')
-        self.assertIn('tasks', self.done(made, '--remaining', 'task 1.1', 'the review of the store', code=6))
+        self.assertIn('tasks', self.done(made, '--remaining', 'task 1.1', 'the review of the store', '--where', 'there',
+                                         code=6))
         self.flow(self.tree)
         self.commit(self.tree, 'work')
         self.merge()
         for who in ('me', 'cli-w', made['id'], 'the developer', 'ask:q-nothing'):
             with self.subTest(who=who):
-                self.done(made, '--remaining', 'the signature', who, code=6)
+                self.done(made, '--remaining', 'the signature', who, '--where', 'x', code=6)
         self.assertIsNone(self.get(made)['remaining'])
 
     def test_a_hard_limit_that_is_in_the_queue(self):
@@ -283,8 +328,9 @@ class DoneTest(CommandBase):
 
     def test_a_day_put_off_twice_says_what_was_answered_and_where(self):
         made = self.deploy_missing()
-        self.done(made, '--remaining', 'publication', 'the store', '--day', '2999-01-01')
+        self.done(made, '--remaining', 'publication', 'the store', '--where', 'the console', '--day', '2999-01-01')
         self.run_('wait', made['id'], '--day', '2999-01-02', '--dir', self.repo)
+        self.assertEqual(self.get(made)['remaining']['where'], 'the console')    # a first put off keeps it
         text = self.run_('wait', made['id'], '--day', '2999-01-03', '--dir', self.repo, code=3)
         self.assertIn('--answered', text)
         self.assertIn('--where', text)
@@ -352,6 +398,8 @@ class AuditTest(CommandBase):
         line = next(one for one in self.run_('audit', '--dir', self.repo).splitlines() if one.startswith('PROPOSE'))
         argv = shlex.split(line.split(': ', 1)[1])
         self.assertEqual(argv[argv.index('--goal') + 1], 'fix `touch x` $(id) "now"')
+        self.assertIn('NOT KNOWN asleep', text)
+        self.assertIn('track 7', text)
         marker = self.write(self.home, 'pause.py', 'def paused_marker(path):\n    return {"by": "test"}\n')
         with mock.patch.dict(os.environ, {'PROJECT_PAUSE_BIN': marker}):
             library().providers._PAUSE.clear()
@@ -359,6 +407,17 @@ class AuditTest(CommandBase):
             text = self.run_('audit', '--dir', self.repo)
         self.assertIn('LEFT OUT', text)
         self.assertNotIn('PROPOSE', text)
+
+    def test_a_lock_whose_session_is_not_open_and_a_record_that_cannot_be_read(self):
+        self.session('cli-w', 'local_w', self.repo, 'export invoices')
+        self.write(os.path.join(self.home, 'store', 'locks'), f'{self.key}--web.json', json.dumps(
+            {'key': f'{self.key}--web', 'subproject': 'web', 'session_id': 'local_gone', 'checkout': self.repo,
+             'common_dir': os.path.join(self.repo, '.git')}))
+        self.assertIn('LOCK web: its session local_gone', self.run_('audit', '--dir', self.repo))
+        self.write(os.path.dirname(missions.path_of(self.key, 'm-bad00000')), 'm-bad00000.json', '{')
+        text = self.run_('audit', '--dir', self.repo)
+        self.assertIn('NOT KNOWN local_w', text)
+        self.assertNotIn('PROPOSE local_w', text)
 
 
 if __name__ == '__main__':
