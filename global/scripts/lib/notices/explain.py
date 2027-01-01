@@ -181,8 +181,13 @@ class Explanations:
         os.makedirs(self.cfg['session_dir'], mode=0o700, exist_ok=True)
         query = urllib.parse.urlencode({'folder': self.cfg['session_dir'], 'q': draft(items, self.cfg)}, quote_via=urllib.parse.quote)
         opener = shutil.which('xdg-open')
-        return commands.may_open(opener) and commands.run(commands.scoped([opener, 'claude://code/new?' + query]), OPEN_S,
-                                             env=commands.clean_env(commands.session_env()))[0] == 0
+        if not commands.may_open(opener) or commands.run(commands.scoped([opener, 'claude://code/new?' + query]), OPEN_S,
+                                                         env=commands.clean_env(commands.session_env()))[0] != 0:
+            return False
+        with self.store.locked():
+            data = self.store.read(FILE, {})
+            self.store.save(FILE, {**data, 'drafted': sorted({*data.get('drafted', []), *(i['key'] for i in items)})})
+        return True
 
     # the sessions and their end
 
@@ -241,15 +246,28 @@ class Explanations:
         return [s for s in self.listing() if s['finished']]
 
     def archived(self, ident) -> bool:
-        """Note that a session was archived, by either of its identifiers."""
+        """Note that a session was archived, by either of its identifiers. What it left without a decision is told again."""
         known = {i for s in self.listing() if ident in (s['id'], s['app']) for i in (s['id'], s['app']) if i}
         if not known:
             return False
         with self.store.locked():
             data = self.store.read(FILE, {})
-            for s in data.get('sessions', []):
-                if s.get('id') in known:
-                    s['archived_at'] = self.store.clock()
+            ended = [s for s in data.get('sessions', []) if s.get('id') in known]
+            for s in ended:
+                s['archived_at'] = self.store.clock()
+            matters = {m[0] for s in ended for m in s['matters']} if ended else set(data.pop('drafted', []))
             data['archived'] = [*data.get('archived', []), *sorted(known)][-4 * KEEP:]
             self.store.save(FILE, data)
+        self._tell_again(matters)
         return True
+
+    def _tell_again(self, keys):
+        """A press took the notice of these matters away. With its session gone, one that still waits for the developer comes out
+        again, unless another session explains it."""
+        live = {s['id'] for s in self.listing()}
+        held = {m[0] for s in self.recorded() if s['id'] in live for m in s['matters']}
+        waiting = {i['key']: i['changed_at'] for i in self.store.open_items()
+                   if i['key'] in keys - held and is_decision(i) and i['seen_at'] and not i.get('left_at')}
+        if waiting:
+            self.store.mark(waiting, seen_at=None, shown_at=None)
+            self.store.wake()

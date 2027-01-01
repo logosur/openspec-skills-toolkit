@@ -184,7 +184,8 @@ with until it returns. `mute`: patterns that are listed and never shown.
 6. If 4 or 5 fail: `xdg-open claude://code/new?folder=…&q=…` with the facts and options readable in the draft. If that
    fails too, the notice comes back with "could not be opened" and the matters stay not seen. The developer sends the draft,
    so the texts of the matters go in it inside the same block declared as data.
-7. Opened: matters become `seen` and the slot is withdrawn. They stay open until their sender resolves them.
+7. Opened: matters become `seen` and the slot is withdrawn. They stay open until their sender resolves them, and come out
+   again if the session ends without a decision (below).
 
 One preparation at a time. If the same set of matters, with the same states, already has a session that is not finished,
 step 4 is skipped and that one is opened. The body of the notice always explains; the extra button of `--action`, shown when
@@ -213,8 +214,8 @@ the app gives it, and asks the developer there for what needs one. When nothing 
 
 - **Who answers for it:** the service, which records each session it opened (identifier, matters, states, time).
 - **When it ends:** when its matters are resolved, or left as they are by the developer, and nobody has used it for 10 minutes, so it does not close on who is still
-  reading or writing in it; or `session_keep_h` (24) hours after its last use: the decision stays in the list and its notice
-  prepares another one. One sent from a draft does not say its matters: it ends after 30 quiet minutes once no decision is left.
+  reading or writing in it; or `session_keep_h` (24) hours after its last use: what was not decided in it stops being
+  `seen`, so its notice comes out again and prepares another one, unless another session explains it. One sent from a draft does not say its matters: it ends after 30 quiet minutes once no decision is left.
 - **Who archives it:** the scheduled task of the app that already archives its own earlier runs, every 15 minutes, without
   asking; archiving itself would put a request for permission in front of the developer. That task
   (`reanimar-supervisoras`) asks `notice sessions --finished`, archives those that are not running and says it with `notice sessions --archived ID`. Only the app can archive, and the service never writes in the files of the app: it

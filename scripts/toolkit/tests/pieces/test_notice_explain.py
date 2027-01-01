@@ -159,6 +159,48 @@ class Session(Base):
         with mock.patch.object(Explanations, '_of_the_app', side_effect=AssertionError('read')):
             self.assertTrue(self.explain.open(self.matters('a')))
 
+    def archive_all(self):
+        for s in self.explain.finished():
+            self.explain.archived(s['id'] or s['app'])
+
+    def test_after_the_limit_what_he_did_not_decide_is_told_again_and_opens_another_session(self):
+        items = self.matters('a', 'b')
+        self.explain.open(items)
+        first = self.explain.recorded()[0]['id']
+        self.store.mark(['a', 'b'], seen_at=self.now, shown_at=self.now)
+        self.now += 23 * 3600
+        self.archive_all()
+        self.assertTrue(self.store.get('a')['seen_at'], 'the session is still there')
+        self.store.mark(['b'], left_at=self.now)
+        self.now += 2 * 3600
+        self.archive_all()
+        a, b = self.store.get('a'), self.store.get('b')
+        self.assertEqual((a['ended_at'], a['seen_at'], a['shown_at']), (None, None, None), 'open, and its notice comes out again')
+        self.assertTrue(b['seen_at'], 'he left this one as it is')
+        self.assertTrue(self.explain.open(self.store.open_items()))
+        self.assertNotEqual(self.explain.recorded()[-1]['id'], first)
+
+    def test_what_another_session_explains_is_not_told_again(self):
+        self.explain.open(self.matters('a'))
+        self.now += 20 * 3600
+        self.explain.open(self.matters('a', 'b'))
+        self.store.mark(['a', 'b'], seen_at=self.now)
+        self.now += 5 * 3600
+        self.archive_all()
+        self.assertTrue(self.store.get('a')['seen_at'])
+        self.assertEqual(len(self.explain.listing()), 1)
+
+    def test_what_was_sent_as_a_draft_is_told_again_too(self):
+        self.codes(prepare=1)
+        self.explain.open(self.matters('a'))
+        self.matters('closed')
+        self.store.mark(['a', 'closed'], seen_at=self.now)
+        with mock.patch.object(self.explain, '_of_the_app', lambda: [{'sessionId': 'local_d', 'cliSessionId': 'd', 'createdAt': self.now * 1000}]):
+            self.now += 1
+            self.explain.archived('local_d')
+        self.assertIsNone(self.store.get('a')['seen_at'])
+        self.assertTrue(self.store.get('closed')['seen_at'], 'he closed this one himself')
+
     def test_a_settled_conversation_ends_when_nobody_uses_it(self):
         self.cfg['app_sessions'] = os.path.join(self.root, 'app', '*', 'local_*.json')
         self.explain.open(self.matters('a', 'b'))

@@ -221,8 +221,9 @@ account change or by the revival task.
 - **THEN** it is listed as finished
 
 #### Scenario: Forgotten
-- **WHEN** 24 hours pass with its matters open
-- **THEN** it is listed as finished, and pressing the notice prepares another one
+- **WHEN** 24 hours pass with its matters open and nobody uses it
+- **THEN** it is listed as finished
+- **AND** once it is archived, the notice of what was not decided comes out again, and pressing it prepares another one
 
 #### Scenario: An account change
 - **WHEN** the account changes with a temporary session open
