@@ -76,6 +76,11 @@ class SwitchWorld(unittest.TestCase):
             self.addCleanup(patch.stop)
         self.event = self.write_event()
 
+    def he_decides(self):
+        """The approval that still asks him: only under `decided_by: "him"`, never by default."""
+        with open(os.path.join(self.config, 'resume-approval.json'), 'w') as fh:
+            json.dump({'decided_by': 'him'}, fh)
+
     def is_settled(self, s, since):
         return s['sessionId'] in self.settled
 
@@ -273,6 +278,7 @@ class AskHereTests(SwitchWorld):
         return out.getvalue()
 
     def test_the_claimer_gets_the_question_only_when_the_approval_gives_it(self):
+        self.he_decides()
         self.fake.verdicts({s['sessionId']: ['WAIT', 'tokens'] for s in self.event['sessions']})
         self.assertIn('primera sesión de ese proyecto en la que escriba', self.mine())
         self.fake.config(desk='ASK HIM HERE')
@@ -288,6 +294,7 @@ class StoppedSupervisorsTests(SwitchWorld):
         patch = mock.patch.object(self.mod, 'notify', side_effect=lambda *a, **k: self.notes.append(a))
         patch.start()
         self.addCleanup(patch.stop)
+        self.he_decides()
         self.fake.verdicts({'local_sup0': ['WAIT', 'tokens'], 'local_sup1': ['DENIED', 'denied']})
         with contextlib.redirect_stdout(io.StringIO()):
             self.mod.admit_resume(self.event)
