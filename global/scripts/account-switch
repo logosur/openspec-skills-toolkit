@@ -4559,8 +4559,6 @@ def audit_resumed(event):
     details, unknown, named = [], [], found_late(event)
     late = [f"encontrada tarde, no se le envía nada y decide la supervisora de su proyecto: {s.get('title')} ({s['sessionId']})"
             for s in named if not s.get("unproven")]
-    late += [f"no contestó a dos avisos y decide la supervisora de su proyecto: {s.get('title')} ({s['sessionId']})"
-             for s in unanswered(event) if left_to_her(event, s)]
     late += [f"{UNREAD}; no se le envía nada: {s.get('title')} ({s['sessionId']})" for s in named if s.get("unproven") == "unread"]
     deferred = [f"parada antes del cambio: la app no la cerró entonces; no se le envía nada: {s.get('title')} ({s['sessionId']})"
                 for s in named if s.get("unproven") not in (None, "unread")]
@@ -4569,7 +4567,7 @@ def audit_resumed(event):
         if s.get("sessionId") in owners and s.get("kind") != "remote":
             continue      # `audit_supervisors` says it, and one stop is told once
         if s.get("kind") != "remote" and not_now(s, event["at"]) == "perdida" and not settled(s, event["at"]):
-            continue      # `audit_unanswered` names it, or its supervisor is told
+            continue      # `audit_unanswered` names it
         if s.get("resume_deferred"):
             deferred.append(f"aplazada ({s.get('resume_why') or 'cupo'}): {s.get('title')} ({s['kind']})")
             continue
@@ -4688,11 +4686,11 @@ def stopped_row(row):
 
 
 def audit_found_late(event):
-    """(c4) The sessions found too late, or that the switch may have cut and the app's log does not say, and that no supervisor
-    hears of (`left_to_her`): he is told. One that had stopped before the switch is not here.
+    """(c4) The sessions found too late, or that the switch may have cut and the app's log does not say, in a project that no
+    supervisor looks after: `CUT <id> switch` reaches nobody, so he is told. One that had stopped before the switch is not here.
     When there is none, a check only if he was told of one, as in `audit_unanswered`."""
     title = "ninguna sesión quedó sin que nadie lo supiera"
-    late = [s for s in found_late(event) if s.get("unproven") in (None, "unread") and not left_to_her(event, s)]
+    late = [s for s in found_late(event) if s.get("unproven") in (None, "unread") and not supervised(s.get("cwd"))]
     if not late:
         told = "found_late" in (event.get("audit_said") or {}) or any(k.startswith("found_late:") for k in audit_told(event))
         return [_check("found_late", title, "ok", ["ninguna"], rows=[])] if told else []
@@ -4700,87 +4698,33 @@ def audit_found_late(event):
     last = {s["sessionId"]: (load(os.path.join(folder, s["sessionId"] + ".json"), None) or {}).get("lastActivityAt") or 0 for s in late}
     late.sort(key=lambda s: -last[s["sessionId"]])      # a notice names the most recent ones (`LATE_NAMES`)
     rows = [{"id": s["sessionId"], "name": f"{s.get('title') or '?'} ({s['sessionId']})", "stop": 0,
-             "why": (f"{UNREAD}, y ninguna supervisora se ha enterado" if s.get("unproven") else
-                     "quedó a medias en el cambio, se encontró tarde y ninguna supervisora se ha enterado") + "; ábrela tú si aún hace falta"}
+             "why": (f"{UNREAD}, y su proyecto no tiene supervisora" if s.get("unproven") else
+                     "quedó a medias en el cambio, se encontró tarde y su proyecto no tiene supervisora") + "; ábrela tú si aún hace falta"}
             for s in late]
     return [_check("found_late", title, "difference", [f"{r['name']} · {r['why']}" for r in rows],
                    wrong="Sesiones que el cambio de cuenta dejó a medias", rows=rows)]
 
 
-HERS_WAIT = 20 * 60      # two looks of the watchdog: her watcher gives a line in its next pass, minutes at most if it is running
-
-
-def cuts_to_tell(event):
-    """The sessions of this switch that somebody has to hear of, as the watcher of a supervisor takes them (`CUT <id> switch`)."""
-    return [{"id": s["sessionId"], "reason": "switch", "since": event["at"], "text": ""} for s in [*found_late(event), *unanswered(event)]]
-
-
-def look_at_hers(event):
-    """Write in event["hers"] which of those sessions a supervisor knows of, or is about to: {id: {since, given, held, over}}. `given`:
-    a watcher gave its line `CUT <id> switch`, which is the only thing that settles it. `held`: she has it parked
-    (`supervisor-lock hold`), while that lasts and her lock lives; then the rest begins anew. Without them, one is about to hear
-    when the function that builds that line says so of a lock that is not paused, asleep or archived and that beat within the day, or
-    when that cannot be known now; `since` is when it was first seen given up, and that holds for HERS_WAIT. `over`: the line did not
-    come, and he is told; from then on only the line, or a hold, counts."""
-    cuts, before, told = cuts_to_tell(event), event.get("hers") or {}, audit_told(event)
-    left = [c for c in cuts if not (before.get(c["id"]) or {}).get("given")]
+def supervised(cwd):
+    """True when a supervisor looks after the project of this folder, one that is neither archived nor asleep by his order."""
     try:
-        if SUPERVISOR_LIB not in sys.path:
-            sys.path.insert(0, SUPERVISOR_LIB)
-        from supervisor import closable, interrupted, lock as lock_mod, projects
-        given = interrupted.given(left) if left else set()
-    except Exception:      # without the supervision nobody else hears: he does
-        given, left = set(), []
-    before = {sid: seen for sid, seen in before.items() if not seen.get("held")}
-    locks = [lock for lock in supervisor_locks() if beat_within(lock, lock_mod.STALE_LOCK_SUPERVISED_S)
-             and not leave_alone(lock.get("session_id") or "", lock.get("checkout"))] if left else []
-    parked = {sid for lock in locks for sid in closable.read_holds(str(lock.get("key")), now())}
-    left = [c for c in left if c["id"] not in given | parked and not (before.get(c["id"]) or {}).get("over")
-            and not {f"unanswered:{c['id']}", f"found_late:{c['id']}"} & set(told)
-            and now() - (before.get(c["id"]) or {}).get("since", now()) < HERS_WAIT]
-    due = set()
-    for lock in locks if left else []:
-        try:
-            if not paused_project(lock.get("checkout")):
-                due |= interrupted.hers_to_hear(lock, left, now())
-        except Exception as exc:
-            due = {c["id"] for c in left}
-            if isinstance(exc, projects.GitSilent):
-                break      # the next one would wait for it too
-    found = {}
-    for sid in (c["id"] for c in cuts):
-        seen = before.get(sid)
-        if sid in given or (seen or {}).get("given"):
-            found[sid] = {"since": (seen or {}).get("since") or now(), "given": True}
-        elif sid in parked:
-            found[sid] = {"since": event["at"], "held": True}
-        elif sid in due:
-            found[sid] = seen or {"since": now()}
-        elif seen:
-            found[sid] = dict(seen, over=True)
-    event["hers"] = found
-
-
-def left_to_her(event, s):
-    """True when a supervisor knows of this session, or is about to (`look_at_hers`): she decides, and he is not told."""
-    hers = (event.get("hers") or {}).get(s["sessionId"])
-    return bool(hers) and not hers.get("over")
-
-
-def unanswered(event):
-    """The sessions, supervisors aside, that did not answer two notices: nothing else is sent to them."""
-    owners = lock_owners()
-    return [s for s in {s["sessionId"]: s for s in (event.get("woken") or []) + event.get("sessions", [])}.values()
-            if s.get("kind") != "remote" and s["sessionId"] not in owners and not settled(s, event["at"])
-            and not_now(s, event["at"]) == "perdida"]
+        import resume_cost
+        root = resume_cost.project_of_cwd(cwd)[1]
+    except Exception:
+        root = None
+    root = os.path.realpath(root or cwd or "/")
+    return any(os.path.realpath(lock["checkout"]) == root and not leave_alone(lock.get("session_id") or "", lock["checkout"])
+               for lock in supervisor_locks() if isinstance(lock.get("checkout"), str) and lock["checkout"])
 
 
 def audit_unanswered(event):
-    """(c3) The sessions that did not answer two notices (`unanswered`) and that no supervisor hears of (`left_to_her`). One that
-    does decides, and he is not told. When there is none, a check only if he was told of one: it takes that out of the notice."""
-    title = "las sesiones contestaron a su aviso"
+    """(c3) The sessions, supervisors aside (c2), that did not answer two notices: nothing else is sent to them, so they are named.
+    When there is none, a check only if he was told of one: it takes that out of the notice."""
+    owners, title = lock_owners(), "las sesiones contestaron a su aviso"
     rows = [{"id": s["sessionId"], "name": f"{s.get('title') or '?'} ({s['sessionId']})", "why": lost_words(s, event["at"]), "stop": 0}
-            for s in unanswered(event) if not left_to_her(event, s)]
+            for s in {s["sessionId"]: s for s in (event.get("woken") or []) + event.get("sessions", [])}.values()
+            if s.get("kind") != "remote" and s["sessionId"] not in owners and not settled(s, event["at"])
+            and not_now(s, event["at"]) == "perdida"]
     if not rows:
         told = "unanswered" in (event.get("audit_said") or {}) or any(k.startswith("unanswered:") for k in audit_told(event))
         return [_check("unanswered", title, "ok", ["todas las avisadas contestaron"], rows=[])] if told else []
@@ -4835,14 +4779,6 @@ def tell_stopped():
             late = load(EVENT, None)
             if late and late.get("id") == event.get("id"):
                 late.update({k: event[k] for k in ("stopped_seen", "progress_at") if k in event})
-                save(EVENT, late)
-    hers = event.get("hers")
-    look_at_hers(event)
-    if event["hers"] != (hers or {}):
-        with locked():
-            late = load(EVENT, None)
-            if late and late.get("id") == event.get("id"):
-                late["hers"] = event["hers"]
                 save(EVENT, late)
     checks = [audit_supervisors(event)] + audit_unanswered(event) + audit_found_late(event)
     if rc_overdue(event) and not event_expired(event):
@@ -4914,7 +4850,6 @@ def run_audit(event):
     """The checks of `audit` for this event and the sidebar plan."""
     lines = app_log_since(event["at"] - LOGOUT_BEFORE)
     items = read_storage()
-    look_at_hers(event)
     sidebar, plan = audit_sidebar(event, items)
     checks = [audit_records(), audit_app_init(event, lines), audit_resumed(event), audit_supervisors(event),
               audit_remote(event, lines), sidebar,
@@ -4971,7 +4906,6 @@ def audit_and_tell(args, again=False):
         same = late and late.get("id") == event.get("id")
         if same:
             # one may have stopped or come back while this looked: all that follows is about what is true now
-            late["hers"] = event.get("hers") or {}
             event, checks = late, [audit_supervisors(late) if c["check"] == "supervisors" else c for c in checks]
         code, differences, unknown = audit_verdict(checks)
         result = "diferencias" if differences else "sin comprobar" if unknown else "igual"

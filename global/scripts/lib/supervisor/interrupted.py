@@ -4,7 +4,7 @@ import json
 import os
 import time
 
-from . import census, closable, lock as lock_mod, projects, providers, transcripts, util
+from . import census, closable, lock as lock_mod, providers, transcripts, util
 
 
 # A session cut by a usage limit or an API error (its transcript ends in an API error record) looks finished ("no
@@ -62,79 +62,34 @@ def resumable_cuts(cuts, now=None):
     return out
 
 
-def pair_of(cut):
-    """What one line is known by: a session cut again later has a new `since`. That of an account switch is told apart, so an error
-    of the same second never passes for it."""
-    return f'{cut["id"]}@{int(cut["since"])}' + ('@switch' if cut['reason'] == 'switch' else '')
-
-
-def announced():
-    """{pair: when its line was last given out}, whichever project's watcher it was (`note_given`)."""
-    said = {}
-    for path in glob.glob(os.path.join(util.home(), 'cuts', '*.json')):
-        for pair, at in read_given(path).items():
-            said[pair] = max(said.get(pair, 0), at)
-    return said
-
-
-def given(cuts):
-    """The ids of these account-switch cuts whose own line a supervisor was given. A line of another reason says nothing of them."""
-    said = announced()
-    return {e['id'] for e in cuts if pair_of(e) in said}
-
-
-def why_stopped(row, switch, said):
-    """The cut of this session, or None. That an account switch gave it up goes before whatever its conversation ends in, until its
-    line has been given (`said`): an error of after that is a new stop."""
-    error = cut_info(row)
-    return error if error and (not switch or error['since'] > said.get(pair_of(switch), float('inf'))) else switch
-
-
-def hers_to_hear(owner, cuts, now=None):
-    """The ids of these account-switch cuts that the watcher of this lock announces in its next pass: what its own report and
-    census say (`closable_report`), asked about these sessions only, so nobody else has to work out whose a session is."""
-    now = time.time() if now is None else now
-    by_switch = {e['id']: e for e in cuts}
-    if not by_switch or not os.path.isdir(str(owner.get('checkout'))):
-        return set()
-    try:
-        project = projects.project_of_lock(owner)
-    except SystemExit:      # the folder is no project any more: no watcher runs there
-        return set()
-    rows = [r for r in census.collect_sessions(project, False, {}) if r['id'] in by_switch]
-    found = closable.closable_report(project, owner, rows=rows, now=now, by_switch=by_switch)[3] if rows else []
-    return {e['id'] for e in resumable_cuts([e for e in found if e['reason'] == 'switch'], now)}
-
-
-def read_given(path, now=None):
-    """{pair: when its line was given out} of one project; with `now`, without those older than 48 h."""
-    try:
-        with open(path) as fh:
-            data = json.load(fh)
-    except (OSError, ValueError):
-        data = {}
-    return {k: util.num(v) for k, v in (data if isinstance(data, dict) else {}).items()
-            if util.num(v) is not None and (now is None or now - util.num(v) < closable.HOLD_HISTORY_S)}
-
-
-def lines_due(key, cuts, now=None):
-    """{line: pair} for the resumable cut sessions of which this project was given no line yet: `CUT <id> <reason>`, or the entry's
-    own `line`. Each pair is given once (`note_given`): a session cut again later has a new `since`."""
-    said = read_given(os.path.join(util.home(), 'cuts', key + '.json'), time.time() if now is None else now)
-    return {e.get('line') or f'CUT {e["id"]} {e["reason"]}': pair_of(e) for e in cuts if pair_of(e) not in said}
-
-
-def note_given(key, pairs, now=None):
-    """Write down that the lines of these pairs were given out, once they have been: one that nobody could read is given again."""
+def announce_cuts(key, cuts, now=None):
+    """`CUT <id> <reason>` lines (or each entry's own `line`) for the resumable cut sessions not announced yet. Each (id, since) pair is announced
+    once (<home>/cuts/<key>.json, entries older than 48 h pruned): a session cut again later has a new `since`."""
     now = time.time() if now is None else now
     path = os.path.join(util.home(), 'cuts', key + '.json')
+    lines = []
     with lock_mod.Store():
-        data = dict(read_given(path, now), **dict.fromkeys(pairs, now))
-        os.makedirs(os.path.dirname(path), exist_ok=True)
-        tmp = path + f'.{os.getpid()}.tmp'
-        with open(tmp, 'w') as fh:
-            json.dump(data, fh)
-        os.replace(tmp, path)
+        try:
+            with open(path) as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            data = {}
+        data = {k: v for k, v in (data if isinstance(data, dict) else {}).items()
+                if util.num(v) is not None and now - v < closable.HOLD_HISTORY_S}
+        changed = False
+        for e in cuts:
+            pair = f'{e["id"]}@{int(e["since"])}'
+            if pair not in data:
+                data[pair] = now
+                lines.append(e.get('line') or f'CUT {e["id"]} {e["reason"]}')
+                changed = True
+        if changed:
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            tmp = path + f'.{os.getpid()}.tmp'
+            with open(tmp, 'w') as fh:
+                json.dump(data, fh)
+            os.replace(tmp, path)
+    return lines
 
 
 def cut_block(owner, local):
