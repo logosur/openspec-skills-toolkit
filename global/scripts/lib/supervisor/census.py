@@ -158,7 +158,8 @@ def _signature(st):
 
 def _scan_folders(pattern):
     """[(path, signature)] in path order of the files matching `pattern`, whose last part is a wildcard. Within a pass a
-    large folder whose own mtime did not move is not listed again (see LISTING_KEPT_S)."""
+    large folder whose own mtime did not move is not listed again, and one that did move is listed but only its new or
+    replaced files (another inode) are looked at: a file rewritten in place waits for LISTING_KEPT_S either way."""
     folders, name = os.path.split(pattern)
     match = re.compile(fnmatch.translate(name)).match
     found = []
@@ -166,21 +167,27 @@ def _scan_folders(pattern):
         try:
             moved = os.stat(folder).st_mtime_ns     # before the listing: what lands meanwhile moves it again
             kept = _FOLDERS.get((folder, name)) if _PASS is not None else None
-            if kept and kept[0] == moved and time.monotonic() - kept[1] < LISTING_KEPT_S:
+            if kept and time.monotonic() - kept[1] >= LISTING_KEPT_S:
+                kept = None
+            if kept and kept[0] == moved:
                 found += kept[2]
                 continue
+            known = dict(kept[2]) if kept else {}
             mine = []
             with os.scandir(folder) as entries:
                 for entry in entries:
                     if match(entry.name) and (name.startswith('.') or not entry.name.startswith('.')):
                         try:
-                            mine.append((entry.path, _signature(entry.stat())))
+                            signature = known.get(entry.path)
+                            if signature is None or signature[2] != entry.inode():
+                                signature = _signature(entry.stat())
+                            mine.append((entry.path, signature))
                         except OSError:
                             continue
         except OSError:
             continue
         if _PASS is not None and len(mine) >= LISTING_KEPT_MIN:
-            _FOLDERS[(folder, name)] = moved, time.monotonic(), mine
+            _FOLDERS[(folder, name)] = moved, kept[1] if kept else time.monotonic(), mine
         found += mine
     found.sort()
     return found

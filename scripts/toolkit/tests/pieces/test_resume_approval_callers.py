@@ -256,6 +256,18 @@ class UnusedYesTests(Harness):
         self.calls_file([self.call('big', NOW + 201 * HOUR, ctx=400000)])
         self.assertEqual([], self.undelivered(NOW + 202 * HOUR))
 
+    def test_what_is_owed_reads_the_call_records_once_whatever_the_number_of_yeses(self):
+        """The watcher asks once a minute: one reading of the records for all the sessions, none for another project."""
+        targets = [self.yes(cli=name) for name in ('big', 'second', 'third')]
+        digest = ledger.cost.resume_digest
+        with unittest.mock.patch.object(digest, 'load_day', wraps=digest.load_day) as loaded:
+            self.assertEqual(sorted(targets), sorted(self.undelivered(NOW + HOUR)))
+            days = len({call.args[0] for call in loaded.call_args_list})
+            self.assertEqual(days, loaded.call_count)
+            loaded.reset_mock()
+            self.assertEqual([], ledger.undelivered(now=NOW + HOUR, after_s=30 * self.MIN, key='another-project'))
+            self.assertEqual(0, loaded.call_count)
+
     def test_nothing_is_owed_after_his_no_nor_to_what_he_left_quiet(self):
         target = self.yes()
         later, part = NOW + HOUR, ledger.cost.supervisor_module

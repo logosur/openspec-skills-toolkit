@@ -338,7 +338,8 @@ GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', '
                 'UNACCOUNTED', 'ROOT', 'MAIN', 'ORDERUNMET')
 REPORTS_ADOPT_EVERY_S = 600   # the watcher tries to adopt a reports session at most this often
 UNSHOWN_QUIET_S = 300    # with nothing unshown: a new delivery is still found before it settles
-UNSHOWN_POLL_S = 60           # deliverables nobody has shown the developer: scanned at most this often per watcher
+UNSHOWN_POLL_S = 180          # deliverables nobody has shown the developer: scanned at most this often per watcher
+HEAVY_SHARE_S = 45            # the state of the machine queue one watcher read serves the others this long
 UNSHOWN_REANNOUNCE_S = 10 ** 9   # each delivery (folder and last write) is announced once: the Stop hook keeps asking
 REPORTDUE_REANNOUNCE_S = 10 ** 9   # a slot is announced once: the Stop hook asks for it at most twice
 
@@ -672,6 +673,7 @@ def wait_events(args):
     polled = {'cloud': -1e9, 'heavy': -1e9, 'backlog': -1e9, 'askdue': -1e9, 'actions': -1e9, 'rc': -1e9, 'recycle': -1e9,
               'reports': -1e9, 'waits': -1e9, 'unshown': -1e9, 'missions': -1e9, 'effects': -1e9}
 
+    providers.SHARE_S = min(HEAVY_SHARE_S, 3 * args.interval)
     heavy = {'at': -1e9, 'state': None}
     found_last = {'reviews': {}, 'unshown': False}   # what the last look found: nothing makes the next one less often
 

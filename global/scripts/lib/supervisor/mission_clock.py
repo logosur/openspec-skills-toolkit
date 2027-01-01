@@ -11,6 +11,7 @@ and the stored readings of the usage windows.
 Time with nobody, and time after what was waited for ended, is lost from its first minute.
 """
 import glob
+import hashlib
 import json
 import os
 import statistics
@@ -18,8 +19,8 @@ import sys
 import time
 import traceback
 
-from . import (carriers, census, machine_queue, mission_progress, missions, providers, settings, stalls, transcripts,
-               util)
+from . import (carriers, census, machine_queue, mission_progress, missions, providers, reloaddigest, settings, stalls,
+               transcripts, util)
 
 IDLE_GAP_S = 300                # a longer silence between two records of a transcript is not work
 SLOT_FREE_S = 300               # a job waiting this long with a slot free is not just settling
@@ -28,7 +29,9 @@ PACE_WINDOW_S = 3600            # the readings the pace is measured over
 PACE_MIN_SPAN_S = 600
 PACE_STALE_S = 1800
 WAITS = {'cloud': 'cloud', 'job': 'local queue', 'mission': 'another mission', 'third': 'third party'}
-_READ = {}                      # transcript -> (bytes read, calls without result, records)
+MARK_BYTES = 256                # the end of what was read, by which a rewritten transcript is known
+_READ = {}                      # transcript -> what was read of it (`_fresh`)
+_CODE = []
 _SPENT = {}                     # (window reset, ten minutes) -> who spends
 
 
@@ -53,19 +56,50 @@ def _hour(epoch):
 
 # ------------------------------------------------------------------------------------------------- the transcripts
 
-def _records(path):
-    """[(moment, what keeps the session busy after it)] of a transcript, reading only what was added since."""
-    offset, pending, out = _READ.get(path, (0, {}, []))
-    try:
-        if os.path.getsize(path) < offset:
-            offset, pending, out = 0, {}, []
-        with open(path, 'rb') as fh:
-            fh.seek(offset)
-            chunk = fh.read()
-    except OSError:
-        return out
-    end = chunk.rfind(b'\n') + 1
-    for line in chunk[:end].splitlines():
+def _fresh():
+    """Nothing of a transcript read yet: `work` and `waits` are the spans between two of its records, which no later
+    record can change; `last` is its newest record, whose span is still open."""
+    return {'offset': 0, 'ino': None, 'mark': '', 'pending': {}, 'last': None, 'newest': 0, 'work': [], 'waits': []}
+
+
+def _version():
+    """What a span depends on besides the transcript: the code that tells a wait from work."""
+    if not _CODE:
+        here = os.path.dirname(os.path.abspath(__file__))
+        _CODE.append(reloaddigest.digest((os.path.join(glob.escape(here), name) for name in
+                                          ('mission_clock.py', 'stalls.py', 'waits.py', 'waitparse.py', 'transcripts.py'))))
+    return _CODE[0]
+
+
+def _kept_path(path):
+    return os.path.join(util.home(), 'cache', 'clock', hashlib.sha1(path.encode('utf-8', 'replace')).hexdigest()[:20] + '.json')
+
+
+def _span_of(start, end, after):
+    """(kind, span) of what the session did from `start` to `end`, None when that was a silence."""
+    if after and after[0] == 'limit':
+        return 'waits', [start, after[1] or end, 'usage limit']
+    if after:
+        cause = _wait_command(*after[1], end - start)
+        if cause is None:
+            return 'work', [start, end]
+        return ('waits', [start, end, cause]) if cause != 'nobody' else None
+    return ('work', [start, end]) if end - start <= IDLE_GAP_S else None
+
+
+def _add(state, kind, span):
+    """`span` at the end of the list, joined to the one before when it goes on from it with the same cause."""
+    spans = state[kind]
+    if spans and spans[-1][0] <= spans[-1][1] == span[0] <= span[1] and spans[-1][2:] == span[2:] and span[2:] != ['usage limit']:
+        spans[-1] = [spans[-1][0], *span[1:]]
+    else:
+        spans.append(span)
+
+
+def _advance(state, chunk, upto=None):
+    """Take the whole lines of `chunk` into `state`, records later than `upto` left aside."""
+    pending = state['pending']
+    for line in chunk.splitlines():
         try:
             rec = json.loads(line)
             at = util.parse_ts(rec.get('timestamp'))
@@ -76,17 +110,57 @@ def _records(path):
         after = None
         for item in transcripts.content_items(rec):
             if item.get('type') == 'tool_use':
-                pending[item.get('id')] = (item.get('name'), item.get('input') or {})
+                pending[item.get('id')] = [item.get('name'), item.get('input') or {}]
             elif item.get('type') == 'tool_result':
                 pending.pop(item.get('tool_use_id'), None)
+        state['newest'] = max(state['newest'], at)
+        if upto is not None and at > upto:
+            continue
         if rec.get('apiError') == 'usage_limit_reached' or rec.get('isApiErrorMessage') and rec.get('error') == 'rate_limit':
             info = (rec.get('apiErrorParams') or {}).get('rate_limit_info') or {}
-            after = ('limit', util.num(info.get('resetsAt')))
+            after = ['limit', util.num(info.get('resetsAt'))]
         elif pending:
-            after = ('tool', next(iter(pending.values())))
-        out.append((at, after))
-    _READ[path] = (offset + end, pending, out)
-    return out
+            after = ['tool', next(iter(pending.values()))]
+        if state['last']:
+            found = _span_of(state['last'][0], at, state['last'][1])
+            if found:
+                _add(state, *found)
+        state['last'] = [at, after]
+
+
+def _kept(path):
+    """The state of a transcript brought up to date, reading only what was added since anyone last read it: what was read
+    is kept on disk, where every watcher and the next one find it. A file that is not the one read is read anew."""
+    state = _READ.get(path)
+    if state is None:
+        stored = util.read_json(_kept_path(path), {})
+        state = stored['state'] if isinstance(stored, dict) and stored.get('code') == _version() else _fresh()
+    try:
+        with open(path, 'rb') as fh:
+            st = os.fstat(fh.fileno())
+            offset = state['offset']
+            if offset:
+                fh.seek(max(0, offset - MARK_BYTES))
+                same = st.st_ino == state['ino'] and st.st_size >= offset \
+                    and hashlib.sha1(fh.read(min(offset, MARK_BYTES))).hexdigest() == state['mark']
+                if not same:
+                    state, offset = _fresh(), 0
+            fh.seek(offset)
+            chunk = fh.read()
+            end = chunk.rfind(b'\n') + 1
+            if end:
+                _advance(state, chunk[:end])
+                state['offset'], state['ino'] = offset + end, st.st_ino
+                fh.seek(max(0, state['offset'] - MARK_BYTES))
+                state['mark'] = hashlib.sha1(fh.read(min(state['offset'], MARK_BYTES))).hexdigest()
+                try:
+                    util.write_json_atomic(_kept_path(path), {'code': _version(), 'path': path, 'state': state})
+                except OSError:
+                    pass
+    except OSError:
+        pass
+    _READ[path] = state
+    return state
 
 
 def _paths(rec):
@@ -118,20 +192,22 @@ def _wait_command(name, args, took):
 
 def _read_spans(path, now):
     """(work, waits) of one transcript: [(start, end)] and [(start, end, cause)]."""
-    work, waited = [], []
-    records = [one for one in _records(path) if one[0] <= now]
-    for (start, after), (end, _next) in zip(records, [*records[1:], (now, None)]):
-        if after and after[0] == 'limit':
-            waited.append((start, min(after[1] or end, now), 'usage limit'))
-        elif after:
-            cause = _wait_command(*after[1], end - start)
-            if cause is None:
-                work.append((start, end))
-            elif cause != 'nobody':
-                waited.append((start, end, cause))
-        elif end - start <= IDLE_GAP_S:
-            work.append((start, end))
-    return work, waited
+    state = _kept(path)
+    if state['newest'] > now:       # asked about a moment before its last record: read up to there, and keep nothing
+        state = _fresh()
+        try:
+            with open(path, 'rb') as fh:
+                chunk = fh.read()
+        except OSError:
+            chunk = b''
+        _advance(state, chunk[:chunk.rfind(b'\n') + 1], upto=now)
+    work, waited = list(state['work']), list(state['waits'])
+    if state['last']:
+        found = _span_of(state['last'][0], now, state['last'][1])
+        if found:
+            (work if found[0] == 'work' else waited).append(found[1])
+    return ([tuple(span) for span in work],
+            [(start, min(end, now), cause) for start, end, cause in waited])
 
 
 # ------------------------------------------------------------------------------------------------------- the clock
@@ -348,8 +424,8 @@ def _spenders(now, names):
         config = cost.usage_config()
         prices = config.get('prices') or {}
         spent = {}
-        for call in cost.call_store(usage.path(config, 'state_dir')).records():
-            if call.get('ts') and now - PACE_WINDOW_S <= call['ts'] <= now:
+        for call in cost.call_store(usage.path(config, 'state_dir')).between(now - PACE_WINDOW_S, now):
+            if call.get('ts'):
                 weights = cost.price_of(call.get('model'), prices)
                 price = sum(cost.price_tokens(call.get(field), weights, field) or 0
                             for field in ('in', 'cw5', 'cw1h', 'cr', 'out')) if weights else call.get('out') or 0

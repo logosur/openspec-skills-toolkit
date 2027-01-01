@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 from scripts.toolkit.paths import REPO_ROOT
@@ -143,6 +144,39 @@ poll(1360.0)
 print(json.dumps(looked))
 '''
 
+# one look of one watcher, in a process of its own: what it had to work out, over what an earlier one left on disk
+MINUTE = '''
+import json, os, sys
+sys.path.insert(0, sys.argv[1])
+from supervisor import census, mission_clock, mission_progress, providers, work_steps
+folder, transcript, repo = sys.argv[2], sys.argv[3], sys.argv[4]
+done = {'classified': 0, 'merges': 0, 'looked_at': 0}
+def counting(module, name, key, when=lambda args: True):
+    real = getattr(module, name)
+    def counted(*args, **kw):
+        done[key] += bool(when(args))
+        return real(*args, **kw)
+    setattr(module, name, counted)
+counting(mission_clock, '_wait_command', 'classified')
+counting(work_steps, 'git', 'merges', lambda args: 'merge-tree' in args)
+work, waited = mission_clock._read_spans(transcript, 4102444800.0)
+done['spans'] = [sum(end - start for start, end in work), [[cause, end - start] for start, end, cause in waited]]
+done['contained'] = mission_progress._adds_nothing(repo, sys.argv[5], sys.argv[6])
+providers.SHARE_S = 60
+done['queue'] = providers.heavy_job_state()
+census.LISTING_KEPT_MIN = 0
+records = os.path.join(folder, 'records')
+census.begin_pass()
+census.listing(os.path.join(records, '*.json'))
+counting(census, '_signature', 'looked_at')
+with open(os.path.join(records, 'new.tmp'), 'w') as fh:
+    fh.write('{}')
+os.rename(os.path.join(records, 'new.tmp'), os.path.join(records, f'new-{os.getpid()}.json'))
+census.begin_pass()
+census.listing(os.path.join(records, '*.json'))
+print(json.dumps(done))
+'''
+
 
 class AtRestTest(unittest.TestCase):
     def setUp(self):
@@ -207,6 +241,53 @@ class AtRestTest(unittest.TestCase):
     def test_a_quiet_session_is_looked_at_less_often_and_a_pending_one_every_time(self):
         self.assertEqual(self.run_driver(QUIET, self.tmp, 'quiet'), [1000.0, 1300.0, 1360.0])
         self.assertEqual(self.run_driver(QUIET, self.tmp, 'pending'), [1000.0, 1060.0, 1300.0, 1360.0])
+
+    def test_what_one_watcher_worked_out_the_next_one_does_not(self):
+        """Once a minute, in nine processes: the commands of a transcript are told apart once, a merge of two commits is
+        tried once, the machine queue is read once, and a folder that moved has only its new files looked at."""
+        def git(*args):
+            return subprocess.run(['git', '-C', repo, '-c', 'user.name=t', '-c', 'user.email=t@t.test', *args],
+                                  check=True, capture_output=True, text=True).stdout.strip()
+        repo = os.path.join(self.tmp, 'repo')
+        os.makedirs(repo)
+        git('init', '-q')
+        git('commit', '-q', '--allow-empty', '-m', 'one')
+        first = git('rev-parse', 'HEAD')
+        git('commit', '-q', '--allow-empty', '-m', 'two')
+        records = Path(self.tmp, 'records')
+        records.mkdir()
+        for n in range(5):
+            (records / f'{n}.json').write_text('{}')
+        asked = Path(self.tmp, 'asked')
+        queue = Path(self.tmp, 'heavy-job')
+        queue.write_text(f'#!/bin/sh\necho >> {asked}\necho \'{{"queue": []}}\'\n')
+        queue.chmod(0o755)
+        transcript = Path(self.tmp, 'talk.jsonl')
+
+        def said(minute, kind, *content):
+            return json.dumps({'type': kind, 'timestamp': f'2027-01-01T10:{minute:02d}:00Z',
+                               'message': {'content': list(content)}}) + '\n'
+
+        def ran(minute, tool, command):
+            return (said(minute, 'assistant', {'type': 'tool_use', 'id': tool, 'name': 'Bash', 'input': {'command': command}})
+                    + said(minute + 2, 'user', {'type': 'tool_result', 'tool_use_id': tool, 'content': 'x'}))
+        transcript.write_text(ran(0, 'a', 'python3 build.py') + ran(2, 'b', 'cloud-tests wait r1 --timeout 900'))
+
+        def look():
+            with unittest.mock.patch.dict(os.environ, SUPERVISOR_HEAVY_JOB=str(queue)):
+                return self.run_driver(MINUTE, self.tmp, str(transcript), repo, git('rev-parse', 'HEAD'), first)
+        one, two = look(), look()
+        self.assertEqual((one['classified'], one['merges'], one['looked_at']), (2, 1, 1))
+        self.assertEqual((two['classified'], two['merges'], two['looked_at']), (0, 0, 1))
+        self.assertEqual(len(asked.read_text().splitlines()), 1)
+        self.assertEqual((one['contained'], two['contained'], two['queue']), (True, True, {'queue': []}))
+        self.assertEqual(one['spans'], [120.0, [['cloud', 120.0]]])
+        self.assertEqual(two['spans'], one['spans'])
+        with transcript.open('a') as fh:
+            fh.write(ran(4, 'c', 'cloud-tests wait r2 --timeout 900'))
+        grown = look()
+        self.assertEqual(grown['classified'], 1)
+        self.assertEqual(grown['spans'], [120.0, [['cloud', 240.0]]])
 
 
 if __name__ == '__main__':

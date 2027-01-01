@@ -291,6 +291,7 @@ class _Work:
     def look(self, ref):
         """(the own commits whose content is not in `ref`, whether anything of it reached `ref`)."""
         main = self.main(ref)
+        tip = _git(self.repo, 'rev-parse', '--verify', ref + '^{commit}').strip()
         had = {state for one in main for state in _states(one)}
         changed = {path for one in main for path in one['files']}
         blobs = {blob for _path, _mode, blob in had if blob.strip('0')}
@@ -304,7 +305,7 @@ class _Work:
                 return True
             if not paths & changed:
                 return False
-            if _adds_nothing(self.repo, ref, sha):
+            if _adds_nothing(self.repo, tip, sha):
                 return True
             later = [one['sha'] for one in main if paths & set(one['files'])][:min(50, self.tries)]
             self.tries -= len(later)
@@ -349,10 +350,36 @@ class _Work:
         return taken and taken['sha']
 
 
-def _adds_nothing(repo, ref, commit):
-    """Merging the commit into `ref` would change nothing: its content is there, by whatever road it came."""
-    merged = work_steps.git(repo, 'merge-tree', '--write-tree', ref, commit)         # None on a conflict
-    return bool(merged) and merged.split()[0] == _git(repo, 'rev-parse', f'{ref}^{{tree}}').strip()
+MERGES_KEPT = 5000
+
+
+def _merges_path():
+    return os.path.join(util.home(), 'cache', 'merges.json')
+
+
+def _adds_nothing(repo, onto, commit):
+    """Merging `commit` into the commit `onto` would change nothing: its content is there, by whatever road it came.
+
+    Both are commit hashes, so the answer never changes: it is kept on disk, for every watcher and the next one. A git
+    that did not run is not an answer and is not kept."""
+    name = f'{onto} {commit}'
+    kept = util.read_json(_merges_path(), {})
+    if isinstance(kept, dict) and isinstance(kept.get(name), bool):
+        return kept[name]
+    codes = []
+    merged = work_steps.git(repo, 'merge-tree', '--write-tree', onto, commit, codes=codes)      # None on a conflict
+    if codes not in ([0], [1]):
+        return False
+    found = bool(merged) and merged.split()[0] == _git(repo, 'rev-parse', f'{onto}^{{tree}}').strip()
+    kept = dict(kept) if isinstance(kept, dict) else {}
+    kept[name] = found
+    for old in list(kept)[:-MERGES_KEPT]:
+        del kept[old]
+    try:
+        util.write_json_atomic(_merges_path(), kept)
+    except OSError:
+        pass
+    return found
 
 
 def _looked(work):
