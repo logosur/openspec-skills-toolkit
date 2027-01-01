@@ -145,6 +145,40 @@ class MissingTest(Base):
         self.assertIn('names no branch', progress.missing(self.mission(finish=['integration'], slug=None, branch=None,
                                                                        kind='support'))[0])
 
+    def deleted(self, made, read=True, work=True):
+        """The normal end of a branch: work, a read of the progress, merge, and the branch deleted."""
+        self.branch()
+        if work:
+            self.commit(self.tree, 'work')
+        if read:
+            progress.fingerprint(made)
+        if work:
+            self.merge()
+        self.retire()
+        self.git(self.repo, 'branch', '-q', '-D', 'feature/export')
+        return missions.get(KEY, made['id'])
+
+    def test_a_deleted_branch_is_proved_by_its_commit_in_the_main_branch_of_the_remote(self):
+        remote = os.path.join(self.home, 'remote.git')
+        self.git(self.home, 'init', '-q', '--bare', '-b', 'main', remote)
+        self.git(self.repo, 'remote', 'add', 'origin', remote)
+        self.git(self.repo, 'push', '-q', 'origin', 'main')
+        made = self.deleted(self.mission(finish=['integration']))
+        self.assertIn('main branch of the remote', progress.missing(made)[0])       # merged, not pushed
+        self.git(self.repo, 'push', '-q', 'origin', 'main')
+        self.assertEqual(progress.missing(made), [])
+        made = missions.update(KEY, made['id'], lambda rec: rec['progress'].update(tip='0' * 40))
+        self.assertIn('could not be read', progress.missing(made)[0])
+
+    def test_without_a_remote_the_local_main_branch_proves_it(self):
+        self.assertEqual(progress.missing(self.deleted(self.mission(finish=['integration']))), [])
+
+    def test_a_deleted_branch_of_which_nothing_was_kept_is_not_known(self):
+        for slug, given in (('never-read', {'read': False}), ('no-work-of-its-own', {'work': False})):
+            with self.subTest(slug):
+                made = self.deleted(self.mission(finish=['integration'], slug=slug), **given)
+                self.assertIn('not known', progress.missing(made)[0])
+
     def test_an_archive_from_before_the_mission_proves_nothing(self):
         base = self.flow(self.repo)
         old = os.path.join(self.repo, 'openspec', 'changes', 'archive', '2001-02-03-export-invoices')

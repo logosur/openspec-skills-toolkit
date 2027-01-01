@@ -1,9 +1,11 @@
-"""What a mission changed on disk (supervision-hierarchy, H6, H13). It only reads.
+"""What a mission changed on disk (supervision-hierarchy, H6, H13). It writes one thing: the tip of a branch with work of its
+own, kept in the record each time it is read, because the flow deletes a branch right after its merge.
 
   fingerprint(mission)    one line that moves only with progress: a commit of its own on its branch, a ticked task, a step of
                           the flow, a proof that stopped being pending, a result it named
   waiting(mission, now)   True while a recorded wait with an end holds its deadline
   rest_due(mission, now)  True when the day to look again at what a finished mission left to the root has come
+  park_due(mission, now)  why an order of the developer that was set aside has to be told to him, or None
   missing(mission)        the parts of its finish that nothing on disk proves, as «part (why)»
 
 What cannot be read proves nothing: the part is missing, and the print stays the one already recorded, so that a failure
@@ -16,7 +18,7 @@ import os
 import re
 import time
 
-from . import human_turns, missions, util, waits, work_steps
+from . import human_turns, missions, providers, util, waits, work_steps
 
 CHANGES = work_steps.CHANGES
 CLOCK_SLACK_S = 300             # a clock this far behind the start of a wait cannot be trusted to end it
@@ -153,6 +155,13 @@ def _proofs(text):
     return proved, pending
 
 
+def _keep_tip(mission, tip):
+    try:
+        missions.update(mission['key'], mission['id'], lambda rec: rec['progress'].update(tip=tip))
+    except Exception as exc:        # pylint: disable=broad-except  # a tip not kept proves nothing later, no more
+        _log(mission, exc)
+
+
 def _branch_work(mission):
     """(tip, [(commit, time)] of its own work) of the branch of a mission. (None, []) when it names none, ('', []) when it
     is not there; the list is None when git keeps no record of what was done on it."""
@@ -166,7 +175,10 @@ def _branch_work(mission):
     rows = [line.split('\t', 2) for line in _git(repo, 'log', '-g', '--format=%H%x09%ct%x09%gs', ref, '--').splitlines()]
     if not rows:
         return tip, None
-    return tip, [(row[0], int(row[1])) for row in rows if len(row) == 3 and _OWN.match(row[2])]
+    work = [(row[0], int(row[1])) for row in rows if len(row) == 3 and _OWN.match(row[2])]
+    if work:
+        _keep_tip(mission, tip)
+    return tip, work
 
 
 def _integrated(repo, tip, branch):
@@ -177,6 +189,17 @@ def _integrated(repo, tip, branch):
         head = _git(repo, '--git-dir', common, 'symbolic-ref', '-q', 'HEAD', ok=(0, 1)).strip()
         have = [head] if head and head != f'refs/heads/{branch}' else []
     return bool(have) and bool(_git(repo, 'for-each-ref', f'--contains={tip}', '--format=%(refname)', *have).strip())
+
+
+def _published(repo, tip, branch):
+    """Whether a commit is in the main branch of the remote; with no remote, publishing is the local main branch."""
+    if not _git(repo, 'remote').strip():
+        return _integrated(repo, tip, branch)
+    refs = [ref for ref in work_steps.INTEGRATION if ref.startswith('refs/remotes/')]
+    have = _git(repo, 'for-each-ref', '--format=%(refname)', *refs).split()
+    if not have:
+        raise Unreadable('not known: the remote has no main branch to look at')
+    return bool(_git(repo, 'for-each-ref', f'--contains={tip}', '--format=%(refname)', *have).strip())
 
 
 def _unsaved(mission):
@@ -249,7 +272,7 @@ def _moment(value):
     return util.parse_ts(value) if isinstance(value, str) else None
 
 
-def _over(mission, kind, one):
+def over(mission, kind, one):
     """Whether what is waited for has ended before its end."""
     if kind == 'cloud':
         state = waits.cloud_run_state(one)
@@ -271,7 +294,7 @@ def waiting(mission, now=None):
     if until is None or now is None or now >= until or at is not None and now < at - CLOCK_SLACK_S:
         return False
     try:
-        return not _over(mission, wait['kind'], str(wait['id']))
+        return not over(mission, wait['kind'], str(wait['id']))
     except Exception as exc:        # pylint: disable=broad-except  # what cannot be asked about holds no deadline
         _log(mission, exc)
         return False
@@ -286,6 +309,38 @@ def rest_due(mission, now=None):
     now = time.time() if now is None else _moment(now)
     again = _moment(rest.get('next'))
     return again is None or now is None or now >= again
+
+
+def _limit_over(item_id):
+    try:
+        queue = providers.ask_queue_module()
+        item = queue.find_items([item_id]).get(item_id)
+    except Exception:               # pylint: disable=broad-except
+        return f'whether the question {item_id} still holds it is not known'
+    if item and item.get('status') in queue.UNANSWERED:
+        return None
+    return f'the question {item_id} that held it no longer waits for him'
+
+
+def park_due(mission, now=None):
+    """H46. His words hold it until he says otherwise; a hard limit while its question waits; anything else until its
+    hour. `park` is {at, why, by: words|limit|hour, words|limit|until, times}."""
+    if mission.get('state') != missions.PARKED or (mission.get('source') or {}).get('kind') != 'order':
+        return None
+    park = mission.get('park')
+    if not isinstance(park, dict) or park.get('by') not in ('words', 'limit', 'hour'):
+        return 'it is parked with no words of his, no hard limit and no hour'
+    if park['by'] == 'words':
+        return None
+    if park['by'] == 'limit':
+        return _limit_over(park.get('limit'))
+    now = time.time() if now is None else _moment(now)
+    at, until = _moment(park.get('at')), _moment(park.get('until'))
+    if now is None or at is None or until is None:
+        return 'its hour cannot be read'
+    if now < at - CLOCK_SLACK_S:
+        return 'the clock is behind the moment it was parked: its hour cannot be trusted'
+    return f'its hour passed ({park["until"]})' if now >= until else None
 
 
 # ------------------------------------------------------------------------------------------------------------- missing
@@ -332,11 +387,15 @@ def _part_integration(mission):
     tip, work = _branch_work(mission)
     if tip is None:
         return 'the mission names no branch'
-    if not tip:
-        return f'the branch {branch} is not there to look at'
-    if not work:
+    if not tip:                                         # deleted: what was kept of it has to be published
+        kept = (mission.get('progress') or {}).get('tip')
+        if not kept:
+            return f'not known: the branch {branch} is gone and no commit of it was ever read'
+        if not _published(_repo(mission), kept, branch):
+            return f'{branch} is gone and its last commit read, {kept[:12]}, is not in the main branch of the remote'
+    elif not work:
         return f'the branch {branch} has no commit of its own'
-    if not _integrated(_repo(mission), tip, branch):
+    elif not _integrated(_repo(mission), tip, branch):
         return f'{branch} is not in the main branch'
     left = _unsaved(mission)
     return f'uncommitted in the worktree: {_some(left)}' if left else None
