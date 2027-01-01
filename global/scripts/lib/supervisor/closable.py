@@ -87,10 +87,23 @@ def queue_items(project):
         return UNREADABLE
 
 
-def asked_in(items, ids):
-    """The ids of the questions shown to him in that session and not answered."""
-    return [str(i.get('id')) for i in items or () if i.get('status') == 'asked'
-            and (i.get('asked_to') in ids or not i.get('asked_to') and {i.get('session'), i.get('host_session')} & ids)]
+def asked_in(items, r, ids):
+    """The ids of the questions shown to him in that session that still hold it: one that was asked, until its clock passes or its
+    dialog is gone; one that came back, only while its dialog is there. Without it, the question goes on by its own clock."""
+    return [str(i.get('id')) for i in items or ()
+            if (i.get('asked_to') in ids or not i.get('asked_to') and {i.get('session'), i.get('host_session')} & ids)
+            and (i.get('status') == 'asked' and on_screen(r, i.get('asked_ts')) is not False
+                 or i.get('status') == 'open' and 'asked_lost_ts' in i and on_screen(r, i['asked_lost_ts']))]
+
+
+def on_screen(r, since):
+    """Whether a dialog opened in a session from `since` on is still before him; None when it opened none that can be seen."""
+    from . import recycle
+    if not r['live']:
+        return False
+    path = transcripts.session_files(r.get('cli'), r.get('cwd'))[0] if r.get('cli') else None
+    found = recycle.dialogs(path, (util.parse_ts(since) or 0) - 1)
+    return any(found.values()) if found else None
 
 
 def driven(r, now):
@@ -143,7 +156,7 @@ def standing(r, project, items, idle):
     ids = {one for one in (r.get('id'), r.get('cli')) if one}
     if items == UNREADABLE:
         return KEEP, 'not known: the question queue cannot be read'
-    asked = asked_in(items, ids)
+    asked = asked_in(items, r, ids)
     if asked:
         return KEEP, f'question {", ".join(asked)} was asked in it and has no answer'
     return mission_standing(r, project.get('base_key', project['key']), idle)
@@ -225,6 +238,7 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
             scan.update(snap=snap, env=waits.Env(snap, now, budget_s=budget_s))
         return waits.stuck_waits(cli_pid, scan['snap'], scan['env'])
 
+    by_switch = providers.switch_cuts()
     for r in rows:
         if not census.is_app_session(r) or r['id'] in mine or r.get('cli') in mine or usage_role.is_usage_row(r):
             continue
@@ -259,7 +273,7 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
                     continue
         idle = r.get('idle_s')
         retired = closing.retired_role(r, owner)   # a helper whose role is off here: close it, never resume it
-        stop = None if retired else interrupted.cut_info(r)
+        stop = None if retired else interrupted.cut_info(r) or by_switch.get(r['id'])
         verdict = None if stop else verdicts.close_verdict(r)
         state, words = (None, None) if stop else (ENDED, ended) if ended else standing(r, project, items, idle)
         if not stop and not verdict and not words and r['live'] and (idle is None or idle < CLOSE_IDLE_S):
@@ -328,7 +342,7 @@ def cmd_closable(args):
         print(unshown.hold_line(e))
     for e in cut:
         print(f'CUT {e["id"]} {e["reason"]} desde {time.strftime("%H:%M", time.localtime(e["since"]))}: '
-              f'reanudar, no cerrar | {e["title"]}')
+              f'{"la cortó un cambio de cuenta: decide si la reanudas" if e["reason"] == "switch" else "reanudar, no cerrar"} | {e["title"]}')
     from . import work_role_cmd   # lazily: only this listing needs it
     for e in candidates:
         owed = work_role_cmd.owed(e['id'], project['checkout'])

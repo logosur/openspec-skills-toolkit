@@ -55,8 +55,10 @@ import os
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -880,6 +882,41 @@ class _StrictResult(unittest.TextTestResult):
         self.failures.append((test, 'unexpected success'))
 
 
+PARTS_AT_A_TIME = 3   # it also runs on the machine of whoever asks: few, never as many as it has processors
+PART_CODE = ('import sys, pathlib; sys.path.append(sys.argv[2]); from scripts.toolkit.behavior_check import run_tests\n'
+             'ok = run_tests(sys.argv[3:], pathlib.Path.cwd())\n'
+             'pathlib.Path(sys.argv[1]).write_text("passed" if ok else "failed")\n')
+
+
+def run_in_parts(test_ids: list[str], root: Path = REPO_ROOT) -> bool:
+    """`run_tests` with the tests of each file in a process of its own, a few at a time. What a part printed comes out
+    whole when it ends, and a part that left before saying how it ended is red whatever its exit code."""
+    files: dict[str, list[str]] = {}
+    for test_id in test_ids:
+        files.setdefault(test_id.split('::')[0], []).append(test_id)
+    if len(files) < 2:
+        return run_tests(test_ids, root)
+    with tempfile.TemporaryDirectory(prefix='behavior-check-') as work:
+        def part(item) -> tuple[str, str, str, float]:
+            (name, ids), said, started = item[1], Path(work) / str(item[0]), time.monotonic()
+            done = subprocess.run([sys.executable, '-c', PART_CODE, str(said), str(REPO_ROOT), *ids], cwd=root,
+                                  stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                                  errors='replace')
+            how = said.read_text() if said.exists() else f'left before its tests ended (exit {done.returncode})'
+            return name, 'failed' if how == 'passed' and done.returncode else how, done.stdout, time.monotonic() - started
+
+        bad = []
+        with ThreadPoolExecutor(PARTS_AT_A_TIME) as pool:
+            longest_first = sorted(files.items(), key=lambda item: -len(item[1]))
+            for name, how, text, took in pool.map(part, enumerate(longest_first)):
+                print(f'=== {name}: {len(files[name])} contract tests, {took:.0f}s: {how}\n{text}', file=sys.stderr, flush=True)
+                if how != 'passed':
+                    bad.append(f'{name} ({how})')
+    print(f'behavior-check: {len(files) - len(bad)} of {len(files)} files passed their contract tests'
+          + (': not ' + ', '.join(bad) if bad else ''))
+    return not bad
+
+
 def run_tests(test_ids: list[str], root: Path = REPO_ROOT) -> bool:
     if str(root) not in sys.path:
         sys.path.insert(0, str(root))
@@ -1083,7 +1120,7 @@ def main(argv=None, root: Path | None = None, presence=None) -> int:
         print(f'behavior-check: run contracts={",".join(names) or "-"} tests={len(tests)}')
         if not tests:
             return 0
-        return 0 if (tests_ran(tests, Path(args.ran)) if args.ran else run_tests(tests, root)) else 1
+        return 0 if (tests_ran(tests, Path(args.ran)) if args.ran else run_in_parts(tests, root)) else 1
     if args.cmd == 'waive':
         if args.skip and not args.suite_test:
             print('--skip goes with --suite-test')

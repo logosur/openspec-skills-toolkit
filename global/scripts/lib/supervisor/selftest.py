@@ -16,7 +16,7 @@ from datetime import datetime
 from datetime import timezone
 
 from . import (
-    backlog, census, cloud, deny, developer, guard_report,
+    ask_gate, backlog, census, cloud, deny, developer, guard_report,
     hook as hook_mod, human_turns, interruptions, language, lint, lock as lock_mod, projects,
     providers, revival, runtime, session_roles, settings, transcripts,
     unattended, util, watch, watchdog,
@@ -90,7 +90,6 @@ def first_word(cmd):
 def sandbox_paths():
     """{what: path} of every path the self-test reads or writes by default: app records, CLI registry, sockets, state,
     transcripts, skill, queue, config, temp dir and the optional pieces it may call."""
-    from . import ask_gate
     paths = {
         'HOME': os.path.expanduser('~'),
         'temp dir': tempfile.gettempdir(),

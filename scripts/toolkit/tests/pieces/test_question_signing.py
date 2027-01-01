@@ -46,6 +46,77 @@ class SigningBase(queue.QuestionBase):
         self.assertNotIn('signed', self.item())
 
 
+class LostLineTest(SigningBase):
+    """A line counts as told once it is out, whatever fails before."""
+    BREAK = """
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+what = sys.argv.pop(1)
+from supervisor import askdue, projects, providers
+project = {'kind': 'git', 'key': 'demo', 'name': 'project', 'checkout': sys.argv[3], 'common_dir': None}
+projects.resolve = lambda directory: project
+def broken(*_, **__):
+    raise OSError('synthetic')
+if what == 'mark':
+    module = providers.ask_queue_module()
+    module.modify_item = broken
+    providers.ask_queue_module = lambda: module
+elif what == 'order':
+    import time
+    from supervisor import order_rows
+    for ago in (20, 10):
+        order_rows.add('demo', 'publish the page of the shop today', time.time() - ago)
+elif what:
+    setattr(askdue, what, broken)
+from supervisor import cli
+cli.main()
+"""
+
+    def wait(self, what='', **output):
+        done = subprocess.run([sys.executable, '-c', self.BREAK, str(REPO_ROOT / 'global/scripts/lib'), what, 'wait', '--dir', self.project,
+                               '--owner', 'cli-root', '--timeout', '3', '--interval', '0.5'], env=self.env, text=True, timeout=60,
+                              **(output or {'capture_output': True}))
+        if not output:
+            self.assertNotIn('Traceback', done.stderr)
+        return done.stdout
+
+    def test_an_output_that_breaks_tells_nothing_and_the_next_wait_tells_all(self):
+        due = self.asks(question='Which hour for the shop?')
+        self.assertEqual(self.sign(due).returncode, 0)        # before the project has its root
+        self.root()
+        unsigned = self.asks(question='Which phone for the shop?')
+        self.edit(order='publish it', order_proved=True)
+        reader, writer = os.pipe()
+        os.close(reader)
+        try:
+            self.wait('order', stdout=writer, stderr=subprocess.DEVNULL)
+        finally:
+            os.close(writer)
+        self.assertFalse([one for one in self.items() if one.get('sign_told')])
+        told, again = self.wait(), self.wait()
+        for line in ('ORDER o-', f'ASKDUE sign late {unsigned} ', 'ASKDUE 1 '):
+            with self.subTest(line):
+                self.assertIn(line, told)
+                self.assertNotIn(line, again)
+        self.assertTrue([one for one in self.items() if one.get('sign_told')])
+
+    def test_a_log_that_cannot_be_written_takes_no_signal_with_it(self):
+        self.root()
+        for name in ('wait-errors.log', 'askdue-errors.log'):
+            os.makedirs(os.path.join(self.lock_home, name))
+        for what in ('askdue_events', '_due_lines', 'mark'):
+            with self.subTest(what):
+                self.assertIn(f"{self.asks(question=f'Which hour for {what}?')} ", self.wait(what))
+
+    def test_what_fails_afterwards_takes_no_signal_with_it(self):
+        for what in ('askdue_events', '_due_lines', 'mark'):
+            with self.subTest(what):
+                self.root()
+                item_id = self.asks(question=f'Which phone for {what}?')
+                self.edit(order='publish it', order_proved=True)        # one that is marked once it is told
+                self.assertIn(f'{item_id} ', self.wait(what))
+
+
 class WhoSignsTest(SigningBase):
     def test_who_asks_does_not_sign_and_another_does(self):
         item_id = self.asks(agent='worker')

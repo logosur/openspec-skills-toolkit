@@ -129,11 +129,15 @@ def clock(stamp):
 # ---------------------------------------------------------------- hook
 
 def hook_log(name, text):
+    """One line in a log of the home. A log that cannot be written never decides what its caller does or says."""
     if looking():
         return
-    os.makedirs(home(), exist_ok=True)
-    with open(os.path.join(home(), name), 'a') as fh:
-        fh.write(f'{now_iso()} {text}\n')
+    try:
+        os.makedirs(home(), exist_ok=True)
+        with open(os.path.join(home(), name), 'a') as fh:
+            fh.write(f'{now_iso()} {text}\n')
+    except OSError:
+        pass
 
 
 def fold_text(text):

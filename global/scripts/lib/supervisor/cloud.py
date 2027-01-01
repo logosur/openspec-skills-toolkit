@@ -6,6 +6,7 @@ import os
 import re
 import sys
 import time
+import traceback
 
 from . import closable, lock as lock_mod, projects, providers, settings, subprojects, util
 
@@ -44,6 +45,7 @@ def slim_cloud_session(s):
     summary = meta.get('post_turn_summary') or {}
     return {'id': s.get('id'), 'title': s.get('title') or '', 'kind': s.get('environment_kind'),
             'status': s.get('status'), 'worker': s.get('worker_status'), 'bucket': s.get('status_bucket'),
+            'connection': s.get('connection_status'),
             'last_event_at': s.get('last_event_at') or s.get('updated_at'), 'created_at': s.get('created_at'),
             'repos': sorted(repos), 'branches': list(dict.fromkeys(branches)), 'origin': cfg.get('origin'),
             'needs_action': str(summary.get('needs_action') or '')[:300],
@@ -62,7 +64,7 @@ def cloud_active(max_age=CLOUD_CACHE_TTL_S):
         if not isinstance(data, dict):
             return False
         ttl = max_age if data.get('ok') else CLOUD_FAIL_TTL_S
-        return time.time() - (util.num(data.get('fetched')) or 0) < ttl
+        return 0 <= time.time() - (util.num(data.get('fetched')) or 0) < ttl   # from the future: the clock went back, and it is no fresher for that
 
     data = util.read_json(path)
     if not fresh(data):
@@ -328,25 +330,62 @@ def cmd_cloud_send(args):
     return 1
 
 
+_ROUND = [None]   # what the round of `wait` has to write down once its lines are out; None outside a round
+
+
+def begin_round():
+    """From here to `end_round` nothing counts as told: a round that fails, or whose output is broken, is told again."""
+    _ROUND[0] = []
+
+
+def once_out(write):
+    """Run `write` when the lines of this round are out; at once outside a round."""
+    if _ROUND[0] is None:
+        write()
+    else:
+        _ROUND[0].append(write)
+
+
+def end_round():
+    """The lines of the round are out: write down each thing that was told."""
+    writes, _ROUND[0] = _ROUND[0] or [], None
+    for write in writes:
+        try:
+            write()
+        except (Exception, SystemExit):
+            util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+
+
+def drop_round():
+    _ROUND[0] = None
+
+
+def _record(path, fresh):
+    with lock_mod.Store():
+        data = util.read_json(path, {})
+        util.write_json_atomic(path, {**(data if isinstance(data, dict) else {}), **fresh})
+
+
 def announce_once(key, name, items, reannounce_s, now=None):
     """Lines for the items not announced yet, or announced more than `reannounce_s` ago and still there. `items` is
     [(pair, line)]; the pairs live in <home>/announced/<key>.<name>.json (48 h). Unlike a quiet level, an item already
-    true when the wait starts is announced, so a lingering session is never ignored."""
+    true when the wait starts is announced, so a lingering session is never ignored. In a round of `wait` they are written
+    once its lines are out (`once_out`); a file that cannot be written announces nothing, or it would in every wait."""
     now = time.time() if now is None else now
     path = os.path.join(util.home(), 'announced', f'{key}.{name}.json')
-    lines = []
+    lines, fresh = [], {}
     with lock_mod.Store():
         data = util.read_json(path, {})
         data = {k: v for k, v in (data if isinstance(data, dict) else {}).items()
                 if util.num(v) is not None and now - v < closable.HOLD_HISTORY_S}
-        changed = False
         for pair, line in items:
-            if pair not in data or now - data[pair] >= reannounce_s:
-                data[pair] = now
+            if pair not in fresh and (pair not in data or now - data[pair] >= reannounce_s):
+                fresh[pair] = now
                 lines.append(line)
-                changed = True
-        if changed:
-            util.write_json_atomic(path, data)
+        if fresh:
+            util.write_json_atomic(path, data if _ROUND[0] is not None else {**data, **fresh})
+    if fresh and _ROUND[0] is not None:
+        once_out(lambda: _record(path, fresh))
     return lines
 
 

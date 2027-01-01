@@ -630,7 +630,14 @@ scope SHALL pass its questions, parked work, holds, sessions and cloud runs to t
 A mission that is `done`, or whose finish is proved and its carrier is silent, SHALL be checked on disk and closed by the
 root, and its session archived in that round. A session SHALL NOT be archived with unsaved work, live background work, an
 unanswered question, a message of the developer without an outcome, something he has not been shown, or while he drives
-it. Where archiving is not authorized in writing, it SHALL be queued once and stop being a finding.
+it. Where archiving is not authorized in writing, it SHALL be queued once and stop being a finding. A question SHALL hold the
+session where it was shown while its dialog is before him, and without a dialog that can be seen until its clock passes; once
+the dialog or the process is gone it SHALL NOT hold it, and the question goes on by its own clock.
+
+#### Scenario: The dialog of a question is no longer there
+- **GIVEN** an idle session where a question was shown, its dialog dismissed or its process dead, and no answer
+- **WHEN** the watcher of the root looks
+- **THEN** the session is a candidate to archive, and with the dialog still open it is not, even after the clock of the question
 
 #### Scenario: Done and proved
 - **GIVEN** a mission done

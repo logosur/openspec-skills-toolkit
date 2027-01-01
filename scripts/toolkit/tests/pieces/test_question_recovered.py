@@ -226,6 +226,22 @@ class WalkAwayTest(RecoveredBase):
         again('the poster')
         self.assertIn(self.item, self.due())
 
+    def test_the_order_that_brought_it_back_is_its_answer_only_when_it_is_named(self):
+        """What he types after that order is still taken by itself."""
+        order = dict(self.typed('print the leaflet today', 30), uuid='m1-order')
+        for more, named, answer in (([], (), None), ([dict(self.typed('The blue one', 5), uuid='m2-reply')], (), 'The blue one'),
+                                    ([], ('--message', 'm1'), 'print the leaflet today')):
+            with self.subTest(named=named, more=len(more)):
+                self.edit(status='asked', asked_to='cli-other', asked_ts=self.stamp(60 * 25), asked_not_opened=None, asked_lost_ts=None,
+                          came_back=True, returned_for=None, answer=None, ts=self.stamp(60 * 30))
+                self.talk(order, session='cli-other')
+                self.env['CLAUDE_CODE_SESSION_ID'] = 'cli-other'
+                self.put('--reason', 'datum', '--tried', 'looked in the site and the notes', '--looked', self.rule)
+                self.assertEqual(self.stored()['returned_for'], ['m1-order'])
+                self.talk(order, *more, session='cli-other')
+                done = self.run_cli('answer', self.item, *named)
+                self.assertEqual((done.returncode == 0, self.stored().get('answer')), (answer is not None, answer), done.stderr)
+
     def test_it_comes_back_by_its_clock_once(self):
         """The second time he leaves it, it waits for the final batch, or for him to write where it was queued."""
         def shown(opened=True):

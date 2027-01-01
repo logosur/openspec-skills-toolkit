@@ -4,6 +4,7 @@ import glob
 import json
 import os
 import re
+import sys
 import time
 import traceback
 
@@ -75,6 +76,7 @@ def cmd_wait(args):
                 emit(line)
         return code
     finally:
+        cloud.drop_round()
         if args.owner and (finished or PRINTED):
             journal_wake(args, started)
 
@@ -704,7 +706,8 @@ def wait_events(args):
             polled['askdue'] = time.monotonic()
             try:
                 if not providers.pause_of(project.get('checkout')):
-                    out = order_rows.repeated_events(project) + askdue.sign_events(project) + out + askdue.askdue_events(project)
+                    out = askdue.each(lambda: order_rows.repeated_events(project), lambda: askdue.sign_events(project)) + out \
+                        + askdue.each(lambda: askdue.askdue_events(project))
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
         if time.monotonic() - polled['unshown'] >= UNSHOWN_POLL_S:
@@ -907,6 +910,7 @@ def wait_events(args):
             return 0
         reach['last'], reach['ok'] = bool(reach['ok']), None
         hide_reports_session()
+        cloud.begin_round()
         rows = everyone()
         due = closable_cache(rows) if args.owner else {}
         after = visible(rows)
@@ -994,6 +998,9 @@ def wait_events(args):
         if events:
             for event in events:
                 emit(event)
+            sys.stdout.flush()        # a broken output fails here, before anything counts as told
+        cloud.end_round()
+        if events:
             if fresh:
                 mission_told(fresh)
             return 0

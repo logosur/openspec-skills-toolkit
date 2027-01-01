@@ -57,13 +57,8 @@ def final_questions(text):
     return [one.strip() for one in found if one.strip(' ¿?')]
 
 
-def his_to_answer(text, payload, session):
-    """True when the questions at the end of a message may be his: each one is that of an admitted item that is open, or his
-    last words in this session ask to be asked."""
-    asked = final_questions(text)
-    items = providers.ask_queue_module().admitted_open()
-    if asked and all(any(interruptions.says(item.get('question'), one) for item in items if not interruptions.unsigned(item)) for one in asked):
-        return True
+def wants_to_be_asked(payload, session):
+    """True when the last words that are his for certain in this session, in the presence window, ask to be asked."""
     path = ask_gate.session_transcript(payload, session)
     try:
         last = (human_turns.last_proven_human_input(path, time.time() - ask_gate.ask_gate_presence_minutes() * 60, True)
@@ -73,9 +68,19 @@ def his_to_answer(text, payload, session):
     return bool(last and ask_gate.asks_to_be_asked(last[1]))
 
 
+def his_to_answer(text, payload, session):
+    """True when the questions at the end of a message may be his in a session without a supervisor: each one is that of an
+    admitted item that is open, or he wants to be asked."""
+    asked = final_questions(text)
+    items = providers.ask_queue_module().admitted_open()
+    if asked and all(any(interruptions.says(item.get('question'), one) for item in items if not interruptions.unsigned(item)) for one in asked):
+        return True
+    return wants_to_be_asked(payload, session)
+
+
 def stop_question(payload):
     """The Stop block json when a session that owns no lock and is not the questions one ends its turn on a question that is
-    not his to answer, else ''. With a supervisor no question ends a turn."""
+    not his to answer, else ''. With a supervisor only his own last words open it, never an admitted item."""
     session = str(payload.get('session_id') or '')
     try:
         text = payload.get('last_assistant_message')
@@ -97,6 +102,9 @@ def stop_question(payload):
                 return ''
             ask_gate.ask_gate_log(session, 'hold-prose', 'Stop', interruptions.quoted(final_questions(text)))
             return json.dumps({'decision': 'block', 'reason': deny.prose_reason()})
+        if wants_to_be_asked(payload, session):
+            util.hook_log('hook.log', f'{session[:8]} stop-supervised-question allow-requested')
+            return ''
         lock = lock or {}
         util.hook_log('hook.log', f'{session[:8]} stop-supervised-question block')
         return json.dumps({'decision': 'block', 'reason': deny.supervised_prose_reason(lock)})

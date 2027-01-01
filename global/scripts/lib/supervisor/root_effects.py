@@ -320,8 +320,10 @@ def _changed(top, since):
     """The files of the last commit that were written since then and are not as a change of branch left them."""
     if _entries(top) > MAX_FILES:
         return []
-    out, since_ns, base, limit = [], int(since * 1e9), top + os.sep, time.monotonic() + LOOK_S
-    for n, name in enumerate((work_steps.git(top, 'ls-tree', '-r', '--name-only', '-z', 'HEAD') or '').split('\0')[:-1]):
+    out, since_ns, base = [], int(since * 1e9), top + os.sep
+    names = (work_steps.git(top, 'ls-tree', '-r', '--name-only', '-z', 'HEAD') or '').split('\0')[:-1]
+    limit = time.monotonic() + LOOK_S           # of the look at the files: a git that is slow to start takes nothing from it
+    for n, name in enumerate(names):
         if not n % 512 and time.monotonic() > limit:
             return []
         if _written(base + name) >= since_ns:
@@ -563,7 +565,9 @@ def news(key, project, now=None, every=0):
     fresh = [one for one in findings(key) if one.get('sign') not in seen]
     if not fresh:
         return []
-    util.write_json_atomic(path, (seen + [one.get('sign') for one in fresh])[-5000:])        # before they are printed, so never in a loop
+    from . import cloud        # lazily: cloud imports the modules that look at the sessions
+    util.write_json_atomic(path, seen)        # what cannot be written is not told, or it would come in a loop
+    cloud.once_out(lambda: util.write_json_atomic(path, (seen + [one.get('sign') for one in fresh])[-5000:]))
     denies = _denies(checkout)
     lines = [_line(one) for one in _moves(fresh) if (denies or one.get('what') == LAUNCH) and not one.get('there')]
     return lines[:MAX_LINES] + ([f'ROOT {len(lines) - MAX_LINES} more: supervisor-lock root-gate --report'] if len(lines) > MAX_LINES else [])

@@ -191,8 +191,9 @@ right, or whether he wants something else. Without an admitted question there SH
 A question or buttons at the end of a turn SHALL pass the test of I2, and the same item SHALL be shown that way once. An
 offered session SHALL be denied unless he asked for it, and a plan to approve SHALL be denied unless he put that session
 in plan mode. He reads the summary of the closing card too: a question in it SHALL count as one. The end of a turn with a
-question in prose SHALL be held once in every session, also when he is present; in one without a supervisor it SHALL end
-when the question is that of an admitted open item, or his last words there ask to be asked.
+question in prose SHALL be held once in every session, also when he is present, unless his own last words there, inside the
+presence window, ask to be asked. In a session without a supervisor it SHALL end too when the question is that of an admitted
+open item.
 
 #### Scenario: Buttons at the end of a turn
 - **WHEN** a session without a supervisor ends with buttons to choose what follows
@@ -201,6 +202,11 @@ when the question is that of an admitted open item, or his last words there ask 
 #### Scenario: A question in prose, without a supervisor
 - **WHEN** a turn of a session without a supervisor ends with «shall I go on with the second part?»
 - **THEN** it is held once, and the text says to take a reading and go on; the next end of the turn passes
+
+#### Scenario: A question in prose, with a supervisor
+- **GIVEN** a supervised session where the last thing that he wrote, five minutes ago, is «ask me before you go on»
+- **WHEN** its turn ends with «shall I go on with the second part?»
+- **THEN** the turn ends; it is held when he has written something else since, or when another agent wrote those words
 
 #### Scenario: The same request in the next turn
 - **GIVEN** a turn that ended asking him to sign in to a service, with its `authorization` item
@@ -282,7 +288,8 @@ session cannot be read, the item SHALL stay `asked`. An answer that still comes 
 An item that stays without an answer for a whole clock (24 h) in a session that is alive SHALL be `open` again too, once:
 after the second time it waits for the final batch, or for him to write in the session that queued it. When a
 session adds it again after that, it SHALL be `open` again only if he typed in that session after the last showing, once for each
-message of his and whatever the words of the order are; that session SHALL be told of it too. Without such a message `add` SHALL
+message of his and whatever the words of the order are; that session SHALL be told of it too. That
+message SHALL be recorded as the answer only when it is named. Without such a message `add` SHALL
 leave it as it is and say so. No dialog
 SHALL open without its item in the queue: that is why an open dialog is not copied to it.
 
@@ -375,7 +382,9 @@ without him; without that it is refused, and the item is decided.
 
 The signature SHALL NOT be another place where his questions are lost. An unsigned item SHALL be told to the root by its
 watcher in the same round, to sign it or to decide it; after `sign_wait_min` (60) minutes it SHALL be the first line of the watcher, with its age, and
-at once when it blocks an order of his. When the root is dead, asleep or paused, any subagent other than who added it SHALL
+at once when it blocks an order of his. What the watcher tells SHALL count as told only once its lines are out: when its output
+breaks, or something else of the same round fails, the next wait SHALL tell it again, and a log that cannot be written SHALL
+take no line with it. When the root is dead, asleep or paused, any subagent other than who added it SHALL
 be able to sign, as in a project without a root. An unsigned item that blocks an order of his SHALL count as due once a
 round, or without a live root a notice to the session that added it, has told it, so that it never waits more than one; what
 lists it SHALL say that it has no second reader. Without a live root this SHALL hold for
@@ -388,6 +397,11 @@ SHALL NOT go in one question of a dialog that has options.
 - **GIVEN** a subagent that printed an item and did not sign it
 - **WHEN** the session that added it runs `sign` in a way that the hook does not recognise
 - **THEN** it is refused, and the text says how to write it
+
+#### Scenario: The line never came out
+- **GIVEN** a round with an unsigned item, a due question and an order given again
+- **WHEN** the output of the watcher breaks at its first line
+- **THEN** none of the three counts as told, the next wait prints the three, and the one after it none
 
 #### Scenario: Other options
 - **GIVEN** an item signed with the options «leave it off» and «spend 20 euros»

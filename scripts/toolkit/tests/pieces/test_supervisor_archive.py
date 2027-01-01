@@ -54,8 +54,8 @@ class Archive(base.SubprojectSessionsBase):
             json.dump({'sessionId': local, 'cliSessionId': 'cli_' + local, 'createdAt': created, 'title': title,
                        'cwd': cwd, 'lastActivityAt': ago(seconds), 'isArchived': False}, fh)
 
-    def said(self, local, *turns, age=IDLE_SHORT):
-        """The transcript of a session: («him», text), («it», text) or (tool name, its input)."""
+    def said(self, local, *turns, age=IDLE_SHORT, waiting=None):
+        """The transcript of a session: («him», text), («it», text) or (tool name, its input); the tool `waiting` has no result."""
         rows = []
         for n, (who, what) in enumerate(turns):
             when = stamp(age - n)
@@ -66,7 +66,7 @@ class Archive(base.SubprojectSessionsBase):
             part = {'type': 'text', 'text': what} if who == 'it' else \
                 {'type': 'tool_use', 'id': f't{n}', 'name': who, 'input': what}
             rows.append({'type': 'assistant', 'timestamp': when, 'message': {'role': 'assistant', 'content': [part]}})
-            if who != 'it':
+            if who not in ('it', waiting):
                 rows.append({'type': 'user', 'timestamp': when, 'message': {'role': 'user', 'content': [
                     {'type': 'tool_result', 'tool_use_id': f't{n}', 'content': 'ok'}]}})
         folder = os.path.join(self.projects, 'demo')
@@ -92,12 +92,13 @@ print(made['id'])
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
 
-    def items(self, *items):
+    def items(self, *items):        # one that is `asked` was asked an hour ago, unless it says when
         name = os.path.basename(self.root)
         path = os.path.join(self.queue, f'{name}-{hashlib.sha1(self.root.encode()).hexdigest()[:8]}.jsonl')
         with open(path, 'w') as fh:
             for n, item in enumerate(items):
-                fh.write(json.dumps({'id': f'q-{n}', 'project': self.root, 'question': 'synthetic?', **item}) + '\n')
+                asked = {'asked_ts': stamp(3600).replace('.000Z', '+00:00')} if item.get('status') == 'asked' else {}
+                fh.write(json.dumps({'id': f'q-{n}', 'project': self.root, 'question': 'synthetic?', **asked, **item}) + '\n')
 
     def released(self, scope, owner, mailbox=None):
         closed = os.path.join(self.home, '.claude', 'supervisor', 'closed')
@@ -221,6 +222,22 @@ class AskedTest(Archive):
         self.idle('local_work', IDLE_LONG)
         self.items({'status': 'asked', 'session': 'cli_local_work'})
         self.assertNotIn('local_work', self.closable())
+
+    def test_it_holds_while_its_dialog_is_there_and_no_longer(self):
+        """A dialog left open holds its session even when the clock of the question passed; without it nothing waits there."""
+        ask, old = ('AskUserQuestion', {'questions': [{'question': 'synthetic?'}]}), stamp(86400 * 3).replace('.000Z', '+00:00')
+        new = {'asked_ts': stamp(IDLE_LONG + 60).replace('.000Z', '+00:00')}
+        for name, item, waiting, live, holds in (
+                ('asked, on screen', new, True, True, True), ('came back, on screen', {'asked_ts': old}, True, True, True),
+                ('asked, dismissed', new, False, True, False), ('came back, dismissed', {'asked_ts': old}, False, True, False),
+                ('its process died', new, True, False, False), ('came back, no dialog known', {'asked_ts': old}, None, True, False)):
+            with self.subTest(name):
+                cli = self.idle('local_work', IDLE_LONG)
+                if not live:
+                    os.unlink(os.path.join(self.cli, cli + '.json'))
+                self.said('local_work', *[ask] if waiting is not None else [('it', 'x')], age=IDLE_LONG, waiting=ask[0] if waiting else None)
+                self.items({'status': 'asked', 'asked_to': 'local_work', **item})
+                (self.assertNotIn if holds else self.assertIn)('local_work', self.closable())
 
 
 class ReplacedTest(Archive):
