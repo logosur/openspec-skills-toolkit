@@ -6,6 +6,7 @@ Every record here is synthetic. `written` leaves the daily files as the watchers
 import glob
 import json
 import os
+import re
 import time
 
 from scripts.toolkit.tests.pieces.background_world import COMPILER, WORDS, simulate
@@ -107,6 +108,112 @@ class ShareBase(ReplayBase):
     def replay(self, scenario, *args):
         """The check has not passed."""
         return simulate(self, scenario, *args, speaks=False)
+
+
+class LooseTest(ShareBase):
+    """A process left behind for hours: somebody says until when, and why, or its supervisor hears of it (R16a)."""
+    HOURS = range(5, 16 * 60 + 1, 5)
+    WORDS = ('--doing', 'sirve las capturas de la portada en el puerto de pruebas', '--as-ordered', 'yes', '--did',
+             'abierta la portada y leído el registro del servidor: sin errores')
+
+    def left(self, w, **kw):
+        return w.loose(['python3', 'left_behind.py'], exe='/usr/bin/python3', **kw)
+
+    def say(self, w, pid, *extra, by='cli-a'):
+        """An answer with the name that the notice gave it."""
+        return w.case_exit(re.search(rf'orden ({pid}:\d+)', ' '.join(t for *_, t in w.log))[1], *extra, by=by)
+
+    def heard(self, w, *pids):
+        """[(minute, who, which of them)] of what was said of these processes."""
+        return [(m, who, tuple(n for n, pid in enumerate(pids) if str(pid) + ':' in t)) for m, who, t in w.log
+                if any(str(pid) + ':' in t for pid in pids)]
+
+    def test_r16_23_nobody_answers_for_it(self):
+        def scenario(w):
+            pids = self.left(w), self.left(w)           # the same order twice: two processes
+            w.run(0, minutes=self.HOURS)
+            kept = events(w, 'notice', cls='certain')
+            return self.heard(w, *pids), [(e['fact'], e['loose'], m) for e, m in zip(kept, minutes(w, kept))], w.text('supervisor', 250)
+        heard, kept, text = self.replay(scenario)
+        self.assertEqual(heard, [(240, 'session', (0, 1)), (250, 'supervisor', (0, 1))])
+        self.assertEqual(kept, [('old', True, 250)] * 2)
+        self.assertIn('nadie ha dicho hasta qué hora sigue ni por qué', text)
+
+    def test_r16_24_its_hour(self):
+        def scenario(w):
+            pid, said = self.left(w), {}
+
+            def script(minute):
+                if minute == 245:
+                    hour = ('--until', w.case_time(600))
+                    why = ('--reason', 'las capturas de la portada salen de este servidor hasta la cena')
+                    for name, extra in (('none', ()), ('hour', hour), ('why', why), ('vague', hour + ('--reason', 'ok')),
+                                        ('wrong', ('--until', '27:80') + why), ('more', ('--expect-min', '900')), ('both', hour + why)):
+                        said[name] = self.say(w, pid, '--verdict', 'correcto', *self.WORDS, *extra)[0]
+            w.run(0, script, self.HOURS)
+            return self.heard(w, pid), said, w.text('supervisor', 610), w.case_time(600)
+        heard, said, text, hour = self.replay(scenario)
+        self.assertEqual(said, {'none': 2, 'hour': 2, 'why': 2, 'vague': 2, 'wrong': 2, 'more': 2, 'both': 0})
+        self.assertEqual(heard, [(240, 'session', (0,)), (600, 'session', (0,)), (610, 'supervisor', (0,))])
+        self.assertIn(f'tenía de hora hasta las {hour}', text)
+
+    def test_r16_24_silent_also_once_the_limits_speak(self):
+        def scenario(w, answers_it):
+            pid = self.left(w)
+
+            def script(minute):
+                if minute == 245 and answers_it:
+                    self.say(w, pid, '--verdict', 'correcto', *self.WORDS, '--until', w.case_time(600), '--reason',
+                             'las capturas de la portada salen de este servidor hasta la cena')
+            w.run(0, script, self.HOURS)
+            return sorted({m for m, who, _ in self.heard(w, pid) if who == 'supervisor' and m > 240})
+        self.assertEqual([m for m in simulate(self, scenario, True) if m < 600], [])
+        self.assertIn(600, simulate(self, scenario, True))
+        self.assertEqual(simulate(self, scenario, False)[:3], [250, 265, 280])      # from 40 on, as in R9
+
+    def test_r16_25_its_session_has_ended(self):
+        def scenario(w, listed):
+            pid, said = self.left(w), []
+
+            def script(minute):
+                if minute == 100:
+                    w.join('local_z', 'cli-z')
+                    w.die()
+                    if not listed:
+                        w.rows[:] = [r for r in w.rows if r['cli'] != 'cli-a']
+                if minute == 245:
+                    said.append(self.say(w, pid, '--decide', 'justified', '--until', w.case_time(500), '--reason',
+                                         'la portada se revisa con ella esta tarde', by='cli-sup')[0])
+            w.run(0, script, self.HOURS)
+            return self.heard(w, pid), said, w.text('supervisor', 240)
+        for listed in (True, False):
+            with self.subTest(listed=listed):
+                heard, said, text = self.replay(scenario, listed)
+                self.assertEqual((heard, said), ([(240, 'supervisor', (0,)), (500, 'supervisor', (0,))], [0]))
+                self.assertIn('la sesión que lo lanzó ya no está', text)
+
+    def test_r16_25_a_session_that_nobody_saw(self):
+        """Only the process says whose it was: its folder says of which project, and another project hears nothing."""
+        def scenario(w, mine):
+            pid = self.left(w, session='cli-gone')
+            if not mine:
+                other, cwd = os.path.join(w.case.tmp, 'other'), os.path.join(w.case.proc, str(pid), 'cwd')
+                os.makedirs(other)
+                os.unlink(cwd)
+                os.symlink(other, cwd)
+            w.run(0, minutes=self.HOURS)
+            return self.heard(w, pid)
+        self.assertEqual(self.replay(scenario, True), [(240, 'supervisor', (0,))])
+        self.assertEqual(self.replay(scenario, False), [])
+
+    def test_what_was_called_stopped_and_goes_on(self):
+        def scenario(w):
+            pid = self.left(w)
+            w.run(0, lambda m: m == 255 and self.say(w, pid, '--decide', 'stopped', by='cli-sup'), self.HOURS)
+            return self.heard(w, pid), w.text('supervisor', 280)
+        heard, text = self.replay(scenario)
+        self.assertEqual(heard, [(240, 'session', (0,)), (250, 'supervisor', (0,)), (270, 'session', (0,)), (280, 'supervisor', (0,))])
+        self.assertIn('se dio por parada', text)
 
 
 class AccountTest(ShareBase):
@@ -375,19 +482,15 @@ class RecordTest(ShareBase):
 
     def test_r16_12_what_only_looks_old(self):
         def scenario(w):
-            loose = w.loose(['python3', 'left_behind.py'], exe='/usr/bin/python3')
             chain(w, lambda n: (f'sleep 840; cat f{n}.log', ['sleep', '840']), until=150, said='cat: f.log: No such file or directory')
-            w.works[-1].end(notify=True)             # the last one of the chain: only the loose process goes on
-            w.run(0, minutes=range(155, 16 * 60 + 1, 5))
             recorded = events(w, 'notice', cls='recorded')
             return events(w, 'notice', cls='certain'), \
                 [(e['id'], m) for e, m in zip(recorded, minutes(w, recorded)) if e['id'].startswith('try')], \
-                max(e['age'] for e in recorded if e['id'].startswith(str(loose))) // 3600, \
-                [t for _, who, t in w.log if who == 'supervisor' and ('en cola' in t or str(loose) in t or 'orden try' in t)]
-        certain, chained, loose, told = self.replay(scenario)
+                [t for _, who, t in w.log if who == 'supervisor' and ('en cola' in t or 'orden try' in t)]
+        certain, chained, told = self.replay(scenario)
         # every other one ends while its review is owed: the minute is the one of R1.10, and then one more for each pair
         self.assertEqual(chained, [(f'try{n}', 30 + 14 * (n - 1)) for n in range(1, 10, 2)])
-        self.assertEqual((certain, loose, told), ([], 16, []))
+        self.assertEqual((certain, told), ([], []))
 
 
 class CertainTest(ShareBase):

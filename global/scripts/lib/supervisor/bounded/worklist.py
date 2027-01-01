@@ -375,9 +375,7 @@ def tasks_of(session, cwd, now, machine, state):
     for task in waiting:
         if task['target'][1] not in followed and waits_for_nothing(task['target'], cwd, snap, now):
             out.append(dict(task, nothing=True))
-    if cli is not None:
-        out += loose(session, cwd, snap, covered)
-    return out + works, ended, main
+    return out + loose(session, cwd, snap, covered) + works, ended, main
 
 
 def call_end(path, command, since):

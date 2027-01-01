@@ -143,3 +143,13 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_background_share.py::AccountTest::test_r16_16_its_hour_passed
   - scripts/toolkit/tests/pieces/test_background_share.py::AccountTest::test_r16_17_twice_with_nothing
   - scripts/toolkit/tests/pieces/test_background_share.py::AccountTest::test_r16_18_no_account
+- id: SV-LOOSE-HOUR
+  statement: From the first day, a process that a session left on its own and that is older than service_max_min goes on only
+    with an hour, 24 hours later at most, and a reason; its session is asked once, and its supervisor is told once for each
+    hour, or at once when that session has ended.
+  since: 0bc2cd81 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_background_share.py::LooseTest::test_r16_23_nobody_answers_for_it
+  - scripts/toolkit/tests/pieces/test_background_share.py::LooseTest::test_r16_24_its_hour
+  - scripts/toolkit/tests/pieces/test_background_share.py::LooseTest::test_r16_25_its_session_has_ended
+  - scripts/toolkit/tests/pieces/test_background_share.py::LooseTest::test_r16_25_a_session_that_nobody_saw

@@ -769,7 +769,8 @@ def wait_events(args):
                 # left without review, and a session whose own thread does nothing but wait
                 if snap is not None:
                     from . import reviews, stalls
-                    out += reviews.poll(project, args.owner, watched, snap=snap, ask=heavy_state)
+                    out += reviews.poll(project, args.owner, watched, snap=snap, ask=heavy_state,
+                                        known=[r.get('cli') for r in rows.values()])
                     out += stalls.poll(project, args.owner, watched, snap=snap, ask=heavy_state)
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())

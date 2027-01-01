@@ -59,7 +59,7 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R15 | R1.4, R15.1 | passed; R15.1 second delivery |
 | R15b | R15.2 | passed |
 | R16 | R16.1, R16.2 | passed |
-| R16a | R16.8, R16.9, R16.10, R16.11, R16.12 | passed |
+| R16a | R16.8 to R16.12, R16.23 to R16.25 | passed |
 | R16b | R16.3, R16.4, R16.5, R16.6, R16.7 | passed |
 | R16c | R16.13, R16.14 | passed |
 | R16d | R16.15 to R16.19, R16.21, R16.22 | passed |
@@ -107,6 +107,13 @@ Not by the author.
 - The three hangs provoked in real sessions, and what the watchers of a real machine write: nothing of this has been installed.
 - It takes an end with 0 for a result: what an order printed is mostly gone, so an order that ended well and said nothing (R1d) is not seen as such.
 - A rebuilt record has no loose processes and no certain notices: those two ceilings are measured only on what the watchers wrote.
+
+## Loose processes: how many lines
+
+Counted on one machine on 2027-01-01, for the amendment of R16a. The day before it was almost idle: 912 orders in all the sessions, one of which left a
+process behind, so at most one line (two with its hour passed). Of the processes alive that morning that the list takes, one was past 240 minutes (a
+server of six hours) and none was from the day before. The days with most work had 61 and 151 launches that leave something behind, in all the
+projects together; how many of those lived for four hours cannot be known afterwards, because a process that is gone leaves no record.
 
 ## Run on the merged tree
 
@@ -254,7 +261,7 @@ chain ends at 150, so that only the loose process goes on. To be read apart:
 | | Old value | New value | The requirement | What the old value gives now |
 |---|---|---|---|---|
 | the chain | some recorded notice of it has counted 120 minutes or more | five notices, one for each second order: `try1` at 30, `try3` at 58, `try5` at 86, `try7` at 114, `try9` at 142 | R1c and R1d: an order that ends well, without news, while its review is owed is a cut try, and only the time of one that is not cut is added to the next; R1.10 gives the 30 | it fails: the most that a notice counts is 28 minutes |
-| the loose process | its last notice says 15 whole hours | 16 | R16.12: a loose process of 16 hours, told every 15 minutes | it fails: the last notice comes at 960 minutes, which are 16 hours |
+| the loose process | its last notice says 15 whole hours | not in this test any more | R16a was amended: a loose process past 240 minutes is certain, in `LooseTest` (R16.23 to R16.25) | it fails: it is told, and not only recorded |
 
 With the old test, as it was, the rest of it holds: no certain notice, and the supervisor is told nothing of the two. What the change of the first row means for the
 owner: a chain of waits never gets to 120 minutes of its own; it is recorded as a cut try every 28 minutes, and once the limits speak it is told at those

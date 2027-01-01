@@ -26,7 +26,8 @@ def recorded_words():
         return ''
     asked = ' El ajuste `limits_mode` los pide, pero sin esa comprobación no basta.' if settings.CONFIG['limits_mode'] == 'on' else ''
     return (f'Hasta que pase `supervisor-lock limits-check`, solo se registra, y no se avisa, lo que parece colgado por debajo de '
-            f'{settings.TASK_MAX_MIN} min, lo que da vueltas, los intentos cortados y los procesos sueltos.{asked}')
+            f'{settings.TASK_MAX_MIN} min, lo que da vueltas, los intentos cortados y los procesos '
+            f'sueltos por debajo de {settings.SERVICE_MAX_MIN} min.{asked}')
 
 
 # ---------------------------------------------------------------- the rule
@@ -208,10 +209,11 @@ def told(session, items, now):
         record.keep_open(session, table, now)
     for item in items:
         found = NAMED.match(item['name'])
-        if not found or item.get('live') and not speaks():
+        if not found or item.get('live') and not item.get('left') and not speaks():
             continue
-        rows.append({'e': 'notice', 'cls': 'recorded' if item.get('live') else 'certain', 'line': session, 'session': session,
-                     'fact': 'limit' if item.get('live') else 'end', 'id': found[2],
+        certain_one = item.get('left') or not item.get('live')
+        rows.append({'e': 'notice', 'cls': 'certain' if certain_one else 'recorded', 'line': session, 'session': session,
+                     'fact': 'old' if item.get('left') else 'limit' if item.get('live') else 'end', 'id': found[2],
                      'type': 'agent' if found[1] == 'ayudante' else 'command', 'age': item['age'], 'counted': item['age'],
-                     **item.get('tree', {})})
+                     **({'loose': True, 'start': item['start']} if item.get('left') else {}), **item.get('tree', {})})
     record.write(now, rows)

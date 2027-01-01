@@ -985,9 +985,16 @@ the check says.
 | an end nobody saw, a task cut with its session, a failed helper (R1c, R7c) | certain |
 | a wait for a job that finished or does not exist (R2e) | certain |
 | work older than `task_max_min`; a service, `service_max_min` | certain |
+| a loose process (R0d) older than `service_max_min` with no hour given for it, or whose hour passed | certain |
 | a look that fails (R13) | certain |
 | an account that is missing, without an hour, late, or without product twice (R16d) | certain |
 | any other | recorded |
+
+A loose process older than `service_max_min` SHALL go on only until an hour, with a reason: from its session, or from its supervisor with
+`justified`; 24 hours later at most, and then it is asked anew. Without one, its session SHALL be told once, and its supervisor once after the grace; the supervisor SHALL
+be told at once when that session has ended, also when it is not in the list of sessions any more. There SHALL be one line for each process and each hour given, and those of one
+session that are due together go in one. Once the check has passed, one without an hour follows the repeated notices of R9, and one with an hour
+stays silent until it.
 
 #### Scenario: R16.8 Ends without a result
 
@@ -1015,9 +1022,27 @@ the check says.
 
 #### Scenario: R16.12 What only looks old
 
-- **GIVEN** a chain of waits that adds up to 150 minutes (R1d) and a loose process of 16 hours
+- **GIVEN** a chain of waits that adds up to 150 minutes (R1d)
 - **WHEN** the check has not passed
-- **THEN** both are only recorded
+- **THEN** it is only recorded
+
+#### Scenario: R16.23 A loose process that nobody answers for
+
+- **GIVEN** two loose processes of one session, alive for 16 hours, and nobody gives an hour
+- **WHEN** the check has not passed
+- **THEN** nobody is told before 240; at 240 their session is told once, at 250 its supervisor, once, with both in one line; and nothing more
+
+#### Scenario: R16.24 A loose process with its hour
+
+- **GIVEN** a loose process for which its session, at 240, gives the hour of minute 600 with a reason, and answers no more
+- **WHEN** it goes on for 16 hours
+- **THEN** the supervisor hears nothing before 600, and then once, at 610; `correcto` without an hour, or without a reason, is refused, and so is giving more minutes
+
+#### Scenario: R16.25 Its session has ended
+
+- **GIVEN** a loose process whose session ended at 100, still in the list of sessions or not
+- **WHEN** it gets to 240, and its supervisor justifies it until minute 500
+- **THEN** the supervisor is told at 240, and then once at 500; and nobody is told of one of another project
 
 ### Requirement: R16b The records switch it on
 

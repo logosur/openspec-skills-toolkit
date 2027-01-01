@@ -519,10 +519,11 @@ def gate(payload, now=None):
 
 # ---------------------------------------------------------------- the supervisor's watcher
 
-def poll(project, owner_id, rows, now=None, snap=None, ask=None):
+def poll(project, owner_id, rows, now=None, snap=None, ask=None, known=()):
     """One round of the supervisor's watcher: `TASKREVIEW` for its own tasks that are due, `REVIEWLATE` once for the tasks
     another session left without review for `task_review_grace_min` more minutes, and `TASKOVERDUE` for what the limits of
-    background work say of them. A session that cannot be looked at twice running is told too (R13)."""
+    background work say of them. A session that cannot be looked at twice running is told too (R13). `known` are the sessions
+    of the project that are not watched: nothing is said of them either."""
     if limit_s() <= 0:
         return []
     from .bounded import engine, overdue, share
@@ -555,6 +556,13 @@ def poll(project, owner_id, rows, now=None, snap=None, ask=None):
                 lines.append(overdue.failed(seen, row['id'], f'{type(error).__name__}: {error}', now))
                 if lines[-1]:
                     share.blind(session, type(error).__name__, now)
+        try:
+            listed = {row.get('cli') for row in rows} | set(known)
+            lines += engine.left_behind(project.get('key'), listed, now, machine, kept_still)
+            polls['sessions'].pop('left', None)
+        except (Exception, SystemExit) as error:
+            lines.append(overdue.failed(polls['sessions'].setdefault('left', {}), 'sesiones cerradas',
+                                        f'{type(error).__name__}: {error}', now))
     return list(filter(None, lines)) + [engine.queue_line(pool, told) for pool, told in queues['lines'].items()]
 
 

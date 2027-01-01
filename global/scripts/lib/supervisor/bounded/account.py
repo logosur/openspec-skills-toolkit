@@ -7,23 +7,24 @@ from . import exits, overdue
 from .limits import cap, longest
 
 DECISIONS = ('justified', 'relieved', 'stopped')
+CALLED = {'relieved': 'se dio por relevada', 'stopped': 'se dio por parada'}
 
 
 def clock_time(ts):
     return time.strftime('%H:%M', time.localtime(ts))
 
 
-def hour(text, now):
-    """The next moment in which the wall says `text`, or None when that hour has passed or is not one."""
+def hour(text, now, ahead=12 * 3600):
+    """The next moment in which the wall says `text`, or None when that hour is not one, or is more than `ahead` from now."""
     try:
         parts = time.strptime(text.strip(), '%H:%M')
     except (ValueError, AttributeError):
         return None
     day = time.localtime(now)
     at = time.mktime((day.tm_year, day.tm_mon, day.tm_mday, parts.tm_hour, parts.tm_min, 0, 0, 0, -1))
-    if at <= now - 12 * 3600:
+    if at <= now - (86400 - ahead):
         at += 86400
-    return at if now < at <= now + 12 * 3600 else None
+    return at if now < at <= now + ahead else None
 
 
 def limit(view, now):
@@ -108,7 +109,7 @@ def facts(acc, view, now, missing=True):
     elif decided:
         if now - decided['at'] < every:
             return []
-        out.append({'relieved': 'se dio por relevada', 'stopped': 'se dio por parada'}[decided['how']]
+        out.append(CALLED[decided['how']]
                    + f' a las {clock_time(decided["at"])} y sigue')
         acc.pop('decided')
     if came:

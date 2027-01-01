@@ -184,7 +184,7 @@ def build_parser():
     p.add_argument('--expect-min', type=int, metavar='MIN', help='give work that advances more time: minutes in all')
     p.add_argument('--exit', choices=reviews.EXITS, help='park a queued task; `replaced` and `not-needed` close one that was cut')
     p.add_argument('--by', metavar='ID', help='with --exit replaced: the task or cloud run that replaces it')
-    p.add_argument('--reason', help='with --exit not-needed: why nobody needs the work; with --decide: why it may go on')
+    p.add_argument('--reason', help='with --exit not-needed: why nobody needs the work; with --decide, or for a loose process past its most: why it may go on')
     p.add_argument('--produced', metavar='TEXT', help='work at its limit: what it produced since the review before')
     p.add_argument('--time-in', metavar='TEXT', help='work at its limit: where its time goes and whom it waits for')
     p.add_argument('--until', metavar='HH:MM', help='work at its limit: the hour it ends, or until which --decide justifies it')
