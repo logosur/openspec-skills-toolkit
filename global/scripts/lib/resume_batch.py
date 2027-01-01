@@ -7,9 +7,9 @@ text when targets come or go, closes it when nothing is left to approve, and sta
 The batch id is the ask-queue item id; `batches.json` (in the piece's store) remembers its targets, the questions
 session that has to show it, the wake text owed to that session and whether the desktop was notified.
 
-The questions session of the project is found among the app records (a questions title that names the project); a
-project without one uses `fallback_questions_project` (a project name, machine configuration); without either, nothing
-is lost: the batch stays in `resume-approval list` and the desktop notification says so.
+The questions session of the project is found among the app records (a questions title that names the project, in no other
+project's folder). Nobody asks about the sessions of another project: without one nothing is lost, the batch stays in
+`resume-approval list` and the desktop notification says where it is answered (`resume_desk`).
 
 The wake owed to a questions session is delivered by the app task that revives supervisors: `supervisor-lock revive`
 reads `refreshed_wakes` (the owed wakes that still have something to decide, after asking the ledger again) and names
@@ -81,25 +81,24 @@ def _item(cwd, item_id):
 
 # ---------------------------------------------------------------- the questions session and the notification
 
-def questions_sessions(project, cfg):
-    """[{local, cli, title}] of the live questions sessions that name `project`, else those of the project in
-    `fallback_questions_project`. Empty when the app records cannot be read: nothing is guessed."""
+def questions_sessions(project, cwd=None):
+    """[{local, cli, title}] of the live questions sessions that name `project`, whose folder is `cwd`. One that works in
+    another project is not among them: a name may be a word of another one. Empty when the app records cannot be read: nothing
+    is guessed."""
+    if not project:
+        return []
     try:
         revival = cost.supervisor_module('revival')
         roles = cost.supervisor_module('session_roles')
         records = cost.scoped('app', 'sessions', revival.app_sessions)   # read once per run, not once per project
     except Exception:
         return []
-    for name in (project, cfg.get('fallback_questions_project')):
-        if not name:
-            continue
-        found = [{'local': sid, 'cli': rec.get('cliSessionId'), 'title': rec.get('title')}
-                 for sid, rec in sorted(records.items())
-                 if revival.is_questions_title(rec.get('title')) and roles.title_names_project(rec.get('title'), name)
-                 and not _replaced(sid, rec.get('cliSessionId'))]
-        if found:
-            return sorted(found, key=cannot_be_told)     # one that can be told goes first
-    return []
+    found = [{'local': sid, 'cli': rec.get('cliSessionId'), 'title': rec.get('title')}
+             for sid, rec in sorted(records.items())
+             if revival.is_questions_title(rec.get('title')) and roles.title_names_project(rec.get('title'), project)
+             and not (cwd and rec.get('cwd') and desk.other_project(rec['cwd'], cwd))
+             and not _replaced(sid, rec.get('cliSessionId'))]
+    return sorted(found, key=cannot_be_told)     # one that can be told goes first
 
 
 def _replaced(*ids):
@@ -117,13 +116,20 @@ def cannot_be_told(session):
 
 LONG_WHY = 'su sesión de preguntas tiene un hilo largo y ningún aviso la reabre'
 LONG_WHO = ('La hará una sesión de preguntas nueva, que abre su supervisora (`supervisor-lock handoff --questions`), o la '
-            'primera sesión en la que escribas')
+            'primera sesión de ese proyecto en la que escribas')
 
 
 def blocked(batch):
     """Why the question of a batch cannot reach him through its questions session, or '' when it can or already has."""
     sessions = batch.get('questions_sessions') or []
     return LONG_WHY if sessions and not _delivered(batch) and all(cannot_be_told(s) for s in sessions) else ''
+
+
+def where(batch):
+    """Where he answers the question of a batch."""
+    if batch.get('questions_sessions') and not blocked(batch):
+        return f"Se contesta en «{cost.supervisor_module('settings').questions_title(batch.get('project'))}»."
+    return f"Se contesta en la primera sesión de «{batch.get('project')}» en la que escribas, o en su aviso del escritorio."
 
 
 def blocked_for(ids):
@@ -316,7 +322,11 @@ def _wake(project, batch, now):
 def _readdress(project, batch, sessions, now):
     """Owe the wake to a questions session that still exists and can be told: the one a batch was opened for may have been
     archived, replaced or grown too long since, and a batch opened without any may have one now. Without a readable answer
-    nothing changes."""
+    nothing changes, but one of another project is never owed it."""
+    kept = [s for s in batch.get('questions_sessions') or []
+            if not desk.other_project((cost.app_record_of(s.get('local')) or {}).get('cwd'), batch.get('cwd'))]
+    if kept != (batch.get('questions_sessions') or []):
+        batch.update(questions_sessions=kept, wake=None if not kept else _wake(project, dict(batch, questions_sessions=kept), now))
     current = {s['local'] for s in sessions}
     better = blocked(batch) and sessions and not cannot_be_told(sessions[0])
     if not sessions or (batch.get('wake') or {}).get('session') in current and not better:
@@ -474,7 +484,7 @@ def sync(now=None, cfg=None):
             report.append({'id': None, 'project': project, 'targets': targets, 'status': 'unqueued', 'new': False,
                            'queued': False})
             continue
-        sessions = questions_sessions(project, cfg)
+        sessions = questions_sessions(project, cwd)
         asked = {e['target']: e.get('first_asked') for e in entries}
         known = {t for b in mine.values() for t in _still_in(b, asked)}
         told = {t for b in mine.values() if _delivered(b) for t in _still_in(b, asked)}
@@ -527,7 +537,7 @@ def sync(now=None, cfg=None):
         # an account switch stops every project at once: one notice
         rows = sum(len(view['rows']) for _, _, view, *_ in notices)
         text = (f"{_sessions(rows)} de {', '.join(sorted(p for p, *_ in notices))}. Se te pregunta en sus sesiones de "
-                'preguntas o, si no pueden, en la primera sesión en la que escribas.')
+                'preguntas o, si no pueden, en la primera sesión de cada proyecto en la que escribas.')
         long = sorted(p for p, _, _, _, why, *_ in notices if why)
         if long:
             text += f" La pregunta aún no te ha llegado en {', '.join(long)}: {LONG_WHY}."
@@ -539,7 +549,7 @@ def sync(now=None, cfg=None):
         if cfg.get('notify', True):
             where = f'La pregunta aún no te ha llegado: {why}. {LONG_WHO}' if why \
                 else f'en «{cost.supervisor_module("settings").questions_title(project)}»' if has_session \
-                else 'sin sesión de preguntas del proyecto: `resume-approval list` las muestra'
+                else f'sin sesión de preguntas del proyecto: se te pregunta en la primera sesión de «{project}» en la que escribas'
             percent = f", ≈ {cost.fmt_pct(view['pct'])} del límite" if view['pct'] is not None else ''
             amount = ('relevo con resumen' if view.get('fresh') else _total_words(view['total']) + percent)
             if notify(NOTIFY_TITLE + f': {project}', f"{_sessions(len(view['rows']))}, {amount}. {where}.", notice_key(project),
@@ -578,7 +588,7 @@ def pending_wakes(delivered=False):
     """The wakes owed: [{session, text, requested_at, delivered_at, batch, project, cwd, blocked}]. A batch whose only stopped
     session is the one that would ask has nothing to decide, and owes none. With `delivered`, also those already
     delivered whose batch is still open: `revive` looks whether their dialog was lost with its process."""
-    elsewhere = desk.held_elsewhere()   # one session is already asking him about these
+    elsewhere = desk.held_elsewhere()   # a session of their project is already asking him about these
     return [dict(b['wake'], batch=bid, project=b.get('project'), cwd=b.get('cwd'), blocked=blocked(b))
             for bid, b in sorted(open_batches().items())
             if bid not in elsewhere and isinstance(b.get('wake'), dict) and (delivered or not _delivered(b)) and set(b.get('targets') or []) - _askers(b)]
@@ -679,6 +689,10 @@ def dialog(batch_id, now=None, cfg=None):
     found = [find_batch(b) for b in batch_ids]
     if None in found:
         raise KeyError(batch_id)
+    elsewhere = desk.answered_where(found[0], now) if batch_id != DESK else ''
+    if elsewhere:
+        return {'batch': batch_id, 'project': found[0]['project'], 'text': elsewhere, 'choices': [], 'groups': [],
+                'sonnet': None, 'required_model': None, 'sessions': []}
     project_of = {t: b['project'] for b in found for t in b.get('targets') or []}
     several = len(set(project_of.values())) > 1
     project = '», «'.join(sorted(set(project_of.values()))) or (found[0]['project'] if found else 'ningún proyecto')
@@ -745,7 +759,7 @@ class AnswerError(Exception):
 
 def _may_approve(batch_id, batch, targets, now, cfg):
     """An approval is his. A session records one only where he was asked: the questions session of the batch, or the
-    session that holds the place (`resume_desk`) with his message in it; and never its own. A terminal has no session."""
+    session that holds the place of its project (`resume_desk`) with his message in it; and never its own. A terminal has no session."""
     ids = desk.caller()
     if not ids:
         return batch
@@ -761,10 +775,10 @@ def _may_approve(batch_id, batch, targets, now, cfg):
         if not ok:
             raise AnswerError(f'{why}: an approval needs his answer in this session')
         return dict(batch, desk=next((i for i in ids if i.startswith('local_')), None))
-    asks = _askers(batch) | _askers({'questions_sessions': questions_sessions(batch.get('project'), cfg)})
+    asks = _askers(batch) | _askers({'questions_sessions': questions_sessions(batch.get('project'), batch.get('cwd'))})
     if not ids & asks:
-        raise AnswerError('this session does not ask about this batch: he answers in its questions session, or types his '
-                          'order here (`resume-approval approve --order`)')
+        raise AnswerError(desk.answered_where(batch, now) or 'this session does not ask about this batch: he answers in its '
+                          'questions session, or types his order here (`resume-approval approve --order`)')
     return batch
 
 

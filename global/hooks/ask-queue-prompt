@@ -369,7 +369,8 @@ def decide(payload, queue, lock_module):
     items = [i for i in queue.read_items(queue.queue_path(root)) if queue.is_unasked(i)]
     if any(i.get('resume') for i in items):
         elsewhere = held_elsewhere(session)
-        items = [i for i in items if not (i.get('resume') and i['id'] in elsewhere)]
+        foreign = of_another_project(session, root)     # the questions session of a project that works for a moment in this one
+        items = [i for i in items if not (i.get('resume') and (foreign or i['id'] in elsewhere))]
     mailbox_only = role == 'mailbox' and lock is not None   # a live lock: only resume approvals go to the mailbox
     if mailbox_only:
         items = [i for i in items if i.get('resume')]
@@ -401,8 +402,8 @@ def decide(payload, queue, lock_module):
 
 
 def desk_context(payload, lock_module, items_shown):
-    """(decision, context) of the approvals no questions session can ask about: the first session he types in asks for all
-    of them, whatever its role (`resume_desk`). Only his own prompt gets here."""
+    """(decision, context) of the approvals no questions session can ask about: the first session of their project he types in
+    asks for them, whatever its role, and never one of another project (`resume_desk`). Only his own prompt gets here."""
     store = os.environ.get('RESUME_APPROVAL_STATE') or os.path.expanduser('~/.claude/state/resume-approval')
     session = payload.get('session_id') or ''
     try:
@@ -422,7 +423,7 @@ def desk_context(payload, lock_module, items_shown):
     if already_told(items_shown, session + '.desk', marks):
         return '', ''
     remember(items_shown, session + '.desk', marks)
-    return f'inject-desk:{len(held)}', resume_desk.instructions(len(held))
+    return f'inject-desk:{len(held)}', resume_desk.instructions()
 
 
 def held_elsewhere(session):
@@ -432,6 +433,15 @@ def held_elsewhere(session):
         return resume_desk.held_elsewhere([session] if session else [])
     except Exception:
         return set()
+
+
+def of_another_project(session, root):
+    """Whether the session is of another project than the one of this prompt's folder."""
+    try:
+        import resume_desk
+        return resume_desk.of_another_project(session, root)
+    except Exception:
+        return False
 
 
 def run_pause_hook(payload):

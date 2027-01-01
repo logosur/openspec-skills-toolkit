@@ -126,13 +126,21 @@ def source(rec, questions=False):
                                 field=field, owner=owner.get('session_id'), started=owner.get('started'))
 
 
+def in_project(cwd, project):
+    """Whether a folder is of this project: its checkout or one of its worktrees."""
+    try:
+        return projects.resolve(cwd)['key'] == project.get('base_key', project['key'])
+    except SystemExit:
+        return False
+
+
 def openers(project, identity, batch):
     parents = [identity['old']]
     if batch:
         candidates = [q['local'] for q in batch['questions_sessions'] if q.get('local')]
         parents = [sid for sid, parent in titles.app_records(candidates).items() if parent.get('cwd')
                    and os.path.realpath(parent['cwd']) == project['checkout']]
-        if batch.get('desk'):     # the session he answered in, when no questions session could ask (`resume_desk`)
+        if batch.get('desk'):     # the session of the project he answered in, when no questions session could ask (`resume_desk`)
             parents.append(batch['desk'])
         require(parents and projects.resolve(batch['cwd'])['key'] == project.get('base_key', project['key']),
                 'Falta una sesión de preguntas del proyecto.')
@@ -187,8 +195,7 @@ def reserve(target, model, now, batch=None, opener=None):
         nonce = secrets.token_hex(16)
         items[nonce] = dict(identity, model=model, created=now, expires=now + TTL, parents=parents,
                             batch=batch.get('id') if batch else None, target=target,
-                            event=waiting.get('event') if waiting else None, questions=bool(opener),
-                            desk=(batch or {}).get('desk'))
+                            event=waiting.get('event') if waiting else None, questions=bool(opener))
         save(items)
     when, last = 'solo en turno del usuario', 'No dupliques el trabajo ni cierres el original.'
     if opener:
@@ -308,7 +315,7 @@ def take_over(ticket, rec, items, store, now):
     entry = pending.get(ticket['target'])
     if ticket['batch']:
         parent = record(titles.opener_of(rec))
-        require(parent['sessionId'] == ticket.get('desk') or os.path.realpath(parent['cwd']) == project['checkout'], 'Otro proyecto.')
+        require(in_project(parent['cwd'], project), 'Otro proyecto.')
         require(entry and info['event'] == ticket['event'] == entry.get('event'), 'La parada o la aprobación cambió.')
     packet = handoff_context.render(project, owner, ticket, entry)
     if 'subproject' in project:

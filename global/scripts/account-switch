@@ -2047,8 +2047,8 @@ def resume_approval(ids, source="account-switch", texts=None, peek=True, switch=
 
 
 def ask_here():
-    """What to do when this session may ask him about every waiting resume (`resume-approval desk`: only where he has just
-    typed, and only one session), or '' when it may not."""
+    """What to do when this session may ask him about the waiting resumes of its own project (`resume-approval desk`: only where
+    he has just typed, and only one session of it), or '' when it may not."""
     try:
         from supervisor import resume_admit   # its folder is on the path since the approval was asked
         argv = resume_admit.command()
@@ -3898,7 +3898,7 @@ def cmd_mine(args):
     if by_approval:
         deferred_block.append("Aplazadas por aprobación (no enviar: reanudarlas gastaría muchos tokens y espera el visto "
                               "bueno del desarrollador, que se le pide en la sesión de preguntas de su proyecto o, si no puede, en la "
-                              "primera sesión en la que escriba; vuelve a ejecutar "
+                              "primera sesión de ese proyecto en la que escriba; vuelve a ejecutar "
                               "`~/.claude/scripts/account-switch mine` más tarde, salen en cuanto lo da):")
         for s in by_approval:
             deferred_block.append(f"- {s.get('title') or '?'} ({s['sessionId']}) · aplazada: aprobación")

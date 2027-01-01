@@ -157,14 +157,34 @@ class BatchTests(BatchHarness):
         self.assertEqual([], batches.tick_lines(now=NOW))
         self.assertEqual('', self.run_cli('wake').stdout.strip())
 
-    def test_a_project_without_a_questions_session_uses_the_configured_fallback(self):
+    def test_the_questions_session_of_another_project_never_asks_whatever_is_configured(self):
         self.questions_session('local_other', 'proj-z')
         self.set_piece({'fallback_questions_project': 'proj-z'})
         self.project('proj-z')
         self.waiting('proj-a', 'cli-a1')
         batches.sync(now=NOW)
         (batch,) = batches.open_batches().values()
-        self.assertEqual('local_other', batch['wake']['session'])
+        self.assertEqual(([], None), (batch['questions_sessions'], batch['wake']))
+
+    def test_a_name_that_is_a_word_of_another_project_is_not_that_project(self):
+        for name in ('shop', 'shop.es'):
+            subprocess.run(['git', 'init', '-q', self.project(name)], check=True)
+        self.questions_session('local_es', 'shop.es')
+        self.waiting('shop', 'cli-a1')
+        batches.sync(now=NOW)
+        (batch,) = batches.open_batches().values()
+        self.assertEqual([], batch['questions_sessions'])
+        stored = batches._batches()     # an older version had given it to that one
+        for one in stored.values():
+            one.update(questions_sessions=[{'local': 'local_es', 'cli': 'cli-local_es', 'title': 'x'}],
+                       wake={'session': 'local_es', 'text': 'x', 'requested_at': NOW, 'delivered_at': None})
+        ledger._write_json('batches.json', stored)
+        batches.sync(now=NOW)
+        self.assertEqual([], batches.pending_wakes())
+        self.questions_session('local_shop', 'shop')
+        batches.sync(now=NOW)
+        (batch,) = batches.open_batches().values()
+        self.assertEqual(['local_shop'], [s['local'] for s in batch['questions_sessions']])
 
     def test_without_any_questions_session_the_batch_is_listed_and_the_desktop_says_so(self):
         log = self.notifier()
@@ -175,6 +195,7 @@ class BatchTests(BatchHarness):
         (line,) = self.notified(log)
         self.assertIn('proj-a', line)
         self.assertIn('sin sesión de preguntas', line)
+        self.assertIn('primera sesión de «proj-a» en la que escribas', line)
         listing = self.run_cli('list')
         self.assertEqual(0, listing.returncode, listing.stderr)
         self.assertIn('questions session: none found', listing.stdout)

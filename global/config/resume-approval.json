@@ -5,7 +5,6 @@
   "reestimate_factor": 1.5,
   "turn_sample": 10,
   "calibration_samples": 20,
-  "fallback_questions_project": null,
   "extra_usage_from_pct": 95,
   "notify": true,
   "ask_from_tokens": 200000,

@@ -20,7 +20,7 @@ alone is right; together they stopped everything:
 - The owner of a supervisor lock is a supervisor however old its heartbeat. Order: supervisors, questions sessions that owe a
   dialog, the rest.
 - A place in a wave is only for a row that can go.
-- A question nobody can present goes to one live place, with every project in it.
+- A question nobody can present goes to one live session of its own project, and never to one of another project.
 - A switch lives while rows wait, within a bound, and `done` does not close it over rows that wait for quota or memory.
 - `audit`, `status` and the watchdog name the supervisors still stopped, with the reason, and the owner is told once.
 - Optional, off by default (`after_switch_supervisors` of the `resume-approval` piece): after a switch, and only then, the
