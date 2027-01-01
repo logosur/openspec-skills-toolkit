@@ -566,11 +566,11 @@ class World:
         code, out = self.cli_call('sessions', '--json', '--dir', self.case.repo_dir)
         return next(r['idle_s'] for r in json.loads(out) if r['id'] == session) // 60
 
-    def helper(self, name, assignment, session='cli-a', workflow=''):
-        """The transcript name of a helper of the session, which has just been launched."""
+    def helper(self, name, assignment, session='cli-a', workflow='', by=''):
+        """The transcript name of a helper of the session, which has just been launched; `by`: the name of the helper that did."""
         path = f'{session}/subagents/' + (f'workflows/{workflow}/' if workflow else '') + f'agent-{name}'
         self.record(path, 'user', assignment)
-        self.meta(path, description=assignment, **({'inWorkflowRun': True} if workflow else {}))
+        self.meta(path, description=assignment, **({'inWorkflowRun': True} if workflow else {}), **({'parentAgentId': by} if by else {}))
         if workflow:
             self.journal(workflow, type='started', key=name, agentId=name)
         return path

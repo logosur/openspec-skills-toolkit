@@ -278,7 +278,8 @@ def loose(session, cwd, snap, covered):
         argv = snap.procs[pid]['argv']
         if not argv:
             continue
-        command = argv[2] if len(argv) > 2 and programs.name_of(argv[0]) in programs.SHELLS and argv[1] == '-c' else ' '.join(argv)
+        shell = len(argv) > 2 and programs.name_of(argv[0]) in programs.SHELLS and argv[1] == '-c'
+        command = waits.bash_tool_command(argv) or (argv[2] if shell else ' '.join(argv))
         if programs.only_watcher(command, pid, snap):
             continue
         out.append(dict(command_task(snap, pid, command, cwd), id=process_id(snap, pid), loose=True))

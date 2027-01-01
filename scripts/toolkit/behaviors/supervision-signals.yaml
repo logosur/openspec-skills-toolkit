@@ -145,7 +145,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_background_share.py::AccountTest::test_r16_18_no_account
 - id: SV-MOST-SIGNED
   statement: From the first day, work past its most that no other session supervises, that of the supervisor included, goes on only
-    with an hour signed by an agent that did not launch it; and what nobody decided an hour after its most, or could not be
+    with an hour signed by an agent that is neither above nor below it; and what nobody decided an hour after its most, or could not be
     looked at for an hour, is told to the owner through the notice center, grouped, not again for 24 hours, and withdrawn when it
     is decided or gone. A cut with its session is told there only if that session died by itself.
   since: 81fad556 2027-01-01
@@ -158,6 +158,8 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_33_cut_with_its_session
   - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_34_one_notice_for_each_and_withdrawn
   - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_34_through_the_notice_center
+  - scripts/toolkit/tests/pieces/test_bounded_refuted_signing.py::RefutedSigningTest::test_whoever_launched_the_work_does_not_sign_for_it
+  - scripts/toolkit/tests/pieces/test_bounded_refuted_signing.py::RefutedSigningTest::test_the_notice_to_the_owner_names_the_program_and_not_the_shell_around_it
 - id: SV-HOUR-GIVEN
   statement: Until the hour that somebody with the right to give it gave, the answers of the session about that work are accepted,
     its notice names the hour and never says to cut the work, and its supervisor hears nothing of it while the session answers.

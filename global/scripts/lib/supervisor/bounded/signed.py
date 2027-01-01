@@ -32,6 +32,15 @@ def caller(asker, cwd, task_id, now):
         time.sleep(0.2)
 
 
+def lineage(path, paths):
+    """The thread of `path` and those that launched it, one above the other, as the CLI names them in the record of each helper."""
+    named, found = {os.path.basename(p)[len('agent-'):-len('.jsonl')]: p for p in paths}, []
+    while path and path not in found:
+        found.append(path)
+        path = named.get(stalls.meta_of(path)[0].get('parentAgentId'))
+    return found
+
+
 def unsigned(task, session, cwd, now):
     """Why an hour for work past its most that no other session supervises is not signed by another agent, or ''."""
     asker = os.environ.get('CLAUDE_CODE_SESSION_ID') or session
@@ -40,6 +49,7 @@ def unsigned(task, session, cwd, now):
         return ('no se ve qué agente lo firma: tiene que ejecutar la orden él mismo, con `--decide` y el id de la tarea escritos en ella')
     if main and asker == session:
         return 'pasado su máximo nadie aprueba su propio trabajo: que lo firme otro agente, o dalo por parado o relevado'
-    if path in (task.get('path'), task.get('parent')):
-        return 'quien firma es la propia tarea o quien la lanzó: tiene que ser otro agente'
+    paths = worklist.records_of(session, cwd)[1]
+    if path in lineage(task.get('path') or task.get('parent'), paths) or task.get('path') and task['path'] in lineage(path, paths):
+        return 'quien firma es la propia tarea, quien la lanzó o un ayudante suyo: tiene que ser otro agente'
     return ''

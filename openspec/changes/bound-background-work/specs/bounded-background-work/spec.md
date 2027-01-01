@@ -1050,8 +1050,8 @@ stays silent until it.
 
 From installation, whatever the check says, work past the most of its kind (`task_max_min`; a service, `service_max_min`) that no other session supervises,
 that of a supervisor included, SHALL go on only until an hour signed by another agent, with a reason and within the hours of R16d. Who signs SHALL be taken
-from the record of the call that the CLI keeps, never from what the answer says: an agent that neither launched the work nor is the work, or
-another session. The main thread of its own session SHALL be refused; it can only say that the work was relieved or stopped. What R3 to R10 tell does not change.
+from the record of the call that the CLI keeps, never from what the answer says: an agent that is not the work, nor launched it or who
+launched it, nor was launched below it, by the record that the CLI keeps of each helper; or another session. The main thread of its own session SHALL be refused; it can only say that the work was relieved or stopped. What R3 to R10 tell does not change.
 
 When live work, or a loose process past its most, has gone 60 minutes past it, or past the last hour given, without a decision, whoever supervises it, the watchdog SHALL
 give the owner of the machine a desktop notice, with the project, the work and its age, through the notice center: a key for each work, which the center groups in
@@ -1123,6 +1123,18 @@ SHALL NOT be told before that hour while the session answers.
 - **GIVEN** two works that hang and were told to the owner, each under its own key
 - **WHEN** one is decided, or ends, or the look fails
 - **THEN** its notice is withdrawn in the two first, the other stays, and nothing is withdrawn when nobody could look
+
+#### Scenario: R16.35 Helpers of helpers
+
+- **GIVEN** a helper past 120, launched by another helper that launched one more, and with a helper of its own
+- **WHEN** each of the three signs an hour for it
+- **THEN** the one that launched it and the one below it are refused, and the one beside it is recorded
+
+#### Scenario: R16.36 The name of what is told
+
+- **GIVEN** a loose process that the shell of the command tool still holds, with what the CLI puts around the command
+- **WHEN** the session, the supervisor or the owner is told of it
+- **THEN** each text names the command and none the shell around it
 
 ### Requirement: R16b The records switch it on
 

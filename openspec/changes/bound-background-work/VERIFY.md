@@ -63,7 +63,7 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R16b | R16.3, R16.4, R16.5, R16.6, R16.7 | passed |
 | R16c | R16.13, R16.14 | passed |
 | R16d | R16.15 to R16.19, R16.21, R16.22 | passed |
-| R16e | R16.26 to R16.34: `OwnerTest`, `NobodyIsToldTest`, `HealthyWorkTest` | passed, in the simulated machine |
+| R16e | R16.26 to R16.36: `OwnerTest`, `NobodyIsToldTest`, `HealthyWorkTest`, `RefutedSigningTest` | passed, in the simulated machine |
 | fairness | the scenarios of its delta, `test_supervisor_fairness` | passed |
 
 Combinations, generated: kind of task × state × answers so far × below or above each limit × who it belongs to, with the rules of the

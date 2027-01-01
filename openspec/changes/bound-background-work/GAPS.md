@@ -356,6 +356,12 @@ Taken by the author of the second code, with the specification as the source. No
 | W-43 | A record that cannot be read does not end the look at the rest; that task is told as one that cannot be looked at, and who launched a command is asked again | R13 |
 | W-44 | The owner has a key for each work in the notice center, and only what could be looked at is withdrawn | the center groups, waits for him to be there and takes away what is over; a look that fails says nothing about what it did not see |
 | W-45 | LIMIT: a project without a supervisor has no periodic report, so nobody reads the line of a cut unless somebody supervises it within the day | accepted as it is: no notice more for the owner; after that day its supervisor is told of the open case as always (R7b) |
+| W-46 | The chain of who launched whom is read from `parentAgentId`, in the record that the CLI keeps of each helper | on this machine the 176 helpers launched by another have it, and the record of that other is there. A helper whose record has gone is not known to be below anybody |
+| W-47 | A helper of the thread that launched a command may sign for it | R16e lets another agent of that session sign, also one that the main thread launches for it. No chain tells an honest one from another |
+| W-48 | LIMIT: no daily cap for the notices of the owner | found by the attack: four hangs at different hours gave four notices the first day and four the next. The center shows them in one and pops up for each new one |
+| W-49 | LIMIT: when the owner's own record (`reviews/owner.json`) cannot be read and nobody supervises the project, nobody hears | found by the attack. The other records that cannot be read are told (R16.31) |
+| W-50 | LIMIT: the command cut with a session that was closed, in a project that nobody supervises, is told to nobody | the process is gone, so nothing hangs; same root as W-45 |
+| W-51 | LIMIT: the session is asked every 15 minutes about work already justified | 11 wakes in the case of the attack. The frozen text asks for it; to be measured in the week of observation, and the text that would change it is below |
 | W-32 | The replay is an order by hand, with a slot of its own, and its help says what it costs | 12.6 min and 4 GB on a real machine. It runs in no test and no watcher |
 
 ## To do after the answer of the owner
