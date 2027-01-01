@@ -234,17 +234,19 @@ def developer_present(payload, session, now=None, minutes=None):
         return None
 
 
-def present_verdict(payload, session, now, minutes):
+def present_verdict(payload, session, now, minutes, proven=False):
     """('dialog' | 'present', reason) when the developer is driving this session in person, else None. That is
     when their genuine message here is less than ASK_GATE_FRESH_MIN old, or inside the presence window and asks to be
     asked, or inside the presence window while another gate (cross-project) sent this session to a dialog for an order
     given here. With `dialog_presence_min` on, a dialog they answered here inside that window counts like a fresh
-    message. Used for supervised sessions and for the supervisor itself. Never raises
-    TimeoutError: a transcript too big to scan in budget counts as away."""
+    message. Used for supervised sessions and for the supervisor itself. A caller that grants something on it passes
+    `proven`: then a record that only may be theirs does not count. Never raises TimeoutError: a transcript too big to
+    scan in budget counts as away."""
     path = session_transcript(payload, session)
     answered_age = None
     try:
-        seen = human_turns.last_human_input(path, now - minutes * 60, True) if path else None
+        last = human_turns.last_proven_human_input if proven else human_turns.last_human_input
+        seen = last(path, now - minutes * 60, True) if path else None
         if ask_gate_dialog_minutes() > 0 and not (seen and now - seen[0] < ask_gate_fresh_minutes() * 60):
             answered_age = dialog_answer_age(path, now)  # a stale typed message newer than the dialog must not hide it
     except TimeoutError:

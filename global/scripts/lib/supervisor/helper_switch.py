@@ -10,7 +10,8 @@ from helper_policy import CLOSER, MODES, REPORTS, decide, order_path   # scripts
 from developer_presence import ordered_here
 
 EXIT_REFUSED = 3
-READERS = types.SimpleNamespace(session_files=transcripts.session_files, last_human_input=human_turns.last_human_input)
+READERS = types.SimpleNamespace(session_files=transcripts.session_files,
+                                last_proven_human_input=human_turns.last_proven_human_input)
 
 Helper = namedtuple('Helper', 'word name title next_on next_off')
 HELPERS = {

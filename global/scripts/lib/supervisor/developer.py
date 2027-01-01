@@ -6,7 +6,7 @@ import time
 import traceback
 from datetime import datetime
 
-from . import backlog, lock as lock_mod, turn_receipt, util
+from . import backlog, human_turns, lock as lock_mod, turn_receipt, util
 
 
 # ---------------------------------------------------------------- the developer's own messages to the supervisor
@@ -28,8 +28,8 @@ _AUTOMATIC_PREFIXES = ('<', '[', 'This session is being continued', 'Stop hook f
 def developer_messages(path, now=None, max_age=DEV_MSG_MAX_AGE_S, go_on=False):
     """[(epoch, uuid, text)] the developer typed in this transcript in the last `max_age` s, oldest first.
 
-    Typed by the developer: a user record with no tool result, not meta, not a compaction summary, whose origin is human (or
-    absent, in older records), once the context blocks the app puts in front are stripped. Notifications, other
+    Typed by the developer: a user record with no tool result, not meta, not a compaction summary, that may be theirs
+    (`human_turns.human_input`), once the context blocks the app puts in front are stripped. Notifications, other
     sessions' messages, hook feedback, slash commands and a bare «continúa» are left out."""
     now = time.time() if now is None else now
     try:
@@ -49,8 +49,7 @@ def developer_messages(path, now=None, max_age=DEV_MSG_MAX_AGE_S, go_on=False):
             continue
         if not isinstance(rec, dict) or rec.get('type') != 'user' or rec.get('isMeta') or rec.get('isCompactSummary'):
             continue
-        origin = rec.get('origin')
-        if isinstance(origin, dict) and origin.get('kind') not in (None, 'human'):
+        if not human_turns.human_input(rec):
             continue
         content = (rec.get('message') or {}).get('content')
         if isinstance(content, list):
