@@ -1,0 +1,163 @@
+# Design — route-by-capacity
+
+## Evidence map
+
+FACT: read in the code or measured. INFERENCE: follows from facts.
+
+- **F1 (FACT)** `dispatch` sends nothing while `runner_busy` or `data['limit']`; `enqueue` then prints QUEUED. No function of
+  `cloud-tests` reads the load or the slots of the machine to decide where a suite runs.
+- **F2 (FACT)** `runner_busy` allows one `sent` run per runner session.
+- **F3 (FACT)** `cmd_wait` ends with 0 when no target is `sent` or `queued` and none is expired, mismatched or superseded: a
+  state it does not know reads as green. A `wait` already running keeps the code it started with.
+- **F4 (FACT)** `local-guard` and `stop_redundant` refuse and kill a local job whose command and tree match a run that is
+  queued or sent (`blocking`, `same_suite`).
+- **F5 (FACT)** `heavy-job run --no-wait` never takes a ticket: with somebody queued it exits 75 (`turn_split` without a
+  ticket puts every waiter ahead). `run --detach` survives the session; `exit.json` holds its code.
+- **F6 (FACT)** `settle` and `dispatch` run under the ledger lock.
+- **F7 (FACT)** `worktree_tree` gives the tree a run in a checkout sees, with uncommitted and untracked files.
+- **F8 (FACT)** `gated_run_holds_slot` is true for any `run` job that the I/O rule gates, whatever it uses. A `hold` (an
+  emulator) and the light jobs do not count, on purpose.
+- **F9 (FACT, seen in this repository's recipe)** The `command` of a suite begins with the cloud setup, which must not run on a
+  developer's machine.
+- **F10 (FACT)** `affected_problem` rejects unknown keys of `affected`: an older `cloud-tests` reads a recipe with
+  `affected.here` as broken and asks for the full suite.
+- **F11 (FACT)** `settle` returns before it looks at any deadline while the account is out of usage.
+- **F12 (FACT, run)** `make` turns a missing command, an inner exit 76 and a SIGKILL into 2; the command of an affected run
+  turns the three into 1; a shell turns a killed child into 137.
+- **F13 (FACT, run)** A `--no-wait` try renews the clocks of the CPU and I/O escapes, and may start through them.
+- **F14 (FACT)** The id of a detached job is its `HEAVY_JOB_ID`, and its output is the file `log` of its directory.
+- **F15 (INFERENCE)** A session may edit its checkout while the suite runs, because with the cloud it always could.
+
+## Reuse
+
+| Piece | Domain or common | Where it was searched and what was found | Decision |
+|---|---|---|---|
+| Which suites may run here, and when a green counts | Domain | — | own |
+| Choosing between here and remote | Common | Buck2 hybrid executor: local if the command fits in the free capacity, else remote, per action flags. Bazel dynamic execution: both at once, the first wins. Neither is a library for a shell runner | the idea of Buck2, own code. Running twice is rejected: it spends both places |
+| Admission by measured resources, detached jobs, process cleanup | Common | `heavy-job`, in this repository | used as it is |
+| Deduplication, ledger, pump | Common | `cloud-tests`, in this repository | extended |
+| CPU of a process tree | Common | `tree_pids` and `tree_totals` of `heavy-job` | used as they are, with a longer sample than `job_vitals` |
+
+Idea taken from https://github.com/facebook/buck2 (Apache-2.0 or MIT), file
+`app/buck2_execute_impl/src/executors/hybrid.rs`: a command goes to the local side only when its weight fits now. No code is
+copied, so no notice is needed.
+
+## Decisions
+
+Voted by a panel of three, 3-0 each: cloud first and here when it would queue; `request` launches it itself; an explicit key
+per suite. The independent review (`GAPS.md`) changed D1 to D9 before any code was written.
+
+### D1 — A run here is a `sent` run with `where: here` and no `session`
+No new state. Processes that started before the install, `wait` above all, already treat `sent` as pending (F3); a new state
+would read as green in them. Readers outside (`stalls`, `waits`, `revive_pumps`) also work unchanged. Without `session` it never
+makes the runner busy (F2). The finished run is `local` with `where: here`, as a recorded local run.
+
+Those old processes also settle. With `dispatched`, a run past its deadline goes back to the queue in them, and may go out to
+the cloud with `where: here` still in it; without it they would expire it. So a run here has `dispatched`, and «runs here» means
+`where: here` **and** no `session`.
+
+Apart from that, `cmd_wait` changes its test: it ends only when every target is in a final state it knows, and with 0 only when
+all are `done` or `local`.
+
+### D2 — The job that heavy-job runs is `cloud-tests here-run RUN TOKEN`
+A hidden command that runs the suite and writes the result. Its command line does not match the suite, so neither the guard nor
+the cleanup takes the outer job for a redundant copy (F4); the tree is compared right before and right after; the result is in
+the ledger the moment it ends. Two things follow from hiding the command:
+- `heavy-job` cannot judge it, so `cloud-tests` does, with the same classifier, and passes the kind (LR14). The weight follows
+  from the kind. What the classifier does not know goes as `test`. It cannot recognise a load test: that is a rule for who
+  writes the recipe.
+- `here-run` exports `CLOUD_TESTS_HERE_RUN=<run>`, and `local-guard` lets pass what carries the mark of that same run (LR7).
+
+### D3 — Reservation with a token
+1. Without the lock: the setting, the run's `here`, what `heavy-job` says of the machine, and the tree of the checkout (it may
+   take seconds).
+2. Under the lock: still `queued` and nobody else here in that checkout → `sent`, `where: here`, a random `token`, `dispatched`, a
+   short deadline (HERE_START_S, 90 s).
+3. Without the lock: `heavy-job run --detach --no-wait`. `here-run` takes the lock, checks the token, writes its job id, the path
+   of the log, `started` and the real deadline, and begins.
+
+Whoever changes the run afterwards (launcher, `here-run` at its end, `settle`) does it under the lock and only with the same
+token. The launcher watches for the start or the end of the job. Not admitted: back to `queued` with the same `created` and
+`queued_at`, and it may be tried again later.
+
+### D4 — What is room
+`heavy-job` decides, with `--no-wait`: slots, queue, memory, pressure and disk. `cloud-tests` copies none of those rules. Before it
+launches anything it reads `admission` of `heavy-job status --json`, the same verdict with its reason, so that a pass without
+room creates no job and the line of the run can say why it waits. Never behind somebody: with a queue there is no room, and the
+run keeps its turn in the cloud.
+
+### D5 — When it is tried
+After `dispatch`, for a run that the cloud did not take, whatever the reason (runner busy, account out of usage, launch backoff,
+a launch that failed): in `request`, and in each pass of the pump for the oldest candidate. A candidate has a valid `here`, is not
+a build, is not forced to the cloud and has not been given back before. `wait` and `poll` do not launch: they run in many copies.
+
+`enqueue` checks `here` once, with the recipe of the commit, and keeps the checked command, its limits, the checkout and the
+environment in the run, so that the pump needs nothing else. A launch that fails keeps the run only while it is tried here; if it
+does not start, nothing is recorded and the answer is LAUNCH_FAILED as today.
+
+### D6 — What counts as a result
+`here-run` records a result only when the command ended by itself and the tree after it is the tree of the run. Exit 0 is green.
+Any other code is red, except 75, 76, 77, 79, 80, 96, 97, 98, 126, 127 and everything from 128: the suite did not run, or not
+whole. It runs the steps of an affected run itself, one after another, and looks at the exit of each one, because the joined
+command hides them (F12). Past the time limit it stops its process group, and an alarm ends `here-run` itself if it hangs.
+
+`make` hides the same under its own 2, and nothing can tell it from a red. So a red from here is told at once, with its log, but
+it is not reused: the next request of that code goes to the cloud (LR15).
+
+Without a result the run returns to the queue: same `created` (its place), `queued_at` now (or the three hours of the queue could
+expire it on the spot), `here_returned: <reason>`, and it is not tried here again. If a newer run of its kind exists, it is
+superseded instead (LR16).
+
+`settle` does this first, before the early return of the limit (F11), and no rule about limits touches a run here. It knows that
+`here-run` died because it holds a file lock while it lives: no pid is compared, so it also holds from another pid namespace.
+
+### D7 — Publishing
+The green of a run here says that the tests passed on a developer's machine, with its ignored files and its versions. It avoids
+repeating the suite in daily work, and it is not a proof to publish or build: that is `state: done`. `request --cloud` ignores every
+`local` result and the runs here, keeps its run for the cloud, and turns a queued run of the same code into a cloud one.
+
+### D8 — The environment
+The run keeps the names of a fixed list from who asked (`PATH`, the active virtual environment, the Docker context, the session and
+a few more), and the job has exactly those, whoever launches it. A list in the recipe was rejected: it would write values nobody
+checked, perhaps secrets, in the ledger. The marks of another heavy job are removed by name; its settings stay.
+
+### D9 — The CPU escape
+After `admission_cpu_escape_after_min` above the limit, one waiting job starts if the gated jobs in slots use, together, less than
+`admission_cpu_escape_jobs_max_pct` (25) of the machine's CPU (ticks of their process trees between two polls at least 10 s apart,
+divided by the number of threads). They are not what saturates it, so waiting for them frees nothing. What cannot be read well
+counts as busy, as today. The clock starts again after each start: one job each 20 minutes at most. A job without a ticket takes
+no part in either escape (F13).
+
+### D10 — Recipe
+
+```json
+{"suites": {"unit": {"command": "bash cloud/setup.sh && make unit", "local_commands": ["make unit"],
+                     "here": {"command": "make unit", "timeout_min": 10, "need_memory": 15}}},
+ "affected": {"here": true}}
+```
+
+`need_memory` is a percentage of the RAM. The command has to be one the recipe already declares as the same suite, so that «the
+same suite» keeps one definition. This repository is the first user, with `affected.here`.
+
+### D11 — Left out
+A mode that tries this machine before a free cloud (the panel voted cloud first, and a free runner starts in about a minute), and
+the keys `kind`, `weight` and `note`. Each can be added without changing what is stored.
+
+## Risks
+
+| Risk | Answer |
+|---|---|
+| A green that is not one | D6, D7; the tree before and after; an unknown state is not green |
+| A red that is only a missing tool | told with its log, never reused (D6) |
+| The suite runs twice | token (D3) |
+| The ledger locked while something starts | the tree and the launch are outside the lock (D3) |
+| This machine fills up | only free slots, no queue, `heavy-job`'s rules, smaller machines off |
+| A suite that is not isolated breaks a shared service | explicit key, never by default |
+| The session edits meanwhile | the output says so; the result is dropped, the reason names the files, and the cloud runs it |
+| A file that git ignores differs from the cloud | known limit, stated in the text: a green from here is local evidence |
+| An older copy reads `affected.here` | it runs the full suite, nothing is lost; install before adding the key |
+
+## Settled without a source
+
+`HERE_START_S` 90, the 25 % and the 10 s of D9, one execution per run, one try per pass, the fixed list of D8, and the last line of
+the output that is not from `make` as the summary. All are constants or settings that can be changed without touching data.
