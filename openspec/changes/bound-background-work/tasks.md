@@ -57,8 +57,8 @@ Every test asks for the exact minute, never for a range.
       of the count), `test_r16_5_a_setting_alone`, `test_r16_6_a_rule_that_never_speaks`, `test_r16_7_it_passes`,
       `test_r16_8_ends_without_a_result`, `test_r16_9_a_wait_for_nothing`, `test_r16_10_hours_of_approvals`, `test_r16_11_the_look_fails`,
       `test_r16_12_what_only_looks_old`, `test_r16_13_the_end_was_seen_later`, `test_r16_14_healthy_and_very_long`. No real record enters the repository
-- [ ] 15b. The account of R16d (amended after the sixth review): `test_r16_15_product_and_hour`, `test_r16_16_its_hour_passed`, `test_r16_17_twice_without_product`,
-      `test_r16_18_no_account`, `test_r16_19_in_a_queue_that_moves` and `test_r16_20_a_replay_that_could_not_measure`, in `test_background_share.py`
+- [ ] 15b. The account of R16d (amended after the sixth review): `test_r16_15_product_and_hour`, `test_r16_16_its_hour_passed`, `test_r16_17_twice_with_nothing`,
+      `test_r16_18_no_account`, `test_r16_19_in_a_queue_that_moves`, `test_r16_21_it_only_reads`, `test_r16_22_the_supervisor_decides` and `test_r16_20_a_replay_that_could_not_measure`, in `test_background_share.py`
 - [ ] 16. The attacks again, and new ones, by somebody who wrote none of this; full suite in the cloud (the supervisor)
 - [ ] 17. The yes of the owner to the three contracts of D14, before installing. Installed with only the certain notices on, seven days of real use; the three hangs provoked in a trial project, by somebody who wrote none of this. Then
       `limits-check`, with its output in `VERIFY.md`. If it fails, back to the specification with the records; the ceilings are not raised

@@ -65,8 +65,8 @@ grace is counted there and nowhere else. Queued work has its own repetition (R8b
 |---|---|---|
 | nobody answers | 15 | 25, 40, 55… |
 | hangs from the start; the first `correcto` has nothing to show | 15, 20, 35… | 30, 45… |
-| approved with progress at 15, then hangs, and its session goes on answering | 15, 30, 45… | 45 (limit 45, owed since 30) |
-| advances and is approved every 15 minutes | every 15; the limit at 120 | 130 |
+| approved with progress at 15, then hangs, and its session goes on answering | 15, 30, 45… | 40, 55… (no account accepted since 30: R16d) |
+| advances, approved every 15 minutes, with a new hour whenever one passes | every 15; the limit at 120 | 60, 90, 120: its hours (R16d); 130, 145…: its age |
 | a test nobody knows | 30 | 40 |
 | a test with a usual duration D (twice D, from 15 to 120) | at its limit | 10 later |
 | more time given until N, or a service declared for N | N (a service, every 15 as well) | N + 10 |
@@ -318,7 +318,7 @@ so they speak from the first day. The others only go to a file, and the ceilings
 | Provoked hangs | one that stops, one that loops and one that waits for ever, at least, each in a trial project, named to the check with `--provoked <task>`. Without the three it fails: a rule that says nothing would be under any ceiling |
 | Certain: the age | the tries that were seen cut, and nothing that R1d passes on. For a test, only the time executed. For queued work, from when it was asked for: told at 120 (R8b), and `QUEUESTALL` at 60 as always. What listens on a port is a service, declared or not. Loose processes have no certain age |
 | Certain: the ends | of R1c, only its first clause. A helper that closed and left a command running (R7.13) and what the owner stopped (R7.6) are recorded: either may be meant |
-| Certain: the account | four facts of the disk: no account, no hour, hour passed, two reviews without product. Who hears and when: without an answer 40, 55…; approved with nothing to show, 30, 45…; with product and hour, nobody until its hour |
+| Certain: the account | four facts of the disk: no account, no hour, hour passed, two reviews without product. Who hears and when: without an answer 40, 55…; approved twice with nothing to show, 30 and its hour; with an hour, nobody until it passes, 30 minutes later at most |
 | Certain: how many | of 6,539 commands that ended with 0 in 14 days, 53 passed 120 minutes and 9 passed 240 (the review): some 4 a day in all the projects. Their lines count in the ceiling of 8 |
 | Certain: false ones | a defect, with its evidence (R16c). None is accepted, and there is no ceiling for them |
 | Meanwhile, the others | `TASKREVIEW`, `REVIEWLATE`, `QUEUESTALL`, `queue-exit` and `review` work as they do without this change; what R5 to R9 and the delta of the queue would refuse or retire is only written, except for a task with a certain notice. One past the most may be named by `REVIEWLATE` and by `TASKOVERDUE` |
@@ -326,6 +326,8 @@ so they speak from the first day. The others only go to a file, and the ceilings
 | If it fails | the rule goes back to the specification with those records as the proof |
 | The account (R16d) | added after the sixth review. A question about long work is not a claim that it hangs: it speaks from the first day, and a healthy task that gets it is not in the 5 %. Its lines to the supervisor count in the ceiling of 8 |
 | A new version | when what is told changes, the number of the rule changes, and it records again before it speaks |
+
+By hand, 277 of 4,558 (6.1 %) would be told as hung: a replay has to read progress in at least 50 of those 277 to pass.
 
 What it cannot measure: notices that come because a session did not answer. While it records, nobody is asked at the new minutes, so each review counts as
 answered. Those notices are true ones, but they add lines; the same check goes on reading the records once it speaks, and shows them apart. Below

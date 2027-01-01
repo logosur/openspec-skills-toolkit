@@ -209,7 +209,7 @@ in either.
 
 - **GIVEN** a helper that advances and is approved every 15 minutes
 - **WHEN** 120 minutes pass, and then 10 more
-- **THEN** its session is told of the limit at 120, and its supervisor, for the first time, at 130
+- **THEN** its supervisor is told at 60, 90 and 120, once for each hour that passed (R16d), its session is told of the limit at 120, and the supervisor hears of its age at 130
 
 #### Scenario: R2.7 A test, then work
 
@@ -483,13 +483,13 @@ the order that gave it ends well, or the error has not come back in `task_review
 
 - **GIVEN** a helper that runs `git status` three times in its first minutes and then does other work
 - **WHEN** an hour passes and its session answers
-- **THEN** its four reviews are accepted and its supervisor hears nothing
+- **THEN** its four reviews are accepted and its supervisor hears nothing before its hour (R16d), at 60
 
 #### Scenario: R4.15 Three times, and then it only reads
 
 - **GIVEN** the same helper, which afterwards only reads files that it had not read
 - **WHEN** an hour passes and its session answers
-- **THEN** its four reviews are accepted and its supervisor hears nothing
+- **THEN** its four reviews are accepted and its supervisor hears nothing before its hour (R16d), at 60
 
 #### Scenario: R4.16 An error left behind
 
@@ -1025,7 +1025,8 @@ the check says.
 `limits_tasks_min` ended tasks, hold at its minute the notice of every hang provoked for it, and are under every ceiling of design D15. A record SHALL be
 one that the watchers wrote, or one rebuilt by `limits-check --replay` from the transcripts, the history of the queue and the ledger of the cloud of
 this machine. In a rebuilt record, whatever the replay could not measure SHALL count against the rule: a task without readable progress counts as
-told. A rebuilt day SHALL count only when every transcript of that day could be read. The provoked hangs SHALL be live. Otherwise it
+told, with every line it would have caused until it ended. The replay SHALL run the same rule as the watchers, SHALL use at each minute only what was
+recorded by that minute, and SHALL cover the last `limits_days_min` days in a row, naming any that does not count. A rebuilt day SHALL count only when every transcript of that day could be read. The provoked hangs SHALL be live. Otherwise it
 SHALL fail and say what is missing or over. Notices SHALL be on only after it passed for that version; a setting alone SHALL NOT switch them on, and
 the check and the list of tasks SHALL say which are only recorded.
 
@@ -1088,12 +1089,21 @@ go on.
 
 From installation, whatever the check says, work at its limit SHALL be asked for an account by who launched it: what it produced since the review
 before, where its time goes and whom it waits for, and at what hour it ends. It is a question, not a claim that it hangs. `correcto` SHALL need the three
-from the limit on; work in a queue that moves may give its place instead of the hour. The hour SHALL be later than now, and at most the one in which
-R16a tells of its age. A test that runs SHALL be asked at its own limit, and then at its hour.
+from its first limit on; work in a queue that moves may give its place instead of the hour, and for a service its hour is enough. The hour SHALL be later
+than now and at most `task_hard_limit_min` minutes after the answer, and never later than the one in which R16a tells of its age; for a service only
+this last limit applies. Giving a later hour than the one before is a fact that the supervisor SHALL be told, with the hours given. A test that runs
+SHALL be asked at its own limit, and then at its hour.
 
-The supervisor SHALL be told, and again every `task_review_min` minutes until an account is accepted or the work ends, only of these facts: no account was
-accepted in the grace; its hour passed and it goes on; or, from the limit on, two reviews in a row in which the program measured no product (R4),
-tests that run, services and a queue that moves apart. The line SHALL give the fact and the account, and SHALL NOT say that the work hangs.
+The supervisor SHALL be told only of these facts: no account was accepted in the grace; its hour passed and it goes on; a later hour was given; or,
+from its first limit on, two reviews in a row in which the program measured nothing (R4), tests that run, services and a queue that moves apart. It SHALL be told
+again every `task_review_min` minutes while no account is accepted (queued work, as in R8b); with an accepted one, once for each hour given. The line
+SHALL give the fact and the account, and SHALL NOT say that the work hangs.
+
+Product SHALL be a commit, a ticked task, a test that now passes, or the requested result. Lines read or written are not: of a helper that gave only
+those, the line SHALL say that it reads and writes and has no result yet.
+
+The supervisor SHALL answer each line with one of three: justified until an hour, with its reason; relieved; or stopped. Until it does, the case stays
+open and R9c holds its turn. Work that goes on `task_review_min` minutes after it was called relieved or stopped SHALL be told again.
 
 #### Scenario: R16.15 Product and hour
 
@@ -1107,11 +1117,11 @@ tests that run, services and a queue that moves apart. The line SHALL give the f
 - **WHEN** minutes 50 and 65 come and nobody accounts for it again
 - **THEN** its session and its supervisor are told at 50, and the supervisor again at 65
 
-#### Scenario: R16.17 Twice without product
+#### Scenario: R16.17 Twice with nothing
 
-- **GIVEN** a command that prints nothing, whose session answers at 15 and accounts for it at 30 and at 45
+- **GIVEN** a command that prints nothing, whose session answers at 15 and accounts for it at 30 and at 45 with the hour of minute 60
 - **WHEN** the check has not passed
-- **THEN** the supervisor is told at 30 and at 45, with the account
+- **THEN** the supervisor is told at 30, with the account, and then at 60, and not at 45
 
 #### Scenario: R16.18 No account
 
@@ -1123,4 +1133,16 @@ tests that run, services and a queue that moves apart. The line SHALL give the f
 
 - **GIVEN** two jobs in a queue that moves, accounted for at 30 and every 15 minutes after, one with its place and the other with nothing
 - **WHEN** 60 minutes pass
-- **THEN** the second answer is refused and the supervisor is told of that one, and nothing of the first
+- **THEN** the second answer is refused and the supervisor is told of that one at 40, and nothing of the first
+
+#### Scenario: R16.21 It only reads
+
+- **GIVEN** a helper that only reads new files, accounted for at 30 with the latest hour it can give, and again whenever that hour passes
+- **WHEN** 60 minutes pass
+- **THEN** the supervisor is told at 60, with the two hours, and that it has no result yet
+
+#### Scenario: R16.22 The supervisor decides
+
+- **GIVEN** the line of R16.21
+- **WHEN** the supervisor ends its turn, answers that it is justified until minute 80 with a reason, and ends its turn again; and, another time, that it was stopped, and it goes on
+- **THEN** the first turn is held and the second is not, and it is told again at 80; and, the other time, 15 minutes after the answer
