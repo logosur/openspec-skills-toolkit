@@ -1,4 +1,4 @@
-"""One live place for the approvals no questions session can ask about (change account-switch-wakes, item C).
+"""One live place in each project for the approvals its questions session cannot ask about (change account-switch-wakes).
 
 Run:  python3 -m unittest scripts.toolkit.tests.pieces.test_resume_desk -v   (from the repository root)
 """
@@ -7,6 +7,7 @@ import os
 import subprocess
 import sys
 import time
+from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces.test_resume_approval_batch import ASK_QUEUE, BatchHarness, NOW, batches, cost, ledger
@@ -16,7 +17,7 @@ try:
 except ImportError:
     desk = None
 HOOK = os.path.join(REPO_ROOT, 'global', 'hooks', 'ask-queue-prompt')
-RESUME_BIN = os.path.join(REPO_ROOT, 'global', 'scripts', 'resume-approval')
+APPROVAL = os.path.join(REPO_ROOT, 'global', 'scripts', 'resume-approval')
 LOCK_BIN = os.path.join(REPO_ROOT, 'global', 'scripts', 'supervisor-lock')
 
 
@@ -26,96 +27,180 @@ class DeskTests(BatchHarness):
         self.set_piece({'notify': False})
         self.a, self.b = self.waiting('proj-a', 'aaa'), self.waiting('proj-b', 'bbb')
         batches.sync(now=NOW)
+        self.of = {b['project']: bid for bid, b in batches.open_batches().items()}
 
-    def awake(self, cli, project='proj-c'):
-        self.registry(cli, host='local_' + cli, cwd=self.project(project))
+    def project(self, name):
+        new = name not in self.projects
+        folder = super().project(name)
+        if new:
+            subprocess.run(['git', 'init', '-q', folder], check=True)
+        return folder
+
+    def worktree(self, name):
+        folder, path = self.project(name), os.path.join(self.tmp, 'trees', name)
+        git = ['git', '-C', folder, '-c', 'user.name=x', '-c', 'user.email=x@example.invalid']
+        subprocess.run([*git, 'commit', '-q', '--allow-empty', '-m', 'x'], check=True)
+        subprocess.run([*git, 'worktree', 'add', '-q', '--detach', path], check=True)
+        return path
+
+    def awake(self, cli, project='proj-a', cwd=None):
+        self.registry(cli, host='local_' + cli, cwd=cwd or self.project(project))
         return cli
+
+    def gone(self, cli):
+        for name in os.listdir(self.dirs['sessions']):
+            path = os.path.join(self.dirs['sessions'], name)
+            if f'"{cli}"' in open(path).read():
+                os.remove(path)
 
     def caller(self, cli):
         os.environ['CLAUDE_CODE_SESSION_ID'] = cli
 
-    def test_every_project_is_asked_in_the_first_session_he_types_in_and_nowhere_else(self):
-        self.awake('one'), self.awake('two')
-        self.assertEqual(sorted(batches.open_batches()), sorted(desk.take('one', NOW)))
-        self.assertEqual([], desk.take('two', NOW + 60), 'a second place would ask the same question')
-        self.assertEqual(sorted(batches.open_batches()), sorted(desk.take('one', NOW + 60)))
-
-    def test_the_place_passes_on_when_its_session_is_gone(self):
-        self.awake('one'), self.awake('two')
-        desk.take('one', NOW)
-        for name in os.listdir(self.dirs['sessions']):
-            path = os.path.join(self.dirs['sessions'], name)
-            if '"one"' in open(path).read():
-                os.remove(path)
-        self.assertEqual(2, len(desk.take('two', NOW + 60)))
-
-    def test_a_question_on_screen_keeps_the_place_and_one_never_asked_does_not(self):
-        self.awake('one'), self.awake('two')
-        desk.take('one', NOW)
-        self.assertEqual(2, len(desk.take('two', NOW + 2 * desk.HOLD_S)))
-        self.transcript('two', [{'type': 'assistant', 'message': {'content': [
-            {'type': 'tool_use', 'id': 't1', 'name': 'AskUserQuestion', 'input': {}}]}}], cwd=self.project('proj-c'))
-        self.assertEqual([], desk.take('one', NOW + 9 * desk.HOLD_S))
-
-    def test_a_batch_its_own_questions_session_can_ask_about_stays_there(self):
-        self.questions_session('local_q', 'proj-a')
-        self.registry('cli-local_q', host='local_q', cwd=self.project('proj-a'))
-        batches.sync(now=NOW)
-        self.awake('one')
-        self.assertEqual(['proj-b'], [batches.find_batch(b)['project'] for b in desk.take('one', NOW + 60)])
-
-    def test_a_wake_nobody_delivers_for_minutes_frees_the_question(self):
-        self.questions_session('local_q', 'proj-a')
-        self.registry('cli-local_q', host='local_q', cwd=self.project('proj-a'))
-        batches.sync(now=NOW)
-        self.awake('one')
-        self.assertEqual(2, len(desk.take('one', NOW + desk.OWED_S + 60)))
-
-    def test_a_questions_session_that_is_itself_in_the_batch_cannot_ask(self):
-        self.questions_session('local_q', 'proj-a')
-        self.registry('cli-local_q', host='local_q', cwd=self.project('proj-a'))
-        batches.sync(now=NOW)
-        stored = batches._batches()
-        for batch in stored.values():
-            if batch['project'] == 'proj-a':
-                batch['targets'].append('local_q')
-        ledger._write_json('batches.json', stored)
-        self.awake('one')
-        self.assertEqual(2, len(desk.take('one', NOW + 60)))
-
-    def test_while_the_place_is_held_no_other_wake_is_owed(self):
-        self.questions_session('local_q', 'proj-a')
-        batches.sync(now=NOW)
-        self.assertEqual(1, len(batches.pending_wakes()))
-        self.awake('one')
-        desk.take('one', NOW)
-        self.assertEqual([], batches.pending_wakes())
-
-    def test_one_question_with_the_total_of_every_project_and_one_answer(self):
-        self.awake('one')
-        desk.take('one', NOW)
-        self.caller('one')
-        view = batches.dialog('desk', now=NOW)
-        for part in ('proj-a', 'proj-b', '2 sesiones', 'En total'):
-            self.assertIn(part, view['text'])
-        self.assertEqual({self.a, self.b}, {s['session'] for s in view['sessions']})
-        self.transcript('one', [{'type': 'user', 'timestamp': self.stamp(NOW - 30), 'origin': {'kind': 'human'},
-                                 'message': {'content': 'sí'}}],
-                        cwd=self.project('proj-c'))
-        done = batches.answer('desk', approve=[self.a], deny=[self.b], now=NOW)
-        self.assertEqual(([self.a], [self.b], []), (done['approved'], done['denied'], done['left']))
-        self.assertFalse(batches.open_batches())
+    def said(self, cli, at, project='proj-a'):
+        self.transcript(cli, [{'type': 'user', 'origin': {'kind': 'human'}, 'timestamp': self.stamp(at), 'message': {'content': 'sí'}}],
+                        cwd=self.project(project))
 
     def stamp(self, at):
         from datetime import datetime, timezone
         return datetime.fromtimestamp(at, timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
 
+    def asks_itself(self, project='proj-a'):
+        """A live questions session of the project that can ask."""
+        self.questions_session('local_q', project)
+        self.registry('cli-local_q', host='local_q', cwd=self.project(project))
+        batches.sync(now=NOW)
+
+    # -- whose batches ------------------------------------------------------------------------------------------------
+
+    def test_a_session_is_asked_about_its_own_project_only_and_once(self):
+        self.awake('one'), self.awake('two')
+        self.assertEqual([self.of['proj-a']], desk.take('one', NOW))
+        self.assertEqual([], desk.take('two', NOW + 60), 'a second place would ask the same question')
+        self.assertEqual([self.of['proj-a']], desk.take('one', NOW + 60))
+
+    def test_two_projects_have_their_place_at_once(self):
+        self.awake('one'), self.awake('other', 'proj-b')
+        desk.take('one', NOW), desk.take('other', NOW)
+        for cli, project in (('one', 'proj-a'), ('other', 'proj-b')):
+            self.assertEqual([self.of[project]], desk.held_by([cli], NOW))
+            self.assertEqual(set(self.of.values()) - {self.of[project]}, desk.held_elsewhere([cli], NOW))
+
+    def test_a_project_with_nothing_of_its_own_is_told_nothing(self):
+        self.awake('one', 'proj-c')
+        self.assertEqual([], desk.take('one', NOW))
+        self.assertEqual([], desk.held_by(['one'], NOW))
+
+    def test_a_worktree_is_its_checkout(self):
+        self.awake('one', cwd=self.worktree('proj-a'))
+        self.assertEqual([self.of['proj-a']], desk.take('one', NOW))
+
+    def test_a_session_without_a_project_takes_none(self):
+        home = os.path.join(self.tmp, 'folder')
+        os.makedirs(home)
+        self.awake('plain', cwd=home), self.awake('lost', cwd=os.path.join(self.tmp, 'deleted'))
+        for cli in ('plain', 'lost', 'unknown'):
+            self.assertEqual([], desk.take(cli, NOW), cli)
+
+    def test_an_order_about_a_batch_of_another_project_does_not_open_it_here(self):
+        self.awake('one')
+        self.assertEqual([self.of['proj-a']], desk.take('one', NOW, only=self.of['proj-b']))
+        self.assertEqual([self.of['proj-a']], desk.held_by(['one'], NOW))
+
+    def test_a_paused_project_and_one_asleep_by_order_do_not_ask(self):
+        self.awake('one')
+        desk.take('one', NOW)
+        with mock.patch.object(cost.supervisor_module('providers'), 'pause_of', return_value={'since': 1}):
+            self.assertEqual(([], []), (desk.take('one', NOW), desk.held_by(['one'], NOW)))
+        with mock.patch.object(cost.supervisor_module('asleep'), 'holds', return_value=True):
+            self.assertEqual([], desk.take('one', NOW))
+        self.assertEqual([self.of['proj-a']], desk.take('one', NOW))
+
+    def test_two_projects_with_one_name_are_not_mixed(self):
+        """Their batch is one (the name is its key): nobody but its questions session asks about it."""
+        twin = os.path.join(self.tmp, 'more', 'proj-a')
+        os.makedirs(twin)
+        subprocess.run(['git', 'init', '-q', twin], check=True)
+        target = self.seed_stopped('ccc', 240000, model='claude-opus-5-5', cwd=twin)
+        self.admit('revive', [target])
+        batches.sync(now=NOW)
+        self.awake('one'), self.awake('two', cwd=twin)
+        self.assertEqual(([], []), (desk.take('one', NOW), desk.take('two', NOW)))
+
+    def test_the_file_of_an_older_version_gives_each_session_only_its_own(self):
+        """It held one place, with the batches of every project."""
+        self.awake('one'), self.awake('two'), self.awake('other', 'proj-b')
+        ledger._write_json('desk.json', {'session': 'one', 'ids': ['one', 'local_one'], 'batches': sorted(self.of.values()), 'at': NOW})
+        self.assertEqual([self.of['proj-a']], desk.held_by(['one'], NOW))
+        self.assertEqual([], desk.take('two', NOW + 60))
+        self.assertEqual([self.of['proj-b']], desk.take('other', NOW + 60))
+        self.assertEqual([self.of['proj-a']], desk.held_by(['one'], NOW + 60), 'and it keeps its place')
+
+    # -- when the place passes on ---------------------------------------------------------------------------------------
+
+    def test_the_place_passes_on_when_its_session_is_gone(self):
+        self.awake('one'), self.awake('two')
+        desk.take('one', NOW)
+        self.gone('one')
+        self.assertEqual(1, len(desk.take('two', NOW + 60)))
+
+    def test_a_question_on_screen_keeps_the_place_and_one_never_asked_does_not(self):
+        self.awake('one'), self.awake('two')
+        desk.take('one', NOW)
+        self.assertEqual(1, len(desk.take('two', NOW + 2 * desk.HOLD_S)))
+        self.transcript('two', [{'type': 'assistant', 'message': {'content': [
+            {'type': 'tool_use', 'id': 't1', 'name': 'AskUserQuestion', 'input': {}}]}}], cwd=self.project('proj-a'))
+        self.assertEqual([], desk.take('one', NOW + 9 * desk.HOLD_S))
+
+    # -- the questions session of the project goes first ------------------------------------------------------------------
+
+    def test_a_batch_its_own_questions_session_can_ask_about_stays_there(self):
+        self.asks_itself()
+        self.awake('one'), self.awake('other', 'proj-b')
+        self.assertEqual([], desk.take('one', NOW + 60))
+        self.assertEqual([self.of['proj-b']], desk.take('other', NOW + 60))
+
+    def test_a_wake_nobody_delivers_for_minutes_frees_the_question(self):
+        self.asks_itself()
+        self.awake('one')
+        self.assertEqual(1, len(desk.take('one', NOW + desk.OWED_S + 60)))
+
+    def test_a_questions_session_that_is_itself_in_the_batch_cannot_ask(self):
+        self.asks_itself()
+        stored = batches._batches()
+        stored[self.of['proj-a']]['targets'].append('local_q')
+        ledger._write_json('batches.json', stored)
+        self.awake('one')
+        self.assertEqual(1, len(desk.take('one', NOW + 60)))
+
+    def test_while_the_place_is_held_no_other_wake_is_owed_in_its_project(self):
+        self.questions_session('local_q', 'proj-a'), self.questions_session('local_r', 'proj-b')
+        batches.sync(now=NOW)
+        self.assertEqual(2, len(batches.pending_wakes()))
+        self.awake('one')
+        desk.take('one', NOW)
+        self.assertEqual(['proj-b'], [w['project'] for w in batches.pending_wakes()])
+
+    # -- the question and the answer ------------------------------------------------------------------------------------
+
+    def test_the_question_and_the_answer_are_about_the_sessions_of_the_project(self):
+        self.awake('one')
+        desk.take('one', NOW)
+        self.caller('one')
+        view = batches.dialog('desk', now=NOW)
+        self.assertIn('proj-a', view['text'])
+        self.assertNotIn('proj-b', view['text'])
+        self.assertEqual({self.a}, {s['session'] for s in view['sessions']})
+        self.said('one', NOW - 30)
+        with self.assertRaises(batches.AnswerError):
+            batches.answer('desk', approve=[self.a, self.b], now=NOW)
+        self.assertEqual([self.a], batches.answer('desk', approve=[self.a], now=NOW)['approved'])
+        self.assertEqual(['proj-b'], [b['project'] for b in batches.open_batches().values()])
+
     def test_the_place_cannot_approve_without_his_message(self):
         self.awake('one')
         desk.take('one', NOW)
         self.caller('one')
-        self.transcript('one', [{'type': 'user', 'timestamp': self.stamp(NOW - 7200), 'message': {'content': 'sí'}}],
-                        cwd=self.project('proj-c'))
+        self.said('one', NOW - 7200)
         with self.assertRaises(batches.AnswerError):
             batches.answer('desk', approve=[self.a], now=NOW)
         self.assertIn(self.a, ledger.pending())
@@ -131,7 +216,7 @@ class DeskTests(BatchHarness):
 
     def program(self, *args):
         env = dict(os.environ, SUPERVISOR_LOCK_BIN=LOCK_BIN, CLAUDE_CODE_SESSION_ID='one')
-        return subprocess.run([sys.executable, RESUME_BIN, *args], env=env, cwd=self.project('proj-c'), capture_output=True,
+        return subprocess.run([sys.executable, APPROVAL, *args], env=env, cwd=self.project('proj-a'), capture_output=True,
                               text=True, timeout=60)
 
     def test_the_real_program_approves_on_his_answer_and_on_what_he_typed(self):
@@ -149,33 +234,103 @@ class DeskTests(BatchHarness):
                     self.setUp()
                     self.awake('one')
                     desk.take('one', NOW)
-                    self.transcript('one', records, cwd=self.project('proj-c'))
+                    self.transcript('one', records, cwd=self.project('proj-a'))
                     done = self.program(*command)
                     self.assertEqual(done.returncode, code, done.stdout + done.stderr)
                     self.assertEqual(self.a in ledger.pending(), code != 0)
 
+    def test_a_batch_of_another_project_is_not_shown_and_it_says_where(self):
+        self.awake('one'), self.caller('one')
+        self.said('one', NOW - 30)
+        view = batches.dialog(self.of['proj-b'], now=NOW)
+        self.assertEqual(([], []), (view['sessions'], view['choices']))
+        self.assertIn('primera sesión de «proj-b» en la que escribas', view['text'])
+        with self.assertRaisesRegex(batches.AnswerError, 'proj-b'):
+            batches.answer(self.of['proj-b'], approve=[self.b], now=NOW)
+        self.assertTrue(batches.dialog(self.of['proj-a'], now=NOW)['sessions'], 'its own, as always')
+        os.environ.pop('CLAUDE_CODE_SESSION_ID')
+        self.assertTrue(batches.dialog(self.of['proj-b'], now=NOW)['sessions'], 'a terminal of his has no project')
+
     def test_a_session_that_does_not_ask_approves_nothing_and_none_approves_itself(self):
-        (bid,) = [b for b, v in batches.open_batches().items() if v['project'] == 'proj-a']
         for cli in ('other', 'aaa'):
             self.caller(cli)
             with self.subTest(caller=cli), self.assertRaises(batches.AnswerError):
-                batches.answer(bid, approve=[self.a], now=NOW)
+                batches.answer(self.of['proj-a'], approve=[self.a], now=NOW)
         self.assertIn(self.a, ledger.pending())
 
-    def hook(self, cli, prompt='hola', project='proj-c'):
-        env = dict(os.environ, SUPERVISOR_LOCK_BIN=LOCK_BIN, ASK_QUEUE_BIN=ASK_QUEUE, PROJECT_PAUSE_BIN='/nonexistent')
+    # -- the real hook --------------------------------------------------------------------------------------------------
+
+    def hook(self, cli, prompt='hola', cwd=None):
+        """What the session gets when he types there. Its folder is the one it is known by."""
+        env = dict(os.environ, SUPERVISOR_LOCK_BIN=LOCK_BIN, ASK_QUEUE_BIN=ASK_QUEUE, PROJECT_PAUSE_BIN='/nonexistent',
+                   RESUME_APPROVAL_NOW=str(NOW + 60))
         out = subprocess.run([sys.executable, HOOK], env=env, capture_output=True, text=True, input=json.dumps(
-            {'session_id': cli, 'prompt': prompt, 'cwd': self.project(project), 'hook_event_name': 'UserPromptSubmit'}))
+            {'session_id': cli, 'prompt': prompt, 'cwd': cwd or self.project('proj-a'), 'hook_event_name': 'UserPromptSubmit'}))
         return json.loads(out.stdout)['hookSpecificOutput']['additionalContext'] if out.stdout.strip() else ''
 
-    def test_his_prompt_in_any_session_brings_the_question_and_a_notice_does_not(self):
+    def shown(self, cli):
+        """The sessions the question of `cli` names, by the command its text gives."""
+        out = subprocess.run([sys.executable, APPROVAL, 'show', 'desk', '--json', '--now', str(NOW + 60)], capture_output=True,
+                             text=True, env=dict(os.environ, CLAUDE_CODE_SESSION_ID=cli))
+        return {s['session'] for s in json.loads(out.stdout)['sessions']}
+
+    def test_his_prompt_in_a_project_brings_only_its_own_question(self):
         self.awake('one'), self.awake('two')
         self.assertNotIn('desk', self.hook('one', '<task-notification>x</task-notification>'))
         text = self.hook('one')
         self.assertIn('resume-approval show desk --dialog', text)
+        self.assertIn('este proyecto', text)
         self.assertIn('Mientras tanto', text)
+        self.assertEqual({self.a}, self.shown('one'))
         self.assertNotIn('show desk', self.hook('two'))
         self.assertNotIn('show desk', self.hook('one'), 'told once, not at every prompt')
+
+    def test_his_prompt_in_a_project_with_nothing_waiting_brings_nothing(self):
+        self.awake('one', 'proj-c')
+        self.assertEqual('', self.hook('one', cwd=self.project('proj-c')))
+        self.assertEqual(set(), self.shown('one'))
+        self.assertEqual('', self.hook('one', cwd=self.project('proj-a')), 'nor while it works for a moment in another folder')
+
+    def test_his_prompt_in_a_worktree_brings_the_question_of_its_project(self):
+        tree = self.worktree('proj-a')
+        self.awake('one', cwd=tree)
+        self.assertIn('show desk', self.hook('one', cwd=tree))
+        self.assertEqual({self.a}, self.shown('one'))
+
+    def test_the_questions_session_of_a_project_gets_its_batch_as_always(self):
+        self.asks_itself('proj-b')
+        text = self.hook('cli-local_q', cwd=self.project('proj-b'))
+        self.assertIn("resume-approval show", text)
+        self.assertIn(self.of['proj-b'], text)
+        self.assertNotIn(self.of['proj-a'], text)
+        self.assertNotIn('show desk', text)
+
+    def test_the_questions_session_of_another_project_gets_nothing_while_it_works_in_this_one(self):
+        """Both projects have their supervisor, and the folder of the prompt is in the other one."""
+        self.asks_itself('proj-b')
+        with cost.supervisor_module('lock').Store() as store:
+            for name, asks in (('proj-a', 'local_z'), ('proj-b', 'local_q')):
+                owner = dict(cost.supervisor_module('projects').resolve(self.project(name)), project=name, session_id='local_' + name,
+                             mailbox=asks, started='a', state='running', phase='F2', round=1,
+                             heartbeat=cost.supervisor_module('util').now_iso())
+                store.write(owner['key'], owner)
+        text = self.hook('cli-local_q', cwd=self.project('proj-a'))
+        self.assertNotIn(self.of['proj-a'], text)
+        self.assertNotIn('resume-approval', text)
+        self.assertEqual(set(), self.shown('cli-local_q'))
+
+    def test_nobody_of_a_project_to_ask_leaves_its_batch_open_and_its_notice_says_where(self):
+        log = self.notifier()
+        self.set_piece({'notify': True})
+        target = self.waiting('proj-d', 'ddd')
+        batches.sync(now=NOW)
+        (line,) = [x for x in self.notified(log) if 'proj-d' in x]
+        self.assertIn('primera sesión de «proj-d» en la que escribas', line)
+        self.awake('one')
+        self.hook('one')
+        self.assertEqual({self.a}, self.shown('one'))
+        self.assertIn(target, ledger.pending())
+        self.assertIn('proj-d', {b['project'] for b in batches.open_batches().values()})
 
     def test_one_desktop_notice_for_all_the_projects(self):
         log = self.notifier()

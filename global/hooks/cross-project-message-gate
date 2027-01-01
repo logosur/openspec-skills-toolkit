@@ -1438,7 +1438,8 @@ def deny_old_thread(sid, to, label, notice=False):
         "permissionDecisionReason": "Hilo largo o ya relevado. No reintentes ni despiertes el original. "
                                     "Comprueba la nueva sesión o deja el relevo pendiente para el turno del usuario."
                                     + (" La pregunta no se pierde: la hace una sesión de preguntas nueva, que abre la supervisora "
-                                       "de ese proyecto con `supervisor-lock handoff --questions`, o la primera sesión en la que "
+                                       "de ese proyecto con `supervisor-lock handoff --questions`, o la primera sesión de ese "
+                                       "proyecto en la que "
                                        "él escriba." if notice else "")
     }}, sys.stdout)
     return True
@@ -1456,7 +1457,7 @@ def resume_where(ids, project) -> tuple:
                 project = project or batch.get("project")
                 if resume_batch.blocked(batch):
                     return ("una sesión de preguntas nueva, porque la suya tiene un hilo largo (la abre su supervisora), o la "
-                            "primera sesión en la que él escriba"), batch_text
+                            "primera sesión de ese proyecto en la que él escriba"), batch_text
                 break
         if project:
             where = f"«{resume_cost.supervisor_module('settings').questions_title(project)}»"

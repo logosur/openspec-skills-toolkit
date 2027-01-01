@@ -80,24 +80,35 @@ class SwitchWorld(BatchHarness):
         return wave
 
     def asked(self):
-        """What the question he sees in the session where he types names."""
-        self.registry('here', host='local_here', cwd=self.project('elsewhere'))
-        os.environ['CLAUDE_CODE_SESSION_ID'] = 'here'
+        """What the question he sees in a session of each project, when he types there, names: {project number: sessions}."""
         batches.sync(now=self.now)
-        desk.take('here', self.now)
-        return {s['session'] for s in batches.dialog('desk', now=self.now)['sessions']}
+        seen = {}
+        for i in range(SUPERVISORS):
+            folder = self.project(f'proj-{i}')
+            subprocess.run(['git', 'init', '-q', folder], check=True)
+            self.registry(f'here{i}', host=f'local_here{i}', cwd=folder)
+            os.environ['CLAUDE_CODE_SESSION_ID'] = f'here{i}'
+            desk.take(f'here{i}', self.now)
+            seen[i] = {s['session'] for s in batches.dialog('desk', now=self.now)['sessions']}
+        os.environ.pop('CLAUDE_CODE_SESSION_ID')
+        return seen
 
 
 class SwitchEndToEnd(SwitchWorld):
     def test_every_supervisor_is_woken_or_in_the_question_and_his_yes_wakes_the_rest(self):
         self.assertEqual(['local_sup5'], [s for s in self.tick() if s in self.sups], 'the cheap one goes at once')
         self.tick()
-        asked = self.asked()
+        seen = self.asked()
+        asked = set().union(*seen.values())
         self.assertEqual(set(self.sups), (asked | set(self.sent)) & set(self.sups))
-        self.transcript('here', [{'type': 'user', 'origin': {'kind': 'human'}, 'timestamp': self.iso(self.now - 5),
-                                  'message': {'content': 'todas'}}],
-                        cwd=self.project('elsewhere'))
-        batches.answer('desk', approve=sorted(asked), now=self.now)
+        for i, own in seen.items():
+            self.assertLessEqual(own & set(self.sups), {f'local_sup{i}'}, 'each project is asked about its own')
+            self.transcript(f'here{i}', [{'type': 'user', 'origin': {'kind': 'human'}, 'timestamp': self.iso(self.now - 5),
+                                          'message': {'content': 'todas'}}],
+                            cwd=self.project(f'proj-{i}'))
+            os.environ['CLAUDE_CODE_SESSION_ID'] = f'here{i}'
+            if own:
+                batches.answer('desk', approve=sorted(own), now=self.now)
         os.environ.pop('CLAUDE_CODE_SESSION_ID')
         waves = [self.tick() for _ in range(5)]
         self.assertTrue(all(len(w) <= 2 for w in waves), waves)
@@ -113,7 +124,7 @@ class SwitchEndToEnd(SwitchWorld):
         self.assertEqual(set(self.sups), set(self.sent))
         self.assertTrue(all(len(w) <= 2 for w in waves), waves)
         self.tick()
-        self.assertEqual({'local_work0', 'local_work1', 'local_work2'}, self.asked())
+        self.assertEqual({'local_work0', 'local_work1', 'local_work2'}, set().union(*self.asked().values()))
 
     def test_a_full_window_stops_the_waves_and_each_one_is_reported(self):
         self.pct = 61

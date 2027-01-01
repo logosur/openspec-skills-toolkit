@@ -85,18 +85,16 @@ def state_dir():
 
 def load():
     """The `resume-approval` config piece with every key checked: a value of the wrong shape keeps its default, a
-    missing or corrupt piece gives all of them. `fallback_questions_project` is read raw (null or a name)."""
+    missing or corrupt piece gives all of them."""
     values = dict(DEFAULTS)
     try:
         lib = os.path.dirname(os.path.realpath(__file__))
         if lib not in sys.path:
             sys.path.insert(0, lib)
-        from toolkit_config import load_checked, load as load_raw
+        from toolkit_config import load_checked
         values = load_checked(PIECE, DEFAULTS)
-        fallback = load_raw(PIECE, {}).get('fallback_questions_project')
-        values['fallback_questions_project'] = fallback if isinstance(fallback, str) and fallback.strip() else None
     except Exception:
-        values['fallback_questions_project'] = None
+        pass
     return values
 
 

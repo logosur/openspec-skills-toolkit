@@ -274,7 +274,7 @@ class AskHereTests(SwitchWorld):
 
     def test_the_claimer_gets_the_question_only_when_the_approval_gives_it(self):
         self.fake.verdicts({s['sessionId']: ['WAIT', 'tokens'] for s in self.event['sessions']})
-        self.assertIn('primera sesión en la que escriba', self.mine())
+        self.assertIn('primera sesión de ese proyecto en la que escriba', self.mine())
         self.fake.config(desk='ASK HIM HERE')
         self.assertIn('ASK HIM HERE', self.mine())
 
