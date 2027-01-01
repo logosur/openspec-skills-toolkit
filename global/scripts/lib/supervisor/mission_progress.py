@@ -1,0 +1,491 @@
+"""What a mission changed on disk (supervision-hierarchy, H6, H13). It writes one thing: the tip of a branch with work of its
+own, kept in the record each time it is read, because the flow deletes a branch right after its merge.
+
+  fingerprint(mission)    one line that moves only with progress: a commit of its own on its branch, a ticked task, a step of
+                          the flow, a proof that stopped being pending, a result it named
+  waiting(mission, now)   True while a recorded wait with an end holds its deadline
+  rest_due(mission, now)  True when the day to look again at what a finished mission left to the root has come
+  missing(mission)        the parts of its finish that nothing on disk proves, as «part (why)»
+
+What cannot be read proves nothing: the part is missing, and the print stays the one already recorded, so that a failure
+never looks like progress or like the end of the work.
+
+The change of a mission is read in its worktree while it exists, and in the checkout of the repository afterwards.
+"""
+import json
+import os
+import re
+import time
+
+from . import human_turns, missions, util, waits, work_steps
+
+CHANGES = work_steps.CHANGES
+CLOCK_SLACK_S = 300             # a clock this far behind the start of a wait cannot be trusted to end it
+NEWER_SLACK_S = 60
+WAIT_KINDS = ('cloud', 'job', 'mission', 'third')
+RUN_OVER = ('done', 'mismatch', 'expired', 'local')
+EDITS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
+
+_OWN = re.compile(r'(commit|cherry-pick|revert|am)\b')      # reflog entries that are work of the branch itself
+_ARCHIVED = re.compile(r'(\d{4}-\d{2}-\d{2})-')
+_STATE_COLUMNS = ('state', 'status', 'estado', 'result', 'resultado', 'verdict', 'veredicto', 'proved')
+_NOT_PROVED = re.compile(r'(pending|pendiente|fail|todo\b|tbd\b|blocked|not (yet|proved|run|verified)|unproved|sin probar'
+                         r'|no probad)', re.I)
+_RULE = re.compile(r'\|?[\s:|-]*-[\s:|-]*')
+
+
+class Unreadable(Exception):
+    """Something the answer depends on could not be read."""
+
+
+# ------------------------------------------------------------------------------------------------------------- reading
+
+def _git(top, *args, ok=(0,)):
+    out = work_steps.git(top, *args, ok=ok)
+    if out is None:
+        raise Unreadable(f'git {args[0]} failed')
+    return out
+
+
+def _text(path):
+    """The text of a file, '' when there is none."""
+    try:
+        with open(path, encoding='utf-8', errors='replace') as fh:
+            return fh.read(work_steps.MAX_BYTES)
+    except FileNotFoundError:
+        return ''
+    except OSError as exc:
+        raise Unreadable(f'{os.path.basename(path)}: {exc.strerror}') from None
+
+
+def _trees(mission):
+    """Where its files are read: its worktree while it exists, then the checkout."""
+    named = [mission.get(field) for field in ('worktree', 'repo') if mission.get(field)]
+    found = [path for path in dict.fromkeys(named) if os.path.isdir(path)]
+    if named and not found:
+        raise Unreadable('neither the worktree nor the repository is there')
+    return found
+
+
+def _repo(mission):
+    path = mission.get('repo') or mission.get('worktree')
+    if path and not os.path.isdir(path):
+        raise Unreadable('the repository is not there')
+    return path
+
+
+def _since(mission):
+    at = util.parse_ts(mission.get('opened'))
+    return (at - NEWER_SLACK_S) if at else time.time()
+
+
+def _of_this_mission(folder, archived, mission):
+    """An archive dated before the mission was opened is an older change of the same name."""
+    dated = _ARCHIVED.match(os.path.basename(folder)) if archived else None
+    if not dated:
+        return True
+    opened = util.parse_ts(mission.get('opened')) or time.time()
+    return dated.group(1) >= time.strftime('%Y-%m-%d', time.gmtime(opened - 86400))      # its date is the local one
+
+
+def _change(mission):
+    """The folder of the change of a mission, or None."""
+    slug, scope = mission.get('slug'), mission.get('scope') or 'main'
+    if not slug:
+        return None
+    for top in _trees(mission):
+        for tree in ((top,) if scope == 'main' else (os.path.join(top, scope), top)):
+            try:
+                os.listdir(os.path.join(tree, CHANGES))
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise Unreadable(f'openspec/changes: {exc.strerror}') from None
+            found = work_steps.find(tree, slug)
+            if found and _of_this_mission(*found, mission):
+                for name in ('tasks.md', 'VERIFY.md', 'GAPS.md', 'READY-TO-APPLY.md', 'RUN-LOOP.md'):
+                    _text(os.path.join(found[0], name))         # the step readers take an unreadable file for an empty one
+                return found[0]
+    return None
+
+
+def _tasks(text):
+    """(ticked, [open ones]) of a tasks.md; those only production can show do not count as open."""
+    lines = text.split('\n')
+    return (sum(bool(work_steps._BOX.match(line)) and not work_steps._OPEN.match(line) for line in lines),
+            [line for line in lines if work_steps._OPEN.match(line) and '[prod-verify]' not in line])
+
+
+def _cells(line):
+    return [cell.strip().strip('*`').strip() for cell in re.split(r'(?<!\\)\|', line.strip().strip('|'))]
+
+
+def _proofs(text):
+    """(how many proved, [names of those that are not]) of a VERIFY.md: its table rows with a state, and its boxes."""
+    proved, pending, column, header = 0, [], None, False
+    lines = [line.strip() for line in re.sub(r'<!--.*?-->', '', text, flags=re.S).split('\n')]
+    for n, line in enumerate(lines):
+        if work_steps._OPEN.match(line):
+            pending.append(util.clip(line.split(']', 1)[1].strip(), 80))
+        elif work_steps._BOX.match(line):
+            proved += 1
+        if not line.startswith('|'):
+            header = False
+            continue
+        after = lines[n + 1] if n + 1 < len(lines) else ''
+        if after.startswith('|') and _RULE.fullmatch(after):
+            names = [cell.lower() for cell in _cells(line)]
+            column = next((i for i, name in enumerate(names) if name.endswith(_STATE_COLUMNS)), None)
+            header = True
+            continue
+        if not header or _RULE.fullmatch(line):
+            continue
+        cells = _cells(line)
+        name = util.clip(next((cell for cell in cells if cell), '(a row)'), 80)
+        if column is None:
+            if any(_NOT_PROVED.match(cell) for cell in cells[1:]):
+                pending.append(name)
+            continue
+        said = cells[column] if column < len(cells) else ''
+        if not said or _NOT_PROVED.match(said):
+            pending.append(name)
+        else:
+            proved += 1
+    return proved, pending
+
+
+def _keep_tip(mission, tip):
+    try:
+        missions.update(mission['key'], mission['id'], lambda rec: rec['progress'].update(tip=tip))
+    except Exception as exc:        # pylint: disable=broad-except  # a tip not kept proves nothing later, no more
+        _log(mission, exc)
+
+
+def _branch_work(mission):
+    """(tip, [(commit, time)] of its own work) of the branch of a mission. (None, []) when it names none, ('', []) when it
+    is not there; the list is None when git keeps no record of what was done on it."""
+    name, repo = mission.get('branch'), _repo(mission)
+    if not name or not repo:
+        return None, []
+    ref = f'refs/heads/{name}'
+    tip = _git(repo, 'rev-parse', '--verify', '-q', ref + '^{commit}', ok=(0, 1)).strip()
+    if not tip:
+        return '', []
+    rows = [line.split('\t', 2) for line in _git(repo, 'log', '-g', '--format=%H%x09%ct%x09%gs', ref, '--').splitlines()]
+    if not rows:
+        return tip, None
+    work = [(row[0], int(row[1])) for row in rows if len(row) == 3 and _OWN.match(row[2])]
+    if work:
+        _keep_tip(mission, tip)
+    return tip, work
+
+
+def _integrated(repo, tip, branch):
+    refs = [ref for ref in work_steps.INTEGRATION if ref != f'refs/heads/{branch}']
+    have = _git(repo, 'for-each-ref', '--format=%(refname)', *refs).split()
+    if not have:        # none of the usual names: the branch of the main checkout stands for them
+        common = _git(repo, 'rev-parse', '--path-format=absolute', '--git-common-dir').strip()
+        head = _git(repo, '--git-dir', common, 'symbolic-ref', '-q', 'HEAD', ok=(0, 1)).strip()
+        have = [head] if head and head != f'refs/heads/{branch}' else []
+    return bool(have) and bool(_git(repo, 'for-each-ref', f'--contains={tip}', '--format=%(refname)', *have).strip())
+
+
+def _published(repo, tip, branch):
+    """Whether a commit is in the main branch of the remote; with no remote, publishing is the local main branch."""
+    if not _git(repo, 'remote').strip():
+        return _integrated(repo, tip, branch)
+    refs = [ref for ref in work_steps.INTEGRATION if ref.startswith('refs/remotes/')]
+    have = _git(repo, 'for-each-ref', '--format=%(refname)', *refs).split()
+    if not have:
+        raise Unreadable('not known: the remote has no main branch to look at')
+    return bool(_git(repo, 'for-each-ref', f'--contains={tip}', '--format=%(refname)', *have).strip())
+
+
+def _unsaved(mission):
+    """What `git status` shows in the worktree of the mission, when it has one of its own."""
+    tree = mission.get('worktree')
+    if not tree or not os.path.isdir(tree) or tree == mission.get('repo'):
+        return []
+    return [line[3:] for line in _git(tree, 'status', '--porcelain').splitlines()]
+
+
+def _result(mission, name):
+    """The path of a named result that is there, and the checkout that holds it."""
+    for path in ([name] if os.path.isabs(name) else [os.path.join(tree, name) for tree in _trees(mission)]):
+        if os.path.isfile(path):
+            checkout = work_steps.checkout_of(path)
+            return path, checkout[0] if checkout else None
+    return None, None
+
+
+def _file(mission, name):
+    """None when the named result is there, says something and is of this mission; else what is wrong."""
+    path, top = _result(mission, name)
+    if path is None:
+        return 'it is not there'
+    try:
+        found = os.stat(path)
+    except OSError as exc:
+        raise Unreadable(f'{name}: {exc.strerror}') from None
+    if not found.st_size:
+        return 'it is empty'
+    changed = found.st_mtime
+    if top and not _git(top, 'status', '--porcelain', '--ignored', '--', path).strip():
+        # a checkout writes old files again: a tracked one is as new as its last commit
+        changed = int(_git(top, 'log', '-1', '--format=%ct', '--', path).strip() or 0)
+    return None if changed >= _since(mission) else 'it was there before the mission'
+
+
+# --------------------------------------------------------------------------------------------------------- fingerprint
+
+def _print(mission):
+    tip, work = _branch_work(mission)
+    commit = '-' if not tip else tip[:12] if work is None else work[0][0][:12] if work else '-'
+    folder = _change(mission)
+    ticked, steps, proved = 0, [], 0
+    if folder:
+        ticked = _tasks(_text(os.path.join(folder, 'tasks.md')))[0]
+        steps = [step['name'] for step in work_steps.steps(folder) if step['done']]
+        proved = _proofs(_text(os.path.join(folder, 'VERIFY.md')))[0]
+    files = [part[len(missions.FILE_PART):] for part in mission.get('finish') or []
+             if part.startswith(missions.FILE_PART)]
+    files = [name for name in files if _file(mission, name) is None]
+    return f'commit={commit} tasks={ticked} steps={",".join(steps) or "-"} proofs={proved} files={",".join(files) or "-"}'
+
+
+def fingerprint(mission):
+    try:
+        return _print(mission)
+    except Exception as exc:        # pylint: disable=broad-except  # whatever fails, it is not progress
+        _log(mission, exc)
+        return (mission.get('progress') or {}).get('print') or ''
+
+
+# ------------------------------------------------------------------------------------------------------------- waiting
+
+def _moment(value):
+    if isinstance(value, (int, float)):
+        return float(value)
+    if hasattr(value, 'timestamp'):
+        return value.timestamp()
+    return util.parse_ts(value) if isinstance(value, str) else None
+
+
+def over(mission, kind, one):
+    """Whether what is waited for has ended before its end."""
+    if kind == 'cloud':
+        state = waits.cloud_run_state(one)
+        return state is None or state in RUN_OVER
+    if kind == 'job':
+        return waits.detached_state(one, waits.snapshot())[0] not in ('queued', 'running')
+    if kind == 'mission':
+        other = missions.get(mission.get('key'), one)
+        return other is None or other['state'] in (missions.DONE, missions.CLOSED)
+    return False
+
+
+def waiting(mission, now=None):
+    wait = mission.get('wait')
+    if not isinstance(wait, dict) or wait.get('kind') not in WAIT_KINDS or not str(wait.get('id') or '').strip():
+        return False
+    now = time.time() if now is None else _moment(now)
+    until, at = _moment(wait.get('until')), _moment(wait.get('at'))
+    if until is None or now is None or now >= until or at is not None and now < at - CLOCK_SLACK_S:
+        return False
+    try:
+        return not over(mission, wait['kind'], str(wait['id']))
+    except Exception as exc:        # pylint: disable=broad-except  # what cannot be asked about holds no deadline
+        _log(mission, exc)
+        return False
+
+
+def rest_due(mission, now=None):
+    """`remaining` is {what, who, mission, next, class, moved}: what a done (or closed since) mission left to the root.
+    A day that cannot be read is due: it is never lost."""
+    rest = mission.get('remaining')
+    if not isinstance(rest, dict) or mission.get('state') not in (missions.DONE, missions.CLOSED):
+        return False
+    now = time.time() if now is None else _moment(now)
+    again = _moment(rest.get('next'))
+    return again is None or now is None or now >= again
+
+
+# ------------------------------------------------------------------------------------------------------------- missing
+
+def _need_change(mission):
+    folder = _change(mission)
+    if not folder:
+        raise Unreadable(f'there is no folder of the change «{mission.get("slug")}» of this mission')
+    return folder
+
+
+def _some(names):
+    return ', '.join(names[:5]) + (f' and {len(names) - 5} more' if len(names) > 5 else '')
+
+
+def _part_steps(mission):
+    left = work_steps.missing(work_steps.steps(_need_change(mission)))
+    return _some(left) if left else None
+
+
+def _part_tasks(mission):
+    ticked, left = _tasks(_text(os.path.join(_need_change(mission), 'tasks.md')))
+    if left:
+        return f'{len(left)} open: ' + _some([util.clip(line.split(']', 1)[1].strip(), 80) for line in left])
+    return None if ticked else 'tasks.md has no ticked task to read'
+
+
+def _part_proofs(mission):
+    proved, pending = _proofs(_text(os.path.join(_need_change(mission), 'VERIFY.md')))
+    if pending:
+        return 'not proved: ' + _some(pending)
+    return None if proved else 'VERIFY.md does not say what is proved'
+
+
+def _part_deployment(mission):
+    said = work_steps.run_verdict(_text(os.path.join(_need_change(mission), 'RUN-LOOP.md')))
+    if said.upper().startswith('DEPLOYED') and not work_steps._RUN_OTHER.search(said.split('(')[0].upper()):
+        return None
+    return f'RUN-LOOP.md says «{util.clip(said, 60) or "nothing"}», not DEPLOYED'
+
+
+def _part_integration(mission):
+    branch = mission.get('branch')
+    tip, work = _branch_work(mission)
+    if tip is None:
+        return 'the mission names no branch'
+    if not tip:                                         # deleted: what was kept of it has to be published
+        kept = (mission.get('progress') or {}).get('tip')
+        if not kept:
+            return f'not known: the branch {branch} is gone and no commit of it was ever read'
+        if not _published(_repo(mission), kept, branch):
+            return f'{branch} is gone and its last commit read, {kept[:12]}, is not in the main branch of the remote'
+    elif not work:
+        return f'the branch {branch} has no commit of its own'
+    elif not _integrated(_repo(mission), tip, branch):
+        return f'{branch} is not in the main branch'
+    left = _unsaved(mission)
+    return f'uncommitted in the worktree: {_some(left)}' if left else None
+
+
+def _part_commit(mission):
+    tip, work = _branch_work(mission)
+    if tip is None:
+        return 'the mission names no branch'
+    if any(at >= _since(mission) for _commit, at in work or []):
+        return None
+    return f'no commit of its own on {mission.get("branch")} since it was opened'
+
+
+PARTS = {'steps': _part_steps, 'tasks': _part_tasks, 'proofs': _part_proofs, 'deployment': _part_deployment,
+         'integration': _part_integration, 'commit': _part_commit}
+
+
+def _conversation(path):
+    """(answered since his last message, [files it edited]) of a transcript."""
+    replied, edited = False, []
+    try:
+        with open(path, 'rb') as fh:
+            for line in fh:
+                if b'"user"' not in line and b'"assistant"' not in line and b'"queued_command"' not in line:
+                    continue
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(rec, dict):
+                    continue
+                if human_turns.human_input(rec):
+                    replied = False
+                if rec.get('type') != 'assistant':
+                    continue
+                for part in (rec.get('message') or {}).get('content') or []:
+                    if not isinstance(part, dict):
+                        continue
+                    if part.get('type') == 'text' and str(part.get('text') or '').strip():
+                        replied = True
+                    elif part.get('type') == 'tool_use' and part.get('name') in EDITS:
+                        given = part.get('input') or {}
+                        edited.append(given.get('file_path') or given.get('notebook_path') or '')
+    except OSError as exc:
+        raise Unreadable(f'the transcript: {exc.strerror}') from None
+    return replied, [one for one in dict.fromkeys(edited) if one]
+
+
+def _running(path, session, found):
+    """What the carrier of an answer still has at work."""
+    from . import reviews, stalls
+    now = time.time()
+    seen = stalls.scan(path, now, main=session)
+    if seen is None:
+        raise Unreadable('the transcript')
+    left = [call['name'] for call in seen['pending']]
+    if not session:
+        return left or (['the subagent'] if found.alive else [])
+    cli = os.path.basename(path)[:-len('.jsonl')]
+    return left + [task['title'] for task in reviews.tasks_of(cli, '', now, stalls.Machine(), {}) or []]
+
+
+def _answer(mission):
+    """A question is finished with its reply, no work of its own left on disk and nothing running."""
+    from . import carriers
+    found = carriers.state(mission)
+    if not found.transcript:
+        return ['reply (there is no transcript of its carrier to read)']
+    replied, edited = _conversation(found.transcript)
+    out = [] if replied else ['reply (his last message has none)']
+    work = []
+    for path in edited:
+        checkout = work_steps.checkout_of(path)
+        if checkout and _git(checkout[0], 'status', '--porcelain', '--', path).strip():
+            work.append(os.path.basename(path))
+    work += _unsaved(mission)
+    tip, own = _branch_work(mission)
+    if tip and own and not _integrated(_repo(mission), tip, mission.get('branch')):
+        work.append(f'commits of {mission["branch"]}')
+    if work:
+        out.append(f'work of its own ({_some(list(dict.fromkeys(work)))})')
+    session = (missions.carrier_of(mission) or {}).get('kind') == 'session'
+    running = _running(found.transcript, session, found)
+    if running:
+        out.append(f'running ({_some(running)})')
+    return out
+
+
+def _log(mission, exc):
+    try:
+        util.hook_log('hook-errors.log', f'mission {mission.get("id")} not read: {type(exc).__name__}: {exc}')
+    except OSError:
+        pass
+
+
+def _checked(mission, part, check):
+    try:
+        return check()
+    except Exception as exc:        # pylint: disable=broad-except  # what cannot be read is not proved
+        _log(mission, exc)
+        return f'it could not be read: {exc}'
+
+
+def missing(mission):
+    if (util.num(mission.get('version')) or 1) > missions.VERSION:
+        return ['finish (written by a newer version)']
+    if mission.get('kind') == missions.ANSWER:
+        try:
+            return _answer(mission)
+        except Exception as exc:        # pylint: disable=broad-except
+            _log(mission, exc)
+            return [f'reply (it could not be read: {exc})']
+    if not mission.get('finish'):
+        return ['finish (none is written)']
+    out = []
+    for part in mission['finish']:
+        if part.startswith(missions.FILE_PART):
+            wrong = _checked(mission, part, lambda: _file(mission, part[len(missions.FILE_PART):]))
+        elif part in PARTS:
+            wrong = _checked(mission, part, lambda: PARTS[part](mission))
+        else:
+            wrong = 'nobody knows how to look at it'
+        if wrong:
+            out.append(f'{part} ({wrong})')
+    return out

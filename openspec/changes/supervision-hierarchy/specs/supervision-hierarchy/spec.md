@@ -22,8 +22,9 @@ of any other lock SHALL be refused with exit 7 and SHALL name how it ends instea
 
 ### Requirement: H2 The root executes nothing
 In the root's session a call that certainly does one of these SHALL be denied: writing a file outside the supervision
-folder, merging, pushing to the main branch, merging a pull request, launching a workflow, releasing, deploying, or
-installing. The denial SHALL give the command that opens a mission. An order typed there SHALL NOT lift it: it is the
+folder, merging, pushing to the main branch, merging a pull request, launching a workflow, releasing, deploying,
+installing, or starting a heavy job on the machine: `heavy-job run` or `hold`, or a run of tests or of a browser that the
+machine's own classifier calls heavy. The denial SHALL give the command that opens a mission. An order typed there SHALL NOT lift it: it is the
 source of a mission. Reading, messages, supervision commands, its registry, the queue and launches SHALL NOT be denied.
 
 #### Scenario: Each certain case
@@ -32,6 +33,12 @@ source of a mission. Reading, messages, supervision commands, its registry, the 
   `supervisor-lock integrate -- make merge`, `gh pr merge 7`, `gh api -X PUT …/pulls/7/merge`, `gh workflow run x.yml`,
   `gh release create v2`, `git push --tags` or the installer of the toolkit
 - **THEN** each call is denied, and the text names `mission open`
+
+#### Scenario: A heavy job of the root
+- **GIVEN** one local slot, and sessions of the project that wait for it
+- **WHEN** the root runs `heavy-job run -- npx playwright test`, `heavy-job hold -- x` or a complete suite without it
+- **THEN** each call is denied; `heavy-job status`, `log`, `jobs`, `memory` and `scan`, and `cloud-tests status`, `result`, `wait`
+  and `request`, pass and are not counted; one light test is counted as `suite`
 
 #### Scenario: A push without a branch
 - **WHEN** the root runs `git push` with the main branch checked out, and then with a work branch checked out
@@ -43,7 +50,7 @@ source of a mission. Reading, messages, supervision commands, its registry, the 
 - **THEN** each is denied by the built-in list
 
 #### Scenario: The root audits
-- **WHEN** the root runs `git fetch`, `git log`, `supervisor-lock sessions`, `gh run list`, `actions-launch --check`, reads
+- **WHEN** the root runs `git fetch`, `git log`, `supervisor-lock sessions`, `gh run list`, `actions-launch --dry-run`, reads
   a file, or writes its registry, its session's temporary folder, its memory or a folder of `root_write_dirs`
 - **THEN** nothing is denied
 
@@ -53,7 +60,7 @@ source of a mission. Reading, messages, supervision commands, its registry, the 
 - **THEN** the call is denied, and the same order is accepted as the source of a mission
 
 ### Requirement: H37 What is doubtful is counted, not denied
-An inline program, a program run from a file, a command that cannot be parsed, a commit, a push of another branch, a suite
+An inline program, a program run from a file, a command that cannot be parsed, a commit, a push of another branch, a light test
 and a copy to another machine SHALL pass in the root's session and be recorded with the time, the class, the first word and
 the sign that was seen, never the whole command. `supervisor-lock root-gate --report` SHALL print, by class, how many were
 counted and denied in a period. Which classes are denied later SHALL be decided with that report.
@@ -89,7 +96,7 @@ main branch SHALL be a certain case; on another branch, or a pull from its own u
 - **THEN** both pass and are counted as `script`, with the sign «push»
 
 #### Scenario: An installed command
-- **WHEN** the root runs the installed `actions-launch --check`, and then the same command without `--check`
+- **WHEN** the root runs the installed `actions-launch --dry-run`, and then the same command without `--dry-run`, with `--check` or not
 - **THEN** the first passes without being counted, and the second is a certain case
 
 #### Scenario: Behind a wrapper

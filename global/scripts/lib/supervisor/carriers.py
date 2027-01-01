@@ -33,6 +33,7 @@ COMMAND = '~/.claude/scripts/supervisor-lock'
 Carrier = namedtuple('Carrier', 'alive ended started transcript agent', defaults=(None, None))
 
 _ID = re.compile(r'[\w-]{1,128}')
+_OUTPUT = re.compile(r'written to: ([^\s"]+\.output)')
 
 
 # ------------------------------------------------------------------------------------------------------- the metadata
@@ -96,10 +97,12 @@ def _app_record(local):
 # ------------------------------------------------------------------------------------------------------- who makes a call
 
 def owns(session, key):
-    """The lock of the repository `key` that this work_role.Session holds, or None: the one that makes it the root."""
+    """The lock of the repository `key` that this work_role.Session holds, or None: the one that makes it the root. Who holds the
+    lock of a subproject is not the root, but the carrier of the mission of that scope, if it has one."""
     from . import lock as lock_mod
     ids = set(session.ids)
-    return next((lock for lock in session.locks if lock.get('session_id') in ids and lock_mod.base_key_of(lock) == key), None)
+    return next((lock for lock in session.locks if lock.get('session_id') in ids and lock_mod.base_key_of(lock) == key
+                 and lock.get('subproject') in (None, '', 'main')), None)
 
 
 def who(event, key, session=None):
@@ -307,13 +310,132 @@ def state(mission, now=None):
 
 def gone(mission, now=None, found=None):
     """True when the carrier will do no more: it ended, died with its process, or nothing proves it alive and it has been
-    silent for the minutes its kind of mission may go without progress. An unknown carrier never holds a mission for ever."""
+    silent for the minutes its kind of mission may go without progress. The silence of one that waits for its own work counts
+    from the end of that wait. An unknown carrier never holds a mission for ever."""
     from . import settings
     now = time.time() if now is None else now
     found = found or state(mission, now)
-    if found.alive is not None:
-        return not found.alive
     one = mission.get('carrier') or mission.get('pending') or {}
+    # a subagent that closed its turn comes back when what it left in the background ends; any other that ended does not
+    resting = found.alive is False and found.ended and found.agent is not None and _process(_cli_of(one.get('host')))[0] is not False
+    if found.alive is not None and not resting:
+        return not found.alive
+    waiting, moved = _waits(mission, found, _cli_of(one.get('host')) if found.agent else None, now)
+    if waiting:
+        return False
+    if resting and moved is None:
+        return True
     last = util.file_mtime(found.transcript) if found.transcript else None
     last = last or util.parse_ts(one.get('at')) or util.parse_ts((mission.get('progress') or {}).get('at')) or 0
-    return now - last >= settings.progress_min(mission.get('kind') or 'support', mission.get('repo')) * 60
+    return now - max(last, moved or 0) >= settings.progress_min(mission.get('kind') or 'support', mission.get('repo')) * 60
+
+
+# ------------------------------------------------------------------------------------------------------- is it waiting
+
+def _waits(mission, found, cli, now):
+    """(True, None) while the carrier waits for something that goes on; otherwise (False, the moment the last of its waits
+    ended, or None). What cannot be read about a wait goes on until the limit it declared, never longer."""
+    ends = []
+    try:
+        on, end = _declared(mission, now)
+        if on:
+            return True, None
+        ends.append(end)
+        if found.transcript:
+            cli = cli or os.path.basename(found.transcript)[:-len('.jsonl')]
+            for on, end in _own_work(found, cli, now):
+                if on:
+                    return True, None
+                ends.append(end)
+    except Exception as exc:        # pylint: disable=broad-except  # the silence of its transcript decides then
+        util.hook_log('hook-errors.log', f'waits of the carrier of {mission.get("id")} not read: {exc!r}')
+    return False, max(filter(None, ends), default=None)
+
+
+def _declared(mission, now):
+    """(on, end) of the wait recorded in the mission."""
+    from . import mission_progress, waits
+    wait = mission.get('wait')
+    until = util.parse_ts(wait.get('until')) if isinstance(wait, dict) else None
+    if not until:
+        return False, None
+    if mission_progress.waiting(mission, now):
+        return True, None
+    if now >= until:
+        return False, until
+    one = str(wait.get('id') or '')
+    unread = wait.get('kind') == 'cloud' and waits.cloud_run_state(one) is None \
+        or wait.get('kind') == 'job' and waits.detached_state(one, waits.snapshot())[0] == 'unknown'
+    return unread, None if unread else _ended_at(wait.get('kind'), one)
+
+
+def _ended_at(kind, one):
+    """When what was waited for ended, or None."""
+    from . import waits
+    if kind == 'job':
+        return util.file_mtime(os.path.join(waits.detached_root(), one, 'exit.json'))
+    for path in glob.iglob(os.path.join(glob.escape(waits.cloud_state_dir()), '*.json')) if kind == 'cloud' else ():
+        runs = (util.read_json(path) or {}).get('runs')
+        if isinstance(runs, dict) and isinstance(runs.get(one), dict):
+            return util.num(runs[one].get('finished'))
+    return None
+
+
+def _own_work(found, cli, now):
+    """(on, end) of each command the carrier launched and has no answer of, and of each subagent of its own."""
+    from . import stalls, waits
+    for path in glob.iglob(os.path.join(glob.escape(os.path.dirname(found.transcript)), 'agent-*.meta.json')) if found.agent else ():
+        meta = util.read_json(path)
+        if isinstance(meta, dict) and meta.get('parentAgentId') == found.agent and not meta.get('finished'):
+            last = util.file_mtime(path[:-len('.meta.json')] + '.jsonl') or 0
+            yield now - last <= WRITING_S, last
+    calls = _unanswered(found.transcript)
+    if not calls:
+        return
+    machine = stalls.Machine()
+    pid = machine.cli_pids.get(cli)
+    live = {command.strip(): one for one, command in waits.commands_under(machine.snap, pid)} if pid else {}
+    for command, start, output in calls:
+        if stalls.SERVICES.search(command):
+            continue                        # it stays up by design: nobody waits for it
+        wait, one = waits.parse_wait(command), live.get(command)
+        limit = start + wait['bound_s'] if wait and wait['bound_s'] is not None else None
+        if pid and one is None:
+            yield False, util.file_mtime(output) if output else start
+        elif one is not None and (wait is None or stalls.process_state(machine.snap.subtree(one), machine, now)
+                                  or stalls.target_state(wait, one, machine, now, machine.snap.cwd(one), command)):
+            yield True, None
+        else:
+            yield bool(limit and now < limit), limit or start
+
+
+def _unanswered(transcript):
+    """[(command, start, output file)] of the commands of a transcript that run, or went to the background and did not
+    notify their end."""
+    from . import human_turns, stalls, transcripts
+    answered, outputs, out, seen = set(), {}, [], 0
+    for line in human_turns.iter_lines_reverse(transcript):
+        seen += len(line)
+        if seen > stalls.LAUNCH_MAX_BYTES:
+            break
+        if b'"tool_use"' not in line and b'"tool_result"' not in line:
+            if b'<task-notification>' in line:
+                answered.update(one.decode() for one in stalls.NOTICE.findall(line))
+            continue
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        for item in transcripts.content_items(rec) if isinstance(rec, dict) else ():
+            if item.get('type') == 'tool_result':
+                one = item.get('tool_use_id')
+                if stalls.result_of(item)['background']:
+                    path = _OUTPUT.search(json.dumps(item.get('content'), ensure_ascii=False))
+                    outputs[one] = path.group(1) if path else None
+                else:
+                    answered.add(one)
+            elif item.get('type') == 'tool_use' and item.get('id') not in answered:
+                command, start = (item.get('input') or {}).get('command'), transcripts._line_ts(line)
+                if isinstance(command, str) and start:
+                    out.append((command.strip(), start, outputs.get(item['id'])))
+    return out

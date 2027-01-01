@@ -83,7 +83,7 @@ the change, or it does not prove the requirement.
 | A session in which he only asked something, and it was answered | It has no finish | H4, H14 |
 | A resume he approved, 40 minutes without a turn | Nobody notices | H27 |
 | «A session finished a turn», 253 turns without an act | Wakes each time | H25 |
-| The root edits, merges, pushes to the main branch, merges a pull request, launches a workflow or deploys | Allowed | H2 |
+| The root edits, merges, pushes to the main branch, merges a pull request, launches a workflow, deploys or starts a heavy job | Allowed | H2 |
 | The root deploys a project that declares no command of its own | Allowed | H2 |
 | A launch that another control refused | 11 in a week never started; a carrier recorded before the launch would be one that never existed | H42 |
 | A change with open tasks that nobody carries, while another one advances | No signal | H7 |
@@ -107,9 +107,9 @@ the change, or it does not prove the requirement.
 - Every present test of `closing`, `session_roles`, `usage_role`, `shell_writes` and `integration`.
 - `python3 global/scripts/cloud-tests status` and `python3 global/scripts/routines list` in the root with `deny`: their texts
   have `git push`, in their own tests and in a list of permissions, and they run none.
-- The installed `actions-launch --check`, and `git pull` from the branch's own upstream.
+- The installed `actions-launch --dry-run`, and `git pull` from the branch's own upstream.
 - A carrier that integrates in the main checkout, runs the installer or writes in its temporary folder.
-- Inline programs, commits, suites and work branches of the root: counted, never denied in this delivery.
+- Inline programs, commits, light tests and work branches of the root: counted, never denied in this delivery.
 
 ## Not proved by any test
 
