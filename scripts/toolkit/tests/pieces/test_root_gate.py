@@ -270,10 +270,11 @@ case "${1:-help}" in
 esac
 ''')
         self.file('lib.sh', 'send() { if true; then git push origin main; fi; }\n')
-        for args, cls in (('integrate x', 'merge'), ('join', 'merge'), ('out', 'push'), ('exec git push origin main', 'push')):
+        for args, cls in (('integrate x', 'merge'), ('join', 'merge'), ('out', 'push'), ('exec git push origin main', 'push'),
+                          ('exec vendor/bin/phpunit', 'heavy')):
             self.assertEqual(self.judge(f'{path} {args}')[:2], (DENY, cls), args)
             self.assertEqual(self.judge(f'bash {path} {args}')[:2], (DENY, cls), args)
-        for args in ('exec vendor/bin/phpunit', 'help', ''):
+        for args in ('exec vendor/bin/phpstan --version', 'help', ''):
             self.assertEqual(self.judge(f'{path} {args}')[:2], (COUNT, 'script'), args)
         self.assertEqual(self.judge(f'{path} "$WHAT"')[:2], (DENY, 'merge'))            # not known: any of them
         self.assertEqual(self.judge(f'bash {path} exec true; bash {path} out')[:2], (DENY, 'push'))
