@@ -227,6 +227,18 @@ class RunnerTests(Tree):
         self.assertLess(results[0], headers[1])
         self.assertLess(headers[1], results[1])
 
+    @unittest.skipIf(sys.version_info < (3, 12), 'unittest lists no durations')
+    def test_it_says_what_each_file_took_and_keeps_the_list_out_of_the_logs(self):
+        self.put('tests/test_slow.py', 'import time, unittest\nclass S(unittest.TestCase):\n'
+                                       '    def test_a(self): time.sleep(0.7)\n    def test_b(self): time.sleep(0.7)\n')
+        self.put('tests/test_quick.py', 'import unittest\nclass Q(unittest.TestCase):\n    def test_a(self): pass\n')
+        done = self.run_runner(timeout=60, shards_n=2)
+        text = done.stdout
+        self.assertEqual(done.returncode, 0, text)
+        self.assertIn('suite-shards: seconds per file (1 or more): slow 1\n', text)
+        self.assertRegex(text, r'suite-shards: processor: \d+s used of \d+s \(\d+ cores for \d+s\)')
+        self.assertNotIn('Slowest test durations', text)
+
     def test_skipped_tests_are_added_up_and_shown_on_the_last_line(self):
         self.put('tests/test_ok.py', PASSING)
         self.put('tests/test_skip.py', SKIPPING)

@@ -22,6 +22,8 @@ The runner (`run`):
     HOME and TMPDIR (a copy of the git configuration, the same user-site packages), so two shards never share state;
   - bounds every shard by --timeout: one that overstays is killed, with its whole process group, and reported by name;
   - waits for all of them (a failed shard stops nobody), then prints the shards' output one after another, complete;
+  - says how long the tests of each file took (`seconds per file`, the slowest first, in every shard's own clock) and how
+    much processor all of them used out of what the machine had: what to look at before changing the split;
   - counts the tests `discover` finds, in a process of its own, and fails when the shards ran another number (the
     guard that proves no test was lost);
   - ends with the lines run_step of scripts/cloud/full-suite.sh reads: `Ran <N> tests in <S>s` and, on failure,
@@ -36,6 +38,7 @@ import argparse
 import ast
 import os
 import re
+import resource
 import shutil
 import signal
 import site
@@ -53,6 +56,9 @@ VALID_MODULE = re.compile(r'^[_a-zA-Z][_a-zA-Z0-9]*$')
 RAN = re.compile(r'^Ran (\d+) tests? in ', re.M)
 RESULT = re.compile(r'^(?:FAILED|OK) \((.*)\)\s*$', re.M)
 COUNT_LINE = re.compile(r'^DISCOVER_COUNT (\d+)\s*$', re.M)
+# What `python3 -m unittest --durations 0` (Python 3.12 or later) adds before the result, and one of its lines.
+DURATIONS = re.compile(r'^Slowest test durations\n-{70}\n(.*?)^-{70}\n', re.M | re.S)
+DURATION = re.compile(r'^(\d+(?:\.\d+)?)s\s+\S+ \(([\w.]+)\)', re.M)
 COUNT_CODE = ('import sys, unittest\n'
               's = unittest.defaultTestLoader.discover(sys.argv[1], top_level_dir=sys.argv[2])\n'
               'print("DISCOVER_COUNT", s.countTestCases())\n')
@@ -210,6 +216,19 @@ def parse_log(text: str) -> tuple[int | None, int, int, int]:
     return (int(ran[-1]) if ran else None), counts['failures'], counts['errors'], counts['skipped']
 
 
+def take_durations(text: str, modules: dict[str, str]) -> tuple[str, dict[str, float]]:
+    """A shard's log without its list of durations, and the seconds the tests of each file took ({} without a list).
+    `modules`: {module: file}. The set-up of a class or of a module is in no test, so it is not counted here."""
+    seconds: dict[str, float] = {}
+    for block in DURATIONS.findall(text):
+        for value, test in DURATION.findall(block):
+            name = next((modules[m] for m in (test.rsplit('.', n)[0] for n in range(1, test.count('.') + 1))
+                         if m in modules), None)
+            if name:
+                seconds[name] = seconds.get(name, 0.0) + float(value)
+    return DURATIONS.sub('', text), seconds
+
+
 def run_jobs(jobs: list[Job], on_done) -> None:
     pending: list[Job] = []
     try:
@@ -227,6 +246,12 @@ def run_jobs(jobs: list[Job], on_done) -> None:
     finally:
         for job in pending:   # an interrupted run leaves no worker behind
             job._signal(signal.SIGKILL)
+
+
+def children_cpu() -> float:
+    """The processor seconds of the children waited for so far, with theirs."""
+    usage = resource.getrusage(resource.RUSAGE_CHILDREN)
+    return usage.ru_utime + usage.ru_stime
 
 
 def run(args, out=sys.stdout) -> int:
@@ -248,9 +273,11 @@ def _run(args, root: Path, plan, weights, work: Path, out) -> int:
     count = len(plan)
     top = args.top
     jobs: list[Job] = []
+    timed = ['--durations', '0'] if sys.version_info >= (3, 12) else []
+    modules_of = {module_name(name, top): name for files in plan for name in files}
     for index, files in enumerate(plan, 1):
         modules = [module_name(name, top) for name in files]
-        jobs.append(Job(f'shard {index}/{count}', [sys.executable, '-m', 'unittest', *modules],
+        jobs.append(Job(f'shard {index}/{count}', [sys.executable, '-m', 'unittest', *timed, *modules],
                         shard_env(work, index, not args.shared_home), work / f'shard-{index}.log', args.timeout, root))
         print(f'suite-shards: shard {index}/{count}: {len(files)} files, weight {sum(weights[f] for f in files)}',
               file=out, flush=True)
@@ -259,21 +286,23 @@ def _run(args, root: Path, plan, weights, work: Path, out) -> int:
         counter = Job('discover count', [sys.executable, '-c', COUNT_CODE, args.tests_dir, top],
                       shard_env(work, 0, not args.shared_home), work / 'count.log', COUNT_TIMEOUT_S, root)
         jobs.append(counter)
-    started = time.monotonic()
+    started, used = time.monotonic(), children_cpu()
 
     def done(job: Job) -> None:
         state = 'timed out' if job.timed_out else 'ok' if job.code == 0 else f'FAILED (exit {job.code})'
         print(f'suite-shards: {job.name} finished in {job.elapsed:.0f}s: {state}', file=out, flush=True)
 
     run_jobs(jobs, done)
-    wall = time.monotonic() - started
+    wall, used = time.monotonic() - started, children_cpu() - used
 
     ran_total = failures_total = errors_total = skipped_total = 0
     bad: list[str] = []
+    seconds: dict[str, float] = {}
     for job in jobs:
         if job is counter:
             continue
-        text = job.text()
+        text, took = take_durations(job.text(), modules_of)
+        seconds.update(took)
         print(f'=== {job.name}: {job.elapsed:.0f}s', file=out)
         out.write(text if text.endswith('\n') or not text else text + '\n')
         ran, failures, errors, skipped = parse_log(text)
@@ -288,6 +317,13 @@ def _run(args, root: Path, plan, weights, work: Path, out) -> int:
         failures_total += failures
         skipped_total += skipped
         errors_total += errors
+
+    if seconds:
+        slowest = sorted(seconds.items(), key=lambda item: (-item[1], item[0]))
+        shown = ', '.join(f'{Path(name).stem.removeprefix("test_")} {took:.0f}' for name, took in slowest if took >= 1)
+        print(f'suite-shards: seconds per file (1 or more): {shown or "none"}', file=out)
+    cores = os.cpu_count() or 1
+    print(f'suite-shards: processor: {used:.0f}s used of {cores * wall:.0f}s ({cores} cores for {wall:.0f}s)', file=out)
 
     expected = args.expect_tests
     if counter is not None:
