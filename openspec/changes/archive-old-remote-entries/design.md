@@ -7,13 +7,15 @@
 - **D3 — The records.** `app_records` leaves archived records out, so "not there" would read as "archived". For the entries that no open session names, two steps: the files whose bytes carry
   the id of the entry give the session; then every copy of that session, `*/*/<session>.json`, is read. One that is open or cannot be parsed blocks. Reading the bytes of 4 GB took 4 s.
 - **D4 — A day disconnected.** The list gives no time of disconnection, and the last event can be much earlier: connected sessions had none for 8.6 hours. So a small file,
-  `remote-entries.json` beside the kept list, keeps since when each entry has been seen disconnected; each list read without failure by the watchdog updates it (connected, or gone: out). A session
-  has one connection at a time, so the creation of a newer entry that is connected now proves the same for the one before it; it is why the older copies need not wait a day.
+  `remote-entries.json` beside the kept list, keeps since when each entry has been seen disconnected, and when it was last seen so; each list read without failure by a run with `--fix` updates it. A
+  connected one is out. One that is not in the list keeps its day for a day, because the list is the one of the account signed in and a machine may use several. A session has one
+  connection at a time, so the creation of a newer entry that is connected now proves the same for the one before it, unless the older one had events after it.
 - **D5 — What is true now.** The kept list may be five minutes old, and entries do connect again. Before the first archive the list is read again (`cloud_active(0)`).
 - **D6 — One at a time.** The file is locked from the look to the last request. 200, 204 and 409 mean archived; the row then leaves the kept list (`forget_cloud_session`). The log keeps the shape
   `ARCHIVED <word> <id> …` that `archived_cloud_ids` reads.
 - **D7 — What it costs.** An entry that stays is written down with the time and is not looked up again for a day; open sessions are settled with the records already in memory. On the machine measured, ten
-  entries always stay, so without this the 4 GB would be read every ten minutes.
+  entries always stay, so without this the 4 GB would be read every ten minutes. The field is found with a plain search of the bytes: 4 s for 28,896 files, where a pattern took 37 s. One look
+  reads every file whatever it looks for, so when one entry is due all of them are looked up.
 - **D8 — Off is 0.** `_positive` would turn 0 into the default; it is read as `skill_quiet_min` is.
 
 ## Alternatives left out

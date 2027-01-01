@@ -52,9 +52,9 @@ account folder, is archived. The records of the session SHALL be found by the id
 - **THEN** it stays, and the line says that a record cannot be read
 
 ### Requirement: RE3 — A day disconnected is proven, not guessed
-Only the value `disconnected` of `connection_status` SHALL count as disconnected. An entry SHALL count as disconnected for `remote_archive_after_h` when every list read in that time
-shows it so, or when a newer entry of its session, connected now, was created that long ago. The time of its last event SHALL NOT be a proof: a connected session that
-nobody uses has none for hours.
+Only the value `disconnected` of `connection_status` SHALL count as disconnected. An entry SHALL count as disconnected for `remote_archive_after_h` when every list with it that the
+runs with `--fix` read in that time shows it so, no more than a day apart, or when a newer entry of its session, connected now, was created that long ago and after its
+last event. The time of its last event alone SHALL NOT be a proof: a connected session that nobody uses has none for hours.
 
 #### Scenario: An idle session has just been disconnected
 - **GIVEN** an entry whose last event is two days old, seen connected an hour ago and disconnected now, of an archived session
@@ -70,6 +70,21 @@ nobody uses has none for hours.
 - **GIVEN** the same entry, and one list of that day that could not be read
 - **WHEN** `titles --fix` runs
 - **THEN** it is archived: a failed list says nothing either way
+
+#### Scenario: Another account in between
+- **GIVEN** the same entry, and eight hours of that day in which the list was the one of another account
+- **WHEN** `titles --fix` runs with the first account again
+- **THEN** it is archived: what was seen is kept for a day
+
+#### Scenario: The clock goes back, or nobody looks for more than a day
+- **GIVEN** the same entry, and a last look more than a day ago or in the future
+- **WHEN** `titles --fix` runs
+- **THEN** it stays and its day starts again
+
+#### Scenario: Both entries were alive at once
+- **GIVEN** an older entry whose last event is later than the creation of the newer one, not yet seen disconnected for a day
+- **WHEN** `titles --fix` runs
+- **THEN** it stays
 
 #### Scenario: A list kept by the version before
 - **GIVEN** a kept list whose rows do not say whether they are connected
@@ -109,6 +124,16 @@ archive of that entry. Two runs at once SHALL send it once. Each one SHALL leave
 - **WHEN** `titles --fix` runs
 - **THEN** nothing is archived
 
+#### Scenario: A list kept with a clock that was ahead
+- **GIVEN** a kept list dated in the future, and a service where the entry is connected again
+- **WHEN** `titles --fix` runs
+- **THEN** the list is read from the service and nothing is archived
+
+#### Scenario: Somebody brings it back
+- **GIVEN** an entry that was archived here and is in the list again, disconnected for more than a day
+- **WHEN** `titles --fix` runs
+- **THEN** it stays, and the line says so
+
 #### Scenario: Two runs in a row
 - **GIVEN** an entry that meets RE1
 - **WHEN** `titles --fix` runs twice
@@ -134,8 +159,8 @@ three refusals in a row of the same entry `titles` SHALL say it, and the watchdo
 - **THEN** the fourth one archives it
 
 ### Requirement: RE7 — Cheap, and it can be turned off
-The records of archived sessions SHALL be looked up only for an entry that is old enough and that no open session names, and an entry that stays SHALL not be looked up again by the
-watchdog for a day. `remote_archive_after_h: 0` SHALL turn all of it off. Only the run over every session with Remote Control included SHALL archive.
+The records of archived sessions SHALL be looked up only for an entry that is old enough and that no open session names. An entry that stays, that the service skips, or that it has
+refused three times SHALL not be taken up again by the watchdog for a day. A folder or a file that cannot be used SHALL be one line, never a failure of `titles`. `remote_archive_after_h: 0` SHALL turn all of it off. Only the run over every session with Remote Control included SHALL archive.
 
 #### Scenario: The watchdog runs twice in ten minutes
 - **GIVEN** an entry that no record names, and a watchdog that has just looked

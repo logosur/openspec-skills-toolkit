@@ -1,6 +1,8 @@
 # GAPS — archive-old-remote-entries
 
-Independent review of 2027-01-01, by somebody who did not write the spec: 11 findings, two of them blocking. All settled; 0 pending.
+Two independent reviews of 2027-01-01, by somebody who did not write it: the spec (G1 to G11, two blocking) and the code (G12 to G17, one blocking). All settled.
+
+Gaps pending (mejora + apply): 0
 
 | ID | Severity | Finding | Settled in |
 |----|----------|---------|------------|
@@ -15,3 +17,9 @@ Independent review of 2027-01-01, by somebody who did not write the spec: 11 fin
 | G9 | minor | After installing, the dry run could say nothing | RE3, last scenario |
 | G10 | minor | `_positive` turns 0 into 24; a missing date reads as very old; the field had no name | D8, RE3, task 1.2 |
 | G11 | minor | An entry of two sessions; `titles --json --fix` | RE2, RE4, RE7 |
+| G12 | blocking | After the clock goes back, `cloud_active(0)` gave the kept list, so an entry that was connected again could be archived | `cloud.fresh`; RE5, its scenario |
+| G13 | important | The creation of the newer entry was a proof even when the older one had events after it | RE3, `verdicts` |
+| G14 | important | An entry of an archived session that the service refuses made the files be read at every run | RE7, one mark of rest for the three cases |
+| G15 | important | A folder that cannot be written made `titles` fail | RE7, `listed` and `sweep` |
+| G16 | important | A list of another account erased what was seen, so with several accounts nothing was ever a day old | RE3, D4 |
+| G17 | minor | One that somebody brings back was archived again; an old date counted after a week without looking | RE5 and RE3, their scenarios |

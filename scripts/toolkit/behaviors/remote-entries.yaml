@@ -1,0 +1,47 @@
+# The old entries of Remote Control leave the list of sessions when they are proven old, and only then. See README.md here.
+contract: remote-entries
+summary: An entry of Remote Control that is proven old is archived by itself, and one that is not proven stays and says why.
+paths:
+- global/scripts/lib/supervisor/remote_entries.py
+behaviors:
+- id: SV-REMOTE-OLDER
+  statement: An entry with the suffix of a previous connection is archived only when the same open session is connected through a newer one.
+  since: 174a0f33 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_remote_entries.py::VerdictTest::test_an_older_entry_of_a_connected_session
+- id: SV-REMOTE-CLOSED
+  statement: The entry of a closed session is archived only when every record of that session, in every account folder, is archived.
+  since: 174a0f33 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_remote_entries.py::VerdictTest::test_the_entry_of_an_archived_session
+  - scripts/toolkit/tests/pieces/test_remote_entries.py::OwnersTest::test_the_state_of_a_session_over_its_copies
+- id: SV-REMOTE-DAY
+  statement: The time without connection is proven by what was seen or by a newer connection, never by the last event.
+  since: 174a0f33 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_remote_entries.py::VerdictTest::test_the_day_of_an_older_entry_is_proven_by_the_creation_of_the_newer_one_or_by_what_was_seen
+  - scripts/toolkit/tests/pieces/test_remote_entries.py::RunTest::test_connected_in_between_starts_the_day_again
+  - scripts/toolkit/tests/pieces/test_remote_entries.py::RunTest::test_a_list_that_fails_or_of_another_account_in_between_changes_nothing
+- id: SV-REMOTE-NOW
+  statement: The list is read again before the first archive, and an entry that has connected in between stays.
+  since: 174a0f33 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_remote_entries.py::RunTest::test_it_looks_at_the_service_again_before_archiving
+  - scripts/toolkit/tests/pieces/test_remote_entries.py::RunTest::test_a_list_kept_with_a_clock_that_was_ahead_is_read_again_too
+- id: SV-REMOTE-REFUSED
+  statement: A refusal of the service stops neither the other entries nor the next try, and after three it is said.
+  since: 174a0f33 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_remote_entries.py::RunTest::test_two_entries_and_a_service_that_refuses_the_first
+  - scripts/toolkit/tests/pieces/test_remote_entries.py::RunTest::test_after_three_refusals_it_says_so_and_the_watchdog_tries_once_a_day
+- id: SV-REMOTE-BACK
+  statement: An entry that was archived by itself and that somebody brings back is not archived again.
+  since: 174a0f33 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_remote_entries.py::RunTest::test_one_he_brings_back_is_not_archived_again
+- id: SV-REMOTE-CHEAP
+  statement: The watchdog looks up again the session of an entry that stays, or that the service refuses, once a day at most.
+  since: 174a0f33 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_remote_entries.py::RunTest::test_one_that_stays_is_looked_up_once_a_day_by_the_watchdog
+  - scripts/toolkit/tests/pieces/test_remote_entries.py::RunTest::test_one_of_a_closed_session_that_the_service_refuses_is_not_looked_up_every_time
