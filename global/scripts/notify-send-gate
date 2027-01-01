@@ -59,6 +59,8 @@ def taken(argv) -> bool:
 
 
 def main(argv):
+    import notice_client
+    os.environ.update(notice_client.desktop_env())      # a trial does not reach the desktop by the program of the system either
     if taken(argv):
         return 0
     from notices.direct import real_notify_send

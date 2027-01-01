@@ -207,13 +207,15 @@ copied from the data. The words go to the commands that ask for them, where `{or
 and then VERSION is required too, so a yes never covers what joined after the explanation:
 the yes to an expensive resume needs both, and it refuses where the developer has not just written. An
 option without a command is done by the session as any order of the developer. If the matter is no longer open, or is not the
-version that was explained, `choose` says so, with what it says now, and runs nothing (exit 3). When nothing is left, the session archives itself if it can.
+version that was explained, `choose` says so, with what it says now, and runs nothing (exit 3). The session works with the permissions
+the app gives it, and asks the developer there for what needs one. When nothing is left it says so; it does not archive itself.
 
 - **Who answers for it:** the service, which records each session it opened (identifier, matters, states, time).
-- **When it ends:** when its matters are resolved, or `session_keep_h` (24) hours after it was opened.
-- **Who archives it:** itself; if it could not, the scheduled task of the app that already archives its own earlier runs
-  (`reanimar-supervisoras`) asks `notice sessions --finished`, archives those that are not running and says it with `notice sessions --archived ID`, as the
-  session does before archiving itself. Only the app can archive, and the service never writes in the files of the app: it
+- **When it ends:** when its matters are resolved and nobody has used it for 10 minutes, so it does not close on who is still
+  reading or writing in it; or `session_keep_h` (24) hours after its last use.
+- **Who archives it:** the scheduled task of the app that already archives its own earlier runs, every 15 minutes, without
+  asking; archiving itself would put a request for permission in front of the developer. That task
+  (`reanimar-supervisoras`) asks `notice sessions --finished`, archives those that are not running and says it with `notice sessions --archived ID`. Only the app can archive, and the service never writes in the files of the app: it
   reads there which sessions of `session_dir` are archived, and so finds the drafts that were sent. `notice doctor` names the ones left.
   The app keeps thousands of records, with a copy for each account: only the newest copy of each is looked at, only those of
   `session_dir` are read whole, and a press reads them only when it may open again a session it had already prepared.
@@ -256,6 +258,13 @@ because nobody is listening: the text ends with the command that does (`notice o
 A sender waits 5 s at most, all attempts included, and the way round the center never goes through the stand-in, which would
 ask the center again.
 
+**A rehearsal reaches no desktop.** A program with another home than the one of its user, with a store of its own or inside a
+test is a trial, and nothing it says is for the developer. `notice_client.desktop_env` gives the address of the real bus only
+to the machine at work, also when a timer started without it, and to a trial an address that does not exist: without one the
+libraries find the real bus alone. Every way out uses it: the client, the center, the way round without the service, the
+stand-in and `account-switch`. A trial that wants a bus of its own names it in `$NOTICES_BUS`. An older program that calls
+`/usr/bin/notify-send` by its path does not pass through here.
+
 ### D11. The stand-in
 
 `notify-send-gate` accepts the usual options. With `-A`, `-w`, `-p`, `-r` or an unknown option it runs the real one
@@ -270,8 +279,8 @@ goes to the real program too.
 
 | Sender | Key | Kind | Resolved by |
 |---|---|---|---|
-| watchdog, supervision stopped | `supervision:stopped:<lock>`, state = reason | informative until resolved while something will wake it; `hand` when nothing will: its process died and the revival is not held by memory, or it has been stopped for an hour or more (six, for the usage limit, whose window is of five) and no nudge of this pass went out. Informative is `low` here: only in the list | its next good pass; check `supervisor-lock watchdog --still stopped:<lock>` |
-| watchdog, no questions session | `supervision:no-questions:<lock>` | informative until resolved | its next good pass; check `--still no-questions:<lock>` |
+| watchdog, supervision stopped | `supervision:stopped:<lock>`, state = reason | informative until resolved while something will wake it; `hand` when nothing will: it waits for an answer of the developer, which no wake-up gives; its process died and the revival is not held by memory; or it has been stopped for an hour or more (six, for the usage limit, whose window is of five) and no nudge of this pass went out. Informative is `low` here: only in the list | its next good pass; check `supervisor-lock watchdog --still stopped:<lock>` |
+| watchdog, no questions session | `supervision:no-questions:<lock>` | informative until resolved, `low`: the supervisor opens that session, and its questions wait in `ask-queue` | its next good pass; check `--still no-questions:<lock>` |
 | watchdog, reports not seen | `supervision:reports`, state = turn | informative until resolved | no report left unseen |
 | turn ended without a watcher | `supervision:stopped:<lock>`, state `no-watcher` | informative until resolved, `low`; `hand` from the watchdog, as any other stop, if nothing wakes it | check `--still stopped:<lock>`. Its last beat is recent, and the app still writes for a moment after the turn: neither is a sign of life (60 s). In a stop found by the watchdog, quiet for long, anything written is |
 | resumes waiting | `resume:<project>`, state = times it has grown and which sessions it had then. A new batch of the same sessions, when the one before ended without an answer of his, goes on with its state: what he closed stays closed (D3) | `resume:<batch>`, with options; both the yes and the refusal are options with a command that names the sessions it shows, never "all". `low` in a paused project, and when all it would bring back is the session that writes the reports and its questions session already asks | the batch closes or is answered; check `resume-approval still <batch>`. One that leaves rewrites it quietly; one that ran and stopped again since it was asked about counts as a new one |

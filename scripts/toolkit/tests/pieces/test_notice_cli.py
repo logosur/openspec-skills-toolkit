@@ -246,9 +246,9 @@ class Sessions(Base):
         self.notice('post', 'd', 'T', 'x', '--needs', 'hand:x')
         self.folder = os.path.join(self.state, 'explanations')
         now = time.time()
-        self.record([{'id': 'one', 'matters': [['d', '', 'normal']], 'opened_at': now},
+        self.record([{'id': 'one', 'matters': [['d', '', 'normal']], 'opened_at': now - 900},
                      {'id': 'old', 'matters': [['d', '', 'normal']], 'opened_at': now - 25 * 3600},
-                     {'id': 'done', 'matters': [['gone', '', 'normal']], 'opened_at': now}])
+                     {'id': 'done', 'matters': [['gone', '', 'normal']], 'opened_at': now - 900}])
         os.makedirs(os.path.join(self.tmp, 'app'))
         for name, cli, cwd, age, archived in (('a', 'old', self.folder, 25, False), ('b', 'draft', self.folder, 30, False),
                                               ('c', 'fresh-draft', self.folder, 1, False), ('d', 'work', '/some/project', 90, False),

@@ -122,7 +122,7 @@ A desktop keeps every notice until somebody closes it, true or not. With the mod
   asked right before showing it and every five minutes while it is on screen.
 - **Nobody at the computer, nothing on screen.** After three minutes without keyboard or mouse it holds everything, and on the
   return it shows only what still holds.
-- **Closing means seen.** It is never an answer: the same situation stays quiet for a day, and a worse one comes back.
+- **Closing means seen.** It is never an answer: the same situation stays quiet until something in it changes, and a worse one comes back.
 - **A press explains.** On a decision it prepares the text with one short model call without tools, and opens that
   conversation in the Claude app: what happens, what can be chosen and what each choice causes. If the sender gives no options,
   they are to put it right there or to leave it. Nothing is spent until the press.

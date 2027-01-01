@@ -101,6 +101,11 @@ Independent reviewer, read-only, who did not write the change; the author confir
 | G-82 | medium | A script that told a trouble could not say that it was over | `notify-send-gate`, `routines notify` | HYDRATED | D11, D12; `test_notice_client.StandIn`, `test_routines` |
 | G-83 | medium | After an audit that froze nobody told the differences | `audit_and_tell` | HYDRATED | D12, a second look; `test_notice_senders.SwitchNotice` |
 | G-84 | low | A batch told by the earlier version had no matter in the list | `sync` | HYDRATED | D12; `test_notice_senders.Resumes` |
+| G-85 | high | A rehearsal of another session put a false notice on the real desktop | `notice_client`, `notify-send-gate`, `account-switch` | HYDRATED | D10; `test_no_desktop.RehearsalTests` |
+| G-86 | high | A supervision told by the earlier version never entered the list, so it was never shown again | `alert_due` | HYDRATED | D12; `test_notice_senders.Supervision` |
+| G-87 | medium | One that waited for an answer spent its first hour only in the list | `what_was_tried` | HYDRATED | D12; `test_notice_senders.Supervision` |
+| G-88 | medium | The temporary session was told to archive itself, and the app asked for permission | `explain.RULES`, `listing` | HYDRATED | D8, the scheduled task, after 10 quiet minutes; `test_notice_explain.Session` |
+| G-89 | low | A project without questions session took the screen with nothing to decide | `cmd_watchdog` | HYDRATED | D12, `low`; `test_notice_senders` |
 
 ## Confirmation
 
@@ -113,7 +118,7 @@ correction and a test; those tests stay in the suite. In a second reading, the s
 G-45, G-46 and G-48 to G-51 and G-53; G-47 came from the self-test of the supervision, and G-52 from reading the code of G-46.
 A third reading, only of those corrections, found G-54 to G-58. A fourth one, of the union with the wakes of an account switch,
 found G-59 to G-62, and the reading of those corrections G-63 to G-65. The cloud suite found G-66, and three more readings G-67
-to G-74 and G-76. G-75 came from the trial on the real desktop, and G-77 to G-84 from
+to G-74 and G-76. G-75 came from the trial on the real desktop, and G-77 to G-89 from
 comparing what is installed with the order of the developer.
 
 ## Pending count
@@ -121,7 +126,7 @@ comparing what is installed with the order of the developer.
 | Count | N |
 |---|---|
 | Pending (FACT / PENDING) | 0 |
-| HYDRATED | 84 |
+| HYDRATED | 89 |
 | Non-blocking | 0 |
 
 Gaps pending (mejora + apply): 0

@@ -48,6 +48,7 @@ import time
 ENTRY = os.path.realpath(__file__)
 sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
 
+import notice_client  # noqa: E402
 from notices import commands, direct, explain, policy, settings  # noqa: E402
 from notices.store import SEVERITIES, Store, clean, is_decision  # noqa: E402
 
@@ -328,6 +329,7 @@ def seconds(text):
 
 def main(argv=None):
     args = parser().parse_args(argv)
+    os.environ.update(notice_client.desktop_env())      # before anything looks for the desktop
     return globals()['cmd_' + args.cmd](args, Store())
 
 

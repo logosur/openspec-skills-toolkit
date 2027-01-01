@@ -146,6 +146,30 @@ class Supervision(Store, memory_tests.MemoryGateTest):
         self.watchdog()
         self.assertNotIn(self.stopped, self.matters())
 
+    def asking(self, minutes):
+        """The supervisor has waited this long for an answer of the developer."""
+        old = time.time() - minutes * 60
+        stamp = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(old))
+        transcript = self.live_transcript()
+        with open(transcript, 'w') as fh:
+            fh.write(json.dumps({'type': 'assistant', 'timestamp': stamp, 'message': {'role': 'assistant', 'content': [
+                {'type': 'tool_use', 'id': 't1', 'name': 'AskUserQuestion', 'input': {}}]}}) + '\n')
+        os.utime(transcript, (old, old))
+        self.lock(heartbeat=time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(old)))
+
+    def test_one_that_waits_for_his_answer_asks_for_him_at_once(self):
+        self.asking(50)
+        self.watchdog()
+        item = self.matters()[self.stopped]
+        self.assertEqual((item['state'], item['severity'], item['needs'].split(':')[0]), ('human', 'high', 'hand'))
+
+    def test_a_stop_told_before_there_was_a_list_enters_it(self):
+        self.asking(300)
+        self.lock(alerted_at=time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(time.time() - 9000)), alert_kind='STALE', alert_reason='human')
+        self.watchdog()
+        self.assertEqual(self.matters()[self.stopped]['severity'], 'high')
+        self.assertTrue(self.lock()['alert_needs'])
+
     def test_held_by_memory_it_informs_and_becomes_a_decision_when_nothing_holds_it(self):
         self.lock(heartbeat='2020-01-01T00:00:00+00:00')
         self.set_verdict('WAIT', some=2)
@@ -156,6 +180,14 @@ class Supervision(Store, memory_tests.MemoryGateTest):
         os.unlink(os.path.join(self.home, '.claude', 'supervisor', memory_gate.HOLD_FILE))
         self.watchdog()
         self.assertTrue(self.matters()[self.stopped]['needs'].startswith('hand:'))
+
+    def test_one_without_questions_session_is_only_in_the_list(self):
+        self.live_transcript()
+        self.lock(mailbox='', started='2020-01-01T00:00:00+00:00', heartbeat=time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime()))
+        self.watchdog()
+        item = self.matters()[f'supervision:no-questions:{self.key}']
+        self.assertEqual((item['needs'], item['severity']), ('', 'low'), 'its supervisor opens it')
+        self.assertTrue(self.still('no-questions'))
 
     def test_a_lock_that_is_gone_or_paused_holds_nothing(self):
         self.lock(heartbeat='2020-01-01T00:00:00+00:00')

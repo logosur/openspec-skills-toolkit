@@ -406,8 +406,7 @@ def telling(wait):
 
 
 def desktop_env():
-    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")}
-    env.setdefault("DBUS_SESSION_BUS_ADDRESS", f"unix:path=/run/user/{os.getuid()}/bus")
+    env = notice_client.desktop_env({k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT")})
     env.setdefault("DISPLAY", ":0")
     env["PATH"] = CLI_PATH + ":" + env.get("PATH", "")
     return env

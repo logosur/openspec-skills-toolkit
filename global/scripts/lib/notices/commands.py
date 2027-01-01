@@ -10,6 +10,8 @@ import os
 import shutil
 import subprocess
 
+import notice_client
+
 CHECK_S, ACTION_S = 10, 120
 HOLDS, OVER, UNKNOWN = 'holds', 'over', 'unknown'
 ORDER = '{order}'       # in the command of an option: the words with which the developer chose it
@@ -60,6 +62,8 @@ def check(item, cfg) -> str:
 
 def session_env() -> dict:
     """The display variables of the user manager now: a service started before the desktop does not have them."""
+    if notice_client.rehearsal():
+        return {}
     code, out = run(['systemctl', '--user', 'show-environment'], 5)
     names = ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_CURRENT_DESKTOP',
              'XDG_SESSION_TYPE', 'XDG_DATA_DIRS', 'PATH')

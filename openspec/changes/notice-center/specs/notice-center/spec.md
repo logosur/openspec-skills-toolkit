@@ -200,13 +200,17 @@ Pressing a decision notice SHALL open one session in the desktop app that alread
 
 ### Requirement: The temporary session has an owner and an end
 The service SHALL record each session it opened with its matters and its time, and SHALL consider it finished when those
-matters are resolved or 24 hours after opening it. `notice sessions --finished` SHALL list the finished ones that are not
+matters are resolved and it has not been used for 10 minutes, or 24 hours after its last use. `notice sessions --finished` SHALL list the finished ones that are not
 archived, for the task of the app that archives. The session SHALL NOT count as work of a project nor be resumed by an
 account change or by the revival task.
 
 #### Scenario: Its matters are resolved
-- **WHEN** the last matter of a session is resolved
+- **WHEN** the last matter of a session is resolved and nobody uses it for 10 minutes
 - **THEN** the session is listed as finished until `notice sessions --archived` names it
+
+#### Scenario: Settled while it is being read
+- **WHEN** the last matter of a session is resolved and the developer has written in it in the last 10 minutes
+- **THEN** it is not listed as finished yet
 
 #### Scenario: Forgotten
 - **WHEN** 24 hours pass with its matters open
@@ -257,6 +261,11 @@ A command SHALL be stored only if script, subcommand and options are in the conf
 - **GIVEN** a service that holds its lock and has left a matter unprocessed for more than 20 seconds
 - **WHEN** a decision is posted
 - **THEN** it is delivered directly, and that notice is closed when the service processes again
+
+#### Scenario: A rehearsal
+- **GIVEN** a program with another home, with a store of its own or inside a test, started with or without the address of the real desktop
+- **WHEN** it notifies, by the center, the client without it or the stand-in
+- **THEN** nothing reaches the real desktop
 
 #### Scenario: Module not installed
 - **WHEN** a piece notifies in an installation without the module
@@ -312,6 +321,10 @@ Every piece of the toolkit that notifies SHALL do it through the client with a s
 - **GIVEN** an informative stop already notified
 - **WHEN** the revival is exhausted
 - **THEN** the watchdog posts it again as a decision
+
+#### Scenario: A supervision that waits for an answer
+- **WHEN** the watchdog finds it stopped in a question to the developer
+- **THEN** it is posted as a decision in that pass, also if an earlier version had told it and left nothing in the list
 
 #### Scenario: A batch of resumes is answered
 - **WHEN** the batch closes, wherever it was answered

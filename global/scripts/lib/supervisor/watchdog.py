@@ -143,6 +143,8 @@ def what_was_tried(kind, reason, age, pushed, held):
     """Why only a person can go on with this stop, or '' while something else may still wake it."""
     if kind == 'DEAD':
         return '' if held is not None else 'the scheduled revive task could not wake it'
+    if reason == 'human' and not pushed:
+        return 'it waits for an answer of the developer, and no automatic wake-up gives it'
     if pushed or age < (LIMIT_HAND_AFTER_S if reason == 'limit' else HAND_AFTER_S):
         return ''
     return 'the automatic wake-ups did not end the stop'
@@ -162,13 +164,14 @@ def alert_due(owner, kind, reason, realert_after, tried=''):
         return True
     if kind == 'STALE' and owner.get('alert_kind') == 'STALE' and owner.get('alert_reason') != reason:
         return True
-    if tried and owner.get('alert_needs') is False:     # a lock alerted by an older version does not say
+    if tried and not owner.get('alert_needs'):     # one alerted before there was a list does not say it, and is not in it
         return True
     return realert_after > 0 and util.age_seconds(owner.get('alerted_at')) > realert_after
 
 
 def warn_no_mailbox(flagged, every):
-    """Desktop alert for each lock in `flagged` (key, owner) that has none within the hour; clears the mark of the rest.
+    """A notice for each lock in `flagged` (key, owner) that has none within the hour; clears the mark of the rest. It only goes
+    in the list: the supervisor opens that session, and until then its questions wait in `ask-queue`.
 
     The mark is `nomailbox_alerted_at` in the lock, the only field this touches (re-read under the flock)."""
     flagged_keys = {key for key, _ in flagged}
@@ -182,7 +185,7 @@ def warn_no_mailbox(flagged, every):
                     f'presentarte la tanda final. Que abra «{settings.questions_title(project, subprojects.lock_label(owner))}» y la registre '
                     f'con `supervisor-lock beat --mailbox`.')
             if not providers.notify(f'Supervisión sin sesión de preguntas: {subprojects.lock_project_name(owner, key)}', text,
-                                    no_questions_key(key), until_resolved=True, check=_check('no-questions', key),
+                                    no_questions_key(key), severity='low', until_resolved=True, check=_check('no-questions', key),
                                     project=owner.get('checkout') or ''):
                 continue
             new_mark = util.now_iso()

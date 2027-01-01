@@ -18,8 +18,10 @@ from __future__ import annotations
 
 import json
 import os
+import pwd
 import shlex
 import subprocess
+import sys
 import time
 
 LIMIT_S = 5
@@ -27,8 +29,32 @@ STAND_IN = 'notify-send-gate'
 NOTICE = os.environ.get('NOTICE_BIN') or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'notice')
 
 
+NOWHERE = {'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/nonexistent/not-the-desktop-of-the-developer', 'DISPLAY': '', 'WAYLAND_DISPLAY': ''}
+
+
+def rehearsal() -> bool:
+    """Whether this is a trial and not the machine at work: another home than the one of this user, a store of its own or a
+    test. Nothing it says is for the developer."""
+    home, own = os.path.expanduser('~'), pwd.getpwuid(os.getuid()).pw_dir
+    store = os.path.expanduser(os.environ.get('NOTICES_HOME') or '~/.claude/state/notices')
+    return (os.path.realpath(home) != os.path.realpath(own)
+            or os.path.realpath(store) != os.path.realpath(os.path.join(own, '.claude', 'state', 'notices'))
+            or 'unittest' in sys.modules or 'PYTEST_CURRENT_TEST' in os.environ)
+
+
+def desktop_env(env=None) -> dict:
+    """`env` with the desktop it may reach. A timer may not have the address of the bus, so it is given. A trial reaches none,
+    also when it inherited the real one: without an address the libraries find it alone, so it gets one that does not exist.
+    A trial that wants a bus of its own names it in `$NOTICES_BUS`."""
+    env = dict(os.environ if env is None else env)
+    if rehearsal():
+        bus = env.get('NOTICES_BUS')
+        return {**env, **NOWHERE, **({'DBUS_SESSION_BUS_ADDRESS': bus} if bus else {})}
+    return {'DBUS_SESSION_BUS_ADDRESS': f'unix:path=/run/user/{os.getuid()}/bus', **env}
+
+
 def _run(argv, limit=None) -> bool:
-    env = {'DBUS_SESSION_BUS_ADDRESS': f'unix:path=/run/user/{os.getuid()}/bus', **os.environ}     # a timer may not have it
+    env = desktop_env()
     try:
         return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=limit or LIMIT_S, env=env).returncode == 0
     except (OSError, ValueError, subprocess.SubprocessError):
