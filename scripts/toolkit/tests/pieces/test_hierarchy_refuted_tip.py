@@ -181,6 +181,7 @@ class HeldTipTest(last.HeldTest):
                 self.assertFalse(self.case({'asked_ts': stamp}, ASK, waiting=ASK[0], status='waiting'))
                 self.case({'asked_ts': stamp}, ASK)
 
+    @unittest.skipIf(os.geteuid() == 0, 'root reads any file')
     def test_an_unreadable_one_counts_again_once_it_can_be_read(self):        # holds
         path = os.path.join(self.projects, 'demo', 'cli_local_work.jsonl')
         try:

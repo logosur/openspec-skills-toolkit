@@ -61,6 +61,7 @@ class HeldTest(archive.Archive):
             with self.subTest(name):
                 self.assertTrue(self.case(item, ASK, long, ('it', 'done'), age=DAY * 3, **more), self.seen)
 
+    @unittest.skipIf(os.geteuid() == 0, 'root reads any file')
     def test_an_unreadable_conversation_leaves_its_row_out_and_named_and_the_rest_go_on(self):
         """Nobody can tell that he is not writing in it, so it is not closed; the others are, and the watcher says so."""
         self.idle('local_over', archive.IDLE_LONG)
