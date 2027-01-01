@@ -87,7 +87,6 @@
       "install.sh",
       "scripts/toolkit/*.py",
       "scripts/toolkit/tests/**",
-      "global/modules/**",
       "global/settings/**",
       "global/systemd/**",
       "global/scripts/lib/toolkit_config.py",
@@ -124,9 +123,9 @@
         ]
       },
       {
-        "note": "the supervisor-lock package: its two test families and what names the script",
+        "note": "a module of the supervisor-lock package (the shared core): its two test families and what names the script",
         "paths": [
-          "global/scripts/lib/supervisor/**"
+          "global/scripts/lib/supervisor/*.py"
         ],
         "tests": [
           "scripts/toolkit/tests/pieces/test_supervisor_*.py",
@@ -134,6 +133,77 @@
         ],
         "as": [
           "global/scripts/supervisor-lock"
+        ]
+      },
+      {
+        "note": "the bounded background work of supervisor-lock: its tests, who else imports it and the tests that cross the package",
+        "paths": [
+          "global/scripts/lib/supervisor/bounded/**"
+        ],
+        "tests": [
+          "scripts/toolkit/tests/pieces/test_background_*.py",
+          "scripts/toolkit/tests/pieces/test_bounded_*.py",
+          "scripts/toolkit/tests/pieces/test_refute_written_ends.py",
+          "scripts/toolkit/tests/pieces/test_supervisor_fairness.py",
+          "scripts/toolkit/tests/pieces/test_supervisor_reviews.py",
+          "scripts/toolkit/tests/pieces/test_supervisor_lock.py",
+          "scripts/toolkit/tests/pieces/test_supervised_roles_e2e.py"
+        ],
+        "commands": [
+          "python3 scripts/cloud/contract-probes.py supervisor-lock"
+        ]
+      },
+      {
+        "note": "the inventory of supervisor-lock: its tests and the ones that cross the package",
+        "paths": [
+          "global/scripts/lib/supervisor/inventory/**"
+        ],
+        "tests": [
+          "scripts/toolkit/tests/pieces/test_inventory_*.py",
+          "scripts/toolkit/tests/pieces/test_supervisor_lock.py",
+          "scripts/toolkit/tests/pieces/test_supervised_roles_e2e.py"
+        ],
+        "commands": [
+          "python3 scripts/cloud/contract-probes.py supervisor-lock"
+        ]
+      },
+      {
+        "note": "the recovery of stopped sessions of supervisor-lock: its tests and the ones that cross the package",
+        "paths": [
+          "global/scripts/lib/supervisor/recovery/**"
+        ],
+        "tests": [
+          "scripts/toolkit/tests/pieces/test_recovery_*.py",
+          "scripts/toolkit/tests/pieces/test_inventory_line.py",
+          "scripts/toolkit/tests/pieces/test_supervisor_lock.py",
+          "scripts/toolkit/tests/pieces/test_supervised_roles_e2e.py"
+        ],
+        "commands": [
+          "python3 scripts/cloud/contract-probes.py supervisor-lock"
+        ]
+      },
+      {
+        "note": "a module manifest: the installer tests and the piece tests that read or install the modules",
+        "paths": [
+          "global/modules/**"
+        ],
+        "tests": [
+          "scripts/toolkit/tests/test_*.py",
+          "scripts/toolkit/tests/pieces/test_access_setup.py",
+          "scripts/toolkit/tests/pieces/test_account_switch_contract.py",
+          "scripts/toolkit/tests/pieces/test_ddev_name_guard.py",
+          "scripts/toolkit/tests/pieces/test_fallback_mode.py",
+          "scripts/toolkit/tests/pieces/test_heavy_job.py",
+          "scripts/toolkit/tests/pieces/test_heavy_job_refutation_static.py",
+          "scripts/toolkit/tests/pieces/test_no_actions_in_builds.py",
+          "scripts/toolkit/tests/pieces/test_recovery_hold.py",
+          "scripts/toolkit/tests/pieces/test_root_effects.py",
+          "scripts/toolkit/tests/pieces/test_root_gate.py",
+          "scripts/toolkit/tests/pieces/test_root_gate_refuted.py",
+          "scripts/toolkit/tests/pieces/test_root_gate_refuted_again.py",
+          "scripts/toolkit/tests/pieces/test_supervisor_reserve_text.py",
+          "scripts/toolkit/tests/pieces/test_supervisor_subprojects_s7.py",
+          "scripts/toolkit/tests/pieces/test_usage_watch.py"
         ]
       },
       {
@@ -307,7 +377,7 @@
       "scripts/cloud/suite-seconds.json",
       "scripts/toolkit/behaviors/**"
     ],
-    "max_tests": 60,
+    "max_tests": 150,
     "timeout_min": 30
   },
   "builds": {
