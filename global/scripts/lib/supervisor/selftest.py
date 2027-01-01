@@ -2665,7 +2665,10 @@ def cmd_self_test(args):
           list(settings.DEFAULTS['reload_globs']) == ['~/.claude/skills/*/SKILL.md', '~/.claude/skills/*/reference/*.md',
                                                      '~/.claude/rules/*.md', '~/.claude/scripts/supervisor-lock',
                                                      '~/.claude/scripts/lib/supervisor/*.py',
-                                                     '~/.claude/scripts/lib/supervisor/bounded/*.py'])
+                                                     '~/.claude/scripts/lib/supervisor/bounded/*.py',
+                                                     '~/.claude/scripts/lib/supervisor/inventory/*.py',
+                                                     '~/.claude/scripts/lib/supervisor/inventory/sources/*.py',
+                                                     '~/.claude/scripts/lib/supervisor/recovery/*.py'])
     for name in os.listdir(os.path.join(projects_t, transcripts.slug_of(repo))):
         if name.startswith('cli-pf'):
             os.remove(os.path.join(projects_t, transcripts.slug_of(repo), name))

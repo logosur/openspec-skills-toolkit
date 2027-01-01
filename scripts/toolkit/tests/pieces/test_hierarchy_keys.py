@@ -162,6 +162,21 @@ class ReloadTest(Base):
                 with self.subTest(key=key, where=where):
                     self.assertEqual(want - set(lists[key]), set())
 
+    def test_the_message_gate_looks_at_the_same_list(self):
+        """One key read by the lock and by the gate: each one's default is the shipped value, whole and in its order."""
+        shipped = json.loads((REPO_ROOT / 'global/config/supervision.json').read_text(encoding='utf-8'))
+        lock = 'import json; from supervisor import settings as s; print(json.dumps(s.DEFAULTS))'
+        gate = ('import importlib.machinery as m, json, sys; '
+                "print(json.dumps(m.SourceFileLoader('gate', sys.argv[1]).load_module().CONFIG))")
+        for where, code in (('lock', lock), ('gate', gate)):
+            r = subprocess.run([sys.executable, '-W', 'ignore', '-c', code, str(REPO_ROOT / 'global/hooks/cross-project-message-gate')],
+                               capture_output=True, text=True, check=True, timeout=30,
+                               env={**os.environ, 'HOME': self.home, 'PYTHONPATH': LIB, 'PYTHONDONTWRITEBYTECODE': '1',
+                                    'TOOLKIT_CONFIG_DIR': self.config})
+            for key in ('reload_globs', 'text_reload_globs'):
+                with self.subTest(where=where, key=key):
+                    self.assertEqual(json.loads(r.stdout)[key], shipped[key])
+
 
 if __name__ == '__main__':
     unittest.main()
