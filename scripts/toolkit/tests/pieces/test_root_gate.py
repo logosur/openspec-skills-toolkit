@@ -58,6 +58,31 @@ class GateBase(CarrierBase):
                 self.assertEqual(self.judge(command, **extra), root_gate.Verdict())
 
 
+class LaunchRecordTest(GateBase):
+    """H11, H42: each launch of one message is the launch of its mission."""
+
+    def agent(self, rec, call):
+        out = root_gate.gate(self.event('cli-sup', tool_name='Agent', tool_use_id=call, cwd=self.repo,
+                                        tool_input={'prompt': f'Do it.\nMission: {rec["id"]}'}))
+        return out and json.loads(out)['hookSpecificOutput']['permissionDecisionReason']
+
+    def pending(self, *recs):
+        return [(self.get(rec).get('pending') or {}).get('id') for rec in recs]
+
+    def test_two_of_one_message_when_one_has_no_worktree(self):
+        self.declare(root_executes='count')
+        first, second = self.mission(), self.mission(worktree=False)
+        self.assertEqual((self.agent(first, 'toolu_1'), self.agent(second, 'toolu_2')), ('', ''))
+        self.assertEqual(self.pending(first, second), ['toolu_1', 'toolu_2'])
+        self.assertEqual(self.log(), [('would-deny', 'launch')])          # the missing worktree is still told
+
+    def test_the_refused_one_is_not_recorded(self):
+        first, second = self.mission(), self.mission(worktree=False)
+        self.assertEqual(self.agent(first, 'toolu_1'), '')
+        self.assertIn('no dice en qué copia', self.agent(second, 'toolu_2'))
+        self.assertEqual(self.pending(first, second), ['toolu_1', None])
+
+
 class CertainTest(GateBase):
     """H2: what the root does not do."""
 

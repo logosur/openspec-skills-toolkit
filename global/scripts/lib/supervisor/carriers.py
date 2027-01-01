@@ -26,6 +26,7 @@ LINE = re.compile(r'^[ \t>*-]*Mission:[ \t]*([\w.-]+)[ \t.]*$', re.M | re.I)
 NO_MISSION = 'none'
 WRITING_S = 300             # a transcript written this recently, under its own process, is a carrier at work
 MAX_PARENTS = 12
+FIRST_LINES = 200
 COMMAND = '~/.claude/scripts/supervisor-lock'
 
 # alive: True, False, or None when nothing proves it either way (`gone` decides); ended: its last turn is closed (a session:
@@ -166,6 +167,39 @@ def promote(key, mission, seen=None, now=None):
         return mission
 
 
+def _first_message(session):
+    """The first message of a CLI session, or None when it cannot be read: for one that another opened, its brief."""
+    from . import human_turns, transcripts
+    path = transcripts.session_files(session, os.getcwd())[0]
+    try:
+        with open(path or '', 'rb') as fh:
+            for _ in range(FIRST_LINES):
+                line = fh.readline()
+                if not line:
+                    break
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict) and rec.get('type') in ('user', 'attachment') and not rec.get('isMeta'):
+                    text = human_turns.human_text(rec)
+                    if text:
+                        return text
+    except OSError:
+        pass
+    return None
+
+
+def unlinked(mission_id, session):
+    """Why a CLI session does not check a mission whose launch is not yet linked to anybody, or '': the one that the launch
+    started got the line of the mission in its first message."""
+    text = _first_message(session)
+    if text is None:
+        return ('nobody can know who carries it yet: its launch is not recorded as carrier and the first message of this '
+                'session cannot be read. The session that launched it signs it, or another whose first message can be read')
+    return 'whoever carries a mission does not sign it: another one checks it' if mission_id in named(text) else ''
+
+
 # ------------------------------------------------------------------------------------------------------- launching one
 
 def named(text):
@@ -183,9 +217,10 @@ def _needs_line(count):
             f'lectura: no cambia, integra ni despliega nada.')
 
 
-def launch(event, key, session=None, now=None):
+def launch(event, key, session=None, now=None, holds=True):
     """The text that denies a launch of a subagent, or None. With a mission it records the launch as pending, by the
-    identifier of this call, before it happens (H11)."""
+    identifier of this call, before it happens (H11). `holds`: a refusal stops the call; without it, a mission that lacks its
+    worktree goes ahead, and this is its launch like any other."""
     from . import missions
     given = event.get('tool_input')
     if event.get('tool_name') not in LAUNCHERS or not isinstance(given, dict):
@@ -211,12 +246,15 @@ def launch(event, key, session=None, now=None):
     if mission.get('state') != missions.OPEN:
         return (f'La misión {ids[0]} no está abierta ({mission.get("state")}): no se le da a nadie. Si de verdad queda '
                 f'trabajo, `{COMMAND} mission reopen {ids[0]}`, o abre otra.')
+    homeless = None
     if not mission.get('worktree') and mission.get('kind') != missions.ANSWER:
-        return (f'La misión {ids[0]} no dice en qué copia de trabajo se hace. Dilo antes de lanzarla: `{COMMAND} mission step '
-                f'{ids[0]} --worktree <ruta> --branch <rama> --brief <fichero>`.')
+        homeless = (f'La misión {ids[0]} no dice en qué copia de trabajo se hace. Dilo antes de lanzarla: `{COMMAND} mission step '
+                    f'{ids[0]} --worktree <ruta> --branch <rama> --brief <fichero>`.')
+        if holds:
+            return homeless
     if not event.get('tool_use_id'):
         util.hook_log('hook-errors.log', f'launch for {ids[0]} not recorded: the event names no tool_use_id')
-        return None
+        return homeless
     now = time.time() if now is None else now
     mission = promote(key, mission)
     left = gone(mission, now) if missions.carrier_of(mission) else None
@@ -228,7 +266,7 @@ def launch(event, key, session=None, now=None):
         if exc.code == missions.EXIT_STORE:
             raise
         return _taken(mission)
-    return None
+    return homeless
 
 
 def _taken(mission):

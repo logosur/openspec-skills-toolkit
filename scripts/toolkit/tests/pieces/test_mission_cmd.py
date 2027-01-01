@@ -401,6 +401,25 @@ class SignTest(CommandBase):
             self.sign(made, 'cli-w')
         self.assertEqual(self.get(made)['signed']['proofs']['agent'], 'agent-reviewer')
 
+    def test_a_launch_not_yet_linked_does_not_sign_and_another_does(self):
+        """H42: the session that a launch started is its carrier before the record links them."""
+        self.branch()
+        made = self.open('--worktree', self.tree, '--branch', 'feature/export')
+        made = missions.update(self.key, made['id'], lambda rec: missions.set_pending(rec, 'toolu_start', host='cli-sup'))
+        self.told(f'Export the invoices.\nMission: {made["id"]}\n')
+        self.told('Look at what was delivered.', carrier='cli-other')
+        with mock.patch.dict(os.environ, {'ASK_QUEUE_DIR': os.path.join(self.home, 'ask')}):
+            for agent in ('', 'agent-helper'):
+                self.seen(made, 'cli-w', agent)
+                self.assertIn('another one', self.sign(made, 'cli-w', code=3))
+            self.seen(made, 'cli-unknown')
+            self.assertIn('nobody can know', self.sign(made, 'cli-unknown', code=3))
+            self.assertNotIn('signed', self.get(made))
+            for session in ('cli-other', 'cli-sup'):
+                self.seen(made, session)
+                self.sign(made, session)
+                self.assertEqual(self.get(made)['signed']['proofs']['session'], session)
+
 
 class SetAsideTest(CommandBase):
     """H46: an order of the developer is never set aside in silence."""
@@ -719,6 +738,16 @@ class AuditTest(CommandBase):
         store = os.path.join(self.home, 'store')
         return sorted((os.path.join(top, name), os.path.getmtime(os.path.join(top, name)))
                       for top, _, names in os.walk(store) for name in names)
+
+    def test_a_replaced_owner_written_as_its_identifier(self):
+        """A lock may say who it was reclaimed from as the identifier alone."""
+        self.session('cli-sup', 'local_sup', self.repo, 'the root')
+        self.session('cli-old', 'local_old', self.repo, 'former supervisor')
+        self.write(os.path.join(self.home, 'store', 'locks'), f'{self.key}.json', json.dumps(
+            {'key': self.key, 'session_id': 'local_sup', 'checkout': self.repo,
+             'common_dir': os.path.join(self.repo, '.git'), 'reclaimed_from': 'local_old'}))
+        text = self.run_('audit', '--dir', self.repo)
+        self.assertTrue(any(line.startswith('REPLACED local_old') for line in text.splitlines()), text)
 
     def test_it_proposes_and_writes_nothing(self):
         self.branch()

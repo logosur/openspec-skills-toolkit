@@ -122,6 +122,11 @@ class RoleTest(Machine):
                          {'sup': ('root', None), 'q': ('questions', 'local_sup'), 'closer': ('closing', 'local_sup'),
                           'rep': ('reports', 'local_sup'), 'usage': ('usage', None)})
 
+    def test_the_one_replaced_written_as_its_identifier(self):
+        s = self.project()
+        self.lock(reclaimed_from='local_former')
+        self.assertEqual(self.roles(s, 'former')['former']['name'], 'replaced')
+
     def test_a_replaced_one_names_who_took_its_place(self):
         s = self.project()
         got = self.roles(s, 'former', 'q_old', 'rep_old')

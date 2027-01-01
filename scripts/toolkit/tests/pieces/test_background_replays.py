@@ -295,6 +295,30 @@ class ClockTest(ReplayBase):
         self.assertEqual(told, [25])
         self.assertIn('piped', listed)
 
+    def test_r1_18_past_its_review_it_ends_with_0_and_says_so(self):
+        def scenario(w):
+            work = w.command('slept', 'sleep 1800; echo finished fine', ['sleep', '1800']).run()
+
+            def script(minute):
+                if minute == 30:
+                    work.print('finished fine')
+                    work.end(notify=True, code=0)
+            w.run(46, script)
+            return w.told('supervisor', 'orden slept'), 'slept' in w.listing()
+        self.assertEqual(self.replay(scenario), ([25], False))
+
+    def test_r1_19_killed_inside_a_pipe_that_prints_part(self):
+        def scenario(w):
+            work = w.command('partial', 'echo saving the shots; node shots.js | tail -5', ['node', 'shots.js']).run()
+
+            def script(minute):
+                if minute == 30:
+                    work.print('saving the shots')
+                    work.end(notify=True, code=0)
+            w.run(31, script)
+            return w.told('supervisor', 'orden partial'), 'partial' in w.listing()
+        self.assertEqual(self.replay(scenario), ([25], True))
+
     def test_r1_7_waits_in_pieces(self):
         def scenario(w):
             helper, waiting = w.helper('shots', 'comparar las capturas'), []
@@ -796,6 +820,28 @@ class CaseTest(ReplayBase):
             if then:
                 then(minute)
         w.run(until, script)
+
+    def test_r7_10_a_dead_task_is_told_with_what_closes_it(self):
+        def scenario(w):
+            work = w.command('gone', 'node shots.js').run()
+            w.run(31, lambda m: m == 20 and killed(work))
+            return ' '.join(t for _, who, t in w.log if who == 'supervisor' and 'sin cerrar' in t)
+        text = self.replay(scenario)
+        self.assertIn('--exit not-needed --reason', text)
+        self.assertIn('--exit replaced --by', text)
+        self.assertNotIn('--decide relieved', text)
+        self.assertNotIn('Haz que cambie', text)
+
+    def test_r7_11_the_end_of_turn_does_not_ask_to_decide_a_dead_one(self):
+        def scenario(w):
+            work = w.command('gone', 'node shots.js').run()
+            w.run(200, lambda m: m == 160 and killed(work))
+            return ' '.join(t for m, who, t in w.log if who == 'supervisor' and m < 160), w.stop()
+        before, held = self.replay(scenario)
+        self.assertIn('--decide stopped', before, 'while it lives it is the way')
+        self.assertIn('--exit not-needed', held)
+        self.assertNotIn('--decide relieved', held)
+        self.assertNotIn('--decide stopped', held)
 
     def test_r7_1_killed_and_not_redone(self):
         def scenario(w):
