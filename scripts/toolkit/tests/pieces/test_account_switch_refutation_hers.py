@@ -56,8 +56,9 @@ class WhoHears(recent.Recent):
             lines = [' '.join(self.mod.supervisors_notice()) for _ in range(2)]
         return sum(sid(0) in str(n) for n in self.notes), sid(0) in lines[0]
 
-    def she_hears(self, owner, paused=False):
-        """The `CUT` lines of her watcher, twice; one of a paused project says nothing (`watch.hold_while_paused`)."""
+    def she_hears(self, owner, paused=False, lost=False):
+        """The `CUT` lines of her watcher, twice; one of a paused project says nothing (`watch.hold_while_paused`). A `lost` one could
+        not be written, so the watcher ended there (`watch.emit`)."""
         from supervisor import closable, interrupted, projects, providers
         if paused:
             return []
@@ -71,7 +72,10 @@ class WhoHears(recent.Recent):
         with mock.patch.object(providers, 'account_switch_module', lambda: self.mod):
             for _ in range(2):
                 cut = closable.closable_report(project, owner, kids={}, now=self.now)[3]
-                lines += interrupted.announce_cuts(owner['key'], interrupted.resumable_cuts(cut, self.now), self.now)
+                due = interrupted.lines_due(owner['key'], interrupted.resumable_cuts(cut, self.now), self.now)
+                if due and not lost:
+                    interrupted.note_given(owner['key'], due.values(), self.now)
+                lines += due
         return [line for line in lines if sid(0) in line]
 
     def heard(self, owner=None, paused=False):
@@ -122,29 +126,54 @@ class WhoHears(recent.Recent):
             self.unanswered()
         return owner
 
-    def test_the_line_of_another_reason_is_hers_too(self):
+    def use_again(self):
         os.environ['SUPERVISOR_USAGE'] = 'yes'
         self.addCleanup(os.environ.pop, 'SUPERVISOR_USAGE', None)
+
+    def test_the_switch_is_what_she_is_told_whatever_it_ends_in(self):
+        self.use_again()
         owner = self.cut_by_the_limit()
         self.assertEqual(0, self.look(50), 'her line is due')
-        self.assertEqual([f'CUT {sid(0)} limit'], self.she_hears(owner))
+        self.assertEqual([f'CUT {sid(0)} switch'], self.she_hears(owner))
         self.assertEqual([0, 0], [self.look(at) for at in (80, 24 * 60)])
 
-    def test_the_line_of_another_reason_that_does_not_come(self):
-        os.environ['SUPERVISOR_USAGE'] = 'yes'
-        self.addCleanup(os.environ.pop, 'SUPERVISOR_USAGE', None)
+    def test_the_line_of_one_that_ends_in_the_limit_does_not_come(self):
+        self.use_again()
         self.cut_by_the_limit()
         self.assertEqual([0, 0, 1, 1], [self.look(at) for at in (50, 60, 70, 80)])
 
-    def test_a_line_of_before_the_switch_says_nothing_of_it(self):
-        """It is not given again, so she hears nothing: he does, at once."""
-        os.environ['SUPERVISOR_USAGE'] = 'yes'
-        self.addCleanup(os.environ.pop, 'SUPERVISOR_USAGE', None)
-        owner = self.cut_by_the_limit()
-        self.clock(NOW - 60)
-        self.assertEqual([f'CUT {sid(0)} limit'], self.she_hears(owner))
-        self.assertEqual([1, 1], [self.look(at) for at in (50, 80)])
-        self.assertEqual([], self.she_hears(owner))
+    def test_a_line_of_the_limit_says_nothing_of_the_switch(self):
+        """Whenever she got it: before the switch, or after it and before the two notices failed."""
+        for minutes in (-1, 3):
+            with self.subTest(minutes):
+                self.again()
+                self.sends, self.trace = [], []
+                self.notes.clear()
+                shutil.rmtree(os.path.join(self.dirs['locks'], 'cuts'), ignore_errors=True)
+                self.use_again()
+                cwd = self.repo(self.cut())
+                self.say(cli(0), NOW - 280, limit=True)
+                owner = self.lock(cwd)
+                from supervisor import interrupted
+                self.clock(NOW + minutes * MIN)
+                interrupted.note_given('hers', [f'{sid(0)}@{NOW - 280}'], self.now)
+                with mock.patch.object(self, 'only_land', lambda s: None):
+                    self.unanswered()
+                self.assertEqual([0, 0, 1, 1], [self.look(at) for at in (50, 60, 70, 80)])
+                self.assertEqual([f'CUT {sid(0)} switch'], self.she_hears(owner))
+
+    def test_an_error_of_after_her_line_is_told_to_her(self):
+        """She wrote to it and the API refused: that is a new stop, and the line of the switch does not hide it."""
+        cwd = self.repo(self.cut())
+        owner = self.lock(cwd)
+        self.unanswered()
+        self.clock(NOW + 45 * MIN)
+        self.assertEqual([f'CUT {sid(0)} switch'], self.she_hears(owner))
+        self.write(0, [{'type': 'assistant', 'timestamp': iso(NOW + 50 * MIN), 'isApiErrorMessage': True, 'error': 'invalid_request',
+                        'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'bad'}]}}])
+        self.clock(NOW + 60 * MIN)
+        self.assertEqual([f'CUT {sid(0)} api'], self.she_hears(owner))
+        self.assertEqual(0, self.look(100))
 
     def hold(self, until):
         from supervisor import closable

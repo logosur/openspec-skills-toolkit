@@ -4717,17 +4717,17 @@ def cuts_to_tell(event):
 
 def look_at_hers(event):
     """Write in event["hers"] which of those sessions a supervisor knows of, or is about to: {id: {since, given, held, over}}. `given`:
-    a watcher gave a line of it out after the switch, which is the only thing that settles it. `held`: she has it parked
+    a watcher gave its line `CUT <id> switch`, which is the only thing that settles it. `held`: she has it parked
     (`supervisor-lock hold`), while that lasts and her lock lives; then the rest begins anew. Without them, one is about to hear
-    when the function that builds that line says so of a lock that is not paused, asleep or archived and that beat within the day;
-    `since` is when that was first seen, and it holds for HERS_WAIT. `over`: it did not come, and he is told; from then on only the
-    line, or a hold, counts."""
-    cuts, before, told, found = cuts_to_tell(event), event.get("hers") or {}, audit_told(event), {}
+    when the function that builds that line says so of a lock that is not paused, asleep or archived and that beat within the day, or
+    when that cannot be known now; `since` is when it was first seen given up, and that holds for HERS_WAIT. `over`: the line did not
+    come, and he is told; from then on only the line, or a hold, counts."""
+    cuts, before, told = cuts_to_tell(event), event.get("hers") or {}, audit_told(event)
     left = [c for c in cuts if not (before.get(c["id"]) or {}).get("given")]
     try:
         if SUPERVISOR_LIB not in sys.path:
             sys.path.insert(0, SUPERVISOR_LIB)
-        from supervisor import closable, interrupted, lock as lock_mod
+        from supervisor import closable, interrupted, lock as lock_mod, projects
         given = interrupted.given(left) if left else set()
     except Exception:      # without the supervision nobody else hears: he does
         given, left = set(), []
@@ -4735,23 +4735,29 @@ def look_at_hers(event):
     locks = [lock for lock in supervisor_locks() if beat_within(lock, lock_mod.STALE_LOCK_SUPERVISED_S)
              and not leave_alone(lock.get("session_id") or "", lock.get("checkout"))] if left else []
     parked = {sid for lock in locks for sid in closable.read_holds(str(lock.get("key")), now())}
-    for c in cuts:
-        seen = before.get(c["id"])
-        if c["id"] in given or (seen or {}).get("given"):
-            found[c["id"]] = {"since": (seen or {}).get("since") or now(), "given": True}
-        elif c["id"] in parked:
-            found[c["id"]] = {"since": event["at"], "held": True}
-        elif seen:
-            found[c["id"]] = dict(seen, over=True)
     left = [c for c in left if c["id"] not in given | parked and not (before.get(c["id"]) or {}).get("over")
             and not {f"unanswered:{c['id']}", f"found_late:{c['id']}"} & set(told)
             and now() - (before.get(c["id"]) or {}).get("since", now()) < HERS_WAIT]
+    due = set()
     for lock in locks if left else []:
         try:
             if not paused_project(lock.get("checkout")):
-                found.update({sid: before.get(sid) or {"since": now()} for sid in interrupted.hers_to_hear(lock, left, now())})
-        except Exception:
-            continue      # that project cannot be read now, so its watcher cannot either
+                due |= interrupted.hers_to_hear(lock, left, now())
+        except Exception as exc:
+            due = {c["id"] for c in left}
+            if isinstance(exc, projects.GitSilent):
+                break      # the next one would wait for it too
+    found = {}
+    for sid in (c["id"] for c in cuts):
+        seen = before.get(sid)
+        if sid in given or (seen or {}).get("given"):
+            found[sid] = {"since": (seen or {}).get("since") or now(), "given": True}
+        elif sid in parked:
+            found[sid] = {"since": event["at"], "held": True}
+        elif sid in due:
+            found[sid] = seen or {"since": now()}
+        elif seen:
+            found[sid] = dict(seen, over=True)
     event["hers"] = found
 
 

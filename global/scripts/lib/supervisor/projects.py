@@ -8,8 +8,18 @@ import sys
 from . import util
 
 
+GIT_WAIT_S = 5
+
+
+class GitSilent(Exception):
+    """git did not answer in time: what was asked is not known, which is not the same as «there is none»."""
+
+
 def git(args, cwd):
-    out = subprocess.run(['git', '-C', cwd, *args], capture_output=True, text=True)
+    try:
+        out = subprocess.run(['git', '-C', cwd, *args], capture_output=True, text=True, timeout=GIT_WAIT_S)
+    except subprocess.TimeoutExpired:
+        raise GitSilent(f'git {args[0]} did not answer in {GIT_WAIT_S} s in {cwd}') from None
     return out.stdout.strip() if out.returncode == 0 else None
 
 

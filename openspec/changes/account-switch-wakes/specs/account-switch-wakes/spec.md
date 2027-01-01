@@ -117,11 +117,13 @@ A session that was sent a notice and did not answer SHALL be sent a second one t
 after the switch and lives), and never a third. A send that the app refused is not a notice: it is tried again every ten minutes for the
 hour in which everybody is brought back. The app's answer says it, in the conversation of the sender; without one, the conversation of the
 recipient does, and when that cannot be read the send counts. The session is then named as not recovered in the audit and in the late notice, unless a supervisor hears of it (`CUT <id> switch`):
-then she decides and the owner is not told. Only the line counts: her watcher gave it out, or the function that builds it says that it
-will give it in its next pass, of a lock that beat within the day and is neither paused, asleep by order nor archived. Twenty minutes after that was first seen
-without the line, the owner is told once. Any line `CUT <id> …` given out after the switch counts, whatever its reason (the limit had
-stopped many of them before it); one given before the switch does not. A session that she has parked (`supervisor-lock hold`) is known
-to her while the hold lasts and her lock lives, and then the same rule begins anew. Nothing else decides whose a session is. The message
+then she decides and the owner is not told. Only that line counts: her watcher gave it out, or the function that builds it says that it
+will give it in its next pass, of a lock that beat within the day and is neither paused, asleep by order nor archived. Twenty minutes
+after the session was first seen given up without the line, the owner is told once; what cannot be known in a look does not end that
+time. The line says `switch` whatever the conversation ends in and whatever she was told of it before, once per switch; an error written
+after it is a new stop, with its own line. It is written down as given when it has been written and flushed. A session that she has
+parked (`supervisor-lock hold`) is known to her while the hold lasts and her lock lives, and then the same rule begins anew. Nothing
+else decides whose a session is. The message
 gate writes down each notice it lets go, and judges each send with the same rule as the list. `done` does not close the switch
 while a notice waits for its answer. A later cut by the limit counts anew.
 
@@ -154,9 +156,17 @@ while a notice waits for its answer. A later cut by the limit counts anew.
 - **THEN** the owner is told once, and she still hears when her watcher passes
 
 #### Scenario: The limit had stopped it before the switch
-- **GIVEN** a session whose last entry is the limit's refusal, so its line is `CUT <id> limit`
-- **THEN** that line, given out after the switch or due in the next pass, leaves it to her; one given before the switch does not, and the
-  owner is told at once, because it is not given again
+- **GIVEN** a session whose last entry is the limit's refusal, for which she was given `CUT <id> limit`, before or after the switch
+- **WHEN** its two notices fail
+- **THEN** she is given `CUT <id> switch`; without that line in twenty minutes, or without a supervisor that hears, the owner is told
+
+#### Scenario: The reader of the line is dead
+- **WHEN** the watcher cannot write its line
+- **THEN** the line is not written down as given, and the next watcher gives it again
+
+#### Scenario: git does not answer
+- **WHEN** git takes more than five seconds to say whose a folder is
+- **THEN** it is not known yet whether she will hear: the look ends there, and the rest of the notice of the switch goes on
 
 #### Scenario: She has parked it
 - **WHEN** her hold is valid and her lock is alive
