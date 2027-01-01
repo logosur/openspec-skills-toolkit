@@ -16,10 +16,11 @@ from . import memory, rules, sources
 MODES = ('off', 'shadow', 'on')
 PASS_BUDGET_S, SOURCE_BUDGET_S, THING_BUDGET_S = 20, 8, 2
 OLDEST_SHOWN = 3
+NAMED_TOGETHER = 10
 
 
 NUMBERS = ('gap_min', 'repeat_min', 'owner_after_min', 'owner_repeat_min', 'pass_budget_s', 'source_budget_s',
-           'thing_budget_s')
+           'thing_budget_s', 'together_min', 'together_window_min')
 
 
 def config():
@@ -195,13 +196,28 @@ def _shadow(data, now):
     data['would'] = data['would'][-memory.WOULD_KEPT:]
 
 
+def _day(at):
+    return time.strftime('%d-%m %H:%M', time.localtime(at))
+
+
 def _line(rows):
-    rows = sorted(rows, key=lambda r: r['alarm']['since'])
-    shown = '; '.join(f"{r['id']} {r['label']!r} ({r['alarm']['reason']} since "
-                      f"{time.strftime('%d-%m %H:%M', time.localtime(r['alarm']['since']))})"
-                      for r in rows[:OLDEST_SHOWN])
-    more = len(rows) - OLDEST_SHOWN
-    return f'{len(rows)} not advancing: {shown}' + (f'; and {more} more' if more > 0 else '')
+    """One entry for each alarm, the oldest first: the rows that stopped together are one."""
+    alarms, together = [], {}
+    for row in sorted(rows, key=lambda r: r['alarm']['since']):
+        if row.get('group'):
+            together.setdefault(row['kind'], []).append(row)
+        else:
+            since = row['alarm']['since']
+            alarms.append((since, f"{row['id']} {row['label']!r} ({row['alarm']['reason']} since {_day(since)})"))
+    for kind, members in together.items():
+        group = members[0]['group']
+        more = len(members) - NAMED_TOGETHER
+        alarms.append((group['since'], f"{len(members)} {kind}{'s' if len(members) > 1 else ''} of {group['of']} that "
+                       f"stopped together since {_day(group['since'])} (look for the common cause): "
+                       + ', '.join(r['id'] for r in members[:NAMED_TOGETHER]) + (f' and {more} more' if more > 0 else '')))
+    shown = '; '.join(text for _, text in sorted(alarms)[:OLDEST_SHOWN])
+    more = len(alarms) - OLDEST_SHOWN
+    return f'{len(alarms)} not advancing: {shown}' + (f'; and {more} more' if more > 0 else '')
 
 
 def _tell_owner(data, now):
