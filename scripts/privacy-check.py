@@ -241,9 +241,7 @@ def synthetic_uuid(value: str) -> bool:
 
 class Checker:
     def __init__(self, patterns, allow_entries, terms, quotes):
-        self.patterns = patterns
         self.allow_entries = allow_entries
-        self.terms = terms
         self.quotes = quotes
         # In report order: the generic patterns, then the private terms (number, None, term).
         self.rules = [(literals_of(p.regex), p, None) for p in patterns]
@@ -330,7 +328,10 @@ def read_blobs(root: Path, specs: list[str]) -> list[bytes | None]:
         header, pos = out[pos:end], end + 1
         if header.endswith((b' missing', b' ambiguous')):
             continue
-        _, kind, size = header.split()
+        fields = header.split()
+        if len(fields) != 3:
+            break  # an answer this does not know: `git show` takes over
+        _, kind, size = fields
         if kind == b'blob' and pos + int(size) < len(out):
             found[spec] = out[pos:pos + int(size)]
         pos += int(size) + 1
