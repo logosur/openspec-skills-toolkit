@@ -143,10 +143,10 @@ que el equipo se queda sin memoria.
   `~/.claude/scripts/cloud-tests request --suite <suite>` y se esperan con `cloud-tests wait <run>` en segundo plano.
   Las dos cosas son ligeras: `request` no se envuelve con `heavy-job`, tampoco cuando la suite acaba corriendo aquí.
 - **Si la nube la dejaría en cola y aquí hay hueco, la suite empieza aquí en el momento.** La nube corre hasta
-  `runners_max` (3) suites de cada proyecto a la vez, cada una en su sesión. Con `here` en la receta (la orden local de la suite; en `affected`, `true`), la misma petición mira esta
-  máquina: si `heavy-job` la admite ya, contesta `HERE` y corre en tu checkout; si no, `QUEUED` con el motivo
-  (`not_here=…`), y cada minuto se vuelven a mirar los dos sitios. Nadie elige el sitio a mano ni lanza una copia local:
-  se pide y se espera igual.
+  `runners_max` (3) suites de cada proyecto a la vez, cada una en su sesión. Con `here` en la receta (la orden local de la
+  suite; en `affected`, `true`), la misma petición mira esta máquina: si `heavy-job` la admite ya, contesta `HERE` y corre
+  en tu checkout; si no, `QUEUED` con el motivo (`not_here=…`), y cada minuto se vuelven a mirar los dos sitios. Nadie
+  elige el sitio a mano ni lanza una copia local: se pide y se espera igual.
   - Mientras corre aquí no se toca ese checkout: si se escribe en un fichero de su código, no hay resultado y la suite vuelve a
     la cola de la nube.
   - Un rojo de aquí se mira como cualquier otro, pero no se reutiliza: la siguiente petición va a la nube. Lo que exige un
