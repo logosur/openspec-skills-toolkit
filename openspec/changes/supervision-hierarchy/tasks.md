@@ -30,20 +30,20 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [ ] 1.5 `ask-queue decide` and `ask-queue page`: decisions with reason, undo and its cost, dear ones first, and the admitted items that are not due (I6, I7)
 - [ ] 1.6 In `ask-queue`, each read returns to `open` what was asked in a session that is gone, by `kinds.gone` (a double until 6.1): the five questions of a replaced session, an archived one, a live one, a state that cannot be read, a late answer (I16)
 ## 2. Missions — today
-- [ ] 2.1 `missions.py`: record, legal transitions, file lock, atomic write, one open mission for each change (H4, H13)
-- [ ] 2.2 `mission_progress.py`: fingerprint, recorded waits with an end, parts of the finish not proved (H6, H13)
-- [ ] 2.3 `mission_cmd.py`: `open`, `list`, `show`, `step`, `wait`, `done --remaining`, `close`, `reopen`, `park`, `audit`, over its own parser until 7.1 joins it (H4, H8, H13, H14, H22)
+- [x] 2.1 `missions.py`: record, legal transitions, file lock, atomic write, one open mission for each change, always by the base key; pending launch and carrier, search by session, worktree and launch; a change that raises writes nothing (H4, H13, H42)
+- [x] 2.2 `mission_progress.py`: fingerprint, recorded waits with an end, parts of the finish not proved, in the repository the record names (H6, H13)
+- [ ] 2.3 `mission_cmd.py`: `open`, `list`, `show`, `step`, `wait`, `done --remaining`, `close`, `reopen`, `park`, `audit`, over its own parser until 7.1 joins it; `--worktree`, `--branch` and `--brief`; a rest left to the root names an open mission, and a day put off twice says what was answered (H4, H8, H13, H14, H22)
 ## 3. The root does not execute — today
-- [ ] 3.1 `shell_writes`: says «could not read» instead of dropping the command; its present tests unchanged (H37)
-- [ ] 3.2 `root_gate.py`: the classes of D7, the built-in list, the count and its report; errors pass and are logged (H2, H24, H37, H38)
-- [ ] 3.3 `carriers.py`: the line `Mission:`, the record by the identifier of the call, the chain of parents, metadata that cannot be read (H11, H39)
+- [x] 3.1 `shell_writes`: says «could not read» instead of dropping the command, and reads the commands of a shell script; its present tests unchanged (H37, H43)
+- [ ] 3.2 `root_gate.py`: `judge` by caller with the classes of D7, shell files, installed commands by name, wrappers taken off and every way to move the main branch, the built-in list, the count and its report; `mode`, the only reader of `root_executes`, with the reserve mode; errors pass and are logged (H2, H24, H37, H38, H43)
+- [x] 3.3 `carriers.py`: the line `Mission:`, the record by the identifier of the call, the chain of parents; pending, promoted and expired launches, the metadata looked for before a second one; `state` and its three answers; metadata that cannot be read counts and does not deny (H11, H39, H42, H44)
 - [ ] 3.4 The call from `supervised-skills-gate` and `work_gate`: root, subagent with a mission and without; who may run each command; the mission in the role line of a brief (H2, H4, H11, H39, SR1, SR13, SR24)
-- [ ] 3.5 `integrate` from the worktree of an open mission (H9, `subproject-work`)
+- [ ] 3.5 `integrate` from the worktree of an open mission whose carrier, or its host, is the session; one function checked before the ownership of the lock and of the scope, and again after the wait (H9, `subproject-work`)
 - [ ] 3.6 Time of the hook with everything connected: under 10 ms more for each call at the 95th percentile, over 1 000 recorded events
 ## 4. Watching — today
 - [x] 4.1 **First of all.** In every phase the watcher of the root ends only with the events of guard, findings together, the same facts once (H25)
-- [ ] 4.2 `mission_watch.py`: findings, the two steps, what is left out, with a fixed clock (H7, H8, H16, H20)
-- [ ] 4.3 The end of a turn: the root held once for each set printed, his line after three ignored rounds, whoever ended can rest, the free line of the round; a broken store holds nothing (H7, H16, H17, H24)
+- [ ] 4.2 `mission_watch.py`: findings, one finding with the open changes without a mission, also while others work, callers that could not be read, the two steps with `carriers.state`, what is left out, with a fixed clock (H7, H8, H16, H20, H39, H42, H44)
+- [ ] 4.3 The end of a turn: the root held once for each set printed, his line after three ignored rounds with what the root failed to do, whoever ended can rest, the free line of the round; a broken store holds nothing (H7, H16, H17, H24)
 ## 5. Text — today
 - [ ] 5.1 `SKILL.md`, `raiz.md` and `cometido.md` (H23, I1)
 - [ ] 5.2 The other references without isolation nor permanence, and the six files deleted, in the commit that 7.7 joins (H15, H18, H23)
@@ -68,9 +68,9 @@ means that it waits for that branch to be merged. A file belongs to one track on
 
 ## 8. On the machine, by whoever installs
 - [ ] 8.1 The three trials of `cases/agent-scenarios.md`, one run each, read by somebody who did not write the text. Before installing
-- [ ] 8.2 The overlay cut down to the policy file; the rules of the machine in `design.md`, «Rules of the machine that contradict this»; the written authorization to archive what ended
+- [ ] 8.2 The overlay cut down to the policy file; the rules of the machine in `design.md`, «Rules of the machine that contradict this»; the written authorization to archive what ended. Before 8.4: a carrier that reads «only the supervisor deploys» refuses
 - [ ] 8.3 Install. Each awake root runs `mission audit` that day; asleep, paused and expensive ones untouched (H20, H22)
-- [ ] 8.4 `root_executes: deny` in the override of this toolkit's own project, and the denials read by somebody who did not write the control (H38)
-- [ ] 8.5 With the three conditions of D7, `deny` becomes the value shipped. Looked at on the third day and on the seventh; if one fails, the root of this project opens the mission that corrects it. H38 changes in the same commit (H38)
+- [ ] 8.4 Once 8.2 and 8.3 are done, one real merge was made by a subagent that carries a mission, and each case of the table of D7 passes over the installed files: `root_executes: deny` in the override of this toolkit's own project, and the denials read by somebody who did not write the control (H9, H13, H20, H38, H39, H42, H44)
+- [ ] 8.5 With the conditions of D7, the reserve mode seen reading as `count` in an episode among them, `deny` becomes the value shipped. Looked at on the third day and on the seventh; if one fails, the root of this project opens the mission that corrects it. H38 changes in the same commit (H38)
 - [ ] 8.6 Acceptance by somebody who did not write the code: a project with one session of each kind, its root forbidden to execute, a mission from its opening to its archive without the developer
 - [ ] 8.7 A week later, with the method of the audit, against its figures: interruptions (380 in two weeks) and how many were needless (33 % without one question that needed him); needed questions refused and never shown (expected none); idle turns (61 %), by hand; replaced or finished sessions open (7); projects where he had to push (5); new tokens a day of the carriers (1.1 to 1.9 million expected) against what the root stopped spending, which nobody has measured

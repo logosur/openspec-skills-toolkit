@@ -38,6 +38,9 @@ the author of the code does not prove 8.4 nor 8.6.
 | H9 The carrier takes its mission to the end | A feature from its brief to its deployment | 3.5 | pending |
 | H11 A mission does not wait for the developer to come back | Launches with the line, without it and with `none`; in and out of its worktree | 3.3, 3.4 | pending |
 | H39 The control knows who calls, the command does not | Events of a subagent, a nested one and one without metadata | 3.3, 3.4 | pending |
+| H42 A launch is a carrier only once it started | A launch refused by another hook, a first call before the promotion, two in a row, with a fixed clock | 2.1, 3.3, 4.2 | pending |
+| H43 A command is judged by what it runs | Shell files, installed commands, wrappers, `cloud-tests status`, `routines list`, every way to move a branch | 3.1, 3.2 | pending |
+| H44 Not knowing whether a carrier lives | Silent, another host process, and a moment ago, with a fixed clock | 3.3, 4.2 | pending |
 | H13 A mission ends by proof and hands over | `done` with each part missing, with a rest and with an excuse; a hand-over with questions, holds and sessions | 2.1, 2.2, 2.3, 7.2 | pending |
 | H14 The root closes and archives what ended | Each reason that stops archiving | 2.3, 6.3 | pending |
 | H15 A supervisor of a scope needs a mission | `acquire --subproject` with and without a mission | 5.2, 7.2 | pending |
@@ -82,6 +85,8 @@ the change, or it does not prove the requirement.
 | «A session finished a turn», 253 turns without an act | Wakes each time | H25 |
 | The root edits, merges, pushes to the main branch, merges a pull request, launches a workflow or deploys | Allowed | H2 |
 | The root deploys a project that declares no command of its own | Allowed | H2 |
+| A launch that another control refused | 11 in a week never started; a carrier recorded before the launch would be one that never existed | H42 |
+| A change with open tasks that nobody carries, while another one advances | No signal | H7 |
 | A command that `shell_writes` cannot read | Dropped in silence | H37 |
 | The carrier of a feature integrates it | Refused | H9 |
 | Ten «Confirmar» at the end of a cycle | Ordered by the text | I3, I7 |
@@ -100,6 +105,10 @@ the change, or it does not prove the requirement.
 - His yes for a hard limit he has just ordered, in the session where he is.
 - What has blocked real work for 24 hours, in a batch every 12 hours.
 - Every present test of `closing`, `session_roles`, `usage_role`, `shell_writes` and `integration`.
+- `python3 global/scripts/cloud-tests status` and `python3 global/scripts/routines list` in the root with `deny`: their texts
+  have `git push`, in their own tests and in a list of permissions, and they run none.
+- The installed `actions-launch --check`, and `git pull` from the branch's own upstream.
+- A carrier that integrates in the main checkout, runs the installer or writes in its temporary folder.
 - Inline programs, commits, suites and work branches of the root: counted, never denied in this delivery.
 
 ## Not proved by any test
