@@ -397,33 +397,23 @@ def speaks():
     return share.speaks()
 
 
-def claimed(tasks):
-    """The tasks that the limits ask their session about now, instead of this review (R16d): their ids and processes."""
-    found = [t for t in tasks or [] if t['view']['due']]
-    return {name for t in found for name in [t['id']] + [w for w, _ in t.get('waiters') or []]} \
-        | {f'{pid}:' for t in found for pid, _ in t['commands']}
-
-
-def unclaimed(tasks, names):
-    return [t for t in tasks if t['id'] not in names and t['id'].split(':')[0] + ':' not in names]
-
-
 def due_now(session, cwd, renew, now=None, machine=None):
     """(tasks, notice text of the due ones to tell now or ''). With `renew` a review is told once and again only after
-    another `task_review_min` minutes without a record; without it every due one is told."""
+    another `task_review_min` minutes without a record; without it every due one is told. While the limits are only
+    recorded, the account that they ask for goes beside this review and takes nothing out of it (R16)."""
     now = time.time() if now is None else now
     machine = machine or stalls.Machine()
     mine, long, _ = bounded('due_now', ([], '', False), session, cwd, renew, now, machine)
     if speaks():
         return mine, long
-    tasks, text = review_due(session, cwd, renew, now, machine, claimed(mine))
+    tasks, text = review_due(session, cwd, renew, now, machine)
     return tasks if tasks or not mine else mine, '\n\n'.join(filter(None, [text, long]))
 
 
-def review_due(session, cwd, renew, now, machine, names):
+def review_due(session, cwd, renew, now, machine):
     with State(session) as state:
         tasks = look(session, cwd, state, now, machine)
-        due = unclaimed([t for t in tasks or [] if t['rec'].get('due')], names)
+        due = [t for t in tasks or [] if t['rec'].get('due')]
         fresh = [t for t in due if now - (t['rec'].get('told') or 0) >= limit_s()]
         if not due or (renew and not fresh):
             return tasks, ''
@@ -488,19 +478,20 @@ def gate(payload, now=None):
         return ''
     machine = stalls.Machine(ask=dict)      # the machine queue is a slow process: a turn does not wait for it
     mine, long, owing = bounded('gate', ([], '', False), session, cwd, now, machine)
-    if long:
+    if long and (speaks() or not flying):
         return 'Antes de terminar el turno. ' + long
     if not flying:
         return ''
     with State(session) as state:
         tasks = (mine if speaks() else look(session, cwd, state, now, machine)) or []
-        due = [] if speaks() else unclaimed([t for t in tasks if t['rec'].get('due')], claimed(mine))
+        due = [] if speaks() else [t for t in tasks if t['rec'].get('due')]
         held = [t for t in due if (t['rec'].get('held') or 0) < settings.WAITS_STOP_BLOCKS_MAX]
         for t in held:
             t['rec'].update(held=(t['rec'].get('held') or 0) + 1, told=now)
-        if held:
-            return 'Antes de terminar el turno. ' + notice(session, due, now, machine)
-        if due or owing or not tasks or armed(session, now) or supervises(session):
+        if held or long:
+            return 'Antes de terminar el turno. ' + '\n\n'.join(filter(None, [
+                notice(session, due, now, machine) if held else '', long]))
+        if due or owing and speaks() or not tasks or armed(session, now) or supervises(session):
             return ''
         if (state.get('unarmed') or 0) >= settings.WAITS_STOP_BLOCKS_MAX:
             return ''

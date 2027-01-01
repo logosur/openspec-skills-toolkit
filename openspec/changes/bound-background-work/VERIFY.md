@@ -156,16 +156,42 @@ The older replays were written for a grace of 15 and a second look at 10. The am
 session at 15, 20, 35 and 50, and the supervisor at 30 and 45. A test nobody knows: 30, and 40 for its supervisor.
 
 The tests of the controls that existed (`test_supervisor_reviews`, `test_supervisor_waits_gates`) are those of `main`, with every expected value as it
-was. They found two faults of the product: `REVIEWLATE` was missing from the events that wake a supervisor on guard, and it was silenced for
-work that the limits had already named. The starting data of five of them changed, because their work got to its limit inside the test, where R16d asks
-for an account from installation:
+was. They found three faults of the product: `REVIEWLATE` was missing from the events that wake a supervisor on guard; it was silenced for work that
+the limits had already named; and the review of a session was silenced in the same way. The starting data of five of them changed, because their work
+got to its limit inside the test, where R16d asks for an account from installation:
 
-| Test | It started with | It starts with | The requirement that asks there |
-|---|---|---|---|
-| `test_an_attended_review_never_reaches_the_supervisor_and_is_due_again` | a helper of 16 minutes, looked at again at 30 | of 15.5, looked at again at 29.5 | R16d: the account is asked at 30 |
-| `test_an_agent_that_advances_is_reviewed_too_every_fifteen_minutes` | the same | the same | R16d |
-| `test_a_real_test_of_forty_minutes_asks_nothing_of_anybody` | a test nobody knows, of 40 minutes | one that usually takes 40 | R2, R16d: a test is asked at its own limit, 30 when nobody knows it |
-| `test_the_own_watchers_are_not_tasks_but_an_agent_that_chains_them_is` | waits of 33 minutes for a job and a run that do not exist | of 28, for a job of 10 minutes and a run that exist | R2e, R16a: a wait for what does not exist is told |
-| `test_every_dead_wait_is_in_one_block_and_the_limits_do_not_grow` | waits of 40 and 50 minutes | of 31 and 32 | R16d, R9c: without an account in the grace, the turn is held from 40 |
+| | Test | It started with | It starts with | The requirement that asks there |
+|---|---|---|---|---|
+| 1 | `test_an_attended_review_never_reaches_the_supervisor_and_is_due_again` | a helper of 16 minutes, looked at again at 30 | of 15.5, looked at again at 29.5 | R16d: the account is asked at 30 |
+| 2 | `test_an_agent_that_advances_is_reviewed_too_every_fifteen_minutes` | the same | the same | R16d |
+| 3 | `test_a_real_test_of_forty_minutes_asks_nothing_of_anybody` | a test nobody knows, of 40 minutes | one that usually takes 40 | R2, R16d: a test is asked at its own limit, 30 when nobody knows it |
+| 4 | `test_the_own_watchers_are_not_tasks_but_an_agent_that_chains_them_is` | waits of 33 minutes for a job and a run that do not exist | of 28, for a job of 10 minutes and a run that exist | R2e, R16a for the job; R16d for both, past 30 |
+| 5 | `test_every_dead_wait_is_in_one_block_and_the_limits_do_not_grow` | waits of 40 and 50 minutes | of 31 and 32 | R16d, R9c: without an account in the grace, the turn is held from 40 |
+
+With the data they started with, `main` and this branch were run one after the other. Every notice of `main` comes in this branch at the same look, with the
+same words; what this branch adds beside them is this, word for word (`…` stands for the instructions that follow in every notice of its kind):
+
+1. At 14 minutes of the test, where `main` says nothing: `- ayudante waits «pieza waits»: 30 min en marcha; último avance medido a las 07:54; 20 min en
+   esperas; ahora «timeout 175 bash -c 'until curl -sf http://demo.test; do sleep 5; done'» desde hace 14 min; respuestas anteriores: correcto a las
+   08:10. Pista: no escribe desde hace 14 min; mira si su orden sigue en marcha. Para revisarla, pregúntaselo con SendMessage a waits. … Las que pasan
+   de su límite dan cuenta de sí, con datos del disco: añade --produced … --time-in … --until HH:MM …`. At 15.2 the notice of `main` comes in both.
+2. At 14, where `main` says nothing: `- ayudante writes «pieza writes»: 30 min en marcha, LÍMITE de 30 min superado; el programa no puede medir su avance;
+   0 min en esperas; ahora «Read» desde hace 14 min; respuestas anteriores: correcto a las 08:10. Pista: posible zombi: no escribe desde hace 14 min y
+   no tiene ninguna orden en marcha. …`. At 15.2 the notice of `main` comes in both.
+3. At 0, where `main` says nothing. To the session, one line for each test: `- orden 101:97600 «python3 -m pytest tests»: 40 min en marcha, LÍMITE de 30 min
+   superado; el programa no puede medir su avance; no se ve cuándo escribió por última vez; ahora «python3 -m pytest tests». …`. To the supervisor:
+   `TASKOVERDUE local_a 1 tarea(s) por encima de su límite: orden 101:97600 «python3 -m pytest tests»: 40 min de trabajo, aviso 1; ejecutando un test
+   o una compilación; el programa no puede medir su avance; nadie ha dicho qué ha producido, en qué se le va el tiempo ni a qué hora acaba. …`
+4. At 0, where `main` says nothing: `- orden 202:98000 «~/.claude/scripts/cloud-tests wait r --timeout 3000»: 33 min en marcha, LÍMITE de 30 min superado;
+   el programa no puede medir su avance; 33 min en esperas; …` and `- orden 203:98000 «~/.claude/scripts/heavy-job wait 20261201-101500-a1b2c3 --timeout
+   3000»: 33 min en marcha, LÍMITE de 30 min superado; … Pista: espera algo que ya terminó o que no existe. …`. The notice of the helper comes in both.
+5. The `DEADWAIT` lines and the two blocks of `main` come in both. In the watcher, added: `TASKOVERDUE local_a 2 tarea(s) por encima de su límite: orden
+   102:97600 «until [ -f /tmp/second-result ]; do sleep 5; done»: 40 min de trabajo, aviso 1; en marcha sin test ni compilación; el programa no puede
+   medir su avance; nadie ha dicho qué ha producido, en qué se le va el tiempo ni a qué hora acaba. orden 103:97000 «until [ -f /tmp/third-result ]; do
+   sleep 5; done»: 50 min de trabajo, aviso 1; …`. The third and the fourth end of the turn, where `main` lets go, are held with those two lines; the
+   fifth is let go.
+
+`test_the_hook_stays_fast_with_two_thousand_processes`, in processor time, seven ends of a turn on each side in the same minute: median of 0.52 s here and
+of 0.51 s in `main`. Its limit is 4 s by the clock, and it was passed once with a load of about 50.
 
 The simulated session gives a new hour only when the one that it gave has passed (design D2); before, it gave a later one in each answer.
