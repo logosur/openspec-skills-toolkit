@@ -471,11 +471,14 @@ def cmd_self_test(args):
     for relative in ('app', 'web', 'marketing'):
         os.makedirs(os.path.join(sub_repo, relative))
     try:
-        with open(config_path, 'w') as fh:
-            json.dump({'titles_sync': False, 'hierarchy': 'off', 'subprojects': {'demo-repo': {
-                'app-web': {'paths': ['app', 'web'], 'branch_prefixes': ['app-web/']},
-                'marketing': {'paths': ['marketing'], 'branch_prefixes': ['marketing/']},
-            }}}, fh)
+        def scopes_config(hierarchy):
+            with open(config_path, 'w') as fh:
+                json.dump({'titles_sync': False, 'hierarchy': hierarchy, 'subprojects': {'demo-repo': {
+                    'app-web': {'paths': ['app', 'web'], 'branch_prefixes': ['app-web/']},
+                    'marketing': {'paths': ['marketing'], 'branch_prefixes': ['marketing/']},
+                }}}, fh)
+
+        scopes_config('on')
         sub_main = json.loads(run('project', '--dir', sub_repo, '--subproject', 'main', '--json').stdout or '{}')
         sub_base = sub_main.get('base_key')
         sub_keys = {scope: sub_base + ('' if scope == 'main' else '--' + scope)
@@ -486,6 +489,7 @@ def cmd_self_test(args):
         scope_missions = {scope: run('mission', 'open', '--goal', scope, '--source', 'order:m', '--kind', 'support',
                                      '--finish', 'file:x', '--scope', scope, '--dir', sub_repo).stdout.split()[1]
                           for scope in ('app-web', 'marketing')}
+        scopes_config('off')        # the rest of this self-test is the lock without the hierarchy
         acquired = {scope: run('acquire', '--dir', sub_repo, '--session', 'local_sub_' + scope,
                                '--subproject', scope) for scope in sub_keys}
         listed = json.loads(run('list', '--json').stdout or '{}').get('locks') or []
@@ -572,7 +576,7 @@ def cmd_self_test(args):
     text = run('sessions', '--dir', wt).stdout.splitlines()
     check('sessions: text line format', len(text) == 5 and any(re.fullmatch(
         r'local_live \| live=yes \| status=busy \| model=claude-sonnet-5-5 \| effort=low \| mode=auto \| idle_s=\d+ \| awaiting=no \| crashes=0 \| turns=- \| '
-        + re.escape(wt) + r' \| live app title', ln) for ln in text))
+        r'role=none owner=- mission=- finish=- deadline=- \| ' + re.escape(wt) + r' \| live app title', ln) for ln in text))
     check('sessions: text line with awaiting/crashes/turns', any(
         re.fullmatch(r'local_dead \| live=no \| status=idle \| model=m \| effort=high \| mode=- \| idle_s=\d+ \| awaiting=yes \| crashes=2 \| turns=7 \| .* \| dead app title', ln)
         for ln in text))
@@ -3084,12 +3088,12 @@ def cmd_self_test(args):
     check('ask gate backstop: a mix of open and answered ids -> denied, naming only the answered one',
           denied(r) and q_voice in reason and q_open not in reason)
     check('ask gate backstop: open ids -> allowed (developer present); an unknown id, or no ids -> denied: nothing was admitted',
-          allowed(ag_ask([old_human, here] + busy, tool_input=ask_in('x', [q_open])))
+          allowed(ag_ask([old_human, here] + busy, tool_input=ask_in('¿Pago el dominio nuevo?', [q_open])))
           and denied(ag_ask([old_human, here] + busy, tool_input=ask_in('x', ['q-ghost'])))
           and denied(ag_ask([old_human, here] + busy, tool_input=ask_in('x', []))))
     aq('asked', q_open, '--to', 'local_mb')
     check('ask gate backstop: an `asked` id is still pending -> allowed',
-          allowed(ag_ask([old_human, here] + busy, tool_input=ask_in('x', [q_open]))))
+          allowed(ag_ask([old_human, here] + busy, tool_input=ask_in('¿Pago el dominio nuevo?', [q_open]))))
     check('ask gate backstop: kill switch ASK_GATE=off lets the stale dialog through',
           allowed(ag_ask([old_human, here] + busy, tool_input=ask_in('x', [q_voice]), hook_env=dict(env, ASK_GATE='off'))))
     check('ask gate backstop: a closing card that names an answered item is denied too',
@@ -3134,7 +3138,7 @@ def cmd_self_test(args):
     check('ask gate backstop: a lock owner is told that the question is answered, wherever the developer is (the reason goes '
           'before the place)',
           denied(r) and 'ya no están pendientes' in verdict(r).get('permissionDecisionReason', ''))
-    r = ag_ask([old_human] + busy, session='cli-owner', tool_input=ask_in('x', [q_open]))
+    r = ag_ask([old_human] + busy, session='cli-owner', tool_input=ask_in('¿Pago el dominio nuevo?', [q_open]))
     check('ask gate backstop: ...and with an open one, that it is not shown there',
           denied(r) and 'Eres la supervisora de proj' in verdict(r).get('permissionDecisionReason', ''))
     r = ag_ask([old_human, here] + busy, session='cli-owner', tool_input=ask_in('x', [q_voice]))
@@ -3253,7 +3257,7 @@ def cmd_self_test(args):
     reason = verdict(r).get('permissionDecisionReason', '')
     check('pre-production: a supervised session is denied a question while the developer is away',
           denied(r) and 'Esta sesión la supervisa «Supervisora P» (proj)' in reason and '\n' not in reason
-          and 'no ha escrito aquí' in reason
+          and 'solo si consta que está aquí' in reason      # no claim about his presence: the condition
           and 'decisiones_abiertas' in reason and 'pre-producción' in reason and 'despliegue-y-limites-duros.md' in reason
           and '~/.claude/skills/panel-de-decision/SKILL.md' in reason and 'ask-queue add' in reason
           and 'deja solo el recap' in reason)
@@ -3288,18 +3292,18 @@ def cmd_self_test(args):
     reason = verdict(r).get('permissionDecisionReason', '')
     check('T10: a supervised session may not call ExitPlanMode: deny, Spanish one-liner, says to note the plan in the report',
           denied(r) and '\n' not in reason and 'Esta sesión la supervisa «Supervisora P» (proj)' in reason
-          and 'ningún plan' in reason and 'informe' in reason and 'ejecútalo' in reason)
+          and 'Anota el plan' in reason and 'informe' in reason and 'ejecútalo' in reason)
     r = sv_ask('cli-ssv', tool=offer_t, tool_input=offer)
     reason = verdict(r).get('permissionDecisionReason', '')
     check('T10: ...nor start_session with initiation «offer»: deny, says to do it here or use user_asked/own_initiative',
-          denied(r) and '\n' not in reason and 'initiation «offer»' in reason and 'esta misma sesión' in reason
+          denied(r) and '\n' not in reason and '«offer»' in reason and 'esta misma sesión' in reason
           and 'user_asked' in reason and 'own_initiative' in reason)
     check('T10: start_session with initiation user_asked / own_initiative / none passes the gate (it is not a question)',
           all(allowed(sv_ask('cli-ssv', tool=offer_t, tool_input=ti)) for ti in
               ({'initiation': 'user_asked'}, {'initiation': 'own_initiative'}, {'prompt': 'x'}, None)))
     r = sv_ask('cli-sown', tool=plan_t, tool_input={'plan': 'x'})
     check('T10: the lock owner is denied ExitPlanMode and offered sessions too, with the owner-flavoured head',
-          denied(r) and 'ningún plan' in verdict(r).get('permissionDecisionReason', '')
+          denied(r) and 'Anota el plan' in verdict(r).get('permissionDecisionReason', '')
           and denied(sv_ask('cli-sown', tool=offer_t, tool_input=offer)))
     check('T10: a free session (project without a supervisor) and the mailbox are denied them too: nobody waits for him',
           all(denied(sv_ask(sid, cwd=cwd, tool=t, tool_input=ti, records=[old_human] + busy))
@@ -3531,8 +3535,9 @@ def cmd_self_test(args):
     check('Stop supervised: a stale unreleased lock (5000 s) still blocks a final question',
           sv_blocked(sv_stop('cli-ssv', ending_q)))
     put(os.path.join(lock_home, 'locks'), sup_key + '.json', dict(sup_lock, heartbeat=hb_ago(86400 + 600)))
-    check('Stop supervised: a lock silent for more than 24 h does not',
-          sv_stop('cli-ssv', ending_q).stdout == '')
+    r = sv_stop('cli-ssv', ending_q)
+    check('Stop supervised: with a lock silent for more than 24 h it is held as a free session is, and no supervisor is named',
+          sv_blocked(r) and 'la supervisa' not in json.loads(r.stdout)['reason'])
     put(os.path.join(lock_home, 'locks'), sup_key + '.json', sup_lock)
     check('Stop supervised: stop_hook_active -> never blocked',
           sv_stop('cli-ssv', ending_q, stop_hook_active=True).stdout == '')
