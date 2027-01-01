@@ -278,7 +278,7 @@ fewer than `runners_max` have a run, a new runner SHALL be launched. Each run SH
 A run that returns from the cloud to the queue SHALL be superseded when a newer request of the same suite, branch and kind exists. A
 run that returned, or that has waited longer than `outdated_after_min` (30), SHALL expire with the reason `outdated`, before it is sent, when its branch
 in the remote is gone or points to other code and no `wait` is waiting for it. Without an answer from the remote, or for a run whose
-waits cannot be known, it SHALL stay. An app build SHALL never expire as `outdated`: its files are collected later.
+waits cannot be known, it SHALL stay.
 
 #### Scenario: Cut by the limit, with newer code already asked for
 - **GIVEN** a run cut by the limit of the account, and a later request of its suite and branch
@@ -294,3 +294,8 @@ waits cannot be known, it SHALL stay. An app build SHALL never expire as `outdat
 - **GIVEN** the same run with a `wait` on it
 - **WHEN** its turn comes
 - **THEN** it is sent
+
+#### Scenario: An app build
+- **GIVEN** an app build that returned to the queue, with its branch gone and no `wait` on it
+- **WHEN** its turn comes
+- **THEN** it is sent, because its files are collected later
