@@ -305,7 +305,8 @@ In lines, with a notice each 30 minutes while they last: a median of 5 a day for
 ten; at most 5 % of the `correcto` of helpers that ended well refused; no line about a tree of the table of D13. They are under the figures by
 hand on purpose, and are never raised to pass.
 
-The old records cannot say whether they are met: what those commands printed is gone, so no replay of them sees a counter. The first delivery
+The old records cannot say exactly whether they are met: what most of those commands printed is gone. A replay sees only part of the counters, so it counts as
+told every task whose progress it cannot read; the figure it gives is the most, and passing with it is enough (amended after the sixth review). The first delivery
 therefore installs with two classes of notices (R16, R16a). The certain ones say something that the program reads and that is true whatever the work printed,
 so they speak from the first day. The others only go to a file, and the ceilings are measured on it:
 
@@ -317,11 +318,13 @@ so they speak from the first day. The others only go to a file, and the ceilings
 | Provoked hangs | one that stops, one that loops and one that waits for ever, at least, each in a trial project, named to the check with `--provoked <task>`. Without the three it fails: a rule that says nothing would be under any ceiling |
 | Certain: the age | the tries that were seen cut, and nothing that R1d passes on. For a test, only the time executed. For queued work, from when it was asked for: told at 120 (R8b), and `QUEUESTALL` at 60 as always. What listens on a port is a service, declared or not. Loose processes have no certain age |
 | Certain: the ends | of R1c, only its first clause. A helper that closed and left a command running (R7.13) and what the owner stopped (R7.6) are recorded: either may be meant |
+| Certain: the account | four facts of the disk: no account, no hour, hour passed, two reviews without product. Who hears and when: without an answer 40, 55…; approved with nothing to show, 30, 45…; with product and hour, nobody until its hour |
 | Certain: how many | of 6,539 commands that ended with 0 in 14 days, 53 passed 120 minutes and 9 passed 240 (the review): some 4 a day in all the projects. Their lines count in the ceiling of 8 |
 | Certain: false ones | a defect, with its evidence (R16c). None is accepted, and there is no ceiling for them |
 | Meanwhile, the others | `TASKREVIEW`, `REVIEWLATE`, `QUEUESTALL`, `queue-exit` and `review` work as they do without this change; what R5 to R9 and the delta of the queue would refuse or retire is only written, except for a task with a certain notice. One past the most may be named by `REVIEWLATE` and by `TASKOVERDUE` |
 | Contracts | the certain notice of work past the most already breaks two statements of today: that the supervisor hears nothing while the session attends, and that a test is exempt. The yes of the owner to D14 is needed **before installing**, not at the switch |
 | If it fails | the rule goes back to the specification with those records as the proof |
+| The account (R16d) | added after the sixth review. A question about long work is not a claim that it hangs: it speaks from the first day, and a healthy task that gets it is not in the 5 %. Its lines to the supervisor count in the ceiling of 8 |
 | A new version | when what is told changes, the number of the rule changes, and it records again before it speaks |
 
 What it cannot measure: notices that come because a session did not answer. While it records, nobody is asked at the new minutes, so each review counts as

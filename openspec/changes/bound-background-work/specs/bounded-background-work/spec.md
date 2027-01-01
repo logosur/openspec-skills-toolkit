@@ -958,7 +958,7 @@ the age and SHALL NOT count as a try. A cause that is not known SHALL count.
 
 ### Requirement: R16 It records before it speaks
 
-Until the check of R16b passes, what R16a does not name SHALL only be recorded: each notice and refusal, with its minute, in a file of its own,
+Until the check of R16b passes, what R16a and R16d do not name SHALL only be recorded: each notice and refusal, with its minute, in a file of its own,
 with what was seen (counter, new lines, processes, state of the job) and how the task ended. For those it SHALL tell nobody, refuse nothing and
 hold no turn. Every control that exists without this change SHALL work as before. A review it would ask for SHALL count as answered, and time as
 given, wherever R5 and R6b would accept it.
@@ -967,7 +967,7 @@ given, wherever R5 and R6b would accept it.
 
 - **GIVEN** a command that hangs for 110 minutes, whose session approves it every time it is asked
 - **WHEN** the check has not passed
-- **THEN** the file has the notice of minute 30 and those after it, with what was seen, and the session and the supervisor get exactly what they get without the change
+- **THEN** the file has the refusal of minute 20 and the notice of minute 30 and those after it, with what was seen; and, until minute 29, the session and the supervisor get exactly what they get without the change
 
 #### Scenario: R16.2 The file cannot be written
 
@@ -986,6 +986,7 @@ the check says.
 | a wait for a job that finished or does not exist (R2e) | certain |
 | work older than `task_max_min`; a service, `service_max_min` | certain |
 | a look that fails (R13) | certain |
+| an account that is missing, without an hour, late, or without product twice (R16d) | certain |
 | any other | recorded |
 
 #### Scenario: R16.8 Ends without a result
@@ -1002,7 +1003,7 @@ the check says.
 
 #### Scenario: R16.10 Hours of approvals
 
-- **GIVEN** a command, a job in a queue that moves and a test, each for 225 minutes, whose session approves every review; and a server for 250
+- **GIVEN** a command that advances, a job in a queue that moves and a test, each for 225 minutes, and a server for 250; their session approves every review and accounts for them with the last hour that it can give
 - **WHEN** the check has not passed
 - **THEN** the supervisor hears of the job at 120, of the command and of the test at 130 and of the server at 250, and every 15 minutes after; its session cannot approve them any more
 
@@ -1021,7 +1022,10 @@ the check says.
 ### Requirement: R16b The records switch it on
 
 `supervisor-lock limits-check` SHALL exit 0 only when the records of this version of the rule cover `limits_days_min` measured days and
-`limits_tasks_min` ended tasks, hold at its minute the notice of every hang provoked for it, and are under every ceiling of design D15. Otherwise it
+`limits_tasks_min` ended tasks, hold at its minute the notice of every hang provoked for it, and are under every ceiling of design D15. A record SHALL be
+one that the watchers wrote, or one rebuilt by `limits-check --replay` from the transcripts, the history of the queue and the ledger of the cloud of
+this machine. In a rebuilt record, whatever the replay could not measure SHALL count against the rule: a task without readable progress counts as
+told. A rebuilt day SHALL count only when every transcript of that day could be read. The provoked hangs SHALL be live. Otherwise it
 SHALL fail and say what is missing or over. Notices SHALL be on only after it passed for that version; a setting alone SHALL NOT switch them on, and
 the check and the list of tasks SHALL say which are only recorded.
 
@@ -1073,3 +1077,50 @@ go on.
 - **GIVEN** a build that advances and is told at 130
 - **WHEN** it ends with 0 at 150
 - **THEN** it is counted as a line about healthy work, and not as a false one
+
+#### Scenario: R16.20 A replay that could not measure
+
+- **GIVEN** seven rebuilt days with enough tasks, in which the tasks without readable progress are more than the ceiling
+- **WHEN** the check runs
+- **THEN** it fails with that figure, and says how many of them were not measured
+
+### Requirement: R16d Long work gives an account
+
+From installation, whatever the check says, work at its limit SHALL be asked for an account by who launched it: what it produced since the review
+before, where its time goes and whom it waits for, and at what hour it ends. It is a question, not a claim that it hangs. `correcto` SHALL need the three
+from the limit on; work in a queue that moves may give its place instead of the hour. The hour SHALL be later than now, and at most the one in which
+R16a tells of its age. A test that runs SHALL be asked at its own limit, and then at its hour.
+
+The supervisor SHALL be told, and again every `task_review_min` minutes until an account is accepted or the work ends, only of these facts: no account was
+accepted in the grace; its hour passed and it goes on; or, from the limit on, two reviews in a row in which the program measured no product (R4),
+tests that run, services and a queue that moves apart. The line SHALL give the fact and the account, and SHALL NOT say that the work hangs.
+
+#### Scenario: R16.15 Product and hour
+
+- **GIVEN** a helper that writes, whose session answers at 15 and accounts for it at 30 and 45 with the hour of minute 60
+- **WHEN** it ends at 58
+- **THEN** its supervisor heard nothing
+
+#### Scenario: R16.16 Its hour passed
+
+- **GIVEN** a helper that writes, accounted for at 30 with the hour of minute 50, which goes on
+- **WHEN** minutes 50 and 65 come and nobody accounts for it again
+- **THEN** its session and its supervisor are told at 50, and the supervisor again at 65
+
+#### Scenario: R16.17 Twice without product
+
+- **GIVEN** a command that prints nothing, whose session answers at 15 and accounts for it at 30 and at 45
+- **WHEN** the check has not passed
+- **THEN** the supervisor is told at 30 and at 45, with the account
+
+#### Scenario: R16.18 No account
+
+- **GIVEN** a command that nobody answers for, and another that is answered `correcto` at 30 without an hour
+- **WHEN** 55 minutes pass
+- **THEN** the answer without an hour is refused, and the supervisor is told of both at 40 and at 55
+
+#### Scenario: R16.19 In a queue that moves
+
+- **GIVEN** two jobs in a queue that moves, accounted for at 30 and every 15 minutes after, one with its place and the other with nothing
+- **WHEN** 60 minutes pass
+- **THEN** the second answer is refused and the supervisor is told of that one, and nothing of the first

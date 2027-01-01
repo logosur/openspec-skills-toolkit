@@ -198,6 +198,7 @@ Cada paso va a **Trabajo en vuelo** con su nuevo plazo.
 **Quien lanza una tarea es quien la vigila.** Vale para cualquier sesión, supervisada o no: cada una responde de su
 trabajo en segundo plano, y tú solo del tuyo y de que las demás atiendan el suyo.
 
+<<<<<<< HEAD
 - **Qué cuenta.** Ayudantes, las órdenes que dejan en segundo plano, tus órdenes y esperas, y los trabajos desacoplados
   y pasadas en la nube que te nombran. Solo queda fuera la orden que ejecuta un vigilante de la supervisión y nada más.
 - **El reloj es del trabajo.** La edad cuenta desde que se pidió por primera vez el mismo objetivo en ese worktree y suma
@@ -221,6 +222,20 @@ trabajo en segundo plano, y tú solo del tuyo y de que las demás atiendan el su
 - `$L review` sin más lista las tareas vivas, sus datos y los casos abiertos. Una sesión que lleva el desarrollador se
   avisa a sí misma y no se te reporta. `task_review_min: 0`, una pausa del proyecto y un episodio de reserva lo callan sin
   mover ningún reloj.
+=======
+- **Cuándo.** Sin revisión solo pasa de 15 min un test o una compilación que se esté ejecutando de verdad. La cola de
+  `heavy-job` y las esperas no lo son. En lo demás la revisión se exige a los 15 min y otra vez cada 15, haya avanzado
+  o no. Los vigilantes propios (`supervisor-lock wait`, `wait-closer`, `heavy-job wait`, `cloud-tests wait`) no vencen
+  como tareas; un ayudante que solo los encadena, sí.
+- **Cómo llega.** El hook `task-review` deja un vigilante que no gasta plan y despierta a la sesión cuando algo vence. El
+  fin de turno se retiene, dos veces como mucho, con una revisión sin atender o con tareas vivas y sin vigilante. A ti
+  te llega por tu `wait`, como `TASKREVIEW`.
+- **Qué se hace.** Los datos que trae el aviso ayudan y no son la revisión. Se pregunta al ayudante con SendMessage, o se
+  lee la salida de la orden; se comprueba que hace lo encargado, que no está en un bucle y que no está muerta; se
+  corrige, se para o se relanza; y se registra: `$L review --task <id> --doing … --as-ordered yes|no --verdict
+  correcto|bucle|zombi|atascada --did …`. Un texto vacío, genérico o repetido no se admite.
+- `$L review` sin más lista las tareas vivas de la sesión y sus datos. `task_review_min: 0` lo apaga.
+>>>>>>> origin/main
 
 ### Plazos por defecto
 
