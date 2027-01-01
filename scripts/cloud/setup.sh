@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Setup of the cloud suites of this repository (.claude/cloud-tests.json): `full` and `stress` need what the GitHub
 # Ubuntu runner used to bring, and a cloud session may not have it. This installs, only when missing and idempotently:
-#   - socat, sqlite3, zstd and bubblewrap (apt; the fallback launcher's tests need `bwrap`), and PyYAML (pip; apt's
+#   - socat, sqlite3, zstd and bubblewrap (apt; the fallback launcher's tests need `bwrap`), dbus and python3-gi (apt; the
+#     desktop adapter of the notice center is tested on a private bus), and PyYAML (pip; apt's
 #     python3-yaml when pip refuses an externally managed Python);
 #   - best effort, never fatal: the Claude Code CLI (npm), for the real-CLI canary tests of the fallback launcher.
 # It also checks, without installing anything, what the suites cannot work without: git and Python 3 (3.12 is the
@@ -23,6 +24,8 @@ command -v socat >/dev/null 2>&1 || missing_packages+=(socat)
 command -v sqlite3 >/dev/null 2>&1 || missing_packages+=(sqlite3)
 command -v zstd >/dev/null 2>&1 || missing_packages+=(zstd)
 command -v bwrap >/dev/null 2>&1 || missing_packages+=(bubblewrap)
+command -v dbus-daemon >/dev/null 2>&1 || missing_packages+=(dbus)
+/usr/bin/python3 -c 'import gi; gi.require_version("Gio", "2.0")' >/dev/null 2>&1 || missing_packages+=(python3-gi)
 
 if [ "${#missing_packages[@]}" -gt 0 ]; then
   if [ "$(id -u)" -eq 0 ]; then

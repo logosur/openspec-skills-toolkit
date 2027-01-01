@@ -1,0 +1,35 @@
+name: notices
+summary: >-
+  One gate between the pieces and the desktop: notices are kept as matters with a key, grouped in one notice, held while
+  nobody is at the computer, taken away when they are over, and a press on one that needs a decision opens an explanation
+  in the Claude app.
+depends: [core]
+requires:
+  python: "3.10"
+  os: linux
+  binaries: [python3]
+optional:
+  binaries:
+    notify-send: shows a decision directly while the service is not running (libnotify)
+    systemd-run: what a press starts survives a restart of the service; without it, it dies with the service
+    claude: writes the explanation and opens it in the app; without it a press opens a draft
+    xdg-open: opens that draft
+notes:
+  - "The service needs the system package `python3-gi` (Gio), which GNOME already brings, and GNOME 46 or later is what its rules were checked with. `./install.sh services --enable` writes and starts it; without it, only decisions come out, in one notice. `notice doctor` says what is missing."
+  - "The app asks once whether the folder of the explanations is trusted, the first time a press opens one. Only the developer answers that."
+  - "For scripts that are not of the toolkit: link `~/.local/bin/notify-send` to `scripts/notify-send-gate`, and declare the link under `machine.bin` of the override. The installer writes nothing in `~/.local/bin`."
+  - "State (matters, explanations opened) lives in ~/.claude/state/notices and is never installed or compared."
+files:
+  - {src: global/scripts/notice, dest: scripts/notice, mode: "0755"}
+  - {src: global/scripts/notify-send-gate, dest: scripts/notify-send-gate, mode: "0755"}
+  - {src: global/scripts/lib/notices/__init__.py, dest: scripts/lib/notices/__init__.py}
+  - {src: global/scripts/lib/notices/center.py, dest: scripts/lib/notices/center.py}
+  - {src: global/scripts/lib/notices/commands.py, dest: scripts/lib/notices/commands.py}
+  - {src: global/scripts/lib/notices/desktop.py, dest: scripts/lib/notices/desktop.py}
+  - {src: global/scripts/lib/notices/direct.py, dest: scripts/lib/notices/direct.py}
+  - {src: global/scripts/lib/notices/explain.py, dest: scripts/lib/notices/explain.py}
+  - {src: global/scripts/lib/notices/policy.py, dest: scripts/lib/notices/policy.py}
+  - {src: global/scripts/lib/notices/replay.py, dest: scripts/lib/notices/replay.py}
+  - {src: global/scripts/lib/notices/settings.py, dest: scripts/lib/notices/settings.py}
+  - {src: global/scripts/lib/notices/store.py, dest: scripts/lib/notices/store.py}
+config: [notices]

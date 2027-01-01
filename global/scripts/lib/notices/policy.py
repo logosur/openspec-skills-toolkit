@@ -28,6 +28,7 @@ class Slot:
     body: str = ''
     critical: bool = False
     appeared_at: float = 0.0
+    lost: bool = False      # closed by a restart of the service: put back without a banner
 
 
 @dataclass
@@ -114,12 +115,12 @@ def _decisions(view, usable, later):
                 title, body = content(unseen, cfg, DECISION, earlier)
                 return Op(DECISION, APPEAR, [i['key'] for i in unseen], title, body, high or _high(unseen))
             later(free)
-    if not slot.id:
+    if not slot.id and not slot.lost:
         return None
     if not joining:
         return Op(DECISION, WITHDRAW)
     title, body = content(joining, cfg, DECISION, earlier)
-    if (title, body) != (slot.title, slot.body):
+    if slot.lost or (title, body) != (slot.title, slot.body):
         return Op(DECISION, QUIET, [i['key'] for i in joining], title, body, slot.critical and _high(joining))
     if view.present and any(i.get('check') for i in joining):
         stale = _unchecked(joining, view, cfg['recheck_s'])

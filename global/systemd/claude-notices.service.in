@@ -1,0 +1,20 @@
+[Unit]
+Description=Notice center: one gate for the desktop notices of the toolkit, which shows only what still matters
+StartLimitIntervalSec=10min
+StartLimitBurst=5
+
+[Service]
+Type=notify
+WatchdogSec=120
+Restart=on-failure
+RestartSec=5
+# 78: it cannot run here (no python3-gi, or another one is serving). Trying again would not change that.
+RestartPreventExitStatus=78
+Environment=PATH=%h/.local/bin:/usr/local/bin:/usr/bin:/bin
+# It only watches its own folder: no need to wake the virtual file system of the desktop.
+Environment=GIO_USE_VFS=local
+# The Python of the system, which is the one that has python3-gi.
+ExecStart=/usr/bin/python3 @CLAUDE_DIR@/scripts/notice serve
+
+[Install]
+WantedBy=default.target

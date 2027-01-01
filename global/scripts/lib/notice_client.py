@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""How a piece tells the developer something on the desktop.
+
+    from notice_client import post, resolve
+    post('routine:failed:backup', 'The backup failed', 'Exit 2.', until_resolved=True)
+    resolve('routine:failed:backup')
+
+A key names a situation: posting it again updates the same notice, and `resolve` takes it away. `needs` makes it a
+decision (`notice --help` says what it takes). With the module `notices` the matter goes to its store, and its service
+decides if and when it comes out; without that module it is an ordinary notice, which nobody takes away.
+
+Nothing here raises or takes more than LIMIT_S. `post` is True only when the matter was stored or delivered, so that
+"already said" can be written down honestly.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import shutil
+import subprocess
+
+LIMIT_S = 15
+NOTICE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'notice')
+
+
+def _run(argv) -> bool:
+    try:
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=LIMIT_S).returncode == 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def _command(argv) -> str:
+    return shlex.join(str(a) for a in argv)
+
+
+def post(key, title, text, *, needs='', severity='normal', state='', ttl=None, until=None, until_resolved=False, detail='',
+         options=(), action=None, check=None, project='', app='', instead='') -> bool:
+    """`instead`: name of an environment variable with a notifier of the caller's own. When it is set, that command gets the
+    title and the text in place of all this; set and empty, nobody is told."""
+    own = os.environ.get(instead) if instead else None
+    if own is not None:
+        try:
+            argv = [os.path.expanduser(part) for part in shlex.split(own)]
+        except ValueError:
+            return False
+        return bool(argv) and _run([*argv, title, text])
+    if not os.access(NOTICE, os.X_OK):
+        return _plain(title, text, app, needs and severity == 'high', action)
+    argv = [NOTICE, 'post', '--severity', severity]
+    for name, value in (('needs', needs), ('state', state), ('ttl', ttl), ('until', until), ('detail', detail), ('project', project),
+                        ('app', app)):
+        if value not in (None, ''):
+            argv.append(f'--{name}={value}')
+    argv += ['--until-resolved'] if until_resolved else []
+    argv += [f'--option={json.dumps(o, ensure_ascii=False)}' for o in options]
+    argv += [f'--action={json.dumps(action, ensure_ascii=False)}'] if action else []
+    argv += [f'--check={json.dumps(check, ensure_ascii=False)}'] if check else []
+    return _run([*argv, '--', key, title, text])
+
+
+def resolve(*keys) -> bool:
+    """These situations are over (a key may be a pattern). Without the module there is nothing to take away."""
+    return bool(keys) and (not os.access(NOTICE, os.X_OK) or _run([NOTICE, 'resolve', '--', *keys]))
+
+
+def _plain(title, text, app, urgent, action) -> bool:
+    sender = shutil.which('notify-send')
+    if not sender:
+        return False
+    if action:
+        text = f"{text}\n{action['label']}: {_command(action['argv'])}"
+    return _run([sender, '-a', app or 'Claude', '-u', 'critical' if urgent else 'normal', '--', title, text])

@@ -120,6 +120,11 @@ class Store:
         now = self.clock()
         return [i for i in self.all() if is_open(i, now)]
 
+    def snapshot(self) -> tuple[int, list[dict]]:
+        """The revision and the open matters that belong to it: no sender is halfway through."""
+        with self.locked():
+            return self.rev(), self.open_items()
+
     def get(self, key):
         return self._load(self._path(key))
 
@@ -201,11 +206,19 @@ class Store:
     def resolve(self, pattern) -> list[str]:
         """End every open matter whose key is `pattern` or matches it (`*`, `?`)."""
         with self.locked():
-            now = self.clock()
-            done = [i for i in self.all() if is_open(i, now) and (i['key'] == pattern or fnmatch.fnmatchcase(i['key'], pattern))]
-            for item in done:
-                item.update(ended_at=now, rev=self._bump(), queued_at=now)
-                self.write(self._path(item['key']), item)
+            return self._end(lambda i: i['key'] == pattern or fnmatch.fnmatchcase(i['key'], pattern))
+
+    def end(self, keys, rev=None) -> list[str]:
+        """End these matters; with `rev`, only if nobody has posted them again since."""
+        with self.locked():
+            return self._end(lambda i: i['key'] in keys and rev in (None, i['rev']))
+
+    def _end(self, chosen):
+        now = self.clock()
+        done = [i for i in self.all() if is_open(i, now) and chosen(i)]
+        for item in done:
+            item.update(ended_at=now, rev=self._bump(), queued_at=now)
+            self.write(self._path(item['key']), item)
         return [i['key'] for i in done]
 
     def mark(self, keys, **marks):

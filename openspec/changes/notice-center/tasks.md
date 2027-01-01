@@ -19,35 +19,35 @@ state, a fake desktop and a fake clock; none reaches the real desktop, app or mo
 
 ## 3. Command and service
 
-- [ ] 3.1 `scripts/notice`: `post`, `resolve`, `list`, exit codes (D1, D2); `lib/notices/commands.py`: list of allowed commands. Check: `$T.test_notice_cli`.
-- [ ] 3.2 `lib/notices/direct.py`: single slot, real program by absolute path, no service or stuck service (D10). Check: `$T.test_notice_cli.Direct`.
-- [ ] 3.3 `lib/notices/center.py`: loop against ports; the three operations, seen, checks, restart and change of owner (D4, D5, D6, D9). Check: `$T.test_notice_center`.
+- [x] 3.1 `scripts/notice`: `post`, `resolve`, `list`, exit codes (D1, D2); `lib/notices/commands.py`: list of allowed commands. Check: `$T.test_notice_cli`.
+- [x] 3.2 `lib/notices/direct.py`: single slot, real program by absolute path, no service or stuck service (D10). Check: `$T.test_notice_cli.Direct`.
+- [x] 3.3 `lib/notices/center.py`: loop against ports; the three operations, seen, checks, restart and change of owner (D4, D5, D6, D9). Check: `$T.test_notice_center`.
 - [ ] 3.4 `lib/notices/desktop.py`: Gio adapter for notices, presence, name owner, directory and deadlines. Check: `$T.test_notice_desktop` on a private bus with a fake server; `scripts/cloud/setup.sh` installs what it needs and a skip fails there.
-- [ ] 3.5 `notice serve`: lock, `sd_notify`, watchdog, exit 78 without Gio; `notice doctor`. Check: `$T.test_notice_cli.Serve $T.test_notice_cli.Doctor`.
-- [ ] 3.6 `notice replay`. Check: `$T.test_notice_cli.Replay` with a synthetic log.
+- [x] 3.5 `notice serve`: lock, `sd_notify`, watchdog, exit 78 without Gio; `notice doctor`. Check: `$T.test_notice_cli.Serve`, `$T.test_notice_cli.Inspect` and `$T.test_notice_desktop`.
+- [x] 3.6 `notice replay`. Check: `$T.test_notice_cli.Inspect.test_replay` with a synthetic log.
 
 ## 4. Pressing
 
-- [ ] 4.1 `lib/notices/explain.py`: text for the model, delimited data, draft within its limit (D8). Check: `$T.test_notice_explain.Text`.
-- [ ] 4.2 `explain.py`: preparation, opening in its own scope, limits, clean environment, reuse of a prepared session. Check: `$T.test_notice_explain.Session` with fake `claude` and `xdg-open`.
-- [ ] 4.3 `center.py`: one press, immediate answer, already solved, own action, nothing opened (D7); `notice open`. Check: `$T.test_notice_center.Press`.
+- [x] 4.1 `lib/notices/explain.py`: text for the model, delimited data, draft within its limit (D8). Check: `$T.test_notice_explain.Text`.
+- [x] 4.2 `explain.py`: preparation, opening in its own scope, limits, clean environment, reuse of a prepared session. Check: `$T.test_notice_explain.Session` with fake `claude` and `xdg-open`.
+- [x] 4.3 `center.py`: one press, immediate answer, already solved, own action, nothing opened (D7); `notice open`. Check: `$T.test_notice_center.Press`.
 - [ ] 4.4 `notice choose` and `notice sessions`; owner and end of the session (D8); account change and revival leave it alone. Check: `$T.test_notice_cli.Choose $T.test_notice_cli.Sessions`.
 
 ## 5. Senders
 
-- [ ] 5.1 `lib/notice_client.py` in `core`. Check: `$T.test_notice_client` (with and without module, never raises, time limit).
+- [x] 5.1 `lib/notice_client.py` in `core`. Check: `$T.test_notice_client` (with and without module, never raises, time limit).
 - [ ] 5.2 `routines`: `notify` with the options it may take and its real exit code, failures with their count and every way they end, `failing`, pause, sign-in with action. Check: `$T.test_routines`.
 - [ ] 5.3 Watchdog and hook: their matters, `--still`, and the stop that becomes a decision. Check: the supervision tests of the watchdog and `$T.test_notice_senders.Supervision`.
 - [ ] 5.4 Resumes and message gate: options with their commands, resolution at closing. Check: `$T.test_notice_senders.Resumes`.
 - [ ] 5.5 `account-switch`, `app-relaunch`, `claude-sessions-sync`. Check: their test modules and `$T.test_notice_senders.Accounts`.
 - [ ] 5.6 `fallback_mode`: `notify.py` and the three places that log the opposite events. Check: `$T.test_fallback_mode` and `$T.test_notice_senders.Fallback`.
-- [ ] 5.7 `notify-send-gate`. Check: `$T.test_notify_send_gate`.
+- [x] 5.7 `notify-send-gate`. Check: `$T.test_notice_client.StandIn`.
 - [ ] 5.8 Repository test: nobody else starts `notify-send`. Check: `$T.test_notice_senders.SingleDoor`, and that it fails with a planted call.
 
 ## 6. Package
 
-- [ ] 6.1 `modules/notices.yaml`, `config/notices.json`, `contracts/notice.yaml`, `core.yaml`. Check: `python3 scripts/validate-toolkit.py`.
-- [ ] 6.2 Unit `claude-notices.service.in` and a service without timer in `scripts/toolkit/services.py`: enable, restart on change, disable, retire. Check: the tests of `services`.
+- [x] 6.1 `modules/notices.yaml`, `config/notices.json`, `contracts/notice.yaml`, `core.yaml`. Check: `python3 scripts/validate-toolkit.py`.
+- [x] 6.2 Unit `claude-notices.service.in` and a service without timer in `scripts/toolkit/services.py`: enable, restart on change, disable, retire. Check: `scripts.toolkit.tests.test_services`.
 - [ ] 6.3 `README.md`, `docs/maintaining-toolkit.md`, `rules/rutinas-globales.md`, `scheduled-tasks/reanimar-supervisoras` (archive the finished ones), `reference/piezas-opcionales.md`, example of the override. Check: validator and privacy scan.
 - [ ] 6.4 Whole suite on the published branch, in the cloud; `behavior_check` and `privacy-check.py --require-private` on the machine.
 

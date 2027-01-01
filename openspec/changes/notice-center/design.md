@@ -60,6 +60,7 @@ pieces ──► lib/notice_client.py (core) ──► notice post|resolve ─�
 | `global/scripts/lib/notices/desktop.py` | Gio: notices, presence, owner of the bus name, timers |
 | `global/scripts/lib/notices/direct.py` | Single slot through the real `notify-send` when there is no service |
 | `global/scripts/lib/notices/explain.py` | The explanation session, its draft and the text given to the model |
+| `global/scripts/lib/notices/replay.py` | A log of earlier notices through the same center, with a desktop that only counts |
 | `global/scripts/lib/notices/commands.py` | Which commands are allowed, and running them with their limit |
 | `global/scripts/notify-send-gate` | The stand-in for scripts outside the toolkit |
 
@@ -83,8 +84,9 @@ pieces ──► lib/notice_client.py (core) ──► notice post|resolve ─�
 
 Limits: key 200, title 200, text 1,000 characters; control characters are removed; longer text is cut, never refused.
 
-Every `argv` has to start with one of the prefixes of `commands` in the config piece (script **and** subcommand, for
-example `["~/.claude/scripts/routines", "login"]`), compared after resolving the path of the script. A folder is not enough:
+Every `argv` has to start with one of the lines of `commands` in the config piece (script **and** subcommand, for
+example `routines login`; a script without a folder is one of `~/.claude/scripts`), compared after resolving the path of the
+script, and what is stored is the path of the config piece. A folder is not enough:
 some scripts run whatever they are given. Any other `argv` is left out of the stored matter and named on stderr.
 `routines notify`, which restricted routines may run, does not accept `--check`, `--action` or `--option`.
 
@@ -193,8 +195,8 @@ runs nothing (exit 3). When nothing is left, the session archives itself if it c
 - **When it ends:** when its matters are resolved, or `session_keep_h` (24) hours after it was opened.
 - **Who archives it:** itself; if it could not, the scheduled task of the app that already archives its own earlier runs
   (`reanimar-supervisoras`) asks `notice sessions --finished`, archives those that are not running and says it with `notice sessions --archived ID`, as the
-  session does before archiving itself. Only the app can
-  archive, and the service never writes in the files of the app. `notice doctor` names the ones left.
+  session does before archiving itself. Only the app can archive, and the service never writes in the files of the app: it
+  reads there which sessions of `session_dir` are archived, and so finds the drafts that were sent. `notice doctor` names the ones left.
 - `session_dir` defaults to a folder of its own in the state directory, outside any repository: project supervision does not
   count it. An account change and the revival task leave alone what runs in that folder. No transcript is deleted.
 - The app asks once whether `session_dir` is trusted (seen in 1.1). Only the developer answers that; installation tells them.
@@ -203,16 +205,21 @@ runs nothing (exit 3). When nothing is left, the session archives itself if it c
 
 ### D9. Service
 
-`Type=notify`, `WatchdogSec=120`, `Restart=on-failure`, `RestartSec=5`, at most 5 starts in 10 minutes. The role of the
-machine goes in `ExecCondition=`, so a machine on standby is "skipped" and not "failed". Exit 78 (`RestartPreventExitStatus`)
-when Gio is missing or another one holds the lock.
+`Type=notify`, `WatchdogSec=120`, `Restart=on-failure`, `RestartSec=5`, at most 5 starts in 10 minutes. It runs with the
+Python of the system, the one that has `python3-gi`. Exit 78 (`RestartPreventExitStatus`) when Gio is missing or another one
+holds the lock. It does not look at the role of the machine: it only shows what the pieces of that machine post, and the
+ones that a standby machine holds post nothing there.
 
 It holds a lock file while alive: that is how the client knows, without waiting. It writes the last revision it processed; a
 matter waiting more than 20 s for an alive service counts as no service.
 
 On start, when the owner of the bus name changes, and when it finds a direct notice of D10 (also after being stuck), it
-closes the identifiers stored and sends again what corresponds: GNOME forgets to whom it has to tell the presses when the sender ends, so an inherited notice would
-be deaf.
+closes the identifiers stored and sends again what corresponds: GNOME forgets to whom it has to tell the presses when the
+sender ends, so an inherited notice would be deaf. After a restart of the service the notice goes back without a banner,
+since it was already on the desktop; with a new owner of the bus name the desktop is empty, and it appears. A press whose
+explanation was being prepared counts as not seen.
+
+A desktop that does not answer is tried again every 30 s. An error inside the service ends it, and systemd starts it again.
 
 `notice doctor` says: service alive, processing, desktop, presence, `claude` and its options, the real `notify-send`, whether
 the stand-in is the first in `PATH`, and sessions past their end. Exit 0, or 1 with what is missing.
@@ -228,7 +235,8 @@ because nobody is listening: the text ends with the command that does (`notice o
 `notify-send-gate` accepts the usual options. With `-A`, `-w`, `-p`, `-r` or an unknown option it runs the real one
 untouched. Otherwise: key `notify-send:<app>:<title>`, critical → `hand` with a life of `stray_ttl_s` (86,400), since nobody
 else is known to be on it; any other → informative. It finds the real one in `/usr/bin`, `/bin`, `/usr/local/bin`, never
-itself. The override declares it and links it; the installer does not write in `~/.local/bin`.
+itself. The override declares it and links it; the installer does not write in `~/.local/bin`. What the notice center does not take
+goes to the real program too.
 
 ### D12. Senders
 
@@ -270,8 +278,8 @@ Whoever records "notified" does it from the exit code: `routines notify` returns
 Module `notices`, depends on `core`, config piece `notices`, contract `notice`. The client is in `core` and names
 `scripts/notice` in `project_provided`, as other modules do with what they do not ship.
 
-`services.py` learns a unit without timer: enable and start, restart when its files or the scripts it runs changed, disable
-on uninstall, and retire when the config turns it off.
+`services.py` learns a unit without timer: enable and start, restart when its unit, its scripts or its config changed since
+the last start, disable on uninstall, and retire when its module is no longer installed.
 
 `scripts/cloud/setup.sh` installs `python3-gi` and `dbus`; in the cloud, the test of the desktop adapter fails, and is not
 skipped, when they are missing.

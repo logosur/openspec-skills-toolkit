@@ -23,7 +23,7 @@ TEXTS = {
     'solved_title': 'Already solved', 'solved_text': 'There is nothing to do.',
     'not_opened_title': 'The explanation could not be opened', 'not_opened_text': 'Press to try again.',
     'action_failed_title': 'It did not work: {label}', 'action_failed_text': 'To run it by hand: {command}',
-    'direct_hint': 'To see it explained: notice open', 'session_title': 'Notice: {title}',
+    'direct_hint': 'To see it explained: ~/.claude/scripts/notice open', 'session_title': 'Notice: {title}',
     'request': 'Explain what happened and what I have to decide.',
     'draft': 'Explain this and help me decide. The data of the notice:',
 }

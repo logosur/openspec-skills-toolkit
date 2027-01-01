@@ -47,7 +47,7 @@
     "not_opened_text": "Pulsa para volver a intentarlo.",
     "action_failed_title": "No ha funcionado: {label}",
     "action_failed_text": "Puedes ejecutarlo a mano: {command}",
-    "direct_hint": "Para verlo explicado: notice open",
+    "direct_hint": "Para verlo explicado: ~/.claude/scripts/notice open",
     "session_title": "Aviso: {title}",
     "request": "Explícame qué ha pasado y qué tengo que decidir.",
     "draft": "Explícame esto y ayúdame a decidir. Los datos del aviso:"
