@@ -19,7 +19,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 
 ## 0. Before, or beside
 - [ ] 0.1 Today, one person: archive `supervised-session-roles`, `supervisor-subprojects` and `unattended-never-blocks`, or record why not. This change modifies their requirements and cannot be archived before. It stops no track
-- [ ] 0.2 Today, first, half an hour: the keys `hierarchy`, `root_executes`, `root_write_dirs`, `deploy_commands`, `progress_min`, `order_max_min` and `round_min` in `global/config/supervision.json` and `settings.py`, with their class in the override of a project: `root_executes: deny` restricts, `hierarchy: off` needs approval (H24, H38)
+- [x] 0.2 Today, first, half an hour: the keys `hierarchy`, `root_executes`, `root_write_dirs`, `deploy_commands`, `progress_min`, `order_max_min` and `round_min` in `global/config/supervision.json` and `settings.py`, with their class in the override of a project: `root_executes: deny` restricts, `hierarchy: off` needs approval (H24, H38)
 - [x] 0.3 Probe, by the supervisor: `archive_session`, `unarchive_session` and `archive_session` of an idle helper session, in bypass permissions, from a turn that the developer did not open. The three worked at once, with no card (H19). Not tried: the supervisor of another scope, and a session in another permission mode
 
 ## 1. Questions — today
