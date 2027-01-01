@@ -3413,7 +3413,8 @@ def cmd_self_test(args):
         r = run('beat', '--dir', ad_repo, '--session', 'local_ad')
         check('ASKDUE: young items, or items that block nothing, are not due', r.returncode == 0 and 'ASKDUE' not in r.stderr)
         q_order = aq('add', '--project', ad_repo, '--question', '¿Qué cuenta uso?', '--default', 'Esperar', '--why', 'w',
-                     '--blocks', 'la tarea ordenada', '--order', 'hazlo primero')
+                     '--blocks', 'la tarea ordenada', '--order', 'hazlo primero', '--reason', 'datum',
+                     '--tried', 'mirado en las notas y en el sitio')
         r = run('beat', '--dir', ad_repo, '--session', 'local_ad')
         check('ASKDUE: an --order item -> beat tells the owner on stderr, stdout unchanged',
               r.returncode == 0 and r.stdout.strip().startswith('BEAT ') and f'ASKDUE 1 {q_order} ' in r.stderr

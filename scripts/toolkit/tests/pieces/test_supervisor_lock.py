@@ -2775,6 +2775,7 @@ print(json.dumps(res))
 
 
 ASK_QUEUE = str(REPO_ROOT / 'global/scripts/ask-queue')
+DATUM = ('--reason', 'datum', '--tried', 'mirado en las notas y en el sitio')     # only an admitted item can be due
 
 
 class AskDueTest(Base):
@@ -2800,7 +2801,7 @@ class AskDueTest(Base):
 
     def add(self, question, *extra, blocks='la tarea ordenada'):
         return self.queue('add', '--project', self.repo_dir, '--question', question, '--default', 'Esperar',
-                          '--why', 'solo lo sabe el desarrollador', '--blocks', blocks, *extra)
+                          '--why', 'solo lo sabe el desarrollador', '--blocks', blocks, *DATUM, *extra)
 
     def test_beat_tells_the_owner_on_stderr_when_an_ordered_item_is_due(self):
         self.assertNotIn('ASKDUE', self.beat().stderr)
@@ -5076,7 +5077,7 @@ class SubprojectQuestionsWakeTest(SubprojectTitleBase):
 
     def add(self, scope, question, *extra):
         return self.queue('add', '--project', self.dirs[scope], '--question', question, '--default', 'Esperar',
-                          '--why', 'solo lo sabe el desarrollador', '--blocks', 'la tarea ordenada', *extra)
+                          '--why', 'solo lo sabe el desarrollador', '--blocks', 'la tarea ordenada', *DATUM, *extra)
 
     def call(self, body):
         return json.loads(self.python(LOADER + """
