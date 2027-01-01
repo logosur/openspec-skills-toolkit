@@ -158,14 +158,16 @@ def build_context(root, items, session, kind='own'):
                  'registraron sesiones que no podían esperarle y siguieron trabajando con el valor por defecto indicado:']
     else:
         lines = [f'Hay {len(items)} decisión(es) pendiente(s) para el desarrollador que registró ESTA sesión (o un '
-                 f'subagente suyo) en la cola de «{name}», y siguió trabajando con el valor por defecto indicado. Solo '
-                 'estas son de esta sesión: las demás preguntas de la cola no se le presentan aquí (las atiende la '
+                 f'subagente suyo) en la cola de «{name}», o que bloquean trabajo y nadie ha leído. Se sigue con el valor por defecto '
+                 'indicado. Solo estas le tocan a esta sesión: las demás preguntas de la cola no se le presentan aquí (las atiende la '
                  'sesión que las registró o la sesión de preguntas del proyecto):']
     for item in items:
         lines.append(f'- [{item["id"]}] {item.get("question")} | Por defecto: {item.get("default")} | '
                      f'Por qué le toca al desarrollador: {item.get("why")} | Bloquea: {item.get("blocks")}'
                      + (f' | Opciones: {" / ".join(item["options"])}' if item.get('options') else '')
-                     + (' | Sin un segundo lector' if item.get('sign_told') and not item.get('signed') else ''))
+                     + (' | Sin un segundo lector' if item.get('sign_told') and not item.get('signed') else '')
+                     + (f' | En duda: contestó «{item.get("answer")}», y después consta «{item["doubt"]["text"]}»; no se aplica ninguna'
+                        if item.get('doubt') else ''))
     if kind == 'own':
         lines.append('Primero lanza en segundo plano, o termina, lo que pide en su mensaje: estas preguntas no lo paran. '
                      'La pregunta lleva una línea «Mientras tanto: …» que diga qué sigue en marcha.')
@@ -397,26 +399,25 @@ def again_context(items, session, queue, lock_module):
 
 
 def sign_context(items, session, queue, lock_module):
-    """What the session that queued items nobody has signed is told, once, and again after `seen_hours` while one blocks work:
-    without a signature he never sees them. Those of a session that is gone are told to whichever he writes in. Nothing where a live
-    root signs them: it sees them in its round. What blocks an order of his has waited enough then (I19)."""
-    mine = identify(session, lock_module)[0] if items else set()
-    items = [i for i in items if (item_origin(i) & mine or origin_gone(i, queue)) and not root_signs(i, queue)]
+    """What any session of the project is told, once, of the items that nobody has signed. Nothing where a live root signs them: it
+    sees them in its round. What blocks an order of his, or any work, has waited enough then (I19)."""
+    items = [i for i in items if not root_signs(i, queue)]
     ids, seen = [i['id'] for i in items], f'{session}-sign'
-    if not ids or already_told(queue, seen, ids, forever=not any(queue.blocks_work(i.get('blocks')) for i in items)):
+    if not ids or already_told(queue, seen, ids, forever=True):
         return ''
     remember(queue, seen, ids)
     for item in items:
-        if item.get('order_proved'):
+        if item.get('order_proved') or queue.blocks_work(item.get('blocks')):
             queue.modify_item(item['id'], lambda one: not one.update(sign_told=queue.now_iso()))
-    return (f'Hay en la cola {len(ids)} pregunta(s), de esta sesión o de una que ya no está, que nadie ha firmado: {", ".join(ids)}. Sin firma no se le presentan. Lanza un '
+    return (f'Hay en la cola {len(ids)} pregunta(s) de este proyecto que nadie ha firmado: {", ".join(ids)}. Sin firma no se le presentan. Lanza un '
             'subagente, que no sea quien las registró, para que lea cada una con `~/.claude/scripts/ask-queue sign <id>` y la firme o '
             'te diga cómo decidirla.')
 
 
-def origin_gone(item, queue):
-    """True when the session that queued an item can do nothing more with it."""
-    return any(queue.session_gone(one, item.get('project')) is True for one in item_origin(item))
+def unread_and_due(item, queue):
+    """True for one that nobody signed, is due and has no root: whichever session he writes in asks it, as nobody else will."""
+    return bool(item.get('sign_told') and queue.supervisor_part('interruptions').one_reader(item) and queue.due_reason(item)
+                and not root_signs(item, queue))
 
 
 def root_signs(item, queue):
@@ -452,7 +453,8 @@ def decide_admitted(items, payload, root, role, lock, queue, lock_module):
     elif questions:
         kind, chosen = 'questions', items
     else:
-        kind, chosen = 'own', [i for i in items if item_origin(i) & mine]
+        alone = [i for i in items if not item_origin(i) & mine and unread_and_due(i, queue)]
+        kind, chosen = 'own', [i for i in items if item_origin(i) & mine or i in alone]
     if not chosen:
         return f'skip-foreign:{len(items)}', ''
     ids = [i['id'] for i in chosen]

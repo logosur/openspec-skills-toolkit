@@ -28,7 +28,7 @@ the author of the code does not prove 8.4 nor 8.6.
 | I17 and I18 A question with no item, and the text of its item | The real hook with prose, a card and a dialog whose text differs in one word | 1.2, 1.3 | `test_question_refuted_again`, `test_question_wrapper` |
 | I19 Every question is signed by another | The real hook and the real command: who asks, another agent, two at once, a call nobody saw, only read, other options, no root | 1.2, 1.3 | `test_question_signing`, `test_question_refuted_signing` (`SignerTest`, `DialogTest`, `OptionsTest`, `RestDialogTest`) |
 | I20 The default is one of four kinds | The real command with each kind and with one that confirms | 1.2 | `test_question_refuted_again` |
-| I21 His answer is never lost | Conversations with typed words, a dialog, a dismissal and «later», and a text he never said | 1.2, 6.3 | `test_question_recovered`, `test_question_refuted_signing` (`HisAnswerTest`, `LaterTest`, `ApartTest`), `test_question_refuted_answers` (`LastWordTest`; `NobodyTest` for the signature of I19) |
+| I21 His answer is never lost | Conversations with typed words, a dialog, a dismissal and «later», and a text he never said | 1.2, 6.3 | `test_question_recovered`, `test_question_refuted_signing` (`HisAnswerTest`, `LaterTest`, `ApartTest`), `test_question_recovered.DoubtTest`, `test_question_refuted_answers` (`LastWordTest`; `NobodyTest` for the signature of I19) |
 | H1 One root per project, and only the root is permanent | `beat --phase guardia` from each role | 7.2 | pending |
 | H2 The root executes nothing | The real hook with each case of D7, root, subagent with a mission and without | 3.2, 3.4 | pending |
 | H37 What is doubtful is counted, not denied | The report over recorded events; no whole command stored | 3.1, 3.2, 7.1 | pending |
@@ -240,6 +240,9 @@ One line each, for the refuter; the assertions not named here are as they were.
 | `test_question_refuted_again`: five steps, and the event of its `reword` | the changes agreed with who wrote it; the hook sees the call | I18, I19 |
 | `test_question_signing.test_two_agents_at_once_are_nobody` | both write the same words | I19: a signature is tied to its text |
 | `test_session_recycling_detector`, `add` of `test_supervisor_lock`, self-test | the item is signed | I19 |
+| `test_question_refuted_answers` («No, para»), `test_question_refuted_signing.HisAnswerTest.test_an_older_answer…` («No, do not publish it»), `test_question_recovered…test_a_piece_of_what_he_typed_that_says_the_contrary_is_not_his` | the stored answer is his whole message and not the extract that was recorded; the third keeps «Do not put the red one» | I21: an extract can say the contrary of the message |
+| `test_hierarchy_stop.StopBase.parked_work` | the parked mission has the record that `mission park` writes | without it the mission is parked past its time, and the end of the turn is held for that |
+| `test_hierarchy_stop.test_three_ignored_rounds…` | reads the first two arguments of the notice | the notice center takes a third, its key |
 | `test_account_switch_end_to_end`, `test_sonnet_handoff`, `test_asleep_by_order` | his message is proved as his | the approval grants |
 | `test_interruptions` and `test_question_gate`, the set of cases | the item of each case has the options of its dialog | I19 |
 | `test_decisions_page.test_admitted_questions_that_are_not_due_are_there_with_their_default` | says the kind of its default; the page shows who signed | I20, I19 |

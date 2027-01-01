@@ -23,12 +23,6 @@ UNANSWERED = ('open', 'asked')
 MIN_WORDS = 3                   # shorter than this says nothing: «looked», «a rule»
 PANEL_MIN = 2                   # members of the smallest panel
 PROOF_H = 24                    # a proof older than this is checked again before he is asked
-# These only decide towards the safe side: a text with one of them is not taken for a yes
-PLAIN_NO = frozenset(('no', 'not', 'never', 'nunca', 'jamas', 'tampoco', 'don', 'dont', 'cannot'))
-STOPS = ('stop', 'wait', 'hold', 'cancel', 'cancela', 'cancelala', 'cancelalo', 'espera', 'parad', 'paralo', 'parala')
-AGAINST = re.compile(r'(?:no|ni|nunca|jamas|tampoco|nadie|ningun\w*|sin|salvo|excepto|menos|pero|aunque|solo|para|parad|par[ae]l[oa]|espera\w*'
-                     r'|cancel\w*|anul\w*|rechaz\w*|nieg\w*|deten\w*|quita\w*|retira\w*|not|never|nobody|none|neither|nor|cannot|without'
-                     r'|except|unless|but|only|stop\w*|wait|hold|reject\w*|refus\w*|den(?:y|ie[sd])|undo|dont|don|doesn|didn|won|isn|can)$')
 NOTHING = ('nada', 'nothing', 'none', 'ninguno', 'ninguna', 'ningun', 'no', 'n', 'na')
 RECOMMENDED = re.compile(r'\((?:\w+ )?(?:recomendad[oa]s?|recommended)\)|[-–—:,]\s*(?:la |el )?(?:recomendad[oa]|recommended)\b'
                          r'|^\W*(?:recomendad[oa]|recommended)\b|\b(?:recomiendo|i recommend)\b', re.I)
@@ -62,30 +56,6 @@ def says(text, quote):
     return f' {" ".join(words(quote))} ' in f' {" ".join(words(text))} '
 
 
-def clauses(text):
-    """The words of each clause of a text: cut at every mark that ends or opens one."""
-    return [found for found in map(words, re.split(r'[.,!?;:\n«»"“”()—–]+|\s-\s', str(text or ''))) if found]
-
-
-def refuses(text):
-    """True for a text whose first word refuses or stops, or that has a plain «no»."""
-    found = words(text)
-    return bool(found) and (found == ['para'] or found[0] in STOPS or not PLAIN_NO.isdisjoint(found))
-
-
-def gives(text, answer):
-    """True when a recorded text gives this answer of his and no other: the same words, or whole clauses of it with nothing
-    against them in the rest. «Publish it» is in «do not publish it», and is not what it says."""
-    said, parts = words(answer), clauses(text)
-    if said == words(text):
-        return True
-    for start in range(len(parts)):
-        for end in range(start + 1, len(parts) + 1):
-            if said and sum(parts[start:end], []) == said:
-                return not any(AGAINST.match(one) for one in sum(parts[:start] + parts[end:], []))
-    return False
-
-
 def said_something(text):
     """True when a field tells something: not empty, not «nothing», and of MIN_WORDS words."""
     found = words(text)
@@ -114,9 +84,9 @@ def seal(item):
 
 
 def unsigned(item):
-    """True for an item that another agent has to sign before he sees it, and has not. One that blocks an order of his waits one
-    round and no more (I19)."""
-    return one_reader(item) and not (item.get('order_proved') and item.get('sign_told'))
+    """True for an item that another agent has to sign before he sees it, and has not. Once it was told to who could sign it, one
+    that blocks an order of his, or any work where no root is alive, waits no more (I19): only those get the mark `sign_told`."""
+    return one_reader(item) and not item.get('sign_told')
 
 
 def one_reader(item):
@@ -387,6 +357,8 @@ def other_options(event, items):
     for one in args.get('questions') or [] if event.get('tool_name') == 'AskUserQuestion' else []:
         given = [o for o in one.get('options') or [] if isinstance(o, dict)] if isinstance(one, dict) else []
         item = next((i for i in items if same_text(one.get('question'), i.get('question'))), None) if given else None
+        if given and item is None and len(items) > 1 and not uncovered([one.get('question')], items):
+            wrong.append('varias preguntas firmadas van en una sola: cada una va en la suya, con sus opciones')
         if item is None or item.get('resume'):
             continue
         signed, shown, other = {plain(o): o for o in item.get('options') or []}, set(), []

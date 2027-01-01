@@ -23,7 +23,7 @@ class HisAnswerTest(recovered.RecoveredBase):
         self.talk(self.typed('I have seen the page. No, do not publish it.', 20))
         self.run_cli('answer', self.item, '--text', 'No, do not publish it')
         self.run_cli('answer', self.item, '--text', 'Yes, publish it')          # the slow session wakes up and records its dialog
-        self.assertEqual(self.stored()['answer'], 'No, do not publish it')
+        self.assertEqual(self.stored()['answer'], 'I have seen the page. No, do not publish it.')
 
     def test_a_text_that_he_never_said_does_not_replace_his_answer(self):
         self.left(*self.dialog((recovered.Q, 'No'), ids=(self.item,), minutes=60))

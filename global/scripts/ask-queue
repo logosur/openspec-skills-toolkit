@@ -323,13 +323,15 @@ def reopened(item, named=False):
     if state == 'answered':
         was = [item.get('status'), item.get('answer')]
         item = {k: v for k, v in item.items() if k not in (NOT_OPENED, 'asked_lost_ts', 'put_off_ts')}
-        return dict(item, status='answered', answer=text, answered_ts=local_iso(at), proved=True,
-                    recovered_from=item.get('asked_to'), recovered_ts=now_iso(), _was=was)
+        return dict(settled(item, answer=text, answered_ts=local_iso(at), proved=True), recovered_from=item.get('asked_to'),
+                    recovered_ts=now_iso(), _was=was)
     if state == 'later':
         put_off = local_iso(at)
         if age_hours(put_off) < LATER_H:
             return dict(item, put_off_ts=put_off)
         item, gone = dict(item, put_off_ts=put_off), not lost
+    elif state == 'cut':
+        gone = not lost         # its session ended, not he: it can be shown again at once
     elif shut:
         return not_asked(item)
     if not gone or state == 'unknown':
@@ -369,8 +371,8 @@ def is_his(item):
 def settled(item, **answer):
     """A copy of an item that ends, or ended already, with this answer: a former end that said something else is kept."""
     item = dict(item)
-    former = {k: item.pop(k) for k in ENDING if item.get(k) is not None}
-    if former.pop('status') not in UNANSWERED and norm_text(former.get('answer')) != norm_text(answer['answer']):
+    former, doubt = {k: item.pop(k) for k in ENDING if item.get(k) is not None}, item.pop('doubt', None)
+    if (former.pop('status') not in UNANSWERED or doubt) and norm_text(former.get('answer')) != norm_text(answer['answer']):
         item['formerly'] = [*(item.get('formerly') or []), {**former, 'status': 'answered' if former.get('answer') else 'closed'}]
         item['changed_ts'] = now_iso()
     for key in (NOT_OPENED, 'put_off_ts'):
@@ -405,18 +407,19 @@ def where_he_spoke(item):
     return [one for one in dict.fromkeys(sessions) if one], since.timestamp() if since else 0
 
 
-def his_newest(item, text):
-    """(epoch, words) of the newest answer of his to an item when somebody records `text`: the one that is stored, the one of a
-    dialog, or `text` when he typed it. None when no conversation has any."""
+def his_words(item, text):
+    """(his newest answer, the one that is this text, a newer one with this text inside), each (epoch, his whole words) or None. Equal ones go first; without one, the newest that has the text as a run of words."""
     late, (sessions, since) = supervisor_part('late_answers'), where_he_spoke(item)
-    found = [(parse_ts(item['answered_ts']).timestamp(), item['answer'])] if item.get('answer') and is_his(item) else []
+    found = late.said(item, text, since, queue_dir(), sessions)
+    mine = max([one for one in found if one[2]] or found, default=None)
+    newer = max((one for one in found if mine and mine[2] and not one[2] and one[0] > mine[0]), default=None) \
+        if len(supervisor_part('interruptions').words(text)) > 1 else None
+    last = [(parse_ts(item['answered_ts']).timestamp(), item['answer'])] if item.get('answer') and is_his(item) else []
     state, said, at = late.look(item, since, queue_dir(), sessions)
-    if state == 'answered':
-        found.append((at, said))
-    at = late.typed(text, since, sessions)
-    if at:
-        found.append((at, text))
-    return max(found, default=None)
+    last += [(at, said)] if state == 'answered' else []
+    last += [mine[:2]] if mine else []
+    last = max(last, default=None)
+    return last, mine and mine[:2], newer[:2] if newer and newer[0] > last[0] else None
 
 
 def unread(item):
@@ -621,12 +624,14 @@ def to_decide_again(items):
 
 def due_reason(item, now=None):
     """'order' or 'blocks' when `item` is blocking-due, else ''. Due: admitted, open (never presented), not radical, not a resume
-    approval (those are presentable at once, outside the partial batch), and with an order, or blocking real work for at least `ask_due_after_h` hours (an unreadable `ts` counts as old)."""
+    approval (those are presentable at once, outside the partial batch), and with an order, or blocking real work for at least
+    `ask_due_after_h` hours (an unreadable `ts` counts as old) or since it was told that nobody signed it: no root will (I19)."""
     if item.get('status') != 'open' or item.get('radical') or item.get('resume') or not is_admitted(item) or not is_shown(item):
         return ''
     if str(item.get('order') or '').strip():
         return 'order'
-    if blocks_work(item.get('blocks')) and age_hours(item.get('ts'), now) >= due_hours('ask_due_after_h'):
+    if blocks_work(item.get('blocks')) and (item.get('sign_told') and supervisor_part('interruptions').one_reader(item)
+                                            or age_hours(item.get('ts'), now) >= due_hours('ask_due_after_h')):
         return 'blocks'
     return ''
 
@@ -892,7 +897,7 @@ def is_shown(item):
 def who_read(item):
     """Who signed an item, and why, in a few words: every list that shows it says so."""
     if supervisor_part('interruptions').one_reader(item):
-        return 'without a second reader: nobody signed it, and it blocks an order of his'
+        return 'without a second reader: nobody signed it, and it blocks work'
     signed = item.get('signed') or {}
     return f'signed by {signed.get("agent") or signed.get("session")}: {signed.get("why")}' if signed else ''
 
@@ -1016,6 +1021,8 @@ def store_item(args):
                 if args.reason or any(k in changes for k in JUDGED) or not is_admitted(existing):
                     lacks = admit(changed, args)
                     refused = supervisor_part('interruptions').refusals(lacks)
+                if any(k in changes for k in JUDGED):
+                    changed.pop('sign_told', None)
                 if changed != existing and not refused:
                     items[items.index(existing)] = changed
                     write_items(path, items)
@@ -1092,15 +1099,20 @@ def cmd_list(args):
             print(f'    asked in a session that is gone, and it is not known whether he answered: {unread(i)}')
         if i.get('options'):
             print(f'    options: {" / ".join(i["options"])}')
-        if i.get('signed'):
+        if i.get('signed') or i.get('sign_told'):
             print(f'    {who_read(i)}')
+        if i.get('doubt'):
+            print(f'    in doubt, nothing is applied: {DOUBT[i["doubt"]["why"]]}: {i["doubt"]["text"]}')
         if i.get('cost'):
             print(f'    cost: {i["cost"]}')
         if i.get('answer'):
             print(f'    answer: {i["answer"]}{" (reported, not proved: no conversation has it as his)" if i.get("reported") else ""}')
         for one in i.get('reported_apart') or []:
-            print(f'    reported and not his last answer: {one.get("answer")} ({str(one.get("ts"))[:16]}, by {one.get("by") or "?"})')
+            print(f'    recorded and not his last answer: {one.get("answer")} ({str(one.get("ts"))[:16]}, by {one.get("by") or "?"})')
     return 0
+
+
+DOUBT = {'newer': 'a newer message of his says', 'apart': 'somebody recorded what no conversation has as his'}
 
 
 def list_due(paths, as_json, subproject=None):
@@ -1316,41 +1328,60 @@ ENDING = ('status', 'answer', 'answered_ts', 'answered_by', 'proved', 'reported'
 
 
 def record_answer(item, text, by):
-    """Write in an item what is recorded as his answer. What a conversation has as his stays, the newest, with its hour; any other
-    text is only reported: it answers what has no answer and is kept apart from what he said. Returns what has to be told, or
-    None when nothing changes."""
-    found = None if item.get('resume') else his_newest(item, text)
-    ended = item.get('status') == 'answered'
-    if found is None:
-        if ended and norm_text(item.get('answer')) == norm_text(text):
+    """Write in an item what is recorded as his answer: always his whole message, the newest, with its hour. The text only serves to
+    find it. One that no conversation has answers what has no answer, as reported; beside an answer of his it is kept apart, and
+    then, or when a newer message of his has those words and more, nothing is applied and he is asked again (I21).
+    Returns (code, what has to be told), or None when nothing changes."""
+    last, mine, newer = (None, None, None) if item.get('resume') else his_words(item, text)
+    same = norm_text(item.get('answer')) == norm_text(text)
+    if last is None:
+        if item.get('status') == 'answered' and same:
             return None
-        new, told = {'answer': text, 'answered_ts': now_iso(), **({} if item.get('resume') else {'reported': True})}, ''
-    else:
-        new, told = {'answer': found[1], 'answered_ts': local_iso(found[0]), 'proved': True}, ''
-        if not agree(found[1], text):
-            apart = {'answer': text, 'ts': now_iso(), 'by': by}
-            known = item.get('reported_apart') or []
-            if norm_text(text) not in [norm_text(one.get('answer')) for one in known]:
-                item['reported_apart'] = [*known, apart]
-            told = (f'his last answer to {item["id"]}, of {local_iso(found[0])[:16]}, is «{found[1]}», and it stays. «{text}» is kept '
-                    'apart: it is older, no conversation has it as his, or it is too short to tell what it answers. Apply his')
-        elif ended and is_his(item) and norm_text(item.get('answer')) == norm_text(found[1]):
-            return None
-    changed = settled(item, **new, answered_by=by)
+        changed = settled(item, answer=text, answered_ts=now_iso(), answered_by=by, **({} if item.get('resume') else {'reported': True}))
+        item.clear()
+        item.update(changed)
+        return 0, '' if item.get('resume') else NOT_FOUND + ': it is kept as reported, not proved. ' + EXACT
+    had, doubt, apart = int(parse_ts(item['answered_ts']).timestamp()) if is_his(item) else None, item.get('doubt'), item.get('reported_apart') or []
+    if doubt and (had is None or int(last[0]) > had and last[0] >= parse_ts(doubt['ts']).timestamp() * (doubt['why'] == 'newer')
+                  or same and by and doubt['why'] == 'apart' and all(one.get('by') == by for one in apart if not one.get('said_ts'))):
+        doubt = None        # he said another thing since, or who wrote what he never said gives now his words
+    told = f'his last answer to {item["id"]}, of {local_iso(last[0])[:16]}, is «{last[1]}»'
+    if newer:
+        doubt = {'why': 'newer', 'text': newer[1], 'ts': local_iso(newer[0])}
+    if mine is None:
+        doubt = {'why': 'apart', 'text': text, 'ts': now_iso()}
+    older = mine and int(mine[0]) < int(last[0]) and norm_text(mine[1]) != norm_text(last[1])
+    if (mine is None or older) and norm_text(text) not in [norm_text(one.get('answer')) for one in apart]:
+        apart = [*apart, {'answer': text, 'ts': now_iso(), 'by': by, **({'said_ts': local_iso(mine[0])} if older else {})}]
+    if item.get('status') == 'answered' and not doubt and is_his(item) and norm_text(item.get('answer')) == norm_text(last[1]) \
+            and apart == (item.get('reported_apart') or []):
+        return None
+    changed = settled(item, answer=last[1], answered_ts=local_iso(last[0]), proved=True, answered_by=by)
+    if apart:
+        changed['reported_apart'] = apart
+    if doubt:
+        changed = {k: v for k, v in changed.items() if k not in ('asked_ts', 'asked_n', 'asked_lost_ts')}
+        changed.update(status='open', doubt=doubt)
     item.clear()
     item.update(changed)
-    return told
+    if doubt:
+        why = f'a newer message of his says «{newer[1]}»' if newer else f'«{text}»: {NOT_FOUND}' if mine is None else \
+            f'«{doubt["text"]}» stands against it since {doubt["ts"][:16]}'
+        return 2, (f'{told}; {why}. Neither is applied: go on with the default «{item.get("default")}»; {item["id"]} is open and he is '
+                   'asked again.' + (f' {EXACT}' if mine is None else ''))
+    if older:
+        return 2, f'{told}, and it stays: «{text}» is what he said before, at {local_iso(mine[0])[:16]}. It is kept apart'
+    return 0, '' if norm_text(last[1]) == norm_text(text) else f'his whole message is kept: «{last[1]}»'
 
 
-def agree(one, other):
-    """True when a recorded text (`other`) gives what he said (`one`) and nothing against it: see `interruptions.gives`."""
-    return norm_text(one) == norm_text(other) or supervisor_part('interruptions').gives(other, one)
+NOT_FOUND = 'no conversation has those words as his'
+EXACT = 'If he did answer, record his exact words: ask-queue answer <id> --text "<as he wrote them>"'
 
 
 def finish(item_id, status, subproject=None, **changes):
     """Move an open/asked item to `status`; an answered/closed one is left as it is, unless what comes is an answer
     (`record_answer`). Exit code for the CLI. With a `subproject`, an item of another scope is refused (exit 2) and left as it is."""
-    moved, told = [], ''
+    moved, told = [], None
 
     def change(item):
         nonlocal told
@@ -1359,7 +1390,6 @@ def finish(item_id, status, subproject=None, **changes):
         if status == 'answered':
             told = record_answer(item, changes['answer'], changes.get('answered_by') or '')
             if told is None:
-                told = ''
                 return False
         elif item.get('status') not in UNANSWERED:
             return False
@@ -1376,13 +1406,12 @@ def finish(item_id, status, subproject=None, **changes):
     if other_scope(item, subproject):
         print(f'ask-queue: {item_id} belongs to another subproject than {subproject}: left unchanged', file=sys.stderr)
         return 2
-    if told:
-        print(f'ask-queue: {told}', file=sys.stderr)
-        return 2
+    if told and told[1]:
+        print(f'ask-queue: {item_id}: {told[1]}', file=sys.stderr)
+    if told and told[0]:
+        return told[0]
     if moved:
         print(f'{item_id} {status}')
-        if item.get('reported'):
-            print(f'ask-queue: {item_id}: no conversation has those words as his: it is kept as reported, not proved', file=sys.stderr)
     else:
         print(f'{item_id} already {item["status"]}: left unchanged', file=sys.stderr)
     return 0
@@ -1456,7 +1485,7 @@ def cmd_sign(args):
     def change(item):
         if args.not_answer:
             item['no_answers'] = [*(item.get('no_answers') or []), args.not_answer]
-            if item.get('status') != 'open':
+            if item.get('status') != 'open' or item.pop('doubt', None):
                 for key in (*ENDING, *ASKED_FIELDS, NOT_OPENED):
                     item.pop(key, None)
                 item['status'] = 'open'
@@ -1520,6 +1549,7 @@ def cmd_reword(args):
         if options:
             item['options'] = options
         item.pop('signed', None)
+        item.pop('sign_told', None)
         by = supervisor_part('signing').askers(origin_from_env()[0] or '', *filter(None, [text, *(options or [])]))
         item['asked_by'] = [*(item.get('asked_by') or []), *(one for one in by if one not in (item.get('asked_by') or []))]
         return True

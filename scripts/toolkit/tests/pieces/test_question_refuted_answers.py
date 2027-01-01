@@ -27,7 +27,7 @@ class LastWordTest(recovered.RecoveredBase):
 
     def test_a_no_of_two_words_in_a_longer_message(self):
         self.last_word('No, para. He visto un error en la portada.', 'No, para')
-        self.assertEqual(self.stored()['answer'], 'No, para')
+        self.assertEqual(self.stored()['answer'], 'No, para. He visto un error en la portada.')
 
     def test_the_first_half_of_his_sentence(self):
         self.last_word('no la publiques, que falta el teléfono', 'no la publiques')
@@ -78,13 +78,13 @@ class NotMarkedTest(refuted.RefuteBase):
         out = self.run_raw(json.dumps(event))
         return self.reason(out) if out else ''
 
-    @unittest.expectedFailure        # GAPS Q9
+    @unittest.expectedFailure        # GAPS Q7
     def test_what_he_answered_is_not_asked_again_in_another_session(self):
         self.says(*self.answered(self.question, 'None of them', 0))
         self.assertNotIn(self.item_id, self.due())
         self.assertNotEqual(self.other(), '')
 
-    @unittest.expectedFailure        # GAPS Q9
+    @unittest.expectedFailure        # GAPS Q7
     def test_what_he_put_off_is_not_shown_at_once_in_another_session(self):
         self.says(*self.answered(self.question, third.LATER, 0))
         self.assertNotIn(self.item_id, self.due())
@@ -92,7 +92,6 @@ class NotMarkedTest(refuted.RefuteBase):
 
 
 class JoinedTest(refuted.RefuteBase):
-    @unittest.expectedFailure        # GAPS Q7
     def test_two_questions_written_as_one_take_no_option_that_nobody_signed(self):
         texts = ['Which phone goes on the page?', 'Which address goes on the page?']
         ids = [self.admitted('--order', 'sigue', question=text) for text in texts]
@@ -120,7 +119,6 @@ class LaterTest(recovered.RecoveredBase):
         self.gone({})
         self.edit(asked_not_opened=None, asked_ts=self.stamp(12))
 
-    @unittest.expectedFailure        # GAPS Q8
     def test_a_dialog_that_ended_with_its_session_is_not_put_off_by_him(self):
         self.failed("[Tool call interrupted: the session ended before this call's result was recorded]", 'interrupted')
         done = self.run_cli('asked', self.item, '--to', 'local_new')
@@ -138,6 +136,14 @@ class NobodyTest(third.ToldBase):
         self.edit(ts=queue.iso(50))
         self.assertIn(item_id, self.told(queue.SESSION))
         self.assertTrue(item_id in self.due_ids() or item_id in self.told(queue.SESSION), 'told once, and never again')
+
+    def test_without_a_root_it_is_due_at_once_whoever_queued_it(self):
+        item_id = self.asks()
+        self.edit(session='cli-gone', host_session=None)
+        self.assertEqual(self.due_ids(), [])
+        self.assertIn(item_id, self.told('cli-other'))
+        self.assertEqual(self.due_ids(), [item_id])
+        self.assertIn('Sin un segundo lector', self.told('cli-third'))
 
     def left_by_a_session_that_is_gone(self, signed):
         self.env['ASK_QUEUE_SEEN_H'] = '0'

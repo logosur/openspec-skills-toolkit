@@ -233,6 +233,11 @@ def denied_by_control(result):
     return bool(CONTROL.match(_text(result.get('content'))))
 
 
+def cut_short(result, record):
+    """True for a call that ended because its session did, as when the account is changed: nobody dismissed it."""
+    return record.get('toolDenialKind') == 'interrupted' or _text(result.get('content')).startswith('[Tool call interrupted')
+
+
 def _text(content):
     if isinstance(content, list):
         content = ' '.join(str(c.get('text') or '') for c in content if isinstance(c, dict))

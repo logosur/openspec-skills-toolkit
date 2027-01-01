@@ -342,8 +342,10 @@ watcher in the same round, to sign it or to decide it; after `sign_wait_min` (60
 at once when it blocks an order of his. When the root is dead, asleep or paused, any subagent other than who added it SHALL
 be able to sign, as in a project without a root. An unsigned item that blocks an order of his SHALL count as due once a
 round, or without a live root a notice to the session that added it, has told it, so that it never waits more than one; what
-lists it SHALL say that it has no second reader. Without a live root, one that blocks any work SHALL be told again every few hours until it
-is signed, and one whose session is gone SHALL be told to the next session of the project in which he writes.
+lists it SHALL say that it has no second reader. Without a live root this SHALL hold for
+every one that blocks work, with an order or without it, whoever added it and whether that session is still there: any session of
+the project in which he writes is told, and the one that is due SHALL stay so until he answers it or puts it off. Two signed questions
+SHALL NOT go in one question of a dialog that has options.
 
 #### Scenario: Only read
 - **GIVEN** a subagent that printed an item and did not sign it
@@ -400,17 +402,23 @@ kind SHALL NOT be admitted, and the refusal SHALL name the four. The exact names
 - **THEN** it is refused: who can do that by himself decides it, records it and goes on
 
 ### Requirement: I21 His answer is never lost
-An answer is his only when a conversation has it as his: the result of a dialog, or a message he typed with that sentence. One that
-refuses counts at any length, and when it is one clause of the message. A recorded text agrees with his only when it gives his
-whole answer and nothing in the rest goes against it.
-Its hour is the hour he gave it. The newest of those SHALL be the answer of the item, whoever records it, whatever is stored,
+An answer is his only when a conversation has it as his: the result of a dialog, or a message he typed. What is stored SHALL be his
+whole message with the hour he gave it, never the extract that an agent passes: that text only serves to find the message. The
+messages that are equal to it go first, the newest of them; without one, the newest that has it as a run of whole words, and a text
+of one word SHALL open the message. The newest of his answers SHALL be the answer of the item, whoever records it, whatever is stored,
 and also when the item was answered already while its dialog was open elsewhere. A text that is not found as his is «reported»: it
-answers an item that has no answer, never replaces one of his, and is listed as not proved; when it contradicts one of his, both
-SHALL be on the item and the watcher SHALL say it once. An option that he chose in a dialog SHALL NOT be taken for no answer.
+answers an item that has no answer, never replaces one of his, and is listed as not proved; the command SHALL say so at that moment,
+show his answer when there is one, and ask for his exact words. «Already answered» SHALL be said only of the same text.
+
+When a text that no conversation has is recorded beside an answer of his, or a newer message of his has the words of that answer, two
+or more, and others, neither SHALL be applied: the item is open again with both, its default goes on, it SHALL be presented again, and
+the watcher SHALL say it once. That ends with a newer answer of his, or, when nothing newer of his is there, when the same session that
+recorded the text records his exact words. An option that he chose in a dialog SHALL NOT be taken for no answer.
 An answer of his that arrives when the item was answered or closed SHALL replace the former one, and both SHALL be kept with
 their hours; the watcher SHALL say it once, and that the default has to be undone when it had been applied. What lists
 the questions that are due SHALL tell to offer the fixed option «Preguntarme más tarde» in the dialog: choosing it, or dismissing the dialog, is no answer: the item is open again 60 minutes later,
-for the next partial batch, though its session is alive, and no dialog SHALL show it before. What he writes in a dialog in his own
+for the next partial batch, though its session is alive, and no dialog SHALL show it before. A dialog that ended because its
+session did was not put off by him: its item SHALL be open at once. What he writes in a dialog in his own
 words SHALL count as his answer until another agent, who signs the item after reading them (I19), says that they are none.
 
 #### Scenario: He answers twice
@@ -426,7 +434,12 @@ words SHALL count as his answer until another agent, who signs the item after re
 #### Scenario: He never said it
 - **GIVEN** his no in a dialog
 - **WHEN** a session records «yes, go on with it», which is in no conversation as his
-- **THEN** the answer is still no, and the next round of the root names both
+- **THEN** the answer is still no, it is not applied, the next round of the root names both, and he is asked again
+
+#### Scenario: A paraphrase
+- **GIVEN** «The blue one» in a dialog, and «he wants the blue one» recorded, which no conversation has
+- **WHEN** the same session records «The blue one»
+- **THEN** the item is answered with it, and he is not asked again
 
 #### Scenario: He put it off
 - **GIVEN** an item that blocks his order, answered «Preguntarme más tarde» in a session that is alive

@@ -8,7 +8,7 @@ Reading the queue is advisory: any failure gives no line and never changes what 
 import os
 import traceback
 
-from . import census, cloud, kinds, lock, providers, session_roles, settings, signing, subprojects, util
+from . import census, cloud, interruptions, kinds, lock, providers, session_roles, settings, signing, subprojects, util
 
 ASKDUE_POLL_S = 300                 # the watcher reads the queue at most this often
 ASKDUE_REANNOUNCE_S = 6 * 3600      # an unchanged set of due ids is announced again after this long
@@ -214,16 +214,18 @@ def _changed_lines(project, now):
     try:
         queue = providers.ask_queue_module()
         scope = subprojects.queue_scope(project)
-        items = [i for i in queue.read_items(queue.queue_path(queue.project_root(project['checkout']))) if queue.in_scope(i, scope)
-                 and i.get('status') == 'answered']
-        apart = [(i, one) for i in items for one in i.get('reported_apart') or [] if util.age_seconds(one.get('ts')) < RECOVERED_FOR_S]
+        items = [i for i in queue.read_items(queue.queue_path(queue.project_root(project['checkout']))) if queue.in_scope(i, scope)]
+        doubts = [(i, i['doubt']) for i in items if i.get('doubt') and i.get('status') in interruptions.UNANSWERED]
+        items = [i for i in items if i.get('status') == 'answered']
         items = [i for i in items if i.get('changed_ts') and i.get('formerly') and util.age_seconds(i['changed_ts']) < RECOVERED_FOR_S]
     except (Exception, SystemExit):
         return []
     return cloud.announce_once(project['key'], 'askapart', [(f'{i["id"]}@{one["ts"]}', (
-        f'ASKDUE reported {i["id"]} (su respuesta es «{util.clip(i.get("answer"))}», del {i["answered_ts"][:16].replace("T", " ")}. Alguien '
-        f'apuntó después «{util.clip(one.get("answer"))}», que es anterior o no consta como suya en ninguna conversación. Vale la suya: '
-        'mira si se aplicó la otra y deshazlo)')) for i, one in apart], float('inf'), now) + cloud.announce_once(project['key'], 'askchanged', [(f'{i["id"]}@{i["changed_ts"]}', (
+        f'ASKDUE reported {i["id"]} (contestó «{util.clip(i.get("answer"))}» el {i["answered_ts"][:16].replace("T", " ")}, y '
+        + (f'un mensaje suyo posterior dice «{util.clip(one.get("text"))}»' if one.get('why') == 'newer' else
+           f'después se apuntó «{util.clip(one.get("text"))}», que no está en ninguna conversación')
+        + f'. No se aplica ninguna de las dos: sigue con «{util.clip(i.get("default"))}», deshaz lo que se aplicó y preséntasela otra vez)'))
+        for i, one in doubts], float('inf'), now) + cloud.announce_once(project['key'], 'askchanged', [(f'{i["id"]}@{i["changed_ts"]}', (
         f'ASKDUE changed {i["id"]} (él la ha contestado ahora: «{util.clip(i.get("answer"))}». Antes '
         + (f'constaba «{util.clip(i["formerly"][-1].get("answer"))}»' if i['formerly'][-1].get('answer')
            else f'se cerró sin él, con «{util.clip(i.get("default"))}» por defecto')

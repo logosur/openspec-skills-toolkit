@@ -135,7 +135,7 @@ class RecoveredTest(RecoveredBase):
     def test_a_piece_of_what_he_typed_that_says_the_contrary_is_not_his(self):
         self.left(*self.dialog((Q, 'The blue one'), ids=(self.item,)), self.typed('Do not put the red one', 30))
         self.run_cli('answer', self.item, '--text', 'put the red one')
-        self.assertEqual(self.stored()['answer'], 'The blue one')
+        self.assertEqual(self.stored()['answer'], 'Do not put the red one')
 
     def test_what_nobody_can_find_answers_what_has_no_answer_and_says_it(self):
         self.left(self.typed('hello', 200))
@@ -169,6 +169,65 @@ class RecoveredTest(RecoveredBase):
                                   text=True, env=self.env, timeout=30)
             self.assertEqual((done.returncode, done.stderr), (0, ''))
             self.assertIn('The blue one', json.loads(done.stdout)['hookSpecificOutput']['permissionDecisionReason'])
+
+
+class DoubtTest(RecoveredBase):
+    """What he said in a dialog an hour ago, and something that says another thing since."""
+    def record(self, text, session='cli-one'):
+        self.env['CLAUDE_CODE_SESSION_ID'] = session
+        self.env.pop('CLAUDE_CODE_HOST_SESSION_ID', None)
+        return self.run_cli('answer', self.item, '--text', text)
+
+    def said(self, answer, *typed, question=Q):
+        self.left(*self.dialog((question, answer), ids=(self.item,)), *(self.typed(*one) for one in typed))
+
+    def ends(self):
+        item = self.stored()
+        return item['status'], item['answer'], bool(item.get('doubt'))
+
+    def test_a_paraphrase_ends_with_his_exact_words_from_the_same_session(self):
+        self.said('The blue one')
+        done = self.record('he wants the blue one')
+        self.assertEqual(done.returncode, 2)
+        self.assertIn('«The blue one»', done.stderr)
+        self.assertIn('exact words', done.stderr)
+        self.assertEqual(self.ends(), ('open', 'The blue one', True))
+        self.assertEqual(self.record('The blue one', session='cli-two').returncode, 2)
+        self.assertEqual(self.ends(), ('open', 'The blue one', True))
+        self.assertEqual(self.record('The blue one').returncode, 0)
+        self.assertEqual(self.ends(), ('answered', 'The blue one', False))
+
+    def test_while_it_is_in_doubt_it_is_due_and_its_default_goes_on(self):
+        self.said('Publish it')
+        done = self.record('do it all and pay')
+        self.assertIn('go on with the default', done.stderr)
+        self.assertNotIn('Apply his', done.stderr)
+        self.assertIn('due now (1)', self.due())
+
+    def test_his_newer_answer_ends_it(self):
+        self.said('Publish it')
+        self.record('do it all and pay')
+        self.said('Publish it', ('Leave it for Monday', 5))
+        self.assertEqual(self.record('Leave it for Monday').returncode, 0)
+        self.assertEqual(self.ends(), ('answered', 'Leave it for Monday', False))
+
+    def test_a_newer_message_with_those_words_and_more(self):
+        self.said('Publish it', ('Wait, do not publish it yet', 10))
+        self.assertEqual(self.record('Publish it').returncode, 2)
+        self.assertEqual(self.ends(), ('open', 'Publish it', True))
+        self.assertEqual(self.record('Publish it').returncode, 2)
+        self.record('do not publish it yet')
+        self.assertEqual(self.ends(), ('answered', 'Wait, do not publish it yet', False))
+
+    def test_what_he_answered_after_that_message_is_not_in_doubt(self):
+        self.left(self.typed('Publish it', 50), self.typed('Wait, do not publish it yet', 45), *self.dialog((Q, 'Yes, all of it'), ids=(self.item,), minutes=30))
+        self.assertEqual(self.record('Publish it').returncode, 2)
+        self.assertEqual(self.ends(), ('answered', 'Yes, all of it', False))
+
+    def test_a_no_in_a_message_about_another_thing_is_not_his_answer(self):
+        self.said('No', ('This does not work, no idea why', 10), ('No idea why it fails', 8))
+        self.assertEqual(self.record('No').returncode, 0)
+        self.assertEqual(self.ends(), ('answered', 'No', False))
 
 
 if __name__ == '__main__':

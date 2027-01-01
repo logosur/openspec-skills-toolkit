@@ -29,7 +29,8 @@ class StopBase(FindingsBase):
 
     def parked_work(self, rec):
         """Set aside work that nobody asked for in words: an order set aside would be a finding (H46)."""
-        self.change(rec, state='parked', source={'kind': 'backlog', 'ref': 'r'})
+        self.change(rec, state='parked', source={'kind': 'backlog', 'ref': 'r'},
+                    park={'by': 'hour', 'why': 'w', 'at': self.stamp(0), 'until': self.stamp(12 * 3600), 'times': 1})
 
     def stamp(self, seconds):
         return iso(self.now + seconds)
@@ -83,7 +84,7 @@ class RootTest(StopBase):
         self.assertTrue(self.hold(2 * (ROUND + 1)))
         self.assertTrue(self.hold(3 * (ROUND + 1)))
         self.assertEqual(self.notify.call_count, 1)
-        title, said = self.notify.call_args[0]
+        title, said = self.notify.call_args[0][:2]
         self.assertIn('demo', title)
         self.assertIn('export the invoices', said)
         self.assertNotIn('\n', said)
