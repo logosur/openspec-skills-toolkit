@@ -10,7 +10,7 @@ import io
 import os
 import re
 
-from ... import appindex, backlog, census, lock as lock_mod, projects, providers, stalls, transcripts, util, waits
+from ... import appindex, backlog, census, human_turns, lock as lock_mod, projects, providers, settings, stalls, transcripts, util, waits
 from .. import steps
 from . import Thing
 
@@ -118,6 +118,16 @@ def _asleep(owner, sid, cwd):
 
 # ---------------------------------------------------------------- one session
 
+def _he_is_there(path, now):
+    """Whether the developer typed in that transcript within `presence_min`. One that cannot be told is not taken for
+    him: the alarm is raised."""
+    window = settings._load_raw('supervision', {}).get('presence_min', 20) * 60
+    try:
+        return human_turns.last_human_input(path, now - window) is not None
+    except (OSError, TimeoutError):
+        return False
+
+
 def measure(ref, ctx):
     owner, pid, project = ref['lock'], ref['pid'], ref['project']
     watcher = _watcher(ctx, ref) if owner else None
@@ -149,6 +159,8 @@ def measure(ref, ctx):
     if ctx.brief:
         evidence['background'] = None
         return thing
+    if _he_is_there(path, ctx.now):
+        marks['owner_present'] = True                  # nobody is told about a session he is writing in
     evidence['background'] = _background(ctx, ref) if pid else []
     if turn.open and thing.state == 'turn':
         thing.waits = _waits(ctx, ref, path, turn)

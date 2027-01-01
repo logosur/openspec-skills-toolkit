@@ -148,8 +148,9 @@ class TimerWiringTest(RunBase):
         self.assertEqual(self.watchdog(standby=True), [])
 
     def test_the_pass_of_the_timer_looks_at_the_machine_before_it_judges(self):
-        order, inventory = [], module('inventory.run')
-        with mock.patch.object(inventory, 'one_pass', lambda maker: order.append(maker), create=True), \
+        order = []
+        with mock.patch.object(module('accounting'), 'make_pass', order.append), \
+                mock.patch.object(module('inventory.run'), 'mode', lambda: 'on'), \
                 mock.patch.object(self.run_, 'for_timer', lambda machine: order.append('judge')):
             self.assertEqual(self.run_.timer_pass(), [])
         self.assertEqual(order, ['timer', 'judge'])

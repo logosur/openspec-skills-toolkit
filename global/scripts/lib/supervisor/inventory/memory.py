@@ -16,6 +16,7 @@ OWN_DEADLINE = ('quiet', 'no-product', 'approval', 'no-watcher')   # the others 
 GAP_MIN, REPEAT_MIN, OWNER_REPEAT_MIN, LOST_MIN = 25, 120, 240, 240
 WOULD_KEPT = 200
 LOCK_WAIT_S = 5
+STUCK_S = 300       # a pass ends within its budget: one that has kept the lock this long hangs, and is passed over
 
 
 def folder():
@@ -30,21 +31,64 @@ def _seen_mark():
     return os.path.join(folder(), 'inventory.seen')
 
 
+def _lock_path():
+    return os.path.join(folder(), 'inventory.lock')
+
+
+def _same(fh):
+    """Whether `fh` is still the file of the lock: a pass that was passed over holds one that no longer is."""
+    try:
+        return os.fstat(fh.fileno()).st_ino == os.stat(_lock_path()).st_ino
+    except OSError:
+        return False
+
+
+def _stuck():
+    try:
+        return time.time() - os.stat(_lock_path()).st_mtime > STUCK_S
+    except OSError:
+        return False
+
+
+def _pass_over():
+    """Put the lock of a hung pass aside, one taker at a time; its process keeps a file that nobody else looks at."""
+    with open(_lock_path() + '.takeover', 'a') as guard:
+        with contextlib.suppress(OSError):
+            fcntl.flock(guard, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if _stuck():
+                os.unlink(_lock_path())
+
+
+_HELD = []
+
+
 @contextlib.contextmanager
 def locked():
-    """One writer at a time; OSError when another one keeps it. The system frees the lock of a process that dies."""
+    """One writer at a time; OSError when another one keeps it. The system frees the lock of a process that dies, and
+    one that hangs with it is passed over after `STUCK_S`."""
     os.makedirs(folder(), exist_ok=True)
-    with open(os.path.join(folder(), 'inventory.lock'), 'a') as fh:
-        give_up = time.monotonic() + LOCK_WAIT_S
-        while True:
-            try:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    give_up = time.monotonic() + LOCK_WAIT_S
+    while True:
+        fh = open(_lock_path(), 'a')
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            if _same(fh):
                 break
-            except OSError:
-                if time.monotonic() > give_up:
-                    raise
-                time.sleep(0.1)
+        except OSError:
+            if _stuck():
+                _pass_over()
+            elif time.monotonic() > give_up:
+                fh.close()
+                raise
+        fh.close()
+        time.sleep(0.1)
+    os.utime(_lock_path())
+    _HELD.append(fh)
+    try:
         yield
+    finally:
+        _HELD.remove(fh)
+        fh.close()
 
 
 def empty():
@@ -68,6 +112,8 @@ def read():
 
 
 def write(data):
+    if _HELD and not _same(_HELD[-1]):
+        return                          # passed over: what a later pass wrote stays
     os.makedirs(folder(), exist_ok=True)
     util.write_json_atomic(path(), data)
     with open(_seen_mark(), 'a'):

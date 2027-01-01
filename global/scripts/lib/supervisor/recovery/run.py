@@ -6,7 +6,7 @@ import os
 import time
 
 from . import facts, probe, record, rules, texts
-from .. import human_turns, lock, revival, settings, transcripts, util
+from .. import accounting, human_turns, lock, revival, settings, transcripts, util
 
 SLEEP_S = 5
 REPEAT_MIN = 240
@@ -445,9 +445,8 @@ def timer_pass():
     said = []
     try:
         from ..inventory import run as inventory
-        one_pass = getattr(inventory, 'one_pass', None)
-        if one_pass:
-            one_pass(maker='timer')                  # does nothing while `inventory.mode` is off
+        if inventory.mode() != 'off':
+            accounting.make_pass('timer')
     except Exception as err:
         said.append(f'INVENTORY-FAILED {type(err).__name__}: {str(err)[:200]}')
     try:
