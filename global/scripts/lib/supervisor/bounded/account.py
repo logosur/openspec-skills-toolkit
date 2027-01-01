@@ -33,7 +33,9 @@ def limit(view, now):
     if view['aside'] or view['counted'] < first and not view.get('third'):
         return None
     grace = cap(settings.SERVICE_MAX_MIN - settings.TASK_MAX_MIN) if view['mode'] == 'service' else 0
-    last = now - view['counted'] + cap(settings.TASK_MAX_MIN + settings.TASK_REVIEW_GRACE_MIN) + grace
+    last = now - view['counted'] + cap(settings.TASK_MAX_MIN) + grace
+    if not view['queued']:                      # queued work is told of its age without the grace (R8b)
+        last += cap(settings.TASK_REVIEW_GRACE_MIN)
     if view['mode'] != 'service':
         last = min(last, now + cap(settings.TASK_HARD_LIMIT_MIN))
     return {'at': now - max(0, view['counted'] - first), 'last': last}

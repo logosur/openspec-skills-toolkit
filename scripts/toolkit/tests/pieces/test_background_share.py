@@ -308,6 +308,7 @@ class RecordTest(ShareBase):
         def scenario(w):
             loose = w.loose(['python3', 'left_behind.py'], exe='/usr/bin/python3')
             chain(w, lambda n: (f'sleep 840; cat f{n}.log', ['sleep', '840']), until=150, said='cat: f.log: No such file or directory')
+            w.works[-1].end(notify=True)             # the last one of the chain: only the loose process goes on
             w.run(0, minutes=range(155, 16 * 60 + 1, 5))
             chained = [e for e in events(w, 'notice', cls='recorded') if e['id'].startswith('try')]
             return [e for e in events(w, 'notice', cls='certain')], max(e['counted'] for e in chained) // 60, \
@@ -373,9 +374,9 @@ class CertainTest(ShareBase):
             answers(w)
 
             def script(minute):
-                for work in works.values():
-                    if work.alive:
-                        work.advance()
+                if works['suite'].alive:
+                    works['suite'].advance()
+                    works['crawl'].print(f'{minute + 1}/300 pages')
                 if minute % 10 == 5:
                     w.moves()
                 if minute == 226:
@@ -417,8 +418,7 @@ class CheckTest(ShareBase):
             if case == 'half':
                 days = written(w)
                 path = os.path.join(folder(w), time.strftime('%Y-%m-%d', time.localtime(days[0])) + '.jsonl')
-                text = open(path).read()
-                open(path, 'w').write(text[:len(text) // 2 - 7])
+                os.truncate(path, os.path.getsize(path) // 2 - 7)
             elif case != 'none':
                 written(w, days=6 if case == 'day' else 7, tasks=999 if case == 'task' else 1000)
             asks(w)
