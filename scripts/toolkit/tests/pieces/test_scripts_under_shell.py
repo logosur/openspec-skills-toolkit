@@ -44,6 +44,7 @@ PROBES = {
     'resume-approval': (HELP, 0, 'usage: resume-approval'),
     'routines': (HELP, 0, 'usage: routines'),
     'session-nudge': (HELP, 0, 'usage: session-nudge'),
+    'standing-orders': (HELP, 0, 'usage: standing-orders'),
     'stores': (HELP, 0, 'stores'),
     'supervisor-lock': (HELP, 0, 'usage: supervisor-lock'),
     'test-account': (HELP, 0, 'usage: test-account'),
