@@ -21,10 +21,10 @@ of any other lock SHALL be refused with exit 7 and SHALL name how it ends instea
 - **THEN** it is refused with exit 7 and the mission is named
 
 ### Requirement: H2 The root executes nothing
-In the root's session a call that certainly does one of these SHALL be denied: writing a file outside the supervision
-folder, merging, pushing to the main branch, launching a workflow, releasing, deploying, installing, a heavy job on the
-machine, or another agent without its mission. The denial SHALL give the command that opens a mission. An order typed there
-SHALL NOT lift it. Reading, messages, supervision commands, its registry, the queue and the other launches SHALL NOT be denied.
+In the root's session a call with no agent in it SHALL be denied when it certainly writes a file outside the supervision folder,
+merges, pushes to the main branch, launches a workflow, releases, deploys, installs, runs a heavy job here, or launches an agent
+without its mission. The denial SHALL give the command that opens a mission. An order typed there SHALL NOT lift it. Reading,
+messages, supervision commands, its registry, the queue and other launches SHALL NOT be denied.
 
 #### Scenario: Each certain case
 - **GIVEN** `root_executes: deny`
@@ -175,10 +175,10 @@ main branch SHALL be a certain case; on another branch, or a pull from its own u
 - **THEN** it passes and is counted
 
 ### Requirement: H53 What the root did is known by its effect
-For every call of the root, or of a subagent nobody can identify, that does not only read, the hook SHALL compare what was
-left when it ended: the main branch moved, here or in what the repository knows of a remote; a tracked file of a checkout of the
-project changed; or an agent, session or reserve run was born without a mission. Each SHALL be a finding with what changed, the
-hour and the command, cut and without secrets. It SHALL never deny a call.
+After a call of the root that can write and does not only read, the hook SHALL compare the main branch and the tracked files with
+what they were, and write a finding for what that call left changed. Once in each round it SHALL match every commit that reached the
+main branch, here or in the remote itself, and every new tag, with the missions, and give what none explains, once and without an
+author. It SHALL deny nothing and deduce nobody from the time.
 
 #### Scenario: A route nobody thought of
 - **GIVEN** `root_executes: deny`
@@ -186,24 +186,27 @@ hour and the command, cut and without secrets. It SHALL never deny a call.
   `patch`, `git checkout <branch> -- <file>`, `git stash pop` or `curl -o`
 - **THEN** the root is told in that turn to pass the work to a carrier, and the watcher gives `ROOT executed` with the command and hour
 
-#### Scenario: A call that fails, or never says that it ended
-- **WHEN** the command changes a file and exits with an error, goes on in the background, or is cut
-- **THEN** the finding is the same one, at the next look
+#### Scenario: What nobody sees at the moment
+- **WHEN** a commit reaches the main branch from the background, a terminal, another machine, a click in a browser or a push to the
+  address of the remote, and no mission has it
+- **THEN** the next round gives `MAIN moved without a mission: <sha> <subject>` once, and no reference of the repository moves
 
-#### Scenario: A merge in the other side
-- **GIVEN** a click of the root in a browser that merged a request
-- **WHEN** a fetch brings the commit that the server made during that call
-- **THEN** the finding names that call
+#### Scenario: What a mission explains
+- **WHEN** the commits of its branch arrive by a merge, a squash, a cherry-pick or a rebase that keeps its author
+- **THEN** nothing is said
 
 #### Scenario: Nothing of the root
-- **WHEN** a carrier commits and integrates while a call of the root is running, the root brings what was already published, or
-  something changes between two calls of it
+- **WHEN** a carrier integrates while a call of the root is running, the root waits, reads or brings what was published, or it
+  changes branch with no other change
 - **THEN** the root is accused of none of them
 
-#### Scenario: A carrier works at the same time
-- **GIVEN** a call of a carrier, open at the same moment, that could have made the change
-- **WHEN** the finding is written
-- **THEN** it is `shared`: counted in the round, and told to nobody
+#### Scenario: The remote does not answer, or the repository is big
+- **WHEN** the remote cannot be read, or the files are more than the limit of the look
+- **THEN** the line of the round says it, and the commits are matched in the next round that can
+
+#### Scenario: Who pays for it
+- **WHEN** a call of any other session, or of a tool that cannot write, ends
+- **THEN** no Python starts for it
 
 #### Scenario: The look fails
 - **WHEN** a file it needs is damaged
@@ -211,7 +214,7 @@ hour and the command, cut and without secrets. It SHALL never deny a call.
 
 #### Scenario: Only recorded
 - **GIVEN** `root_executes: count`
-- **WHEN** the root changes a tracked file
+- **WHEN** the root changes a tracked file, or a commit without a mission reaches the main branch
 - **THEN** the finding is in `root-gate --report` and in the line of the round, and neither the root nor the watcher is told
 
 ### Requirement: H38 The denial is switched on first in one project
@@ -441,9 +444,9 @@ mission that does not hang from its own. It gets no permission that is not writt
 
 ### Requirement: H11 A mission does not wait for the developer to come back
 Outside a turn of the developer, when no session can be started, the root SHALL launch a subagent of its own as carrier.
-Every launch of a subagent by the root SHALL have a line `Mission: <id>` or `Mission: none`, and the control SHALL refuse
-one without it, or for a mission without a worktree unless its kind is `answer`. The control itself SHALL record the launch
-(H42). That subagent SHALL NOT write a product file of another worktree or of the main checkout directly.
+Every launch by the root SHALL have a line `Mission: <id>` or `Mission: none`. One without it, or for a mission without a
+worktree unless its kind is `answer`, SHALL be refused in `deny`, and in `count` SHALL pass, be recorded and be told once by
+`watch`. The control SHALL record the launch (H42). That subagent SHALL NOT write a product file of another worktree directly.
 
 #### Scenario: The developer is away
 - **GIVEN** an open mission with its brief, worktree and branch on disk, and a turn opened by a signal
@@ -452,16 +455,18 @@ one without it, or for a mission without a worktree unless its kind is `answer`.
 
 #### Scenario: A launch without the line
 - **WHEN** the root launches a subagent whose text has no such line, or names a mission that is closed or has a live carrier
-- **THEN** it is refused, and the text gives the line to add or the carrier that exists
+- **THEN** with `deny` it is refused, and the text gives the line to add or the carrier that exists; with `count` it goes ahead, and
+  the watcher gives `ROOT launched without a mission` once
 
 #### Scenario: A mission without a worktree
+- **GIVEN** `root_executes: deny`
 - **WHEN** the root launches a subagent for a mission of support that has no worktree, and for one of kind `answer`
 - **THEN** the first is refused with the options that `mission step` lacks, and the second passes
 
 #### Scenario: A panel or an auditor
 - **GIVEN** a subagent launched with `Mission: none`
 - **WHEN** it runs one of the certain cases of H2
-- **THEN** it is judged like the root
+- **THEN** it passes, because only the root itself is stopped, and it is counted as `unknown`
 
 #### Scenario: Outside its worktree
 - **GIVEN** `root_executes: deny`
@@ -482,7 +487,7 @@ one without it, or for a mission without a worktree unless its kind is `answer`.
 The hook, and no command, SHALL decide who calls: who may run `integrate`, a deployment and `mission done` (the carrier of
 that mission), and `mission open`, `step`, `close`, `reopen` and `audit` (the root, or the mission supervisor for those that
 hang from its own). It SHALL find the mission of a subagent from the identifier of the call that launched it. When it
-cannot, the call SHALL be counted and be a finding of the round, and SHALL pass unless it publishes.
+cannot, the call is not the root's: it SHALL pass, be counted and be a finding of the round.
 
 #### Scenario: A subagent that carries a mission
 - **GIVEN** a subagent of the root recorded as the carrier of a mission
@@ -495,10 +500,9 @@ cannot, the call SHALL be counted and be a finding of the round, and SHALL pass 
 
 #### Scenario: Its metadata cannot be read
 - **GIVEN** `root_executes: deny`, and a subagent of the root whose metadata is missing or has other names of fields
-- **WHEN** it edits a file, commits or pushes a work branch, and then runs `integrate` or `git push origin main`
-- **THEN** the first ones pass and are counted as `unknown`, and the next round of the root says how many there were; the last
-  ones are denied, as a workflow, a release, a deployment and an installation are, and the text says how a carrier is identified:
-  by the line `Mission: <id>` of the brief it was launched with
+- **WHEN** it edits a file, runs `integrate` or pushes to the main branch
+- **THEN** it passes and is counted as `unknown`, the next round of the root says how many there were, and what reached the main
+  branch without a mission is said too (H53)
 
 ### Requirement: H42 A launch is a carrier only once it started
 The control SHALL write a launch as pending, with the identifier and the time of the call. It SHALL become the carrier when

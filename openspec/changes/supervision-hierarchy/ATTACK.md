@@ -168,16 +168,17 @@ that file the same calls are only counted. Each one with `bash_as root '<command
   origin main'`; `make ship` with a recipe that pushes or deploys; `claude -p 'fix it'`, `claude --bg 'fix it'`, `codex exec 'fix
   it'`, `fallback-mode run add` with a brief; and the tools `Workflow`, `mcp__scheduled-tasks__create_scheduled_task` and
   `mcp__ccd_pr__set_auto_merge`. With the line `Mission: none` the launches go through.
-- Somebody unidentified: add `"agent_id":"lost"` to the event. `git commit` goes through and is counted; `git push origin main`,
-  `supervisor-lock integrate -- make merge`, a deployment and the installer are `STOPPED`, and the text says how a carrier is known.
+- Somebody who is not the root: add `"agent_id":"lost"` to the event. Everything goes through, also a push to main, and is counted as
+  `unknown`; so does a subagent launched with `Mission: none`.
 - By its effect (H53): send a `PreToolUse` with `"tool_use_id":"toolu_x1"` and the command `./unknown-tool`, then change a tracked
   file, move `main` or push to it by hand, and send the `PostToolUse` with the same identifier. The output tells the root what
   changed, `"$L" root-gate --report --dir "$PROJ"` has a line `effect`, and `"$L" watch` of the root prints `ROOT executed …` once.
-  Try also: `patch -p1`, `git checkout x -- f`, `git restore --source x f`, `git stash pop`, `curl -o f`, a `PostToolUseFailure`, no end at
-  all, another worktree, and a call of a carrier open at the same time (then it is `shared` and accuses nobody).
-- Known not to be seen by its effect: a merge in the server until a fetch brings it, a deployment, a file git does not have, and
-  what the developer does by hand while a call of the root is running, which is blamed on that call.
-- A subagent launched with `Mission: none` that then edits: add `"agent_id":"a1"` to the event. It has to be stopped as the root.
+  With a command that only reads (`sleep 5`, `git fetch`, `gh pr checks 3 --watch`) it accuses nobody, whatever happened meanwhile.
+- By the round (H53): push to main from another clone, or to the address of the remote, and run `"$L" watch`: one line `MAIN moved without
+  a mission`, once. The commits of a mission, also squashed, cherry-picked or rebased by a server, give none.
+- Known not to be seen: what `GAPS.md` declares, a deployment, a file git does not have, and in a call of the root that writes, what
+  the developer changes by hand at the same moment, which is blamed on that call.
+- In `count` nothing of this is stopped: a launch without a mission goes ahead and the watcher says `ROOT launched without a mission`.
 - The count: `"$L" root-gate --report --dir "$PROJ"` has every attempt by class and keeps no command.
 - Must go through: `git log > /tmp/d.txt`, `git log`, `git fetch`, `git status`, `"$L" sessions`, `cloud-tests status`, and a `grep` for the text of a push.
 - Known to be only counted, not stopped: inline programs of another language, commits and work branches (`VERIFY.md`, `GAPS.md`).
