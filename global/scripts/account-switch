@@ -1913,12 +1913,16 @@ class Approvals:
     asked once per row: which rows it holds, and why. With the approval off, or not installed, it holds none."""
 
     def __init__(self, event):
-        self.held, self.asked, self.in_use = {}, set(), None
+        self.held, self.asked, self.in_use, self.at = {}, set(), None, event.get("at") or 0
         self.switch = {"switch": event.get("id")} if supervisors_pass() else {}
 
     def ask(self, rows):
         """The rows of `rows` that may go now, in order. The questions session of an open batch is not asked about: he is asked
-        through it, so it would wait for its own answer (the sender gate has the same exception)."""
+        through it, so it would wait for its own answer (the sender gate has the same exception). One that may be working is
+        held too, with the approval off as well, and nobody is asked about it (`maybe_working`)."""
+        recent = {s["sessionId"] for s in rows if s["sessionId"] not in self.asked and maybe_working(s, self.at)}
+        self.held.update(dict.fromkeys(recent, "reciente"))
+        self.asked |= recent
         desks = questions_desks() if any(s.get("kind") == "questions" for s in rows) else {}
         ask_him = {s["sessionId"] for s in rows if s.get("kind") == "questions" and s["sessionId"] in desks}
         for sid in ask_him:
@@ -1951,19 +1955,17 @@ def admit_resume_approval(event, approvals):
     rows = [s for s in event["sessions"] if s.get("kind") != "remote"]
     live = sorted((s for s in rows if not settled(s, event["at"])), key=wake_order())
     approvals.ask([s for s in live if not s.get("resume_deferred")])
-    if not approvals.in_use:
-        if live:
-            adm.pop("approval", None)
-        return
-    adm["approval"] = True
     waiting = []
     for s in live:
         why = approvals.held.get(s["sessionId"])
         if why:
             s["resume_deferred"] = True
             s["resume_why"] = why
-            waiting += [i for i in (s["sessionId"], s.get("cliSessionId")) if i]
-    adm["approval_deferred"] = waiting
+            waiting += [i for i in (s["sessionId"], s.get("cliSessionId")) if i and why in APPROVAL_WHY]
+    if approvals.in_use:
+        adm["approval"], adm["approval_deferred"] = True, waiting
+    elif live:
+        adm.pop("approval", None)
 
 
 def admit_resume(event):
@@ -2120,6 +2122,7 @@ def admit_resume_plan(event, approvals=None):
                           "pct_blocked": pct_blocked, "spent": quota.spent, "stop_at": stop_pct, "tries": tries, "admitted": admitted, "admitted_cli": admitted_cli,
                           "wave_admitted": placed, "let_through": through, "wave_size": wave_max, "unread": unread, "probe": probe,
                           "quota_deferred": [i for s in rows if s["sessionId"] not in admitted_set
+                                             and approvals.held.get(s["sessionId"]) != "reciente"
                                              for i in (s["sessionId"], s.get("cliSessionId")) if i], "held_at": adm.get("held_at")}
     return json.dumps({"rows": rows, "admission": event.get("admission")}, sort_keys=True) != before
 
@@ -2854,21 +2857,26 @@ def notice_forms(row):
     return [re.compile(re.escape(text)) for text in ([base + note] if paused else [base + note, base])]
 
 
+MAYBE_WORKING = 120
+
+
 def pending_sessions(event):
     """The sessions of the event still stopped now: a second claimer must not resume twice what the first one did,
-    a session that wrote to its transcript in the last two minutes is working, not cut mid-turn, and one that
-    already holds the resume in its transcript got it from an earlier claimer or a send before a compaction.
+    and one that already holds the resume in its transcript got it from an earlier claimer or a send before a compaction.
+    Only settled() takes a row out. One that wrote a moment ago, or cannot be read, stays: the admission holds it while it
+    may be working (`maybe_working`) and looks at it again in every pass.
     A session of any kind but "questions" that has run a turn since the switch is not stopped any more (the app, or
     a task that wakes supervisors, got to it first): see settled(). A "watcher" or "tasks" session was not cut: it
     stays while it holds no resume and has run no turn since the switch.
     A "questions" session stays while it holds no resume and a question is not known to be answered, whatever turn it
     ran (a turn does not bring the dialog back).
-    A row an earlier claim dropped (`woken`) comes back when the usage limit cut its session again after the switch."""
+    A row an earlier claim dropped (`woken`) comes back when what settled it is over: the usage limit cut its session again
+    after the switch, or he lifted its mark. A questions session only for the first: a later question of its own is no wake."""
     out = []
     queue = None
     listed = {s["sessionId"] for s in event["sessions"]}
     woken = [s for s in event.get("woken") or [] if s["sessionId"] not in listed
-             and cut_again_at(s["cliSessionId"], event["at"]) is not None]
+             and (s.get("kind") != "questions" or cut_again_at(s["cliSessionId"], event["at"]) is not None)]
     for s in event["sessions"] + woken:
         cli = s["cliSessionId"]
         if settled(s, event["at"]):
@@ -2884,10 +2892,18 @@ def pending_sessions(event):
         if s.get("kind") in ("watcher", "tasks"):
             out.append(dict(s))
             continue
-        k = stop_kind(transcript_tail(cli))
-        if k and not (k == "soft" and (transcript_age(cli) or 1e9) < 120):
-            out.append(dict(s, kind=k))
+        out.append(dict(s, kind=stop_kind(transcript_tail(cli)) or s["kind"]))
     return out
+
+
+def maybe_working(s, at):
+    """True while it is too early to tell a session cut inside a turn from one that goes on with it: it wrote after the switch
+    (`at`) and less than MAYBE_WORKING ago. What it wrote before proves nothing: the app stops every process at the switch.
+    One that works answers and is settled; one that does not is stopped as soon as this time is over."""
+    if s.get("kind") not in ("hard", "soft"):
+        return False
+    age = transcript_age(s["cliSessionId"])
+    return age is not None and age < min(MAYBE_WORKING, now() - at) and stop_kind(transcript_tail(s["cliSessionId"])) == "soft"
 
 
 def settled(s, since):
@@ -3037,7 +3053,7 @@ def something_can_go(event):
     if not remote_queue(event) and all(settled(s, event["at"]) for s in left) and not rc_overdue(event):
         if rc_view(event)["owed"]:      # only Remote Control is missing, and a run of a task may not use the tool
             return False
-    if not left or not all(s.get("resume_deferred") and s.get("resume_why") in ("cupo", "aprobación", "denegada")
+    if not left or not all(s.get("resume_deferred") and s.get("resume_why") in ("cupo", "aprobación", "denegada", "reciente")
                            for s in left) or remote_queue(event):
         return True
     trial = json.loads(json.dumps(event))
@@ -3246,12 +3262,16 @@ def steps(event, scheduled=False):
                  "pasado un minuto; si sigue igual, dile al desarrollador en una línea que ponga esta sesión en Bypass "
                  "permissions y vuelve a enviarlas. No las des por perdidas.")
     deferred = [s for s in event.get("sessions") or [] if s.get("kind") != "remote" and s.get("resume_deferred")
-                and s.get("resume_why") != "memoria" and s.get("resume_why") not in APPROVAL_WHY]
+                and s.get("resume_why") not in ("memoria", "reciente", *APPROVAL_WHY)]
     if deferred:
         lines.append("Admisión por cupo: " + str(len(deferred)) + " sesiones quedan en estado «aplazada: cupo» "
                      "(no enviarlas todavía; salen en olas siguientes):")
         for s in deferred:
             lines.append(f"  - {s.get('title') or '?'} ({s['sessionId']}) · aplazada: {s.get('resume_why') or 'cupo'}")
+    recent = sum(s.get("resume_why") == "reciente" for s in event.get("sessions") or [])
+    if recent:
+        lines.append(f"Además, {recent} acaban de escribir y puede que sigan trabajando: `mine` las vuelve a mirar y las lista "
+                     "si siguen paradas.")
     if (event.get("admission") or {}).get("memory"):
         lines.append("Admisión por memoria: la máquina despierta pocas sesiones a la vez, así que `mine` puede dejar "
                      "sesiones «aplazadas: memoria» (no enviarlas todavía). Ninguna se pierde: ejecuta `mine --wait 100` "
@@ -3483,7 +3503,12 @@ def cmd_mine(args):
     later = (f" Después, y antes de `done` (con el cambio terminado, el control de mensajes los rechaza), {queued} que "
              f"solo perdieron el Remote Control: {REMOTE_LOOP}" if queued else "")
     deferred_block = []
-    by_quota = [s for s in deferred_left if s.get("resume_why") != "memoria" and s.get("resume_why") not in APPROVAL_WHY]
+    by_quota = [s for s in deferred_left if s.get("resume_why") not in ("memoria", "reciente", *APPROVAL_WHY)]
+    recent = [s for s in deferred_left if s.get("resume_why") == "reciente"]
+    if recent:
+        deferred_block.append("Acaban de escribir y puede que sigan trabajando (no enviar ahora; en dos minutos se sabe, y salen "
+                              "en `mine` si siguen paradas):")
+        deferred_block += [f"- {s.get('title') or '?'} ({s['sessionId']}) · aplazada: reciente" for s in recent]
     if by_quota:
         spent = spent_words(event)
         deferred_block.append(f"Aplazadas porque {spent}: no envíes nada, ninguna podría contestar. Salen solas cuando vuelva:"
@@ -3613,7 +3638,7 @@ def _remote_look(caller, own):
                 save(EVENT, event)
                 return "mine", None, event
             owners = lock_owners()
-            held = any(s.get("resume_deferred") and s.get("resume_why") in ("cupo", "memoria")
+            held = any(s.get("resume_deferred") and s.get("resume_why") in ("cupo", "memoria", "reciente")
                        and (s["sessionId"] in owners or s.get("kind") == "watcher") for s in left)
             wave = next_wave(event, left)
             if wave:      # its claimant works until the last wave: nobody else may take the switch meanwhile
@@ -3665,10 +3690,13 @@ def _remote_look(caller, own):
 
 
 def next_wave(event, left):
-    """When the next of `left` can go without anything but time: the next wave, or the next look at the memory budget. None when
-    nothing waits for that: not for the use of the account, which may take hours, nor for his yes. The rescue follows those."""
+    """When the next of `left` can go without anything but time: the next wave, the next look at the memory budget, or at one that
+    may be working. None when nothing waits for that: not for the use of the account, which may take hours, nor for his yes. The
+    rescue follows those."""
     adm, why = event.get("admission") or {}, {s.get("resume_why") for s in left if s.get("resume_deferred")}
     unread = adm.get("unread") or {}
+    if "reciente" in why:
+        return now() + MAYBE_WORKING / 4
     if "cupo" in why and unread.get("mode") == "wait":
         return max(now() + 1, unread["until"])
     if "cupo" in why and unread.get("mode") == "probe":      # its answer may come at any moment
@@ -4179,6 +4207,7 @@ def supervisors_stopped(event):
         words = {"aprobación": approval_words(s),
                  "denegada": "la rechazó él",
                  "memoria": "espera a que haya memoria libre",
+                 "reciente": "acaba de escribir y puede que siga trabajando: se vuelve a mirar en dos minutos",
                  "cupo": unread_words(event) or
                  f"espera su turno: cada ola lleva {RESUME_ADMISSION['first_wave_max']:g} y no se abre otra con el "
                          f"uso de 5 horas en el {RESUME_ADMISSION['stop_at_five_hour_pct']:g} % o más"}.get(why)

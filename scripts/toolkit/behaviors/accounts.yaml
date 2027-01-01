@@ -628,6 +628,16 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_unread_use.py::ReadLaterTests::test_a_use_read_at_the_send_without_a_five_hour_window_has_room
   - scripts/toolkit/tests/pieces/test_account_switch_unread_use.py::ReadLaterTests::test_what_is_read_at_the_send_still_stops_it
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WholeWavesTests::test_the_prompts_of_both_tasks_handle_every_answer
+- id: AS-CUT-INSIDE-A-TURN
+  statement: A session cut inside a turn moments before the claim stays listed, and is sent its wake once when it is clear that it does not work; only what is settled leaves the list.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::CutInsideATurnTests::test_it_is_sent_its_wake_once_when_the_two_minutes_are_over
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::CutInsideATurnTests::test_the_switch_is_not_closed_while_one_is_in_doubt
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::CutInsideATurnTests::test_what_was_written_before_the_switch_is_no_proof_that_it_works
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::CutInsideATurnTests::test_one_that_works_was_told_or_is_asleep_gets_nothing
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::CutInsideATurnTests::test_one_that_cannot_be_read_for_a_moment_is_not_lost
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::CutInsideATurnTests::test_a_row_that_left_for_a_reason_that_is_over_comes_back_at_the_next_claim
 - id: AS-HIS-NO
   statement: His refusal of a wake stands until he says otherwise or works there, through the time, an idle session and another switch.
   since: '2027-01-01'

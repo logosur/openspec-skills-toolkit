@@ -41,6 +41,22 @@ becomes idle, nor another switch SHALL end it.
 #### Scenario: A worker as long as them
 - **THEN** it is not reopened, and it waits for the owner or for its relay
 
+### Requirement: Only what is settled leaves the list
+A listed session SHALL leave the list of the switch only when it holds the notice, ran a turn since the switch, was archived or is
+asleep by order. One cut inside a turn that wrote after the switch and less than two minutes ago is too recent to tell: it SHALL
+stay listed, take no place in a wave, be sent nothing and be looked at again in every pass, and the switch SHALL NOT be closed
+meanwhile. What it wrote before the switch is no proof that it works, and a transcript that cannot be read proves nothing. A row
+that left because of a mark he lifts later SHALL come back at the next claim.
+
+#### Scenario: Cut inside a turn moments before the claim
+- **GIVEN** a supervisor, or a work session, whose last entry is a tool result nobody answered, written 30 seconds before the claim
+- **WHEN** the two minutes are over and it ran no turn
+- **THEN** it is sent its notice, once
+
+#### Scenario: It was still working
+- **WHEN** it answers after the switch, gets the notice from another claimer or is asleep by order
+- **THEN** it is sent nothing
+
 ### Requirement: A place in a wave is for a row that can go
 A row that waits for the approval, or that the owner refused, SHALL NOT take a place in a wave, and SHALL give back the one it
 had. The next candidate SHALL be asked and take the place in the same pass. A wave SHALL NOT grow beyond its size. A place
