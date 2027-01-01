@@ -397,7 +397,16 @@ class ResumeItemTest(Base):
         self.assertIn(f'partial batch {name}: due now (1)', self.run_cli('list', '--due', '--project', proj).stdout)
 
 
-class AskQueuePromptHookTest(Base):
+class AdmittedBase(Base):
+    """Only an admitted item is injected, and only an admitted one can be due (I6, `developer-question-batches`)."""
+
+    DATUM = ('--reason', 'datum', '--tried', 'mirado en las notas y el sitio')
+
+    def add(self, project, question='¿Pago el plan?', **extra):
+        return super().add(project, question, **{'reason': 'datum', 'tried': self.DATUM[3], **extra})
+
+
+class AskQueuePromptHookTest(AdmittedBase):
     def setUp(self):
         super().setUp()
         self.lock_home = os.path.join(self.tmp, 'lock-home')
@@ -455,6 +464,23 @@ class AskQueuePromptHookTest(Base):
         r = self.hook(self.mkdir('p'))
         self.assertEqual((r.returncode, r.stdout), (0, ''))
         self.assertEqual([l[2] for l in self.log_lines()], ['none'])
+
+    def test_an_item_without_a_reason_is_not_asked_and_its_session_is_told_once(self):
+        repo = self.make_repo('repo')
+        old, good = Base.add(self, repo, 'de antes'), self.add(repo)
+        context = lambda **who: json.loads(self.hook(repo, self.human(repo, **who)).stdout or '{}').get(
+            'hookSpecificOutput', {}).get('additionalContext', '')
+        self.assertEqual(context(session='cli-other'), '')
+        told = context()
+        self.assertIn(good, told)
+        self.assertNotIn('de antes', told)
+        self.assertIn(f'sin un motivo admitido: {old}.', told)
+        self.assertEqual(context(), '')
+        os.utime(os.path.join(self.state, 'prompt-hook-seen', 'cli-human-again.json'), (0, 0))
+        new = self.add(repo, 'otra')
+        told = context()
+        self.assertIn(new, told)
+        self.assertNotIn(old, told)
 
     def test_open_items_are_listed(self):
         repo = self.make_repo('repo')
@@ -739,7 +765,7 @@ class AskQueuePromptHookTest(Base):
         repo = self.make_repo('repo')
         env = dict(self.env)
         env.pop('CLAUDE_CODE_SESSION_ID')
-        r = subprocess.run([sys.executable, SCRIPT, 'add', '--project', repo, '--question', 'huérfana', '--default', 'd',
+        r = subprocess.run([sys.executable, SCRIPT, 'add', '--project', repo, *self.DATUM, '--question', 'huérfana', '--default', 'd',
                             '--why', 'w', '--blocks', 'b'], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(self.hook(repo).stdout, '')
@@ -755,7 +781,7 @@ class AskQueuePromptHookTest(Base):
         qid2 = self.add(repo, 'otra', session='cli-old')
         self.app_record('local_worker', 'cli-new', repo, 'trabajo')
         self.assertEqual(self.hook(repo, self.human(repo, session='cli-new')).stdout, '')  # cli-old item: not its own
-        env_item = subprocess.run([sys.executable, SCRIPT, 'add', '--project', repo, '--question', 'por env',
+        env_item = subprocess.run([sys.executable, SCRIPT, 'add', '--project', repo, *self.DATUM, '--question', 'por env',
                                    '--default', 'd', '--why', 'w', '--blocks', 'b'], capture_output=True, text=True,
                                   env=dict(self.env, CLAUDE_CODE_SESSION_ID='cli-old2',
                                            CLAUDE_CODE_HOST_SESSION_ID='local_worker')).stdout.strip()
@@ -929,13 +955,9 @@ def hours_ago(hours):
     return (datetime.now(timezone.utc).astimezone() - timedelta(hours=hours)).isoformat(timespec='seconds')
 
 
-class BlockingDueTest(Base):
+class BlockingDueTest(AdmittedBase):
     """`list --due` and the partial batch window: open, not radical, with an order or blocking real work for
     ask_due_after_h hours; one batch per project per ask_partial_batch_window_h unless a due item carries an order."""
-
-    def add(self, project, question='¿Pago el plan?', **extra):
-        """Only an admitted item can be due (supervision-hierarchy, I6)."""
-        return super().add(project, question, **{'reason': 'datum', 'tried': 'mirado en las notas y el sitio', **extra})
 
     def queue_file(self):
         (name,) = [n for n in os.listdir(self.state) if n.endswith('.jsonl')]
@@ -1280,7 +1302,7 @@ class SubprojectQueueTest(SubprojectBase):
         self.assertEqual(self.scopes('--project', self.repo, '--subproject', 'main'), {'plain question': 'MISSING'})
 
 
-class SubprojectPromptTest(SubprojectBase):
+class SubprojectPromptTest(AdmittedBase, SubprojectBase):
     """The prompt hook shows a session only the items of its own scope; a questions session is named for its scope."""
     app_record = AskQueuePromptHookTest.app_record
     human = AskQueuePromptHookTest.human

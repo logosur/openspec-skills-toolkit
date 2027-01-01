@@ -15,12 +15,16 @@ import json
 import math
 import os
 import sys
-from pathlib import Path
+
+TYPE_CHECKING = False   # pathlib takes 5 ms to load and every hook loads this module: only who asks for a Path pays for it
+if TYPE_CHECKING:
+    from pathlib import Path
 
 NO_LIMIT = 'no-limit'   # the one word a minutes option takes besides a number: no time limit
 
 
 def config_dir() -> Path:
+    from pathlib import Path
     env = os.environ.get('CLAUDE_TOOLKIT_CONFIG_DIR')
     return Path(env).expanduser() if env else Path('~/.claude/toolkit/config').expanduser()
 
@@ -28,14 +32,22 @@ def config_dir() -> Path:
 def override_dir() -> Path:
     """The private override directory (CLAUDE_TOOLKIT_OVERRIDE, else ~/.config/claude-toolkit): where a script that
     changes a config piece writes the value too, so the next install keeps it."""
+    from pathlib import Path
     env = os.environ.get('CLAUDE_TOOLKIT_OVERRIDE')
     return Path(env or '~/.config/claude-toolkit').expanduser()
+
+
+def _config_folder() -> str:
+    """config_dir() as a text. A folder that is not absolute, or a `~` nobody has, is read by the rules of Path."""
+    folder = os.path.expanduser(os.environ.get('CLAUDE_TOOLKIT_CONFIG_DIR') or '~/.claude/toolkit/config')
+    return folder if folder.startswith('/') else str(config_dir())
 
 
 def load(piece: str, defaults: dict | None = None) -> dict:
     values = dict(defaults or {})
     try:
-        data = json.loads((config_dir() / f'{piece}.json').read_text(encoding='utf-8'))
+        with open(os.path.join(_config_folder(), f'{piece}.json'), encoding='utf-8') as fh:
+            data = json.load(fh)
     except (OSError, ValueError):
         return values
     if isinstance(data, dict):

@@ -98,8 +98,12 @@ NO_MAILBOX_ALERT_EVERY_S = 3600  # one desktop alert per lock and hour
 
 
 def lacks_mailbox(owner):
-    """True for a running supervision that has not registered its questions session (`beat --mailbox`)."""
-    return owner.get('state') == 'running' and not owner.get('mailbox')
+    """True for a running supervision that has not registered its questions session (`beat --mailbox`) and has something to
+    ask in one (H19)."""
+    if owner.get('state') != 'running' or owner.get('mailbox'):
+        return False
+    from . import askdue     # lazily: askdue imports this module
+    return not askdue.nothing_to_ask(owner)
 
 
 NO_REPORTS_FLAG = 'SIN SESIÓN DE INFORMES'
@@ -124,6 +128,14 @@ def base_key_of(owner):
     sub = owner.get('subproject')
     suffix = f'--{sub}' if sub else None
     return key[:-len(suffix)] if suffix and isinstance(key, str) and key.endswith(suffix) else key
+
+
+def repository_of(cwd):
+    """The repository key of the project in a folder, or None when it is not a repository any more."""
+    try:
+        return base_key_of(projects.resolve(cwd))
+    except (OSError, SystemExit):
+        return None
 
 
 def scope_lost(owner, cache):
@@ -510,7 +522,8 @@ def askdue_hint(project, owner):
     costs no wake. Only reads; a failure prints nothing."""
     try:
         from . import askdue  # lazily: askdue imports cloud, which imports this module
-        for line in [text for _, text in askdue.long_questions(owner)] + [askdue.askdue_line(project)]:
+        for line in [text for _, text in askdue.long_questions(owner) + askdue.waiting_batches(owner)] \
+                + [askdue.askdue_line(project, owner=owner)]:
             if line:
                 print(line, file=sys.stderr)
     except Exception:
@@ -582,6 +595,10 @@ def no_mailbox_hint(project, owner):
         return (f'{NO_MAILBOX_FLAG}: la tanda final no tiene dónde abrirse. Ya existe «{title}» ({local_id}): '
                 f'regístrala ahora con `{register.replace("<local_id>", local_id)}`; la tanda final se le presenta ahí, '
                 f'cuando toque.')
+    from . import askdue
+    back = askdue.bring_back(owner)
+    if back:
+        return f'{NO_MAILBOX_FLAG}: hay algo que preguntarle.{back}'
     return (f'{NO_MAILBOX_FLAG}: la tanda final no tiene dónde abrirse. Abre la sesión '
             f'«{settings.questions_title(project.get("name"), subprojects.scope_label(project))}» (F0b) y regístrala con `{register}`.')
 

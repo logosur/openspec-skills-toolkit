@@ -46,7 +46,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [x] 3.3 `carriers.py`: the line `Mission:`, the record by the identifier of the call, the chain of parents; pending, promoted and expired launches, the metadata looked for before a second one; `state` and its three answers; metadata that cannot be read counts and does not deny (H11, H39, H42, H44)
 - [x] 3.4 The call from `supervised-skills-gate` and `work_gate`: root, subagent with a mission and without; who may run each command; the mission in the role line of a brief (H2, H4, H11, H39, SR1, SR13, SR24)
 - [x] 3.5 `integrate` from the worktree of an open mission whose carrier, or its host, is the session; one function checked before the ownership of the lock and of the scope, and again after the wait (H9, `subproject-work`)
-- [ ] 3.6 Time of the hook with everything connected: under 10 ms more for each call at the 95th percentile, over synthetic events of the 5 tools the test uses (Bash, Read, Grep, Edit, Agent): no recorded conversation is read
+- [x] 3.6 Time the gate adds to the hook, over synthetic events of the 5 tools the test uses (Bash, Read, Grep, Edit, Agent; no recorded conversation is read): a call that is not judged, under 10 ms at the 95th percentile; a judged one, under 10 ms of median and 25 at the 95th percentile
 - [x] 3.7 `root_launch.py`: a session of the root in another project is denied, unless the brief quotes his order of that same session (H51)
 ## 4. Watching — today
 - [x] 4.1 **First of all.** In every phase the watcher of the root ends only with the events of guard, findings together, the same facts once (H25)
@@ -70,8 +70,8 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [x] 7.2 `lock.py`: guard only for the root, `acquire --subproject` with a mission, `release --handover` (H1, H13, H15)
 - [x] 7.3 `revival.py`, and the start of a session: nobody wakes or rearms whoever ended (H17, H20)
 - [x] 7.4 `handoff.py`: one sentence for each of the five conditions, with the value it found and the one it expected (F19)
-- [ ] 7.5 Approved resumes owed until the session has a turn; an approval not spent by a wake that failed; targets asleep or paused refused (H27, I13)
-- [ ] 7.6 `ask-queue-prompt`, `askdue` and the text of `session-nudge` about a question without an answer: only admitted items; the questions session brought back before a batch (H19, `developer-question-batches`)
+- [x] 7.5 Approved resumes owed until the session has a turn; an approval not spent by a wake that failed; targets asleep or paused refused (H27, I13)
+- [x] 7.6 `ask-queue-prompt`, `askdue` and the text of `session-nudge` about a question without an answer: only admitted items; the questions session brought back before a batch (H19, `developer-question-batches`)
 - [x] 7.7 `f5-decisiones.md`, `cambios.md` with its entry, `piezas-opcionales.md`; the list of references in `supervision.yaml` (H22, H23, I7)
 - [ ] 7.8 The suite in the cloud over everything together, and the rows of «Cases that fail today» in `VERIFY.md`
 

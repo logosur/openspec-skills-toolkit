@@ -213,11 +213,10 @@ class _Call:
     @functools.cached_property
     def allowed(self):
         """(the folders where the root may write, those of the temporary files of its session)."""
-        from . import transcripts
         transcript = self.event.get('transcript_path')
         slug = re.sub(r'[^A-Za-z0-9-]', '-', self.checkout)
         own = [util.home(), os.path.join(self.checkout, '.claude', 'context', 'supervisor'),
-               os.path.join(transcripts.projects_dir(), slug, 'memory'),
+               os.path.join(carriers.projects_dir(), slug, 'memory'),
                os.path.join(os.path.dirname(transcript), 'memory') if isinstance(transcript, str) and transcript else '',
                *self.settings.root_write_dirs(self.checkout)]
         temp = [os.path.join(one, f'claude-{os.getuid()}')

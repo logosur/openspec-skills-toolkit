@@ -112,9 +112,10 @@ VERIFY_S = 8                # s `stuck --send` polls the recipient transcript fo
 DELIVERED = 'delivered (seen in the transcript)'
 
 QUESTION_TEXT = (
-    '[session-nudge] Tu pregunta al desarrollador lleva {minutes} min sin respuesta. Si la respuesta sale de lo ya '
-    'documentado (decisiones del proyecto, reglas, configuracion), decidela anotando la fuente. Si no, sigue con lo '
-    'que no dependa de ella y deja la pregunta anotada. Este aviso no autoriza commit, push, merge ni despliegue.')
+    '[session-nudge] Tu pregunta al desarrollador lleva {minutes} min sin respuesta. Si no tiene en `ask-queue` un motivo '
+    'admitido, decidela con lo ya documentado (decisiones del proyecto, reglas, configuracion) o con un panel, anotando la '
+    'fuente. Si lo tiene, ahi espera: aparca solo lo que depende de ella y sigue con lo demas. Este aviso no autoriza '
+    'commit, push, merge ni despliegue.')
 # Neutral defaults of the toolkit config pieces this script reads (the user's override sets the machine's values).
 SUPERVISION_DEFAULTS = {
     'questions_session_titles': ['sesión de preguntas', 'preguntas de la supervisión', 'buzón de preguntas'],

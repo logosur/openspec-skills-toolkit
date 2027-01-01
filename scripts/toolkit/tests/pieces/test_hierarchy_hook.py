@@ -6,17 +6,21 @@ import importlib.util
 import itertools
 import json
 import os
+import re
 import resource
 import shutil
 import statistics
+import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
-from scripts.toolkit.tests.pieces.test_carriers import CarrierBase, missions
+from scripts.toolkit.tests.pieces.test_carriers import CarrierBase, carriers, missions
 from scripts.toolkit.tests.pieces.test_supervised_skills_gate import GATE
 from scripts.toolkit.tests.pieces.test_work_gate import MARK, GateBase, work_steps
 
+transcripts = importlib.import_module(carriers.__name__.replace('carriers', 'transcripts'))
 OPENER = 'mcp__ccd_session__start_session'
 
 
@@ -269,6 +273,35 @@ class ReadsTest(unittest.TestCase):
         self.assertLess(time.process_time() - begin, 0.5)
 
 
+class LoadTest(HookBase):
+    """The modules a call loads are most of its time: the ones that bring twenty more stay out of every common call."""
+
+    HEAVY = ('census', 'lock', 'transcripts', 'closing')
+
+    def loaded(self, tool, given, **extra):
+        event = {'hook_event_name': 'PreToolUse', 'session_id': 'cli-sup', 'cwd': self.repo, 'tool_name': tool, 'tool_input': given, **extra}
+        said = subprocess.run([sys.executable, '-X', 'importtime', GATE], input=json.dumps(event), env=self.env, capture_output=True,
+                              text=True, timeout=60, check=True)
+        return set(re.findall(r'_supervised_skills_gate\.(\w+)$', said.stderr, re.M))
+
+    def test_what_a_call_loads(self):
+        self.agent(f'Mission: {self.mission()["id"]}')
+        self.subagent('a1')
+        self.shell('make x', session='cli-sup')                 # the first call of a session looks for who it is
+        self.assertNotIn('carriers', self.loaded('Bash', {'command': 'git status'}) | self.loaded('Read', {'file_path': self.src}))
+        for tool, given in (('Bash', {'command': 'make x'}), ('Bash', {'command': 'git push origin main'}), ('Edit', {'file_path': self.src}),
+                            ('Agent', {'prompt': 'Mission: none'})):
+            for extra in ({}, {'agent_id': 'a1'}):
+                names = self.loaded(tool, given, **extra)
+                self.assertIn('carriers', names)            # what root_gate.py loads first
+                self.assertEqual(names & set(self.HEAVY), set(), (tool, given, extra))
+
+    def test_the_folder_of_the_transcripts_is_that_of_their_module(self):
+        for more in ({}, {'SUPERVISOR_PROJECTS_DIR': '~/x'}, {'SUPERVISOR_PROJECTS_DIR': ''}):
+            with mock.patch.dict(os.environ, {'HOME': self.tmp, **more}, clear=True):
+                self.assertEqual(carriers.projects_dir(), transcripts.projects_dir())
+
+
 class CostTest(HookBase):
     def libraries(self):
         """Two compiled copies of scripts/lib, as on an installed machine: without the gate of the root, and with it."""
@@ -294,21 +327,24 @@ class CostTest(HookBase):
         kinds = {'reads': reads, 'judged': [('Bash', {'command': one}) for one in judged] + [
             ('Edit', {'file_path': os.path.join(self.repo, 'openspec/changes/x/tasks.md')}), ('Agent', {'prompt': 'Mission: none'})]}
         libs = self.libraries()
-        for session, (kind, calls) in itertools.product(('cli-sup', 'cli-a'), kinds.items()):
+        self.agent(f'Mission: {self.mission()["id"]}')
+        self.subagent('a1')
+        callers = {'root': ('cli-sup', {}), 'carrier': ('cli-sup', {'agent_id': 'a1'}), 'session': ('cli-a', {})}
+        for (who, (session, more_of)), (kind, calls) in itertools.product(callers.items(), kinds.items()):
             raw, least = {name: [] for name in libs}, {name: [] for name in libs}
             for n in range(runs):
                 (tool, given), once = calls[n % len(calls)], {name: [] for name in libs}
                 for name in list(libs) * (5 if runs > 3 else 1):    # in turns, so the load of the machine is the same for both
                     self.env['SUPERVISED_SKILLS_LIB'] = libs[name]
                     begin = resource.getrusage(resource.RUSAGE_CHILDREN)
-                    self.tool(tool, session=session, tool_input=given)
+                    self.tool(tool, session=session, tool_input=given, **more_of)
                     once[name].append((resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - begin.ru_utime) * 1000)
                 for name, found in once.items():
                     raw[name] += found
                     least[name].append(min(found))                  # what the call costs when nothing else disturbs it
             for what, times in (('all', raw), ('least of 5', least)) if runs > 3 else ():
                 more = [b - a for a, b in zip(*times.values())]
-                print(f'{session}, {kind}, {what}, {len(more)}, ms of user processor: ' + '; '.join(
+                print(f'{who}, {kind}, {what}, {len(more)}, ms of user processor: ' + '; '.join(
                     f'{name} median {statistics.median(one):.1f}, p95 {statistics.quantiles(one, n=20)[18]:.1f}'
                     for name, one in (*times.items(), ('difference', more))), file=sys.stderr)
 

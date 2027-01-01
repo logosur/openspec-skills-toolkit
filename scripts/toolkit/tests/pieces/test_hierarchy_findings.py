@@ -186,6 +186,12 @@ class NobodySpecifiedTest(FindingsBase):
         self.typed(session='cli-a', ago_s=60)
         self.assertNotIn('NOMISSION session local_a', self.nomission())
 
+    def test_an_approved_resume_that_nobody_delivered(self):
+        owed = [{'target': 'local_q', 'key': self.key}, {'target': 'local_r', 'key': None}]
+        with mock.patch.object(watch._resume()[0], 'undelivered', return_value=owed) as asked:
+            self.assertEqual([line for line in self.nomission() if 'approval' in line], ['NOMISSION approval local_q'])
+        self.assertEqual(asked.call_args.kwargs['after_s'], 30 * 60)
+
     def test_open_changes_nobody_carries_in_one_line(self):
         self.prepare(self.repo, 'two')
         self.prepare(self.repo, 'rest')

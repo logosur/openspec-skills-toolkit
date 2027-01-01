@@ -109,7 +109,7 @@ def findings(key, now=None, clocks=True):
     if bad:
         names = ', '.join(sorted(bad))
         out.append(Finding('NOMISSION', 'records', tuple(sorted(bad)), f'NOMISSION records {names}'))
-    for part in (_sessions, _changes, _callers, _commits):
+    for part in (_sessions, _changes, _callers, _commits, _approvals):
         try:
             out += part(key, owner, project, records, bad, asleep, now)
         except Exception:       # pylint: disable=broad-except
@@ -437,6 +437,13 @@ def _changes(key, owner, project, records, bad, asleep, now):
         return []
     names = sorted(names)
     return [Finding('NOMISSION', 'changes', tuple(names), f'NOMISSION changes {", ".join(names)}')]
+
+
+def _approvals(key, owner, project, records, bad, asleep, now):
+    """What he approved and its session has not run since (H27). The root delivers it, or gives the mission to another carrier."""
+    return [_nomission('approval', one['target'])
+            for one in _resume()[0].undelivered(now, after_s=settings.round_min(project['checkout']) * 60)
+            if one['key'] == key]
 
 
 def _callers(key, owner, project, records, bad, asleep, now):

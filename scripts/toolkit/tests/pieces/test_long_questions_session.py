@@ -85,6 +85,20 @@ class LongQuestionsTests(delivery.DeliveryWorld):
         self.assertEqual(('local_q', [bid]), (target['session_id'], target['batches']))
         self.assertEqual('allow', self.send('local_q', target['message']))
 
+    def test_an_archived_one_is_brought_back_before_the_batch_is_delivered(self):
+        bid = self.scene(ctx=150000)
+        put = lambda archived: self.app('local_q', 'cli-local_q', None, title=self.title, isArchived=archived)
+        put(True)
+        beat = self.lock_cli('beat', '--session', 'local_sup')
+        self.assertIn(f'ASKDUE {bid} ', beat)
+        self.assertIn('`unarchive_session` de local_q', beat)
+        self.assertEqual([], [t for t in json.loads(self.revive('--json'))['targets'] if t['session_id'] == 'local_q'])
+        self.assertIn(bid, batches.open_batches())
+        put(False)
+        self.assertNotIn('unarchive_session', self.lock_cli('beat', '--session', 'local_sup'))
+        (target,) = json.loads(self.revive('--json'))['targets']
+        self.assertEqual(('local_q', [bid]), (target['session_id'], target['batches']))
+
     def test_the_refusal_says_who_will_ask(self):
         self.scene()
         reason = self.reason('local_q', batches.pending_wakes()[0]['text'], cwd=self.cwd)
