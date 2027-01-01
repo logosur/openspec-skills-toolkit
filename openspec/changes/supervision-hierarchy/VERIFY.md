@@ -1,8 +1,14 @@
 # VERIFY — supervision-hierarchy
 
 Verification status: **NOT READY** to close. The code of tracks 1 to 6 can begin now; track 7 waits for the branch of the
-account switch, and nothing here can be archived before 0.1. Two probes are open or done: the sessions that are brought back
-(0.3, open) and the refused hand-over (done, F19). The one about a host that dies went to the second delivery.
+account switch, and nothing here can be archived before 0.1. The probes are done;
+the one about a host that dies went to the second delivery.
+
+- **Archiving and bringing back (0.3), known:** in a turn the developer did not open, in bypass permissions, an idle helper
+  session was archived, brought back and archived again at once, with no card.
+- **Not known:** the same with the supervisor of another scope, and with a session in another permission mode. H19 has what to
+  do if the app refuses; 8.6 tries the first.
+- **Refused hand-over:** the condition that failed is known (F19).
 
 Nothing is implemented. Every row is `pending` until its proof has run on the commit that is integrated; a test written by
 the author of the code does not prove 8.4 nor 8.6.
@@ -18,6 +24,7 @@ the author of the code does not prove 8.4 nor 8.6.
 | I8 Other ways of waiting for him | The real hook with the closing card, an offer, a plan and prose | 1.3 | pending |
 | I11 An error never opens a dialog | The real wrapper with an unreadable queue, a module that raises and one that hangs; the switch | 1.3, 1.4 | pending |
 | I13 One open question for each expensive resume | The same target from two sessions; a target asleep; a wake that fails | 1.2, 7.5 | pending |
+| I16 A question whose session is gone is open again | The real command over a queue with items asked in a session replaced, archived, alive and unreadable; a late answer | 1.6, 6.1, 6.3 | pending |
 | H1 One root per project, and only the root is permanent | `beat --phase guardia` from each role | 7.2 | pending |
 | H2 The root executes nothing | The real hook with each case of D7, root, subagent with a mission and without | 3.2, 3.4 | pending |
 | H37 What is doubtful is counted, not denied | The report over recorded events; no whole command stored | 3.1, 3.2, 7.1 | pending |
@@ -67,6 +74,7 @@ the change, or it does not prove the requirement.
 | A supervisor of a scope with its work merged, hundreds of turns later; its root wrote to it and never asked it to finish | No signal | H5, H8, H14 |
 | A supervisor replaced by another, open, in which he typed afterwards | Left alone by its text | H18 |
 | A questions session replaced 13 hours ago | Not listed | H18, H19 |
+| Five questions asked in a questions session that was replaced and stayed open | `asked` for 12 hours with nobody to answer them, and the session is not closed | H14, H18, I16 |
 | A session stopped by a limit with its run half done and no message of its root | Nobody owns it | H7, H8 |
 | A mission with everything done but what a third party owes | It can never end | H13 |
 | A session in which he only asked something, and it was answered | It has no finish | H4, H14 |
@@ -101,4 +109,4 @@ the change, or it does not prove the requirement.
 - That a brief is good or that a mission was worth opening: the root judges it.
 - That a command of the root with an unusual name is a deployment: the built-in list and the one of the project are lists.
 - That an agent obeys the text in a real project: three trials with invented ones, then 8.6 and 8.7.
-- That the app shows a session that was brought back as before (0.3).
+- That the app archives the supervisor of another scope, or a session in another permission mode, without a card (0.3).

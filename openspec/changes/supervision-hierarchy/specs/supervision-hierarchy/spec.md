@@ -374,6 +374,11 @@ it. Where archiving is not authorized in writing, it SHALL be queued once and st
 - **WHEN** the candidates are listed
 - **THEN** it is not one, and the reason is printed
 
+#### Scenario: A question asked in it
+- **GIVEN** a session with an item `asked` in it that has no answer, and that nobody replaced
+- **WHEN** the candidates are listed
+- **THEN** it is not one, and the reason names the item
+
 #### Scenario: An armed watcher
 - **GIVEN** the supervisor of a scope with its mission closed and its watcher running
 - **WHEN** the candidates are listed
@@ -463,9 +468,9 @@ its supervisor. No text SHALL tell a new supervisor to leave the former one alon
   once `presence_min` has passed and that message has its outcome
 
 #### Scenario: A replaced questions session
-- **GIVEN** a questions session registered this morning and the former one still open
-- **WHEN** the candidates to archive are listed
-- **THEN** the former one is there, and its unanswered questions belong to the new one
+- **GIVEN** a questions session registered this morning, and the former one still open with five items `asked` in it
+- **WHEN** the findings and the candidates to archive are listed
+- **THEN** the former one is in both, and the five items, which are open again (I16), do not hold it
 
 #### Scenario: The helpers of a scope
 - **WHEN** a supervisor of a scope releases with `--handover`
@@ -497,8 +502,13 @@ question SHALL wait in the queue and the work SHALL go on.
 - **WHEN** the revival task plans its delivery
 - **THEN** the batch stays pending, the root is told to bring the session back, and the batch is delivered after that
 
+#### Scenario: Archived and brought back without him
+- **GIVEN** an idle questions session in bypass permissions, and a turn of the root that a signal opened
+- **WHEN** the root archives it, and brings it back when a question is due
+- **THEN** neither needs a turn of the developer, and no card asks him
+
 #### Scenario: It cannot be brought back in this turn
-- **WHEN** the app refuses it because the developer did not open the turn
+- **WHEN** the app refuses it, or answers with a card, as it may in another permission mode
 - **THEN** the question stays in the queue and on the page of I7, and the next turn of his in that project brings the session back
 
 ### Requirement: H20 What the root does not touch

@@ -20,7 +20,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 ## 0. Before, or beside
 - [ ] 0.1 Today, one person: archive `supervised-session-roles`, `supervisor-subprojects` and `unattended-never-blocks`, or record why not. This change modifies their requirements and cannot be archived before. It stops no track
 - [ ] 0.2 Today, first, half an hour: the keys `hierarchy`, `root_executes`, `root_write_dirs`, `deploy_commands`, `progress_min`, `order_max_min` and `round_min` in `global/config/supervision.json` and `settings.py`, with their class in the override of a project: `root_executes: deny` restricts, `hierarchy: off` needs approval (H24, H38)
-- [ ] 0.3 Probe, by the supervisor: `archive_session` and `unarchive_session` of a session of trial from a turn that the developer did not open (H19). If it is refused, H19 already says what happens. It stops no track
+- [x] 0.3 Probe, by the supervisor: `archive_session`, `unarchive_session` and `archive_session` of an idle helper session, in bypass permissions, from a turn that the developer did not open. The three worked at once, with no card (H19). Not tried: the supervisor of another scope, and a session in another permission mode
 
 ## 1. Questions — today
 - [ ] 1.1 `interruptions.py`: reasons, proofs and what is missing, pure functions. First the test that runs `cases/interruptions.json`, which fails today; the five cases of the second delivery are expected to pass through and say so (I3)
@@ -28,6 +28,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [ ] 1.3 `ask_gate` and `deny`: one test for every kind of session, presence only chooses the place, closing card, offers, plans, prose; the log with reason and item, read by the round; not knowing whether he is present denies nothing (I2, I5, I8, I11, `questions-session-top-level`)
 - [ ] 1.4 The wrapper denies when the module ends badly or hangs, and is silent when it is healthy; the second identical call of `handoff-guard` needs an admitted item (I2, I11)
 - [ ] 1.5 `ask-queue decide` and `ask-queue page`: decisions with reason, undo and its cost, dear ones first, and the admitted items that are not due (I6, I7)
+- [ ] 1.6 In `ask-queue`, each read returns to `open` what was asked in a session that is gone, by `kinds.gone` (a double until 6.1): the five questions of a replaced session, an archived one, a live one, a state that cannot be read, a late answer (I16)
 ## 2. Missions — today
 - [ ] 2.1 `missions.py`: record, legal transitions, file lock, atomic write, one open mission for each change (H4, H13)
 - [ ] 2.2 `mission_progress.py`: fingerprint, recorded waits with an end, parts of the finish not proved (H6, H13)
@@ -50,9 +51,9 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [ ] 5.4 `run-spec`, `multiagente`, and the rows of «Texts that push towards asking» that are commands or skills; parity between `.claude` and `.cursor`
 - [ ] 5.5 The rules of the repository: unattended work, what the supervisor decides, deployment and hard limits, model of each role (I1, `unattended-questions`)
 ## 6. Who is who — today
-- [ ] 6.1 `kinds.py`; `closing`, `session_roles` and `usage_role` call it, with their present tests unchanged (H3)
+- [ ] 6.1 `kinds.py`; `closing`, `session_roles` and `usage_role` call it, with their present tests unchanged; `gone`, by the app id and by the CLI id (H3, I16)
 - [ ] 6.2 The whole project for the root in the census, `closable` and `backlog`; the same output as today in a project without scopes (H5, `subproject-membership`)
-- [ ] 6.3 What may be archived: closed missions, replaced supervisors and helpers, questions session (H14, H18, H19, `subproject-membership`)
+- [ ] 6.3 What may be archived: closed missions, replaced supervisors and helpers, questions session; an item `asked` holds only a session that is not gone (H14, H18, H19, I16, `subproject-membership`)
 - [ ] 6.4 Title with project, role and mission, never over one that the developer wrote (H3)
 
 ## 7. Joining — after the branch of the account switch

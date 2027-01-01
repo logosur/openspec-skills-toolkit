@@ -15,7 +15,7 @@ Code paths are relative to `global/scripts/lib/supervisor/`; text paths to `glob
 | F7 | A session that never writes the product never gets a role | FACT | SR2, `work_gate._before_tool` |
 | F9 | `start_session` starts nothing outside a turn the developer opened | FACT | the tool's own text; `SKILL.md`, «Abrir sesiones y permisos» |
 | F10 | The source of the skill measures 248 784 characters, and an overlay can replace its files one by one | FACT | `wc -m`; `scripts/toolkit/overlay.py` |
-| F11 | `unarchive_session` brings back an archived session with its conversation | FACT for the tool's text, not tried | the tool's own text |
+| F11 | In a turn the developer did not open, in bypass permissions, an idle helper session was archived, brought back and archived again at once, with no card. Not tried: the supervisor of another scope, and a session in another permission mode | FACT, probe 0.3 | tried live by the supervisor |
 | F13 | The question control decides by presence alone, and lets every dialog of the questions session through | FACT | `ask_gate.ask_gate_decide`, `ask_gate.present_verdict` |
 | F14 | An answered dialog can count as presence with no limit of time | FACT | `ask_gate.dialog_answer_age`, key `dialog_presence_min` |
 | F15 | The final batch must ask to confirm decisions already taken | FACT | `reference/f5-decisiones.md`, «La tanda final» |
@@ -36,8 +36,9 @@ Code paths are relative to `global/scripts/lib/supervisor/`; text paths to `glob
 | F33 | With the real wrapper, a question control that crashes or hangs lets the dialog through; six more lines in the wrapper deny both and say nothing when it is healthy | FACT, prototype | `global/hooks/supervisor-stop-gate` |
 | F34 | 77 of 124 dialogs carry the identifier of their item in `metadata.source`. The closing card has only `recap`, `ask`, `actions` and `blocked` | FACT | transcripts; the tool's own text |
 | F35 | `shell_writes.changes` drops in silence what it cannot parse | FACT | its code |
-| F36 | The app refuses to archive a session with live background work, an armed watcher included, and asks that the user agreed | FACT for the tool's text, not tried | the tool's own text |
+| F36 | The app refuses to archive a session with live background work, an armed watcher included, and asks that the user agreed | FACT for the tool's text; no card was seen in F11. The refusal with live work was not tried | the tool's own text |
 | F37 | The search of his last message ran out of time 133 times and counted him as away | FACT | log of the question control |
+| F38 | A replaced questions session stayed open and five items were `asked` in it. Nothing in the queue looks at whether that session can still answer: an `asked` item only counts as unasked after 12 hours | FACT, seen live | `ask-queue`, `is_unasked` |
 
 ## Roles
 
@@ -71,7 +72,7 @@ An independent judge read the change as one piece and found it too big to solve 
 
 | Requirement | Where |
 |---|---|
-| H1, H3 to H9, H11, H13 to H20, H22 to H25, H27; I1 to I3, I5 to I8, I11, I13 | Here, reduced. I4 is a scenario of I3; I13 is only one item for each expensive resume |
+| H1, H3 to H9, H11, H13 to H20, H22 to H25, H27; I1 to I3, I5 to I8, I11, I13, I16 | Here, reduced. I4 is a scenario of I3; I13 is only one item for each expensive resume |
 | H2 | Here: the certain cases are denied. New: H37 (the doubtful are counted), H38 (switched on first in one project), H39 (the hook knows who calls) |
 | H36, H12, I12, rest of H7, H8 and I13 (H40, H41, I15) | Second delivery |
 | H21, H26, H29 to H35, I9, I10, I14 | Third delivery. Here, as tasks: the lint of texts, the log of questions, the case set, three trials with one run each, and the idle share measured by hand |
@@ -115,6 +116,7 @@ fingerprint(mission) -> str; waiting(mission, now) -> bool; missing(mission) -> 
 findings(key, now, rows) -> list[Finding]; line(finding) -> str
 # kinds               Role(name, owner, mission, finish, deadline)
 role(row, key) -> Role
+gone(session_id, key) -> bool | None      # archived, absent or replaced; None when it cannot be read. Used by ask-queue (I16)
 # carriers            ROOT, a mission, or UNKNOWN when the metadata cannot be read
 who(event, key) -> dict | str; launch(event, key) -> str | None      # the text of a denial, or nothing
 # root_gate           Verdict(action, cls, sign); action is "pass", "count" or "deny"
@@ -226,8 +228,11 @@ because the census of the root always covered it.
 - Replaced supervisor or helper: the lock already keeps `reclaimed_from`; from now on it is a finding until it is archived.
 - Questions session: archived when nothing is admitted and open, or asked (H19). Bringing the same one back avoids
   `start_session`, the only reason it was kept open. `revival.question_hold` answers «gone» for an archived one: the batch
-  waits and the root brings it back. If the app refuses in a turn he did not open (probe 0.3), the question waits in the
+  waits and the root brings it back. It works in a turn he did not open (F11). If the app refuses, the question waits in the
   queue and on the page. To undo: keep it open and asleep.
+- A question lives in the queue, not in the session that showed it. So the queue itself returns it to `open` when that
+  session is gone (I16): a step that somebody has to remember is how five of them were lost (F38). It also lets the former
+  session be archived, because what was asked there no longer holds it.
   The published requirements of the account switch need no change: they already leave out archived sessions, and this one is
   not archived while something is asked.
 
