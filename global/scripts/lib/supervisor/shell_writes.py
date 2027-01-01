@@ -1265,6 +1265,17 @@ def changes(command, cwd):
     return _read(_Walk(os.path.abspath(cwd) if cwd else None), command)
 
 
+_LAST = []          # the event read last and its Found: two controls of one hook ask for the same one
+
+
+def of_event(event):
+    """The `Found` of the command of a hook event. Whoever asks reads it and does not change it."""
+    if not _LAST or _LAST[0] is not event:
+        given = event.get('tool_input') if isinstance(event.get('tool_input'), dict) else {}
+        _LAST[:] = event, changes(given.get('command'), given.get('cwd') or event.get('cwd'))
+    return _LAST[1]
+
+
 def _read(walk, command):
     if isinstance(command, str) and len(command) > MAX_TEXT:
         walk.found.missed('long')

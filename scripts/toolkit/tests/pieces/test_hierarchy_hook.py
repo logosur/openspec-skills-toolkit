@@ -1,8 +1,13 @@
 """The hook as a process, with the real event on its standard input: the root, its subagents and the sessions it opens (H2, H4,
 H9, H11, H24, H38, H39, H42 and H44 of supervision-hierarchy, SR1, SR13 and SR24 of supervised-session-roles)."""
+import compileall
+import importlib.machinery
+import importlib.util
+import itertools
 import json
 import os
 import resource
+import shutil
 import statistics
 import sys
 import time
@@ -227,28 +232,84 @@ class BrokenTest(HookBase):
         self.assertLess(time.monotonic() - begin, 25)
 
 
+class ReadsTest(unittest.TestCase):
+    """What leaves before the gate is loaded changes nothing; the gate judges the rest."""
+
+    READS = ('git status', 'git status --short 2>&1', 'git -C /x log --oneline -3 | head -3', 'cd /x && git diff main...HEAD -- src; ls',
+             "grep -n 'git push; rm' a.py | wc -l", 'grep "a > b" x 2>/dev/null', 'echo 1; ls src', 'git --no-pager show HEAD:a.py', 'pwd')
+    JUDGED = ('git push', 'git status; git push', 'git status && make deploy', 'git status | sh', 'git status\ngit push', 'git status & git push',
+              'git log --output=a', 'git log --outpu=a', "git log '--output=a'", 'git diff --ext-diff', 'git -c alias.x=y status',
+              'ls > a', 'echo x >> a', 'echo x 2> a', 'echo $(git push)', 'echo `git push`', 'echo "$(git push)"', 'cat <(git push)',
+              'cat <<E', 'ls; (git push)', 'X=1 ls', 'env ls', 'ls x\\', 'grep -n x "a\\" ; git push "', './ls', 'lsx', 'tee a', 'sed -i s/a/b/ x',
+              "git log 'x' ; git push", 'git branch -D x', 'git fetch', 'ls |& sh', 'cd x || git push', '', 'x' * 3000)
+
+    def setUp(self):
+        spec = importlib.util.spec_from_loader('ssg', importlib.machinery.SourceFileLoader('ssg', GATE))
+        self.hook = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.hook)
+
+    def reads(self, command, tool='Bash'):
+        return self.hook.only_reads({'tool_name': tool, 'tool_input': {'command': command}})
+
+    def test_which_commands(self):
+        self.assertEqual([one for one in self.READS if not self.reads(one)], [])
+        self.assertEqual([one for one in self.JUDGED if self.reads(one)], [])
+
+    def test_which_tools(self):
+        self.assertTrue(self.reads('', 'Read') and self.reads('', 'Grep'))
+        for tool in ('Write', 'Edit', 'MultiEdit', 'NotebookEdit', 'Agent', 'Task', 'Monitor', OPENER, 'mcp__terminal__run_in_terminal', None):
+            self.assertFalse(self.reads('git status', tool), tool)
+        for given in (None, [], {}, {'command': None}, {'command': ['ls']}):
+            self.assertFalse(self.hook.only_reads({'tool_name': 'Bash', 'tool_input': given}))
+
+    def test_it_takes_no_time_on_a_bad_text(self):
+        begin = time.process_time()
+        for text in ('ls ' + 'a ' * 900 + '>', 'ls | ' * 390 + '$', "grep '" * 299, 'git log ' + '-' * 1900 + '$'):
+            self.assertFalse(self.reads(text))
+        self.assertLess(time.process_time() - begin, 0.5)
+
+
 class CostTest(HookBase):
+    def libraries(self):
+        """Two compiled copies of scripts/lib, as on an installed machine: without the gate of the root, and with it."""
+        found = {}
+        for name in ('before', 'after'):
+            lib = os.path.join(self.tmp, f'lib-{name}')
+            shutil.copytree(os.path.join(os.path.dirname(GATE), '../scripts/lib'), lib, ignore=shutil.ignore_patterns('__pycache__'))
+            if name == 'before':
+                self.write(os.path.join(lib, 'supervisor/root_gate.py'), "def gate(payload):\n    return ''\n")
+            compileall.compile_dir(lib, quiet=2)
+            found[name] = os.path.join(lib, 'supervisor')
+        return found
+
     def test_the_time_of_a_call(self):
         """Not a limit of the test machine: the figure goes to VERIFY.md (ROOT_GATE_COST=200)."""
         runs = int(os.environ.get('ROOT_GATE_COST') or 2)
         self.role('support', '--why', 'small')
         self.write(os.path.join(self.repo, 'bin/all.sh'), '#!/bin/bash\n' + 'for x in 1 2; do echo "$x" | sed s/1/2/; done\n' * 40)
-        commands = ('git log --oneline | head -3', 'echo 1; ls src', 'bash bin/all.sh', f'cd {self.tree} && git status --short && git diff',
-                    "python3 - <<'E'\n" + 'print("x")\n' * 80 + 'E', 'make -n all; supervisor-lock sessions | tail -5',
+        reads = [('Bash', {'command': one}) for one in ('git log --oneline | head -3', 'echo 1; ls src', 'git status',
+                                             f'cd {self.tree} && git status --short && git diff')] + [('Read', {'file_path': self.src}), ('Grep', {'pattern': 'x'})]
+        judged = ('bash bin/all.sh', "python3 - <<'E'\n" + 'print("x")\n' * 80 + 'E', 'make -n all; supervisor-lock sessions | tail -5',
                     'for f in src/*.py; do grep -n "git push origin main" "$f"; done', 'pytest tests/test_a.py 2>&1 | tail -20')
-        for session in ('cli-sup', 'cli-a'):
-            times = {'off': [], 'count': []}
+        kinds = {'reads': reads, 'judged': [('Bash', {'command': one}) for one in judged] + [
+            ('Edit', {'file_path': os.path.join(self.repo, 'openspec/changes/x/tasks.md')}), ('Agent', {'prompt': 'Mission: none'})]}
+        libs = self.libraries()
+        for session, (kind, calls) in itertools.product(('cli-sup', 'cli-a'), kinds.items()):
+            raw, least = {name: [] for name in libs}, {name: [] for name in libs}
             for n in range(runs):
-                for name, found in times.items():       # one after the other, so the load of the machine is the same for both
-                    self.supervision(hierarchy='off' if name == 'off' else 'on')
+                (tool, given), once = calls[n % len(calls)], {name: [] for name in libs}
+                for name in list(libs) * (5 if runs > 3 else 1):    # in turns, so the load of the machine is the same for both
+                    self.env['SUPERVISED_SKILLS_LIB'] = libs[name]
                     begin = resource.getrusage(resource.RUSAGE_CHILDREN)
-                    self.tool(session=session, tool_input={'command': commands[n % len(commands)]})
-                    end = resource.getrusage(resource.RUSAGE_CHILDREN)
-                    found.append((end.ru_utime + end.ru_stime - begin.ru_utime - begin.ru_stime) * 1000)
-            if runs > 3:
+                    self.tool(tool, session=session, tool_input=given)
+                    once[name].append((resource.getrusage(resource.RUSAGE_CHILDREN).ru_utime - begin.ru_utime) * 1000)
+                for name, found in once.items():
+                    raw[name] += found
+                    least[name].append(min(found))                  # what the call costs when nothing else disturbs it
+            for what, times in (('all', raw), ('least of 5', least)) if runs > 3 else ():
                 more = [b - a for a, b in zip(*times.values())]
-                print(f'\n{session}, {runs} calls, ms of processor: ' + '; '.join(
-                    f'{name} median {statistics.median(one):.0f}, p95 {statistics.quantiles(one, n=20)[18]:.0f}'
+                print(f'{session}, {kind}, {what}, {len(more)}, ms of user processor: ' + '; '.join(
+                    f'{name} median {statistics.median(one):.1f}, p95 {statistics.quantiles(one, n=20)[18]:.1f}'
                     for name, one in (*times.items(), ('difference', more))), file=sys.stderr)
 
 

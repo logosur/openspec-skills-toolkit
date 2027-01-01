@@ -46,7 +46,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [x] 3.3 `carriers.py`: the line `Mission:`, the record by the identifier of the call, the chain of parents; pending, promoted and expired launches, the metadata looked for before a second one; `state` and its three answers; metadata that cannot be read counts and does not deny (H11, H39, H42, H44)
 - [x] 3.4 The call from `supervised-skills-gate` and `work_gate`: root, subagent with a mission and without; who may run each command; the mission in the role line of a brief (H2, H4, H11, H39, SR1, SR13, SR24)
 - [x] 3.5 `integrate` from the worktree of an open mission whose carrier, or its host, is the session; one function checked before the ownership of the lock and of the scope, and again after the wait (H9, `subproject-work`)
-- [ ] 3.6 Time of the hook with everything connected: under 10 ms more for each call at the 95th percentile, over 1 000 recorded events
+- [ ] 3.6 Time of the hook with everything connected: under 10 ms more for each call at the 95th percentile, over synthetic events of the 5 tools the test uses (Bash, Read, Grep, Edit, Agent): no recorded conversation is read
 - [x] 3.7 `root_launch.py`: a session of the root in another project is denied, unless the brief quotes his order of that same session (H51)
 ## 4. Watching — today
 - [x] 4.1 **First of all.** In every phase the watcher of the root ends only with the events of guard, findings together, the same facts once (H25)

@@ -259,7 +259,7 @@ def _before_tool(payload):
         folders = [work_steps.existing(paths[-1])]
     elif tool in SHELL_TOOLS or child_skills.TERMINAL_TOOL.fullmatch(tool):
         from . import shell_writes
-        found = shell_writes.changes(given.get('command'), given.get('cwd') or cwd)
+        found = shell_writes.of_event(payload)
         paths = [one for path in found.paths[:MAX_PATHS] for one in _paths(path)]
         folders = found.folders
     else:

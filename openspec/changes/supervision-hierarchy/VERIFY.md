@@ -117,6 +117,24 @@ the change, or it does not prove the requirement.
 - A carrier that integrates in the main checkout, runs the installer or writes in its temporary folder.
 - Inline programs, commits, light tests and work branches of the root: counted, never denied in this delivery.
 
+## Time the gate of the root adds to a call (3.6)
+
+`ROOT_GATE_COST=25`, `test_hierarchy_hook.CostTest`: the real hook as a process, without the gate and with it, both compiled, in
+turns; 25 events for each row, five times each way (1 000 processes). User processor time in ms, with the machine full (load 45
+to 60 on 12 threads). The events are synthetic, of five tools (Bash, Read, Grep, Edit, Agent): no recorded conversation is read,
+so the mix of a real day is not measured. "Least" is the lowest of the five, which the load disturbs least.
+
+| Who, what | Whole hook before, median | Added, median, all | Added, p95, all | Added, median, least | Added, p95, least |
+|---|---|---|---|---|---|
+| Root, a read | 50.2 | -0.8 | 11.7 | -0.1 | 4.3 |
+| Session, a read | 50.3 | -0.4 | 11.8 | -0.4 | 6.5 |
+| Root, a call to judge | 48.8 | 15.7 | 36.4 | 15.7 | 32.4 |
+| Session, a call to judge | 51.5 | 12.9 | 29.7 | 11.8 | 18.9 |
+
+A read leaves before the gate is loaded, so its p95 is the noise of the machine. **A call to judge is over the limit of 10 ms.** Its
+dearest cases are a denied edit and a script whose text is read; about 4 to 5 ms of each call is `pathlib`, which `toolkit_config.py`
+loads. Not measured on a free processor.
+
 ## Not proved by any test
 
 - That a doubt is real, that the sources were read well, or that a datum is nowhere. I3 checks the trace; 8.7 measures it.

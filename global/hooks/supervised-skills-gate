@@ -24,6 +24,7 @@ import importlib
 import importlib.util
 import json
 import os
+import re
 import sys
 import traceback
 from datetime import datetime
@@ -31,6 +32,15 @@ from datetime import datetime
 HERE = os.path.dirname(os.path.realpath(__file__))
 LIB = os.environ.get('SUPERVISED_SKILLS_LIB') or os.path.join(os.path.dirname(HERE), 'scripts', 'lib', 'supervisor')
 PACKAGE = '_supervised_skills_gate'
+# What can never change anything, for which root_gate.py and what it needs are not even loaded: most of the calls. Only what is
+# named here leaves early; the gate judges everything else.
+READ_TOOLS = ('Read', 'Grep', 'Glob', 'LS', 'ToolSearch', 'WebFetch', 'WebSearch', 'TodoWrite')
+_WORD = r"""(?:[\w./:@^=,+%~-]|'[^'\n]*'|"[^"$`\\!\n]*")+"""
+_PLAIN = r'(?!--(?:o(?!neline)|e))[\w./:@^=,+%~-]+'        # for git, which has options that write a file or run a program: nothing quoted
+_READ = (rf'(?:(?:cd|ls|cat|head|tail|wc|pwd|echo|grep|stat|true)(?: +{_WORD})*'
+         rf'|git(?: +-C +{_PLAIN})?(?: +--no-pager)? +(?:status|log|show|diff|rev-parse|ls-files|blame)(?: +{_PLAIN})*)'
+         r'(?: +2>(?:&1|/dev/null))?')
+READS = re.compile(rf' *{_READ}(?: *(?:\||&&|\|\||;) *{_READ})* *;? *')
 
 
 def load(name='child_skills'):
@@ -66,6 +76,15 @@ def ask(name, payload):
         return ''
 
 
+def only_reads(payload):
+    """True for a call that changes nothing whoever makes it: a tool that reads, or a command made of plain reads."""
+    tool, given = payload.get('tool_name'), payload.get('tool_input')
+    if tool in READ_TOOLS:
+        return True
+    command = given.get('command') if tool == 'Bash' and isinstance(given, dict) else None
+    return isinstance(command, str) and len(command) < 2000 and bool(READS.fullmatch(command))
+
+
 def joined(first, second):
     """The context of both controls for one prompt, in one JSON."""
     if not (first and second):
@@ -87,7 +106,8 @@ def main():
     if payload.get('hook_event_name') == 'UserPromptSubmit':
         out = joined(out, ask('work_gate', payload))       # an order counts also for a session that lacks a skill
     elif not out:
-        out = ask('root_gate', payload) or ask('work_gate', payload)
+        out = '' if only_reads(payload) else ask('root_gate', payload)
+        out = out or ask('work_gate', payload)
     if out:
         print(out)
 

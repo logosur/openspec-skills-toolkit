@@ -70,9 +70,9 @@ def reads_as(row, lock, role):
 def root_lock(ids, key, locks):
     """The `main` lock of the repository `key` among `locks` that one of these ids holds, or None. H1 gives the root to
     no other: the owner of the lock of a scope supervises a mission."""
-    from . import lock as lock_mod
+    from . import work_role     # lazily, and not `lock`: a hook asks this before every tool
     return next((lock for lock in locks if lock.get('session_id') in ids and lock.get('subproject') in (None, '', 'main')
-                 and lock_mod.base_key_of(lock) == key), None)
+                 and work_role.repository_key(lock) == key), None)
 
 
 # --------------------------------------------------------------------------------------------------------- the role

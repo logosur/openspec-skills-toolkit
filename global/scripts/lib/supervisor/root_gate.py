@@ -22,7 +22,6 @@ import functools
 import json
 import os
 import re
-import tempfile
 import time
 import traceback
 from collections import Counter, namedtuple
@@ -51,6 +50,8 @@ DEPLOYS = re.compile(r'(?:.+-)?deploy(?:\.sh)?')
 TARGETS = re.compile(r'(?:deploy|release|publish|prod-)')
 SUITES = {'pytest', 'py.test', 'phpunit', 'jest', 'vitest', 'playwright', 'maestro', 'paratest', 'pest', 'tox', 'nox', 'ctest',
           'unittest'}
+BROWSERS = {'playwright', 'maestro'}
+TEST_FILE = re.compile(r'\.(?:py|php|[cm]?[jt]sx?)(?:::.*)?$')
 SUITE_TARGET = re.compile(r'(?:test|ci$|smoke|e2e|check)')
 MANAGERS = ('npm', 'pnpm', 'yarn', 'bun', 'composer')
 STORE_UPLOADS = re.compile(r'(?:supply|deliver|pilot|upload_to_\w+|submit|beta|deploy\w*|release\w*|publish\w*)')
@@ -203,7 +204,7 @@ class _Call:
                 self.paths = [os.path.normpath(os.path.join(self.cwd or '/', os.path.expanduser(path)))]
         elif self.tool in SHELL_TOOLS or child_skills.TERMINAL_TOOL.fullmatch(self.tool):
             from . import shell_writes
-            self.found = shell_writes.changes(self.given.get('command'), self.given.get('cwd') or self.cwd)
+            self.found = shell_writes.of_event(event)
             self.paths = self.found.paths[:MAX_PATHS]
             self.word = next((run.prog for run in self.found.runs if run.prog != 'cd'), '')
 
@@ -220,7 +221,7 @@ class _Call:
                os.path.join(os.path.dirname(transcript), 'memory') if isinstance(transcript, str) and transcript else '',
                *self.settings.root_write_dirs(self.checkout)]
         temp = [os.path.join(one, f'claude-{os.getuid()}')
-                for one in (os.environ.get('CLAUDE_CODE_TMPDIR') or '', tempfile.gettempdir(), '/tmp') if one]
+                for one in (os.environ.get('CLAUDE_CODE_TMPDIR') or '', os.environ.get('TMPDIR') or '', '/tmp') if one]
         return [os.path.realpath(one) for one in own if one], [os.path.realpath(one) for one in temp]
 
     @functools.cached_property
@@ -317,6 +318,9 @@ class _Call:
         """A test run: a heavy job when the rule of the machine calls it one (a whole suite, a browser), counted when it is light."""
         if {'--version', '--help', '-h', '--list', '--collect-only'} & set(args):
             return None
+        if name not in BROWSERS and None not in args and 0 < sum(bool(TEST_FILE.search(one)) for one in args) <= 5 \
+                and all(one.startswith('-') or TEST_FILE.search(one) for one in args):
+            return said                     # a few files by their names: known without the classifier, which takes long to load
         import heavy_job_classifier         # scripts/lib: settings puts it on the path
         found = heavy_job_classifier.classify_process([name, *(one or '' for one in args)], run.folder or self.cwd)
         return Verdict(DENY, 'heavy', found[0]) if found else said
@@ -710,7 +714,7 @@ def _mission_command(verb, named, owner, caller, mine, agent, key):
             return None
         return sign, ('`mission done` lo dice quien lleva esa misión, cuando la ha terminado. '
                       + (f'Tú llevas {mine}.' if mine else f'Para cerrarla desde la supervisora, `{COMMAND} mission close`.'))
-    if root or verb not in ('open', 'step', 'close', 'reopen', 'audit', 'wait', 'park'):
+    if root or verb not in ('open', 'step', 'close', 'reopen', 'audit', 'wait', 'park', 'reject', 'present'):
         return None
     if mine is None:
         return sign, (f'`mission {verb}` es de la supervisora del proyecto, o de quien lleva la misión de la que cuelga. '
@@ -721,7 +725,7 @@ def _mission_command(verb, named, owner, caller, mine, agent, key):
             return None
         return sign, (f'Quien lleva una misión solo abre las que cuelgan de la suya: quita `--owner {owner}`. Para cualquier '
                       f'otra, díselo a la supervisora.')
-    if verb in ('wait', 'park') and named == mine:
+    if verb in ('wait', 'park', 'reject', 'present') and named == mine:
         return None
     target = missions.get(key, named) if named and missions._ID.fullmatch(named) else None
     if target and target.get('owner') == mine:
@@ -807,12 +811,11 @@ def _judge(call, caller, key):
 
 def judge(event, caller, settings, session=None):
     """The Verdict of a call made by `caller` (`carriers.who`), the strongest when it has several. The mode is not applied."""
-    from . import lock as lock_mod
     session = session or work_role.Session(event.get('session_id'), event.get('cwd'))
     lock = _lock_of(session, event)
     if lock is None:
         return Verdict()
-    found, _text = _judge(_Call(event, session, lock, settings), caller, lock_mod.base_key_of(lock))
+    found, _text = _judge(_Call(event, session, lock, settings), caller, work_role.repository_key(lock))
     return found[0] if found else Verdict()
 
 
@@ -867,8 +870,7 @@ def _opens_session(call, caller, key, now):
     text = '\n'.join(texts)
     folder = os.path.expanduser(call.given['cwd']) if isinstance(call.given.get('cwd'), str) else call.cwd
     place = work_role.place_of(os.path.realpath(folder), call.session.locks) if folder else None
-    from . import lock as lock_mod
-    if caller != carriers.ROOT or not work_role.marker_in(text) or place is None or lock_mod.base_key_of(place.lock) != key:
+    if caller != carriers.ROOT or not work_role.marker_in(text) or place is None or work_role.repository_key(place.lock) != key:
         return None
     ids = [one for one in carriers.named(text) if one != carriers.NO_MISSION]
     if len(ids) != 1:
@@ -907,12 +909,12 @@ def _before(payload, note):
     shell = tool in SHELL_TOOLS or child_skills.TERMINAL_TOOL.fullmatch(tool)
     if not (shell or tool in FILE_TOOLS or tool in carriers.LAUNCHERS or tool.endswith(OPENER)):
         return ''
-    from . import lock as lock_mod, settings
+    from . import settings
     session = work_role.Session(payload.get('session_id'), payload.get('cwd'))
     lock = _lock_of(session, payload)
     if lock is None or not settings.hierarchy_on(lock.get('checkout')):
         return ''
-    key, now = lock_mod.base_key_of(lock), time.time()
+    key, now = work_role.repository_key(lock), time.time()
     note['key'] = key
     if tool in carriers.LAUNCHERS:
         return carriers.launch(payload, key, session, now) or ''

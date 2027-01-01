@@ -10,7 +10,8 @@ from unittest import mock
 from scripts.toolkit.tests.pieces.test_work_role import RoleBase, library
 
 library()
-carriers, missions, census = (importlib.import_module(f'{library().__name__}.{name}') for name in ('carriers', 'missions', 'census'))
+carriers, missions, census, work_role, lock_mod = (importlib.import_module(f'{library().__name__}.{name}') for name in
+                                                   ('carriers', 'missions', 'census', 'work_role', 'lock'))
 
 
 class CarrierBase(RoleBase):
@@ -78,6 +79,11 @@ class ProcessTest(RoleBase):
 
 
 class WhoTest(CarrierBase):
+    def test_the_key_of_a_repository_is_that_of_the_lock_module(self):
+        for lock in ({}, {'key': 'a'}, {'key': 'a--web', 'subproject': 'web'}, {'key': 'a', 'subproject': 'web'},
+                     {'key': 'a--web', 'subproject': ''}, {'key': 'a--main', 'subproject': 'main'}, {'key': None, 'subproject': 'web'}):
+            self.assertEqual(work_role.repository_key(lock), lock_mod.base_key_of(lock), lock)
+
     def test_a_session(self):
         self.assertEqual(self.who(), carriers.ROOT)
         self.assertEqual(self.who('cli-a'), carriers.OTHER)

@@ -270,10 +270,11 @@ case "${1:-help}" in
 esac
 ''')
         self.file('lib.sh', 'send() { if true; then git push origin main; fi; }\n')
-        for args, cls in (('integrate x', 'merge'), ('join', 'merge'), ('out', 'push'), ('exec git push origin main', 'push')):
+        for args, cls in (('integrate x', 'merge'), ('join', 'merge'), ('out', 'push'), ('exec git push origin main', 'push'),
+                          ('exec vendor/bin/phpunit', 'heavy')):
             self.assertEqual(self.judge(f'{path} {args}')[:2], (DENY, cls), args)
             self.assertEqual(self.judge(f'bash {path} {args}')[:2], (DENY, cls), args)
-        for args in ('exec vendor/bin/phpunit', 'help', ''):
+        for args in ('exec vendor/bin/phpstan --version', 'help', ''):
             self.assertEqual(self.judge(f'{path} {args}')[:2], (COUNT, 'script'), args)
         self.assertEqual(self.judge(f'{path} "$WHAT"')[:2], (DENY, 'merge'))            # not known: any of them
         self.assertEqual(self.judge(f'bash {path} exec true; bash {path} out')[:2], (DENY, 'push'))
@@ -492,17 +493,20 @@ class WhoTest(GateBase):
         ok = {'a1': [opens, f'{opens} --owner {mine}', f'supervisor-lock mission done {mine}', f'supervisor-lock mission step {child} order',
                      f'supervisor-lock mission close --why x {child}', f'supervisor-lock mission wait {mine} --clear',
                      f'supervisor-lock mission park --why x {mine}', 'supervisor-lock mission list', f'supervisor-lock mission show {other}',
-                     'supervisor-lock mission close --help'],
+                     'supervisor-lock mission close --help', f'supervisor-lock mission present {mine} --what x',
+                     f'supervisor-lock mission reject {child} --his-words x', 'supervisor-lock mission orders'],
               None: [opens, f'supervisor-lock mission close {other}', f'supervisor-lock mission step {mine} replace',
                      f'supervisor-lock mission reopen {mine} --why x', 'supervisor-lock mission audit', f'supervisor-lock mission wait {mine} --clear'],
               'free': ['supervisor-lock mission list', f'supervisor-lock mission show {mine}']}
         no = {'a1': [f'{opens} --owner root', f'{opens} --owner={other}', f'supervisor-lock mission close {mine}',
                      f'supervisor-lock mission done {other}', f'supervisor-lock mission step --action x {other} order',
                      f'supervisor-lock mission reopen {mine} --why x', 'supervisor-lock mission audit', f'supervisor-lock mission wait {other} --clear',
-                     f'python3 x/supervisor-lock mission close "$ID"', f'bash -c "supervisor-lock mission close {mine}"'],
+                     f'python3 x/supervisor-lock mission close "$ID"', f'bash -c "supervisor-lock mission close {mine}"',
+                     f'supervisor-lock mission present {other} --what x', f'supervisor-lock mission reject {other} --his-words x'],
               None: [f'supervisor-lock mission done {mine}'],
               'free': [opens, f'supervisor-lock mission close {mine}', f'supervisor-lock mission done {mine}',
-                       f'supervisor-lock mission step {mine} replace', f'supervisor-lock mission wait {mine} --clear']}
+                       f'supervisor-lock mission step {mine} replace', f'supervisor-lock mission wait {mine} --clear',
+                       f'supervisor-lock mission present {mine} --what x']}
         self.declare()                                      # whatever the mode is
         for table, denied in ((ok, False), (no, True)):
             for agent, commands in table.items():
