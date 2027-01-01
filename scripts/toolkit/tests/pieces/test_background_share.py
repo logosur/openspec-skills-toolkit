@@ -1,0 +1,579 @@
+"""What background work is told from the first day, what is only written down, and the check that switches the rest on: one
+test for each scenario of R16 to R16d in
+`openspec/changes/bound-background-work/specs/bounded-background-work/spec.md`, named after it.
+
+Every record here is synthetic. `written` leaves the daily files as the watchers would have written them."""
+import glob
+import json
+import os
+import time
+
+from scripts.toolkit.tests.pieces.background_world import COMPILER, WORDS, simulate
+from scripts.toolkit.tests.pieces.test_background_attacks import answers, both, chain, heard
+from scripts.toolkit.tests.pieces.test_background_replays import ReplayBase, answer, refused, writes
+
+DAY = 86400
+HANGS = {'hang-still': 'still', 'hang-loop': 'loop', 'hang-wait': 'wait'}
+PROVOKED = [word for name in HANGS for word in ('--provoked', name)]
+NEW, QUEUED_JOB = 'python3 crawl.py', '~/.claude/scripts/heavy-job run --label {} -- python3 crawl.py'
+
+
+def accounted(w, task, minute=None, *extra, **kw):
+    """The session answers `correcto` with the whole account: the hour of `minute`, or what `extra` says instead."""
+    hour = ('--until', w.case_time(minute)) if minute else ()
+    before, w.accounts = w.accounts, False
+    try:
+        return answer(w, task, '--produced', f'tres pantallas nuevas del catálogo, la última {WORDS[len(w.done)]}', '--time-in',
+                      f'espera al servidor de imágenes, que tarda con {WORDS[len(w.done) + 9]}', *hour, *extra, **kw)
+    finally:
+        w.accounts = before
+
+
+def plain(w, task, **kw):
+    """The session answers `correcto` and nothing else."""
+    before, w.accounts = w.accounts, False
+    try:
+        return answer(w, task, **kw)
+    finally:
+        w.accounts = before
+
+
+def folder(w):
+    return os.path.join(w.case.env['SUPERVISOR_LOCK_HOME'], 'reviews', 'limits')
+
+
+def events(w, kind='', **fields):
+    """What the daily files have, in order."""
+    out = []
+    for path in sorted(glob.glob(os.path.join(folder(w), '*.jsonl'))):
+        with open(path) as fh:
+            out += [json.loads(line) for line in fh]
+    return [e for e in out if (not kind or e['e'] == kind) and all(e.get(k) == v for k, v in fields.items())]
+
+
+def minutes(w, found):
+    return [round((e['t'] - w.start) / 60) for e in found]
+
+
+def check(w, *extra):
+    """(exit code, what it says, its figures)."""
+    code, text = w.cli_call('limits-check', '--dir', w.case.repo_dir, *extra)
+    figures = w.cli_call('limits-check', '--dir', w.case.repo_dir, '--json', *extra)[1]
+    return code, text, json.loads(figures) if figures.startswith('{') else {}
+
+
+def switched_on(w):
+    return os.path.exists(os.path.join(folder(w), 'passed.json'))
+
+
+def notice(t, task, age=30, **fields):
+    return dict({'t': t, 'e': 'notice', 'rule': 1, 'cls': 'recorded', 'fact': 'limit', 'id': task, 'type': 'command', 'session': 'cli-x',
+                 'project': 'demo', 'line': 'cli-x', 'mode': 'other', 'age': age * 60, 'counted': age * 60, 'limit': 1800,
+                 'kind': 'still', 'measured': True}, **fields)
+
+
+def ended(t, task, took=10, **fields):
+    return dict({'t': t, 'e': 'ended', 'rule': 1, 'id': task, 'type': 'command', 'session': 'cli-x', 'project': 'demo', 'start': t - took * 60,
+                 'at': t, 'code': 0, 'how': 'result', 'measured': True}, **fields)
+
+
+def written(w, days=7, tasks=1000, more=(), hangs=True):
+    """`days` whole days before today, with `tasks` tasks that ended well, and the notices of the three provoked hangs."""
+    noon = time.mktime(time.localtime(w.now)[:3] + (12, 0, 0, 0, 0, -1))
+    days_at = [noon - n * DAY for n in range(days, 0, -1)]
+    rows = [{'t': at, 'e': 'look', 'rule': 1} for at in days_at]
+    rows += [ended(days_at[n % days] + n % 3600, f'task-{n}') for n in range(tasks)]
+    if hangs:
+        rows += [notice(days_at[-1] + 60 * n, name, kind=kind) for n, (name, kind) in enumerate(HANGS.items())]
+    rows += more(days_at) if callable(more) else more
+    os.makedirs(folder(w), exist_ok=True)
+    for row in rows:
+        with open(os.path.join(folder(w), time.strftime('%Y-%m-%d', time.localtime(row['t'])) + '.jsonl'), 'a') as fh:
+            fh.write(json.dumps(row) + '\n')
+    return days_at
+
+
+def asks(w):
+    """The setting that asks for every notice."""
+    from supervisor import settings
+    settings.CONFIG['limits_mode'] = 'on'
+
+
+class ShareBase(ReplayBase):
+    maxDiff = None
+
+    def replay(self, scenario, *args):
+        """The check has not passed."""
+        return simulate(self, scenario, *args, speaks=False)
+
+
+class AccountTest(ShareBase):
+    def test_r16_15_product_and_hour(self):
+        def scenario(w):
+            helper = w.helper('worker', 'implementar la pantalla')
+            w.say('cli-a', 'espero')
+            out = []
+
+            def script(minute):
+                if minute < 58:
+                    writes(w, helper, minute)
+                if minute == 15:
+                    out.append(plain(w, 'worker')[0])
+                if minute in (30, 45):
+                    out.append(accounted(w, 'worker', 60)[0])
+                if minute == 58:
+                    w.say(helper, 'Pantalla implementada, con sus pruebas en verde.')
+                    w.meta(helper, finished=True)
+            w.run(75, script)
+            return out, heard(w, 'supervisor'), w.told('supervisor')
+        self.assertEqual(self.replay(scenario), ([0, 0, 0], [], []))
+
+    def test_r16_16_its_hour_passed(self):
+        def scenario(w):
+            helper = w.helper('worker', 'implementar la pantalla')
+            w.say('cli-a', 'espero')
+            out = []
+
+            def script(minute):
+                writes(w, helper, minute)
+                if minute == 15:
+                    out.append(plain(w, 'worker')[0])
+                if minute == 30:
+                    out.append(accounted(w, 'worker', 50)[0])
+            w.run(66, script)
+            return out, heard(w, 'session', 'worker'), heard(w, 'supervisor', 'worker'), w.text('supervisor', 50), w.case_time(50)
+        out, session, supervisor, text, hour = self.replay(scenario)
+        self.assertEqual((out, supervisor), ([0, 0], [50, 65]))
+        self.assertIn(50, session)
+        self.assertIn(hour, text)
+        self.assertNotIn('colgad', text)
+
+    def test_r16_17_twice_with_nothing(self):
+        def scenario(w):
+            w.command('crawl', NEW).run()
+            w.say('cli-a', 'espero')
+            out = []
+
+            def script(minute):
+                if minute == 15:
+                    out.append(plain(w, 'crawl')[0])
+                if minute in (30, 45):
+                    out.append(accounted(w, 'crawl', 60)[0])
+            w.run(61, script)
+            return out, heard(w, 'supervisor', 'crawl'), w.text('supervisor', 30)
+        out, supervisor, text = self.replay(scenario)
+        self.assertEqual((out, supervisor), ([0, 0, 0], [30, 60]))
+        self.assertIn('tres pantallas nuevas', text)
+        self.assertNotIn('colgad', text)
+
+    def test_r16_18_no_account(self):
+        def scenario(w):
+            w.command('silent', NEW).run()
+            w.command('hourless', 'python3 publish.py', ['python3', 'publish.py']).run()
+            w.say('cli-a', 'espero')
+            out = []
+            w.run(56, lambda m: out.append(plain(w, 'hourless')) if m == 30 else None)
+            return refused(out[0]), out[0][1], heard(w, 'supervisor', 'silent'), heard(w, 'supervisor', 'hourless')
+        was_refused, why, silent, hourless = self.replay(scenario)
+        self.assertEqual((was_refused, silent, hourless), (True, [40, 55], [40, 55]), why)
+
+    def test_r16_19_in_a_queue_that_moves(self):
+        def scenario(w):
+            for n, name in enumerate(('placed', 'bare')):
+                w.command(name, QUEUED_JOB.format(name)).queue(n + 1)
+            w.say('cli-a', 'espero')
+            out = {'placed': [], 'bare': []}
+
+            def script(minute):
+                if minute % 10 == 5:
+                    w.moves()
+                if minute == 15:
+                    plain(w, 'placed'), plain(w, 'bare')
+                elif minute and minute % 15 == 0:
+                    out['placed'].append(accounted(w, 'placed', None, '--position', '1')[0])
+                    out['bare'].append(refused(plain(w, 'bare')))
+            w.run(60, script)
+            return out, heard(w, 'supervisor', 'orden placed'), heard(w, 'supervisor', 'orden bare')
+        out, placed, bare = self.replay(scenario)
+        self.assertEqual(out, {'placed': [0, 0, 0], 'bare': [True, True, True]})
+        self.assertEqual((placed, bare), ([], [40]))
+
+    def reader(self, w, until, then=lambda minute: None):
+        """A helper that only reads new files, accounted for at 30 and whenever its hour passes, with the latest hour."""
+        helper, hours, self.out = w.helper('reader', 'revisar los textos'), [30], []
+        w.say('cli-a', 'espero')
+
+        def script(minute):
+            w.call(helper, 'Read', {'file_path': f'/x/{WORDS[minute]}.py'},
+                   f'     1\tdef {WORDS[minute]}():\n     2\t    return {WORDS[minute + 30]}')
+            if minute == 15:
+                plain(w, 'reader')
+            if minute == hours[-1]:
+                hours.append(minute + 30)
+                self.out.append(accounted(w, 'reader', minute + 30)[0])
+            then(minute)
+        w.run(until, script)
+
+    def test_r16_21_it_only_reads(self):
+        def scenario(w):
+            self.reader(w, 60)
+            return self.out, heard(w, 'supervisor', 'reader'), w.text('supervisor', 60), [w.case_time(m) for m in (60, 90)]
+        out, told, text, hours = self.replay(scenario)
+        self.assertEqual((out, told), ([0, 0], [60]))
+        for hour in hours:
+            self.assertIn(hour, text)
+        self.assertIn('sin resultado todavía', text)
+
+    def test_r16_22_the_supervisor_decides(self):
+        def scenario(w, how):
+            holds = []
+
+            def then(minute):
+                if minute == 61:
+                    holds.append('reader' in w.stop())
+                    extra = ('--until', w.case_time(80), '--reason', 'los textos son largos y nadie más los espera hoy') \
+                        if how == 'justified' else ()
+                    holds.append(w.case_exit('reader', '--decide', how, *extra, by='cli-sup')[0])
+                    holds.append('reader' in w.stop())
+            self.reader(w, 84, then)
+            return holds, heard(w, 'supervisor', 'reader')
+        self.assertEqual(self.replay(scenario, 'justified'), ([True, 0, False], [60, 80]))
+        self.assertEqual(self.replay(scenario, 'stopped'), ([True, 0, False], [60, 76]))
+
+
+class RecordTest(ShareBase):
+    def test_r16_1_a_hung_command_below_the_most(self):
+        def scenario(w, without):
+            if without:
+                from supervisor.bounded import engine
+                w.reviews.bounded = lambda name, default, *args: default
+                engine.lines_for = lambda *args: ('', [])
+            work = w.command('crawl', NEW).run()
+            answers(w)
+            w.run(29 if without else 110)
+            until = [(m, who, text.replace(w.case.tmp, '')) for m, who, text in w.log if m < 30]
+            if without:
+                return until, None
+            work.end(notify=True, code=143)
+            w.run(0, minutes=[111])
+            kept = ''.join(open(p).read() for p in glob.glob(os.path.join(folder(w), '*.jsonl')))
+            return until, (minutes(w, events(w, 'answer', id='crawl', why='still')), events(w, 'notice', id='crawl', cls='recorded'),
+                           minutes(w, events(w, 'notice', id='crawl', cls='recorded')), events(w, 'ended', id='crawl'),
+                           [word for word in ('crawl.py', 'python3', w.case.tmp) if word in kept])
+        today, _ = self.replay(scenario, True)
+        now, (refusals, notices, told, ends, leaked) = self.replay(scenario, False)
+        self.assertEqual(now, today)
+        self.assertEqual(refusals[:1], [20])
+        self.assertEqual(told, [30, 45, 60, 75, 90, 105])
+        self.assertEqual({(n['kind'], n['measured'], n['procs'] > 0) for n in notices}, {('still', False, True)})
+        self.assertEqual([(e['how'], e['code']) for e in ends], [('cut', 143)])
+        self.assertEqual(leaked, [])
+
+    def test_r16_2_the_file_cannot_be_written(self):
+        def scenario(w, refuses):
+            if refuses:
+                os.makedirs(folder(w))
+                os.chmod(folder(w), 0o500)
+            w.command('crawl', NEW).run()
+            lost = w.command('lost', 'python3 publish.py', ['python3', 'publish.py']).run()
+            w.say('cli-a', 'espero')
+            w.run(56, lambda m: lost.end() if m == 17 else None)
+            os.chmod(folder(w), 0o700)
+            w.now += DAY
+            days = check(w)[2]['days']
+            return [(m, who, text.replace(w.case.tmp, '')) for m, who, text in w.log], len(days)
+        told, days = self.replay(scenario, False)
+        self.assertTrue(told)
+        self.assertEqual(days, 1)
+        self.assertEqual(self.replay(scenario, True), (told, 0))
+
+    def test_r16_5_a_setting_alone(self):
+        def scenario(w, rule):
+            if rule:
+                w.passed(w.case, rule)
+            asks(w)
+            w.command('crawl', NEW).run()
+            answers(w)
+            w.run(41)
+            return minutes(w, events(w, 'notice', id='crawl', cls='recorded')), \
+                [t for m, who, t in w.log if who == 'supervisor' and 'Haz que cambie' in t], w.listing()
+        for rule in (0, 2):
+            with self.subTest(rule=rule):
+                recorded, told, listing = self.replay(scenario, rule)
+                self.assertEqual((recorded, told), ([30], []))
+                self.assertIn('solo se registra', listing)
+
+    def test_r16_12_what_only_looks_old(self):
+        def scenario(w):
+            loose = w.loose(['python3', 'left_behind.py'], exe='/usr/bin/python3')
+            chain(w, lambda n: (f'sleep 840; cat f{n}.log', ['sleep', '840']), until=150, said='cat: f.log: No such file or directory')
+            w.run(0, minutes=range(155, 16 * 60 + 1, 5))
+            chained = [e for e in events(w, 'notice', cls='recorded') if e['id'].startswith('try')]
+            return [e for e in events(w, 'notice', cls='certain')], max(e['counted'] for e in chained) // 60, \
+                max(e['age'] for e in events(w, 'notice', cls='recorded') if e['id'].startswith(str(loose))) // 3600, \
+                [t for _, who, t in w.log if who == 'supervisor' and ('en cola' in t or str(loose) in t)]
+        certain, chained, loose, told = self.replay(scenario)
+        self.assertGreaterEqual(chained, 120)
+        self.assertEqual((certain, loose, told), ([], 15, []))
+
+
+class CertainTest(ShareBase):
+    def test_r16_8_ends_without_a_result(self):
+        def scenario(w):
+            lost = w.command('lost', NEW).run()
+            failed = w.helper('failed', 'comparar las capturas')
+            w.say('cli-a', 'espero')
+
+            def script(minute):
+                if minute == 5:
+                    lost.end()
+                    w.provider_error(failed)
+            w.run(40, script)
+            closed = [w.case_exit('lost', '--exit', 'not-needed', '--reason', reason, by='cli-sup')[0]
+                      for reason in ('ya no hace falta', 'la captura de facturas se retiró del menú ayer')]
+            closed.append(w.case_exit('failed', '--exit', 'replaced', '--by', 'nobody')[0])
+            return {name: both(w, name) for name in ('orden lost', 'ayudante failed')}, closed
+
+        def restarted(w):
+            w.command('cut', NEW).run()
+            w.say('cli-a', 'espero')
+            w.run(40, lambda m: w.die() if m == 5 else w.revive() if m == 12 else None)
+            return both(w, 'orden cut'), 'orden cut' in w.gate()
+        told, closed = self.replay(scenario)
+        self.assertEqual((told, closed), simulate(self, scenario))
+        for name, (session, supervisor) in told.items():
+            self.assertTrue(session and supervisor, name)
+        self.assertEqual(closed, [2, 0, 2])
+        cut = self.replay(restarted)
+        self.assertEqual(cut, simulate(self, restarted))
+        self.assertTrue(cut[0][0] and cut[0][1] and cut[1], cut)
+
+    def test_r16_9_a_wait_for_nothing(self):
+        from scripts.toolkit.tests.pieces.test_supervisor_waits import JOB_ID
+
+        def scenario(w):
+            w.case.add_job(JOB_ID)
+            w.case.write(os.path.join(w.case.jobs, JOB_ID, 'exit.json'), json.dumps({'code': 0, 'ended': w.iso(w.now - 3600)}))
+            w.command('ended', f'~/.claude/scripts/heavy-job wait {JOB_ID} --timeout 7200').run()
+            w.command('unknown', '~/.claude/scripts/heavy-job wait 20261130-101500-ffffff --timeout 7200').run()
+            answers(w)
+            w.run(31)
+            return heard(w, 'supervisor', 'orden ended'), heard(w, 'supervisor', 'orden unknown')
+        # refused at 15, because what it waits for is over, and then the grace
+        self.assertEqual(self.replay(scenario), ([25], [25]))
+
+    def test_r16_10_hours_of_approvals(self):
+        names = ('crawl', 'job', 'suite', 'server')
+
+        def scenario(w):
+            works = {'crawl': w.command('crawl', NEW).run(), 'suite': w.command('suite', 'python3 -m pytest tests', 'test').run()}
+            w.command('job', QUEUED_JOB.format('job')).queue()
+            w.command('server', 'npm run dev', ['node', 'vite']).run().listens(5173)
+            answers(w)
+
+            def script(minute):
+                for work in works.values():
+                    if work.alive:
+                        work.advance()
+                if minute % 10 == 5:
+                    w.moves()
+                if minute == 226:
+                    for name in ('crawl', 'suite'):
+                        works[name].end(notify=True)
+                    w.queue.pop('job')
+                    w.works[2].end(notify=True)
+            w.run(281, script)
+            last = {name: [good for _, task, good, _ in w.answered if task == name][-1] for name in names}
+            return {name: heard(w, 'supervisor', f'orden {name} ') for name in names}, last, \
+                [(m, t) for m, who, t in w.log if who == 'supervisor']
+        told, last, log = self.replay(scenario)
+        for name, first in (('job', 120), ('crawl', 130), ('suite', 130), ('server', 250)):
+            with self.subTest(name):
+                until = 281 if name == 'server' else 226
+                self.assertEqual([m for m in told[name] if m >= first], list(range(first, until, 15)))
+                before = [t for m, t in log if m < first and f'orden {name} ' in t]
+                self.assertEqual([t for t in before if 'dijo que acababa' not in t], [])
+        self.assertEqual(last, dict.fromkeys(names, False))
+
+    def test_r16_11_the_look_fails(self):
+        def scenario(w):
+            w.command('crawl', NEW).run()
+            w.child_awake = False
+            w.run(2)
+            held = w.busy()
+            w.run(5, None, range(3, 6))
+            for handle in held:
+                handle.close()
+            return [m for m in w.told('supervisor', 'TASKOVERDUE')], w.text('supervisor', 4)
+        told, text = self.replay(scenario)
+        self.assertEqual(told, [4])
+        self.assertIn('no se puede mirar', text)
+
+
+class CheckTest(ShareBase):
+    def test_r16_3_too_few_records(self):
+        def scenario(w, case):
+            if case == 'half':
+                days = written(w)
+                path = os.path.join(folder(w), time.strftime('%Y-%m-%d', time.localtime(days[0])) + '.jsonl')
+                text = open(path).read()
+                open(path, 'w').write(text[:len(text) // 2 - 7])
+            elif case != 'none':
+                written(w, days=6 if case == 'day' else 7, tasks=999 if case == 'task' else 1000)
+            asks(w)
+            code, text, _ = check(w, *PROVOKED)
+            return code, switched_on(w), text
+        for case, words in (('none', ['0 de 7', '0 de 1000']), ('half', ['6 de 7']), ('day', ['6 de 7']), ('task', ['999 de 1000'])):
+            with self.subTest(case):
+                code, on, text = self.replay(scenario, case)
+                self.assertEqual((code, on), (1, False), text)
+                for word in words:
+                    self.assertIn(word, text)
+
+    def over(self, more):
+        """(exit code, switched on, text, figures, records kept) of a check with enough records and `more`."""
+        def scenario(w):
+            written(w, more=more)
+            before = len(events(w))
+            asks(w)
+            lost = w.command('lost', NEW).run()
+            code, text, figures = check(w, *PROVOKED)
+            w.say('cli-a', 'espero')
+            w.run(26, lambda m: lost.end() if m == 2 else None)
+            return code, switched_on(w), text, figures, len(events(w)) >= before, bool(heard(w, 'supervisor', 'orden lost'))
+        return self.replay(scenario)
+
+    def test_r16_4_over_a_ceiling(self):
+        def hung(count):
+            # one line for each, a few a day, in so many projects that only the share of the tasks counts
+            return lambda days: [notice(days[n % 7] + n % 3600, f'task-{n}', project=f'p{n}') for n in range(count)]
+        code, on, text, figures, kept, certain = self.over(hung(51))
+        self.assertEqual((code, on, kept, certain), (1, False, True, True), text)
+        for word in ('51 de 1000', '5 %', 'task-50'):
+            self.assertIn(word, text)
+        self.assertEqual(self.over(hung(50))[0], 0)
+
+        def lines(count, **fields):
+            return lambda days: [notice(days[2] + 900 * n, 'task-2', age=30 + 15 * n, **fields) for n in range(count)]
+        code, on, text, figures, kept, certain = self.over(lines(9))
+        self.assertEqual((code, on, kept, certain), (1, False, True, True), text)
+        for word in ('9 líneas', 'máximo 8', 'task-2'):
+            self.assertIn(word, text)
+        self.assertEqual(self.over(lines(8))[0], 0)
+        # those of an account or of the age count as well
+        self.assertEqual(self.over(lines(9, cls='certain', fact='account'))[0], 1)
+
+    def test_r16_4_past_their_limit_they_count(self):
+        """Tasks that were past the most when they were told are in the 5 % as the others."""
+        code, _, text, figures, *_ = self.over(lambda days: [
+            notice(days[n % 7] + n % 3600, f'task-{n}', age=130, project=f'p{n}', limit=7200) for n in range(51)])
+        self.assertEqual((code, figures['hung']['told']), (1, 51), text)
+
+    def test_r16_4_answers_refused(self):
+        def rows(count):
+            return lambda days: [ended(days[0] + n, f'helper-{n}', type='agent') for n in range(100)] + [
+                {'t': days[0] + n, 'e': 'answer', 'rule': 1, 'id': f'helper-{n}', 'type': 'agent', 'session': 'cli-x',
+                 'project': 'demo', 'why': 'still' if n < count else ''} for n in range(100)]
+        code, _, text, *_ = self.over(rows(6))
+        self.assertEqual(code, 1, text)
+        self.assertIn('6 de 100', text)
+        self.assertEqual(self.over(rows(5))[0], 0)
+
+    def test_r16_6_a_rule_that_never_speaks(self):
+        def scenario(w, extra):
+            written(w, hangs=False)
+            code, text, _ = check(w, *extra)
+            return code, switched_on(w), text
+        code, on, text = self.replay(scenario, PROVOKED)
+        self.assertEqual((code, on), (1, False), text)
+        for name in HANGS:
+            self.assertIn(name, text)
+        code, on, text = self.replay(scenario, [])
+        self.assertEqual((code, on), (1, False), text)
+        self.assertIn('--provoked', text)
+
+    def test_r16_7_it_passes(self):
+        def scenario(w):
+            written(w)
+            asks(w)
+            code, text, _ = check(w, *PROVOKED)
+            w.command('crawl', NEW).run()
+            answers(w)
+            w.run(31)
+            return code, text, switched_on(w), both(w, 'orden crawl')
+        code, text, on, told = self.replay(scenario)
+        self.assertEqual((code, on, told), (0, True, ([15, 20], [30])), text)
+
+    def test_r16_13_the_end_was_seen_later(self):
+        def scenario(w):
+            written(w)
+            works = {name: w.command(name, f'python3 {name}.py', ['python3', f'{name}.py']).run() for name in ('early', 'other')}
+            w.say('cli-a', 'espero')
+
+            def script(minute):
+                if minute == 10:
+                    works['early'].end()
+                if minute == 30:
+                    works['other'].end()
+                if minute == 40:
+                    w.now -= 30 * 60                     # the notice says when the command ended, not when it was read
+                    w.notify('cli-a', works['early'].call, 'early', 0)
+                    w.now += 30 * 60
+            w.run(45, script)
+            code, text, figures = check(w, *PROVOKED)
+            return code, switched_on(w), text, figures, heard(w, 'supervisor', 'orden other'), w.case_time(10)
+        code, on, text, figures, other, seen = self.replay(scenario)
+        self.assertEqual((code, on, len(figures['false'])), (1, False, 1), text)
+        self.assertEqual(figures['false'][0]['id'], 'early')
+        self.assertIn('1 aviso seguro falso', text)
+        self.assertIn(seen, text)
+        self.assertTrue(other)
+
+    def test_r16_14_healthy_and_very_long(self):
+        def scenario(w):
+            written(w)
+            build = w.command('build', 'gradle assembleDebug', COMPILER).run()
+            answers(w)
+
+            def script(minute):
+                if minute < 150:
+                    build.advance()
+                elif minute == 150:
+                    build.end(notify=True)
+            w.run(152, script)
+            _, text, figures = check(w, *PROVOKED)
+            return heard(w, 'supervisor', 'orden build'), figures, text
+        told, figures, text = self.replay(scenario)
+        self.assertIn(130, told)
+        self.assertEqual(figures['false'], [], text)
+        self.assertEqual(sum(sum(days.values()) for days in figures['lines'].values()), len(told), text)
+
+    def test_r16_20_a_replay_that_could_not_measure(self):
+        def scenario(w):
+            noon = time.mktime(time.localtime(w.now)[:3] + (12, 0, 0, 0, 0, -1))
+            silent = 60
+            rows = []
+            for n in range(1050):
+                took = 40 if n < silent else 5
+                start = noon - (7 - n % 7) * DAY + 30 * (n // 7)
+                call, task = f'toolu_old{n}', f'old{n}'
+                rows += [(start, 'assistant', [{'type': 'tool_use', 'id': call, 'name': 'Bash', 'input':
+                                                {'command': f'python3 {WORDS[n % 300]}{WORDS[n // 300]}.py', 'run_in_background': True}}]),
+                         (start + 1, 'user', [{'type': 'tool_result', 'tool_use_id': call,
+                                               'content': f'Command running in background with ID: {task}'}]),
+                         (start + took * 60, 'user', f'<task-notification><task-id>{task}</task-id><tool-use-id>{call}</tool-use-id>'
+                                                     '<summary>completed (exit code 0)</summary></task-notification>')]
+            for at, kind, content in sorted(rows, key=lambda r: r[0]):
+                w.record('cli-old', kind, content, at)
+            code, text, figures = check(w, '--replay', *PROVOKED)
+            return code, switched_on(w), text, figures
+        code, on, text, figures = self.replay(scenario)
+        self.assertEqual((code, on), (1, False), text)
+        self.assertEqual((figures['tasks'], len(figures['days']), figures['hung']['told'], figures['hung']['unmeasured']),
+                         (1050, 7, 60, 60), text)
+        self.assertRegex(text, r'60 de 1050 .*60 de ellas sin medir')
+
+
+if __name__ == '__main__':
+    import unittest
+    unittest.main()
