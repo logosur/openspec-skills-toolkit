@@ -331,3 +331,18 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_heavy_job_gate.py::TimedRunTest::test_a_timeout_around_the_run_is_denied_naming_where_it_goes
   - scripts/toolkit/tests/pieces/test_heavy_job_gate.py::TimedRunTest::test_a_script_that_asks_for_the_slot_is_read
   - scripts/toolkit/tests/pieces/test_heavy_job_gate.py::TimedRunTest::test_legitimate_timeouts_are_allowed
+- id: HJ-SLOTS-FOLLOW-MACHINE
+  statement: Without a fixed number the slots come from the machine's threads and installed memory, never below one.
+  since: dfac19f 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job.py::SlotCountTest::test_auto_sizes_the_pool_from_the_threads_and_the_installed_memory
+  - scripts/toolkit/tests/pieces/test_heavy_job.py::SlotCountTest::test_a_missing_or_wrong_value_is_auto
+- id: HJ-SLOTS-LIVE
+  statement: A job that already waits sees a change of the number of slots, and a first waiter never holds back the
+    rest with an old number.
+  since: dfac19f 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job.py::SlotChangeTest::test_raised_slots_reach_the_jobs_already_waiting
+  - scripts/toolkit/tests/pieces/test_heavy_job.py::SlotChangeTest::test_the_slots_file_reaches_them_too
+  - scripts/toolkit/tests/pieces/test_heavy_job.py::SlotChangeTest::test_a_clamped_weight_grows_back_with_the_pool
+  - scripts/toolkit/tests/pieces/test_heavy_job.py::SlotChangeTest::test_lowered_slots_hold_a_waiter_back
