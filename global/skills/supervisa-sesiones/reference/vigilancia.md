@@ -198,7 +198,7 @@ Cada paso va a **Trabajo en vuelo** con su nuevo plazo.
 **Quien lanza una tarea es quien la vigila.** Vale para cualquier sesión, supervisada o no: cada una responde de sus
 ayudantes y de sus órdenes en segundo plano, y tú solo de las tuyas y de que las demás atiendan las suyas.
 
-- **Cuándo.** Pasar de 15 min solo lo justifica un test o una compilación que se esté ejecutando de verdad. La cola de
+- **Cuándo.** Sin revisión solo pasa de 15 min un test o una compilación que se esté ejecutando de verdad. La cola de
   `heavy-job` y las esperas no lo son. En lo demás la revisión se exige a los 15 min y otra vez cada 15, haya avanzado
   o no. Los vigilantes propios (`supervisor-lock wait`, `wait-closer`, `heavy-job wait`, `cloud-tests wait`) no vencen
   como tareas; un ayudante que solo los encadena, sí.
@@ -210,6 +210,23 @@ ayudantes y de sus órdenes en segundo plano, y tú solo de las tuyas y de que l
   corrige, se para o se relanza; y se registra: `$L review --task <id> --doing … --as-ordered yes|no --verdict
   correcto|bucle|zombi|atascada --did …`. Un texto vacío, genérico o repetido no se admite.
 - `$L review` sin más lista las tareas vivas de la sesión y sus datos. `task_review_min: 0` lo apaga.
+
+**Lo que tarda se justifica o se corta.** Vale para ayudantes, sesiones, órdenes, colas y pruebas en la nube, también el
+test o la compilación que arriba no se revisa. Se contesta con datos del disco:
+
+- **Producto** desde el repaso anterior: un commit, una tarea marcada, una prueba que ya pasa o el resultado pedido. Un
+  mensaje, un fichero sin guardar o «casi está» no cuentan.
+- **Tiempo:** en qué se va (trabajar, probar o esperar) y a quién espera. **Fin:** la hora, escrita; sin hora no está
+  justificado.
+- **Justificado:** produce, o espera algo que avanza y tiene fin. Sigue, con su hora.
+- **No justificado:** no ha producido nada, repite, espera algo que ya terminó, que nadie va a hacer o que tarda más que
+  el propio trabajo, ha crecido más allá de lo pedido o trabaja sobre una versión ya sustituida. En ese mismo turno se
+  quita la espera, se recorta, se parte, se releva o se para, guardando antes lo hecho.
+- Dos repasos seguidos sin producto: se releva o se para. «Correcto» no se repite sin algo nuevo que lo pruebe.
+- La supervisora raíz repasa en cada ronda todas las sesiones y tareas de su proyecto, también las suyas, y apunta una
+  línea por cada una: minutos, qué ha producido, justificado o no, qué hizo y hasta qué hora.
+- Un encargo del desarrollador que se aparta o se retrasa se le dice en ese momento, con el motivo y cuándo se retoma.
+  Apartarlo sin decírselo es un fallo.
 
 ### Plazos por defecto
 
