@@ -127,6 +127,8 @@ def outcome(session, cwd, rec, machine, ended, main, now):
         record = worklist.cloud_ledger(cwd).get(rec['id']) or {}
         if record.get('state') in ('queued', 'sent'):
             return None
+        if record.get('expired_reason') == 'outdated':      # `cloud-tests` saw that nobody waited for it nor had its commit
+            return 'neither', None, when(record.get('finished')) or now
         good = record.get('state') in ('done', 'mismatch', 'local')
         code = (record.get('result') if isinstance(record.get('result'), dict) else {}).get('exit', 0)
         return ('result' if good else 'cut'), code if good else None, when(record.get('finished')) or now

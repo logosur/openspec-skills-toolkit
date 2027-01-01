@@ -531,6 +531,54 @@ class RealCasesTest(ShareBase):
         self.every_fifteen(told, late)
         self.assertNotIn('here-run', text)
 
+    def test_how_a_job_and_a_run_end(self):
+        """What their own records say. A run that `cloud-tests` itself left out, as nobody waited for it, was not cut."""
+        jobs = {'good': '20270101-090000-aaaaaa', 'red': '20270101-090000-bbbbbb', 'killed': '20270101-090000-cccccc'}
+        runs = {'passed': ('done', {'result': {'exit': 0}}), 'here': ('local', {'result': {'exit': 1}}),
+                'expired': ('expired', {}), 'outdated': ('expired', {'expired_reason': 'outdated'})}
+
+        def scenario(w):
+            works = {name: w.detached(job, ['python3', f'{name}.py']) for name, job in jobs.items()}
+            for name in runs:
+                w.cloud('sent', run=f'run-{name}')
+            path = os.path.join(w.case.cloud_state_dir, f'{w.case.key}.json')
+
+            def script(minute):
+                if minute != 5:
+                    return
+                for (name, job), code in zip(jobs.items(), (0, 1, 137)):
+                    w.remove(works[name])
+                    w.remove(json.load(open(os.path.join(w.case.jobs, job, 'runner.json')))['pid'])
+                    w.case.write(os.path.join(w.case.jobs, job, 'exit.json'), json.dumps({'code': code, 'ended': w.now}))
+                table = json.load(open(path))
+                for name, (state, more) in runs.items():
+                    table['runs'][f'run-{name}'].update(more, state=state, finished=w.iso())
+                w.case.write(path, json.dumps(table))
+            w.run(40, script)
+            names = {**{job: name for name, job in jobs.items()}, **{f'run-{name}': name for name in runs}}
+            return {names[e['id']]: (e['how'], e['code']) for e in events(w, 'ended')}
+        self.assertEqual(self.replay(scenario), {'good': ('result', 0), 'red': ('result', 1), 'killed': ('cut', 137), 'passed': ('result', 0),
+                                                 'here': ('result', 1), 'expired': ('cut', None), 'outdated': ('neither', None)})
+
+    def test_the_list_of_tasks_once_the_limits_speak(self):
+        """The work that is owed, the one that is not, and the case of what nobody saw ending, in both forms of the list."""
+        def scenario(w):
+            lost = w.command('lost', NEW).run()
+            w.command('index', 'python3 index.py', ['python3', 'index.py']).run()
+            w.say('cli-a', 'espero')
+            w.run(22, lambda m: lost.end() if m == 3 else None)
+            w.command('fresh', 'python3 fresh.py', ['python3', 'fresh.py']).run()
+            w.run(0, minutes=range(23, 25))
+            shown = w.cli_call('review', '--session', 'cli-a', '--dir', w.case.repo_dir)
+            return shown, json.loads(w.cli_call('review', '--session', 'cli-a', '--dir', w.case.repo_dir, '--json')[1])
+        (code, text), rows = simulate(self, scenario)
+        self.assertEqual(code, 0)
+        self.assertRegex(text, r'(?m)^DUE .*index')
+        self.assertRegex(text, r'(?m)^OK .*fresh')
+        self.assertRegex(text, r'(?m)^CASO .*lost')
+        # a case has no clock of its own: it is open until somebody closes it, and says how its work ended
+        self.assertEqual({r['id']: r.get('how') or bool(r['due']) for r in rows}, {'index': True, 'fresh': False, 'lost': 'lost'})
+
     def test_a_helper_session_that_only_waits(self):
         def scenario(w):
             w.join('local_b', 'cli-b')

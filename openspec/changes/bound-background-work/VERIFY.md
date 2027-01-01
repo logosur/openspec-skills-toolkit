@@ -81,7 +81,7 @@ orders as the judge and not the code. Impossible ones are listed with the reason
 | Healthy work is left in peace: answers | the same output: at most 5 % of the `correcto` of helpers that ended well refused | **does not pass**, by replay: 5,961 of 7,077, 84.2 %; 81.8 % once a fault of the replay was corrected |
 | Healthy work is left in peace: loose processes | the same output: no line about a tree of the table of D13 | pending: a replay has none, only the watchers write them. By hand, 0 of 11 |
 | Hung work is in the records | the same output: the three hangs provoked in a trial project, at their minutes | pending |
-| Tests notice faults | 95 % of changed lines and branches run, 95 % of injected faults noticed; survivors listed | pending |
+| Tests notice faults | 95 % of changed lines and branches run, 95 % of injected faults noticed; survivors listed | not met: 88.7 % of lines and 82.9 % of branches on `4f979c15`, before seven more tests; faults being measured |
 | Nothing else broke | related suites, `validate-toolkit`, `privacy-check`, `behavior_check` | passed, see «Run on the merged tree» |
 | Full suite | the cloud, by the supervisor | pending |
 
@@ -110,11 +110,11 @@ Not by the author.
 
 ## Run on the merged tree
 
-`origin/main` of 2027-01-01 inside. Every test alone in one process, with its simulated machine.
+`origin/main` of 2027-01-01 (`03cb5159`) inside. Every test alone in one process, with its simulated machine.
 
 | What | Result |
 |---|---|
-| `test_background_replays` 75, `clauses` 12, `attacks` 44, `matrix` 1 (63 combinations), `share` 32 | 164 pass |
+| `test_background_replays` 75, `clauses` 12, `attacks` 44, `matrix` 1 (63 combinations), `share` 38 | 170 pass |
 | `test_supervisor_reviews` 26, `waits_gates` 24, `fairness` 36, `stalls` 18, `test_task_watchdog_config` 15 | 119 pass, none with its expected value changed |
 | `validate-toolkit` | 0 errors, 0 warnings |
 | `privacy-check`, the commits of each push | 0 findings |
