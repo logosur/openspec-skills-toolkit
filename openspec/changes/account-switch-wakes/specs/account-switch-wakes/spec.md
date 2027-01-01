@@ -78,11 +78,6 @@ expensive resume, the admission by memory and the text of a paused project stay 
 - **GIVEN** one found too late in a project without a supervisor
 - **THEN** the audit says that something differs, and the owner is told its name once
 
-#### Scenario: Many of them, or one after another
-- **GIVEN** more than five of those sessions, or some that are found one by one
-- **THEN** the notice names the five most recent, and says how many more there are and where the whole list is
-- **AND** they are news at most once an hour: one found before that joins the notice that is there, and is told when the hour is over
-
 #### Scenario: It had a turn since
 - **WHEN** it ran any turn after the switch, whoever started it
 - **THEN** the switch did not leave it stopped, and it is sent nothing

@@ -658,8 +658,6 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_found_late_in_a_project_without_a_supervisor_he_is_told
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_found_late_makes_the_audit_say_that_something_differs
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_work_session_found_in_time_is_sent_once
-  - scripts/toolkit/tests/pieces/test_account_switch_refutation_log_state.py::LogState::test_fifteen_half_done_sessions_are_one_notice_and_the_old_ones_none
-  - scripts/toolkit/tests/pieces/test_account_switch_refutation_log_state.py::LogState::test_records_that_arrive_one_by_one_are_news_once_an_hour
 - id: AS-ONLY-WHAT-IT-CUT
   statement: A work session is sent the notice of a switch only when it was running then, by its last entry or by the app's log; one stopped before is named, one of which the log says nothing is a difference that somebody hears, and one that he or the pause of its project stopped is left alone.
   since: '2027-01-01'

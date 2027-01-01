@@ -95,41 +95,21 @@ class LogState(Helpers):
         self.assertEqual(([None], []), (self.states(), self.sends))
         self.assertIn(sid(0), str(self.notes))
 
-    def test_fifteen_half_done_sessions_are_one_notice_and_the_old_ones_none(self):
+    def test_one_that_arrives_when_the_switch_is_about_to_end(self):
         self.use()
         self.lose()
-        for n in range(10, 15 + 10):
+        for n in (10, 11):
             self.half_done(n, (20 + n * 10) * MIN)
-        for n, days in enumerate((2, 5, 30, 90, 200), 30):
-            self.half_done(n, days * DAY)
+        one, two = self.hidden(10), self.hidden(11)
         self.closed()
         self.notes.clear()
-        self.passes(5 * HOUR)
-        self.assertEqual(1, len(self.notes), self.notes)
-        self.assertEqual(list(range(10, 15)), [n for n in (*range(10, 25), *range(30, 35)) if sid(n) in str(self.notes)],
-                         'the five most recent, by their name')
-        self.assertIn('y 10 más', str(self.notes))
-        self.assertIn('account-switch audit', str(self.notes))
-        self.assertEqual(list(range(10, 25)), [n for n in range(10, 35) if sid(n) in str(self.mod.audit_found_late(self.event()))],
-                         'and the audit has them all')
-
-    def test_records_that_arrive_one_by_one_are_news_once_an_hour(self):
-        self.use()
-        self.lose()
-        arrive = []
-        for n in range(10, 22):
-            self.half_done(n, (20 + n * 10) * MIN)
-            arrive.append(self.hidden(n))
-        self.closed()
-        self.notes.clear()
-        for k, one in enumerate(arrive, 1):
-            one()
-            self.passes(k * 10 * MIN)
-        self.passes(5 * HOUR)
-        self.assertLessEqual(len(self.notes), 3, self.notes)
-        told = self.mod.audit_told(self.event())
-        self.assertEqual([], [n for n in range(10, 22) if f'found_late:{sid(n)}' not in told], 'each one was news at some time')
-        self.assertEqual([], [s for s in self.sends if s != sid(9)])
+        self.passes(5 * HOUR + 10 * MIN)
+        one()
+        self.passes(5 * HOUR + 30 * MIN)
+        self.assertIn(sid(10), str(self.notes))
+        two()
+        self.passes(9 * HOUR)
+        self.assertIn(sid(11), str(self.notes), self.mod.found_late())
 
     def half_done(self, n, before):
         """Nothing of it is newer than `before`, but for its record, just copied to the new account."""
