@@ -23,6 +23,7 @@ from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces._fake_approval import FakeApproval
+from scripts.toolkit.tests.pieces._no_units import no_units
 
 SCRIPT = str(REPO_ROOT / 'global' / 'scripts' / 'account-switch')
 HOUR = 3600
@@ -48,6 +49,7 @@ class SwitchWorld(unittest.TestCase):
         self.config = os.path.join(self.tmp, 'config')
         for path in (self.state, self.home, self.config, os.path.join(self.locks, 'locks')):
             os.makedirs(path)
+        no_units(self)
         self.fake = FakeApproval(self.tmp)
         self.pct = 0
         self.plan = LOW_CAP

@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces._no_units import no_units
 from scripts.toolkit.tests.pieces.test_resume_approval import SCRIPT as APPROVAL
 from scripts.toolkit.tests.pieces.test_resume_approval_batch import BatchHarness, HOUR, NOW, batches, cost, ledger
 
@@ -25,6 +26,7 @@ SUPERVISORS = 6
 class SwitchEndToEnd(BatchHarness):
     def setUp(self):
         super().setUp()
+        no_units(self)
         self.now, self.pct, self.sent = NOW, 0, []
         self.env = mock.patch.dict(os.environ, {
             'ACCOUNT_SWITCH_APP_SESSIONS': self.dirs['app'], 'ACCOUNT_SWITCH_PROJECTS': self.dirs['projects'],

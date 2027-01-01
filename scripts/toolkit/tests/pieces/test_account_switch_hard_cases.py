@@ -14,6 +14,7 @@ import os
 from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces._no_units import no_units
 from scripts.toolkit.tests.pieces.test_resume_approval import SCRIPT as APPROVAL, iso
 from scripts.toolkit.tests.pieces.test_resume_approval_batch import BatchHarness, HOUR, NOW, ledger
 
@@ -29,6 +30,7 @@ class World(BatchHarness):
 
     def setUp(self):
         super().setUp()
+        no_units(self)
         self.now, self.pct, self.notes, self.rows = NOW, 0, [], []
         env = mock.patch.dict(os.environ, {
             'ACCOUNT_SWITCH_APP_SESSIONS': self.dirs['app'], 'ACCOUNT_SWITCH_PROJECTS': self.dirs['projects'],

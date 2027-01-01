@@ -26,6 +26,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces._no_units import no_units
 
 SCRIPT = os.environ.get('ACCOUNT_SWITCH_SCRIPT') or str(REPO_ROOT / 'global/scripts/account-switch')
 GATE = str(REPO_ROOT / 'global/hooks/fallback-gate')
@@ -65,6 +66,7 @@ def local_text(moment, tzinfo, other_day):
 class AccountSwitchTest(unittest.TestCase):
     def setUp(self):
         self.state = tempfile.mkdtemp(prefix='account-switch-state-')
+        no_units(self)   # no timer of a test is ever a real unit
         self.projects = tempfile.mkdtemp(prefix='account-switch-projects-')
         self.app = tempfile.mkdtemp(prefix='account-switch-app-')
         os.makedirs(os.path.join(self.projects, 'proj'))
@@ -3485,6 +3487,7 @@ class SubprojectAccountSwitchTest(unittest.TestCase):
 
 class ResumeAdmissionTest(unittest.TestCase):
     def setUp(self):
+        no_units(self)
         self.state = tempfile.mkdtemp(prefix='account-switch-adm-state-')
         self.home = tempfile.mkdtemp(prefix='account-switch-adm-home-')
         self.addCleanup(shutil.rmtree, self.state, True)
