@@ -2119,7 +2119,9 @@ class AccountSwitchTest(unittest.TestCase):
     def next_remote(self, mod, clock, wait=0):
         """`remote-next --json` in-process as the claimant `me`, with the clock `clock[0]` (pause() moves it)."""
         buf = io.StringIO()
-        with mock.patch.object(mod, 'now', lambda: clock[0]), mock.patch.object(mod, 'paused_project', lambda cwd: False), \
+        # the fake HOME while it runs: the configuration read at each call is the test's, not that of the machine
+        with mock.patch.dict(os.environ, self.env()), \
+                mock.patch.object(mod, 'now', lambda: clock[0]), mock.patch.object(mod, 'paused_project', lambda cwd: False), \
                 mock.patch.object(mod, 'pause', lambda s: clock.__setitem__(0, clock[0] + s)), redirect_stdout(buf), \
                 mock.patch.object(sys, 'argv', ['account-switch', 'remote-next', '--json', '--wait', str(wait),
                                                 '--session', 'me']):
