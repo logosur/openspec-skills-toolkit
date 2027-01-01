@@ -12,9 +12,11 @@ runs (`fallback-mode run add`), one task group per run, reviewed by the supervis
 
 ## 0. Feasibility, before any code
 
-- [ ] 0.1 From a questions session, `set_session_model claude-sonnet-5-5` on a session of its project that it did not
+- [x] ~~0.1 From a questions session, `set_session_model claude-sonnet-5-5` on a session of its project that it did not
   start, in a turn he drives; read the target's model with `get_session`; set it back. Write what happened in
-  `evidence/feasibility.md`. Settles: «Pasarlas a Sonnet» is done by the questions session, or by the supervisor.
+  `evidence/feasibility.md`. Settles: «Pasarlas a Sonnet» is done by the questions session, or by the supervisor.~~
+      *(Not done, by decision of 2027-01-01: it only settles who performs «Pasarlas a Sonnet», a path that ships off
+      (`sonnet_path`) and that the dialog does not offer.)*
 - [x] 0.2 How reserve-provider runs and models not billed to the plan appear in usage-watch `calls/` (if at all), and
   whether the account transition timeline attributes calls without gaps. Settles D3's filter before task 2.2.
 
@@ -78,7 +80,10 @@ runs (`fallback-mode run add`), one task group per run, reviewed by the supervis
 
 ## 8. Verification and install
 
-- [ ] 8.1 Replay of F1 (D13): first-call total within ±15 % of the recorded cache writes, 5-hour percent in 55–95 %.
+- [x] ~~8.1 Replay of F1 (D13): first-call total within ±15 % of the recorded cache writes, 5-hour percent in 55–95 %.~~
+  *(Not calibrated, and told as such to the user. Decision of 2027-01-01: the replay does not pass and is not chased
+  further. The token figure errs on the high side, and for a window without enough readings the program says
+  «sin calibrar» with the current use, never a percentage: `calibrate --show` said so for every account that day.)*
   - Status 2026-12-21: the first replay gave about +23 % over the recorded cache writes. At that point the cause was not
     established, so no code was changed. Reading `Estimator.estimate` (`resume_cost.py`), D2, F2 and `evidence/` shows no defect and no data:
     `evidence/` holds only feasibility notes, and no per-session pairs of the replay are committed.
