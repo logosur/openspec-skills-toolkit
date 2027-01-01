@@ -573,6 +573,7 @@ python3 -m unittest discover -s scripts/toolkit/tests -t .
 | `stress` | `scripts/stress-selftest.sh 6 4`: the `supervisor-lock` self-test, several copies at once next to busy loops. It refuses to run outside a cloud session, so it never runs on a laptop |
 | `android-probe`, `network-probe` | Measurements of what a cloud session can build and reach (`scripts/cloud/README.md`). Not gates |
 | `places-load` | `scripts/cloud/places-load.py`: with how many jobs at once the work ends first. Not a gate |
+| `repeat-slot-release` | `scripts/cloud/repeat-test.py`: one test file of `heavy-job` 20 times with five others beside it, to show that a race is gone. Not a gate |
 | `disk-probe` | `scripts/cloud/disk-probe.py`: what the fallback runner's disk watchdog relies on in a cloud session, then its `RunDiskBoundTests`. Not a gate |
 
 By default only the tests a change reaches run. The recipe's `affected` section maps each file to its tests and probes: a piece in `global/scripts/` or `global/hooks/` to `test_<piece>*.py` and `scripts/cloud/contract-probes.py <piece>`, a contract or config piece to its piece, a library to the pieces that load it, plus any test file that names the file. The validator and the privacy check always run. A change to shared infrastructure (`install.sh`, `scripts/toolkit/**`, `global/modules/**`, the cloud recipe and scripts…) or to a file nothing is mapped to escalates to `full`, and says why.

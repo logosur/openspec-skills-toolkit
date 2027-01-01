@@ -72,6 +72,10 @@ notes:
     the same. The preflight is a program of yours (key `preflight`; its options and exit codes are in the docstring of
     `actions-launch`): without it the gate stays silent, and `actions-launch doctor` says what is missing. The skill named in
     `skill` is asked for where it is installed. After three failures in a row only the project's supervisor tries again.
+  - >-
+    A cloud session is archived once its results are read: by the loop that reads them, all but the last used one, and that
+    one by the next `cloud-tests sweep`, unless a queued run can use it. One with a run that gave no result stays 3 quiet hours.
+    Only the sessions of the account the CLI is signed in with can be archived.
   - "`install` writes no timer: `cloud-tests sweep` (stops this machine's idle cloud runners) runs from the supervisor watchdog unit that `./install.sh services` writes when the supervision module is installed too."
   - >-
     Only with the provider-fallback module installed, cloud-tests reads fresh machine-wide fallback state and answers

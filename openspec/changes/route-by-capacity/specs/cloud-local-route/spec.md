@@ -274,9 +274,10 @@ fewer than `runners_max` have a run, a new runner SHALL be launched. Each run SH
 - **THEN** the run waits in the queue (or starts here), it does not fail, and it goes to the first runner when that one is free
 
 #### Scenario: Nobody needs the second one any more
-- **GIVEN** two runners without runs, both quiet for longer than the grace of `sweep`
-- **WHEN** `sweep` runs
+- **GIVEN** two runners whose runs all have their results read, and nothing queued
+- **WHEN** the pump has read the last result
 - **THEN** the last used one stays and the other is archived
+- **AND** the next `sweep` archives the last used one too, if it still has no run
 
 ### Requirement: LR20 — The queue forgets what nobody needs
 A run that returns from the cloud to the queue SHALL be superseded when a newer request of the same suite, branch and kind can still give

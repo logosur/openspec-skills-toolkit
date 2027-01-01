@@ -20,10 +20,10 @@
 | P2 review | `repasa-spec` | done | `GAPS.md`, nothing pending | 10:55 |
 | P3 gap-closure | inline, tests first | done | tasks 1.1 to 4.1 | 11:10 |
 | P4 confirm | independent review | done | two points fixed, `GAPS.md` G23 to G25 | 11:30 |
-| P5 feature tests | test classes of the pieces touched | running | `VERIFY.md` | 11:10 |
-| P6 regression | load test and full suite in the cloud | pending | tasks 5.1, 5.3 | — |
+| P5 feature tests | test classes of the pieces touched | done | `VERIFY.md` | 12:10 |
+| P6 regression | load test and full suite in the cloud | running | the load test passed (5.1); full suite, 5.3 | 12:10 |
 | P7 publish | `git commit` + `git push` of the branch | pending | the branch of the change | — |
-| P8 deploy | installation by whoever integrates | pending | tasks 5.4, 5.5 | — |
+| P8 deploy | installation by whoever integrates | pending | task 5.5 | — |
 
 ## Iteration log
 

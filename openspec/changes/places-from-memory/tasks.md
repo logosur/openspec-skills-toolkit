@@ -23,7 +23,7 @@ Each task ends with its test, seen red first. Tests in `scripts/toolkit/tests/pi
   (the existing ones stay true as written)
 
 ## 5. Prove
-- [ ] 5.1 Load test in the cloud (`scripts/cloud/places-load.py`), of about fifteen minutes. The places are a plain first-come queue, which is what the shipped config leaves
+- [x] 5.1 Load test in the cloud (`scripts/cloud/places-load.py`), of about fifteen minutes. The places are a plain first-come queue, which is what the shipped config leaves
   when there is memory: with the real program its other rules, and the cost of twenty that wait, would hide the number of places. Written before it runs:
   - 12 threads are the scale: on a machine with others, what each job and each piece of work beside uses is scaled by threads / 12, and the places are literally 3, 4 and 6.
   - Two batches of 24 jobs asked for at once. The mix, as measured (F3): 8 of 0.25 threads, 1 of 1.25, 5 of 3.5, and 10 that use a container for 1.3. The worst: each calm for a third of
@@ -37,6 +37,6 @@ Each task ends with its test, seen red first. Tests in `scripts/toolkit/tests/pi
     1.25 times what it takes with 3. What a failure leads to: D2
 - [x] 5.2 The same 24 hours replayed with two, three, four and six places: the wait, and from asked to ended (design, F2)
 - [ ] 5.3 Full suite in the cloud, and a review by somebody who did not write it
-- [ ] 5.4 On the machine: an hour with three places (from the history kept) against an hour with six. For each kind of job, the wait, the length and from asked to ended; free
+- [x] 5.4 On the machine: an hour with three places (from the history kept) against an hour with six. For each kind of job, the wait, the length and from asked to ended; free
   memory, processor pressure, and the jobs that end other than 0, reading the new ones
 - [ ] 5.5 After installing: the fixed number of the machine is taken away, `status` still says 6, and its figures of a known load in a scope are right

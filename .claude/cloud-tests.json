@@ -28,6 +28,11 @@
       "command": "python3 scripts/cloud/places-load.py",
       "timeout_min": 45,
       "equivalent_to": "nothing local: the same jobs with 3, 4 and 6 at once beside work of normal priority, to see with which the work ends first (task 5.1 of places-from-memory); it fills every core on purpose, makes cgroups and refuses to run outside a cloud session; not a gate"
+      },
+    "repeat-slot-release": {
+      "command": "bash scripts/cloud/setup.sh && P=scripts.toolkit.tests.pieces.test_heavy_job && python3 scripts/cloud/repeat-test.py 20 ${P}_oom_avoid ${P}_scope ${P}_memory ${P}_yield ${P}_io ${P}_reload",
+      "timeout_min": 30,
+      "equivalent_to": "nothing local: 20 rounds of the tests of `oom-avoid` with five other files of heavy-job beside them, to show that a race that came once in a while is gone; it fills every core on purpose and refuses to run outside a cloud session; not a gate"
     },
     "opencode-stall-probe": {
       "command": "bash scripts/cloud/setup.sh && bash scripts/cloud/opencode-stall-probe.sh",
