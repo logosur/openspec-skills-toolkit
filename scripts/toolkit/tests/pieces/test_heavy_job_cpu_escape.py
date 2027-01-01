@@ -120,8 +120,8 @@ class WithoutWaitingTest(EscapeCase):
         self.assertFalse(os.path.exists(os.path.join(self.state, HJ.IO_WAIT_FILE)))
 
 
-class MeasureTest(IoCase):
-    """`jobs_cpu_pct` over a made-up /proc, with the clock in the hands of the test: exact shares of the machine."""
+class MeasureCase(IoCase):
+    """A made-up /proc, with the clock in the hands of the test: exact shares of the machine."""
 
     def setUp(self):
         super().setUp()
@@ -144,6 +144,10 @@ class MeasureTest(IoCase):
 
     def job(self, pid):
         return {'pid': pid, 'started_ts': 1.0, 'mode': 'run'}
+
+
+class MeasureTest(MeasureCase):
+    """`jobs_cpu_pct`, the measure of the CPU escape."""
 
     def test_the_share_of_the_whole_machine(self):
         self.process(50, 0)

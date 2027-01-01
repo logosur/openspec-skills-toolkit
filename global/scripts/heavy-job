@@ -2564,11 +2564,18 @@ CONTAINER_CLIENTS = {'docker', 'docker-compose', 'podman', 'nerdctl', 'ddev'}
 _CPU_USE = {}                 # of this waiter: job -> (when, CPU ticks of its tree), the start of its window
 
 
+def holder_key(info):
+    """One running job, whatever the number of slots it holds: a job of weight 2 writes the same json in both."""
+    return f'{info.get("pid")}:{info.get("started_ts")}'
+
+
 def jobs_cpu_pct(jobs):
     """The share of the whole machine's CPU that the trees of these running jobs use together, or None when it cannot be
     told: a job without information, one seen for less than CPU_USE_S by this waiter, or one that works through a
     container client (what it runs hangs from another process). A process that ended counts through its parent. The windows
-    start again together, once all of them have been read, and any that nobody looked at for a while starts again alone."""
+    start again together, once all of them have been read, and any that nobody looked at for a while starts again alone.
+    What a tree cannot show, here and in `jobs_use`: a daemon that left it (its parent is init or `systemd --user`) and a
+    container started through an API, without a client in the tree. Their use is missing and nothing says so."""
     root, now, total, known, kept, latest = proc_root(), time.monotonic(), 0.0, True, {}, {}
     for info in jobs:
         try:
@@ -2577,7 +2584,7 @@ def jobs_cpu_pct(jobs):
         except (TypeError, KeyError, ValueError):      # no json, or a process that is gone
             known = False
             continue
-        key = (info['pid'], info.get('started_ts'))
+        key = holder_key(info)
         since, before = _CPU_USE.get(key, (now, ticks))
         if now - since > 12 * CPU_USE_S or ticks < before:
             since, before = now, ticks
@@ -2741,7 +2748,8 @@ def resource_block(spec, weight, holders, others, mem, now, cwd, io_gated, setti
 
 def gated_runs(spec, directory, held):
     """The information of each `run` job that the I/O rule gates and that holds a slot of `spec`'s own pool (`held`, as
-    `probe_slots` found them in `directory`) or of another pool; None for a held slot without a json, which counts as one. A
+    `probe_slots` found them in `directory`) or of another pool, once per job; None for a held slot without a json, which
+    counts as one. A
     `hold` and a rest-group job the rule does not gate (typecheck, lint, light) do not count: an emulator never ends, and a
     stream of `tsc` would keep the escape shut for ever (design D5). Jobs nothing wrapped are not looked at."""
     places = [(directory, i) for i in held]
@@ -2750,7 +2758,8 @@ def gated_runs(spec, directory, held):
             other = pool_spec(name)
             places += [(other['dir'], i) for i in held_slots(other['dir'], other['n'])]
     infos = [read_info(where, i) for where, i in places]
-    return [info for info in infos if info is None or (info.get('mode') == 'run' and info.get('io_gated', True))]
+    jobs = {holder_key(info): info for info in infos if info and info.get('mode') == 'run' and info.get('io_gated', True)}
+    return [info for info in infos if info is None] + list(jobs.values())
 
 
 def gated_run_holds_slot(spec, directory, held):
