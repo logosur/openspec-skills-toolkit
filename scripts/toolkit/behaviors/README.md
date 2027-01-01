@@ -4,6 +4,10 @@ What a piece promised and the tests that prove it. A change can't remove either 
 goes red and `./install.sh install` refuses. Not to be confused with `global/contracts/`: those check that a piece
 from the override can replace the toolkit's own (Liskov probes).
 
+For [acceptance controls](../../../docs/acceptance-controls.md), cite a public requirement with
+`source: docs/file.md#AS-DETECT-SWITCH`. The checker protects its section, direct tests and original triggers.
+Keep each existing statement and introduction marker stable. Extend the contract with a new id.
+
 ## Add a behaviour
 
 Write the test first. Then add an entry to `<contract>.yaml` here, or a new file to start a contract:
