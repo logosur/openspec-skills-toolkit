@@ -488,11 +488,12 @@ class RecordTest(ShareBase):
             chain(w, lambda n: (f'sleep 840; cat f{n}.log', ['sleep', '840']), until=150, said='cat: f.log: No such file or directory')
             recorded = events(w, 'notice', cls='recorded')
             return events(w, 'notice', cls='certain'), \
-                [(e['id'], m) for e, m in zip(recorded, minutes(w, recorded)) if e['id'].startswith('try')], \
+                [(e['id'], m, round(e['counted'] / 60)) for e, m in zip(recorded, minutes(w, recorded)) if e['id'].startswith('try')], \
                 [t for _, who, t in w.log if who == 'supervisor' and ('en cola' in t or 'orden try' in t)]
         certain, chained, told = self.replay(scenario)
-        # every other one ends while its review is owed: the minute is the one of R1.10, and then one more for each pair
-        self.assertEqual(chained, [(f'try{n}', 30 + 14 * (n - 1)) for n in range(1, 10, 2)])
+        # each ends with 0, says nothing new and has no pipe, also once its review is owed: its time goes on with the next
+        # one (R1c, R1d), so the chain adds up to its 150 minutes: recorded at the 30 of R1.10 and then every 15
+        self.assertEqual(chained, [(f'try{n}', 15 * n, 15 * n) for n in range(2, 11)])
         self.assertEqual((certain, told), ([], []))
 
 

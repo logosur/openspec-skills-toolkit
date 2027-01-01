@@ -335,12 +335,12 @@ chain ends at 150, so that only the loose process goes on. To be read apart:
 
 | | Old value | New value | The requirement | What the old value gives now |
 |---|---|---|---|---|
-| the chain | some recorded notice of it has counted 120 minutes or more | five notices, one for each second order: `try1` at 30, `try3` at 58, `try5` at 86, `try7` at 114, `try9` at 142 | R1c and R1d: an order that ends well, without news, while its review is owed is a cut try, and only the time of one that is not cut is added to the next; R1.10 gives the 30 | it fails: the most that a notice counts is 28 minutes |
+| the chain | some recorded notice of it has counted 120 minutes or more | nine notices, `try2` at 30 and then one every 15 minutes to `try10` at 150, each with the minutes that it counts | R1c and R1d: an order without a pipe that ends with 0 is not cut, also while its review is owed (R1.18), so its time is added to the next; R1.10 gives the 30 | it holds: the last notice counts 150 minutes |
 | the loose process | its last notice says 15 whole hours | not in this test any more | R16a was amended: a loose process past 240 minutes is certain, in `LooseTest` (R16.23 to R16.25) | it fails: it is told, and not only recorded |
 
-With the old test, as it was, the rest of it holds: no certain notice, and the supervisor is told nothing of the two. What the change of the first row means for the
-owner: a chain of waits never gets to 120 minutes of its own; it is recorded as a cut try every 28 minutes, and once the limits speak it is told at those
-minutes.
+With the old test, as it was, the rest of it holds: no certain notice, and the supervisor is told nothing of the two. The value of the first row was for
+a while five notices, from `try1` at 30 to `try9` at 142, while R1c still took such an order as a cut try; with R1.18 the chain gets to its 150 minutes
+again, and once the limits speak it is told from 30 on.
 
 `TrueExitTest.test_both_ask_each_at_its_minute` is new: a piece in a queue that moves, whose session gives an hour each time. Once the limits speak its
 supervisor hears of it at 30 and 120 (R8b); while they only record, at 60 and 90, when the hours it gave pass (R16d), and at 120 (R16a). `QUEUESTALL`
