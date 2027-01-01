@@ -7,8 +7,12 @@ script, never the path that was given.
 from __future__ import annotations
 
 import os
+import pwd
 import shutil
 import subprocess
+
+import notice_client
+from notices import settings
 
 CHECK_S, ACTION_S = 10, 120
 HOLDS, OVER, UNKNOWN = 'holds', 'over', 'unknown'
@@ -58,8 +62,20 @@ def check(item, cfg) -> str:
     return UNKNOWN if 'Traceback (most recent call last)' in out else {0: HOLDS, 1: OVER}.get(code, UNKNOWN)
 
 
+def may_open(program) -> bool:
+    """A trial opens nothing in the real app: only a stand-in of its own folder may be started to prepare or open a session."""
+    if not program or not notice_client.rehearsal():
+        return bool(program)
+    own = os.path.realpath(pwd.getpwuid(os.getuid()).pw_dir)
+    machine = {own, os.path.join(own, '.claude', 'state', 'notices')}
+    return any(os.path.realpath(program).startswith(folder + os.sep)
+               for folder in {os.path.realpath(os.path.expanduser('~')), os.path.realpath(settings.state_dir())} - machine)
+
+
 def session_env() -> dict:
     """The display variables of the user manager now: a service started before the desktop does not have them."""
+    if notice_client.rehearsal():
+        return {}
     code, out = run(['systemctl', '--user', 'show-environment'], 5)
     names = ('DISPLAY', 'WAYLAND_DISPLAY', 'XAUTHORITY', 'XDG_RUNTIME_DIR', 'DBUS_SESSION_BUS_ADDRESS', 'XDG_CURRENT_DESKTOP',
              'XDG_SESSION_TYPE', 'XDG_DATA_DIRS', 'PATH')

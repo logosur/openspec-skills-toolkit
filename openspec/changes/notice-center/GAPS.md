@@ -90,6 +90,32 @@ Independent reviewer, read-only, who did not write the change; the author confir
 | G-71 | low | The reason of one that "has just written" was still said hours later | `supervisors_stopped` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
 | G-72 | medium | A claim, or the last resort, while the watchdog looked was written over with its older copy: a stop told hours late, or twice | `audit_notify`, `mark_told` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
 | G-73 | low | A frozen audit kept the watchdog quiet | `telling` | HYDRATED | D12, 15 minutes; `test_notice_senders.SwitchNotice` |
+| G-74 | low | An audit that froze took a true notice away, or posted an old one, when it went on | `audit_and_tell` | HYDRATED | D12: after 15 minutes it tells nothing; `test_notice_senders.SwitchNotice` |
+| G-75 | high | On the real machine a press took 37 seconds: every record of the app, 4 GB, was read before writing | `Explanations._ready`, `_of_the_app` | HYDRATED | D8; `test_notice_explain.Session` |
+| G-76 | low | The last resort speaking, or another switch recorded, in the instant between an audit reading the record and telling: told twice, or told of the switch before | `audit_notify` | HYDRATED | «Edge cases», a known limit of well under a second; the next look puts it right |
+| G-77 | high | Most decisions had nothing to choose: only the resumes carried options | `explain.facts`, senders | HYDRATED | D8, two options for every sender; `test_notice_explain.Text` |
+| G-78 | high | The same stopped sessions came back two minutes after being closed: each batch was another matter | `resume_batch.sync`, rule «burst» | HYDRATED | D12, a matter for each project; `test_notice_senders.Resumes` |
+| G-79 | high | What the machine was still mending, a paused project or the reports session took his screen | `cmd_watchdog`, `_notice_fields` | HYDRATED | D2, D4, D12, `low`; `test_notice_policy.Content`, `test_notice_senders` |
+| G-80 | high | A supervision without a watcher, or stopped by the usage limit, never became a decision | `tell_unwatched`, `what_was_tried` | HYDRATED | D12; `test_notice_senders.Supervision` |
+| G-81 | medium | Three lines with the same text and another project; an explanation that named sessions by their identifier | `policy.content`, `figures` | HYDRATED | D4, D12; `test_notice_policy.Content`, `test_notice_senders.Resumes` |
+| G-82 | medium | A script that told a trouble could not say that it was over | `notify-send-gate`, `routines notify` | HYDRATED | D11, D12; `test_notice_client.StandIn`, `test_routines` |
+| G-83 | medium | After an audit that froze nobody told the differences | `audit_and_tell` | HYDRATED | D12, a second look; `test_notice_senders.SwitchNotice` |
+| G-84 | low | A batch told by the earlier version had no matter in the list | `sync` | HYDRATED | D12; `test_notice_senders.Resumes` |
+| G-85 | high | A rehearsal of another session put a false notice on the real desktop | `notice_client`, `notify-send-gate`, `account-switch` | HYDRATED | D10; `test_no_desktop.RehearsalTests` |
+| G-86 | high | A supervision told by the earlier version never entered the list, so it was never shown again | `alert_due` | HYDRATED | D12; `test_notice_senders.Supervision` |
+| G-87 | medium | One that waited for an answer spent its first hour only in the list | `what_was_tried` | HYDRATED | D12; `test_notice_senders.Supervision` |
+| G-88 | medium | The temporary session was told to archive itself, and the app asked for permission | `explain.RULES`, `listing` | HYDRATED | D8, the scheduled task, after 10 quiet minutes; `test_notice_explain.Session` |
+| G-89 | low | A project without questions session took the screen with nothing to decide | `cmd_watchdog` | HYDRATED | D12, `low`; `test_notice_senders` |
+| G-90 | medium | A session sent from a draft stayed a day with nothing left to decide | `listing` | HYDRATED | D8, 30 quiet minutes; `test_notice_cli.Sessions` |
+| G-91 | medium | A rehearsal could open a session in the real app | `commands.may_open` | HYDRATED | D10; `test_notice_explain.Session` |
+| G-92 | medium | Leaving a matter as it is was recorded nowhere, so its session stayed a day | `choose` | HYDRATED | D8; `test_notice_cli.Choose`, `Sessions` |
+| G-93 | high | A press took the notice away for good: once the session ended by its limit, a matter nobody had decided was only in the list | `Explanations.archived` | HYDRATED | D3, by time; `test_notice_center.Press` |
+| G-94 | high | That return hung on noting the archive, which failed when the app already said it was archived: the order the task follows | `Explanations.archived` | HYDRATED | D3, D8; `test_notice_center.Press`, `test_notice_explain.Session` |
+| G-95 | high | A matter whose session the developer archived or deleted, whose draft was never sent, or that was prepared and not shown stayed hidden for good | `center._opened` | HYDRATED | D3; `test_notice_center.Press`, `test_notice_store.Merge` |
+| G-96 | high | A supervision still stopped after a pause was never told again | `cmd_watchdog` | HYDRATED | D12; `test_notice_senders.Supervision` |
+| G-97 | high | A decision of a routine or of a script of somebody else ran out without having been seen | `store.end_of`, `routines`, `notify-send-gate` | HYDRATED | D3, D11; `test_notice_store.Merge`, `test_routines`, `test_notice_client.StandIn` |
+| G-98 | medium | A draft stayed a day while any decision was open, also of another project | `listing` | HYDRATED | D8; `test_notice_explain.Session`, `test_notice_cli.Sessions` |
+| G-99 | low | A session deleted in the app was offered to archive for ever, and what was left as it is was counted in every later notice | `listing`, `policy` | HYDRATED | D8; `test_notice_explain.Session` |
 
 ## Confirmation
 
@@ -102,14 +128,15 @@ correction and a test; those tests stay in the suite. In a second reading, the s
 G-45, G-46 and G-48 to G-51 and G-53; G-47 came from the self-test of the supervision, and G-52 from reading the code of G-46.
 A third reading, only of those corrections, found G-54 to G-58. A fourth one, of the union with the wakes of an account switch,
 found G-59 to G-62, and the reading of those corrections G-63 to G-65. The cloud suite found G-66, and three more readings G-67
-to G-73.
+to G-74 and G-76. G-75 came from the trial on the real desktop, and G-77 to G-99 from
+comparing what is installed with the order of the developer.
 
 ## Pending count
 
 | Count | N |
 |---|---|
 | Pending (FACT / PENDING) | 0 |
-| HYDRATED | 73 |
+| HYDRATED | 99 |
 | Non-blocking | 0 |
 
 Gaps pending (mejora + apply): 0

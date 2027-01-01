@@ -9,7 +9,7 @@ import toolkit_config
 DEFAULTS = {
     'app_name': 'Claude', 'icon': '',
     'group_wait_s': 30, 'group_wait_high_s': 5, 'group_interval_s': 300, 'repeat_s': 14400, 'flap_s': 600,
-    'news_ttl_s': 600, 'routine_ttl_s': 43200, 'stray_ttl_s': 86400,
+    'news_ttl_s': 600, 'routine_ttl_s': 43200, 'stray_ttl_s': 172800,
     'presence_idle_s': 180, 'return_wait_s': 3, 'reappear_after_s': 1800, 'recheck_s': 300,
     'explain_model': 'sonnet', 'explain_effort': 'low', 'explain_timeout_s': 45,
     'session_dir': '', 'session_keep_h': 24, 'language': 'Spanish', 'claude': 'claude',
@@ -26,6 +26,8 @@ TEXTS = {
     'direct_hint': 'To see it explained: ~/.claude/scripts/notice open', 'session_title': 'Notice: {title}',
     'request': 'Explain what happened and what I have to decide.',
     'draft': 'Explain this and help me decide. The data of the notice:',
+    'mend': 'Look at it and put it right', 'mend_effect': 'This session finds out what is wrong and mends it; what needs your permission it asks here.',
+    'leave': 'Leave it as it is', 'leave_effect': 'Nothing is touched, and you are not told again unless it changes.',
 }
 
 
