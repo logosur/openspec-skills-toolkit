@@ -5135,6 +5135,46 @@ askdue, qw, projects = mod('askdue'), mod('questions_wake'), mod('projects')
 view = lambda scope: projects.resolve_supervision(%r, scope)
 """ % self.repo_path + body))
 
+    def test_no_reminder_asks_for_a_questions_session_with_nothing_to_ask(self):
+        body = """
+owner = dict(view('app-web'), state='running')
+print(json.dumps(mod('lock').lacks_mailbox(owner)))
+"""
+        self.assertFalse(self.call(body))
+        self.queue('add', '--project', self.dirs['app-web'], '--question', 'no reason', '--default', 'a', '--why', 'b', '--blocks', 'c')
+        self.add('marketing', 'of another scope')
+        self.assertFalse(self.call(body))
+        asked = self.add('app-web', 'admitted')
+        self.assertTrue(self.call(body))
+        self.queue('asked', asked, '--to', 'local_q')
+        self.assertTrue(self.call(body))
+        self.queue('answer', asked, '--text', 'Sí')
+        self.assertFalse(self.call(body))
+
+    def test_a_due_question_brings_back_the_archived_session_and_opens_no_other(self):
+        self.add('app-web', 'web order', '--order', 'ya')
+        app = os.path.join(self.tmp, 'app', 'a', 'b')
+        os.makedirs(app, exist_ok=True)
+
+        def record(name, scope, archived, at):
+            with open(os.path.join(app, f'{name}.json'), 'w') as fh:
+                json.dump({'sessionId': name, 'cwd': self.repo_path, 'isArchived': archived, 'lastActivityAt': at,
+                           'title': f'Sesión de preguntas de demo-repo · {scope}'}, fh)
+        body = """
+import os
+os.environ['SUPERVISOR_APP_SESSIONS_GLOB'] = %r
+owner = dict(view('app-web'), state='running', session_id='local_sup', mailbox=%r, project='demo-repo')
+print(json.dumps(askdue.askdue_line(view('app-web'), owner=owner)))
+"""
+        line = lambda box: self.call(body % (os.path.join(self.tmp, 'app', '*', '*', 'local_*.json'), box))
+        record('local_old', 'App and web', True, 1)
+        record('local_last', 'App and web', True, 2)
+        record('local_mkt', 'marketing', True, 3)
+        self.assertIn('`unarchive_session` de local_last', line(None))
+        self.assertIn('beat --session local_sup --mailbox local_old', line('local_old'))
+        record('local_old', 'App and web', False, 1)
+        self.assertNotIn('unarchive_session', line('local_old'))
+
     def test_a_due_entry_of_another_scope_is_not_an_askdue_for_this_lock(self):
         web = self.add('app-web', 'web order', '--order', 'ya')
         mkt = self.add('marketing', 'marketing order', '--order', 'ya')

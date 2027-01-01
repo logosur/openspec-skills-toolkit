@@ -5,7 +5,7 @@ import os
 import time
 from datetime import datetime
 
-from . import census, closing, human_turns, interrupted, kinds, lock as lock_mod, projects, providers, settings, subprojects, transcripts, unshown, usage_role, util, verdicts
+from . import askdue, census, closing, human_turns, interrupted, kinds, lock as lock_mod, projects, providers, settings, subprojects, transcripts, unshown, usage_role, util, verdicts
 
 
 # ---------------------------------------------------------------- finished sessions (F4b, mechanical)
@@ -241,7 +241,7 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
             box = next((l for l in (owner, *other[2]) if l and closing.is_mailbox_row(r, l)), None)
             if box:
                 # the questions session is archived like any other once its queue has nothing to ask (H19)
-                if not isinstance(items, list) or any(i.get('status') in ('open', 'asked') and (
+                if not isinstance(items, list) or any(askdue.still_to_ask(i) and (
                         not box.get('subproject') or i.get('subproject') == box['subproject']) for i in items):
                     continue
             elif closing.is_helper_row(r, owner):

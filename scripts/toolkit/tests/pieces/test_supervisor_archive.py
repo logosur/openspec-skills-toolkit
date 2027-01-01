@@ -262,8 +262,12 @@ class QuestionsSessionTest(Archive):
         self.assertNotIn('local_box', self.closable())
 
     def test_open_and_not_yet_asked(self):
-        self.items({'status': 'open'})
+        self.items({'status': 'open', 'admitted': 'datum'})
         self.assertNotIn('local_box', self.closable())
+
+    def test_open_without_a_reason_is_nothing_to_ask(self):
+        self.items({'status': 'open'})
+        self.assertIn('local_box', self.closable())
 
     def test_a_queue_that_cannot_be_read(self):
         self.env['ASK_QUEUE_BIN'] = os.path.join(self.tmp, 'no-such-command')

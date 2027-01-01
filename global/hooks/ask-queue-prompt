@@ -188,19 +188,22 @@ def ids_hash(ids):
 
 
 def seen_path(queue, session):
-    name = re.sub(r'[^A-Za-z0-9._-]', '_', session)[:100]
+    name = re.sub(r'[^A-Za-z0-9._-]', '_', session)[-100:]
     return os.path.join(queue.queue_dir(), 'prompt-hook-seen', name + '.json')
 
 
-def already_told(queue, session, ids):
-    """True when this session got these questions (or a superset of them) less than seen_hours() ago."""
+AGAIN = '-again'      # the record of what a session was told once for all
+
+
+def already_told(queue, session, ids, forever=False):
+    """True when this session got these questions (or a superset of them) less than seen_hours() ago, or ever."""
     if not session:
         return False
     try:
         with open(seen_path(queue, session)) as fh:
             record = json.load(fh)
         age = time.time() - float(record['ts'])
-        if age < 0 or age >= seen_hours() * 3600:
+        if not forever and (age < 0 or age >= seen_hours() * 3600):
             return False
         return set(ids) <= set(record['ids'])
     except BaseException:
@@ -221,7 +224,7 @@ def remember(queue, session, ids):
         os.replace(tmp, path)
         cutoff = time.time() - 7 * 86400
         for entry in os.scandir(directory):
-            if entry.name.endswith('.json') and entry.stat().st_mtime < cutoff:
+            if entry.name.endswith('.json') and not entry.name.endswith(f'{AGAIN}.json') and entry.stat().st_mtime < cutoff:
                 os.remove(entry.path)
     except BaseException:
         pass
@@ -366,7 +369,31 @@ def decide(payload, queue, lock_module):
     if role == 'supervised':
         return 'skip-supervised', ''
     root = queue.project_root(cwd)
-    items = [i for i in queue.read_items(queue.queue_path(root)) if queue.is_unasked(i)]
+    waiting = [i for i in queue.read_items(queue.queue_path(root)) if queue.is_unasked(i)]
+    items = [i for i in waiting if i.get('resume') or queue.is_admitted(i)]
+    decision, context = decide_admitted(items, payload, root, role, lock, queue, lock_module)
+    told = again_context([i for i in waiting if i not in items], session, queue, lock_module)
+    if told:
+        decision, context = f'{decision}+again', '\n\n'.join(filter(None, (context, told)))
+    return decision, context
+
+
+def again_context(items, session, queue, lock_module):
+    """What the session that queued items without an admitted reason is told, once: nobody shows them to him."""
+    mine = identify(session, lock_module)[0] if items else set()
+    items = [i for i in items if item_origin(i) & mine]
+    ids, seen = [i['id'] for i in items], f'{session}{AGAIN}'
+    if not items or already_told(queue, seen, ids, forever=True):
+        return ''
+    remember(queue, seen, ids)
+    return (f'Registraste en la cola {len(ids)} pregunta(s) sin un motivo admitido: {", ".join(ids)}. No se le presentan. Decídelas '
+            'con lo documentado o con un panel, anota la fuente y ciérralas con `~/.claude/scripts/ask-queue close <id>`. Si alguna '
+            'es suya de verdad, regístrala otra vez con `ask-queue add --reason …` y su prueba.')
+
+
+def decide_admitted(items, payload, root, role, lock, queue, lock_module):
+    """(decision, context) for the items that may be shown to him."""
+    cwd, session = payload.get('cwd') or os.getcwd(), payload.get('session_id') or ''
     if any(i.get('resume') for i in items):
         elsewhere = held_elsewhere(session)
         items = [i for i in items if not (i.get('resume') and i['id'] in elsewhere)]
