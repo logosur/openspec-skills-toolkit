@@ -3,7 +3,7 @@
 One implementer, in this order, one commit for each task. Each check is `python3 -m unittest` with the modules named, all of them in
 `scripts.toolkit.tests.pieces`. Tests use the synthetic machine of `test_hierarchy_findings.py`. Before editing, bring the main branch into this one: `mission_cmd.py` changed there.
 
-- [ ] 1. Budget by class, learning and its clamp in `effort.py`; the block `effort` in the configuration and `settings.py`; the options and
+- [x] 1. Budget by class, learning and its clamp in `effort.py`; the block `effort` in the configuration and `settings.py`; the options and
   the `Budget:` line of `mission open` (R1, R8). Check: `test_effort_budget`
 - [ ] 2. `--process` with `--his-words` in place of `--votes` (R9). Check: `test_effort_process test_mission_cmd`
 - [ ] 3. Spending of a mission, of its helpers and of the root, by offset; the stored file; no second read (R2, R7). Check:

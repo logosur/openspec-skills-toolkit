@@ -13,7 +13,7 @@ import shlex
 import sys
 import time
 
-from . import (asleep, carriers, census, lock as lock_mod, mission_progress, missions, order_rows, projects, providers,
+from . import (asleep, carriers, census, effort, lock as lock_mod, mission_progress, missions, order_rows, projects, providers,
                settings, signing, util, work_role, work_steps)
 
 FEATURE_FINISH = ('steps', 'tasks', 'integration', 'deployment', 'proofs')
@@ -227,6 +227,7 @@ def cmd_open(args):
     if not finish and vote:
         finish = _default_finish(project, vote['result'])
     place, brief = _workplace(args), _brief(args)
+    place['budget'] = effort.new(key, kind, args.size, args.damage, args.check, args.why)
     if vote:
         place['vote'] = vote
     _not_before_he_saw_it(key, {'id': None, 'slug': args.slug})
@@ -251,6 +252,7 @@ def cmd_open(args):
     made = missions.update(key, made['id'], lambda rec: rec['progress'].update(print=seen))
     print(f'OPENED {made["id"]} {kind} owner={owner} finish={",".join(made["finish"]) or "-"}')
     print(f'Line for the brief of whoever carries it: Mission: {made["id"]}')
+    print(effort.line(made['budget']))
     return 0
 
 
@@ -1048,6 +1050,11 @@ def register(sub):
     p.add_argument('--only-documents', action='store_true', help='a feature that is only documents')
     p.add_argument('--owner', help='root, or the mission it hangs from (default: that of this session, else root)')
     p.add_argument('--scope', default='main', help='the subproject')
+    p.add_argument('--size', choices=effort.CLASSES, help='the class of its budget (default: by kind)')
+    p.add_argument('--damage', choices=effort.DAMAGE, help='what a failure would do: high for data, security, '
+                   'shared or irreversible things (default: low)')
+    p.add_argument('--check', choices=effort.LEVELS, help='default: touched, full with damage high')
+    p.add_argument('--why', help='the reason of a budget or a level above the default')
     workplace(p)
     p = add('list', cmd_list, mission=False, text='the missions of the repository')
     p.add_argument('--all', action='store_true', help='the closed ones too')
