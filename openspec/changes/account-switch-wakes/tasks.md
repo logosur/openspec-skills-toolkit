@@ -9,3 +9,11 @@
 - [x] G. Remote Control back in every session that had it, with tests.
 - [x] H. End to end: every supervisor is woken or in a question the owner sees.
 - [x] I. Damaged state never reads as nothing pending, with tests.
+
+Independent review, each one with the case that broke it as a test:
+
+- [x] J. The pass lasts until the supervisor is back: bounded, with an end, and a failed send uses nothing.
+- [x] K. Waves do not pile up, and the stop applies when sending.
+- [x] L. The switch stays open for Remote Control; a report is confirmed by the app; an unreadable record stays listed.
+- [x] M. Lost decisions wake nobody; a switch record of another shape is damage, and never makes a wake cheap.
+- [x] N. No relay while a lock cannot be read.

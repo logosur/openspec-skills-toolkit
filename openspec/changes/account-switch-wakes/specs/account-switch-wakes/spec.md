@@ -12,7 +12,14 @@ old its heartbeat is. In each class, the sessions of a paused project SHALL go l
 
 ### Requirement: A place in a wave is for a row that can go
 A row that waits for the approval, or that the owner refused, SHALL NOT take a place in a wave, and SHALL give back the one it
-had. The next candidate SHALL be asked and take the place in the same pass. A wave SHALL NOT grow beyond its size.
+had. The next candidate SHALL be asked and take the place in the same pass. A wave SHALL NOT grow beyond its size. A place
+granted and not sent SHALL be given back when the next wave opens, and the sessions that had fewer places SHALL go first, so that
+what could be sent at once never exceeds one wave. No wave SHALL open while the use of the 5-hour window cannot be read.
+
+#### Scenario: Claimants that die before sending
+- **GIVEN** eight supervisors and claimants that take a wave and never send it
+- **WHEN** four waves have opened
+- **THEN** each offered two sessions, and the eight had a place
 
 #### Scenario: The first candidates wait for approval
 - **GIVEN** three supervisors whose resume waits for approval
@@ -49,7 +56,14 @@ stay used. The sender gate SHALL judge a repeated resume from that error on.
 ### Requirement: An optional pass for the supervisors of a switch
 With `after_switch_supervisors` on (off by default), a session that owns a supervisor lock and is listed in the live switch
 SHALL be resumed without the cost approval, in its own conversation, two per wave and with no new wave from the configured
-stop on, on every plan. The pass SHALL be spent once per supervisor and switch, bound to the switch and logged with its cost.
+stop on, on every plan. Every use SHALL be bound to the switch and logged with its cost.
+The pass SHALL last until the supervisor is back: one the limit cuts again SHALL go in a later wave without a question. A wake
+that never reached the session SHALL use nothing. Three wakes that reached it SHALL be the most in one switch; after them it
+SHALL be asked about as any other, and the owner SHALL be told once, by name. The stop and the place in the wave SHALL be checked
+again at the moment of sending; a use that cannot be read SHALL count as full.
+The pass covers what the switch stopped, not a later cut. It SHALL end 48 hours after the switch could begin, which is room for
+several resets of the 5-hour window. A cut more than 6 hours after the last wake of a supervisor that has worked since (one
+window and a margin) SHALL be an ordinary one.
 The sender gate SHALL ask for it only for a message it let through as a resume of that switch. A refusal by the owner, a wake
 that would bill extra usage and every other session SHALL keep the approval as it is. Another waker SHALL wait for the switch
 without opening a question.
@@ -57,7 +71,24 @@ without opening a question.
 #### Scenario: A supervisor above the threshold
 - **GIVEN** the key on and a supervisor of 300000 tokens in the open wave
 - **WHEN** the claimant sends it the resume
-- **THEN** it goes without a question, and a second resume of the same switch asks
+- **THEN** it goes without a question, and once it has worked a second resume asks
+
+#### Scenario: Cut again inside the switch
+- **GIVEN** three supervisors, two of them woken and cut by the limit twenty minutes later
+- **WHEN** the window resets
+- **THEN** the three go in waves of two and nobody is asked
+
+#### Scenario: Cut every time
+- **WHEN** a supervisor was woken three times and the limit cut it each time
+- **THEN** it waits for his approval and he gets one notice with its name
+
+#### Scenario: The window fills between the claim and the send
+- **WHEN** the 5-hour window is at 85 % when the claimant sends
+- **THEN** the message does not go, he is not asked, and it goes in a later wave
+
+#### Scenario: An ordinary cut three days later
+- **WHEN** the switch is still open and the limit cuts a supervisor that had been working
+- **THEN** its resume asks
 
 #### Scenario: Outside a switch
 - **GIVEN** the key on and no live switch
@@ -72,7 +103,12 @@ deferred for memory or approval are.
 No relay SHALL be issued or accepted for a stopped session that is awake again. A relay refused to the session it was meant for
 SHALL be over: its ticket SHALL NOT be accepted later, the new session SHALL be told to archive itself, and the original SHALL
 be told, once, in its next turn. A session that is not the expected one SHALL NOT end a ticket. The control that makes a new
-session load its skills SHALL let the acceptance command through when it is alone.
+session load its skills SHALL let the acceptance command through when it is alone. While a supervisor lock cannot be read no relay
+SHALL be issued or accepted, because nobody can tell what the original is responsible for.
+
+#### Scenario: The lock is damaged
+- **WHEN** the new session accepts a relay and a lock file cannot be parsed
+- **THEN** it is refused, the lock is left as it was, and both sessions are told
 
 #### Scenario: The original woke up first
 - **GIVEN** a relay ticket for a stopped supervisor that then woke up
@@ -106,10 +142,16 @@ listed by `account-switch remote-check` until it reads "on". A session with a pr
 switch, which costs it no turn, without a quota per switch. One without a process SHALL be named as such: it gets it back with
 its next turn. A refusal (an open question, still connecting) SHALL be tried again. The switch SHALL NOT end while one is
 missing, for `remote.give_up_min` minutes; what is missing then SHALL reach the owner once, by name. Paused projects and
-retired helper sessions SHALL be left out, and every count SHALL say how many are out.
+retired helper sessions SHALL be left out, and every count SHALL say how many are out. Neither a claimant with nothing to send nor
+the age of the notices SHALL end the switch before. A notice already sent is not a Remote Control: that session SHALL stay
+listed, and the audit SHALL count it as a difference.
 
-A run of a scheduled task SHALL NOT use the app's switch, because the app asks the owner there: one session in bypass
-permissions that starts, opened or resumed, SHALL be asked to do it.
+What a session reports SHALL be kept as reported. Where the app's log shows Remote Control being enabled, only that SHALL
+confirm it. An open session whose record is missing or damaged in the new account SHALL stay listed, by the name another account
+has for it, and with that reason.
+
+A run of a scheduled task SHALL NOT use the app's switch, because the app asks the owner there: every session in bypass
+permissions that starts meanwhile, opened or resumed, SHALL be asked to do it.
 
 #### Scenario: A resumed supervisor without Remote Control
 - **WHEN** a session of the switch has been resumed and its Remote Control is still off
@@ -118,6 +160,10 @@ permissions that starts, opened or resumed, SHALL be asked to do it.
 #### Scenario: The time is over
 - **WHEN** one is still missing after the limit
 - **THEN** he gets one notice with its name, and the switch can end
+
+#### Scenario: The first session dies with the errand
+- **WHEN** a second session in bypass permissions starts and one is still missing
+- **THEN** it gets the errand too
 
 ### Requirement: Supervisors still stopped are reported with their reason
 When `resume_admission.supervisors_late_min` minutes have passed since the switch could begin and a supervisor listed in it has
@@ -131,10 +177,26 @@ and SHALL NOT cause a notice.
 
 ### Requirement: Damaged state never reads as nothing pending
 When the record of the switch or a store of the resume approval is damaged, its last good copy SHALL be read, the damaged file
-SHALL be kept beside it and the owner SHALL be told once. His decisions SHALL have no copy: when that file is damaged every
-long resume asks again, because an older copy could give the same yes twice. With no good copy of the switch, `status` SHALL
-say that it is not known whether something is left, and SHALL NOT say that there was no switch.
+SHALL be kept beside it and the owner SHALL be told once. An empty file, one of another shape and one that is gone while its
+copy is there SHALL count as damaged. The copy SHALL be written before the file, so that it is never older: his refusals, the
+approvals already used and the passes already used are in it.
+
+When his decisions can be read from neither, no session that was stopped by then SHALL be woken, however cheap, until he
+decides about it again. When the switch can be read from neither, `status` SHALL say that it is not known whether something is
+left, SHALL NOT say that there was no switch, and a stopped session SHALL be costed as after a switch, with a cold cache.
+
+Accepted limit: these files belong to the user. Whoever can forge the record of a switch as this user can also write an
+approval, so a forged record is not defended against. It can only ever wake a session that owns a supervisor lock and is stopped.
 
 #### Scenario: The list of waiting resumes is cut in half
 - **WHEN** `pending.json` cannot be parsed
 - **THEN** the resumes that waited are still listed and he is told once
+
+#### Scenario: His decisions are lost
+- **GIVEN** a supervisor he refused
+- **WHEN** `approvals.json` is damaged, emptied or deleted
+- **THEN** it is still refused, or without a copy it waits for him, and no pass or approval is given twice
+
+#### Scenario: The record of the switch is not a record
+- **WHEN** `event.json` is `null`, `[]`, `"x"`, half a file or gone
+- **THEN** the good copy is used, he is told once, and no reader fails

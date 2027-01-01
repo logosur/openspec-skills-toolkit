@@ -542,6 +542,12 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_end_to_end.py::SwitchEndToEnd::test_every_supervisor_is_woken_or_in_the_question_and_his_yes_wakes_the_rest
   - scripts/toolkit/tests/pieces/test_account_switch_end_to_end.py::SwitchEndToEnd::test_with_the_pass_on_all_of_them_wake_in_waves_and_only_the_others_ask
   - scripts/toolkit/tests/pieces/test_account_switch_end_to_end.py::SwitchEndToEnd::test_a_full_window_stops_the_waves_and_each_one_is_reported
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::PassTests::test_ten_supervisors_cut_by_a_full_window_all_come_back_in_waves_of_two
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::PassTests::test_the_passes_of_one_switch_run_out_and_he_is_told_by_name
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::PassTests::test_a_send_that_failed_uses_nothing
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::PassTests::test_an_ordinary_cut_days_later_is_not_the_switch
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::WaveTests::test_claimants_that_die_do_not_pile_up_waves
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::WaveTests::test_the_stop_applies_at_the_moment_of_sending
 - id: AS-SUPERVISORS-STOPPED
   statement: Supervisors still stopped some minutes after a switch are named with their reason by status, audit and the watchdog, and the owner is told once.
   since: 02b76040 2026-12-31
@@ -561,6 +567,10 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_after_the_limit_he_is_told_once_by_name_and_the_switch_can_end
   - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_paused_projects_and_retired_helpers_are_out_and_said_so
   - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_a_run_of_a_scheduled_task_never_uses_the_tool
+  - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_a_session_already_sent_its_notice_and_still_without_it_is_a_difference
+  - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_a_claim_does_not_close_the_switch_while_one_is_missing
+  - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_a_session_whose_record_cannot_be_read_stays_named
+  - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_a_report_is_a_word_and_the_line_of_the_app_confirms_it
 - id: AS-DAMAGED-STATE
   statement: A damaged record of the switch or of the waiting resumes is read from its last good copy, and damaged decisions let nothing through.
   since: 02b76040 2026-12-31
@@ -568,3 +578,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_end_to_end.py::SwitchEndToEnd::test_a_damaged_switch_is_read_from_its_last_good_copy
   - scripts/toolkit/tests/pieces/test_account_switch_end_to_end.py::SwitchEndToEnd::test_a_damaged_list_of_waiting_resumes_is_not_an_empty_one
   - scripts/toolkit/tests/pieces/test_account_switch_end_to_end.py::SwitchEndToEnd::test_damaged_decisions_never_let_a_resume_through
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::DamagedTests::test_lost_decisions_never_erase_his_no
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::DamagedTests::test_lost_decisions_never_give_a_pass_back_and_he_is_told
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::DamagedTests::test_a_damaged_switch_never_makes_a_cold_wake_cheap
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::DamagedTests::test_a_record_of_another_shape_is_damage_not_no_switch
