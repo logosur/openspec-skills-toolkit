@@ -30,7 +30,8 @@ class FindingsBase(CarrierBase):
         return [one.text for one in watch.findings(self.key, self.now + later * 60)]
 
     def of(self, rec, later=0):
-        return [line for line in self.lines(later) if rec['id'] in line]
+        """The steps of the ladder for a mission; the lines of its clock have their own tests."""
+        return [line for line in self.lines(later) if rec['id'] in line and not line.startswith('CLOCK')]
 
     def nomission(self, later=0):
         return [line for line in self.lines(later) if line.startswith('NOMISSION')]

@@ -331,7 +331,8 @@ def _hook_decide(raw):
                 ('backlog-guard', lambda: backlog.guard_block(owner, local)),
                 ('backlog-idle', lambda: backlog.idle_block(owner, local, payload)),
                 ('english', lambda: language.english_block(payload, session)),
-                ('report', lambda: guard_report.report_block(owner, local, payload, session))))
+                ('report', lambda: mission_watch.with_minutes(
+                    owner, guard_report.report_block(owner, local, payload, session)))))
             # the reports session's links ride on whatever block the turn gets, or stand alone: one block per turn
             try:
                 extra = reports_stop.stop_reasons(owner, local, payload, session)

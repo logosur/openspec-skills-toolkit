@@ -268,6 +268,7 @@ Every key belongs to one of five classes:
 | `supervision.json` | `progress_min` | grant | minutes a mission may go without progress: `{"feature": 60, "support": 30}` |
 | `supervision.json` | `order_max_min` | grant | the longest an order of the root may give a mission, in minutes |
 | `supervision.json` | `round_min` | grant | the minutes of one round of the root |
+| `supervision.json` | `wait_share_max_pct` | grant | the percent of its time an open mission may spend not working before the round says so |
 | `test-account.json` | `forbidden` | restrict | no test-account file is ever written inside it |
 | `worktree-location.json` | `no_worktrees` | restrict | no worktree is ever created for it |
 

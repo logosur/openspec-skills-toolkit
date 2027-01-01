@@ -21,8 +21,8 @@ import time
 import traceback
 from collections import namedtuple
 
-from . import (backlog, carriers, census, closing, human_turns, mission_cmd, mission_progress, missions, projects, providers,
-               settings, subprojects, util, work_steps, lock as lock_mod)
+from . import (backlog, carriers, census, closing, human_turns, mission_clock, mission_cmd, mission_progress, missions,
+               projects, providers, settings, subprojects, util, work_steps, lock as lock_mod)
 
 POLL_S = 60
 KEEP_S = 30 * 86400             # how long what was told about a subject that says nothing any more is remembered
@@ -30,7 +30,9 @@ MAX_COMMITS = 200
 ROUNDS_BEFORE_NOTICE = 3
 HELD_ONCE = ('commits', 'callers', 'callers unreadable')     # nothing closes them: they are held once and settled
 UNDONE = {'due:order': 'no ordenó avanzar en', 'due:replace': 'no cambió a quien lleva', 'done': 'no cerró',
-          'rest': 'no atendió lo que quedó de'}
+          'rest': 'no atendió lo que quedó de', 'stalled': 'no movió', 'waiting': 'no quitó la espera de',
+          'approval': 'no te preguntó lo que frena', 'queue': 'no despejó la cola de trabajos',
+          'pace': 'no recortó el gasto de la ventana de uso'}
 
 # `subject` is what the finding is about, `facts` what makes it another one to tell
 Finding = namedtuple('Finding', 'kind subject facts text')
@@ -84,7 +86,7 @@ def left_out(key):
     return f'LEFT OUT {", ".join(entries)}: asleep by order' if entries else ''
 
 
-def findings(key, now=None):
+def findings(key, now=None, clocks=True):
     now = time.time() if now is None else now
     view = _root_view(key)
     if not view:
@@ -110,6 +112,11 @@ def findings(key, now=None):
             out += part(key, owner, project, records, bad, asleep, now)
         except Exception:       # pylint: disable=broad-except
             _log(part.__name__)
+    if clocks:
+        try:
+            out += _clocks(key, project, records, asleep, now, out)
+        except Exception:       # pylint: disable=broad-except
+            _log('the clocks')
     return out
 
 
@@ -259,6 +266,31 @@ def _costly(local, now):
 
 
 # ------------------------------------------------------------------------------------------- what belongs to no mission
+
+def _clocks(key, project, records, asleep, now, said):
+    """The clock of each open mission, the queues and the pace of the usage windows (H45)."""
+    def skipped(rec):
+        carrier = missions.carrier_of(rec) or {}
+        ids = census.session_aliases(carrier['id']) if carrier.get('kind') == 'session' else []
+        return _is_asleep(asleep, rec.get('scope'), ids)
+    # the missions that already have a step of the ladder: their clock names that step and no other
+    ladder = {one.subject: one.text.split()[2] for one in said if one.kind == 'MISSION' and ' ' not in one.subject}
+    return [Finding('CLOCK', *one)
+            for one in mission_clock.findings(key, project['checkout'], records, skipped, ladder, now)]
+
+
+def with_minutes(owner, reason):
+    """The reason of the report block with the minutes of each mission, so that the report carries them."""
+    if not reason or owner.get('subproject') or not settings.hierarchy_on(owner.get('checkout')):
+        return reason
+    try:
+        lines = mission_clock.report_lines(owner.get('key'))
+    except Exception:           # pylint: disable=broad-except
+        _log('the minutes of the report')
+        return reason
+    return f'{reason}\nEl parte lleva, por pedido, los minutos reales y los perdidos con su causa:\n' + '\n'.join(
+        f'- {line}' for line in lines) if lines else reason
+
 
 def _nomission(what, subject, facts=()):
     return Finding('NOMISSION', f'{what} {subject}', facts, f'NOMISSION {what} {subject}')
@@ -457,6 +489,12 @@ def _of_mission_text(key, finding):
 
 
 def _undone(key, finding):
+    if finding.kind == 'CLOCK':
+        first, *words = finding.subject.split()
+        if first in UNDONE:
+            return UNDONE[first]
+        goal = (missions.get(key, first) or {}).get('goal') or first
+        return f'{UNDONE[words[0]]} «{goal}»'
     if finding.kind != 'MISSION':
         return f'no resolvió «{finding.text}»'
     state, goal = _of_mission_text(key, finding)
@@ -475,7 +513,10 @@ def stop_block(owner, local, now=None):
         return ''
     now = time.time() if now is None else now
     key, checkout = owner.get('key'), owner.get('checkout')
-    pending = told(key, findings(key, now))
+    # the clocks cost a read of every transcript and of the queue: only when one of their lines was printed
+    clocks = any(name.startswith('CLOCK ') for name in (_load(key).get('told') or {}))
+    # a reading of the usage window that nobody here can take holds no turn
+    pending = [one for one in told(key, findings(key, now, clocks)) if one.subject != 'pace unknown']
     once = [one for one in pending if one.subject in HELD_ONCE]
     lasting = [one for one in pending if one.subject not in HELD_ONCE]
     rounds, notice = 0, False
