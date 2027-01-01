@@ -289,6 +289,21 @@ class ImportsTest(unittest.TestCase):
                     self.assertEqual(level, 0)
                     self.assertFalse({source, *names} & {'os', 'io', 'subprocess', 'socket', 'pathlib', 'glob'})
 
+    def test_no_module_is_imported_by_one_that_it_imports(self):
+        modules = {name[:-3] for name in os.listdir(PACKAGE) if name.endswith('.py') and name != '__init__.py'}
+        uses = {name: {used for level, source, names in self.imported(name) if level == 1
+                       for used in ([source] if source else names) if used in modules} for name in modules}
+
+        def reached(name, seen):
+            for used in uses[name] - seen:
+                seen.add(used)
+                reached(used, seen)
+            return seen
+        for name in modules:
+            with self.subTest(name):
+                self.assertNotIn(name, reached(name, set()))
+        self.assertEqual(uses['rules'] | uses['texts'] | uses['record'], set())
+
 
 if __name__ == '__main__':
     unittest.main()
