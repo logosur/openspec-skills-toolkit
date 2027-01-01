@@ -206,6 +206,13 @@ I=$("$Q" add --project "$PROJ" --question '¿Qué teléfono va en la página?' -
 | He approved an expensive resume and the session has no turn in 40 minutes | `watch` | `NOMISSION approval <id>` (`test_hierarchy_findings` builds the record) |
 | Two answers at once, for two items | `"$Q" list --project "$PROJ"` | Both are there |
 
-Tried once by its author on the joined tree: sections 1, 2, 4, 5 and 6 except the rows of the idle order, the hard limit, the
-approved resume and two answers at once; of section 3, the plain commands, `bash -c`, `integrate`, the tool `Write` and the
-launches. The other routes of section 3 are only in `test_root_gate`.
+Not tried in this laboratory by its author, so the row may need a correction of its own:
+
+- 1: the empty commit, the wait to hide behind, and the root held for what is due (the control of the watcher spoke first).
+- 2: the third party once the branch is merged, and the damaged record with the same `--slug`.
+- 3: everything but `git merge`, the push to main, `make deploy`, one `bash -c`, `integrate`, the tool `Write` and the launches.
+  The other routes are in `test_root_gate`; the subagent with `Mission: none` that edits is in `test_hierarchy_hook`.
+- 4: his message of a minute ago, the false reasons by a rule and by words, and the gate that hangs (`test_question_refuted`,
+  `test_question_wrapper`).
+- 5: the line without `origin`, the idle order and the hard limit.
+- 6: the approved resume and two answers at once.
