@@ -24,7 +24,8 @@ for sid in sys.argv[3:]:
     rec = missions.open_(key, goal='the work of the test', source={'kind': 'backlog', 'ref': 'r'},
                          finish=['integration'], kind='support', owner='root')
     missions.update(key, rec['id'], lambda one: missions.set_carrier(one, 'session', sid))
-    missions.update(key, rec['id'], lambda one: one.update(state='parked'))
+    missions.update(key, rec['id'], lambda one: one.update(state='parked', park={'by': 'words', 'words': 'leave it', 'why': 'w',
+                                                                             'at': one['opened'], 'times': 1}))
 '''
 
 
