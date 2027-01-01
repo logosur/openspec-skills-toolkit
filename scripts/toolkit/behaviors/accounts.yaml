@@ -781,7 +781,8 @@ behaviors:
   since: '2027-01-01'
   tests:
   - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_the_machine_writes_its_own_state
-  - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_locks_conversations_or_sessions_of_another_place
+  - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_any_store_of_another_place
+  - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_every_variable_that_says_where_data_is_has_been_thought_of
   - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_another_home_that_names_the_folder_of_the_machine
   - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_every_way_to_write
   - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_a_damage_is_left_for_who_may_mark_it

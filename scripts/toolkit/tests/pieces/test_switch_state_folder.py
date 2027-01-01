@@ -15,7 +15,17 @@ ROOT = os.path.abspath(os.path.join(os.path.dirname(__file__), *['..'] * 4))
 GLOBAL = os.path.join(ROOT, 'global')
 SCRIPT = os.path.join(GLOBAL, 'scripts', 'account-switch')
 LIB = os.path.join(GLOBAL, 'scripts', 'lib')
-OWN = ('ACCOUNT_SWITCH_', 'SUPERVISOR_', 'CROSS_PROJECT_GATE_', 'PYTEST_')
+OWN = ('ACCOUNT_SWITCH_', 'SUPERVISOR_', 'CROSS_PROJECT_GATE_', 'PYTEST_', 'RESUME_APPROVAL_', 'CLAUDE_TOOLKIT_', 'ASK_QUEUE_',
+       'PROJECT_PAUSE_')
+# What account-switch, or a library it loads, reads from the environment and is not a place where it finds data.
+NOT_DATA = {
+    'ACCOUNT_SWITCH_STATE': 'the folder of the switch itself: who names it writes there',
+    'CLAUDE_CODE_ENTRYPOINT': 'which program this is', 'CLAUDE_CODE_SESSION_ID': 'which session this is',
+    'PATH': 'where programs are', 'PYTEST_CURRENT_TEST': 'says that this is a test',
+    'NOTICE_BIN': 'who shows a notice', 'NOTICES_HOME': 'where the notices keep theirs',
+    'CLAUDE_TOOLKIT_OVERRIDE': 'where a setting is written, not read', 'RESUME_APPROVAL_NOW': 'a clock',
+    'TOOLKIT_MACHINE_RAM_GIB': 'the size of the machine', 'TOOLKIT_MACHINE_THREADS': 'the size of the machine',
+}
 # Loads the script in a process of its own, as the watchdog does. `account` is the home that the system gives the user: a test
 # never touches the real one. `tests` says what the look at the test run answers.
 LOOK = """
@@ -90,12 +100,50 @@ class OnlyTheMachineWrites(Machine):
         self.assertEqual((0, ''), (r.returncode, r.stderr))
         self.assertNotEqual(self.before, self.everything())
 
-    def test_locks_conversations_or_sessions_of_another_place(self):
-        for name in ('SUPERVISOR_LOCK_HOME', 'ACCOUNT_SWITCH_PROJECTS', 'ACCOUNT_SWITCH_APP_SESSIONS'):
+    def test_any_store_of_another_place(self):
+        sys.path.insert(0, LIB)
+        self.addCleanup(sys.path.remove, LIB)
+        import switch_event
+        for name, usual, _ in switch_event.STORES:
             with self.subTest(name):
-                r = self.look(**{name: os.path.join(self.tmp, 'trial')})
+                r = self.look('switch.save(switch.STATE, {})', **{name: os.path.join(self.tmp, 'trial')})
                 self.assertEqual(0, r.returncode, r.stderr)      # a watchdog goes on
                 self.untouched(r, name)
+                r = self.look('print(switch_event.refusal())', **{name: os.path.join(self.home, usual)})
+                self.assertEqual(('\n', ''), (r.stdout, r.stderr), 'its usual place, by its name')
+
+    def test_every_variable_that_says_where_data_is_has_been_thought_of(self):
+        """The names come from the code: of account-switch and of each library it loads."""
+        sys.path.insert(0, LIB)
+        self.addCleanup(sys.path.remove, LIB)
+        import switch_event
+        with open(SCRIPT, encoding='utf-8') as fh:
+            script = fh.read()
+        loaded = {m for found in re.findall(r'^\s*(?:import|from) (\w+)', script, re.M) for m in [os.path.join(LIB, found + '.py')]
+                  if os.path.isfile(m)}
+        self.assertIn(os.path.join(LIB, 'resume_cost.py'), loaded)
+        read = {}
+        for path in [SCRIPT, *loaded]:
+            with open(path, encoding='utf-8') as fh:
+                for name in re.findall(r"""environ(?:\.(?:get|pop|setdefault)\(|\[)\s*['"](\w+)|getenv\(\s*['"](\w+)""", fh.read()):
+                    read.setdefault(''.join(name), os.path.basename(path))
+        known = {name for name, _, _ in switch_event.STORES}
+        self.assertEqual({}, {name: where for name, where in read.items() if name not in known and name not in NOT_DATA})
+        self.assertEqual(set(), known - set(read), 'nobody reads it any more')
+        self.assertEqual(set(), known & set(NOT_DATA))
+
+    def test_the_usual_place_of_each_store_is_the_one_the_program_uses(self):
+        sys.path.insert(0, LIB)
+        self.addCleanup(sys.path.remove, LIB)
+        import switch_event
+        names = {'PROJECTS': 'ACCOUNT_SWITCH_PROJECTS', 'APP_SESSIONS': 'ACCOUNT_SWITCH_APP_SESSIONS', 'APP_LOG': 'ACCOUNT_SWITCH_APP_LOG',
+                 'APP_CONFIG': 'ACCOUNT_SWITCH_APP_CONFIG', 'APP_STORAGE': 'ACCOUNT_SWITCH_APP_STORAGE',
+                 'CLI_CREDENTIALS': 'ACCOUNT_SWITCH_CLI_CREDENTIALS', 'TASK_FILE': 'ACCOUNT_SWITCH_TASK_FILE',
+                 'REVIVE_TASK_FILE': 'ACCOUNT_SWITCH_REVIVE_TASK_FILE', 'FALLBACK_SCRIPT': 'ACCOUNT_SWITCH_FALLBACK_SCRIPT',
+                 'HEAVY_JOB': 'ACCOUNT_SWITCH_HEAVY_JOB'}
+        r = self.look('import json; print(json.dumps({n: getattr(switch, n) for n in %r}))' % sorted(names))
+        usual = {name: os.path.join(self.home, where) for name, where, _ in switch_event.STORES}
+        self.assertEqual({n: usual[names[n]] for n in names}, json.loads(r.stdout), r.stderr)
 
     def test_another_home_that_names_the_folder_of_the_machine(self):
         r = self.look(home=os.path.join(self.tmp, 'other'), ACCOUNT_SWITCH_STATE=self.state)

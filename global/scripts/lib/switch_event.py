@@ -33,9 +33,24 @@ import time
 import safe_state
 
 FOLDER = os.path.join(".claude", "state", "account-switch")
-STORES = (("SUPERVISOR_LOCK_HOME", os.path.join(".claude", "supervisor"), "the supervisor locks it reads"),
-          ("ACCOUNT_SWITCH_PROJECTS", os.path.join(".claude", "projects"), "the conversations it reads"),
-          ("ACCOUNT_SWITCH_APP_SESSIONS", os.path.join(".config", "Claude", "claude-code-sessions"), "the app sessions it reads"))
+# Every variable that says where account-switch finds what it decides by, and its usual place in the home. A test takes the
+# names from the code, so that a new one is added here or explained there.
+STORES = (("SUPERVISOR_LOCK_HOME", ".claude/supervisor", "the supervisor locks it reads"),
+          ("ACCOUNT_SWITCH_PROJECTS", ".claude/projects", "the conversations it reads"),
+          ("ACCOUNT_SWITCH_APP_SESSIONS", ".config/Claude/claude-code-sessions", "the app sessions it reads"),
+          ("ACCOUNT_SWITCH_APP_LOG", ".config/Claude/logs/main.log", "the app log it reads"),
+          ("ACCOUNT_SWITCH_APP_CONFIG", ".config/Claude/claude_desktop_config.json", "the app settings it reads"),
+          ("ACCOUNT_SWITCH_APP_STORAGE", ".config/Claude/Local Storage/leveldb", "the app sidebar it reads"),
+          ("ACCOUNT_SWITCH_CLI_CREDENTIALS", ".claude/.credentials.json", "the login it asks with"),
+          ("ACCOUNT_SWITCH_TASK_FILE", ".claude/scheduled-tasks/account-switch-resume/SKILL.md", "the resume task it looks for"),
+          ("ACCOUNT_SWITCH_REVIVE_TASK_FILE", ".claude/scheduled-tasks/reanimar-supervisoras/SKILL.md", "the revive task it looks for"),
+          ("ACCOUNT_SWITCH_SUPERVISOR_LIB", ".claude/scripts/lib", "the supervision code it loads"),
+          ("ACCOUNT_SWITCH_FALLBACK_SCRIPT", ".claude/scripts/fallback-mode", "the reserve mode it asks"),
+          ("ACCOUNT_SWITCH_HEAVY_JOB", ".claude/scripts/heavy-job", "the memory budget it asks"),
+          ("ASK_QUEUE_BIN", ".claude/scripts/ask-queue", "the questions it reads"),
+          ("PROJECT_PAUSE_BIN", ".claude/scripts/project-pause", "the pauses it reads"),
+          ("RESUME_APPROVAL_STATE", ".claude/state/resume-approval", "the approvals it reads"),
+          ("CLAUDE_TOOLKIT_CONFIG_DIR", ".claude/toolkit/config", "the settings it reads"))
 MAX_OPEN_S = 7 * 86400       # since the account answers
 MAX_TOTAL_S = 14 * 86400     # since the switch, whatever the account does: the longest window of a plan and that week again
 WAITS = ("cupo", "memoria", "aprobación", "reciente")   # `resume_why` of a row that may still have to be woken; "denegada" is settled
