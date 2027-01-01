@@ -7,9 +7,10 @@ import traceback
 from datetime import datetime
 
 from . import (
-    asleep, census, cloud, lock as lock_mod, memory_gate, providers, reports, revival, settings, subprojects, titles, transcripts,
+    asleep, askdue, census, cloud, lock as lock_mod, memory_gate, providers, reports, revival, settings, subprojects, titles, transcripts,
     util,
 )
+import standing_orders   # scripts/lib: settings puts it on the path
 
 
 def release_every():
@@ -426,9 +427,8 @@ def cmd_watchdog_with_nudge(args):
     if lines:
         print('\n'.join(lines))
     record_plan_reading()   # after its own output: a reading never changes the watchdog's contract
-    batch_lines = resume_batch_lines()
-    if batch_lines:
-        print('\n'.join(batch_lines))
+    for line in askdue.each(resume_batch_lines, standing_orders.daily):
+        print(line)
     if args.notify:
         tell_undecided()
     stopped = switch_lines() if args.notify else []

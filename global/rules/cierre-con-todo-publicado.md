@@ -19,6 +19,5 @@ puede limpiar ese worktree.
   orden, una regla escrita del proyecto o la política de la máquina). Un hook o un comando que señale una sesión como
   terminada no es ese permiso. Borrar sesiones, ramas con trabajo, worktrees con cambios o stashes es un límite duro.
 - Nunca entran en un commit los ficheros de otra sesión.
-- **Una reanudación que espera aprobación no es trabajo terminado ni «esperando al desarrollador»** mientras su lote no se
-  le haya presentado: una sesión parada con una reanudación pendiente no se archiva por ello, y nadie dice que espera su
-  respuesta si esa pregunta no se le ha presentado (`~/.claude/rules/despliegue-y-limites-duros.md`).
+- **Una sesión cuya reanudación se ha dejado para luego** no es trabajo terminado ni espera al desarrollador: no se archiva
+  por ello (`~/.claude/rules/despliegue-y-limites-duros.md`).

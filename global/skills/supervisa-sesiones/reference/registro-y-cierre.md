@@ -36,9 +36,9 @@ lleve `presence_min` minutos sin escribir allí y su último mensaje esté atend
 sigues, con presupuesto nuevo. Cada autorización anotada se comprueba otra vez en su fuente.
 
 **Tras un corte por límite de uso** (o un aviso `CUT`): primero el uso real, si la app lo enseña; después `$L sessions` y
-`$L closable`; y, si hay uso, un mensaje a cada sesión cortada para que retome su cometido, en ese turno. Una cuya
-reanudación es cara no se despierta por otro camino: su cometido pasa a otro encargado desde lo que hay en disco, y solo si
-algo no está en disco espera al lote de su proyecto. Sin uso, se aparcan con `$L hold` hasta la renovación y se arma el
+`$L closable`; y, si hay uso, un mensaje a cada sesión cortada para que retome su cometido, en ese turno. Una que
+`resume-approval` deja para luego no se despierta por otro camino ni se pregunta: su cometido sigue desde lo que hay en
+disco. Sin uso, se aparcan con `$L hold` hasta la renovación y se arma el
 vigilante.
 
 ## El testigo del reciclaje

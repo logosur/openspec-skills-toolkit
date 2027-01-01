@@ -1422,7 +1422,7 @@ def resume_deny(sid: str, to: str, label: str, reason: str, figures: str, where:
                 f"cross-project-message-gate: «{label}» está parada y reanudarla gastaría muchos tokens"
                 f"{figures}. Esa reanudación está esperando su decisión en {where}: allí se le presenta con su coste y, "
                 "si la aprueba, el aviso sale solo, una vez. No repitas el envío ni preguntes al desarrollador por ello; "
-                "sigue con lo demás."
+                "sigue ese trabajo desde lo que hay en disco."
             ),
         },
         "systemMessage": f"cross-project-message-gate: reanudación en espera de aprobación ({label[:60]})",
@@ -1553,8 +1553,7 @@ def ask_resume_ledger(resume_admit, sid, to, text, ids, label, peek):
         return False   # not in use after all (the piece is disabled in the ledger's own reading)
     if "error" in data:
         resume_notify_error("the approval could not be read")
-        return resume_deny(sid, to, label, resume_admit.ERROR_REASON,
-                           " (y no se ha podido leer la aprobación, así que espera)")
+        return deny_unread(sid, to, label)
     row = next((r for r in data["results"] if isinstance(r, dict) and r.get("target") == ids[0]), None)
     verdict = str((row or {}).get("verdict") or "")
     if row is not None and verdict.startswith("GRANT"):
@@ -1577,23 +1576,48 @@ RESUME_HELD = {
 }
 
 
-def explain_held(sid, to, label, rule):
+ON_DISK = "sigue ese trabajo desde lo que hay en disco (su rama, su worktree y el registro), tú o con otro encargado"
+NO_QUESTION = "No preguntes al desarrollador por ello"
+
+
+def resume_answer(row, verdict):
+    """What the sender does about a wake that nobody decides in a dialog, or '' for one that waits for him."""
+    rule, reason = row.get("rule"), str(row.get("reason") or "")
+    if rule == "asleep":
+        return f"duerme por orden del desarrollador. No la despiertes ni repitas el envío. {NO_QUESTION}"
+    if rule == "useless":
+        return f"no hace falta despertarla: {reason}. No repitas el envío; si queda trabajo suyo, {ON_DISK}. {NO_QUESTION}"
+    if verdict.startswith("DENIED"):
+        return f"el desarrollador ya la rechazó. No repitas el envío: {ON_DISK}. {NO_QUESTION}"
+    if rule in ("hold", "pace"):
+        return f"{reason}. Si hace falta antes, {ON_DISK}; si no, repite el envío entonces. {NO_QUESTION}"
+    if rule in RESUME_HELD:
+        return f"{RESUME_HELD[rule]}. No repitas el envío ni preguntes al desarrollador por ello; sigue con lo demás"
+    return ""
+
+
+def explain_held(sid, to, label, rule, answer):
     log(sid, "deny-resume-held", to, f"{rule}: {label}")
     json.dump({
         "hookSpecificOutput": {
             "hookEventName": "PreToolUse",
             "permissionDecision": "deny",
-            "permissionDecisionReason": f"cross-project-message-gate: «{label}» está parada y {RESUME_HELD[rule]}. No repitas "
-                                        "el envío ni preguntes al desarrollador por ello; sigue con lo demás.",
+            "permissionDecisionReason": f"cross-project-message-gate: «{label}» está parada y {answer}.",
         },
         "systemMessage": f"cross-project-message-gate: reanudación que todavía no toca ({label[:60]})",
     }, sys.stdout)
     return True
 
 
+def deny_unread(sid, to, label):
+    return explain_held(sid, to, label, "unreadable", "el control de reanudaciones no ha contestado: no se ha podido leer la aprobación. Repite el envío dentro de dos "
+                        f"minutos; si sigue igual, {ON_DISK}. {NO_QUESTION}")
+
+
 def explain_resume_denial(sid, to, label, ids, row, verdict):
-    if row.get("rule") in RESUME_HELD and not verdict.startswith("DENIED"):
-        return explain_held(sid, to, label, row["rule"])
+    answer = resume_answer(row, verdict)
+    if answer:
+        return explain_held(sid, to, label, row.get("rule") or "denied", answer)
     tokens, pct = row.get("tokens"), row.get("pct")
     figures = ""
     if isinstance(tokens, (int, float)):
@@ -1601,8 +1625,6 @@ def explain_resume_denial(sid, to, label, ids, row, verdict):
         figures += f", ≈ {pct:.0f} % del límite)" if isinstance(pct, (int, float)) else ")"
     where, batch_text = resume_where(ids, (row or {}).get("project"))
     figures += batch_text
-    if verdict.startswith("DENIED"):
-        return resume_deny(sid, to, label, "denegada", figures + ". El desarrollador ya la rechazó", where)
     return resume_deny(sid, to, label, str((row or {}).get("reason") or "espera"), figures, where)
 
 
@@ -1715,8 +1737,7 @@ def _main() -> int:
                 if not resume_approval_enabled():
                     return False
                 resume_notify_error(type(exc).__name__)
-                return resume_deny(_RUN["sid"], _RUN["to"], _RUN["to"], "resume-approval-error",
-                                   " (no se ha podido leer la aprobación)")
+                return deny_unread(_RUN["sid"], _RUN["to"], _RUN["to"])
         # the order of the checks: the approval only looks, then the cold-wake budget, and the approval is used up last,
         # so that a send another rule refuses never costs him an approval
         if approval(True):

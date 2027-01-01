@@ -13,7 +13,8 @@ when the wake is expensive by D4b — its cold first call writes `ask_from_token
 stopped target, his first answer), its percent of a calibrated window reaches `ask_from_pct`, the cold first-call
 tokens let out below the threshold in the last `burst_window_min` minutes plus this one reach `burst_tokens`, or its
 cost is unknown — and `GRANT below threshold`, logged with its figure, otherwise. With `app_close_grace_min` above 0 an
-expensive wake of what the app's own closing stopped is a `GRANT` too, once per closure (`_app_closure`). Exit 0 when
+expensive wake of what the app's own closing stopped is a `GRANT` too, once per closure (`_app_closure`). With `decided_by:
+"machine"` nothing waits for him (`resume_machine`): an expensive wake goes, or waits for use or for its turn. Exit 0 when
 every target was granted, 75 when any waits or was denied. There is no time-out that resumes anything.
 """
 from __future__ import annotations
@@ -25,6 +26,7 @@ import time
 
 import resume_calibration as calibration
 import resume_cost as cost
+import resume_machine as machine
 import safe_state
 import switch_pass
 
@@ -60,6 +62,8 @@ def _read_json(name, default):
 
 def _say_damaged(name, kept, lost='lo que esperaba tu visto bueno se te volverá a preguntar.'):
     import resume_batch     # it imports this module
+    if machine.decides(cost.load()):
+        lost = 'lo que rechazaste se sigue respetando según el registro de decisiones.'
     resume_batch.notify('Claude: un registro de las reanudaciones estaba dañado',
                         f'{name}: ' + ('se sigue con la última copia buena.' if kept else f'no había copia buena; {lost}')
                         + f' El dañado queda en {_path(name)}{safe_state.DAMAGED}', 'resume:damaged', state=name)
@@ -171,6 +175,12 @@ def _burst_sum(account, now, cfg, decision_rows, skip=None, this_call=()):
     for ten cheap targets cannot let all ten out. The rows of `skip` (the target being asked) are left out: a waker's
     look and the gate's check of one wake are one wake."""
     floor = now - float(cfg['burst_window_min']) * 60
+    gone = _burst_rows(account, floor, decision_rows, skip, this_call)
+    return {'tokens': sum(tokens for _, tokens in gone.values()), 'count': len(gone)}
+
+
+def _burst_rows(account, floor, decision_rows, skip, this_call, unknown=0):
+    """{target: (at, cold tokens)} of the wakes let out since `floor` (`_burst_sum`); one of unknown cost counts `unknown`."""
     out = {}
     rows = [(row, False) for row in decision_rows] + [(row, True) for row in this_call]
     for row, mine in rows:
@@ -183,8 +193,9 @@ def _burst_sum(account, now, cfg, decision_rows, skip=None, this_call=()):
         if skip is not None and row.get('target') == skip:
             continue
         if account is None or row.get('account') in (None, account):
-            out[row.get('target')] = row.get('cold_tokens') or 0     # the newest row of a target is the one that counts
-    return {'tokens': sum(out.values()), 'count': len(out)}
+            tokens = row.get('cold_tokens')
+            out[row.get('target')] = row['at'], unknown if tokens is None else tokens     # the newest row of a target counts
+    return out
 
 
 def expensive(est, cfg, pct, burst):
@@ -278,6 +289,10 @@ def _admit(source, targets, text, now, cfg, estimator, peek, as_stopped=False, s
         estimator = cost.Estimator(now=now, cfg=cfg)
     account, windows, extra = calibration.current_account()
     spent = bool(switch) and not peek and switch_pass.spent(windows, extra, now)
+    by_machine = machine.decides(cfg)
+    # an account switch looks at the use of the new account itself and wakes in waves of its own
+    in_waves = bool(switch) or source == 'account-switch'
+    held = machine.hold(windows, extra, cfg, now) if by_machine and not (in_waves and peek) else None
     results = []
     with _lock():
         pending = _read_json('pending.json', {})
@@ -299,7 +314,7 @@ def _admit(source, targets, text, now, cfg, estimator, peek, as_stopped=False, s
             price = est['first_call']['price']
             pct = calibration.max_percent(price, account=account, windows=windows, now=now, cfg=cfg)
             verdict, reason, rule, burst, app_closed = GRANT, 'not-stopped', None, None, None
-            unknown = False
+            unknown, until, why_not = False, None, ''
             if handoff.redirected(transfers, info.get('ids') or [target]):
                 verdict, reason = DENIED, 'replaced by fresh session'
             elif info['stopped'] and asleep.holds(target, info.get('cwd'), info.get('ids') or ()):
@@ -309,8 +324,12 @@ def _admit(source, targets, text, now, cfg, estimator, peek, as_stopped=False, s
                 unknown = lost is not None and not switch_pass.delivered(info, lost)     # as `_refused`: it may have been a no
                 if _refused(approvals, target, info):
                     verdict, reason = DENIED, 'denied'
+                elif by_machine and unknown and machine.refused_before(decision_rows, {target, *(info.get('ids') or [])}, info):
+                    verdict, reason = DENIED, 'denied'
+                elif by_machine and (why_not := machine.useless(target, info, source, now)):
+                    verdict, reason, rule = DENIED, why_not, 'useless'
                 elif spent:
-                    verdict, reason, rule = WAIT, switch_pass.SPENT, 'spent'
+                    verdict, reason, rule, until = WAIT, switch_pass.SPENT, 'spent', spent[0]
                 elif cost.needs_fresh(est['first_call']['tokens'], cfg):
                     verdict, reason, rule = WAIT, 'fresh Sonnet session required', 'handoff'
                 else:
@@ -327,7 +346,7 @@ def _admit(source, targets, text, now, cfg, estimator, peek, as_stopped=False, s
                             (usable.get('estimate') or {}).get('model') != required
                             or not cost.confirmed_model(target, required)):
                         verdict, reason, rule = WAIT, 'confirm Sonnet before resuming', 'model'
-                    elif usable is not None and isinstance(approved_tokens, (int, float)) \
+                    elif usable is not None and not by_machine and isinstance(approved_tokens, (int, float)) \
                             and est['first_call']['tokens'] is not None \
                             and est['first_call']['tokens'] > cfg['reestimate_factor'] * approved_tokens:
                         verdict, reason, rule = WAIT, 'reestimate', 'reestimate'
@@ -339,6 +358,14 @@ def _admit(source, targets, text, now, cfg, estimator, peek, as_stopped=False, s
                         verdict, reason = GRANT, 'approval'
                         if not peek:
                             approval['spent_at'] = now
+                    elif by_machine:
+                        gone = {} if in_waves else _burst_rows(account, now - float(cfg['burst_window_min']) * 60, decision_rows,
+                                                               target, this_call, unknown=machine.ASSUMED)
+                        wait, rule = held, 'hold'
+                        if not wait:
+                            wait, rule = machine.pace(est['cold_tokens'], gone, windows, cfg, now), 'pace'
+                        verdict, reason, rule = (WAIT, machine.reason(wait), rule) if wait else (BELOW, 'the machine decides', None)
+                        until = wait[1] if wait else None
                     else:
                         burst = _burst_sum(account, now, cfg, decision_rows, skip=target, this_call=this_call)
                         rule, why = ('lost', 'sus decisiones anteriores no se pueden leer') if unknown \
@@ -356,7 +383,7 @@ def _admit(source, targets, text, now, cfg, estimator, peek, as_stopped=False, s
                 event_id = switch_pass.holds(target, info, switch, peek, approvals, windows, extra, cfg, now)
                 if event_id:
                     verdict, passed, app_closed = WAIT, 'wave', None
-            elif verdict == WAIT and not unknown and rule != 'spent':
+            elif verdict == WAIT and not by_machine and not unknown and rule != 'spent':
                 passed, event_id = switch_pass.verdict(target, info, switch, peek, approvals, windows, extra, cfg, now)
             if passed == 'grant':
                 verdict, reason, rule = GRANT, switch_pass.REASON, None
@@ -379,7 +406,9 @@ def _admit(source, targets, text, now, cfg, estimator, peek, as_stopped=False, s
                 row['peek'] = True
             _log_decision(row)
             this_call.append(row)
-            if rule == 'spent' or (as_stopped and peek):
+            if by_machine:
+                pending.pop(target, None)
+            elif rule == 'spent' or (as_stopped and peek):
                 pass        # spent: the switch sends it again when the account answers; a look moves nothing of his batch
             elif verdict == WAIT and passed is None:
                 old = pending.get(target) if isinstance(pending.get(target), dict) else {}
@@ -399,7 +428,8 @@ def _admit(source, targets, text, now, cfg, estimator, peek, as_stopped=False, s
                 pending.pop(target, None)
             results.append({'target': target, 'verdict': verdict, 'reason': reason, 'rule': rule,
                             'tokens': est['first_call']['tokens'], 'cold_tokens': est['cold_tokens'],
-                            'price': price, 'pct': pct, 'project': est['project'], 'figure_from': est['source']})
+                            'price': price, 'pct': pct, 'project': est['project'], 'figure_from': est['source'],
+                            **({'until': until} if until else {})})
         _write_json('pending.json', pending)
         _write_json('approvals.json', approvals)
     return {'enabled': True, 'results': results}

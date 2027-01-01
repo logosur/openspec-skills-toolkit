@@ -68,7 +68,7 @@ ask-queue add --project "$PWD" --reason <motivo> --tried "<qué se probó, se le
 | `asked` | Pidió que se le pregunte eso | `--words "<sus palabras>"` |
 | `radical` | Elegir mal tiraría una parte grande del trabajo futuro | Los tres `--vote "radical: …"` del panel, unánimes, y `--cost` |
 | `undetermined` | Seguir podría hacer daño y nadie ha podido determinarlo | `--sources`, cada `--option` y cada `--vote` del panel |
-| `cost` | Despertar sesiones caras | `--batch <lote de resume-approval>`; lo apunta esa pieza |
+| `cost` | Despertar sesiones caras, solo con `decided_by: "him"` | `--batch <lote>`; lo apunta `resume-approval` |
 
 - Si falta algo, la orden dice qué campo: se completa en ese turno. Si no hay motivo que poner, no era una pregunta: se decide.
 - **La firma.** Toda pregunta la lee otro antes que él (menos la tanda de `resume-approval`): tú, si no lo preguntaste tú; sin
@@ -178,22 +178,15 @@ presentar. Tú solo mandas los ids que ella diga que no tiene.
 
 Sin herramientas para abrir sesiones, lo admitido lo presenta la supervisora al final, cuando ya no queda nada que hacer.
 
-## Reanudaciones caras: el lote de un proyecto
+## Reanudaciones caras: no se preguntan
 
-Con la pieza `resume-approval` encendida, despertar una sesión parada que costaría muchos tokens espera su aprobación
-(`~/.claude/rules/despliegue-y-limites-duros.md`). **El trabajo no la espera**: lo relevas desde el disco (`raiz.md`).
+Despertar una sesión parada que costaría muchos tokens lo decide la pieza `resume-approval`, no él. Con
+`decided_by: "machine"`, la cara sale; varias seguidas salen de pocas en pocas, y sin uso en la cuenta esperan a que lo haya.
+Lo que él mandó dormir o rechazó, y lo que nadie necesita, no se despierta.
 
-- **No la despiertas por otro camino**: ni un mensaje, ni `start_session`, ni un `revive` forzado. Las baratas salen solas y
-  quedan en `resume-approval log`.
+- **El trabajo no la espera**: lo relevas desde el disco (`raiz.md`). Nadie le pregunta por ella ni dice que espera su respuesta.
+- **No la despiertas por otro camino**: ni `start_session`, ni un `revive` forzado. Lo decidido, en `resume-approval log`.
 - **Miras con `$L revive --look`**, que no cambia nada. `$L revive` a secas gasta un intento: es de la tarea que envía.
-- **El lote** es una sola pregunta por proyecto (`ask-queue list --resume --project "$PWD"`). Lo entrega la tarea
-  `reanimar-supervisoras`, no tú, con un aviso que empieza por `[reanudación]`. Lo tuyo es que la sesión de preguntas esté
-  traída y registrada.
-- **Ella**, al recibirlo, ejecuta `resume-approval show <lote> --dialog`, abre el diálogo con ese texto y esas opciones sin
-  cambiarlas, y tras la respuesta ejecuta `resume-approval answer <lote> --approve <ids> --deny <ids>`. Nunca aprueba una que él
-  no eligió. Para las marcadas «Nueva», sigue en ese mismo turno lo que imprime `answer`: abre una sesión limpia, que acepta el
-  relevo antes de trabajar. Si la app no lo permite, queda pendiente. La original no se despierta ni cambia de modelo.
-- **Tras su respuesta**, las aprobadas salen por quien las pidió. Una que siga sin turno te llega como `NOMISSION approval`. La
-  aprobación sirve una vez y caduca; lo rechazado no se vuelve a pedir hasta que cambie algo.
-- **En el informe** dices cuántas esperan y en qué sesión está el lote, y solo dices que esperan su respuesta si el diálogo se
-  le ha mostrado.
+- Solo con `decided_by: "him"` (el valor del toolkit) las caras van en un lote a la sesión de preguntas: `resume-approval
+  show <lote> --dialog`, y su respuesta con `resume-approval answer`. Nunca se aprueba una que él no eligió. Una que siga sin
+  turno te llega como `NOMISSION approval`.

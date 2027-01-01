@@ -19,6 +19,9 @@ One implementer, in this order, one commit for each task. Each check is `python3
 - [x] 8. The six cases end to end, with the real command and hook, in `test_effort_cases.py`, one test for each. Check:
   `test_effort_cases`
 
+- [ ] 9. Join the main branch again, resolve the clash in the list of guard events, integrate, install and read the six cases on what is
+  installed (R2, R7). Check: the four checks of the catalogue and `cmp` of what is installed
+
 The new modules are part of what `install.sh install` copies; task 6 includes the budget in `mission show`.
 
 Closing, by whoever carries the mission: the four checks of the catalogue in parallel, one complete suite in the cloud, integration,

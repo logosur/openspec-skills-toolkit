@@ -10,7 +10,8 @@ developer asks for one. What decides, for each role on its own, first match wins
        `supervisor-lock reports-session on|off …`), kept in <supervisor home>/helpers/<lock key>.<role>.json until he
        changes it
     2. `closer_sessions` or `reports_sessions` of the config piece `supervision`: `on` or `off`
-    3. `auto` (the default, and any other value): off on a low-performance machine, on elsewhere
+    3. a standing order of his for that key (`standing_orders`): what he wrote rules over the size of the machine
+    4. `auto` (the default, and any other value): off on a low-performance machine, on elsewhere
 
 Low-performance: `weak_machine_ram_gib` GiB of RAM or less (16), or `weak_machine_threads` CPU threads or less (8). Both
 are measured on this machine; a measure that cannot be read does not count, and with neither the sessions stay on, as
@@ -30,6 +31,10 @@ try:
 except ImportError:   # a copy without the toolkit library: the defaults
     def load_checked(piece, defaults):
         return dict(defaults)
+try:
+    import standing_orders
+except ImportError:
+    standing_orders = None
 
 CLOSER, REPORTS = 'closer', 'reports'      # the roles, which are also the fields of the lock
 CONFIG_KEYS = {CLOSER: 'closer_sessions', REPORTS: 'reports_sessions'}
@@ -107,6 +112,9 @@ def decide(key, role):
     config, option = load_checked('supervision', DEFAULTS), CONFIG_KEYS[role]
     if config[option] in MODES:
         return Decision(config[option] == 'on', 'config', f'{option} is {config[option]}')
+    standing = standing_orders and standing_orders.ordered('supervision', option)
+    if standing in MODES:
+        return Decision(standing == 'on', 'order', f'a standing order says {standing}')
     weak, told = machine(config)
     return Decision(not weak, 'machine', told)
 

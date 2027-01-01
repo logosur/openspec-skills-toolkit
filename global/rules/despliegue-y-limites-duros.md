@@ -47,8 +47,8 @@ y el resto del trabajo sigue. Ni un panel, ni una supervisora, ni el modo de per
 Lo dice `~/.claude/rules/desatencion-sin-preguntas.md`, y ninguna otra. Aquí, solo cómo se agrupa lo admitido:
 - **La tanda final**, todo junto en la sesión de preguntas, cuando no queda trabajo que una sesión pueda hacer. Lleva solo
   preguntas admitidas; los resultados y las decisiones van en su página. Sin ninguna, no hay tanda.
-- **Antes**, por esa misma sesión y sin parar nada, el rumbo radical, la **tanda parcial** (`ask-queue list --due`) y la
-  **reanudación cara** (más abajo). La tanda parcial lleva las que bloquean algo que él ordenó (`--order "<sus palabras>"`) o
+- **Antes**, por esa misma sesión y sin parar nada, el rumbo radical y la **tanda parcial**
+  (`ask-queue list --due`). La tanda parcial lleva las que bloquean algo que él ordenó (`--order "<sus palabras>"`) o
   llevan más de un día (`ask_due_after_h`) bloqueando trabajo real, como mucho una cada 12 horas
   (`ask_partial_batch_window_h`) salvo una orden nueva.
 
@@ -59,16 +59,14 @@ la vez puede gastar buena parte del límite de uso de la cuenta.
   (cambio de cuenta, reanimación, aviso de empuje, fin de un episodio de reserva, Remote Control, un mensaje de otra
   sesión) pregunta antes a `~/.claude/scripts/resume-approval admit`. Estima lo que costaría la primera llamada (tokens,
   dólares de lista y porcentaje de cada ventana de uso) y decide: una reanudación barata sale sin preguntar y queda
-  anotada con su cifra (`resume-approval log`); una cara espera.
+  anotada con su cifra (`resume-approval log`); una cara la decide quien diga `decided_by`.
 - Es cara si cumple cualquiera de estas: su primera llamada escribe `ask_from_tokens` tokens o más; supone
-  `ask_from_pct` por ciento o más de alguna ventana; las reanudaciones baratas de los últimos `burst_window_min` minutos,
-  con esta, suman `burst_tokens`; o no se puede estimar (ante la duda, pregunta).
-- La cara no se envía: queda pendiente y las pendientes de un proyecto forman **un solo lote** en su sesión de preguntas,
-  con el coste a la vista, que se presenta enseguida, no en la tanda final ni dentro de la ventana de la tanda parcial.
-  Lo que no depende de esa sesión sigue. Lo que el desarrollador contesta ahí es la aprobación; una aprobación sirve una
-  vez y caduca (`approval_valid_min`).
-- Una sesión que el desarrollador lleva en persona no pasa por esto: su mensaje en ella es la orden. Tampoco el aviso del
-  propio lote a su sesión de preguntas.
-- Si la aprobación no se puede leer, el envío no se hace y se avisa en el escritorio: lo que no se puede valorar no se
-  despierta.
-- No es un límite duro ni una pregunta que pare nada: es el único gasto de uso que se le presenta antes del final.
+  `ask_from_pct` por ciento o más de alguna ventana; las reanudaciones de los últimos `burst_window_min` minutos, con esta,
+  suman `burst_tokens`; o no se puede estimar.
+- **Con `decided_by: "machine"` nunca se pregunta:** la cara sale, varias seguidas salen de pocas en pocas y, sin uso en la
+  cuenta, esperan a que lo haya. No se despierta lo que él mandó dormir o rechazó, ni lo que nadie necesita. Su trabajo
+  sigue mientras desde lo que hay en disco.
+- Con `decided_by: "him"` (el valor del toolkit), la cara espera su aprobación en un solo lote por proyecto, en la sesión de
+  preguntas; la aprobación sirve una vez y caduca (`approval_valid_min`).
+- Una sesión que el desarrollador lleva en persona no pasa por esto: su mensaje en ella es la orden.
+- Si el control no se puede leer, el envío no se hace y se repite después.

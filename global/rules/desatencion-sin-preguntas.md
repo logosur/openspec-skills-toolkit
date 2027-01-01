@@ -44,7 +44,6 @@ algo, la orden dice qué campo; se completa en ese mismo turno.
 | `asked` | Pidió que se le pregunte o que se le deje elegir, en eso | Sus palabras. «Debátelo conmigo» no lo es: se le contesta con tu postura y se sigue |
 | `radical` | Elegir mal tiraría una parte grande del trabajo futuro | El voto unánime del panel y el coste |
 | `undetermined` | Seguir podría hacer daño y nadie ha podido determinarlo | Las fuentes leídas y un panel que en su mayoría no pudo. Con una opción recomendada no es este motivo |
-| `cost` | Despertar sesiones caras, que él se reservó | El lote de `resume-approval` |
 
 - **Toda pregunta la firma otro** (`ask-queue sign`): la firma la pone quien no preguntó: la raíz en un proyecto supervisado, otro subagente en los demás. Su
   criterio es uno: se le pregunta solo si ni la IA ni sus subagentes pueden determinar si es seguro seguir. El miedo a hacerlo
@@ -61,7 +60,7 @@ algo, la orden dice qué campo; se completa en ese mismo turno.
 
 ## Cuándo se le muestra
 
-- **Enseguida:** `radical` y `cost`.
+- **Enseguida:** `radical`. Reanudar una sesión parada no se le pregunta.
 - **En la tanda parcial** (`ask-queue list --due`): lo que bloquea algo que él ordenó, o lleva más de un día bloqueando trabajo
   real.
 - **En la tanda final:** el resto de lo admitido. Sin ninguna pregunta admitida no hay tanda.
