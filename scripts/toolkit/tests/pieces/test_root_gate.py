@@ -405,12 +405,14 @@ class LogTest(GateBase):
     def test_calls_of_somebody_unknown(self):
         since = time.time() - 1
         self.assertEqual(root_gate.unknown_callers(self.key, since), 0)
-        self.assertEqual(self.gate('git merge x', agent_id='lost'), '')
+        self.assertEqual(self.gate('git commit -m x', agent_id='lost'), '')
         self.assertEqual(self.gate('git status', agent_id='lost'), '')
         self.assertEqual(self.gate('supervisor-lock mission close m-1', agent_id='lost'), '')
         self.assertEqual(root_gate.unknown_callers(self.key, since), 2)
         self.assertEqual(root_gate.unknown_callers(self.key, time.time() + 1), 0)
-        self.assertEqual(root_gate.entries(self.key)[0]['sign'], 'merge')
+        self.assertEqual(root_gate.entries(self.key)[0]['sign'], 'commit')
+        self.assertIn('no se sabe quién', self.gate('git merge x', agent_id='lost'))
+        self.assertEqual(root_gate.unknown_callers(self.key, since), 3)
 
     def test_a_log_that_cannot_be_read_is_no_zero(self):
         root_gate.record(self.key, root_gate.Verdict(COUNT, 'commit', ''), now=100)

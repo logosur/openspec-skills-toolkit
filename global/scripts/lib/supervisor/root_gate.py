@@ -5,6 +5,7 @@ changes, merges, publishes or installs something is denied, and one that only ma
 calls; a command never can.
 
   gate(payload)       what the hook supervised-skills-gate prints for a PreToolUse, or ''
+  begin(payload)      note a call that went ahead: `root_effects` finds afterwards, by what changed, what no list here foresees
   judge(event, caller, settings)   Verdict(action, cls, sign): `pass`, `count` or `deny`, before the mode is applied
   mode(settings, now)              `count` or `deny`. The only reader of `root_executes`. In `count` a certain case passes and
                                    is recorded as a denial that would have been; during an episode of the reserve mode too
@@ -16,7 +17,7 @@ Certain means read in a command that runs, never in a text that mentions one. Wh
 a carrier does not take the place of the root, do not depend on the mode.
 
 The log, <supervisor home>/root-gate/<key>.jsonl, has the time, the class, the first word and a sign of each call; never the
-command. An error here lets the call through, and is logged and told in the next round.
+command, which only `root_effects` keeps, cut and without secrets. An error here lets the call through, and is logged and told in the next round.
 """
 import functools
 import json
@@ -26,21 +27,26 @@ import time
 import traceback
 from collections import Counter, namedtuple
 
-from . import carriers, child_skills, util, work_role, work_steps
+from . import carriers, child_skills, root_routes, util, work_role, work_steps
 
 Verdict = namedtuple('Verdict', 'action cls sign', defaults=('pass', '', ''))
 PASS, COUNT, DENY, WOULD_DENY, ERROR = 'pass', 'count', 'deny', 'would-deny', 'error'
 COMMAND = '~/.claude/scripts/supervisor-lock'
 FILE_TOOLS = {'Write': 'file_path', 'Edit': 'file_path', 'MultiEdit': 'file_path', 'NotebookEdit': 'notebook_path'}
 SHELL_TOOLS = ('Bash', 'Monitor')
+WRITE_DIRS = '`.claude/toolkit-override/supervision.json`: {"root_write_dirs": ["~/notas/mi-proyecto"]}, con todo lo que cuelga de ella'
 OPENER = '__start_session'
 MAX_SCRIPTS, MAX_SCRIPT_DEPTH, MAX_PATHS = 12, 4, 500
 MAX_LOG = 2 << 20
+SEEN = {}       # of the last call that was let through: key, lock, caller and call, for `root_effects`
 
 WHAT = {'write': 'escribir fuera de la carpeta de supervisión', 'merge': 'integrar', 'main': 'mover la rama principal',
         'push': 'subir a la rama principal o subir etiquetas', 'pr-merge': 'integrar un pull request',
         'workflow': 'lanzar un workflow', 'release': 'publicar una versión', 'deploy': 'desplegar', 'install': 'instalar',
-        'heavy': 'lanzar trabajos pesados (suites, e2e, navegador) en los huecos de esta máquina'}
+        'heavy': 'lanzar trabajos pesados (suites, e2e, navegador) en los huecos de esta máquina',
+        'launch': 'lanzar a otro agente sin decir qué misión lleva'}
+# what nobody does whose mission cannot be known: the rest is work, which goes on and is counted (H39)
+PUBLISHES = ('main', 'push', 'merge', 'pr-merge', 'workflow', 'release', 'deploy', 'install')
 
 DEVICES = re.compile(r'/dev/(?!shm/|sd|nvme|mapper/)')
 INTERPRETERS = re.compile(r'(?:python|pypy)[\d.]*|node|nodejs|perl|ruby|php[\d.]*|bun|deno|tsx|ts-node')
@@ -168,17 +174,31 @@ def round_line(key, settings, since, now=None, cwd=None):
             f'{_classes(found[WOULD_DENY])}; negadas {_classes(found[DENY])}.')
     if broken:
         line = f'El control de la supervisora no funciona: {broken} errores en hook-errors.log, y esas llamadas pasaron. ' + line
-    return line
+    return line + _effects(key, since, cwd)
+
+
+def _effects(key, since, checkout):
+    from . import root_effects
+    try:
+        if checkout:
+            root_effects.look(key, checkout)
+        return root_effects.round_text(key, since)
+    except Exception:           # pylint: disable=broad-except  # what could not be looked at is not «nothing happened»
+        util.hook_log('hook-errors.log', f'root-effects\n{traceback.format_exc().rstrip()}')
+        return ' Lo que cambió por su efecto no se ha podido mirar.'
 
 
 def cmd_root_gate(args):
     """The mode, and with --report what was counted and denied by class in a period (H37)."""
-    from . import projects, settings
+    from . import projects, root_effects, settings
     project = projects.resolve(args.dir)
     print(f'root_executes: {mode(settings, cwd=project["checkout"])}')
     if args.report:
         try:
             print(report_text(project['key'], time.time() - args.hours * 3600))
+            effects = root_effects.report_text(project['key'], time.time() - args.hours * 3600)
+            if effects:
+                print(effects)
         except (OSError, ValueError) as exc:
             print(f'The count cannot be read: {exc}')
             return 5
@@ -190,7 +210,8 @@ def cmd_root_gate(args):
 class _Call:
     """What one call of a session does, read once."""
 
-    def __init__(self, event, session, lock, settings):
+    def __init__(self, event, session, lock, settings, unknown=False):
+        self.unknown = unknown                  # nobody knows who calls: bringing the main branch to another one is its work
         self.event, self.session, self.lock, self.settings = event, session, lock, settings
         self.checkout = os.path.realpath(lock.get('checkout') or '/')
         self.cwd, given = event.get('cwd'), event.get('tool_input')
@@ -213,15 +234,14 @@ class _Call:
 
     @functools.cached_property
     def allowed(self):
-        """(the folders where the root may write, those of the temporary files of its session)."""
+        """(the folders where the root may write, those of the temporary files of the machine)."""
         transcript = self.event.get('transcript_path')
         slug = re.sub(r'[^A-Za-z0-9-]', '-', self.checkout)
         own = [util.home(), os.path.join(self.checkout, '.claude', 'context', 'supervisor'),
                os.path.join(carriers.projects_dir(), slug, 'memory'),
                os.path.join(os.path.dirname(transcript), 'memory') if isinstance(transcript, str) and transcript else '',
                *self.settings.root_write_dirs(self.checkout)]
-        temp = [os.path.join(one, f'claude-{os.getuid()}')
-                for one in (os.environ.get('CLAUDE_CODE_TMPDIR') or '', os.environ.get('TMPDIR') or '', '/tmp') if one]
+        temp = [one for one in (os.environ.get('CLAUDE_CODE_TMPDIR') or '', os.environ.get('TMPDIR') or '', '/tmp') if one]
         return [os.path.realpath(one) for one in own if one], [os.path.realpath(one) for one in temp]
 
     @functools.cached_property
@@ -229,16 +249,26 @@ class _Call:
         return [command.split() for command in self.settings.deploy_commands(self.checkout)]
 
     def outside(self, paths):
-        """The first of these files that is not in a folder of the root, or None. Through a link, where it ends. A worktree of
-        the project is the project also in the temporary folder."""
+        """The first of these files that is not in a folder of the root, or None. Through a link, where it ends. A temporary file is
+        no product, but a worktree of the project is the project also there."""
         own, temp = self.allowed if paths else ([], [])
         for one in paths:
             real = os.path.realpath(one) if not DEVICES.match(one) else one
             if DEVICES.match(real) or any(work_role._inside(real, root) for root in own):
                 continue
-            if not any(work_role._inside(real, root) for root in temp) or self._of_project(real):
+            if not any(work_role._inside(real, root) for root in temp) or work_role._inside(real, self.personal) \
+                    or self._of_project(real):
                 return one
         return None
+
+    @property
+    def _typed(self):
+        given = (self.event.get('tool_input') or {}).get('command')
+        return given if isinstance(given, str) else ''
+
+    @functools.cached_property
+    def personal(self):
+        return os.path.realpath(os.path.expanduser('~'))
 
     def _of_project(self, path):
         place = work_role.place_of(path, [self.lock])
@@ -300,7 +330,8 @@ class _Call:
             if rest and rest[0]:
                 return self._run(run._replace(prog=os.path.basename(rest[0]), args=rest[1:], path=rest[0], text=''), found, depth,
                                  seen, read)
-        said = self._git(args, run.folder, depth) if name == 'git' else self._named(name, args, path or run.path)
+        said = self._git(args, run.folder, depth) if name == 'git' else self._named(name, args, path or run.path) \
+            or self._route(name, args, run, found, depth, seen)
         if said and said.cls == 'suite' and name != 'cloud-tests':
             said = self._suite(name, args, run, said)
         whole, shell = (None, None) if said else _file_of(run, path)
@@ -309,6 +340,39 @@ class _Call:
         if shell:
             read.add(whole)
         return self._script(whole, run.folder, found, depth, seen, shell, args)
+
+    def _route(self, name, args, run, found, depth, seen):
+        """What is not known by its name alone: a request to the API of the repository, another agent, a recipe, a shell text that
+        waits for its hour."""
+        if name in root_routes.SENDERS:
+            said = root_routes.request(name, args, run.text)
+        elif name in ('at', 'batch') and not any(re.match(r'-[lrcd]', one or '') for one in args):
+            named = [args[i + 1] for i, one in enumerate(args[:-1]) if one == '-f' and args[i + 1]]
+            texts = [run.text, *root_routes.fed(self._typed, run.folder or self.cwd),
+                     *(root_routes._read(os.path.join(run.folder or self.cwd, one)) for one in named)]
+            text = '\n'.join(filter(None, texts))
+            return self._inside(name, run.folder, text, found, depth, seen) if text else Verdict(COUNT, 'inline', name)
+        elif name in ('make', 'gmake') and not {'-n', '--dry-run', '--just-print', '--help', '--version'} & set(args):
+            read = root_routes.recipe(run.folder or self.cwd, args)
+            return self._inside(*read, found, depth, seen) if read else None
+        else:
+            said = root_routes.launches(name, args, run.text, run.folder or self.cwd, work_role.repository_key(self.lock),
+                                         self._typed)
+        return Verdict(*said) if said else None
+
+    def _inside(self, path, folder, text, found, depth, seen):
+        """The strongest Verdict of a shell text that another program runs, or None."""
+        from . import shell_writes
+        this = (path, folder, text)
+        if this in seen or depth >= MAX_SCRIPT_DEPTH:
+            return None
+        inside = shell_writes.of_script(path, folder, True, text)
+        inside.written = {**found.written, **inside.written}
+        known = self._of_text(inside, depth + 1, seen | {this})
+        out_of = self.outside(inside.paths[:MAX_PATHS])
+        if out_of:
+            known.append(Verdict(DENY, 'write', os.path.splitext(out_of)[1] or 'file'))
+        return min(known, key=lambda one: one.action != DENY, default=None)
 
     def _suite(self, name, args, run, said):
         """A test run: a heavy job when the rule of the machine calls it one (a whole suite, a browser), counted when it is light."""
@@ -355,6 +419,10 @@ class _Call:
             return Verdict(DENY, 'release', name)
         if name == 'docker' and ('push' in words[:2] or first == 'buildx' and '--push' in args):
             return Verdict(DENY, 'deploy', 'docker push')
+        if name == 'docker-compose' or name == 'docker' and first == 'compose':
+            takes = {'-f', '--file', '-p', '--project-name', '--profile', '--env-file', '--project-directory', '--ansi', '--progress', '--parallel'}
+            does = [one for one in _after_options(args, takes) if one != 'compose'][:1]
+            return Verdict(COUNT, 'stack', 'compose') if does and does[0] in ('up', 'down', 'restart', 'rm', 'stop') else None
         if name == 'fastlane' or name == 'stores' and first == 'fastlane':
             return Verdict(DENY, 'release', 'store') if any(STORE_UPLOADS.fullmatch(one) for one in words[:4]) else None
         if name == 'eas' and first == 'submit' or name in ('altool', 'xcrun') and {'--upload-app', '--upload-package'} & set(args) \
@@ -398,7 +466,7 @@ class _Call:
         if sub == 'push':
             return self._push(args, folder)
         if sub in ('merge', 'rebase', 'cherry-pick'):
-            return Verdict(COUNT if {'--abort', '--quit'} & set(args) else DENY, 'merge', sub)
+            return Verdict(COUNT if {'--abort', '--quit'} & set(args) or self.unknown and not on_main else DENY, 'merge', sub)
         if sub == 'commit':
             return Verdict(COUNT, 'commit', 'commit') if '--dry-run' not in args else None
         if sub in ('checkout', 'switch'):
@@ -634,18 +702,8 @@ def _gh(args):
         or next((one[2:].lstrip('=') if one.startswith('-X') else one.partition('=')[2] for one in args
                  if one and (re.match(r'-X.', one) or one.startswith('--method='))), None)
     sends = any(re.match(r'-[fF]|--(?:raw-)?field|--input', one or '') for one in args)
-    path = second.split('?')[0].strip('/')
-    if path == 'graphql':
-        merges = any(re.search(r'mergePullRequest|enablePullRequestAutoMerge|mergeBranch', one or '') for one in args)
-        return Verdict(DENY, 'pr-merge', 'graphql') if merges else None
-    if (how or ('POST' if sends else 'GET')).upper() == 'GET':
-        return None
-    for cls, rx in (('pr-merge', r'pulls/[^/]+/merge'), ('merge', r'merges|merge-upstream'), ('release', r'releases(?:/.*)?'),
-                    ('workflow', r'actions/workflows/[^/]+/dispatches|actions/(?:runs|jobs)/[^/]+/rerun.*|dispatches'),
-                    ('push', r'git/refs(?:/(?:heads/(?:main|master)|tags/.*))?|contents/.*')):
-        if re.search(rf'(?:^|/){rx}$', path):
-            return Verdict(DENY, cls, 'api')
-    return None
+    said = root_routes.api(how or ('POST' if sends else 'GET'), second, ' '.join(one or '' for one in args))
+    return Verdict(*said) if said else None
 
 
 # ------------------------------------------------------------------------------------------------- who may run each command
@@ -832,7 +890,8 @@ def _judge(call, caller, key):
     found = call.verdicts()
     if caller == carriers.UNKNOWN:
         mission = [args for args, _folder in _lock_calls(call) if args[:1] == ['mission']]
-        return [Verdict(COUNT, carriers.UNKNOWN, found[0].cls if found else 'mission')] if found or mission else [], None
+        certain = [one for one in found if one.action == DENY and one.cls in PUBLISHES]
+        return certain + ([Verdict(COUNT, carriers.UNKNOWN, found[0].cls if found else 'mission')] if found or mission else []), None
     return found, None
 
 
@@ -842,7 +901,7 @@ def judge(event, caller, settings, session=None):
     lock = _lock_of(session, event)
     if lock is None:
         return Verdict()
-    found, _text = _judge(_Call(event, session, lock, settings), caller, work_role.repository_key(lock))
+    found, _text = _judge(_Call(event, session, lock, settings, caller == carriers.UNKNOWN), caller, work_role.repository_key(lock))
     return found[0] if found else Verdict()
 
 
@@ -871,13 +930,31 @@ def _denied(call, verdict, caller):
                 f'las demás llega al integrar: `{COMMAND} integrate -- <orden del proyecto>`.')
     opens = (f'`{COMMAND} mission open --goal "<qué>" --source "<orden, spec o hallazgo>" --finish "<resultado que se puede mirar>" '
              f'--worktree <ruta> --branch <rama>`')
+    if caller == carriers.UNKNOWN:
+        return (f'De este subagente no se sabe quién es ni qué misión lleva, así que no puede {what}: eso solo lo hace quien se '
+                f'identifica. El resto del trabajo sí puede seguir. Se identifica por cómo se lanzó: su encargo lleva una línea propia '
+                f'«Mission: <id>» y la aplicación guarda junto a su transcripción qué llamada lo lanzó. Ninguna orden escrita aquí '
+                f'sirve para eso. Si tu encargo lleva esa línea, repite la llamada dentro de un minuto, por si ese dato aún no se ha '
+                f'escrito; si sigue igual, guarda lo hecho, termina y díselo a la supervisora, que lanza a otro con esa línea.')
+    if verdict.cls == 'launch':
+        return carriers._needs_line(0).replace('Cada subagente que lanza la supervisora', 'Cada agente que lanza la supervisora, también '
+                                               'desde la terminal, con un Workflow o con una tarea programada,') + (
+            ' En un Workflow la línea va en el guion, como comentario: «// Mission: <id>».' if call.tool == root_routes.WORKFLOW else '')
     if call.event.get('agent_id'):
         return (f'Este subagente no lleva ninguna misión, así que no puede {what}. No lo intentes de otra forma: termina y '
                 f'devuélvele a la supervisora qué hay que hacer. Ella abre la misión ({opens}) y lanza a quien la lleve con la línea '
                 f'«Mission: <id>».')
+    more = ''
+    if verdict.cls == 'install':
+        more = ' La supervisora no ejecuta acciones, y también instalar es una: lo hace quien lleva la misión, cuando termina.'
+    path = call.outside(call.paths) if verdict.cls == 'write' else None
+    if path and not call._of_project(os.path.realpath(path)):
+        more = (f' Si {os.path.dirname(path)} es una carpeta donde la supervisora escribe por su oficio, como la de sus notas, no hace '
+                f'falta misión: el proyecto la nombra en `root_write_dirs` ({WRITE_DIRS}). Esa clave da un permiso, así que la aprueba '
+                f'el desarrollador; hasta entonces lo escribe otro.')
     return (f'La supervisora no lo hace ella misma: {what} es trabajo de quien lleva una misión. Ábrela con {opens} y lanza a '
             f'quien la lleve con la línea «Mission: <id>» en su encargo. Una orden del desarrollador es el origen de esa misión, no '
-            f'un permiso para hacerlo aquí.')
+            f'un permiso para hacerlo aquí.{more}')
 
 
 def _opens_elsewhere(call, caller, key):
@@ -934,8 +1011,7 @@ def _before(payload, note):
     if not isinstance(tool, str) or not isinstance(payload.get('tool_input'), dict) or not child_skills.lock_names():
         return ''
     shell = tool in SHELL_TOOLS or child_skills.TERMINAL_TOOL.fullmatch(tool)
-    if not (shell or tool in FILE_TOOLS or tool in carriers.LAUNCHERS or tool.endswith(OPENER)):
-        return ''
+    judged = shell or tool in FILE_TOOLS or tool.endswith(OPENER)
     from . import settings
     session = work_role.Session(payload.get('session_id'), payload.get('cwd'))
     lock = _lock_of(session, payload)
@@ -944,16 +1020,26 @@ def _before(payload, note):
     key, now = work_role.repository_key(lock), time.time()
     note['key'] = key
     if tool in carriers.LAUNCHERS:
-        return carriers.launch(payload, key, session, now) or ''
+        reason = carriers.launch(payload, key, session, now)
+        if reason:
+            return reason
     caller = carriers.who(payload, key, session)
-    call = _Call(payload, session, lock, settings) if caller != carriers.OTHER or shell else None
+    note.update(caller=caller, lock=lock)
+    starts = root_routes.starts(tool, payload['tool_input'], key) if caller in (carriers.ROOT, carriers.UNKNOWN) else None
+    if not judged and not starts:
+        return ''
+    call = _Call(payload, session, lock, settings, caller == carriers.UNKNOWN) if caller != carriers.OTHER or shell else None
     if call is None:
         return ''
+    note['call'] = call
     if tool.endswith(OPENER):
         elsewhere = _opens_elsewhere(call, caller, key)
         if elsewhere is None:
             return _opens_session(call, caller, key, now) or ''
         found, text, always = [elsewhere[0]], elsewhere[1], False
+    elif starts:
+        counted = caller == carriers.UNKNOWN and starts[1] not in PUBLISHES
+        found, text, always = [Verdict(COUNT, carriers.UNKNOWN, starts[1]) if counted else Verdict(*starts)], None, False
     else:
         found, text = _judge(call, caller, key)
         always = bool(text)
@@ -969,11 +1055,18 @@ def _before(payload, note):
     return (text or _denied(call, certain[0], caller)) if denies else ''
 
 
+def begin(payload):
+    """Note the call that `gate` let through and nobody else stopped, so that its effect can be known."""
+    from . import root_effects
+    return root_effects.begin(payload, SEEN) if SEEN.get('caller') else ''
+
+
 def gate(payload):
     """What hooks/supervised-skills-gate prints for a PreToolUse payload. It fails open, and says so in the next round."""
     if payload.get('hook_event_name') != 'PreToolUse':
         return ''
     note = {}
+    SEEN.clear()
     try:
         reason = _before(payload, note)
     except Exception as exc:        # pylint: disable=broad-except
@@ -982,6 +1075,7 @@ def gate(payload):
             record(note['key'], Verdict(ERROR, 'error', type(exc).__name__), str(payload.get('tool_name')))
         return ''
     if not reason:
+        SEEN.update(note)
         return ''
     util.hook_log('hook.log', f'root-gate deny {payload.get("session_id")} {payload.get("tool_name")}'
                               f'{" (subagent)" if payload.get("agent_id") else ""}: {util.clip(reason, 160)}')

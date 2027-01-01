@@ -2,6 +2,7 @@
 
 Synthetic machine only: a throwaway HOME, made-up session records and no desktop notice command.
 """
+import glob
 import json
 import os
 import subprocess
@@ -120,6 +121,21 @@ class RootFindingsTest(WatchBase):
 
     def test_what_belongs_to_no_mission_ends_the_wait_once(self):
         self.assertEqual(self.watch(), ['NOMISSION session local_work'])
+        self.assertEqual(self.words(self.watch(timeout='1')), ['TIMEOUT'])
+
+    def test_what_the_root_did_itself_ends_the_wait_once(self):
+        """H53: a finding that is already written down; how it is found is in test_root_effects."""
+        self.watch(timeout='1')
+        lock, = glob.glob(os.path.join(self.tmp, '**', 'locks', '*.json'), recursive=True, include_hidden=True)
+        folder, key = os.path.join(os.path.dirname(os.path.dirname(lock)), 'root-gate'), os.path.basename(lock)[:-len('.json')]
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, key + '.effects.jsonl'), 'w') as fh:
+            fh.write(json.dumps({'at': 1, 'what': 'file', 'ref': 'a.py', 'who': 'root', 'command': './x', 'sign': 's', 'files': 1}) + '\n')
+        self.configure(root_executes='count')
+        self.assertEqual(self.words(self.watch(timeout='1')), ['TIMEOUT'])
+        os.unlink(os.path.join(folder, key + '.told.json'))
+        self.configure(root_executes='deny')
+        self.assertRegex(self.watch()[0], r'^ROOT executed file a\.py at \d\d:\d\d: \./x$')
         self.assertEqual(self.words(self.watch(timeout='1')), ['TIMEOUT'])
 
     def test_off_says_nothing_of_missions(self):

@@ -181,12 +181,14 @@ class WorkSessionTest(SkillsBase):
             hooks = json.load(fh)
         ours = {event: [e.get('matcher') for e in entries for h in e['hooks'] if 'supervised-skills-gate' in h['command']]
                 for event, entries in hooks.items()}
-        self.assertEqual({event for event, found in ours.items() if found}, {'PreToolUse', 'UserPromptSubmit'})
-        matcher, = ours['PreToolUse']
+        self.assertEqual({event for event, found in ours.items() if found}, 
+                         {'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit'})
+        matcher, others = ours['PreToolUse']        # `others`: the rest of the tools that can do something, for root_effects (H53)
         for name in WORK + ('Skill',):
             self.assertRegex(name, matcher)
         for name in QUIET:
-            self.assertNotRegex(name, matcher)
+            for one in (matcher, others, *ours['PostToolUse'], *ours['PostToolUseFailure']):
+                self.assertNotRegex(name, one)
         code = 'from supervisor import child_skills as c; import json; print(json.dumps(sorted(c.WORK_TOOLS)))'
         listed = json.loads(subprocess.run([sys.executable, '-c', code], capture_output=True, text=True, check=True,
                                            env=dict(self.env, PYTHONPATH=LIB)).stdout)

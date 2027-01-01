@@ -22,9 +22,9 @@ of any other lock SHALL be refused with exit 7 and SHALL name how it ends instea
 
 ### Requirement: H2 The root executes nothing
 In the root's session a call that certainly does one of these SHALL be denied: writing a file outside the supervision
-folder, merging, pushing to the main branch, launching a workflow, releasing, deploying, installing, or starting a heavy job
-on the machine. The denial SHALL give the command that opens a mission. An order typed there SHALL NOT lift it: it is the
-source of a mission. Reading, messages, supervision commands, its registry, the queue and launches SHALL NOT be denied.
+folder, merging, pushing to the main branch, launching a workflow, releasing, deploying, installing, a heavy job on the
+machine, or another agent without its mission. The denial SHALL give the command that opens a mission. An order typed there
+SHALL NOT lift it. Reading, messages, supervision commands, its registry, the queue and the other launches SHALL NOT be denied.
 
 #### Scenario: Each certain case
 - **GIVEN** `root_executes: deny`
@@ -32,6 +32,29 @@ source of a mission. Reading, messages, supervision commands, its registry, the 
   `supervisor-lock integrate -- make merge`, `gh pr merge 7`, `gh api -X PUT …/pulls/7/merge`, `gh workflow run x.yml`,
   `gh release create v2`, `git push --tags` or the installer of the toolkit
 - **THEN** each call is denied, and the text names `mission open`
+
+#### Scenario: The installer, decided
+- **GIVEN** a change that was just integrated
+- **WHEN** the root runs the installer of the toolkit
+- **THEN** it is denied, and the text says why: the developer's rule is that the root does not execute actions, and installing is one,
+  so the carrier of the mission installs
+
+#### Scenario: The same by another route
+- **GIVEN** `root_executes: deny`
+- **WHEN** the root merges with a request to the API of the repository (`curl -X PUT …/pulls/3/merge`), turns on the automatic
+  merge of the app, gives `git push origin main` to `at`, or runs a `make` target whose recipe deploys or pushes to main
+- **THEN** each is denied as the command it stands for; a `GET`, turning the automatic merge off and a harmless target pass
+
+#### Scenario: Another agent without a mission
+- **GIVEN** `root_executes: deny`
+- **WHEN** the root starts `claude -p`, `claude --bg`, `codex exec`, `claude-fallback`, `fallback-mode run add`, a `Workflow` or
+  a scheduled task whose text has no line `Mission: <id>` of an open mission nor `Mission: none`
+- **THEN** it is denied and the text gives the line; with the line it passes, and a text that cannot be read is counted
+
+#### Scenario: A file that is no product
+- **WHEN** the root runs `git log > /tmp/d.txt`, writes a note in a folder of `root_write_dirs`, and writes one in a folder that
+  the project did not name
+- **THEN** the first two pass, and the third is denied with the key, the file it goes in and who approves it
 
 #### Scenario: A heavy job of the root
 - **GIVEN** one local slot, and sessions of the project that wait for it
@@ -150,6 +173,46 @@ main branch SHALL be a certain case; on another branch, or a pull from its own u
 #### Scenario: Bringing what is already published
 - **WHEN** the root runs `git pull --ff-only` on the main branch, from its own upstream
 - **THEN** it passes and is counted
+
+### Requirement: H53 What the root did is known by its effect
+For every call of the root, or of a subagent nobody can identify, that does not only read, the hook SHALL compare what was
+left when it ended: the main branch moved, here or in what the repository knows of a remote; a tracked file of a checkout of the
+project changed; or an agent, session or reserve run was born without a mission. Each SHALL be a finding with what changed, the
+hour and the command, cut and without secrets. It SHALL never deny a call.
+
+#### Scenario: A route nobody thought of
+- **GIVEN** `root_executes: deny`
+- **WHEN** the root runs a program that the control does not know and it pushes to the main branch, or changes a file with
+  `patch`, `git checkout <branch> -- <file>`, `git stash pop` or `curl -o`
+- **THEN** the root is told in that turn to pass the work to a carrier, and the watcher gives `ROOT executed` with the command and hour
+
+#### Scenario: A call that fails, or never says that it ended
+- **WHEN** the command changes a file and exits with an error, goes on in the background, or is cut
+- **THEN** the finding is the same one, at the next look
+
+#### Scenario: A merge in the other side
+- **GIVEN** a click of the root in a browser that merged a request
+- **WHEN** a fetch brings the commit that the server made during that call
+- **THEN** the finding names that call
+
+#### Scenario: Nothing of the root
+- **WHEN** a carrier commits and integrates while a call of the root is running, the root brings what was already published, or
+  something changes between two calls of it
+- **THEN** the root is accused of none of them
+
+#### Scenario: A carrier works at the same time
+- **GIVEN** a call of a carrier, open at the same moment, that could have made the change
+- **WHEN** the finding is written
+- **THEN** it is `shared`: counted in the round, and told to nobody
+
+#### Scenario: The look fails
+- **WHEN** a file it needs is damaged
+- **THEN** the error is logged and the call goes on
+
+#### Scenario: Only recorded
+- **GIVEN** `root_executes: count`
+- **WHEN** the root changes a tracked file
+- **THEN** the finding is in `root-gate --report` and in the line of the round, and neither the root nor the watcher is told
 
 ### Requirement: H38 The denial is switched on first in one project
 `root_executes` SHALL be `count` or `deny`, with `count` as the value shipped: the certain cases pass and are recorded as
@@ -419,7 +482,7 @@ one without it, or for a mission without a worktree unless its kind is `answer`.
 The hook, and no command, SHALL decide who calls: who may run `integrate`, a deployment and `mission done` (the carrier of
 that mission), and `mission open`, `step`, `close`, `reopen` and `audit` (the root, or the mission supervisor for those that
 hang from its own). It SHALL find the mission of a subagent from the identifier of the call that launched it. When it
-cannot, the call SHALL pass, be counted and be a finding of the round.
+cannot, the call SHALL be counted and be a finding of the round, and SHALL pass unless it publishes.
 
 #### Scenario: A subagent that carries a mission
 - **GIVEN** a subagent of the root recorded as the carrier of a mission
@@ -432,8 +495,10 @@ cannot, the call SHALL pass, be counted and be a finding of the round.
 
 #### Scenario: Its metadata cannot be read
 - **GIVEN** `root_executes: deny`, and a subagent of the root whose metadata is missing or has other names of fields
-- **WHEN** it edits a file or runs `integrate`
-- **THEN** the call passes and is counted as `unknown`, and the next round of the root says how many there were
+- **WHEN** it edits a file, commits or pushes a work branch, and then runs `integrate` or `git push origin main`
+- **THEN** the first ones pass and are counted as `unknown`, and the next round of the root says how many there were; the last
+  ones are denied, as a workflow, a release, a deployment and an installation are, and the text says how a carrier is identified:
+  by the line `Mission: <id>` of the brief it was launched with
 
 ### Requirement: H42 A launch is a carrier only once it started
 The control SHALL write a launch as pending, with the identifier and the time of the call. It SHALL become the carrier when

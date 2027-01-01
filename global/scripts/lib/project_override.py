@@ -110,7 +110,7 @@ KEYS = {
         'hierarchy': (str, GRANT, '`off` gives back the controls of before the hierarchy (`on` or `off`)'),
         'root_executes': (str, RESTRICT, '`deny`: the root session executes nothing; `count`, which records what would '
                                          'be denied, counts only once the file is approved'),
-        'root_write_dirs': (list, GRANT, 'folders the root session may write besides the ones of the supervision'),
+        'root_write_dirs': (list, GRANT, 'folders the root session may write in besides the ones of the supervision, such as its notes, with all they contain: `["~/notes/demo"]`'),
         'deploy_commands': (list, RESTRICT, 'commands that deploy here under a name the built-in list does not know: '
                                             '["make ship"]'),
         'progress_min': (dict, GRANT, 'minutes a mission may go without progress: {"feature": 60, "support": 30}'),

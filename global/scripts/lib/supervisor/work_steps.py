@@ -7,7 +7,6 @@ git that cannot answer as «no new change», so a broken repository never invent
 import glob
 import os
 import re
-import subprocess
 
 PREPARE, REVIEW, RUN = 'prepara-tarea', 'repasa-spec', 'run-spec'
 STEPS = (PREPARE, REVIEW, RUN)
@@ -42,6 +41,7 @@ def read(path):
 
 def git(top, *args, ok=(0,)):
     """The output of a git command, or None when it fails."""
+    import subprocess       # here, because a hook that runs for every call loads this module
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
     env['GIT_OPTIONAL_LOCKS'] = '0'
     try:

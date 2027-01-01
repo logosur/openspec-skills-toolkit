@@ -149,6 +149,27 @@ taken out. Not measured on a free processor, nor the first call of a session, wh
 of 19 370, F28) are shell commands; edits and launches add little; the plain reads among the shell commands, which leave early, have
 not been counted.
 
+## What the root did, by its effect (H53)
+
+`test_root_effects`: each call goes through the real hook before and after, and in between the change really happens in a
+synthetic repository with a remote of its own. The command given to the hook is `./tools/unknown`, so nothing is found by its text.
+
+**Time.** Limit: 50 ms for each call. `ROOT_EFFECTS_COST=40`, `test_root_effects.CostTest`: 1 380 tracked files and 37 worktrees, the
+library compiled, load 22 to 28 on 12 threads. Processor time (user and system) of the whole process, in ms:
+
+| Call | Median | p95 |
+|---|---|---|
+| Starting Python, with nothing in it | 21.0 | 24.9 |
+| After a call of another session, or of one that only reads | 28.1 | 32.7 |
+| After a call of the root, with the look | 54.2 | 66.4 |
+| Before a call of the root, which was 61.1 without this (p95 74.9) | 66.0 | 79.5 |
+
+So what this adds to a call of the root is about 5 before and 33 after, 38 in all, **within the limit**; with the start of the second
+process it is 59, **over it**. That start is the price of any hook after a call. The look itself takes 7. Not measured on a free
+processor. The tools that only read run none of this; a plain read of the shell pays only the second row.
+
+Not proved: a real session, since the registration of the two new events only works once it is installed.
+
 ## Who reads a message of his, and with what doubt
 
 What grants something on his word reads only what is his for certain (`proven_human_input`, `last_proven_human_input`,
@@ -195,6 +216,9 @@ One line each, for the refuter; the assertions not named here are as they were.
 | `selftest.py`, end of a turn in prose, without a supervisor | held once | I8 |
 | `test_question_queue_order.test_the_rest_passes`, `test_interruptions.test_the_card_names_its_item_in_its_text` | one item, one question | I3 |
 | `test_supervisor_archive.test_open_and_not_yet_asked` | its item is admitted | H19 |
+| `test_root_gate.LogTest.test_calls_of_somebody_unknown` | the call that passes is `git commit`; `git merge x` is denied | H39 |
+| `test_hierarchy_hook.SubagentTest.test_its_metadata_cannot_be_read` | the edit passes; `integrate` is denied | H39 |
+| `test_supervised_skills_gate.test_the_registered_matcher_is_the_list_of_the_code` | the hook has two more events, and a second entry before the calls | H53 |
 | `test_supervised_roles_e2e`, scenario 1 | the session carries a mission | H4 |
 | `SubprojectBase.scope_mission` in `test_supervisor_lock` and `selftest.py` | the scope has a mission | H15 |
 | `test_a_scope_is_refused_guard_whatever_its_backlog_says` (was `test_guard_refusal_lists_only_the_own_scope`) | refused always | H1 |
