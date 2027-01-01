@@ -559,11 +559,15 @@ class RunningAtTheSwitch(Recent):
         with open(self.log, 'a') as fh:
             fh.write(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(at)) + f' [info] Session {sid(n)} {how}\n')
 
+    def another_closes(self):
+        """The log can be read: it shows what the app closed at the switch."""
+        self.closes(8, NOW - 2)
+
     def stopped(self, at):
         return {'type': 'user', 'timestamp': hard.iso(at),
                 'message': {'content': [{'type': 'text', 'text': '[Request interrupted by user for tool use]'}]}}
 
-    def sent(self, entries, *log, supervisor=False, until=40 * MIN):
+    def sent(self, entries, *log, supervisor=False, until=40 * MIN, others=False):
         self.again()
         self.sends, self.trace = [], []
         open(self.log, 'w').close()
@@ -571,6 +575,8 @@ class RunningAtTheSwitch(Recent):
         self.make(0, supervisor, entries)
         for line in log:
             self.closes(0, *line)
+        if others:
+            self.another_closes()
         self.switch()
         self.whole(until=until)
         return self.sends
@@ -584,10 +590,36 @@ class RunningAtTheSwitch(Recent):
             self.assertEqual([sid(0)], self.sent(old, (NOW - 2, how)), self.trace)
             self.assertEqual([], self.named())
         for when in (NOW - 30 * MIN, NOW + 30 * MIN):      # closed by something else
-            self.assertEqual([], self.sent(old, (when,)))
+            self.assertEqual([], self.sent(old, (when,), others=True))
             self.assertEqual([sid(0)], self.named())
             self.assertIn('parada antes del cambio', str(self.mod.audit_resumed(self.event())))
             self.assertNotEqual('difference', self.mod.audit_resumed(self.event())['status'])
+
+    def test_a_log_that_shows_nothing_of_the_switch_proves_nothing(self):
+        """Nobody knows whether the switch stopped it: a difference, and the owner hears its name once when nobody supervises it."""
+        old = [result(NOW - 41 * MIN), call(NOW - 40 * MIN)]
+        for lines in ((), ((NOW - 30 * MIN,),)):
+            for supervised in (False, True):
+                with self.subTest(lines=lines, supervised=supervised), \
+                        mock.patch.object(self.mod, 'supervised', lambda cwd: supervised):
+                    self.assertEqual([], self.sent(old, *lines))
+                    self.assertEqual([sid(0)], self.named(), 'its supervisor hears of it')
+                    found = self.mod.audit_resumed(self.event())
+                    self.assertEqual('difference', found['status'])
+                    self.assertIn(sid(0), str(found['details']))
+                    self.notes.clear()
+                    for _ in range(3):
+                        self.mod.tell_stopped()
+                    self.assertEqual(0 if supervised else 1, len([n for n in self.notes if sid(0) in str(n)]), self.notes)
+
+    def test_a_log_that_was_read_and_rotates_still_counts(self):
+        self.assertEqual([], self.sent([result(NOW - 41 * MIN), call(NOW - 40 * MIN)], others=True))
+        open(self.log, 'w').close()
+        event = self.event()
+        self.mod.refresh_stopped(event)      # a later pass, while the switch is open
+        self.assertEqual([(sid(0), 'stopped')], [(s['sessionId'], s['unproven']) for s in event['found_late']])
+        self.assertEqual('ok', self.mod.audit_resumed(self.event())['status'])
+        self.assertEqual([], self.mod.audit_found_late(self.event()))
 
     def test_the_logout_may_be_long_before_the_new_account_signs_in(self):
         gone = NOW - 25 * MIN

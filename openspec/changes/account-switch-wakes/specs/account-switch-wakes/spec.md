@@ -92,6 +92,12 @@ expensive resume, the admission by memory and the text of a paused project stay 
 - **THEN** it is sent nothing: the audit names it, and `supervisor-lock wait --owner` tells the supervisor of its project
 - **AND** when the app's log says later that it was closed then, it is sent its notice as the others
 
+#### Scenario: The app's log does not show the switch
+- **GIVEN** the same session, and a log that cannot be read or that shows no process closed at the switch
+- **THEN** nothing proves that it was stopped before: the audit says that something differs, and when nobody supervises its project the
+  owner is told once, by its name
+- **AND** a log that was read once counts for the whole life of the switch, also after it rotates
+
 #### Scenario: The owner, or the pause of its project, had stopped it
 - **GIVEN** a turn that ends in «interrupted by user», or whose last entry is older than the pause of its project
 - **THEN** it is sent nothing and is not named; an interruption in the moment when the app closes it at the logout is the app's, and is a cut

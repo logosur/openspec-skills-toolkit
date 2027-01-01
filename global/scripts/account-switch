@@ -951,10 +951,14 @@ def is_scheduled_run(rec):
 def stopped_sessions(folder, own_session=None, only=None, event=None):
     """The rows of the sessions the switch (`event`) stopped, from the app's records in `folder` (`only`: of these sessions). What was
     written after it does not count, but for the last lines of the process it stopped (`DYING`): the switch cut what was open then.
-    A row that nothing proves to have been running at the switch is marked `unproven` (`cut_by_switch`)."""
+    A row that nothing proves to have been running at the switch is marked `unproven` (`cut_by_switch`): "stopped" when the app's log
+    shows what it closed then and this is not there, "unread" when the log shows nothing of that, so nobody knows. Once it was read
+    the switch remembers it (`log_read`): the log rotates while the switch lives."""
     out = []
     when = event["at"] if event else now()
     gone, closed = app_closed(event) if event else (when, {})
+    if closed:
+        event["log_read"] = True
     roles = lock_roles()
     mailboxes = mailbox_ids()
     scopes = lock_scopes()
@@ -996,7 +1000,7 @@ def stopped_sessions(folder, own_session=None, only=None, event=None):
             row = {"sessionId": rec["sessionId"], "cliSessionId": rec["cliSessionId"],
                    "title": rec.get("title") or "?", "cwd": rec.get("cwd"), "kind": kind}
             if not asked and not role and proof is None:
-                row["unproven"] = True
+                row["unproven"] = "stopped" if event and event.get("log_read") else "unread"
             if paused:
                 row["paused"] = True   # 2026-12-10 (4f): listed like any other, its text says the pause still holds
             if asked:
@@ -3408,9 +3412,9 @@ def catch_up():
         event = load(EVENT, None)
         if not isinstance(event, dict) or event_expired(event):
             return False
-        late = event.get("found_late") or []
+        late, read = event.get("found_late") or [], event.get("log_read")
         changed = reopen(event) if event.get("done") else refresh_stopped(event)
-        changed = changed or (event.get("found_late") or []) != late
+        changed = changed or (event.get("found_late") or []) != late or event.get("log_read") != read
         if changed:
             save(EVENT, event)
         return changed
@@ -4508,6 +4512,9 @@ def audit_app_init(event, lines):
     return _check("app_init", title, "ok", [note])
 
 
+UNREAD = "está a medias, y el registro de la app no dice si la paró el cambio o ya estaba parada"
+
+
 def audit_resumed(event):
     """(c) Every session listed in the event ran a turn since the switch, or its record shows activity since the first
     claim (before it, a touched record proves no turn). Rows deferred on purpose are not differences."""
@@ -4518,8 +4525,9 @@ def audit_resumed(event):
     details, unknown, named = [], [], found_late(event)
     late = [f"encontrada tarde, no se le envía nada y decide la supervisora de su proyecto: {s.get('title')} ({s['sessionId']})"
             for s in named if not s.get("unproven")]
-    deferred = [f"parada antes del cambio, o sin nada que diga que estaba trabajando entonces; no se le envía nada: {s.get('title')} "
-                f"({s['sessionId']})" for s in named if s.get("unproven")]
+    late += [f"{UNREAD}; no se le envía nada: {s.get('title')} ({s['sessionId']})" for s in named if s.get("unproven") == "unread"]
+    deferred = [f"parada antes del cambio: la app no la cerró entonces; no se le envía nada: {s.get('title')} ({s['sessionId']})"
+                for s in named if s.get("unproven") not in (None, "unread")]
     before = len(deferred)
     for s in event.get("sessions") or []:
         if s.get("sessionId") in owners and s.get("kind") != "remote":
@@ -4640,15 +4648,17 @@ def is_late(event, row):
 
 
 def audit_found_late(event):
-    """(c4) The sessions found too late in a project that no supervisor looks after: `CUT <id> switch` reaches nobody, so he is told.
+    """(c4) The sessions found too late, or that the switch may have cut and the app's log does not say, in a project that no
+    supervisor looks after: `CUT <id> switch` reaches nobody, so he is told. One that had stopped before the switch is not here.
     When there is none, a check only if he was told of one, as in `audit_unanswered`."""
     title = "ninguna sesión quedó sin que nadie lo supiera"
-    late = [s for s in found_late(event) if not s.get("unproven") and not supervised(s.get("cwd"))]
+    late = [s for s in found_late(event) if s.get("unproven") in (None, "unread") and not supervised(s.get("cwd"))]
     if not late:
         told = "found_late" in (event.get("audit_said") or {}) or any(k.startswith("found_late:") for k in audit_told(event))
         return [_check("found_late", title, "ok", ["ninguna"], rows=[])] if told else []
     rows = [{"id": s["sessionId"], "name": f"{s.get('title') or '?'} ({s['sessionId']})", "stop": 0,
-             "why": "quedó a medias en el cambio, se encontró tarde y su proyecto no tiene supervisora; ábrela tú si aún hace falta"}
+             "why": (f"{UNREAD}, y su proyecto no tiene supervisora" if s.get("unproven") else
+                     "quedó a medias en el cambio, se encontró tarde y su proyecto no tiene supervisora") + "; ábrela tú si aún hace falta"}
             for s in late]
     return [_check("found_late", title, "difference", [f"{r['name']} · {r['why']}" for r in rows],
                    wrong="Sesiones que el cambio de cuenta dejó a medias", rows=rows)]

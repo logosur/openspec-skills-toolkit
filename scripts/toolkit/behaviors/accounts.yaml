@@ -659,7 +659,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_found_late_makes_the_audit_say_that_something_differs
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_work_session_found_in_time_is_sent_once
 - id: AS-ONLY-WHAT-IT-CUT
-  statement: A work session is sent the notice of a switch only when it was running then, by its last entry or by the app's log; one stopped before is named, and one that he or the pause of its project stopped is left alone.
+  statement: A work session is sent the notice of a switch only when it was running then, by its last entry or by the app's log; one stopped before is named, one of which the log says nothing is a difference that somebody hears, and one that he or the pause of its project stopped is left alone.
   since: '2027-01-01'
   tests:
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_stopped_hours_before_the_switch_is_not_a_cut_of_the_switch
@@ -672,6 +672,9 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_what_the_pause_stopped_minutes_before
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_the_mark_of_the_pause_says_since_when
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_a_prompt_answered_in_the_first_seconds_is_a_turn
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_a_log_that_shows_nothing_of_the_switch_proves_nothing
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_a_log_that_was_read_and_rotates_still_counts
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_proof.py::LateOnes::test_a_long_command_without_the_log_and_without_a_supervisor_is_heard_of
 - id: AS-TWO-NOTICES
   statement: A notice without an answer is followed by one more and never a third, and one that the app refused is not a notice; then the session is named as not recovered, and the switch is not closed before that.
   since: '2027-01-01'
