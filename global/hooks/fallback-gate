@@ -1814,7 +1814,7 @@ def memory_hold_open(event, now):
     try:
         import switch_event
         return not switch_event.expired(event, now, ttl)
-    except ImportError:
+    except Exception:      # no library, or one that cannot say it: still held
         not_before = event.get('not_before')
         start = max(float(event['at']), float(not_before) if isinstance(not_before, (int, float)) else 0.0)
         return now - start < ttl
@@ -1845,7 +1845,7 @@ def cold_start_stopped_task_decision(payload, now):
         try:
             import switch_event      # where the record is; a damaged one is read from its last good copy
             event = switch_event.read()
-        except ImportError:          # without the library this hold still holds, by the usual place
+        except Exception:            # without the library, or with a damaged one, it still holds, by the usual place
             with open(os.path.join(os.environ.get('ACCOUNT_SWITCH_STATE') or
                                    os.path.join(paths.claude_dir(), 'state', 'account-switch'), 'event.json')) as fh:
                 event = json.load(fh)

@@ -788,3 +788,13 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_switch_state_folder.py::ATestRun::test_the_real_home_and_no_variable
   - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OneFolder::test_everybody_reads_the_same_record_as_before
   - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OneFolder::test_no_other_file_works_it_out
+- id: AS-LIBRARY-FAILS-CLOSED
+  statement: With the library that reads the switch missing, damaged or of another version, the three controls that use it are as strict as without a switch, and the hold of a stopped task stays.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_cross_project_gate_refutation_library.py::Library::test_missing
+  - scripts/toolkit/tests/pieces/test_cross_project_gate_refutation_library.py::Library::test_of_before_it_said_where_the_record_is
+  - scripts/toolkit/tests/pieces/test_cross_project_gate_refutation_library.py::Library::test_damaged
+  - scripts/toolkit/tests/pieces/test_cross_project_gate_refutation_library.py::Library::test_the_notice_of_a_switch_with_each_part_missing
+  - scripts/toolkit/tests/pieces/test_cross_project_gate_refutation_library.py::Library::test_the_hold_of_a_stopped_task
+  - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::SwitchNoticeBrake::test_with_a_library_that_cannot_judge_the_switch_no_notice_passes

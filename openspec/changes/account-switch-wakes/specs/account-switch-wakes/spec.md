@@ -473,6 +473,8 @@ of the machine when the supervisor locks, the conversations, the app's sessions 
 when it runs inside a test. It SHALL say so once on its error output, with the reason and how to name a folder of its own, and it
 SHALL NOT mark a damaged record either, because the notice to the owner goes with that mark. A process that names its own folder
 SHALL write there. What the gates read SHALL NOT depend on any of this, so nothing passes them that did not pass before.
+When the library that reads the switch is missing, damaged or of another version, each control SHALL answer as strictly as it does
+with no switch on record, and the gate that holds stopped tasks SHALL go on holding them.
 
 Accepted limit: a process that a test starts and detaches is not seen as part of it. The gate that holds stopped tasks keeps the
 usual place for when the library is missing, because without it it would hold less.
@@ -485,3 +487,8 @@ usual place for when the library is missing, because without it it would hold le
 #### Scenario: A test with the real home
 - **WHEN** a test run, or a process it started, would write with no variable set
 - **THEN** it writes nothing and says that it runs inside a test
+
+#### Scenario: The library of another version
+- **GIVEN** a library that lacks a function the gate of messages asks for
+- **WHEN** a session writes to another project, with the marker of the switch or without it
+- **THEN** the message is denied, as it is without the library
