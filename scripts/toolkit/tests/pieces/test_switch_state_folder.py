@@ -149,6 +149,23 @@ class OnlyTheMachineWrites(Machine):
         r = self.look(home=os.path.join(self.tmp, 'other'), ACCOUNT_SWITCH_STATE=self.state)
         self.untouched(r, 'its home is not the one of this user')
 
+    def test_another_home_that_links_to_the_folder_of_the_machine(self):
+        for n, linked in enumerate(('.claude', '.claude/state', '.claude/state/account-switch')):
+            with self.subTest(linked):
+                other = os.path.join(self.tmp, f'other{n}')
+                os.makedirs(os.path.dirname(os.path.join(other, linked)))
+                os.symlink(os.path.join(self.home, linked), os.path.join(other, linked))
+                self.untouched(self.look(home=other), 'its home is not the one of this user')
+                with_locks = self.look(home=other, SUPERVISOR_LOCK_HOME=os.path.join(other, '.claude', 'supervisor'))
+                self.assertEqual(self.before, self.everything(), with_locks.stderr)
+
+    def test_the_same_home_by_another_name_is_still_the_machine(self):
+        other = os.path.join(self.tmp, 'by-another-name')
+        os.symlink(self.home, other)
+        r = self.look(home=other, SUPERVISOR_LOCK_HOME=os.path.join(other, '.claude', 'supervisor'))
+        self.assertEqual((0, ''), (r.returncode, r.stderr))
+        self.assertNotEqual(self.before, self.everything())
+
     def test_a_rehearsal_with_its_own_folder_writes_there(self):
         own = os.path.join(self.tmp, 'own')
         os.mkdir(own)

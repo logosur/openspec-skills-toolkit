@@ -134,7 +134,8 @@ def refusal(where=None):
     machine's, and what it concludes from them decides who is woken."""
     where = where or folder()
     home, account = os.path.expanduser("~"), _account_home()
-    base = next((h for h in (home, account) if _same(where, os.path.join(h, FOLDER))), None)
+    # The account's first: another home whose `.claude` is a link to the real one is the machine's folder by another name.
+    base = next((h for h in (account, home) if _same(where, os.path.join(h, FOLDER))), None)
     if base is None:
         return ""
     for name, usual, what in STORES:
