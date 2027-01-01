@@ -193,8 +193,9 @@ relay from the session where he typed it.
 ### Requirement: Remote Control comes back in every session that had it
 After an account switch every open session that had Remote Control before it, resumed or not and whatever its project, SHALL be
 listed by `account-switch remote-check` until it reads "on". A session with a process SHALL be given it with the app's own
-switch, which costs it no turn, without a quota per switch. One without a process SHALL be named as such: it gets it back with
-its next turn. A refusal (an open question, still connecting) SHALL be tried again. The switch SHALL NOT end while one is
+switch, which costs it no turn, without a quota per switch. One without a process cannot be given
+it: it gets it back when it next runs a turn, and until then `remote-check`, `status` and `audit` SHALL name it as still off, with
+that reason; no turn SHALL be run only for that beyond the short notices of the pass. A refusal (an open question, still connecting) SHALL be tried again. The switch SHALL NOT end while one is
 missing, for `remote.give_up_min` minutes; what is missing then SHALL reach the owner once, by name. Paused projects and
 retired helper sessions SHALL be left out, and every count SHALL say how many are out. Neither a claimant with nothing to send nor
 the age of the notices SHALL end the switch before. A notice already sent is not a Remote Control: that session SHALL stay
@@ -215,6 +216,11 @@ permissions that starts meanwhile, opened or resumed, SHALL be asked to do it.
 #### Scenario: The time is over
 - **WHEN** one is still missing after the limit
 - **THEN** he gets one notice with its name, and the switch can end
+
+#### Scenario: A session without a process
+- **GIVEN** an open session that had Remote Control and has no process after the switch
+- **WHEN** the audit runs
+- **THEN** it names it as still off, «sin proceso: lo recupera en su próximo turno», and stops naming it once it has run a turn
 
 #### Scenario: The first session dies with the errand
 - **WHEN** a second session in bypass permissions starts and one is still missing

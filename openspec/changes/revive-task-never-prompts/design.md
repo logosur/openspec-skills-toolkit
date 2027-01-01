@@ -206,6 +206,7 @@ stopped by a hook cannot be tested without the real app.
   - **Remote Control of the sessions of a supervision is restored by their supervisor**, without grace: after an
     account switch those sessions have no process, so they are lost (D3) and `RCOFF` names them at once, within the
     admission (D4).
-  - **Remote Control of sessions outside any supervision is restored by nobody after an account switch.** It is a
-    known limit: the task could only do it with `set_remote_control`, which opens an approval dialog in a scheduled
-    session, so it never worked without his click. The developer switches it on from the app when he returns.
+  - **Remote Control of sessions outside any supervision is not restored by the task**, which could only do it with
+    `set_remote_control`: that opens an approval dialog in a scheduled session, so it never worked without his click. It was
+    a known limit of this change; `account-switch-wakes` lifted it: the first session in bypass permissions that starts
+    after the switch gives it back to every session that `account-switch remote-check` still lists.

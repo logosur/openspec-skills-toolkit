@@ -190,6 +190,25 @@ class RemoteBackTests(base.AccountSwitchTest):
         self.mod._APP_LINES.clear()
         self.mod.audit_notify(event, [self.mod.audit_remote(event, self.mod.app_log_since(event['at'] - 600))])
 
+    def test_one_without_a_process_is_reported_as_still_off_until_it_runs_a_turn(self):
+        self.scene(('a', 'b'), remote_had=['local_a', 'local_b'])
+        self.live = {'local_a'}
+        self.on('a')
+        def report():
+            self.mod._APP_LINES.clear()
+            event = self.saved_event()
+            return self.mod.audit_remote(event, self.mod.app_log_since(event['at'] - 600))
+        for age, status in ((60, 'unknown'), (2 * 3600, 'difference')):     # being given back; then his to know
+            self.mod.save(self.mod.EVENT, dict(self.saved_event(), at=time.time() - age, claimed_at=time.time()))
+            check = report()
+            self.assertEqual(status, check['status'])
+            self.assertIn('local_b', check['details'][0])
+            self.assertIn('sin proceso: lo recupera en su próximo turno', check['details'][0])
+            self.assertIn('1 de 2', '\n'.join(check['details']))
+        self.live.add('local_b')      # its next turn starts its process, and the app links it
+        self.on('b', ago=5)
+        self.assertEqual('ok', report()['status'])
+
     def test_paused_projects_and_retired_helpers_are_out_and_said_so(self):
         self.scene(('a', 'b', 'c'))
         self.record('b', title='b', cwd='/work/paused', lastActivityAt=(time.time() - 1800) * 1000)
