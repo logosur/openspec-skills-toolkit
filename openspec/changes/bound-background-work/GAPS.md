@@ -366,7 +366,8 @@ Taken by the author of the second code, with the specification as the source. No
 
 ## To do after the answer of the owner
 
-The contracts of D14 are in front of him as they are, so what would change them is not in this change:
+The contracts of D14 are approved as they are. What changes them goes in the next release, with the new wording of `SV-REVIEW-OWNER-LIMIT`, which needs his
+approval again:
 
 | What | The text that it needs |
 |---|---|
