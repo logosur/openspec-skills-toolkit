@@ -146,11 +146,11 @@ at most 2 times per `(job, renewal)`, while there is none. A paused holder owes 
 - **WHEN** `slot-decision --decision yield` names a job launched without `--resumable`
 - **THEN** it exits 2 and records nothing
 
-### Requirement: Fairness never changes arrival order or memory admission
-No mechanism of this capability SHALL move a waiting ticket ahead of an older one, change a job's weight, or admit a job
-that the memory and settle rules of `heavy-job` would not admit. A yielded job SHALL take a new ticket at the tail of its
-pool's queue and SHALL be admitted only by the normal rules. Priority SHALL remain only the developer's order through
-`heavy-job priority` or `--priority-order`.
+### Requirement: Fairness bends arrival order only within stated bounds and never memory admission
+No mechanism SHALL move a waiting ticket ahead of an older one, change a job's weight, or admit a job the memory, settle
+and pressure rules would not admit, except the bounded pass-by, kept turn and demotion of `heavy-job-queue-fairness`.
+A yielded job SHALL take a new ticket at the tail of its pool's queue and SHALL be admitted only by the normal rules.
+Priority SHALL remain only the developer's order (`heavy-job priority`, `--priority-order`), never passed.
 
 #### Scenario: The yielded job goes to the tail
 - **GIVEN** jobs W1 (queued 09:20) and W2 (queued 10:00) waiting, and a resumable holder that yields at 14:00
@@ -162,6 +162,17 @@ pool's queue and SHALL be admitted only by the normal rules. Priority SHALL rema
   job runs
 - **WHEN** it probes the slots
 - **THEN** it is not admitted and keeps waiting
+
+#### Scenario: A passing job still needs its own admission
+- **GIVEN** a weight-1 ticket that waited 30 min behind a weight-2 head that cannot start, one free slot, another job
+  running and MemAvailable below the weight-1 threshold
+- **WHEN** the weight-1 ticket polls
+- **THEN** it is not admitted and keeps waiting with reason `memory`
+
+#### Scenario: Within the defaults arrival order holds
+- **GIVEN** the default configuration and waiters that have all waited less than `pass_after_min`
+- **WHEN** they start
+- **THEN** they start in arrival order, as before this change
 
 ### Requirement: Resumable detached jobs are asked to yield only when the owner turns it on
 `heavy-job run --detach --resumable` SHALL give the job `HEAVY_JOB_YIELD_FILE`; `--resumable` without `--detach` SHALL
