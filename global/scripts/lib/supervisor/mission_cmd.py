@@ -98,6 +98,39 @@ def _store_brief(key, mission_id, text):
     return path
 
 
+def _paths(given, project, rec=None):
+    """The paths a mission will change, as the repository names them."""
+    roots = [os.path.realpath(one) for one in ((rec or {}).get('worktree'), project['checkout']) if one]
+    out = []
+    for one in given:
+        path = os.path.normpath(one.strip())
+        if os.path.isabs(path):
+            real = os.path.realpath(path)
+            root = next((top for top in roots if real == top or real.startswith(top + os.sep)), None)
+            path = os.path.relpath(real, root) if root else real
+        out.append(path)
+    return list(dict.fromkeys(out))
+
+
+def _shared(mine, theirs):
+    """The narrower of two paths when one holds the other, else None."""
+    if mine == theirs or theirs == '.' or mine.startswith(theirs + '/'):
+        return mine
+    return theirs if mine == '.' or theirs.startswith(mine + '/') else None
+
+
+def _tell_shared(key, paths, but=None):
+    """H48: name every open mission that changes one of these too."""
+    for rec in missions.all(key):
+        if rec['state'] != missions.OPEN or rec['id'] == but:
+            continue
+        both = dict.fromkeys(filter(None, (_shared(a, b) for a in paths for b in rec.get('paths') or [])))
+        if both:
+            print(f'SHARES {", ".join(both)} with {rec["id"]} ({util.clip(str(rec.get("goal")), 80)}): agree who goes first')
+    for one in missions.damaged(key):
+        print(f'NOT KNOWN whether {one} changes any of these: its record cannot be read')
+
+
 def _default_finish(project):
     deploys = settings.DEPLOY_PREAUTHORISED and project['name'] not in settings.EXCLUDED_PROJECTS
     return [part for part in FEATURE_FINISH if part != 'deployment' or deploys]
@@ -113,6 +146,10 @@ def cmd_open(args):
     place, brief = _workplace(args), _brief(args)
     owner = args.owner or next((rec['id'] for rec in (missions.for_session(key, one) for one in _caller_ids())
                                 if rec and rec['state'] == missions.OPEN), missions.ROOT)
+    paths = _paths(args.paths or (), project, place)
+    if paths:
+        _tell_shared(key, paths)
+        place['paths'] = paths
     made = missions.open_(key, goal=args.goal, source={'kind': kind_of_source, 'ref': ref}, finish=finish, kind=kind,
                           owner=owner, slug=args.slug, scope=args.scope)
     place['repo'] = project['checkout']
@@ -278,11 +315,14 @@ def _step_replace(key, rec):
 
 
 def cmd_step(args):
-    _, key = _project(args)
+    project, key = _project(args)
     rec = _open_one(key, args.id)
     place, brief = _workplace(args), _brief(args)
+    if args.paths:
+        place['paths'] = _paths(args.paths, project, dict(rec, **place))
+        _tell_shared(key, place['paths'], but=rec['id'])
     if not args.what and not place and brief is None:
-        _fail(missions.EXIT_USAGE, 'say the step: order, replace, or --worktree, --branch and --brief')
+        _fail(missions.EXIT_USAGE, 'say the step: order, replace, or --worktree, --branch, --paths and --brief')
     if place or brief is not None:
         if brief is not None:
             place['brief'] = _store_brief(key, rec['id'], brief)
@@ -734,6 +774,7 @@ def register(sub):
     def workplace(one):
         one.add_argument('--worktree', metavar='PATH', help='the worktree where it is done')
         one.add_argument('--branch', metavar='NAME', help='its branch')
+        one.add_argument('--paths', nargs='+', metavar='PATH', help='the files and folders it will change')
         one.add_argument('--brief', metavar='FILE', help='the brief of its carrier; a copy is kept with the record')
 
     p = add('open', cmd_open, mission=False, text='record a piece of work')

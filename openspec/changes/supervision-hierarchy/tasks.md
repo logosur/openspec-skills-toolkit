@@ -36,6 +36,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [x] 2.4 `mission park` and `close` of an order of his: his words as typed, a queued hard limit, or an hour; `mission_progress.park_due` (H46)
 - [ ] 2.5 The watcher tells `park_due` and `ORDER <id> idle` after `order_idle_min`, and the next message to him names what was set aside (H46)
 - [x] 2.6 `order_rows.py` and `mission orders`, `order-add`, `order-accept`: rows in his words, state from disk, no self-acceptance (H47)
+- [x] 2.7 `--paths` in `open` and `step`: the open missions that share one are named (H48)
 
 ## 3. The root does not execute — today
 - [ ] 3.1 `shell_writes`: says «could not read» instead of dropping the command, and reads the commands of a shell script; its present tests unchanged (H37, H43)

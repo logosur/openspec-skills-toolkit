@@ -42,11 +42,14 @@ class CommandBase(Base):
         self.assertEqual(got or 0, code, f'{argv}\n{out.getvalue()}{err.getvalue()}')
         return out.getvalue() + err.getvalue()
 
-    def open(self, *extra, slug='export-invoices', code=0, source='order:message 1'):
+    def open(self, *extra, slug='export-invoices', code=0, source='order:message 1', raw=False):
         argv = ['open', '--goal', 'export the invoices', '--source', source, '--dir', self.repo]
         argv += ['--slug', slug] if slug else []
         text = self.run_(*argv, *extra, code=code)
-        return missions.get(self.key, text.split()[1]) if not code else text
+        if code or raw:
+            return text
+        made = next(line for line in text.splitlines() if line.startswith('OPENED'))
+        return missions.get(self.key, made.split()[1])
 
     def carried_feature(self):
         """A feature mission with its worktree, branch and a session that carries it."""
@@ -440,6 +443,35 @@ class SetAsideTest(CommandBase):
         self.said('Drop the export of the invoices.')
         self.park(made, '--his-words', 'Drop the export of the invoices', verb='close')
         self.assertEqual(self.get(made)['state'], 'closed')
+
+
+class PathsTest(CommandBase):
+    """H48: a mission records what it will change and names the open ones that change the same."""
+
+    def test_an_open_mission_that_shares_a_path_is_named_first(self):
+        first = self.open('--paths', 'src/a.py', './docs/')
+        self.assertEqual(first['paths'], ['src/a.py', 'docs'])
+        for given, shared in ((os.path.join(self.repo, 'src', 'a.py'), 'src/a.py'), ('docs/x.md', 'docs/x.md'), ('.', 'src/a.py, docs')):
+            with self.subTest(given):
+                text = self.open('--paths', given, '--finish', 'commit', slug=None, code=0, raw=True)
+                self.assertLess(text.index(f'SHARES {shared} with {first["id"]}'), text.index('OPENED'))
+        text = self.open('--paths', 'src/b.py', 'doc', '--finish', 'commit', slug=None, raw=True)
+        self.assertNotIn(f'with {first["id"]}', text)               # a name that only begins alike shares nothing
+
+    def test_only_open_missions_count_and_what_cannot_be_read_is_said(self):
+        first = self.open('--paths', 'a.py', source='backlog:row 1')
+        self.run_('park', first['id'], '--why', 'later', '--dir', self.repo)
+        self.assertNotIn('SHARES', self.open('--paths', 'a.py', '--finish', 'commit', slug=None, raw=True))
+        other = self.open('--finish', 'commit', slug=None)
+        self.write(os.path.dirname(missions.path_of(self.key, first['id'])), 'm-bad00000.json', '{')
+        self.assertIn('NOT KNOWN', self.run_('step', other['id'], '--paths', 'c.py', '--dir', self.repo))
+
+    def test_the_paths_said_later_are_checked_too(self):
+        first = self.open('--paths', 'a.py')
+        second = self.open(slug='other')
+        self.assertIn(f'SHARES a.py with {first["id"]}', self.run_('step', second['id'], '--paths', 'a.py', '--dir',
+                                                                  self.repo))
+        self.assertEqual(self.get(second)['paths'], ['a.py'])
 
 
 class AuditTest(CommandBase):

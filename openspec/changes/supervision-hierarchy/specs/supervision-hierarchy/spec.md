@@ -775,3 +775,12 @@ cannot be read it SHALL be `not known`. Only an agent that did not write the wor
 #### Scenario: The author accepts its own work
 - **WHEN** the session that wrote the code marks the row as accepted
 - **THEN** it is refused
+
+### Requirement: H48 Two missions that change the same are told
+`mission open` SHALL record the paths it will change and SHALL name any open mission that shares one. Paths said later,
+with `mission step`, SHALL be checked the same way.
+
+#### Scenario: The same file
+- **GIVEN** a mission on `a.py`
+- **WHEN** another names `a.py`
+- **THEN** the first is named before it opens
