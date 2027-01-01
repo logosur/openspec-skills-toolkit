@@ -2,7 +2,9 @@
 
 Synthetic machine only, with a clock the tests move: they look "now", and then some minutes later.
 """
+import contextlib
 import importlib
+import io
 import json
 import os
 import sys
@@ -119,15 +121,20 @@ class LadderTest(FindingsBase):
         rec = self.idle(self.carried('session', 'local_q', host=None))
         self.transcript('local_q', ago_s=30)
         self.assertEqual(self.of(rec), [f'MISSION {rec["id"]} due:order'])
-        with mock.patch.object(watch, '_costly', return_value=True):
+        with self.assertRaises(missions.MissionError):
+            watch.mission_cmd._step_replace(self.key, self.get(rec))
+        with mock.patch.object(watch, 'costly', return_value=True):
             self.assertEqual(self.of(rec), [f'MISSION {rec["id"]} due:replace'])
+            with contextlib.redirect_stdout(io.StringIO()):
+                watch.mission_cmd._step_replace(self.key, self.get(rec))       # the command takes what the finding says
+        self.assertIsNone(self.get(rec)['carrier'])
 
     def test_one_that_waits_for_the_approval_of_its_resume_is_expensive(self):
         ledger = watch._resume()[0]
         with mock.patch.object(ledger, 'pending', return_value={'local_q': {}}):
-            self.assertTrue(watch._costly('local_q', self.now))
+            self.assertTrue(watch.costly('local_q', self.now))
         with mock.patch.object(ledger, 'pending', return_value={}):
-            self.assertFalse(watch._costly('local_q', self.now))
+            self.assertFalse(watch.costly('local_q', self.now))
 
     def test_the_developer_is_writing_there(self):
         rec = self.idle(self.carried('session', 'cli-a', host=None))

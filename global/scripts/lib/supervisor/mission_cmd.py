@@ -371,11 +371,18 @@ def _step_order(key, args, rec):
     print(f'ORDERED {rec["id"]} until {order["until"]}')
 
 
+def _dear(rec):
+    """True when its carrier is a session that only the developer's approval wakes: it gets no order (H20)."""
+    from . import mission_watch     # lazily: it imports this module
+    one = missions.carrier_of(rec) or {}
+    return one.get('kind') == 'session' and mission_watch.costly(one['id'], time.time())
+
+
 def _step_replace(key, rec):
     rec = carriers.promote(key, _noted_progress(key, rec)[0])
     if missions.carrier_of(rec) or missions.pending_of(rec):
         until = util.parse_ts(rec['order'].get('until'))
-        if not carriers.gone(rec) and not (until and until <= time.time()):
+        if not (until and until <= time.time()) and not carriers.gone(rec) and not _dear(rec):
             _fail(missions.EXIT_REFUSED, f'its carrier is at work and the hour of its order is not over (until '
                                          f'{rec["order"]["until"]})' if until else
                   'its carrier is at work and has had no order: `mission step <id> order` comes first')

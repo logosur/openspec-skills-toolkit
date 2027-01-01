@@ -192,7 +192,7 @@ def _due(key, rec, now):
     expired = bool(end) and end <= now and progressed < (util.parse_ts(wait.get('until')) or 0) <= now
     if not expired and now - max(progressed, launched or 0, end or 0) < allowed:
         return None
-    if not one or session and found.alive is not True and _costly(session, now):
+    if not one or session and found.alive is not True and costly(session, now):
         return replace
     return 'due:order', (rec['progress'].get('print'), rec['progress'].get('at'), one.get('id'))
 
@@ -245,7 +245,7 @@ def _resume():
     return resume_ledger, resume_cost, resume_calibration
 
 
-def _costly(local, now):
+def costly(local, now):
     """True when waking this session needs the developer's approval, or already waits for it. Read only: nothing is asked
     for (H20)."""
     try:
@@ -650,12 +650,29 @@ def stop_block(owner, local, now=None):
 
 def ended(owner, local):
     """True when the supervisor of a scope has finished its own mission: it may rest (H17)."""
-    if not owner.get('subproject') or not settings.hierarchy_on(owner.get('checkout')):
-        return False
-    ids = set(census.session_aliases(local))
-    mine = [rec for rec in missions.all(lock_mod.base_key_of(owner))
+    return bool(owner.get('subproject') and settings.hierarchy_on(owner.get('checkout'))
+                and _over(lock_mod.base_key_of(owner), local))
+
+
+def _over(key, session):
+    """True when every mission this session carries, one at least, is done or closed."""
+    ids = set(census.session_aliases(session))
+    mine = [rec for rec in missions.all(key)
             if (rec.get('carrier') or {}).get('kind') == 'session' and rec['carrier'].get('id') in ids]
     return bool(mine) and all(rec['state'] in (missions.DONE, missions.CLOSED) for rec in mine)
+
+
+def at_rest(session, cwd=None, owner=None):
+    """True when nothing automatic may wake this session: its work is over (H17). `owner`, the lock it holds, or `cwd` say of
+    which project. The root is never at rest. Never raises: what cannot be read wakes as before."""
+    try:
+        if owner:
+            return ended(owner, session)
+        project = projects.resolve(cwd)
+        return settings.hierarchy_on(project['checkout']) and _over(project.get('base_key', project['key']), session)
+    except (Exception, SystemExit):     # pylint: disable=broad-except
+        _log(f'whether {session} ended is not known')
+        return False
 
 
 def release_text(owner, local):
