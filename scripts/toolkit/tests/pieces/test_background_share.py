@@ -497,6 +497,18 @@ class RecordTest(ShareBase):
 
 
 class CertainTest(ShareBase):
+    def test_r16_8_an_end_nobody_saw(self):
+        def scenario(w):
+            lost = w.command('lost', NEW).run()
+            w.say('cli-a', 'espero')
+            w.run(40, lambda m: lost.end() if m == 5 else None)
+            return both(w, 'orden lost'), [w.case_exit('lost', '--exit', 'not-needed', '--reason', reason, by='cli-sup')[0]
+                                           for reason in ('ya no hace falta', 'la captura de facturas se retiró del menú ayer')]
+        told, closed = self.replay(scenario)
+        self.assertEqual((told, closed), simulate(self, scenario))
+        self.assertTrue(told[0] and told[1], told)
+        self.assertEqual(closed, [2, 0])
+
     def test_r16_8_ends_without_a_result(self):
         def scenario(w):
             lost = w.command('lost', NEW).run()

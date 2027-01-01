@@ -3,6 +3,7 @@ its detached jobs and its cloud runs. And what each record says about how a help
 import contextlib
 import glob
 import json
+import math
 import os
 import re
 import time
@@ -14,6 +15,10 @@ TASK_FILE = re.compile(r'/tasks/([\w-]+)\.output$')
 TAIL_BYTES = 4 << 20
 STILL_S = 50                    # a closing text may be followed by a call of the same answer
 SAW_END_S = 15 * 60             # a wait for a job that finished longer ago than this waits for nothing
+QUEUED_S = 3600                 # the calls of one answer run one after another: how long the last may wait for its turn
+START_S = 2                     # the start of a process, as the machine tells it, and the time of its call differ by less
+WRITTEN_S = 60                  # the call that launched a command is written by then, or is in no thread
+MOVED = re.compile(r'^Command [^\n]*background[^\n]*\bID: (\w+)', re.M)
 HEALS = re.compile(r'limit|overload|connect|timeout|server|unavailable|internal|unknown|5\d\d|429', re.I)
 _TAILS = {}
 
@@ -178,11 +183,27 @@ def given(mine, path, now):
                     mine.update(start=at, done=False)
 
 
-def helpers(session, cwd, now, known, alive_since, notices):
-    """(tasks, {id: (how it ended, when)}, path of the transcript of the session). `known` is the table of the helpers
-    seen before: a record that is lost leaves a task and not a hole."""
+def follow(state, paths):
+    """The app takes the records of a session, `paths`, to another folder when the session goes to another worktree. A helper is
+    its id: whatever was kept under the place where its record was goes to where it is today. One that is nowhere stays as it was."""
+    today, here = {os.path.basename(p): p for p in paths}, set(paths)
+
+    def place_of(path):
+        return path if path in here else today.get(os.path.basename(path or ''), path)
+    known = state['helpers']
+    for path in [p for p in known if place_of(p) != p]:
+        old, new = known.pop(path), place_of(path)
+        known[new] = {**old, **known.get(new, {})}
+    tasks = list((state.get('tasks') or {}).values())
+    state.setdefault('origins', {})
+    for one in tasks + [c for c in [*state['origins'].values(), *(t.get('call') for t in tasks)] if isinstance(c, dict)]:
+        one.update({key: place_of(one[key]) for key in ('path', 'parent') if one.get(key)})
+
+
+def helpers(paths, cwd, now, known, alive_since, notices):
+    """(tasks, {id: (how it ended, when)}). `known` is the table of the helpers seen before: a record that is lost leaves a task
+    and not a hole."""
     found, ended = [], {}
-    main, paths = records_of(session, cwd)
     for path in dict.fromkeys(paths + list(known)):
         agent = re.sub(r'^agent-', '', os.path.basename(path)[:-len('.jsonl')])
         mine, broken = known.get(path), ''
@@ -217,7 +238,7 @@ def helpers(session, cwd, now, known, alive_since, notices):
         found.append({'id': agent, 'type': 'agent', 'title': mine['title'], 'cwd': cwd, 'command': '', 'start': mine['start'],
                       'commands': [], 'path': path, 'output': '', 'parent': '', 'broken': broken, 'order': mine['order'],
                       'born': mine.get('born')})
-    return found, ended, main
+    return found, ended
 
 
 # ---------------------------------------------------------------- commands
@@ -230,44 +251,113 @@ def stdout_of(snap, pid):
     return path if path.startswith('/') and not path.startswith('/dev/') else ''
 
 
-def in_turn(path, command, since):
-    """True unless the call that launched `command` in this thread asked to run it in the background."""
+def turns(path, since):
+    """(record, time) of what was asked and answered in a thread after a moment, the newest first. Only the two kinds of line
+    that are the conversation: the CLI also writes copies of them and marks of its own, and another day it may add more."""
+    window, read = human_turns.Horizon(since), 0
     for line in human_turns.readable(path):
-        ts = transcripts._line_ts(line)
-        if ts is not None and ts < since:
-            break
-        if b'"tool_use"' not in line:
+        read += len(line)
+        verdict = window.reads(line, transcripts._line_ts(line))
+        if verdict == 'stop' or read > stalls.LAUNCH_MAX_BYTES:
+            return
+        if verdict == 'skip' or b'"assistant"' not in line and b'"tool_result"' not in line:
             continue
         try:
-            items = transcripts.content_items(json.loads(line))
+            record = json.loads(line)
         except ValueError:
             continue
-        for item in items:
+        if isinstance(record, dict) and record.get('type') in ('assistant', 'user') and not record.get('isCompactSummary'):
+            yield record, util.parse_ts(record.get('timestamp'))
+
+
+def calls_of(path, name, command, start, back):
+    """([call], whether the task `name` was launched by one that is not among them): the calls of this thread that may have launched a
+    process begun at `start`. Each one is {path, id, ask, at, answer, name, end}: the task that its result names, and when that result
+    was written. What names the task launched it, whatever the clock says; what names another, or was refused, did not. One that
+    had its result before that moment launched another, and one asked much earlier waited for the calls before it."""
+    results, found, named = {}, [], False
+    for record, at in turns(path, start - back):
+        for item in transcripts.content_items(record):
             args = item.get('input') if isinstance(item.get('input'), dict) else {}
-            if str(args.get('command', '')).strip() == command.strip():
-                return not args.get('run_in_background')
-    return True
+            if item.get('type') == 'tool_result':
+                names = MOVED.findall(said(item))
+                named = named or name in names
+                results.setdefault(item.get('tool_use_id'), (at, names, bool(item.get('is_error'))))
+            elif item.get('type') == 'tool_use' and str(args.get('command', '')).strip() == command.strip() and at is not None:
+                ended, names, failed = results.get(item.get('id'), (None, [], False))
+                ask = bool(args.get('run_in_background')) or item.get('name') != 'Bash'
+                call = {'path': path, 'id': item.get('id') or '', 'at': at, 'ask': ask, 'end': ended,
+                        'answer': record['message'].get('id'), 'name': name if name in names else ''}
+                if call['name']:
+                    return [call], False
+                if not (ask and (failed or names and ':' not in name)) and start - back <= at <= start + START_S \
+                        and (ended is None or ended >= start - START_S):
+                    found.append(call)
+    later = [c for c in found if c['ask'] or c['end'] is None or c['end'] >= start + START_S]
+    return later or found, named                # without the one that left its turn to this one
 
 
-def origin_of(command, start, main, paths, cache, mark):
-    """'' for a command of the thread of the session, or the path of the helper that launched it."""
-    if mark not in cache:
-        wanted, unread = {command.strip()}, False
-        cache[mark] = ''
-        for path in [main] + sorted(paths, key=util.file_mtime, reverse=True):
-            try:
-                if path:
-                    with open(path, 'rb'):
-                        pass
-                if path and stalls.launched(path, wanted, start - 60):
-                    cache[mark] = '' if path == main else path
-                    break
-            except OSError:
-                unread = True
-        else:
-            if unread:                          # it may be of the one that could not be read: asked again at the next look
-                return cache.pop(mark)
-    return cache[mark]
+def launchers(name, command, start, main, paths):
+    """(the calls that may have launched a command, whether a thread could not be read). Only one when its result names the task."""
+    unread, threads = False, []
+    for path in filter(None, [main] + sorted(paths, key=util.file_mtime, reverse=True)):
+        try:
+            with open(path, 'rb'):
+                threads.append(path)
+        except OSError:
+            unread = True
+    for back in (60, QUEUED_S):
+        found, elsewhere = [], False
+        for path in threads:
+            if util.file_mtime(path) >= start - back:
+                mine, named = calls_of(path, name, command, start, back)
+                if mine and mine[0]['name']:
+                    return mine, unread
+                found, elsewhere = found + mine, elsewhere or named
+        if found and not (elsewhere and back < QUEUED_S):
+            return found, unread
+    return [], unread
+
+
+def known_order(name, command, start, main, paths, cache, mark):
+    """The call that launched a live command, or {}. The CLI writes the call after it starts the command, and the name of the task
+    after that: until it is there, or while a thread cannot be read, each look asks again. Of several that it may be, those that
+    have their result launched another, a thread runs its own in turn, and the nearest thread is taken; its end is read anew."""
+    if isinstance(cache.get(mark), dict):
+        return cache[mark]
+    found, unread = launchers(name, command, start, main, paths)
+    first = {}
+    for call in sorted((c for c in found if c['name'] or c['ask'] or c['end'] is None), key=lambda c: c['at']):
+        first.setdefault(call['path'], call)
+    call = max(first.values(), key=lambda c: c['at'], default={})
+    cache.pop(mark, None)
+    if call.get('name') or not unread and time.time() - start >= WRITTEN_S:
+        cache[mark] = call
+    return call
+
+
+def answered(order):
+    """(the result of a call or None, its time, whether its thread went on without one that can be read)."""
+    went_on = False
+    for record, at in turns(order['path'], order['at']):
+        if record['type'] == 'assistant':
+            went_on = went_on or (record.get('message') or {}).get('id') != order['answer']
+        for item in transcripts.content_items(record):
+            if item.get('type') == 'tool_result' and item.get('tool_use_id') == order['id']:
+                return item, at, True
+    return None, None, went_on
+
+
+def said(item):
+    """The text of a result."""
+    content = item.get('content')
+    return content if isinstance(content, str) else ' '.join(str(c.get('text') or '') for c in content or [] if isinstance(c, dict))
+
+
+def moved(text, name):
+    """True when a result says that its command goes on in the background: by its name, as another result may print the same words
+    of another command. A command known by its process has no name."""
+    return any(':' in name or found == name for found in MOVED.findall(text))
 
 
 def process_id(snap, pid):
@@ -275,24 +365,50 @@ def process_id(snap, pid):
     return f'{pid}:{int(snap.procs[pid]["start"] - snap.boot)}'
 
 
-def command_task(snap, pid, command, cwd, parent=''):
+def task_name(snap, pid):
+    """The name of the task of a command: that of the file where its output goes."""
+    named = TASK_FILE.search(stdout_of(snap, pid))
+    return named.group(1) if named else process_id(snap, pid)
+
+
+def command_task(snap, pid, command, cwd, order=None, main=None):
     output = stdout_of(snap, pid)
-    named = TASK_FILE.search(output)
     start = snap.procs[pid]['start']
-    return {'id': named.group(1) if named else process_id(snap, pid), 'type': 'command',
+    return {'id': task_name(snap, pid), 'type': 'command',
             'title': stalls.head(command, 80), 'command': command, 'cwd': snap.cwd(pid) or cwd, 'start': start,
-            'commands': [(pid, command)], 'output': output, 'parent': parent}
+            'commands': [(pid, command)], 'output': output, 'call': order or {},
+            'parent': order['path'] if order and order['path'] != main else ''}
+
+
+def a_fork(snap, pid, command):
+    """True for the copy of itself that a shell makes for a pipe or a `$( )`: it has the same text and is the same order."""
+    return any(waits.bash_tool_command(snap.procs[p]['argv']) == command for p in snap.ancestors(pid) - {pid} if p in snap.procs)
+
+
+def since_boot(snap, pid):
+    """When a process began, counted from the start of the machine: what is done to the clock does not change it."""
+    return snap.procs[pid]['start'] - snap.boot if pid in snap.procs else None
+
+
+def alive(snap, rec):
+    """True while the process of a recorded command is there: the same number, begun at the same moment."""
+    proc = snap.procs.get(rec.get('pid'))
+    if not proc or not proc['argv']:
+        return False
+    if rec.get('since') is not None:
+        return abs(since_boot(snap, rec['pid']) - rec['since']) <= 1
+    return abs(proc['start'] - rec['start']) <= START_S
 
 
 def commands(session, cwd, snap, cli, main, paths, origins):
     """The commands below the process of a session, those that only wait for a job apart: (tasks, waits)."""
     out, waiting, marks = [], [], set()
     for pid, command in waits.commands_under(snap, cli):
-        if programs.only_watcher(session, pid, snap):
+        if programs.only_watcher(session, pid, snap) or a_fork(snap, pid, command):
             continue
         start, mark = snap.procs[pid]['start'], process_id(snap, pid)
         marks.add(mark)
-        task = command_task(snap, pid, command, cwd, origin_of(command, start, main, paths, origins, mark))
+        task = command_task(snap, pid, command, cwd, known_order(task_name(snap, pid), command, start, main, paths, origins, mark), main)
         target = programs.waited_job(command)
         (waiting if target else out).append(dict(task, target=target))
     for mark in set(origins) - marks:
@@ -414,9 +530,12 @@ def tasks_of(session, cwd, now, machine, state):
     snap, cli = machine.snap, machine.cli_pids.get(session)
     out, ended, waiting, covered, main = [], {}, [], set(), None
     known = state.setdefault('helpers', {})
+    thread, paths = records_of(session, cwd)
+    follow(state, paths + [thread] * bool(thread))
     if cli is not None:
-        out, ended, main = helpers(session, cwd, now, known, snap.procs[cli]['start'], state.get('notices') or {})
-        mine, waiting = commands(session, cwd, snap, cli, main, list(known), state.setdefault('origins', {}))
+        main = thread
+        out, ended = helpers(paths, cwd, now, known, snap.procs[cli]['start'], state.get('notices') or {})
+        mine, waiting = commands(session, cwd, snap, cli, main, list(known), state['origins'])
         out += mine
         covered |= snap.subtree(cli)
     wanted = {t['target'][1] for t in waiting}
@@ -431,33 +550,6 @@ def tasks_of(session, cwd, now, machine, state):
         if task['target'][1] not in followed and waits_for_nothing(task['target'], cwd, snap, now):
             out.append(dict(task, nothing=True))
     return out + loose(session, cwd, snap, covered) + works, ended, main
-
-
-def call_end(path, command, since):
-    """(exit code, time, text) of the result of a command that a thread ran in its own turn, or None without one."""
-    results = {}
-    for line in human_turns.readable(path):
-        ts = transcripts._line_ts(line)
-        if ts is not None and ts < since:
-            break
-        if b'"tool_result"' not in line and b'"tool_use"' not in line:
-            continue
-        try:
-            items = transcripts.content_items(json.loads(line))
-        except ValueError:
-            continue
-        for item in items:
-            if item.get('type') == 'tool_result':
-                results.setdefault(item.get('tool_use_id'), (item, ts))
-            elif item.get('type') == 'tool_use' and str((item.get('input') or {}).get('command', '')).strip() == command.strip():
-                item, ts = results.get(item.get('id'), (None, None))
-                seen = stalls.result_of(item) if item else None
-                if not seen or seen['background'] or seen['refused']:
-                    return None
-                content = item.get('content')
-                text = content if isinstance(content, str) else ' '.join(str(c.get('text') or '') for c in content or [])
-                return (seen['code'] or 1 if seen['error'] else 0), ts, text
-    return None
 
 
 # ---------------------------------------------------------------- the queues

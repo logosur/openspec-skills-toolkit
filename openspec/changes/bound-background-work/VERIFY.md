@@ -20,10 +20,10 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R0b | R0.3 | passed |
 | R0c | R0.5, R0.6 | passed |
 | R0d | R0.7, R0.8, R0.10, R0.11 | passed |
-| R0e | R0.2, R0.9, R0.12 | passed |
+| R0e | R0.2, R0.9, R0.12 to R0.15 | passed; the last three in `test_background_moved_folder` |
 | R1 | R1.2, R1.3 | passed |
 | R1b | R1.1, R1.5 | passed |
-| R1c | R1.6, R1.8, R1.9 | passed |
+| R1c | R1.6, R1.8, R1.9, R1.14, R1.15, R1.16, R1.17 | passed; the last four in `test_background_written_ends`, and R1.17 also in `test_refute_written_ends` |
 | R1d | R1.7, R1.10, R1.11, R1.13 | passed |
 | R1e | R1.12 | passed |
 | R2 | R2.6, R2.7 | passed |
@@ -359,3 +359,26 @@ text (R0b), below a `timeout` or an `env` of its own in the cases with a limit o
 The new cases were run against the library without the change. The helper that finished and got another piece was told at 360 and not at 660; the one that its own
 command or helper wakes for ever was told to nobody in 24 hours; the three damaged records gave 660 and not 400; and the watcher with its limit in front was told to its
 session, its supervisor and the owner. The case of work that only names a watcher passes in both.
+
+The ends nobody saw (R1c, GAPS W-77). Each row that the first afternoon had recorded as `lost` was read again with the library of this change, on the real
+threads cut at the minute of the notice, and with it every other command of that day:
+
+| What was recorded | Commands | What is read now |
+|---|---|---|
+| an end nobody saw | 29 | 24 have their end in their thread: 19 a result, 5 an order of stopping them |
+| | | 5 cannot be told from a thread, and are told by the processes: 3 were alive as watchers, 2 were the copy of a shell |
+| a result, or an end that said nothing | 191 | the same, but for 3 that an order of stopping ended, which are cut; 6 have no answer in the replay, because their thread was written in the same second as the record or the replay took another order for theirs |
+
+None of the 29 was real. Of the 13 tests, 10 fail with the library as it was, one of them in the other direction: a command that printed a lot, was moved to the
+background and died was taken for a good end. The other three are of ends that were told and still are.
+
+Another agent then attacked that reading and found four faults: an end taken from an equal order, in three forms, and a live process told as ended when the clock
+went back. Ends are now matched by the name of the task (R1.17). Replayed again on the same day, longer by then: of 36 ends recorded as unseen, 31 have their end in
+their thread and the same 5 are told by the processes; of 312 others, 7 have no answer in the replay, for the same two reasons. Of the 8 tests of R1.17 and of the
+clock, 5 fail with the library as it was before this correction; the other three are cases that the attack had asked for and that already held.
+
+A session that goes to another folder (R0e, GAPS W-82). The seven tests of `test_background_moved_folder` fail with the library as it was, and six of them compare the
+same scenario without a change, with one, and with two and back. The state of a real session, copied after it had changed of folder, had 141 records of 73 helpers, and
+68 helpers that had ended told as live, all past their review. Looked at again twice with this library: none of the 68 as live, 73 records, no notice, no new case, and no
+end recorded of any of them. With the library as it was, the same two looks leave the 68. Joined with the ends nobody saw, the call kept for each command follows its
+thread too, that of the session included; its test fails without it.

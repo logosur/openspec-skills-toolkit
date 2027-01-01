@@ -2,12 +2,13 @@
 import contextlib
 import hashlib
 import io
+import json
 import os
 import re
 import shlex
 import statistics
 
-from .. import human_turns, projects, settings, stalls, transcripts, waits
+from .. import human_turns, projects, settings, stalls, transcripts, util, waits
 
 KEPT = 10                       # ends and durations kept for each goal
 DURATIONS_S = 30 * 86400
@@ -149,7 +150,8 @@ def take_over(table, goal, rec, program, clock):
     same work, runs the same program, or also waits by the clock. Each minute goes once."""
     for name, found in list(table.items()):
         last, soft = found.get('last') or {}, [c for c in found.get('cuts', []) if c.get('soft')]
-        if not soft or last.get('session') != rec['session'] or last.get('parent', '') != rec.get('parent', ''):
+        if not soft or last.get('session') != rec['session'] \
+                or os.path.basename(last.get('parent', '')) != os.path.basename(rec.get('parent', '')):     # its folder may change
             continue
         since = rec['start'] - max(c['end'] for c in soft)
         near = -SAME_MOMENT_S <= since <= settings.TASK_REVIEW_MIN * 60
@@ -164,21 +166,32 @@ def take_over(table, goal, rec, program, clock):
             found.update(cuts=[c for c in found['cuts'] if not c.get('soft')], clock={}, shadow={})
 
 
-def notice(paths, task_id):
-    """(exit code, status, time) of the notice the CLI wrote when a background task ended, or None."""
-    wanted = f'<task-id>{task_id}</task-id>'.encode()
+def notice(paths, task_id, call=''):
+    """(exit code, status, time) of what the CLI wrote when a background task ended, or None: its notice, by the name of the task
+    or of the call that launched it, or the answer to the order of stopping it, which comes without a notice. One that names another task is not its own."""
+    wanted = [f'<task-id>{task_id}</task-id>'.encode()] + ([f'<tool-use-id>{call}</tool-use-id>'.encode()] if call else [])
+    halted = f'Successfully stopped task: {task_id} '
+    answer = re.compile(r'\{"message":\s*"' + re.escape(halted))
     for path in filter(os.path.isfile, paths):
         read = 0
         for line in human_turns.readable(path):
             read += len(line)
             if read > NOTICE_BYTES:
                 break
-            if wanted in line:
+            if any(w in line for w in wanted) and transcripts._line_ts(line) is not None \
+                    and (wanted[0] in line or ':' in task_id or b'<task-id>' not in line):     # a copy has no time
                 code, status = re.search(rb'exit code (\d+)', line), re.search(rb'<status>(\w+)</status>', line)
                 how = status[1].decode() if status else ''
                 if re.search(rb'(?:stopped|killed|cancell?ed) by (?:the )?user', line):
                     how = 'owner'
                 return int(code[1]) if code else None, how, transcripts._line_ts(line)
+            if halted.encode() in line and b'"tool_result"' in line:
+                with contextlib.suppress(ValueError):
+                    record = json.loads(line)
+                    texts = [i.get('content') for i in transcripts.content_items(record)]
+                    texts = [t[0].get('text') if isinstance(t, list) and t and isinstance(t[0], dict) else t for t in texts]
+                    if any(isinstance(t, str) and answer.match(t) for t in texts):
+                        return None, 'stopped', util.parse_ts(record.get('timestamp'))
     return None
 
 

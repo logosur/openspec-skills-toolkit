@@ -165,10 +165,14 @@ def iter_lines_reverse(path, chunk=1 << 20):
             yield carry
 
 
+REQUEST_COPY = b'{"type":"api-request-blob"'      # the CLI writes what it sends beside the conversation: earlier messages again
+
+
 def readable(path, chunk=1 << 20):
-    """The same lines, and none of a file that cannot be read: one record never ends the look at all the others."""
+    """The same lines without the copies that the CLI keeps of what it sent, and none of a file that cannot be read: one record
+    never ends the look at all the others."""
     try:
-        yield from iter_lines_reverse(path, chunk)
+        yield from (line for line in iter_lines_reverse(path, chunk) if not line.startswith(REQUEST_COPY))
     except OSError:
         return
 
