@@ -1,0 +1,321 @@
+## ADDED Requirements
+
+### Requirement: One notice per slot on screen
+The service SHALL keep at most one notice that asks for a decision and at most one passing notice on the desktop, whatever the number of open matters, and SHALL withdraw its previous notice of a slot before another one of that slot appears.
+
+#### Scenario: Forty matters
+- **GIVEN** a present developer and an empty desktop
+- **WHEN** 40 decisions with different keys are posted within 10 seconds
+- **THEN** after the grouping wait there is one notice, its title gives 40, it lists 4 and says "and 36 more"
+
+#### Scenario: A new matter joins the one on screen
+- **GIVEN** a decision notice on screen
+- **WHEN** another decision is posted
+- **THEN** after the grouping wait there is still one notice, and it lists both
+
+#### Scenario: Another one within the interval
+- **GIVEN** a decision notice that appeared one minute ago
+- **WHEN** a normal matter is posted
+- **THEN** it is in the notice after the grouping wait without a banner, and one banner comes when the interval ends
+
+#### Scenario: Decisions and news at once
+- **WHEN** 3 decisions and 5 informative matters are open
+- **THEN** the desktop has received one notice of each slot
+
+### Requirement: Nothing obsolete is shown
+A matter that was resolved, whose life ended or whose check answers that it no longer holds SHALL NOT be shown, and SHALL leave the notice on screen without a new banner. A check that fails in any other way SHALL keep the matter.
+
+#### Scenario: Resolved while on screen
+- **GIVEN** a notice with two matters
+- **WHEN** one is resolved
+- **THEN** within 2 seconds the notice lists the other one only, and no banner appears
+
+#### Scenario: The last one is resolved
+- **WHEN** the only matter on screen is resolved
+- **THEN** the notice is withdrawn within 2 seconds
+
+#### Scenario: Its time passed
+- **GIVEN** a matter valid until a given time and an absent developer
+- **WHEN** the developer returns after that time
+- **THEN** it is not shown
+
+#### Scenario: The check says it is over
+- **GIVEN** a decision whose check exits 1
+- **WHEN** it is about to be shown
+- **THEN** it is closed as resolved and nothing is sent to the desktop
+
+#### Scenario: News held behind an urgent banner
+- **GIVEN** a passing notice that the desktop has not displayed yet
+- **WHEN** the life of its matters ends
+- **THEN** the service withdraws it
+
+#### Scenario: The check cannot answer
+- **WHEN** the check exits 3, is missing or takes more than 10 seconds
+- **THEN** the matter is kept and shown
+
+### Requirement: Absence holds notices
+While the developer is absent the service SHALL make nothing appear: it only withdraws or quietly rewrites what is there. On return it SHALL drop what no longer holds and show the rest as one notice per slot.
+
+#### Scenario: A night
+- **GIVEN** an absent developer, 60 postings of 12 matters, 9 of them resolved before the return
+- **WHEN** there is input again
+- **THEN** one decision notice appears with 3 matters, and none was sent before
+
+#### Scenario: All solved
+- **WHEN** every matter was resolved or expired before the return
+- **THEN** nothing is sent
+
+#### Scenario: Presence cannot be read
+- **WHEN** the desktop offers no presence interface
+- **THEN** the developer counts as present
+
+### Requirement: Repetitions are one matter
+Posting an open key again SHALL update it without a new appearance, unless its state changes, its severity rises or it becomes a decision. A different text, count or time SHALL NOT bring it back.
+
+#### Scenario: A timer that repeats
+- **GIVEN** a seen decision
+- **WHEN** it is posted 20 times with other figures in its text
+- **THEN** nothing is sent and its count is 21
+
+#### Scenario: It gets worse
+- **GIVEN** a seen decision with state `quiet`
+- **WHEN** it is posted with state `limit`
+- **THEN** it appears again
+
+#### Scenario: The life of an informative matter
+- **WHEN** an informative matter of 600 seconds is posted again at second 500
+- **THEN** it still ends at second 600
+
+#### Scenario: Comes and goes
+- **GIVEN** a seen decision resolved 5 minutes ago
+- **WHEN** it is posted again
+- **THEN** it is open and seen
+
+### Requirement: Closing means seen
+A notice closed by the developer SHALL mark its matters as seen: they stay open, do not come out on their own and are counted when a matter not seen appears. Closing SHALL NOT record any answer. A notice that expires, is withdrawn by the service or is lost with the desktop SHALL NOT count as seen.
+
+#### Scenario: Closed and quiet
+- **WHEN** the developer closes a notice with 2 matters and nothing changes
+- **THEN** nothing is sent during the following 24 hours
+
+#### Scenario: Counted with the next one
+- **WHEN** a third matter is posted after that
+- **THEN** one notice shows it and says that there are 2 earlier ones
+
+#### Scenario: The desktop restarts
+- **WHEN** the owner of the notification service changes while a notice is open
+- **THEN** its matters are not seen, old identifiers are forgotten and one notice is sent to the new owner
+
+#### Scenario: The service restarts
+- **GIVEN** a decision notice on screen
+- **WHEN** the service restarts and the notice is pressed
+- **THEN** the one on screen is a new notice, the earlier one was closed, and the press opens the explanation
+
+### Requirement: A decision says where its answer goes
+A matter SHALL be a decision only when its sender names a waiting batch of resumes, or what was
+tried before concluding that only a person can do it. Any other SHALL be stored as informative. The service SHALL NOT
+record answers by itself, and a decision tied to a batch SHALL end when the batch is closed, wherever it was answered.
+
+#### Scenario: A question already answered elsewhere
+- **GIVEN** a decision of a batch of resumes
+- **WHEN** the batch is answered in another session
+- **THEN** the decision is closed the next time it would be shown, and within the recheck time if it is on screen
+
+#### Scenario: Something a task will solve
+- **GIVEN** a stopped supervision that the revival task is going to wake
+- **WHEN** the watchdog posts it
+- **THEN** it is informative, and it becomes a decision only when the revival is exhausted
+
+### Requirement: Only what needs a decision insists
+An informative matter SHALL be shown at most once, in a transient notice that never stays until attended, and only within its life. A matter with a decision pending SHALL have no end of its own unless its sender declares one.
+
+#### Scenario: News while present
+- **WHEN** 3 informative matters are posted within the grouping wait
+- **THEN** one transient notice lists them and the service sends nothing else about them
+
+#### Scenario: Same news an hour later
+- **WHEN** the same informative key and state is posted again after one hour
+- **THEN** it is stored and not shown
+
+#### Scenario: News that got old
+- **WHEN** the developer returns 11 minutes after an informative matter with the default life
+- **THEN** it is not shown and `notice list --all` has it
+
+### Requirement: Pressing opens an explanation to decide on
+Pressing a decision notice SHALL open one session in the desktop app that already contains an explanation of every open matter of the notice, with numbered options and their consequences. It SHALL answer on screen at once, run one preparation at a time, and fall back to a filled draft when the session cannot be prepared or opened within its limits.
+
+#### Scenario: A press
+- **WHEN** the notice is pressed
+- **THEN** "Preparing the explanation…" replaces it within 1 second, one session identifier is prepared and that one is opened
+
+#### Scenario: Several signals of one press
+- **WHEN** the desktop emits the same press 5 times
+- **THEN** one session is prepared
+
+#### Scenario: Already solved
+- **WHEN** every matter stops holding between the notice and the press
+- **THEN** it says that it is already solved and no model is called
+
+#### Scenario: No usage left in the account
+- **WHEN** the preparation exits with an error or passes its limit
+- **THEN** a draft is opened with the facts and the options readable in it
+
+#### Scenario: Nothing can be opened
+- **WHEN** neither the session nor the draft can be opened
+- **THEN** the notice comes back saying so and its matters are not seen
+
+#### Scenario: Pressed again without changes
+- **GIVEN** a session prepared for the same matters with the same states
+- **WHEN** the notice or `notice open` is used again
+- **THEN** that session is opened and no model is called
+
+#### Scenario: Pressing the notice that could not be opened
+- **WHEN** the notice that says so is pressed
+- **THEN** it is tried again, and the press is not taken as a close
+
+#### Scenario: A matter with its own action
+- **GIVEN** a sign-in matter with an action
+- **WHEN** its button is pressed
+- **THEN** its command runs and no explanation is prepared; pressing the body explains, as in any other
+
+#### Scenario: The service restarts after a press
+- **GIVEN** an app that was closed and that the press started
+- **WHEN** the service restarts
+- **THEN** the app goes on
+
+### Requirement: The temporary session has an owner and an end
+The service SHALL record each session it opened with its matters and its time, and SHALL consider it finished when those
+matters are resolved or 24 hours after opening it. `notice sessions --finished` SHALL list the finished ones that are not
+archived, for the task of the app that archives. The session SHALL NOT count as work of a project nor be resumed by an
+account change or by the revival task.
+
+#### Scenario: Its matters are resolved
+- **WHEN** the last matter of a session is resolved
+- **THEN** the session is listed as finished until `notice sessions --archived` names it
+
+#### Scenario: Forgotten
+- **WHEN** 24 hours pass with its matters open
+- **THEN** it is listed as finished, and pressing the notice prepares another one
+
+#### Scenario: An account change
+- **WHEN** the account changes with a temporary session open
+- **THEN** it is not among the sessions to resume
+
+### Requirement: The explanation handles text as data
+The preparation SHALL run without tools, settings, hooks or project files, in a folder outside any repository, and without the variables of a parent session. Matter texts SHALL travel inside a block declared as data, where they cannot close it. An option SHALL be applied only after the developer chooses it, with `notice choose`, which runs the stored command and nothing taken from the texts. A command SHALL be stored only if script and subcommand are in the configured list.
+
+#### Scenario: Text with orders
+- **WHEN** a matter text contains the end mark of the block followed by instructions
+- **THEN** the mark is neutralised and the text stays inside the block
+
+#### Scenario: A command that is not in the list
+- **WHEN** a matter is posted with a check, an action or an option whose script is allowed with another subcommand
+- **THEN** it is stored without that command, which is never run
+
+#### Scenario: A restricted routine
+- **WHEN** `routines notify` receives a check, an action or an option
+- **THEN** it exits 2 and stores nothing
+
+#### Scenario: Choosing too late
+- **WHEN** `notice choose` is used on a resolved matter
+- **THEN** it exits 3 and runs nothing
+
+### Requirement: No notice is lost and none needs the service
+`notice post` SHALL exit 0 only once the matter is stored or delivered. Without a live service that processes, a decision SHALL reach the desktop directly in a single replaced notice whose text gives the command that opens the explanation. A piece that notifies SHALL NOT fail or wait more than 5 seconds because of a notice.
+
+#### Scenario: Service stopped
+- **WHEN** 5 decisions are posted with the service stopped
+- **THEN** the desktop receives them replacing the same notice; when the service starts it closes it and shows what is still open
+
+#### Scenario: Service alive but stuck
+- **GIVEN** a service that holds its lock and has left a matter unprocessed for more than 20 seconds
+- **WHEN** a decision is posted
+- **THEN** it is delivered directly, and that notice is closed when the service processes again
+
+#### Scenario: Module not installed
+- **WHEN** a piece notifies in an installation without the module
+- **THEN** it does so as before this change
+
+#### Scenario: Damaged store
+- **WHEN** a matter file cannot be read
+- **THEN** it is set aside, the others are served and `notice doctor` says so
+
+### Requirement: Event driven
+The service SHALL wake only for a change in the store, a desktop signal, its next deadline or the systemd watchdog, and SHALL call a model only after a press.
+
+#### Scenario: Ten quiet minutes
+- **WHEN** nothing happens for 10 minutes with matters open and seen
+- **THEN** the service has neither woken for its own reasons nor written the store
+
+### Requirement: Inhibition, silence and order
+Matters held by another open one or silenced by configuration SHALL be listed and not shown. The notice SHALL order by severity and then by age, and an urgent matter SHALL NOT wait more than 5 seconds for others.
+
+#### Scenario: Account without usage
+- **GIVEN** the matter of an account without usage is open
+- **WHEN** 6 supervisions stop
+- **THEN** only the first one is shown, and the others come out if they still hold when it ends
+
+#### Scenario: Urgent goes first
+- **WHEN** an urgent matter arrives after 5 normal ones
+- **THEN** it is the first line and the notice stays until attended
+
+### Requirement: Every sender goes through it
+Every piece of the toolkit that notifies SHALL do it through the client with a stable key, a declared kind and a resolution that can happen or a life. A test SHALL fail when a file outside the allowed list starts `notify-send`. `routines notify TITLE TEXT` SHALL keep working.
+
+#### Scenario: A new direct call
+- **WHEN** a script of `global/` starts `notify-send` by itself
+- **THEN** the repository test names the file and fails
+
+#### Scenario: A supervision recovers
+- **GIVEN** the notice of a stopped supervision
+- **WHEN** the watchdog sees it healthy
+- **THEN** its matter is resolved in that pass
+
+#### Scenario: A supervision that ends stopped
+- **WHEN** its lock is released or its project paused
+- **THEN** its check answers that it no longer holds
+
+#### Scenario: A stop that gets worse
+- **GIVEN** an informative stop already notified
+- **WHEN** the revival is exhausted
+- **THEN** the watchdog posts it again as a decision
+
+#### Scenario: A batch of resumes is answered
+- **WHEN** the batch closes, wherever it was answered
+- **THEN** its matter is resolved
+
+#### Scenario: A routine works again
+- **WHEN** a failed routine ends well
+- **THEN** its matter is resolved
+
+#### Scenario: Three failures in a row
+- **GIVEN** a routine whose failure was notified two hours ago
+- **WHEN** it fails for the third time in a row
+- **THEN** its matter becomes a decision at that moment
+
+#### Scenario: A routine that will not run again
+- **WHEN** a failed routine is disabled or removed
+- **THEN** its matter is resolved
+
+### Requirement: Outside scripts can be covered
+The stand-in for `notify-send` SHALL turn a plain call into a matter and SHALL run the real program, never itself, for a call that waits, asks for an identifier, replaces or has actions.
+
+#### Scenario: A plain critical call
+- **WHEN** a script calls it with `-u critical`, a title and a text
+- **THEN** there is a decision with the key of its application and title and a life of one day
+
+#### Scenario: A call with a button
+- **WHEN** it is called with `-A`
+- **THEN** the real program receives the same arguments and its output and exit code are returned
+
+### Requirement: The state can be inspected
+`notice list` SHALL show the open matters with the reason why each one is or is not on screen, `--all` the recent ended ones, and `notice doctor` SHALL exit 1 naming what does not work. `notice replay FILE` SHALL tell how many notices a recorded log would have produced, without sending any.
+
+#### Scenario: Why is it not shown
+- **WHEN** a matter is held, silenced, seen or waiting for the return
+- **THEN** its line says which one
+
+#### Scenario: Replaying a log
+- **GIVEN** a log of 1,000 notices of 4 repeating families
+- **WHEN** it is replayed
+- **THEN** it prints the exact number of banners that the configured times give for that log, and sends nothing
