@@ -34,7 +34,8 @@ UNDONE = {'due:order': 'no ordenó avanzar en', 'due:replace': 'no cambió a qui
           'rest': 'no atendió lo que quedó de', 'stalled': 'no movió', 'waiting': 'no quitó la espera de',
           'approval': 'no te preguntó lo que frena', 'queue': 'no despejó la cola de trabajos',
           'pace': 'no recortó el gasto de la ventana de uso', 'idle': 'no movió tu pedido',
-          'aside': 'no retomó tu pedido apartado'}
+          'aside': 'no retomó tu pedido apartado',
+          'waited': 'no movió lo que solo espera en', 'closed': 'no reabrió', 'parked': 'no retomó lo aparcado de'}
 
 # `subject` is what the finding is about, `facts` what makes it another one to tell
 Finding = namedtuple('Finding', 'kind subject facts text')
@@ -108,7 +109,7 @@ def findings(key, now=None, clocks=True):
             out += _of_mission(key, rec, now, asleep)
         except Exception:       # pylint: disable=broad-except  # one record never silences the rest
             _log(rec.get('id'))
-    out += _twice(records, asleep)
+    out += _twice(records, asleep) + _loops(records, asleep)
     if bad:
         names = ', '.join(sorted(bad))
         out.append(Finding('NOMISSION', 'records', tuple(sorted(bad)), f'NOMISSION records {names}'))
@@ -132,8 +133,11 @@ def _of_mission(key, rec, now, asleep):
     state, mission_id = rec.get('state'), rec['id']
     carrier = missions.carrier_of(rec) or {}
     ids = census.session_aliases(carrier['id']) if carrier.get('kind') == 'session' else []
-    if state == missions.PARKED or _is_asleep(asleep, rec.get('scope'), ids):
+    if _is_asleep(asleep, rec.get('scope'), ids):
         return []
+    if state == missions.PARKED:      # an order of his is told with the orders
+        why = (rec.get('source') or {}).get('kind') != 'order' and mission_progress.parked_over(rec, now)
+        return [Finding('MISSION', f'{mission_id} parked', (why,), f'MISSION {mission_id} parked past its time: {why}')] if why else []
     if state == missions.OPEN:
         found, waited = _due(key, rec, now), _waited(key, mission_id)
         out = []
@@ -149,7 +153,7 @@ def _of_mission(key, rec, now, asleep):
                         f'MISSION {mission_id} closed without proof or reason: `mission reopen` it')]
     out = []
     if state == missions.DONE:
-        out.append(Finding('MISSION', mission_id, ('done',), f'MISSION {mission_id} done'))
+        out.append(Finding('MISSION', mission_id, ('done',), ' '.join([f'MISSION {mission_id} done', mission_cmd._said_discarded(rec).lstrip('; ')]).strip()))
     rest = rec.get('remaining')
     if not isinstance(rest, dict) or state not in (missions.DONE, missions.CLOSED):
         return out
@@ -185,6 +189,23 @@ def _twice(records, asleep):
         if rec.get('state') == missions.OPEN and one.get('kind') == 'session' and not _skipped(rec, asleep):
             held.setdefault(one['id'], []).append(rec['id'])
     return [_nomission('twice', f'{session} {", ".join(sorted(ids))}') for session, ids in held.items() if len(ids) > 1]
+
+
+def _loops(records, asleep):
+    """Open missions that wait for each other, directly or through others."""
+    waits = {}
+    for rec in records:
+        wait = rec.get('wait') or {}
+        if rec.get('state') == missions.OPEN and wait.get('kind') == 'mission' and not _skipped(rec, asleep):
+            waits[rec['id']] = wait.get('id')
+    loops = set()
+    for one in waits:
+        path = [one]
+        while waits.get(path[-1]) in waits and waits[path[-1]] not in path:
+            path.append(waits[path[-1]])
+        if waits.get(path[-1]) == one:
+            loops.add(tuple(sorted(path)))
+    return [_nomission('loop', ', '.join(loop)) for loop in sorted(loops)]
 
 
 def _due(key, rec, now):

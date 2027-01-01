@@ -1,5 +1,5 @@
-"""What a mission changed on disk (supervision-hierarchy, H6, H13). It writes one thing: the tip of a branch with work of its
-own, kept in the record each time it is read, because the flow deletes a branch right after its merge.
+"""What a mission changed on disk (supervision-hierarchy, H6, H13). It writes one thing: the tips a branch with work of its
+own has had, kept in the record each time it is read, because the flow deletes a branch right after its merge.
 
   fingerprint(mission)    one line that moves only with progress: a commit of its own on its branch, a ticked task, a step of
                           the flow, a proof that stopped being pending, a result it named
@@ -25,11 +25,12 @@ CHANGES = work_steps.CHANGES
 WAIT_MAX_S = 24 * 3600         # the longest a wait holds a deadline, whatever the record says
 CLOCK_SLACK_S = 300             # a clock this far behind the start of a wait cannot be trusted to end it
 NEWER_SLACK_S = 60
+LATER_TRIES = 100     # later commits of main tried, in one look, for what the final one no longer holds as it was
 WAIT_KINDS = ('cloud', 'job', 'mission', 'third', 'ask')
 RUN_OVER = ('done', 'mismatch', 'expired', 'local')
 EDITS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
 
-_OWN = re.compile(r'(commit|cherry-pick|revert|am)\b')      # reflog entries that are work of the branch itself
+_REVERTS = re.compile(r'This reverts commit ([0-9a-f]{40})')
 _ARCHIVED = re.compile(r'(\d{4}-\d{2}-\d{2})-')
 _STATE_COLUMNS = ('state', 'status', 'estado', 'result', 'resultado', 'verdict', 'veredicto', 'proved')
 _NOT_PROVED = re.compile(r'(pending|pendiente|fail|todo\b|tbd\b|blocked|not (yet|proved|run|verified)|unproved|sin probar'
@@ -75,11 +76,6 @@ def _repo(mission):
     if path and not os.path.isdir(path):
         raise Unreadable('the repository is not there')
     return path
-
-
-def _since(mission):
-    at = util.parse_ts(mission.get('opened'))
-    return (at - NEWER_SLACK_S) if at else time.time()
 
 
 def _of_this_mission(folder, archived, mission):
@@ -157,110 +153,43 @@ def _proofs(text):
     return proved, pending
 
 
-def _keep(mission, tip, own):
+def _keep(mission, tip, heads):
     try:
-        missions.update(mission['key'], mission['id'], lambda rec: rec['progress'].update(tip=tip, own=own))
+        missions.update(mission['key'], mission['id'], lambda rec: rec['progress'].update(tip=tip, own=heads))
     except Exception as exc:        # pylint: disable=broad-except  # what is not kept proves nothing later, no more
         _log(mission, exc)
 
 
-def _who(repo, commit):
-    """Author, date of writing and subject: what a rebase keeps of a commit."""
-    return _git(repo, 'show', '-s', '--format=%ae%x09%at%x09%s', commit, '--').strip()
+def _commits(repo, *args):
+    """[{sha, parents, title, body, files: {path: (old mode, mode, old blob, new blob)}}] of `git log`, newest first; a merge
+    is read against its first parent."""
+    out = _git(repo, 'log', '--raw', '--no-renames', '--no-abbrev', '--diff-merges=first-parent',
+               '--format=%x01%H%x02%P%x02%s%x02%B%x03', *args, '--')
+    found = []
+    for chunk in out.split('\x01')[1:]:
+        head, _, raw = chunk.partition('\x03')
+        sha, parents, title, body = head.split('\x02', 3)
+        files = {}
+        for line in raw.splitlines():
+            if line.startswith(':'):
+                fields, _, path = line.partition('\t')
+                files[path] = tuple(fields[1:].split()[:4])
+        found.append({'sha': sha, 'parents': parents.split(), 'title': title, 'body': body, 'files': files})
+    return found
 
 
-def _reflog_work(repo, rows):
-    """(the commits the branch made itself, newest first; those an amend or a rebase wrote again)."""
-    work, replaced = [], set()
-    for number, (sha, _at, said) in enumerate(rows):
-        former = rows[number + 1][0] if number + 1 < len(rows) else None
-        if _OWN.match(said):
-            work.append(sha)
-            if said.startswith('commit (amend)') and former:
-                replaced.add(former)
-        elif said.startswith(('rebase', 'pull --rebase')) and '(finish)' in said and former:
-            onto = said.split()[-1]
-            new = {_who(repo, one): one for one in _git(repo, 'rev-list', f'{onto}..{sha}', '--').split()}
-            for one in _git(repo, 'rev-list', f'{onto}..{former}', '--').split():
-                again = new.get(_who(repo, one))
-                if again and again != one:
-                    replaced.add(one)
-                    work.append(again)
-    return [one for one in dict.fromkeys(work) if one not in replaced], replaced
+def _changes(repo, old, new):
+    """{path: (mode, blob)} of what `new` changes from `old`."""
+    found = {}
+    for line in _git(repo, 'diff-tree', '-r', '--no-commit-id', '--no-renames', '--no-abbrev', old, new, '--').splitlines():
+        fields, _, path = line.partition('\t')
+        _was, mode, _blob, blob = fields[1:].split()[:4]
+        found[path] = (mode, blob)
+    return found
 
 
-def _branch_work(mission):
-    """(tip, [(commit, time)] of its own work, newest first) of the branch of a mission. (None, []) when it names none,
-    ('', []) when it is not there; the list is None when git keeps no record of what was done on it. A commit of its own
-    stays in the list, and in the record, until an amend or a rebase writes it again: moving the branch away from it does
-    not make it disappear."""
-    name, repo = mission.get('branch'), _repo(mission)
-    if not name or not repo:
-        return None, []
-    kept = [one for one in (mission.get('progress') or {}).get('own') or [] if isinstance(one, str)]
-    ref = f'refs/heads/{name}'
-    tip = _git(repo, 'rev-parse', '--verify', '-q', ref + '^{commit}', ok=(0, 1)).strip()
-    rows = []
-    if tip:
-        rows = [line.split('\t', 2)
-                for line in _git(repo, 'log', '-g', '--format=%H%x09%ct%x09%gs', ref, '--').splitlines()]
-        rows = [row for row in rows if len(row) == 3]
-        if not rows and not kept:
-            return tip, None
-    own, replaced = _reflog_work(repo, rows)
-    own += [one for one in kept if one not in own and one not in replaced]
-    if tip and own:
-        _keep(mission, tip, own)
-    return tip, [(one, int(_git(repo, 'show', '-s', '--format=%ct', one, '--').strip())) for one in own]
-
-
-def _product(repo, commits):
-    """What these commits, newest first, leave changed: {path: its content after the last one that touched it}. A commit
-    that changes no file, and one undone by another of them, leave nothing."""
-    first, last = {}, {}
-    for commit in reversed(commits):
-        for line in _git(repo, 'diff-tree', '-r', '--root', '--no-commit-id', '--no-renames', '--full-index',
-                         commit, '--').splitlines():
-            fields, _, path = line.partition('\t')
-            _old_mode, mode, old, new = fields.split()[:4]
-            first.setdefault(path, old)
-            last[path] = (new, mode)
-    return {path: after for path, after in last.items() if after[0] != first[path]}
-
-
-def _is_ancestor(repo, commit, of):
-    return work_steps.git(repo, 'merge-base', '--is-ancestor', commit, of) is not None
-
-
-def _adds_nothing(repo, ref, commit):
-    """Merging the commit into `ref` would change nothing: its content is there, by whatever road it came."""
-    merged = work_steps.git(repo, 'merge-tree', '--write-tree', ref, commit)         # None on a conflict
-    return bool(merged) and merged.split()[0] == _git(repo, 'rev-parse', f'{ref}^{{tree}}').strip()
-
-
-def _holds(repo, ref, commit):
-    """Whether the content of a commit is in `ref`: by ancestry, or as a patch equal to it (a squash), today or at a
-    commit of `ref` since they parted, when it was rewritten afterwards."""
-    if _is_ancestor(repo, commit, ref) or _adds_nothing(repo, ref, commit):
-        return True
-    paths = list(_product(repo, [commit]))
-    base = _git(repo, 'merge-base', ref, commit, ok=(0, 1)).strip()
-    if not paths or not base:
-        return False
-    later = _git(repo, 'rev-list', '--max-count=50', f'{base}..{ref}', '--', *paths).split()
-    return any(_adds_nothing(repo, one, commit) for one in later)
-
-
-def _left_out(repo, own, refs):
-    """The newest commit of its own with a change whose content is in none of `refs`, else None."""
-    left = list(own)
-    while left:
-        commit = left.pop(0)
-        if any(_holds(repo, ref, commit) for ref in refs):
-            left = [one for one in left if not _is_ancestor(repo, one, commit)]
-        elif _product(repo, [commit]):
-            return commit
-    return None
+def _states(commit):
+    return {(path, mode, new) for path, (_was, mode, _old, new) in commit['files'].items()}
 
 
 def _main_refs(repo, branch):
@@ -273,22 +202,184 @@ def _main_refs(repo, branch):
     return have
 
 
-def _integrated(repo, own, branch):
-    """(whether there is a main branch to look at, the commit of its own that is not in it)."""
-    refs = _main_refs(repo, branch)
-    return bool(refs), _left_out(repo, own, refs) if refs else None
+def main_at_open(repo, branch):
+    """The commits of the main branches now: what `open` keeps, so that only what comes after them is own work."""
+    try:
+        return [_git(repo, 'rev-parse', '--verify', ref + '^{commit}').strip() for ref in _main_refs(repo, branch)]
+    except Unreadable:
+        return []
 
 
-def _published(repo, own, branch):
-    """(whether there is one to look at, the commit not in it) for the main branch of the remote; with no remote, publishing
-    is the local main branch."""
-    if not _git(repo, 'remote').strip():
-        return _integrated(repo, own, branch)
-    refs = [ref for ref in work_steps.INTEGRATION if ref.startswith('refs/remotes/')]
-    have = _git(repo, 'for-each-ref', '--format=%(refname)', *refs).split()
-    if not have:
-        raise Unreadable('not known: the remote has no main branch to look at')
-    return True, _left_out(repo, own, have)
+def files_at_open(mission):
+    """{name: content hash, None when it is not there} of the named results, as `open` finds them."""
+    out = {}
+    for part in mission.get('finish') or []:
+        if part.startswith(missions.FILE_PART):
+            name = part[len(missions.FILE_PART):]
+            path = _result(mission, name)[0]
+            out[name] = path and _content(path)
+    return out
+
+
+class _Work:
+    """What the branch of a mission holds of its own. `end` is its final state ('' when nothing of it was ever read), `own`
+    the commits it has or had since the mission was opened that the main branch had not reached then, and `product` what
+    its final state changes."""
+
+    def __init__(self, mission):
+        self.branch, self.repo = mission.get('branch'), _repo(mission)
+        self.named = bool(self.branch and self.repo)
+        self.end, self.tip, self.own, self.product, self.base = '', '', [], {}, []
+        self.mains, self.tries = {}, LATER_TRIES
+        if not self.named:
+            return
+        progress, ref = mission.get('progress') or {}, f'refs/heads/{self.branch}'
+        self.tip = _git(self.repo, 'rev-parse', '--verify', '-q', ref + '^{commit}', ok=(0, 1)).strip()
+        had = _git(self.repo, 'log', '-g', '--format=%H', ref, '--').split() if self.tip else []
+        given = mission.get('given')
+        heads = [one for one in dict.fromkeys([self.tip, *had, *(progress.get('own') or []), progress.get('tip'), given])
+                 if isinstance(one, str) and one]
+        # a record with no main kept (not made by `open`) counts from where the branch was made
+        self.base = mission.get('base') or had[-1:]
+        self.end = self.tip or given or progress.get('tip') or ''
+        if not heads or not self.end:
+            return
+        self.own = _commits(self.repo, '--topo-order', *heads, '--not', *self.base)
+        synced = self._synced()
+        if self.tip or not given:
+            start = _git(self.repo, 'merge-base', self.end, *self.base, *synced, ok=(0, 1)).strip() if self.base else ''
+        else:
+            start = f'{given}^'
+        changed = _changes(self.repo, start or self.end, self.end)
+        if self.base:       # what main already held when it was opened is not its work
+            new = _changes(self.repo, self.base[0], self.end)
+            changed = {path: state for path, state in changed.items() if path in new}
+        self.product = changed
+        shas = {one['sha'] for one in self.own}
+        if shas:
+            _keep(mission, self.end, [one for one in heads if one in shas])
+
+    def _synced(self):
+        """The commits of the main branch that a merge brought into the branch: they are taken out of its own."""
+        merges = [one for one in self.own if len(one['parents']) > 1]
+        if not merges or not self.base:
+            return []
+        line = {one['sha'] for ref in self.refs() for one in self.main(ref)}
+        tips = [parent for one in merges for parent in one['parents'][1:] if parent in line]
+        if tips:
+            theirs = set(_git(self.repo, 'rev-list', *tips, '--not', *self.base).split())
+            brought = {one['sha'] for one in merges if set(one['parents'][1:]) & set(tips)}
+            self.own = [one for one in self.own if one['sha'] not in theirs | brought]
+        return tips
+
+    def refs(self):
+        """The main branches to look at: those of the remote once the local branch is gone."""
+        if not self.tip and _git(self.repo, 'remote').strip():
+            refs = [ref for ref in work_steps.INTEGRATION if ref.startswith('refs/remotes/')]
+            have = _git(self.repo, 'for-each-ref', '--format=%(refname)', *refs).split()
+            if not have:
+                raise Unreadable('not known: the remote has no main branch to look at')
+            return have
+        return _main_refs(self.repo, self.branch)
+
+    def main(self, ref):
+        """What `ref` took since the mission was opened, along its own line."""
+        if ref not in self.mains:
+            self.mains[ref] = _commits(self.repo, '--first-parent', ref, '--not', *self.base)
+        return self.mains[ref]
+
+    def look(self, ref):
+        """(the own commits whose content is not in `ref`, whether anything of it reached `ref`)."""
+        main = self.main(ref)
+        had = {state for one in main for state in _states(one)}
+        changed = {path for one in main for path in one['files']}
+        blobs = {blob for _path, _mode, blob in had if blob.strip('0')}
+        reached = bool(set(self.product) & changed or {blob for _mode, blob in self.product.values()} & blobs)
+        absent = set(_git(self.repo, 'rev-list', self.end, *[one['sha'] for one in self.own], '--not', *self.base, ref,
+                          '--').split())
+
+        def holds(sha, states):
+            paths = {path for path, _mode, _blob in states}
+            if states and states <= had:
+                return True
+            if not paths & changed:
+                return False
+            if _adds_nothing(self.repo, ref, sha):
+                return True
+            later = [one['sha'] for one in main if paths & set(one['files'])][:min(50, self.tries)]
+            self.tries -= len(later)
+            return any(_adds_nothing(self.repo, one, sha) for one in later)
+
+        final = {(path, mode, blob) for path, (mode, blob) in self.product.items()}
+        covered = set()
+        if final and (self.end not in absent or holds(self.end, final)):
+            # every commit its final state stands on is a draft of what the main branch has
+            parents, left = {one['sha']: one['parents'] for one in self.own}, [self.end]
+            while left:
+                sha = left.pop()
+                if sha in parents and sha not in covered:
+                    covered.add(sha)
+                    left += parents[sha]
+        out = [one for one in self.own if one['files'] and one['sha'] in absent and one['sha'] not in covered
+               and not holds(one['sha'], _states(one))]
+        return out, reached
+
+    def reverted(self, ref):
+        """The commit of `ref` that takes the work out on purpose, by its text or by the exact inverse patch, else None."""
+        own = {one['sha'] for one in self.own}
+        final = {(path, mode, blob) for path, (mode, blob) in self.product.items()}
+
+        def arrival(one):
+            return one['sha'] in own or bool(set(one['parents'][1:]) & own) or bool(_states(one) & final)
+
+        def inverse(undo, done):
+            return set(undo['files']) == set(done['files']) and all(
+                undo['files'][path] == (mode, was, new, old) for path, (was, mode, old, new) in done['files'].items())
+
+        before, taken = [], None
+        for one in reversed(self.main(ref)):
+            if one['sha'] not in own:
+                named = set(_REVERTS.findall(one['body']))
+                if named & own or any(arrival(done) and set(done['files']) & set(self.product)
+                                      and (done['sha'] in named or inverse(one, done)) for done in before):
+                    taken = one
+                elif taken and (_states(one) & final or set(one['parents'][1:]) & own):
+                    taken = None            # brought back since
+            before.append(one)
+        return taken and taken['sha']
+
+
+def _adds_nothing(repo, ref, commit):
+    """Merging the commit into `ref` would change nothing: its content is there, by whatever road it came."""
+    merged = work_steps.git(repo, 'merge-tree', '--write-tree', ref, commit)         # None on a conflict
+    return bool(merged) and merged.split()[0] == _git(repo, 'rev-parse', f'{ref}^{{tree}}').strip()
+
+
+def _looked(work):
+    """(there is a main branch, own commits not in it, reached, reverted by), in the main branch that holds most of it."""
+    best = None
+    for ref in work.refs():
+        left, reached = work.look(ref)
+        found = (True, left, reached, work.reverted(ref))
+        if best is None or (bool(found[3]), len(left), not reached) < (bool(best[3]), len(best[1]), not best[2]):
+            best = found
+    return best or (False, [], False, None)
+
+
+def _discarded(mission):
+    return {one[0] for one in (mission.get('discarded') or {}).get('commits') or []}
+
+
+def _titles(commits):
+    return _some([f'{one["sha"][:12]} {util.clip(one["title"], 50)}' for one in commits])
+
+
+def left_out(mission):
+    """[[sha, title]] of the own commits of a mission that are not in the main branch: what `done --discarded` accepts."""
+    work = _Work(mission)
+    if not work.product:
+        return []
+    return [[one['sha'], one['title']] for one in _looked(work)[1]]
 
 
 def _unsaved(mission):
@@ -308,31 +399,30 @@ def _result(mission, name):
     return None, None
 
 
+def _content(path):
+    try:
+        with open(path, 'rb') as fh:
+            return hashlib.sha256(fh.read(work_steps.MAX_BYTES)).hexdigest() + f':{os.fstat(fh.fileno()).st_size}'
+    except OSError as exc:
+        raise Unreadable(f'{os.path.basename(path)}: {exc.strerror}') from None
+
+
 def _file(mission, name):
-    """None when the named result is there, says something and is of this mission; else what is wrong."""
-    path, top = _result(mission, name)
+    """None when the named result is there, says something and is not what it was at `open`; else what is wrong."""
+    path = _result(mission, name)[0]
     if path is None:
         return 'it is not there'
-    try:
-        found = os.stat(path)
-    except OSError as exc:
-        raise Unreadable(f'{name}: {exc.strerror}') from None
-    if not found.st_size:
+    now = _content(path)
+    if now.endswith(':0'):
         return 'it is empty'
-    changed = found.st_mtime
-    if top and not _git(top, 'status', '--porcelain', '--ignored', '--', path).strip():
-        # a checkout writes old files again: a tracked one is as new as its last commit
-        changed = int(_git(top, 'log', '-1', '--format=%ct', '--', path).strip() or 0)
-    return None if changed >= _since(mission) else 'it was there before the mission'
+    return 'it is what it was when the mission was opened' if (mission.get('files') or {}).get(name) == now else None
 
 
 # --------------------------------------------------------------------------------------------------------- fingerprint
 
 def _print(mission):
-    tip, work = _branch_work(mission)
-    changed = _product(_repo(mission), [one for one, _at in work]) if work else {}
-    commit = hashlib.sha1(repr(sorted(changed.items())).encode()).hexdigest()[:12] if changed else \
-        tip[:12] if tip and work is None else '-'
+    work = _Work(mission)
+    commit = hashlib.sha1(repr(sorted(work.product.items())).encode()).hexdigest()[:12] if work.product else '-'
     folder = _change(mission)
     ticked, steps, proved = 0, [], 0
     if folder:
@@ -346,10 +436,9 @@ def _print(mission):
 
 
 def code_of(mission):
-    """The newest commit of its own of a mission whose commits leave something changed, else None. Raises Unreadable."""
-    _tip, work = _branch_work(mission)
-    own = [one for one, _at in work or []]
-    return own[0] if own and _product(_repo(mission), own) else None
+    """The final state of the branch of a mission that has work of its own, else None. Raises Unreadable."""
+    work = _Work(mission)
+    return work.end if work.product else None
 
 
 def has_change(mission):
@@ -433,10 +522,11 @@ def _limit_over(named):
     return f'the question {named} that held it no longer waits for him'
 
 
-def park_due(mission, now=None):
-    """H46. His words hold it until he says otherwise; a hard limit while its question waits; anything else until its
-    hour. `park` is {at, why, by: words|limit|hour, words|limit|until, times}."""
-    if mission.get('state') != missions.PARKED or (mission.get('source') or {}).get('kind') != 'order':
+def parked_over(mission, now=None):
+    """Why nothing holds a parked mission any more, or None. `park` is {at, why, by: words|limit|hour,
+    words|limit|until, times}: his words hold it until he says otherwise, a hard limit while its question waits, anything
+    else until its hour."""
+    if mission.get('state') != missions.PARKED:
         return None
     park = mission.get('park')
     if not isinstance(park, dict) or park.get('by') not in ('words', 'limit', 'hour'):
@@ -452,6 +542,11 @@ def park_due(mission, now=None):
     if now < at - CLOCK_SLACK_S:
         return 'the clock is behind the moment it was parked: its hour cannot be trusted'
     return f'its hour passed ({park["until"]})' if now >= until else None
+
+
+def park_due(mission, now=None):
+    """H46: the same, for an order of the developer, which is told to him."""
+    return parked_over(mission, now) if (mission.get('source') or {}).get('kind') == 'order' else None
 
 
 # ------------------------------------------------------------------------------------------------------------- missing
@@ -479,51 +574,81 @@ def _part_tasks(mission):
     return None if ticked else 'tasks.md has no ticked task to read'
 
 
+def _signature(mission, part):
+    if part in (mission.get('signed') or {}):
+        return None
+    return f'nobody but its carrier has signed that it was checked: `mission sign {mission.get("id")} {part}`'
+
+
 def _part_proofs(mission):
     proved, pending = _proofs(_text(os.path.join(_need_change(mission), 'VERIFY.md')))
     if pending:
         return 'not proved: ' + _some(pending)
-    return None if proved else 'VERIFY.md does not say what is proved'
+    if not proved:
+        return 'VERIFY.md does not say what is proved'
+    return _signature(mission, 'proofs') if mission.get('kind') == missions.FEATURE else None
 
 
 def _part_deployment(mission):
+    if not mission.get('slug'):         # a deployment with no folder of a change is what whoever checked it signs
+        return _signature(mission, 'deployment')
     said = work_steps.run_verdict(_text(os.path.join(_need_change(mission), 'RUN-LOOP.md')))
-    if said.upper().startswith('DEPLOYED') and not work_steps._RUN_OTHER.search(said.split('(')[0].upper()):
+    if not said.upper().startswith('DEPLOYED') or work_steps._RUN_OTHER.search(said.split('(')[0].upper()):
+        return f'RUN-LOOP.md says «{util.clip(said, 60) or "nothing"}», not DEPLOYED'
+    return _signature(mission, 'deployment') if mission.get('kind') == missions.FEATURE else None
+
+
+def _only_papers(mission, work):
+    if mission.get('kind') != missions.FEATURE or mission.get('documents'):
         return None
-    return f'RUN-LOOP.md says «{util.clip(said, 60) or "nothing"}», not DEPLOYED'
+    if any(f'{CHANGES}/' not in path for path in work.product):
+        return None
+    return f'a feature whose work is all inside {CHANGES}: nothing of it does what was asked'
+
+
+def _no_work(mission, work):
+    thrown = [one for one in work.own if one['files']]
+    if thrown and work.end and _looked(work)[1]:
+        return (f'own work not integrated: {_titles(thrown)}: all of it was discarded, and a mission like that is closed '
+                'with its reason')
+    return f'the branch {work.branch} has no commit of its own that changes a file'
 
 
 def _part_integration(mission):
-    branch = mission.get('branch')
-    tip, work = _branch_work(mission)
-    if tip is None:
+    work = _Work(mission)
+    if not work.named:
         return 'the mission names no branch'
-    own = [one for one, _at in work or []]
-    if not tip and not own:
-        # a record of before: only the last commit read was kept
-        own = [one for one in [(mission.get('progress') or {}).get('tip')] if one]
-        if not own:
-            return f'not known: the branch {branch} is gone and no commit of it was ever read'
-    if not own or not _product(_repo(mission), own):
-        return f'the branch {branch} has no commit of its own that changes a file'
-    looked, out = (_integrated if tip else _published)(_repo(mission), own, branch)
+    if not work.end:
+        return (f'not known: the branch {work.branch} is gone and no commit of it was ever read: `mission done --commit '
+                '<the commit of the main branch that holds it>`')
+    if not work.product:
+        return _no_work(mission, work)
+    papers = _only_papers(mission, work)
+    if papers:
+        return papers
+    looked, left, reached, reverted = _looked(work)
     if not looked:
-        return f'{branch} is not in the main branch: there is none to look at'
-    if out:
-        where = 'the main branch' if tip else 'the main branch of the remote'
-        return f'own work not integrated: {out[:12]} of {branch} is not in {where}, by ancestry or by an equal patch'
+        return f'{work.branch} is not in the main branch: there is none to look at'
+    if reverted:
+        return f'reverted in the main branch by {reverted[:12]}'
+    where = 'the main branch' if work.tip else 'the main branch of the remote'
+    if not reached:
+        return f'own work not integrated: {_titles(left or work.own)} is not in {where}'
+    left = [one for one in left if one['sha'] not in _discarded(mission)]
+    if left:
+        return (f'own work not integrated: {_titles(left)} is not in {where}; if left out on purpose, `mission done '
+                f'--discarded "<why>"` says it for all of them')
     left = _unsaved(mission)
     return f'uncommitted in the worktree: {_some(left)}' if left else None
 
 
 def _part_commit(mission):
-    tip, work = _branch_work(mission)
-    if tip is None:
+    work = _Work(mission)
+    if not work.named:
         return 'the mission names no branch'
-    own = [one for one, at in work or [] if at >= _since(mission)]
-    if own and _product(_repo(mission), own):
-        return None
-    return f'no commit of its own on {mission.get("branch")} that changes a file since it was opened'
+    if not work.product:
+        return f'no commit of its own on {work.branch} that changes a file since it was opened'
+    return _only_papers(mission, work)
 
 
 PARTS = {'steps': _part_steps, 'tasks': _part_tasks, 'proofs': _part_proofs, 'deployment': _part_deployment,
@@ -589,10 +714,10 @@ def _answer(mission):
         if checkout and _git(checkout[0], 'status', '--porcelain', '--', path).strip():
             work.append(os.path.basename(path))
     work += _unsaved(mission)
-    tip, own = _branch_work(mission)
-    if tip and own:
-        looked, out = _integrated(_repo(mission), [one for one, _at in own], mission.get('branch'))
-        if out or not looked:
+    mine = _Work(mission)
+    if mine.product:
+        looked, left = _looked(mine)[:2]
+        if not looked or [one for one in left if one['sha'] not in _discarded(mission)]:
             work.append(f'commits of {mission["branch"]}')
     if work:
         out.append(f'work of its own ({_some(list(dict.fromkeys(work)))})')

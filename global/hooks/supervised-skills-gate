@@ -81,7 +81,8 @@ def ask(name, payload, what='gate'):
 def note_signer(payload):
     """Who adds or signs a question of the queue is known here and nowhere else (lib/supervisor/signing.py)."""
     given = payload.get('tool_input')
-    if isinstance(given, dict) and 'ask-queue' in str(given.get('command')):
+    command = str(given.get('command')) if isinstance(given, dict) else ''
+    if 'ask-queue' in command or 'mission' in command:
         try:
             load('signing').note(payload)
         except Exception:
