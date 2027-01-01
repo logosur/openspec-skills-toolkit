@@ -1610,7 +1610,7 @@ def explain_held(sid, to, label, rule, answer):
 
 
 def deny_unread(sid, to, label):
-    return explain_held(sid, to, label, "unreadable", "el control de reanudaciones no ha contestado. Repite el envío dentro de dos "
+    return explain_held(sid, to, label, "unreadable", "el control de reanudaciones no ha contestado: no se ha podido leer la aprobación. Repite el envío dentro de dos "
                         f"minutos; si sigue igual, {ON_DISK}. {NO_QUESTION}")
 
 
