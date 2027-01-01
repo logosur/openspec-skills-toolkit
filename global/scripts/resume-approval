@@ -445,7 +445,8 @@ def build_parser():
     p.add_argument('--look', action='store_true', help='only look: an approval nobody needs any more is not closed')
     p.set_defaults(func=cmd_approved)
 
-    p = sub.add_parser('approve', parents=[common], help='his yes for sessions, typed in this session (project resume)')
+    p = sub.add_parser('approve', parents=[common], help='his yes for sessions, typed in this session (project resume)',
+                       epilog='Exit code 3 when it is refused: he did not type it here, or the session may not be woken.')
     p.add_argument('--target', nargs='+', required=True, metavar='ID', help='the exact session ids he approved')
     p.add_argument('--order', required=True, metavar='TEXT', help='his own words')
     p.set_defaults(func=cmd_approve)
@@ -466,7 +467,8 @@ def build_parser():
     p.add_argument('--dialog', action='store_true', help="print the text and options of his dialog")
     p.add_argument('--json', action='store_true')
     p.set_defaults(func=cmd_show)
-    p = sub.add_parser('answer', parents=[common], help='record his choice for the sessions of a batch')
+    p = sub.add_parser('answer', parents=[common], help='record his choice for the sessions of a batch',
+                       epilog='Exit code 2 when it is refused: he did not answer here, or the batch does not take it.')
     p.add_argument('batch', metavar='BATCH')
     p.add_argument('--approve', nargs='+', metavar='ID', help='sessions he approved')
     p.add_argument('--deny', nargs='+', metavar='ID', help='sessions he refused')

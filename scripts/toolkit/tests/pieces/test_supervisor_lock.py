@@ -2850,6 +2850,17 @@ class AskDueTest(Base):
         line = next(l for l in self.beat().stderr.splitlines() if l.startswith('ASKDUE'))
         self.assertIn(old, line)
 
+    def test_the_watcher_says_that_the_queue_has_lines_that_cannot_be_read(self):
+        qid = self.add('¿Uno?', '--order', 'ya')
+        folder = os.path.join(self.home, '.claude', 'state', 'ask-queue')
+        path, = [os.path.join(folder, one) for one in os.listdir(folder) if one.endswith('.jsonl')]
+        with open(path, 'a') as fh:
+            fh.write('{"id": "q1", "ques\n')
+        r = self.run_cli('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--timeout', '2', '--interval', '1')
+        lines = [one for one in r.stdout.splitlines() if one.startswith('ASKDUE')]
+        self.assertTrue(lines and lines[0].startswith('ASKDUE damaged '), r.stdout + r.stderr)
+        self.assertTrue(any(one.startswith(f'ASKDUE 1 {qid} ') for one in lines), lines)
+
     def test_the_watcher_announces_a_set_once_and_a_set_with_a_new_id_at_once(self):
         first = self.add('¿Uno?', '--order', 'ya')
         code = LOADER + f'''

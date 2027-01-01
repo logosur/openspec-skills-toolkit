@@ -78,30 +78,30 @@ the author of the code does not prove 8.4 nor 8.6.
 Taken from what happened in supervised projects in a week. Each is a test that has to fail on the base commit and pass on
 the change, or it does not prove the requirement.
 
-| Case | Today | Requirement |
-|---|---|---|
-| A supervisor of a scope with its work merged, hundreds of turns later; its root wrote to it and never asked it to finish | No signal | H5, H8, H14 |
-| A supervisor replaced by another, open, in which he typed afterwards | Left alone by its text | H18 |
-| A questions session replaced 13 hours ago | Not listed | H18, H19 |
-| Five questions asked in a questions session that was replaced and stayed open | `asked` for 12 hours with nobody to answer them, and the session is not closed | H14, H18, I16 |
-| A session stopped by a limit with its run half done and no message of its root | Nobody owns it | H7, H8 |
-| A mission with everything done but what a third party owes | It can never end | H13 |
-| A session in which he only asked something, and it was answered | It has no finish | H4, H14 |
-| A resume he approved, 40 minutes without a turn | Nobody notices | H27 |
-| «A session finished a turn», 253 turns without an act | Wakes each time | H25 |
-| The root edits, merges, pushes to the main branch, merges a pull request, launches a workflow, deploys or starts a heavy job | Allowed | H2 |
-| The root deploys a project that declares no command of its own | Allowed | H2 |
-| A launch that another control refused | 11 in a week never started; a carrier recorded before the launch would be one that never existed | H42 |
-| A change with open tasks that nobody carries, while another one advances | No signal | H7 |
-| A command that `shell_writes` cannot read | Dropped in silence | H37 |
-| The carrier of a feature integrates it | Refused | H9 |
-| Ten «Confirmar» at the end of a cycle | Ordered by the text | I3, I7 |
-| A dialog with two recommended options, 93 seconds after a message of his | Allowed | I2, I5 |
-| The same dialog repeated after its denial | Allowed | I2 |
-| A dialog allowed because he answered another two days before | Allowed | I5 |
-| The control of questions breaks, or takes longer than its limit | The dialog opens | I11 |
-| The search of his last message runs out of time | He is counted as away | I11 |
-| The same request at the end of seven turns | Shown each time | I8 |
+| Case | Today | Requirement | Test |
+|---|---|---|---|
+| A supervisor of a scope with its work merged, hundreds of turns later; its root wrote to it and never asked it to finish | No signal | H5, H8, H14 | `test_supervisor_archive.ScopeTest.test_its_mission_is_closed_and_it_still_has_the_lock`, `test_hierarchy_findings.EndedTest.test_done_until_it_is_closed…` |
+| A supervisor replaced by another, open, in which he typed afterwards | Left alone by its text | H18 | `test_supervisor_archive.ReplacedTest.test_a_replaced_supervisor_is_archived_after_presence_min` |
+| A questions session replaced 13 hours ago | Not listed | H18, H19 | `test_supervisor_archive.ReplacedTest.test_a_replaced_questions_session` |
+| Five questions asked in a questions session that was replaced and stayed open | `asked` for 12 hours with nobody to answer them, and the session is not closed | H14, H18, I16 | `test_question_reopened.ReopenedTest.test_five_questions_of_a_replaced_session_are_open_and_due_at_once` |
+| A session stopped by a limit with its run half done and no message of its root | Nobody owns it | H7, H8 | `test_hierarchy_findings.NobodySpecifiedTest.test_a_session_nobody_gave_a_mission`, `LadderTest.test_a_mission_nobody_carries_is_due_a_carrier…` |
+| A mission with everything done but what a third party owes | It can never end | H13 | `test_mission_cmd.DoneTest.test_the_rest_of_a_third_party_passes_to_the_root_with_a_day` |
+| A session in which he only asked something, and it was answered | It has no finish | H4, H14 | `test_supervisor_archive.AnswerTest.test_a_question_already_answered_needs_no_mission_done` |
+| A resume he approved, 40 minutes without a turn | Nobody notices | H27 | `test_hierarchy_findings.NobodySpecifiedTest.test_an_approved_resume_that_nobody_delivered` |
+| «A session finished a turn», 253 turns without an act | Wakes each time | H25 | `test_hierarchy_watch.RootWatcherFilterTest.test_a_turn_that_ends_does_not_wake_the_root_in_a_cycle` |
+| The root edits, merges, pushes to the main branch, merges a pull request, launches a workflow, deploys or starts a heavy job | Allowed | H2 | `test_root_gate.CertainTest` (all), `test_hierarchy_hook.RootTest.test_the_root_changes_nothing` |
+| The root deploys a project that declares no command of its own | Allowed | H2 | `test_root_gate.CertainTest.test_what_it_executes`, `test_what_a_project_adds` |
+| A launch that another control refused | 11 in a week never started; a carrier recorded before the launch would be one that never existed | H42 | `test_hierarchy_hook.SubagentTest.test_a_launch_that_another_control_refused` |
+| A change with open tasks that nobody carries, while another one advances | No signal | H7 | `test_hierarchy_findings.NobodySpecifiedTest.test_open_changes_nobody_carries_in_one_line` |
+| A command that `shell_writes` cannot read | Dropped in silence | H37 | `test_hierarchy_findings.NobodySpecifiedTest.test_callers_that_could_not_be_read` |
+| The carrier of a feature integrates it | Refused | H9 | `test_hierarchy_integrate.WhoTest.test_a_session_that_carries_it`, `test_a_subagent_hosted_by_the_session` |
+| Ten «Confirmar» at the end of a cycle | Ordered by the text | I3, I7 | `test_question_queue.ReasonTest.test_a_confirmation_is_refused_with_or_without_a_reason` |
+| A dialog with two recommended options, 93 seconds after a message of his | Allowed | I2, I5 | `test_question_gate.CaseSetTest.test_every_case_through_the_command_and_the_hook` |
+| The same dialog repeated after its denial | Allowed | I2 | `test_question_gate.KindsTest.test_the_identical_retry_is_denied_again` |
+| A dialog allowed because he answered another two days before | Allowed | I5 | `test_question_gate.KindsTest.test_no_kind_of_session_opens_one_without_a_reason_even_if_he_is_there` |
+| The control of questions breaks, or takes longer than its limit | The dialog opens | I11 | `test_question_wrapper.GateDoubleTest.test_a_gate_that_crashes_hangs_or_says_nothing_denies…`, `test_question_refuted.FailureTest` |
+| The search of his last message runs out of time | He is counted as away | I11 | `test_ask_gate_dialog_presence.FreeSessionTest.test_a_scan_over_budget_is_not_proof_of_absence` |
+| The same request at the end of seven turns | Shown each time | I8 | `test_question_gate.KindsTest.test_a_closing_card_is_shown_once` |
 
 ## Cases that must keep passing
 
