@@ -3,7 +3,11 @@
 Shared branches and deploys are a resource of the repository, not of a subproject: two supervisors of one repository
 (each with its own lock) wait for each other here, while supervisors of unrelated repositories never do. The wrapper
 adds a guarantee and no permission: it does not parse the command, it never decides whether it may run, and holding the
-mutex authorizes nothing (the project rules and the hard limits still decide that before it is invoked)."""
+mutex authorizes nothing (the project rules and the hard limits still decide that before it is invoked).
+
+Who may use it is the owner of the lock of the scope, from a worktree of its scope, or the session that carries an open mission
+or hosts its carrier, from the worktree of that mission. It runs with the identifier of the session, so it cannot tell a
+subagent from who launched it: the hook does (`root_gate`)."""
 import fcntl
 import os
 import signal
@@ -11,7 +15,7 @@ import subprocess
 import sys
 import time
 
-from . import lock as lock_mod, projects, subprojects, util
+from . import census, lock as lock_mod, mission_progress, missions, projects, subprojects, util
 
 
 INTEGRATE_TIMEOUT_S = 3600     # the same patience as the repository-wide `flock -w 3600` deploy convention
@@ -49,6 +53,47 @@ def _invocation_scope_error(project, directory):
         return ''
     return (f'{directory} belongs to {member or "main"}, not to {project["subproject"] or "main"}: run the command '
             f'from a worktree of your own subproject (--dir)')
+
+
+def _mission_at(project, directory):
+    """The open mission whose worktree holds `directory`, or None."""
+    try:
+        found = missions.for_worktree(project.get('base_key') or project['key'], directory)
+    except missions.MissionError as exc:
+        print(f'MISSION NOT READ {project["key"]}: {exc.text}', file=sys.stderr)
+        return None
+    return found if found and found.get('state') == missions.OPEN else None
+
+
+def _carries(mission, session):
+    """True when the carrier of the mission is this session, or a subagent of it: recorded, or launched and not yet seen."""
+    one = missions.carrier_of(mission) or missions.pending_of(mission) or {}
+    who = one.get('id') if one.get('kind') == 'session' else one.get('host')
+    return bool(who) and (who == session or who in census.session_aliases(session))
+
+
+def _refusal(project, session, directory):
+    """None when `session` may run a command from `directory`; otherwise (the line for the log, why, exit code). It is asked
+    before the wait for the mutex and again after it, so that both answers come from the same rule."""
+    owns, mission = _owns(project, session), _mission_at(project, directory)
+    wrong = _invocation_scope_error(project, directory) if owns else ''
+    if owns and not wrong or mission and _carries(mission, session):
+        return None
+    if owns:
+        return f'WRONG SCOPE {project["key"]}: {wrong}', f'wrong scope for {project["key"]}', WRONG_SCOPE
+    if mission:
+        return (f'NOT OWNER {project["key"]}', f'{session} neither owns the supervision lock of {project["key"]} nor carries '
+                f'{mission["id"]}, the mission of {directory}', 5)
+    try:
+        key = project.get('base_key') or project['key']
+        other = next(filter(None, (missions.for_session(key, one) for one in census.session_aliases(session))), None)
+    except missions.MissionError:
+        other = None
+    if other and other.get('state') == missions.OPEN:
+        return (f'WRONG SCOPE {project["key"]}: {directory} is not the worktree of {other["id"]}',
+                f'the mission of {session} is integrated from its worktree, {other.get("worktree")} (--dir)', WRONG_SCOPE)
+    return (f'NOT OWNER {project["key"]}', f'{session} does not own the supervision lock of {project["key"]} and carries no '
+            f'open mission whose worktree is {directory}: this work needs a mission, which its supervisor opens', 5)
 
 
 def _fail(message, code):
@@ -133,14 +178,10 @@ def cmd_integrate(args):
         return _fail(f'the repository or the scope could not be resolved (see the line above); the command did not '
                      f'start', code)
     directory = os.path.realpath(args.dir or os.getcwd())
-    if not _owns(project, args.session):
-        lock_mod.not_owner(project['key'])
-        return _fail(f'{args.session} does not own the supervision lock of {project["key"]}; the command did not '
-                     f'start', 5)
-    wrong = _invocation_scope_error(project, directory)
-    if wrong:
-        print(f'WRONG SCOPE {project["key"]}: {wrong}', file=sys.stderr)
-        return _fail(f'wrong scope for {project["key"]}; the command did not start', WRONG_SCOPE)
+    refused = _refusal(project, args.session, directory)
+    if refused:
+        print(refused[0], file=sys.stderr)
+        return _fail(f'{refused[1]}; the command did not start', refused[2])
     path = integration_lock_path(project)
     os.makedirs(os.path.dirname(path), exist_ok=True)
     deadline = time.monotonic() + args.timeout
@@ -162,11 +203,15 @@ def cmd_integrate(args):
                     announced = True
                 time.sleep(INTEGRATE_POLL_S)
         try:
-            # the wait can be long: the lock may have changed hands meanwhile
-            if not _owns(project, args.session):
-                lock_mod.not_owner(project['key'])
-                return _fail(f'{args.session} lost the supervision lock of {project["key"]} while waiting; the '
-                             f'command did not start', 5)
+            # the wait can be long: the lock or the mission may have changed hands meanwhile
+            refused = _refusal(project, args.session, directory)
+            if refused:
+                print(refused[0], file=sys.stderr)
+                return _fail(f'{args.session} lost its right to integrate while waiting: {refused[1]}; the command did not '
+                             f'start', refused[2])
+            mission = _mission_at(project, directory)
+            if mission:
+                mission_progress.fingerprint(mission)       # it keeps the tip of the branch, which the command may delete
             try:
                 code, signum = _run_guarded(command, directory)
             except OSError as exc:
