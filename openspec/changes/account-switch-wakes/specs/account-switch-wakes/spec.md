@@ -119,7 +119,9 @@ hour in which everybody is brought back. The app's answer says it, in the conver
 recipient does, and when that cannot be read the send counts. The session is then named as not recovered in the audit and in the late notice, unless a supervisor hears of it (`CUT <id> switch`):
 then she decides and the owner is not told. Only the line counts: her watcher gave it out, or the function that builds it says that it
 will give it in its next pass, of a lock that beat within the day and is neither paused, asleep by order nor archived. Twenty minutes after that was first seen
-without the line, the owner is told once. Nothing else decides whose a session is. The message
+without the line, the owner is told once. Any line `CUT <id> …` given out after the switch counts, whatever its reason (the limit had
+stopped many of them before it); one given before the switch does not. A session that she has parked (`supervisor-lock hold`) is known
+to her while the hold lasts and her lock lives, and then the same rule begins anew. Nothing else decides whose a session is. The message
 gate writes down each notice it lets go, and judges each send with the same rule as the list. `done` does not close the switch
 while a notice waits for its answer. A later cut by the limit counts anew.
 
@@ -150,6 +152,15 @@ while a notice waits for its answer. A later cut by the limit counts anew.
 #### Scenario: Her line is due and does not come
 - **GIVEN** a supervisor that beat within the day and whose watcher has not given the line twenty minutes after the first look
 - **THEN** the owner is told once, and she still hears when her watcher passes
+
+#### Scenario: The limit had stopped it before the switch
+- **GIVEN** a session whose last entry is the limit's refusal, so its line is `CUT <id> limit`
+- **THEN** that line, given out after the switch or due in the next pass, leaves it to her; one given before the switch does not, and the
+  owner is told at once, because it is not given again
+
+#### Scenario: She has parked it
+- **WHEN** her hold is valid and her lock is alive
+- **THEN** the owner is not told; when the hold runs out her line has its twenty minutes, and without her lock the owner is told
 
 ### Requirement: No doubt is for ever
 A session that wrote after the switch and has not answered yet SHALL be held as one that may be working for two minutes since it wrote,

@@ -67,17 +67,25 @@ def pair_of(cut):
     return f'{cut["id"]}@{int(cut["since"])}'
 
 
-def given(cuts):
-    """The ids of these cuts whose line a watcher has already given out, whichever project's it was (`announce_cuts`)."""
-    said = set()
+def announced():
+    """{pair: when its line was last given out}, whichever project's watcher it was (`announce_cuts`)."""
+    said = {}
     for path in glob.glob(os.path.join(util.home(), 'cuts', '*.json')):
         try:
             with open(path) as fh:
                 data = json.load(fh)
         except (OSError, ValueError):
             continue
-        said |= set(data) if isinstance(data, dict) else set()
-    return {e['id'] for e in cuts if pair_of(e) in said}
+        for pair, at in (data.items() if isinstance(data, dict) else ()):
+            said[pair] = max(said.get(pair, 0), util.num(at) or 0)
+    return said
+
+
+def given(cuts):
+    """The ids of these account-switch cuts that a supervisor was told of after the switch, whatever reason the line gave: a session
+    that the limit had stopped before it is announced as that."""
+    told = [(pair.rsplit('@', 1)[0], at) for pair, at in announced().items()]
+    return {e['id'] for e in cuts if any(sid == e['id'] and at >= e['since'] for sid, at in told)}
 
 
 def hers_to_hear(owner, cuts, now=None):
@@ -93,7 +101,9 @@ def hers_to_hear(owner, cuts, now=None):
         return set()
     rows = [r for r in census.collect_sessions(project, False, {}) if r['id'] in by_switch]
     found = closable.closable_report(project, owner, rows=rows, now=now, by_switch=by_switch)[3] if rows else []
-    return {e['id'] for e in resumable_cuts([e for e in found if e['reason'] == 'switch'], now)}
+    due = resumable_cuts(found, now)
+    said = announced() if due else {}
+    return {e['id'] for e in due if pair_of(e) not in said}      # each pair is given once, also one of before the switch
 
 
 def announce_cuts(key, cuts, now=None):

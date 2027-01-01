@@ -113,6 +113,71 @@ class WhoHears(recent.Recent):
         shutil.rmtree(os.path.join(self.dirs['locks'], 'cuts'))
         self.assertEqual([0, 0], [self.look(at) for at in (60, 3 * 24 * 60)])
 
+    def cut_by_the_limit(self):
+        """The limit stopped it before the switch, and neither notice arrived: her watcher calls it `limit`."""
+        cwd = self.repo(self.cut())
+        self.say(cli(0), NOW - 280, limit=True)
+        owner = self.lock(cwd)
+        with mock.patch.object(self, 'only_land', lambda s: None):
+            self.unanswered()
+        return owner
+
+    def test_the_line_of_another_reason_is_hers_too(self):
+        os.environ['SUPERVISOR_USAGE'] = 'yes'
+        self.addCleanup(os.environ.pop, 'SUPERVISOR_USAGE', None)
+        owner = self.cut_by_the_limit()
+        self.assertEqual(0, self.look(50), 'her line is due')
+        self.assertEqual([f'CUT {sid(0)} limit'], self.she_hears(owner))
+        self.assertEqual([0, 0], [self.look(at) for at in (80, 24 * 60)])
+
+    def test_the_line_of_another_reason_that_does_not_come(self):
+        os.environ['SUPERVISOR_USAGE'] = 'yes'
+        self.addCleanup(os.environ.pop, 'SUPERVISOR_USAGE', None)
+        self.cut_by_the_limit()
+        self.assertEqual([0, 0, 1, 1], [self.look(at) for at in (50, 60, 70, 80)])
+
+    def test_a_line_of_before_the_switch_says_nothing_of_it(self):
+        """It is not given again, so she hears nothing: he does, at once."""
+        os.environ['SUPERVISOR_USAGE'] = 'yes'
+        self.addCleanup(os.environ.pop, 'SUPERVISOR_USAGE', None)
+        owner = self.cut_by_the_limit()
+        self.clock(NOW - 60)
+        self.assertEqual([f'CUT {sid(0)} limit'], self.she_hears(owner))
+        self.assertEqual([1, 1], [self.look(at) for at in (50, 80)])
+        self.assertEqual([], self.she_hears(owner))
+
+    def hold(self, until):
+        from supervisor import closable
+        path = closable.holds_path('hers')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as fh:
+            json.dump({sid(0): {'reason': 'later', 'until': iso(until), 'until_epoch': until}}, fh)
+
+    def test_one_she_has_parked(self):
+        """Nobody tells him while it lasts. Then her line is due, and he waits for it as for any other."""
+        cwd = self.repo(self.cut())
+        self.lock(cwd)
+        self.unanswered()
+        self.hold(NOW + 5 * HOUR)
+        self.assertEqual([0, 0, 0], [self.look(at) for at in (50, 80, 290)])
+        self.assertEqual([0, 0, 1, 1], [self.look(at) for at in (301, 311, 321, 400)])
+
+    def test_one_parked_by_a_supervisor_that_is_gone(self):
+        cwd = self.repo(self.cut())
+        self.lock(cwd)
+        self.unanswered()
+        self.hold(NOW + 5 * HOUR)
+        self.assertEqual(0, self.look(50))
+        os.remove(os.path.join(self.dirs['locks'], 'locks', 'hers.json'))
+        self.assertEqual([1, 1], [self.look(at) for at in (60, 70)])
+
+    def test_a_hold_that_had_run_out(self):
+        cwd = self.repo(self.cut())
+        self.lock(cwd)
+        self.unanswered()
+        self.hold(NOW + 30 * MIN)
+        self.assertEqual([0, 0, 1], [self.look(at) for at in (50, 60, 70)])
+
     def test_none_he_hears_once(self):
         self.cut()
         self.unanswered()
