@@ -531,7 +531,7 @@ def delivered_at(cli_session_id, since):
 
 def event_start(event):
     """When the event's work can begin: its switch, or later when the new account has no usage until `not_before`."""
-    return max(event["at"], event.get("not_before") or 0)
+    return switch_event.start(event)
 
 
 def event_expired(event):
@@ -2928,6 +2928,41 @@ def resume_task_state(event):
         return "missing"
 
 
+def reopen(event):
+    """Open a closed switch again, in `event`, for its supervisors that the limit of the new account cut after they had come
+    back and while the switch was within its life: they are stopped by it, so they return in its waves and nobody asks him.
+    True when it did. One closed by force stays closed for what it left stopped."""
+    if not event or not event.get("done") or event_expired(event) or not supervisors_pass():
+        return False
+    since, owners = max(event["at"], event.get("forced_at") or 0), lock_owners()
+    known = {s["sessionId"]: s for s in (event.get("woken") or []) + event["sessions"] if s.get("kind") != "remote"}
+    back = {}
+    for sid, row in known.items():
+        cut = cut_again_at(row.get("cliSessionId") or "", since) if sid in owners else None
+        if cut is not None and switch_event.belongs(event, cut, EVENT_TTL) and not leave_alone(sid, row.get("cwd")):
+            back[sid] = dict(row, resume_deferred=True, resume_why="cupo")     # it waits, so the switch does not run out
+    if not back:
+        return False
+    event["sessions"] = [s for s in event["sessions"] if s["sessionId"] not in back or s.get("kind") == "remote"] + list(back.values())
+    event["woken"] = [s for s in event.get("woken") or [] if s["sessionId"] not in back]
+    event.update(done=False, reopened_at=now(), claimed_by=None, claimed_at=None)
+    event.pop("claim_renewed_at", None)
+    if isinstance(event.get("admission"), dict):
+        event["admission"]["held_at"] = now()
+    return True
+
+
+def reopen_closed():
+    """`reopen` on the stored switch, for what runs by itself every few minutes (the watchdog and the revive task): the cut has
+    to be seen while the switch is within its life, and the account may not answer until much later. True when it did."""
+    with locked():
+        event = load(EVENT, None)
+        if not reopen(event):
+            return False
+        save(EVENT, event)
+        return True
+
+
 def something_can_go(event):
     """False when every row that is left waits for quota or approval and would go on waiting if it were asked now: a rescue
     would spend a turn to send nothing. Asked on a copy, so no wave opens; any doubt gives True."""
@@ -2960,9 +2995,11 @@ def rescue_due(event=None):
     Cheap and never raises: `supervisor-lock revive` calls it on every pass."""
     try:
         event = load(EVENT, None) if event is None else event
+        again = reopen(event)      # in this copy: whoever claims it writes it
         if not event or event.get("done") or event_expired(event) or (event.get("not_before") or 0) > now():
             return None
-        if live_claim(event) or not something_can_go(event):
+        # the ledger reads the stored switch, closed still, so it cannot say who may go in a copy opened again
+        if live_claim(event) or not (not destination_quota(event).spent if again else something_can_go(event)):
             return None
         task = resume_task_state(event)
         wait = RESCUE_EMPTY if task in ("missing", "empty") else RESCUE_GRACE
@@ -2989,6 +3026,8 @@ def claim(sid, mode=None, force=False, rescue=False):
     keep it out; its own row is dropped instead."""
     with locked():
         event = load(EVENT, None)
+        if reopen(event):
+            save(EVENT, event)
         if not event or event.get("done") or event_expired(event):
             return None
         if spent_words(event):
@@ -3460,6 +3499,8 @@ def cmd_done(args):
                     "lo que diga. Si tu turno acaba antes, no hagas nada más: pasado el plazo se le avisa a él.")
                 return 1
             event["done"] = True
+            if args.force:
+                event["forced_at"] = now()
             save(EVENT, event)
     return 0
 
@@ -4084,6 +4125,7 @@ def supervisors_notice():
     """For the watchdog, at every tick: the lines of the supervisors a switch left stopped too long. He is told once, by
     name, through the same record as `audit --notify`, so the two never repeat each other. The Remote Control still missing
     when its time is over goes the same way, for a switch nobody audited."""
+    reopen_closed()
     with locked():
         event = load(EVENT, None)
     if not event or not event.get("to"):

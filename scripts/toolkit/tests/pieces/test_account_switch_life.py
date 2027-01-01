@@ -1,0 +1,114 @@
+"""How long a switch owes a wake to its supervisors: closed, cut again, or with no use in the account (change account-switch-wakes).
+
+Run:  python3 -m unittest scripts.toolkit.tests.pieces.test_account_switch_life -v   (from the repository root)
+"""
+import argparse
+import json
+import os
+
+from scripts.toolkit.tests.pieces.test_account_switch_hard_cases import BIG, HOUR, NOW, World, ledger
+
+MIN = 60
+
+
+class ClosedTests(World):
+    """A switch its claimant closed, and the limit of the new account afterwards."""
+
+    def close(self, force=False):
+        self.assertEqual(0, self.mod.cmd_done(argparse.Namespace(session='caller', force=force)))
+
+    def cut(self, name, at):
+        """The limit cuts it in the middle of its long work: waking it again is as expensive as the first time."""
+        self.say(name, at, limit=True)
+        with open(os.path.join(self.dirs['projects'], self.project('p-' + name).replace('/', '-').strip('-'), name + '.jsonl')) as fh:
+            lines = [json.loads(line) for line in fh]
+        for rec in lines:
+            rec['message']['usage'] = {'input_tokens': 1, 'cache_read_input_tokens': BIG}
+        with open(fh.name, 'w') as out:
+            out.writelines(json.dumps(rec, separators=(',', ':')) + '\n' for rec in lines)
+        os.utime(fh.name, (at, at))
+
+    def woken_and_closed(self, count=2):
+        self.start(supervisors=count)
+        self.wake(self.claim())
+        self.clock(self.now + 2 * MIN)
+        self.close()
+
+    def test_a_cut_late_in_its_life_is_kept_until_the_account_answers(self):
+        self.woken_and_closed()
+        for cli in ('sup0', 'sup1'):
+            self.cut(cli, NOW + 5.5 * HOUR)
+        self.pct = 100
+        for n in range(1, 31):      # the watchdog looks every ten minutes until the window resets
+            self.clock(NOW + 5.5 * HOUR + n * 10 * MIN)
+            self.mod.supervisors_notice()
+        self.pct = 5
+        self.clock(NOW + 10.6 * HOUR)
+        self.assertTrue(self.mod.rescue_due())
+        self.wake(self.claim('later'))
+        self.assertEqual({}, ledger.pending(), 'he was asked nothing')
+        self.assertEqual([], self.mod.supervisors_stopped(self.event()))
+
+    def test_six_cut_after_the_close_return_two_by_two(self):
+        self.start(supervisors=6)
+        for n in range(3):
+            self.clock(NOW + n * 11 * MIN)
+            self.wake(self.claim(f'c{n}'))
+        self.assertEqual(0, self.mod.cmd_done(argparse.Namespace(session='c2', force=False)))
+        for n in range(6):
+            self.cut(f'sup{n}', self.now + 5 * MIN)
+        sizes = []
+        for n in range(3):
+            self.clock(NOW + 5 * HOUR + n * 11 * MIN)
+            wave = self.claim(f'again{n}')
+            self.wake(wave)
+            sizes.append(len(wave))
+        self.assertEqual([2, 2, 2], sizes)
+        self.assertEqual({}, ledger.pending())
+
+    def test_while_it_is_closed_the_pass_is_only_promised(self):
+        """Whoever asks before the switch is open again waits for its wave; nobody is granted and no question is opened."""
+        self.woken_and_closed()
+        self.cut('sup0', self.now + 5 * MIN)
+        self.clock(self.now + 2 * HOUR)
+        for switch in (None, 'sw1'):
+            self.assertEqual(('WAIT', 'switch'), (self.gate('local_sup0', switch)['verdict'][:4], self.gate('local_sup0', switch)['rule']))
+        self.assertEqual({}, ledger.pending())
+
+    def test_a_cut_out_of_its_life_is_an_ordinary_one(self):
+        self.woken_and_closed()
+        self.say('sup0', NOW + 30 * HOUR)
+        self.cut('sup0', NOW + 31 * HOUR)
+        self.clock(NOW + 33 * HOUR)
+        self.mod.supervisors_notice()
+        self.assertTrue(self.event()['done'])
+        self.gate('local_sup0', None)
+        self.assertIn('local_sup0', ledger.pending())
+
+    def test_one_closed_by_force_stays_closed_for_what_it_left(self):
+        self.start(supervisors=2)
+        self.wake(self.claim())
+        self.cut('sup0', self.now + MIN)
+        self.clock(self.now + 2 * MIN)
+        self.close(force=True)
+        self.clock(self.now + 10 * MIN)
+        self.assertFalse(self.mod.reopen_closed())
+        self.cut('sup1', self.now)
+        self.clock(self.now + MIN)
+        self.assertTrue(self.mod.reopen_closed(), 'this one was cut after it')
+        self.assertEqual(['local_sup1'], [s['sessionId'] for s in self.event()['sessions'] if s.get('resume_deferred')])
+
+    def test_one_asleep_by_order_or_with_the_pass_off_opens_nothing(self):
+        self.woken_and_closed(1)
+        self.cut('sup0', self.now + 5 * MIN)
+        self.clock(self.now + 10 * MIN)
+        self.set_piece({'after_switch_supervisors': False})
+        self.assertFalse(self.mod.reopen_closed())
+        self.set_piece({'after_switch_supervisors': True})
+        self.mod.kept_asleep = lambda sid, cwd=None: True
+        self.assertFalse(self.mod.reopen_closed())
+
+
+if __name__ == '__main__':
+    import unittest
+    unittest.main()

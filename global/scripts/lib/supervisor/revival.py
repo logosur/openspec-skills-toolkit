@@ -800,6 +800,9 @@ def account_switch_rescue():
     pending and nobody claimed it (2026-12-11: the app spawned the resume task's session and never gave it its prompt),
     else None. Advisory: an absent or older account-switch, or any error, gives None."""
     try:
+        again = getattr(providers.account_switch_module(), 'reopen_closed', None)
+        if callable(again) and not util.looking():
+            again()      # a switch closed before the limit cut its supervisors again is theirs still
         due = getattr(providers.account_switch_module(), 'rescue_due', None)
         found = due() if callable(due) else None
         return found if isinstance(found, dict) and found.get('command') else None

@@ -40,6 +40,10 @@ class SwitchWorld(unittest.TestCase):
     QUESTIONS = 2
     WORKERS = 4
 
+    def notice(self, sid):
+        """The exact text printed for that row: the gate passes no other as the switch's."""
+        return self.mod.row_text(next(s for s in self.event['sessions'] if s['sessionId'] == sid))
+
     def setUp(self):
         self.tmp = tempfile.mkdtemp(prefix='switch-wakes-')
         self.addCleanup(shutil.rmtree, self.tmp, True)
@@ -247,7 +251,7 @@ class SupervisorPassTests(SwitchWorld):
         self.event['claimed_at'] = time.time()
         self.save(self.event)
         gate = self.load('hooks/cross-project-message-gate')
-        for text, named in (('[cambio de cuenta] sigue', True), ('hola', False)):
+        for text, named in ((self.notice('local_sup0'), True), ('[cambio de cuenta] sigue', False), ('hola', False)):
             with self.subTest(text=text), mock.patch.object(gate, 'enabled', return_value=True):
                 gate._RUN.update(switch=None)
                 gate.note_switch(gate.account_switch_resume('local_sup0', {'message': text}, 'caller'))
@@ -384,7 +388,7 @@ class LifetimeTests(SwitchWorld):
         event['claimed_at'] = time.time()
         self.save(event)
         gate = self.load('hooks/cross-project-message-gate')
-        text = {'message': '[cambio de cuenta] sigue'}
+        text = {'message': self.notice('local_sup9')}
         self.assertEqual(('allow', ''), gate.account_switch_resume('local_sup9', text, 'caller'))
         self.assertTrue(self.load('hooks/fallback-gate').memory_hold_open(event, time.time()))
         self.age(20)
@@ -533,7 +537,7 @@ class CutAgainTests(SwitchWorld):
 
     def test_the_sender_gate_counts_from_the_second_cut(self):
         gate = self.load('hooks/cross-project-message-gate')
-        text = {'message': '[cambio de cuenta] sigue'}
+        text = {'message': self.notice('local_sup0')}
         self.say('cli_sup0', time.time() - 30, prompt='[cambio de cuenta] sigue')
         self.assertEqual('duplicate', gate.account_switch_resume('local_sup0', text, 'caller')[0])
         self.wake_and_cut(['local_sup0'])

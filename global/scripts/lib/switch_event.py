@@ -6,6 +6,8 @@ live here so that they cannot drift apart:
 - `expired`: when the event is over. A switch with nobody waiting lasts `account_switch_ttl_s`. While a listed session waits
   for quota, memory or the owner's approval it does not run out, and after the last wait there is a whole lifetime again to
   send that wave; `MAX_OPEN_S` bounds it all.
+- `belongs`: whether a cut of the usage limit is still the switch's. A session the switch woke and the limit cut while the switch
+  is within its life is stopped by it, whether or not its claimant closed it meanwhile.
 - `counted_from`: since when a delivery or a turn settles a session. It is the switch, or the later moment at which the usage
   limit cut that session again: what it received before that cut did not leave it working.
 
@@ -62,6 +64,18 @@ def unknown_since(where=None):
         return None
 
 
+def start(event):
+    """When the work of the switch can begin: the switch, or later when the new account has no usage until `not_before`."""
+    return max(_number(event.get("at")), _number(event.get("not_before")))
+
+
+def belongs(event, cut, ttl):
+    """True when this cut happened while the switch was within its life, counted as `expired` counts it."""
+    admission = event.get("admission") if isinstance(event.get("admission"), dict) else {}
+    held = _number(admission.get("held_at"))
+    return _number(event.get("at")) < cut < max(start(event), held if held <= cut else 0.0) + ttl
+
+
 def waiting(event):
     """The rows the switch still owes a wake that something holds back."""
     return [s for s in event.get("sessions") or [] if isinstance(s, dict) and s.get("kind") != "remote"
@@ -73,14 +87,14 @@ def expired(event, now, ttl):
     at = _number(event.get("at"))
     if not 0 < at <= now:
         return True
-    start = max(at, _number(event.get("not_before")))
-    if now - start >= max(MAX_OPEN_S, ttl):
+    begun = start(event)
+    if now - begun >= max(MAX_OPEN_S, ttl):
         return True
     if waiting(event):
         return False
     admission = event.get("admission") if isinstance(event.get("admission"), dict) else {}
     held = _number(admission.get("held_at"))
-    return now - max(start, held if held <= now else 0.0) >= ttl
+    return now - max(begun, held if held <= now else 0.0) >= ttl
 
 
 def _epoch(stamp):

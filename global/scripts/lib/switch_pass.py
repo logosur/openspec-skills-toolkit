@@ -11,7 +11,7 @@ usage still asks, and so does every session that is not a supervisor.
 - 'grant': the caller named this switch and, when it spends, the session holds a place of a wave and the 5-hour window still
   has room;
 - 'spent': it used its passes and the limit cut it every time: he is asked, and told by name;
-- 'wave': it will get the pass from the switch, in its wave. Whoever asked waits, and no question is opened for it.
+- 'wave': it will get the pass from the switch, in its wave; of a closed switch, once `account-switch` opens it again for it. Whoever asked waits, and no question is opened for it.
 
 A lock that cannot be read gives None: it then waits for his approval as always. The event is read from its good copy when it is
 damaged. Whoever can write these files as this user can also write his approvals, so a forged event is out of scope.
@@ -43,7 +43,7 @@ def _load(path):
 
 
 def live_event(now):
-    """The account switch that is still open, or {}."""
+    """The account switch that is still within its life, closed or not, or {}."""
     event = switch_event.read() or {}
     ttl = 21600
     try:
@@ -51,7 +51,7 @@ def live_event(now):
         ttl = load_checked('supervision', {'account_switch_ttl_s': ttl})['account_switch_ttl_s']
     except Exception:
         pass
-    if not event.get('id') or event.get('done') or not isinstance(event.get('sessions'), list) \
+    if not event.get('id') or not isinstance(event.get('sessions'), list) \
             or switch_event.expired(event, now, ttl):
         return {}
     return event
@@ -140,8 +140,11 @@ def verdict(target, info, switch, peek, approvals, windows, extra, cfg, now):
         return None, None
     ids = {i for i in (*(info.get('ids') or []), target) if i}
     event = live_event(now)
+    closed = bool(event.get('done'))
     listed = any(isinstance(s, dict) and s.get('kind') != 'remote' and ids & {s.get('sessionId'), s.get('cliSessionId')}
-                 for s in event.get('sessions') or [])
+                 for s in (event.get('sessions') or []) + (closed and event.get('woken') or []))
+    if closed and (info.get('limit_cut') or 0) <= max(event['at'], switch_event._number(event.get('forced_at'))):
+        return None, None       # only one that the limit cut after its wake is still the switch's
     if not listed or not supervises(ids) or bills_extra(windows, extra, cfg):
         return None, None
     used = rounds(ids, event['id'], approvals)
@@ -151,7 +154,7 @@ def verdict(target, info, switch, peek, approvals, windows, extra, cfg, now):
         return 'spent', event['id']
     admission = event.get('admission') if isinstance(event.get('admission'), dict) else {}
     placed = ids & set(admission.get('admitted') or [])
-    goes = switch == event['id'] and (peek or placed and not full(windows, event))
+    goes = not closed and switch == event['id'] and (peek or placed and not full(windows, event))
     return ('grant' if goes else 'wave'), event['id']
 
 
