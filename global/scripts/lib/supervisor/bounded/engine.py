@@ -23,6 +23,7 @@ from .worklist import clock, when
 
 SAMPLE_GAP_S = 600              # two looks that saw a cloud run sent further apart than this say nothing in between
 LOCK_WAIT_S = 2
+PIPE = re.compile(r'(?<!\|)\|(?!\|)')    # a single bar: a pipe, also one inside quotes, which only warns more
 LOOP_ERRORS = 3
 QUIET_S = 5 * 60
 RESULTS_KEPT = 20
@@ -243,7 +244,11 @@ def judged(rec, found, view_clock, code, thread):
     table = {'lines': list(thread.get('lines') or [])} if rec.get('turn') else thread
     told, owed = progress.news(table, text, rec['command']), view_clock.get('due')
     if owed:
-        return 'result' if (seen.get('advanced') or 0) > owed or told else 'cut'
+        if (seen.get('advanced') or 0) > owed or told:
+            return 'result'
+        # exit code 0 ends it, unless a pipe may have hidden what died inside: then it stays cut
+        if code != 0 or rec['type'] == 'agent' or PIPE.search(rec['command']):
+            return 'cut'
     return 'result' if told or seen.get('advanced') or programs.only_way_out(rec['command']) else 'neither'
 
 
