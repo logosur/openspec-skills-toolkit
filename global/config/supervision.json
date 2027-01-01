@@ -167,5 +167,8 @@
     "section_timeout_s": 60,
     "section_max_chars": 4000,
     "keep_days": 14
+  },
+  "inventory": {
+    "mode": "off"
   }
 }
