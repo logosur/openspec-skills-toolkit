@@ -522,7 +522,8 @@ def dialog(batch_id, now=None, cfg=None):
     question; `groups` the sessions of «Elegir cuáles», at most four per question, most expensive first."""
     cfg = cfg if cfg is not None else cost.load()
     now = cost.now_of(now)
-    batch_ids = desk.held_by(desk.caller(), now) if batch_id == DESK else [current_id(batch_id)]
+    batch_id = batch_id if batch_id == DESK else current_id(batch_id)
+    batch_ids = desk.held_by(desk.caller(), now) if batch_id == DESK else [batch_id]
     found = [find_batch(b) for b in batch_ids]
     if None in found:
         raise KeyError(batch_id)
