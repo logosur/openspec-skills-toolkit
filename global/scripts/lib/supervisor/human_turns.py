@@ -124,6 +124,14 @@ def iter_lines_reverse(path, chunk=1 << 20):
             yield carry
 
 
+def readable(path, chunk=1 << 20):
+    """The same lines, and none of a file that cannot be read: one record never ends the look at all the others."""
+    try:
+        yield from iter_lines_reverse(path, chunk)
+    except OSError:
+        return
+
+
 # A backwards scan ends when it leaves its time window, which assumes file order is time order. A compaction breaks
 # that: the app appends the summary of the compacted conversation (a user record flagged `isCompactSummary`) stamped
 # with the time of what it summarizes, minutes to hours before the records beside it, and in some app versions the

@@ -348,4 +348,21 @@ Taken by the author of the second code, with the specification as the source. No
 | W-35 | `reviews.sweep` removed everything older than two days, and a folder of the same place ended every watcher in silence. It leaves the folders; the ledger of a project stays while it has an open case, or 30 days; an error of the sweep, or of up to 29 looks in a row, does not end the watcher | R13, R7.10. `test_cleaning_keeps_folders_and_open_cases` and `test_an_error_does_not_end_the_watcher_in_silence`, red first |
 | W-36 | A loose process older than `service_max_min` is certain: somebody gives an hour and a reason, or its supervisor is told, once for each hour (R16a, R16.23 to R16.25) | decided by the supervisor of this change from the order of the owner. Once the limits speak, one that nobody answers for follows the repeated notices of R9, because `SV-REVIEW-BACKUP-REPEATS` (D14) promises them; an hour given silences both modes |
 | W-37 | Of a session that is in no list, the project is the one of its file, or else the one of the folder of the process | R16.25. A process that changed to a folder of another project, of a session that was never looked at, is told there; one in a folder outside any project, to nobody: it is for the inventory |
+| W-38 | Who signs the hour of R16e is read in the record that the CLI writes of the call, not in the payload of a hook | the CLI writes that call before the command runs, the code already finds so who launched something, no hook has to run before every command, and without the record nothing is signed. It may come a moment late: it is looked for during two seconds |
+| W-39 | The hour of the owner counts from the most of the age, not from who was told what | also a session that ended, and a project that nobody supervises, get to the same end |
+| W-40 | Within the hour that somebody with the right to gave, no limit is past: `correcto` is accepted without measured progress too, never with a loop or without processes; the session is asked every 15 minutes | decided by the coordinator after the second attack: every answer was refused and the text said to cut the work. Who gave the hour answers for it, and it is in the periodic report |
+| W-41 | The supervisor that gave an hour hears nothing before it **while the session answers**. A review that nobody attends reaches it after the grace also within the hour | `SV-REVIEW-BACKUP-REPEATS`: "A review left unattended for the grace reaches the supervisor". Its own decision attends the review that was owed then |
+| W-42 | What was cut with a session that ended, in a project without a supervisor, reaches the owner an hour later, once and not every day | nobody is left to close it (R7b) and nothing in it changes: each day it would say the same |
+| W-43 | A record that cannot be read does not end the look at the rest; that task is told as one that cannot be looked at, and who launched a command is asked again | R13 |
 | W-32 | The replay is an order by hand, with a slot of its own, and its help says what it costs | 12.6 min and 4 GB on a real machine. It runs in no test and no watcher |
+
+## To do after the answer of the owner
+
+The contracts of D14 are in front of him as they are, so what would change them is not in this change:
+
+| What | The text that it needs |
+|---|---|
+| To the same launcher, a line every 30 minutes at most from the fourth on | `SV-REVIEW-OWNER-LIMIT`: "... has to review it at 15 minutes and every 15 after, every 30 from the third notice without an answer, ..." |
+| A session whose work has an hour given by its supervisor is not asked before that hour | `SV-REVIEW-OWNER-LIMIT`: "... and not before an hour that its supervisor gave ..." |
+
+Left open, without code: an account of the session that is plausible and says nothing (`--produced`, `--time-in`) is accepted until minute 105. No check of words can tell; the supervisor hears at 60 anyway, when the first hour passes.

@@ -47,13 +47,15 @@ def untrue(clock, view, seen, loop, gone, now):
     advanced, served = seen.get('advanced') or 0, view['mode'] == 'service'
     if view['aside']:
         return ''
-    if view['old']:
+    if view['old'] and not view.get('allowed'):
         return (f'lleva {util.span(view["counted"])}, más de lo que se puede aprobar: llévala a la nube, párala y rehazla de '
                 'otra forma, o registra una salida')
     if loop:
         return loop
     if gone:
         return 'sus procesos ya no existen: lee su salida y relánzala o di que no hace falta'
+    if view.get('allowed'):
+        return ''                   # somebody with the right to say so let it go on until that hour (R16e)
     if not served and clock.get('reviewed') and advanced <= clock['reviewed']:
         return 'el programa no ha medido ningún avance desde la revisión anterior (actividad no es avance)'
     if view['past'] and (served or now - advanced > settings.TASK_REVIEW_MIN * 60):

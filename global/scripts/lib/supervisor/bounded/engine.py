@@ -237,7 +237,7 @@ def end(session, cwd, state, rec, table, machine, ended, main, now):
     opens = clock_now.get('due') or how in ('failed', 'unhealed', 'left', 'lost') or how == 'environment' and not rec.get('service') \
         or goals.too_many(found, clock_now)
     if opens and how != 'neither' and not inner:
-        found['case'] = {'id': rec['id'], 'type': rec['type'], 'title': rec['title'], 'session': session, 'at': at, 'how': how,
+        found['case'] = {'id': rec['id'], 'type': rec['type'], 'title': rec['title'], 'session': session, 'cwd': cwd, 'at': at, 'how': how,
                          'env': how == 'environment', 'sure': how in SURE and not rec.get('loose')}
         share.case(session, rec, found, now)
     return True
@@ -397,7 +397,8 @@ def look(session, cwd, state, table, now, machine):
     newly_ended(session, cwd, state, table, machine, ended, main, now)
     state['tasks'] = live
     if main:
-        progress.thread(state.setdefault('main', {}), main, now)
+        with contextlib.suppress(OSError):      # what its own record does not say hides nothing of the rest (R13)
+            progress.thread(state.setdefault('main', {}), main, now)
     for task in tasks:
         found = task['found'] = goals.entry(table, task['rec']['goal'])
         found['at'] = now
@@ -557,7 +558,10 @@ def measure(task, now):
     head = f'{name_of(task["type"], task["id"], task["title"])}: {minutes(view["age"])} en marcha'
     if view['tries'] > 1:
         head += f', {view["tries"]} intentos'
-    if view['past']:
+    if view['allowed']:
+        reason = ((task['found']['clock'].get('acc') or {}).get('decided') or {}).get('reason')
+        head += f', quien puede decidirlo dijo que siga hasta las {clock(view["allowed"])}' + (f' («{util.clip(reason, 120)}»)' if reason else '')
+    elif view['past']:
         head += f', {limits.why_past(view)}'
     passed = (task.get('left') or task['found']['clock'].get('acc') or {}).get('until')
     if passed and passed <= now:
@@ -587,12 +591,13 @@ def notice(session, items, now):
     lines = '\n'.join('- ' + (measure(task, now) if task else case_line(found)) for _, task, found in items)
     verdicts = 'correcto|bucle|zombi|atascada'
     loose = any(task and task.get('left') is not None for _, task, _ in items)
-    long = any(task and task.get('left') is None and account.limit(task['view'], now) for _, task, _ in items)
+    long = [task for _, task, _ in items if task and task.get('left') is None and account.limit(task['view'], now)]
     asks = (' Las que pasan de su límite dan cuenta de sí, con datos del disco: añade `--produced "<qué ha producido desde la '
             'revisión anterior>" --time-in "<en qué se le va el tiempo y a quién espera>" --until HH:MM` (la hora a la que acaba, '
-            f'{settings.TASK_HARD_LIMIT_MIN} min como mucho; en una cola que avanza vale `--position N`). Si no puedes darla, '
-            'córtala o pásasela a otro.') if long else ''
-    if any(task and task['view']['old'] and task.get('left') is None and not task['rec'].get('loose')
+            f'{settings.TASK_HARD_LIMIT_MIN} min como mucho; en una cola que avanza vale `--position N`).') if long else ''
+    if any(not task['view']['allowed'] for task in long):
+        asks += ' Si no puedes darla, córtala o pásasela a otro.'
+    if any(task and task['view']['old'] and not task['view']['allowed'] and task.get('left') is None and not task['rec'].get('loose')
            and party(session, task['cwd']) == 'alone' for _, task, _ in items):
         asks += signed.SIGN.format(session=session)
     asks += ' ' + left.ASK.format(most=settings.SERVICE_MAX_MIN // 60) if loose else ''
@@ -603,7 +608,7 @@ def notice(session, items, now):
             f'no está muerta. Si algo va mal, corrígela, párala o relánzala. {CHECKS} Después regístralo, una vez por '
             f'tarea: `~/.claude/scripts/supervisor-lock review --session {session} --task <id> --doing "<qué está '
             f'haciendo>" --as-ordered yes|no --verdict {verdicts} --did "<qué has preguntado o leído y qué has '
-            'hecho>"`. Respuestas que se admiten: `correcto` solo con avance medido y por debajo de su límite; '
+            'hecho>"`. Respuestas que se admiten: `correcto` solo con avance medido y por debajo de su límite o de la hora que le dieron; '
             '`--expect-min <minutos en total>` para dar más tiempo a algo que avanza; `--exit park` para algo que solo '
             f'espera en cola mientras haces otra cosa.{asks}')
 
@@ -835,7 +840,7 @@ def answer(args, state, tasks, task, session, cwd, now):
     elif args.verdict == 'correcto':
         if speaks:
             why = exits.untrue(mine, view, seen, progress.stuck(seen), gone(task, task['snap']), now)
-        elif view['old'] and not view['aside']:
+        elif view['old'] and not view['aside'] and not view['allowed']:
             why = f'lleva {util.span(view["counted"])}, más de lo que se puede aprobar: cámbialo, párala o registra una salida'
         elif task.get('nothing'):
             why = 'espera algo que ya terminó o que no existe: párala'
@@ -884,6 +889,9 @@ def decide(args, task, session, cwd, now):
     acc['decided'] = {'how': args.decide, 'at': now, 'until': until, 'reason': util.clip(args.reason or '', 300),
                       'title': task['title']}
     account.ruled(acc, args.decide, until, now)
+    if until and 'due' in mine:             # the supervisor attended it: what is still owed is owed from the next question on
+        mine['due'] = max(now, (mine.get('asked') or 0) + limit_s())
+        mine.pop('ruled', None)
     mine.pop('line', None)
     mine.pop('held', None)
     return ''

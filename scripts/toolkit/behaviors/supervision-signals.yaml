@@ -143,6 +143,25 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_background_share.py::AccountTest::test_r16_16_its_hour_passed
   - scripts/toolkit/tests/pieces/test_background_share.py::AccountTest::test_r16_17_twice_with_nothing
   - scripts/toolkit/tests/pieces/test_background_share.py::AccountTest::test_r16_18_no_account
+- id: SV-MOST-SIGNED
+  statement: From the first day, work past its most that no other session supervises, that of the supervisor included, goes on only
+    with an hour signed by an agent that did not launch it; and what nobody decided an hour after its most, or could not be
+    looked at for an hour, is told to the owner with one desktop notice for all of it, and not again for 24 hours.
+  since: 81fad556 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_26_nobody_approves_its_own
+  - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_27_one_notice
+  - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_28_decided
+  - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_29_several_at_once
+  - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_31_what_cannot_be_read
+- id: SV-HOUR-GIVEN
+  statement: Until the hour that somebody with the right to give it gave, the answers of the session about that work are accepted,
+    its notice names the hour and never says to cut the work, and its supervisor hears nothing of it while the session answers.
+  since: 81fad556 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_bounded_refuted_again.py::HealthyWorkTest::test_work_the_supervisor_justified_does_not_keep_waking_its_session
+  - scripts/toolkit/tests/pieces/test_bounded_refuted_again.py::HealthyWorkTest::test_with_the_check_passed_the_supervisor_is_not_told_again_before_the_hour_it_gave
+  - scripts/toolkit/tests/pieces/test_background_share.py::OwnerTest::test_r16_32_a_review_that_nobody_attends_within_the_hour
 - id: SV-LOOSE-HOUR
   statement: From the first day, a process that a session left on its own and that is older than service_max_min goes on only
     with an hour, 24 hours later at most, and a reason; its session is asked once, and its supervisor is told once for each

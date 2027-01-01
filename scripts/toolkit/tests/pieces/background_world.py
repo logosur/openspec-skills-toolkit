@@ -278,6 +278,7 @@ class World:
         self.case, self.start, self.now = case, case.now, case.now
         self.log, self.queue, self.holder, self.pids, self.calls, self.done = [], {}, None, 5000, 0, []
         self.holds, self.owner, self.works = [], 'local_sup', []
+        self.timer = False              # the timer of the watchdog, every 10 minutes
         self.cli = {'cli-a': case.cli_pid, 'cli-sup': os.getppid()}
         self.child, self.sup = None, None               # how each one answers what it is told; None: it does nothing
         self.child_awake = self.sup_awake = True
@@ -649,6 +650,8 @@ class World:
     def look(self):
         """One minute of the two parties, in the order in which they are responsible."""
         machine, cwd = self.reviews.stalls.Machine, self.rows[0]['cwd']
+        if self.timer and self.minute % 10 == 0:
+            self.cli_call('watchdog', '--notify')
         if self.child_awake and not self.reviews.kept_still(cwd):
             text = self.reviews.due_now('cli-a', cwd, True, self.now, machine())[1]
             if text:

@@ -71,7 +71,10 @@ def refused(args, acc, view, now):
         until = hour(args.until, now)
         if until is None:
             return f'--until {args.until} no es una hora que esté por venir'
-        until = max(now + 60, min(until, edge['last']))
+        last = edge['last']
+        if view.get('allowed'):                 # within the hour that was given it answers as at any other time (R16e)
+            last = view['allowed'] if view['mode'] == 'service' else min(view['allowed'], now + cap(settings.TASK_HARD_LIMIT_MIN))
+        until = max(now + 60, min(until, last))
     elif not (view['queued'] and view['moving'] and args.position):
         return 'pasa de su límite y falta a qué hora acaba: --until HH:MM' + (
             ', o su puesto en la cola: --position N' if view['queued'] and view['moving'] else '')

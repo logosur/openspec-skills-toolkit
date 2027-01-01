@@ -63,22 +63,24 @@ class StaleRecordsFolderTest(ReplayBase):
 
 
 class NobodyIsToldTest(ReplayBase):
-    """As installed: the check of the records has not passed."""
+    """As installed: the check of the records has not passed. The machine runs its watchdog every 10 minutes (`w.timer`)."""
 
     def test_a_detached_loop_past_the_age_of_a_service_is_told_to_someone(self):
+        """At the age of a service, 240 minutes, by decision of the one who orders this work, and not at 120."""
         def scenario(w):
             w.call('cli-a', 'Bash', {'command': 'nohup bash -c "while true; do sleep 60; done" &'}, 'ok')
             w.loose(['bash', '-c', 'while true; do sleep 60; done'])
             w.say('cli-a', 'espero')
             w.run(0, minutes=NIGHT)
-            return heard(w)
+            return heard(w), min(w.told('session'), default=None)
 
-        self.assertNotEqual(simulate(self, scenario, speaks=False), [])
+        self.assertEqual(simulate(self, scenario, speaks=False), (['session', 'supervisor'], 240))
 
     def test_the_command_of_a_dead_session_without_a_supervisor_is_told_to_someone(self):
         def scenario(w):
             w.command('build', 'python3 build.py', ['python3', 'build.py']).run()
             w.unsupervised()
+            w.timer = True
             w.say('cli-a', 'espero')
             w.run(0, lambda m: m == 10 and w.die(), NIGHT)
             return heard(w)
@@ -89,12 +91,12 @@ class NobodyIsToldTest(ReplayBase):
         def scenario(w):
             w.command('build', 'python3 build.py', ['python3', 'build.py'], session='cli-sup').run()
             w.say('cli-sup', 'espero')
-            told = 0
+            told, w.timer, w.child_awake = 0, True, False
             for minute in NIGHT:
                 w.now = w.case.now = w.start + minute * 60
                 os.environ['CLAUDE_CODE_SESSION_ID'] = 'cli-sup'
                 told += bool(w.reviews.due_now('cli-sup', w.case.repo_dir, True, w.now, w.reviews.stalls.Machine())[1])
-                w.reviews.poll(w.project, w.owner, w.rows, w.now)
+                w.look()
             return told > 0, w.told('owner') != []
 
         self.assertEqual(simulate(self, scenario, speaks=False), (True, True))
@@ -103,18 +105,20 @@ class NobodyIsToldTest(ReplayBase):
 class HealthyWorkTest(ReplayBase):
 
     def test_work_the_supervisor_justified_does_not_keep_waking_its_session(self):
+        """The question every 15 minutes stays, as the contract of the owner says; what it asks can be answered, and it names
+        the hour and never says to cut the work."""
         def scenario(w):
             script = long_work(w)
             answers = justified(w, 'shots', 180)
             w.run(300, script)
-            first = next(m for m, code in answers if not code)
-            woken = [m for m in w.told('session') if 135 <= m < first + 180 or 135 <= m < 300]
-            refused = [m for m, _, code, _ in w.done if code and m >= 135]
-            return len(woken), len(refused)
+            def covered(minute):                                   # a later hour is given after the session was asked
+                return minute >= 135 and any(not code and m < minute < m + 180 for m, code in answers)
+            woken = [m for m in w.told('session') if covered(m)]
+            refused = [m for m, _, code, _ in w.done if code and covered(m)]
+            texts = [w.text('session', m) for m in woken]
+            return refused, [t for t in texts if 'córtala' in t], [t for t in texts if 'dijo que siga hasta las' not in t]
 
-        # one line for each hour that the supervisor gave is enough; none of the answers of the session can be accepted
-        woken, refused = simulate(self, scenario, speaks=False)
-        self.assertLessEqual(woken, 2, f'woken {woken} times after it was justified, {refused} answers refused')
+        self.assertEqual(simulate(self, scenario, speaks=False), ([], [], []))
 
     def test_with_the_check_passed_the_supervisor_is_not_told_again_before_the_hour_it_gave(self):
         def scenario(w):

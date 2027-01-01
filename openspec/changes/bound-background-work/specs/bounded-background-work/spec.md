@@ -1056,7 +1056,12 @@ another session. The main thread of its own session SHALL be refused; it can onl
 When live work, or a loose process past its most, has gone 60 minutes past it, or past the last hour given, without a decision, whoever supervises it, the watchdog SHALL
 give the owner of the machine one desktop notice, with the project, the work and its age; several in one. The same work SHALL NOT be told again
 for 24 hours, unless a decision about it was made since. Work set aside, a paused project and a standby machine SHALL NOT be told. `relieved` or `stopped`
-SHALL put the notice off once, by `task_review_min`.
+SHALL put the notice off once, by `task_review_min`. In the same way the owner SHALL be told of work that could not be looked at for 60 minutes, because of any
+error of reading, and, once and no more, of work cut with a session that ended 60 minutes ago in a project that nobody supervises.
+
+Until an hour given by who can give it, no limit of that work is past: its session SHALL be asked as at any other time, `correcto` SHALL be accepted, also
+without measured progress, unless it repeats itself or its processes are gone, and the notice SHALL name that hour and SHALL NOT say to cut the work. Its supervisor
+SHALL NOT be told before that hour while the session answers.
 
 #### Scenario: R16.26 Nobody approves its own
 
@@ -1087,6 +1092,24 @@ SHALL put the notice off once, by `task_review_min`.
 - **GIVEN** a helper past its limit and a server
 - **WHEN** the supervisor justifies each of them with a short reason until 5 hours later, and then until 3
 - **THEN** only the 5 hours of the helper are refused, and the periodic report shows the reason and the hour of both
+
+#### Scenario: R16.31 What cannot be read
+
+- **GIVEN** the record of a helper, or that of the session itself, that cannot be read from minute 20, or a look that fails whole
+- **WHEN** the watchers look
+- **THEN** the other work of that session is told as always, and the owner hears at 80 of what could not be looked at
+
+#### Scenario: R16.32 Justified and answering
+
+- **GIVEN** a healthy command that its supervisor justifies for three hours
+- **WHEN** its session answers each question, in both modes
+- **THEN** every answer before that hour is accepted, and the supervisor hears nothing before it; when nobody answers, the supervisor hears after the grace
+
+#### Scenario: R16.33 Cut and nobody left
+
+- **GIVEN** a command cut with its session, in a project without a supervisor
+- **WHEN** a day passes
+- **THEN** the owner is told once, 60 minutes after the cut
 
 ### Requirement: R16b The records switch it on
 

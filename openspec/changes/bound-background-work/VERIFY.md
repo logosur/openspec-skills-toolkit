@@ -63,6 +63,7 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R16b | R16.3, R16.4, R16.5, R16.6, R16.7 | passed |
 | R16c | R16.13, R16.14 | passed |
 | R16d | R16.15 to R16.19, R16.21, R16.22 | passed |
+| R16e | R16.26 to R16.33: `OwnerTest`, `NobodyIsToldTest`, `HealthyWorkTest` | passed, in the simulated machine |
 | fairness | the scenarios of its delta, `test_supervisor_fairness` | passed |
 
 Combinations, generated: kind of task × state × answers so far × below or above each limit × who it belongs to, with the rules of the
@@ -103,6 +104,8 @@ Not by the author.
 
 ## Not proved
 
+- The notice to the owner has been seen only in the simulated machine: no desktop notice was sent, and no real watchdog ran this code.
+- That another agent signs was tried with simulated records, and the record of a real call was looked for by hand, twice: the first time it was not there yet.
 - The ceilings are not met, so nothing that depends on them is switched on. Whether the rule is wrong or the replay cannot see is known only in part (below).
 - The three hangs provoked in real sessions, and what the watchers of a real machine write: nothing of this has been installed.
 - It takes an end with 0 for a result: what an order printed is mostly gone, so an order that ended well and said nothing (R1d) is not seen as such.
@@ -191,6 +194,15 @@ The minutes come from the amended text; none was changed to follow the code.
 | `HealthyTest` R2.15 (fixture) | the result of a cloud run as a number | as the ledger writes it, a record with `exit` and `duration_s` | the real form of the ledger |
 | `NotProgressTest` R1.7 (fixture) | every wait of the helper ends with `ok` | it ends with the word that its order prints | R4c: what is written in the order is not news |
 | `LostEndTest` R7.13 (fixture) | the command of the helper was also launched by the session | only the helper launches it | R0c |
+| `AccountTest` R16.22 | `--decide justified` with the reason `ok` is refused | it is not among the refused ones | R16d: any reason of a supervisor is taken as written |
+
+Of the second attack (`test_bounded_refuted_again`) these asked for something else, or needed what a machine has:
+
+| Test | It said | It says | Why |
+|---|---|---|---|
+| the detached loop | somebody hears of it | its session at 240, and its supervisor | R16a; 240 is the decision of the one who ordered the change |
+| the justified work | its session is woken twice at most in those three hours | it is asked every 15 minutes, every answer is accepted, the text names the hour and never says to cut | `SV-REVIEW-OWNER-LIMIT` promises the question; less often is in GAPS, for after the answer of the owner |
+| the session that ended, the work of the supervisor | only the watchers ran | the watchdog runs too, every 10 minutes, as on a machine | the notice of R16e leaves from there |
 
 The older replays were written for a grace of 15 and a second look at 10. The amended text says 10 and 5 (D8), and that gives most of the rows:
 

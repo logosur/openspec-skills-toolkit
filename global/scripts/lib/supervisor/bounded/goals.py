@@ -169,7 +169,7 @@ def notice(paths, task_id):
     wanted = f'<task-id>{task_id}</task-id>'.encode()
     for path in filter(os.path.isfile, paths):
         read = 0
-        for line in human_turns.iter_lines_reverse(path):
+        for line in human_turns.readable(path):
             read += len(line)
             if read > NOTICE_BYTES:
                 break

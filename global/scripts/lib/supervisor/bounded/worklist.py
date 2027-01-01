@@ -158,9 +158,13 @@ def helpers(session, cwd, now, known, alive_since, notices):
             mine['written'] = written
             how = helper_end(path, agent, now, agent in notices)
         except OSError:
+            how, broken, seen = None, 'no se puede leer su registro', util.file_mtime(path)
             if mine is None:
-                continue
-            how, broken = None, 'no se puede leer su registro'
+                if seen < alive_since:
+                    continue
+                # never read: it is in the list as one that cannot be looked at, and read again at the next look (R13)
+                mine = {'start': seen, 'id': agent, 'title': util.clip(stalls.meta_of(path)[0].get('description'), 50),
+                        'order': agent, 'written': seen}
         if how is None and mine.get('written', now) < alive_since and not broken:
             how = 'environment', mine['written']        # it died with the process of its session
         if how:
@@ -186,7 +190,7 @@ def stdout_of(snap, pid):
 
 def in_turn(path, command, since):
     """True unless the call that launched `command` in this thread asked to run it in the background."""
-    for line in human_turns.iter_lines_reverse(path):
+    for line in human_turns.readable(path):
         ts = transcripts._line_ts(line)
         if ts is not None and ts < since:
             break
@@ -206,13 +210,21 @@ def in_turn(path, command, since):
 def origin_of(command, start, main, paths, cache, mark):
     """'' for a command of the thread of the session, or the path of the helper that launched it."""
     if mark not in cache:
-        wanted = {command.strip()}
+        wanted, unread = {command.strip()}, False
         cache[mark] = ''
         for path in [main] + sorted(paths, key=util.file_mtime, reverse=True):
-            with contextlib.suppress(OSError):
+            try:
+                if path:
+                    with open(path, 'rb'):
+                        pass
                 if path and stalls.launched(path, wanted, start - 60):
                     cache[mark] = '' if path == main else path
                     break
+            except OSError:
+                unread = True
+        else:
+            if unread:                          # it may be of the one that could not be read: asked again at the next look
+                return cache.pop(mark)
     return cache[mark]
 
 
@@ -381,7 +393,7 @@ def tasks_of(session, cwd, now, machine, state):
 def call_end(path, command, since):
     """(exit code, time, text) of the result of a command that a thread ran in its own turn, or None without one."""
     results = {}
-    for line in human_turns.iter_lines_reverse(path):
+    for line in human_turns.readable(path):
         ts = transcripts._line_ts(line)
         if ts is not None and ts < since:
             break

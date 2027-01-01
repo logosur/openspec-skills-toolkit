@@ -123,7 +123,7 @@ def scan(path, now, main=False, since=None):
     out = {'ended': None, 'dialog': False, 'progress': None, 'how': '', 'last': None, 'calls': [], 'pending': [],
            'since': None, 'every': []}
     results, notices, seen = {}, {}, 0
-    for line in human_turns.iter_lines_reverse(path, CHUNK):
+    for line in human_turns.readable(path, CHUNK):
         seen += len(line)
         if seen > limit:
             break
@@ -247,7 +247,7 @@ def threads(row, now, cli_start=None, silent_s=LIVE_FILE_S):
 def launched(path, wanted, since):
     """The commands of `wanted` that this thread launched after `since`, reading backwards."""
     found, seen = set(), 0
-    for line in human_turns.iter_lines_reverse(path):
+    for line in human_turns.readable(path):
         seen += len(line)
         if seen > LAUNCH_MAX_BYTES or found == wanted:
             break

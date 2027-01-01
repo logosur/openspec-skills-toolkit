@@ -23,6 +23,12 @@ def longest(mode):
     return cap(settings.SERVICE_MAX_MIN if mode == 'service' else settings.TASK_MAX_MIN)
 
 
+def allowed(clock, now):
+    """The hour until which somebody with the right to give it let the work go on (R16d, R16e), or 0."""
+    acc = clock.get('acc') or {}
+    return acc['edge'] if acc.get('edge', 0) > now and not acc.get('off') else 0
+
+
 def measure(found, clock, start, now, mode, tested, advanced, loop='', sure=False, aside=False):
     """{mode, age, counted, limit, past, due, owed, tries} of the try that started at `start` and has executed tests for
     `tested` seconds. `counted` is what the limit is compared with: for a running test only the time it executed, over
@@ -45,7 +51,8 @@ def measure(found, clock, start, now, mode, tested, advanced, loop='', sure=Fals
     else:
         counted = age - min(executed, usual_limit(found))
         limit = declared if mode == 'service' and declared else clock.get('limit') or cap(settings.TASK_HARD_LIMIT_MIN)
-    past = counted >= limit or goals.too_many(found, clock)
+    hour = allowed(clock, now)                          # until then it is asked every step, and no limit is past
+    past = not hour and (counted >= limit or goals.too_many(found, clock))
     over = max(0, counted - limit) if past else 0
     if expired is not None:                             # not owed before the declared time ended
         over = min(over, expired)
@@ -53,12 +60,13 @@ def measure(found, clock, start, now, mode, tested, advanced, loop='', sure=Fals
     if past and not aside or mode == 'test' or until:
         due = past or bool(loop)
     else:
-        every = cap(settings.TASK_RECHECK_MIN if clock.get('weak') and mode != 'service' and not aside
+        every = cap(settings.TASK_RECHECK_MIN if clock.get('weak') and not hour and mode != 'service' and not aside
                     else settings.TASK_REVIEW_MIN)
         due = counted - clock.get('since', 0) >= every
         over = max(0, counted - clock.get('since', 0) - every)
     return {'mode': mode, 'age': age, 'counted': counted, 'limit': limit, 'past': past and not aside, 'due': due,
-            'owed': now - over, 'tries': goals.tries(found, start), 'old': counted >= longest(mode), 'aside': aside}
+            'owed': now - over, 'tries': goals.tries(found, start), 'old': counted >= longest(mode), 'aside': aside,
+            'allowed': hour}
 
 
 def why_past(view):

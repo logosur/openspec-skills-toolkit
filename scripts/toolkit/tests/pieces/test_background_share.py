@@ -4,6 +4,7 @@ test for each scenario of R16 to R16d in
 
 Every record here is synthetic. `written` leaves the daily files as the watchers would have written them."""
 import glob
+import importlib
 import json
 import os
 import re
@@ -11,7 +12,7 @@ import time
 
 from scripts.toolkit.tests.pieces.background_world import COMPILER, WORDS, simulate
 from scripts.toolkit.tests.pieces.test_background_attacks import answers, both, chain, heard
-from scripts.toolkit.tests.pieces.test_background_replays import ReplayBase, answer, refused, writes
+from scripts.toolkit.tests.pieces.test_background_replays import ReplayBase, answer, answering, refused, writes
 from scripts.toolkit.tests.pieces.test_supervisor_waits import RUN_ID
 
 DAY = 86400
@@ -1136,6 +1137,9 @@ class OwnerTest(ShareBase):
         for whose, at in (('own', 180), ('alone', 180), ('dead', 200), ('silent', 180)):
             with self.subTest(whose=whose):
                 told = self.replay(scenario, whose)
+                if whose == 'dead':                 # its command was cut with it, and nobody is left to close that: said once
+                    self.assertEqual(told[0][0], 90)
+                    self.assertIn('se cortó hace 1 h', told.pop(0)[1])
                 self.assertEqual([m for m, _ in told], [at, at + 1440])
                 self.assertIn('demo', told[0][1])
                 self.assertIn('3 h', told[0][1])
@@ -1185,6 +1189,62 @@ class OwnerTest(ShareBase):
         self.assertIn('crawl', told[0][1])
         self.assertIn('left_behind', told[0][1])
         self.assertEqual(self.replay(scenario, True), [])
+
+    def test_r16_31_what_cannot_be_read(self):
+        """A record that cannot be read, and a look that fails whole: an hour of it reaches the owner, once in a day."""
+        def scenario(w, whole):
+            helper = w.helper('worker', 'implementar la pantalla')
+            w.unsupervised()
+            path = w.transcript(helper)
+            def script(minute):
+                if minute >= 20:                            # it goes on writing, and nobody can read it
+                    os.chmod(path, 0)
+                    os.utime(path, (w.now, w.now))
+                if minute == 20 and whole:
+                    engine = importlib.import_module(w.reviews.__package__ + '.bounded.engine')
+                    engine.look = lambda *a: (_ for _ in ()).throw(PermissionError('denied'))
+                self.dog(w, minute)
+            try:
+                w.run(0, script, range(0, 181, 10))
+            finally:
+                os.chmod(path, 0o600)
+            return self.owner(w)
+        for whole in (False, True):
+            with self.subTest(whole=whole):
+                told = self.replay(scenario, whole)
+                self.assertEqual([m for m, _ in told], [80])
+                self.assertIn('no se puede leer', told[0][1])
+
+    def test_r16_31_its_own_record(self):
+        """What the record of the session itself does not say hides nothing of its work, with the check passed or not."""
+        def scenario(w):
+            w.command('crawl', NEW).run()
+            w.say('cli-a', 'espero')
+            w.run(5)
+            path = w.transcript('cli-a')
+            os.chmod(path, 0)
+            w.now = w.case.now = w.start + 20 * 60
+            try:
+                return 'crawl' in w.reviews.due_now('cli-a', w.case.repo_dir, True, w.now, w.reviews.stalls.Machine())[1]
+            finally:
+                os.chmod(path, 0o600)
+        self.assertTrue(self.replay(scenario))
+        self.assertTrue(simulate(self, scenario))
+
+    def test_r16_32_a_review_that_nobody_attends_within_the_hour(self):
+        """The hour quiets the supervisor only while the session answers (the contract of the backup)."""
+        def scenario(w, answers):
+            w.command('crawl', NEW).run()
+            if answers:
+                answering(w, 'crawl')
+
+            def script(minute):
+                if minute == 41:
+                    w.case_exit('crawl', '--decide', 'justified', '--until', w.case_time(160), *self.WHY, by='cli-sup')
+            w.run(155, script)
+            return [m for m in w.told('supervisor') if m > 41]
+        self.assertEqual(simulate(self, scenario, True), [])
+        self.assertNotEqual(simulate(self, scenario, False), [])
 
     def test_r16_30_the_hours_of_a_supervisor(self):
         def scenario(w):

@@ -37,7 +37,7 @@ def refusal(clock, view, seen, loop, gone, now):
     if not exits.untrue(clock, view, seen, loop, gone, now):
         return ''
     still = clock.get('reviewed') and (seen.get('advanced') or 0) <= clock['reviewed']
-    return 'old' if view['old'] else 'loop' if loop else 'gone' if gone else 'still' if still else 'past'
+    return 'old' if view['old'] and not view.get('allowed') else 'loop' if loop else 'gone' if gone else 'still' if still else 'past'
 
 
 def given(found, clock, view, seen, start, now, party):
