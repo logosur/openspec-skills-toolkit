@@ -271,6 +271,7 @@ class OwedTest(AttemptBase):
                 self.assertEqual(self.run_.advance(self.machine, rid)['do'], 'send')
                 self.assertIsNone(self.of(rid)['held'])
                 self.machine.deliver(session, self.of(rid)['digest'])
+                self.machine.supervisors[session]['success'] = {'product_at': self.machine.time + 1}
                 self.run_.advance(self.machine, rid)
 
     def test_a_pause_is_told_at_once_and_a_lack_of_usage_after_a_quarter_of_an_hour(self):

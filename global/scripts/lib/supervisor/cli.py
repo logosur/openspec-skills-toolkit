@@ -7,6 +7,7 @@ from . import (
     lint, lock as lock_mod, projects, rc, recycle, reports, reviews, revival, settings, subprojects, titles, unshown, usage_role,
     wake_next, watch, waits, watchdog, work_role_cmd, workmode,
 )
+from .recovery import run as recover_run
 
 
 # ---------------------------------------------------------------- cli
@@ -257,6 +258,17 @@ def build_parser():
     p = add('baton', baton.cmd_baton, json_out=True, scoped=True)
     p.add_argument('--lint', action='store_true', required=True, help='report every problem of the baton of --session')
     p.add_argument('--session', required=True)
+    p = add('recover', recover_run.cmd_recover, directory=False)
+    p.add_argument('id', nargs='?', help='an attempt of recovery of a hung supervisor')
+    p.add_argument('--begin', action='store_true', help='save what is running, look again and say whether to stop it')
+    p.add_argument('--answer', metavar='TEXT', help='what the application answered to the stop')
+    p.add_argument('--prove', action='store_true', help='take the attempt on by what the machine shows')
+    p.add_argument('--show', action='store_true', help='everything kept of the attempt')
+    p.add_argument('--list', action='store_true', help='attempts, open notices and what was looked at and not acted on')
+    p.add_argument('--keep', metavar='HELPER', help='a helper left behind by a recovery that may go on')
+    p.add_argument('--ack', metavar='PROJECT', help='the developer has seen the notice; with --order')
+    p.add_argument('--rearm', metavar='PROJECT', help='open the budget of the day again; with --order')
+    p.add_argument('--order', metavar='WORDS', help='the words the developer has just written')
     p = add('revive', revival.cmd_revive, json_out=True, directory=False)
     p.add_argument('--plan', action='store_true',
                    help='(default) list the supervisors, and the sessions an API error cut, to wake now')

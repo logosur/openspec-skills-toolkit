@@ -38,7 +38,7 @@ unless the event carries something attached.
 - [ ] 2.2c `stopped.py`: after a stop, only the last answer of the model counts (R10)
 - [x] 2.3 `recovery/record.py`
 - [x] 2.4 `recovery/texts.py`: message and notices
-- [ ] 2.5 `recovery/run.py` and `supervisor-lock recover` (`--begin`, `--answer`, `--prove`, `--show`, `--list`, `--keep`, `--ack`, `--rearm`)
+- [x] 2.5 `recovery/run.py` and `supervisor-lock recover` (`--begin`, `--answer`, `--prove`, `--show`, `--list`, `--keep`, `--ack`, `--rearm`)
 - [ ] 3.1 `revival.py`: the field `recover` and the kind of the plan; no other reason while an attempt is open (R3, R8)
 - [ ] 3.2 `watchdog.py`: the verdict from the timer, the notice at minute 45, their repetition, and the text of the notice of today (R5)
 - [ ] 3.3 `human_turns.py`: the interruption of an attempt (R7)
