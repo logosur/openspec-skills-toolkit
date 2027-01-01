@@ -1,0 +1,299 @@
+"""What each piece of the toolkit tells through the notice center (change notice-center, D12): the real pieces against the
+real `notice` and its store, with no service and no desktop. What counts is the matter they leave and when it goes away."""
+import json
+import os
+import re
+import shutil
+import subprocess
+import sys
+import tempfile
+import time
+import unittest
+from unittest import mock
+
+from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces import test_account_switch as switch_tests
+from scripts.toolkit.tests.pieces import test_resume_approval_batch as batch_tests
+from scripts.toolkit.tests.pieces import test_supervisor_lock as lock_tests
+from scripts.toolkit.tests.pieces import test_supervisor_memory_gate as memory_tests
+
+GLOBAL = os.path.join(REPO_ROOT, 'global')
+sys.path.insert(0, os.path.join(GLOBAL, 'scripts', 'lib'))
+from supervisor import memory_gate  # noqa: E402
+NOTICE = os.path.join(GLOBAL, 'scripts', 'notice')
+
+
+def shipped_commands():
+    with open(os.path.join(GLOBAL, 'config', 'notices.json')) as fh:
+        return [line.split() for line in json.load(fh)['commands']]
+
+
+class Store:
+    """Mixin: a store of its own, read with the real command."""
+
+    def open_store(self, tmp, env):
+        """Point `env` at a store of this test and take out the notifier the fixture had put in place of the center."""
+        env.update(NOTICES_HOME=os.path.join(tmp, 'notices'), NOTICES_NOTIFY_SEND='/bin/true')
+        env.pop('SUPERVISOR_NOTIFY', None)
+        config = env.get('CLAUDE_TOOLKIT_CONFIG_DIR')
+        if not config or not config.startswith(tmp):
+            config = env['CLAUDE_TOOLKIT_CONFIG_DIR'] = os.path.join(tmp, 'notice-config')
+        os.makedirs(config, exist_ok=True)
+        shutil.copy(os.path.join(GLOBAL, 'config', 'notices.json'), config)
+        self.notice_env = env
+
+    def matters(self):
+        r = subprocess.run([sys.executable, NOTICE, 'list', '--json'], capture_output=True, text=True, env=dict(self.notice_env))
+        self.assertEqual(r.returncode, 0, r.stderr)
+        rows = {i['key']: i for i in json.loads(r.stdout)}
+        for item in rows.values():
+            self.only_shipped_commands(item)
+        return rows
+
+    def only_shipped_commands(self, item):
+        """Whatever a sender asks the center to run is in the list the toolkit ships; the store drops what is not."""
+        for argv in [item.get('check'), (item.get('action') or {}).get('argv'), *(o.get('argv') for o in item.get('options') or [])]:
+            if argv:
+                self.assertTrue(any(argv[0].endswith(known[1:]) and argv[1:1 + len(sub)] == sub for known, *sub in shipped_commands()), argv)
+
+
+class Supervision(Store, memory_tests.MemoryGateTest):
+    """`supervisor-lock watchdog` and the hook that closes a turn."""
+
+    def setUp(self):
+        super().setUp()
+        self.env['SUPERVISOR_WATCHDOG_CLOUD'] = '0'
+        self.open_store(self.tmp, self.env)
+        self.take_lock()
+        self.folder = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        self.lock_file = next(os.path.join(self.folder, n) for n in os.listdir(self.folder) if n.endswith('.json'))
+        self.key = os.path.basename(self.lock_file)[:-len('.json')]
+        self.stopped = f'supervision:stopped:{self.key}'
+
+    def lock(self, **fields):
+        with open(self.lock_file) as fh:
+            owner = json.load(fh)
+        owner.update(fields)
+        with open(self.lock_file, 'w') as fh:
+            json.dump(owner, fh)
+        return owner
+
+    def watchdog(self, *extra):
+        r = self.run_cli('watchdog', '--notify', *extra)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return r
+
+    def still(self, kind='stopped'):
+        r = self.run_cli('watchdog', '--still', f'{kind}:{self.key}')
+        self.assertNotIn('Traceback', r.stderr)
+        return r.returncode == 0
+
+    def test_a_dead_supervision_nobody_woke_is_a_decision_until_it_beats_again(self):
+        self.lock(heartbeat='2020-01-01T00:00:00+00:00')
+        self.watchdog()
+        item = self.matters()[self.stopped]
+        self.assertTrue(item['needs'].startswith('hand:'), item)
+        self.assertEqual((item['severity'], item['state'], item['expires_at']), ('high', 'DEAD', None))
+        self.assertEqual(item['check'][1:], ['watchdog', '--still', f'stopped:{self.key}'])
+        self.assertTrue(self.still())
+        self.run_cli('beat', '--dir', self.repo_dir, '--session', 'local_sup', env={'SUPERVISOR_CLOUD_TESTS': ''})
+        self.lock(heartbeat=time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(time.time() + 5)))
+        self.assertFalse(self.still(), 'the center asks before it shows it')
+
+    def test_held_by_memory_it_informs_and_becomes_a_decision_when_nothing_holds_it(self):
+        self.lock(heartbeat='2020-01-01T00:00:00+00:00')
+        self.set_verdict('WAIT', some=2)
+        self.plan()
+        self.watchdog()
+        self.assertEqual(self.matters()[self.stopped]['needs'], '', 'it wakes by itself: there is nothing to decide')
+        os.unlink(os.path.join(self.home, '.claude', 'supervisor', memory_gate.HOLD_FILE))
+        self.watchdog()
+        self.assertTrue(self.matters()[self.stopped]['needs'].startswith('hand:'))
+
+    def test_a_lock_that_is_gone_or_paused_holds_nothing(self):
+        self.lock(heartbeat='2020-01-01T00:00:00+00:00')
+        self.watchdog()
+        os.unlink(self.lock_file)
+        self.assertFalse(self.still())
+        self.assertFalse(self.still('no-questions'))
+
+    def test_a_turn_that_ended_without_a_watcher_informs_and_the_watchdog_knows_it(self):
+        owner = self.lock()
+        code = ('import sys; sys.path.insert(0, sys.argv[1]); from supervisor import watchdog; '
+                'import json; watchdog.tell_unwatched(json.loads(sys.argv[2]), "local_sup")')
+        env = {**os.environ, **self.env}
+        env.pop('SUPERVISOR_NOTIFY', None)
+        r = subprocess.run([sys.executable, '-c', code, os.path.join(GLOBAL, 'scripts', 'lib'),
+                            json.dumps({**owner, 'key': self.key})], env=env, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        item = self.matters()[self.stopped]
+        self.assertEqual((item['needs'], item['state']), ('', 'no-watcher'))
+        self.assertEqual(self.lock()['alert_kind'], 'STALE')
+
+
+class Resumes(Store, batch_tests.BatchHarness):
+    """Batches of expensive resumes: one matter each, with what he can choose, gone when the batch is answered."""
+
+    def setUp(self):
+        super().setUp()
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.open_store(self.tmp, os.environ)
+
+    def sync(self, **kw):
+        return batch_tests.batches.sync(now=batch_tests.NOW, **kw)
+
+    def resumes(self):
+        return {k: v for k, v in self.matters().items() if k.startswith('resume:')}
+
+    def test_each_project_has_its_matter_and_answering_takes_it_away(self):
+        target = self.waiting('proj-a', 'cli-a1')
+        self.waiting('proj-b', 'cli-b1')
+        self.sync()
+        rows = self.resumes()
+        batches = batch_tests.batches.open_batches()
+        self.assertEqual(set(rows), {f'resume:{b}' for b in batches})
+        mine = next(b for b, row in batches.items() if target in row['targets'])
+        item = rows[f'resume:{mine}']
+        self.assertEqual(item['needs'], f'resume:{mine}')
+        self.assertIn(target, item['detail'])
+        self.assertEqual([bool(o.get('argv')) for o in item['options']], [False, True],
+                         'his yes is given in words in the session; only the no is a command')
+        self.assertEqual(item['options'][1]['argv'][1:], ['answer', mine, '--deny', 'all'])
+        with mock.patch.object(batch_tests.batches, '_may_approve', side_effect=lambda batch_id, batch, *a: batch):
+            batch_tests.batches.answer(mine, deny=[target], now=batch_tests.NOW)
+        self.assertNotIn(f'resume:{mine}', self.resumes())
+        self.assertEqual(len(self.resumes()), 1, 'the other project still waits')
+
+    def test_one_notice_for_several_projects_only_where_nothing_groups_them(self):
+        log = self.notifier()
+        self.waiting('proj-a', 'cli-a1')
+        self.waiting('proj-b', 'cli-b1')
+        self.sync()
+        self.assertEqual(len(self.notified(log)), 1)
+        self.assertEqual(self.resumes(), {})
+
+
+class Accounts(Store, unittest.TestCase):
+    """`account-switch`, with the real notices in place of the double of its own tests."""
+    mkdir, write_event, saved_event = (getattr(switch_tests.ModuleTest, n) for n in ('mkdir', 'write_event', 'saved_event'))
+
+    def setUp(self):
+        switch_tests.ModuleTest.setUp(self)
+        del self.mod.notices_over
+        self.mod.notices_over = lambda *keys: self.mod.notice_client.resolve(*keys)
+        patch = mock.patch.dict(os.environ)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.open_store(self.tmp, os.environ)
+        self.write_event()
+        self.event = self.saved_event()
+
+    def test_no_usage_ends_by_itself_and_asks_for_nothing(self):
+        until = time.time() + 3600
+        with mock.patch.object(self.mod, 'note_limit', return_value=True):
+            self.mod.follow_limit({**self.event, 'not_before': until, 'limit_what': 'five_hour'})
+        item = self.matters()['account:usage']
+        self.assertEqual(item['needs'], '')
+        self.assertAlmostEqual(item['expires_at'], until, delta=1)
+        self.mod.follow_limit({**self.event, 'not_before': None, 'limit_followed': until})
+        self.assertNotIn('account:usage', self.matters(), 'the use came back before that hour')
+
+    def test_the_last_resort_is_a_decision_that_ends_with_the_switch(self):
+        self.mod.last_resort(self.event)
+        item = self.matters()['account:incomplete']
+        self.assertTrue(item['needs'].startswith('hand:'))
+        self.assertEqual((item['severity'], item['state']), ('high', 'stopped'))
+        self.assertIn('/tmp', item['detail'])
+        self.assertAlmostEqual(item['expires_at'], self.event['at'] + self.mod.EVENT_TTL, delta=1)
+        self.assertEqual(self.mod.cmd_done(mock.Mock(session=None, force=True)), 0)
+        self.assertNotIn('account:incomplete', self.matters())
+
+    def test_differences_wait_for_him_until_an_audit_finds_none(self):
+        check = {'check': 'sessions', 'title': 'Sesiones', 'status': 'difference', 'details': ['falta una']}
+        self.mod.audit_notify(self.event, [check])
+        self.assertEqual(self.matters()['account:differences']['state'], 'sessions')
+        args = mock.Mock(event=None, json=True, notify=True)
+        with mock.patch.object(self.mod, 'run_audit', return_value=([dict(check, status='ok', details=[])], None)), \
+                mock.patch('builtins.print'):
+            self.assertEqual(self.mod.cmd_audit(args), 0)
+        self.assertNotIn('account:differences', self.matters())
+
+
+    def test_the_session_of_an_explanation_is_nobody_s_work_to_resume(self):
+        folder = os.path.join(os.environ['NOTICES_HOME'], 'explanations')
+        self.assertTrue(self.mod.is_scheduled_run({'sessionId': 'local_x', 'cwd': folder}))
+        self.assertFalse(self.mod.is_scheduled_run({'sessionId': 'local_x', 'cwd': self.tmp}))
+        from supervisor import revival
+        self.assertIsNone(revival.apierr_candidate('local_x', {'cliSessionId': 'x', 'cwd': folder}, time.time(), {}))
+
+
+class Fallback(Store, unittest.TestCase):
+    """The reserve mode: what the opposite event takes away."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp(prefix='notice-senders-')
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        patch = mock.patch.dict(os.environ, HOME=self.tmp)
+        patch.start()
+        self.addCleanup(patch.stop)
+        self.open_store(self.tmp, os.environ)
+        from fallback_mode import notify
+        self.notify = notify
+        patch = mock.patch.object(notify.st, 'log_flip')
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def say(self, kind):
+        self.assertTrue(self.notify.announce(kind, time.time(), 1))
+
+    def test_what_asks_for_him_and_what_ends_it(self):
+        for kind, key, asks in (('credit-out', 'fallback:credit', True), ('credential-rejected', 'fallback:credential', True),
+                                ('provider-down', 'fallback:down', False)):
+            self.say(kind)
+            item = self.matters()[key]
+            self.assertEqual((bool(item['needs']), item['expires_at']), (asks, None), kind)
+        self.say('exit')
+        rows = self.matters()
+        self.assertEqual(set(rows), {'fallback:mode', 'fallback:credential'}, 'the credential is still wrong on the plan')
+        self.notify.over(self.notify.CREDENTIAL)
+        self.assertEqual(set(self.matters()), {'fallback:mode'})
+
+
+class SingleDoor(unittest.TestCase):
+    """Nobody else puts notices on the screen: that is what made a queue of old ones."""
+    DOOR = {'scripts/notice', 'scripts/lib/notice_client.py', 'scripts/notify-send-gate'}
+    LAUNCH = re.compile(r'''["'](?:/usr/bin/)?notify-send["']|^\s*(?:exec\s+|/usr/bin/)?notify-send\s|[;&|(]\s*notify-send\s'''
+                        r'''|org\.freedesktop\.Notifications|["']routines["'],\s*["']notify["']|scripts/routines notify''')
+
+    def offenders(self, root):
+        found = []
+        for folder, dirs, names in os.walk(root):
+            dirs[:] = [d for d in dirs if d != '__pycache__']
+            for name in names:
+                path = os.path.join(folder, name)
+                rel = os.path.relpath(path, root)
+                if rel in self.DOOR or rel.startswith('scripts/lib/notices/') or name.endswith(('.md', '.yaml', '.json', '.pyc')):
+                    continue
+                try:
+                    with open(path, encoding='utf-8') as fh:
+                        found += [f'{rel}:{n}' for n, line in enumerate(fh, 1) if self.LAUNCH.search(line)]
+                except (UnicodeDecodeError, OSError):
+                    continue
+        return found
+
+    def test_only_the_client_and_the_center_show_notices(self):
+        self.assertEqual(self.offenders(GLOBAL), [])
+
+    def test_a_planted_call_is_found(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            for name, line in (('a.py', "subprocess.run(['notify-send', 'x'])"), ('b', 'notify-send "x" "y"'),
+                               ('c.sh', 'true && notify-send x'), ('d', 'cmd = "~/.claude/scripts/routines notify"')):
+                with open(os.path.join(tmp, name), 'w') as fh:
+                    fh.write(f'#!/bin/sh\n{line}\n')
+            self.assertEqual(sorted(self.offenders(tmp)), ['a.py:2', 'b:2', 'c.sh:2', 'd:2'])
+
+
+if __name__ == '__main__':
+    unittest.main()

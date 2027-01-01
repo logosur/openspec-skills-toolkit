@@ -70,8 +70,8 @@ notes:
     status` says when it died and came back. Off in the toolkit (config piece app-relaunch, enabled false): until the
     override turns it on, `services` writes no unit and the script does nothing.
   - >-
-    supervisor-lock works without its optional pieces (cloud-tests, routines notify): cloud actions say the provider
-    is unavailable and alerts do nothing.
+    supervisor-lock works without its optional pieces (cloud-tests, notice): cloud actions say the provider is
+    unavailable and alerts are ordinary desktop notices.
   - >-
     While a project has a supervisor, every session of it (whoever opened it, and the supervisor's children in other
     folders) has to load the skills of `supervised_session_skills` (supervision config piece; by default
@@ -115,6 +115,7 @@ notes:
 # (account-switch, routines, heavy-job, usage-watch) or absent from the toolkit. Every caller works without them.
 project_provided:
   - scripts/usage-watch
+  - scripts/notice
   - scripts/account-switch
   - scripts/cloud-tests
   - scripts/routines

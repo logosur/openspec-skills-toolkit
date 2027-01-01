@@ -375,6 +375,8 @@ def cmd_show(args):
 
 
 def cmd_answer(args):
+    if args.deny == ['all']:
+        args.deny = list((batches.find_batch(batches.current_id(args.batch)) or {}).get('targets') or [])
     try:
         done = batches.answer(args.batch, approve=args.approve or [], deny=args.deny or [], sonnet=args.sonnet or [],
                               now=args.now)
@@ -462,7 +464,7 @@ def build_parser():
     p = sub.add_parser('answer', parents=[common], help='record his choice for the sessions of a batch')
     p.add_argument('batch', metavar='BATCH')
     p.add_argument('--approve', nargs='+', metavar='ID', help='sessions he approved')
-    p.add_argument('--deny', nargs='+', metavar='ID', help='sessions he refused')
+    p.add_argument('--deny', nargs='+', metavar='ID', help='sessions he refused (`all`: every one of the batch)')
     p.add_argument('--sonnet', nargs='+', metavar='ID', help='sessions to resume on Sonnet (sonnet_path must be on)')
     p.set_defaults(func=cmd_answer)
     p = sub.add_parser('wake', parents=[common], help='the [reanudación] wakes owed to questions sessions')

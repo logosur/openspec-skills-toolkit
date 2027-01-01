@@ -17,7 +17,8 @@ from . import (
     app_death, asleep, census, cold_wake, lint, lock as lock_mod, memory_gate, projects, providers, reports, settings, subprojects, transcripts,
     resume_admit, unattended, util, wake_budget,
 )
-from helper_policy import REPORTS, enabled as helper_on, retired_ids   # scripts/lib: settings puts it on the path
+import notice_client   # scripts/lib: settings puts it on the path
+from helper_policy import REPORTS, enabled as helper_on, retired_ids
 
 
 # ---------------------------------------------------------------- revive
@@ -598,8 +599,8 @@ def apierr_candidate(sid, rec, now, live):
     """The candidate dict of one app session record (see apierr_candidates), or None when its turn was not cut by a
     transient API error or the session is left out."""
     cli, cwd = rec.get('cliSessionId'), rec.get('cwd')
-    if not isinstance(cli, str) or not isinstance(cwd, str) or rec.get('scheduledTaskId'):
-        return None  # a run of an app scheduled task: its next run comes on its own
+    if not isinstance(cli, str) or not isinstance(cwd, str) or rec.get('scheduledTaskId') or notice_client.explanation(cwd):
+        return None  # a run of an app scheduled task, or the explanation of a notice: the next one comes on its own
     title = rec.get('title') or ''
     if is_questions_title(title):
         return None  # a questions session waits for the developer by design

@@ -39,6 +39,11 @@ def user(text):
     return {"type": "user", "message": {"role": "user", "content": text}}
 
 
+def fields_of(key, fields):
+    """What a notice says about itself: its matter, whether it asks him for something, and until when it holds."""
+    return {'key': key, 'asks': bool(fields.get('needs')), 'severity': fields.get('severity', 'normal'), 'until': fields.get('until')}
+
+
 def answer(text, error=False):
     entry = {"type": "assistant", "message": {"role": "assistant", "content": [{"type": "text", "text": text}]}}
     if error:
@@ -3644,6 +3649,8 @@ class ModuleTest(unittest.TestCase):
             spec = importlib.util.spec_from_loader(loader.name, loader)
             self.mod = importlib.util.module_from_spec(spec)
             loader.exec_module(self.mod)
+        self.over = []      # the matters a test ended
+        self.mod.notices_over = lambda *keys: self.over.extend(keys)
 
     def mkdir(self, name):
         path = os.path.join(self.tmp, name)
@@ -3983,7 +3990,7 @@ class ModuleTest(unittest.TestCase):
         """Run cmd_on_switch with `limits` as the successive answers of account_limit; (notifications, subprocess
         argument lists)."""
         notes, scheduled = [], []
-        self.mod.notify = lambda title, text, urgency="normal": notes.append((title, text, urgency))
+        self.mod.notify = lambda title, text, key, **fields: notes.append((title, text, fields_of(key, fields)))
         self.mod.needed_logins = lambda org: list(logins)
         self.mod.plan_warning = lambda: warning
         self.mod.missing_connectors = lambda org: None
@@ -4030,8 +4037,9 @@ class ModuleTest(unittest.TestCase):
         until = time.time() + 3 * 3600
         self.write_event()
         notes, scheduled = self.on_switch([{"until": until, "what": "five_hour", "source": "usage"}, None])
-        first, text, urgency = notes[0]
-        self.assertEqual(urgency, 'critical')
+        first, text, about = notes[0]
+        self.assertEqual((about['key'], about['asks'], about['until']), ('account:usage', False, until),
+                         'nothing can be decided about it: it goes away at that hour')
         head = text.splitlines()[0]
         self.assertIn('La cuenta nueva también está sin uso', head)
         self.assertIn('límite de 5 horas', head)
@@ -4101,6 +4109,7 @@ class ModuleTest(unittest.TestCase):
         self.write_event()
         notes, _ = self.on_switch([None], logins=['cli'])
         self.assertIn('Se abre una terminal', notes[0][1])
+        self.assertEqual((notes[0][2]['key'], notes[0][2]['asks']), ('account:incomplete', True))
         self.assertEqual(self.mod.account_limit.call_count, 1, 'only the watchdog asks')
 
     def test_the_watchdog_finds_the_limit_the_cut_task_left_in_the_transcripts(self):
@@ -4108,7 +4117,8 @@ class ModuleTest(unittest.TestCase):
         self.write_event()
         notes, scheduled = self.on_switch([None, {"until": until, "what": "five_hour", "source": "transcripts"}])
         self.assertEqual(len(notes), 2)
-        title, text, urgency = notes[1]
+        title, text, about = notes[1]
+        self.assertEqual((about['key'], about['until']), ('account:usage', until))
         self.assertIn('se cortó', text)
         self.assertIn(time.strftime('%H:%M', time.localtime(until)), text)
         self.assertNotIn('no ha arrancado', text)
@@ -4139,7 +4149,7 @@ class ModuleTest(unittest.TestCase):
                 for e in entries:
                     fh.write(json.dumps(e, separators=(',', ':')) + '\n')
         notes, scheduled = [], []
-        self.mod.notify = lambda title, text, urgency="normal": notes.append((title, text, urgency))
+        self.mod.notify = lambda title, text, key, **fields: notes.append((title, text, fields_of(key, fields)))
         self.mod.account_limit = mock.Mock(return_value=limit)
         with mock.patch.object(self.mod.subprocess, 'run', side_effect=lambda cmd, **kw: scheduled.append(cmd)):
             self.assertEqual(self.mod.cmd_after_reset(mock.Mock(event=event_id, early=False)), 0)
@@ -4153,8 +4163,9 @@ class ModuleTest(unittest.TestCase):
         self.write_event(not_before=before)
         notes, scheduled = self.after_reset(transcripts=[self.stopped_transcript()])
         self.assertEqual(len(notes), 1)
-        title, text, urgency = notes[0]
-        self.assertEqual(urgency, 'critical')
+        title, text, about = notes[0]
+        self.assertEqual((about['key'], about['asks'], about['severity']), ('account:incomplete', True, 'high'))
+        self.assertIn('account:usage', self.over)
         self.assertIn('ha vuelto', text)
         self.assertIn(time.strftime('%H:%M', time.localtime(before)), text)
         self.assertIn('1 sesiones siguen paradas', text)
@@ -4301,7 +4312,7 @@ class ModuleTest(unittest.TestCase):
             for e in self.stopped_transcript()[1]:
                 fh.write(json.dumps(e, separators=(',', ':')) + '\n')
         notes, scheduled = [], []
-        self.mod.notify = lambda title, text, urgency="normal": notes.append((title, text, urgency))
+        self.mod.notify = lambda title, text, key, **fields: notes.append((title, text, fields_of(key, fields)))
         self.mod.account_limit = mock.Mock(return_value=None)
         self.mod.recheck_limit = mock.Mock(side_effect=fake)
         with mock.patch.object(self.mod.subprocess, 'run', side_effect=lambda cmd, **kw: scheduled.append(cmd)):
@@ -4314,8 +4325,8 @@ class ModuleTest(unittest.TestCase):
         notes, scheduled = self.after_reset_early('lifted', not_before=time.time() + 3 * 3600)
         self.assertEqual(scheduled, [])
         self.assertEqual(len(notes), 1)
-        title, text, urgency = notes[0]
-        self.assertEqual((title, urgency), ('Claude: la cuenta ya tiene uso', 'critical'))
+        title, text, about = notes[0]
+        self.assertEqual((title, about['key'], about['asks']), ('Claude: la cuenta ya tiene uso', 'account:incomplete', True))
         self.assertIn('El límite de la cuenta nueva se levantó antes de tiempo (cambio de plan o renovación)', text)
         self.assertNotIn('se renovó a las', text)
         self.assertIn('1 sesiones siguen paradas', text)
@@ -4396,7 +4407,7 @@ class ModuleTest(unittest.TestCase):
                 for e in entries:
                     fh.write(json.dumps(e, separators=(',', ':')) + '\n')
         notes = []
-        self.mod.notify = lambda title, text, urgency="normal": notes.append((title, text, urgency))
+        self.mod.notify = lambda title, text, key, **fields: notes.append((title, text, fields_of(key, fields)))
         self.assertEqual(self.mod.cmd_rescue_check(mock.Mock(event='100')), 0)
         return notes
 
@@ -4405,7 +4416,7 @@ class ModuleTest(unittest.TestCase):
         notes = self.rescue_check(transcripts=[self.stopped_transcript()])
         self.assertEqual(len(notes), 1)
         self.assertIn('tampoco lo ha conseguido', notes[0][1])
-        self.assertEqual(notes[0][2], 'critical')
+        self.assertEqual((notes[0][2]['key'], notes[0][2]['asks']), ('account:incomplete', True))
         for extra, kwargs in [(dict(claimed_by='s', claimed_at=time.time() - 60), {}), (dict(done=True), {}),
                               (dict(not_before=time.time() + 600), {}), (dict(), dict(account=('x', 'y')))]:
             self.write_event(**extra)
@@ -4425,7 +4436,7 @@ class ModuleTest(unittest.TestCase):
         self.assertEqual(len(notes), 1)
         self.assertIn('No tienes que hacer nada', notes[0][1])
         self.assertNotIn('Abre una sesión', notes[0][1])
-        self.assertEqual(notes[0][2], 'normal')
+        self.assertEqual((notes[0][2]['key'], notes[0][2]['asks']), ('account:switch', False))
         self.assertEqual(scheduled[0][-3:], ['rescue-check', '--event', '100'])
 
     def test_after_reset_without_an_event_does_nothing(self):

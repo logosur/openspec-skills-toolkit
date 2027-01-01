@@ -64,6 +64,25 @@ def post(key, title, text, *, needs='', severity='normal', state='', ttl=None, u
     return _run([*argv, '--', key, title, text]) or _plain(*plain)     # a broken center never swallows a notice
 
 
+def grouped(instead='') -> bool:
+    """Whether what is posted is grouped on the screen. Without it, whoever has several things to say says them in one."""
+    return os.environ.get(instead or '-') is None and os.access(NOTICE, os.X_OK)
+
+
+def explanation(folder) -> bool:
+    """Whether a session of this folder is one that a press on a notice opened. Nobody has to resume it: its matter is still
+    in the notice center, which shows it again."""
+    import toolkit_config
+    own = toolkit_config.load('notices', {}).get('session_dir')
+    own = own if isinstance(own, str) and own else os.path.join(os.environ.get('NOTICES_HOME') or '~/.claude/state/notices', 'explanations')
+    return bool(folder) and folder == os.path.expanduser(own)
+
+
+def available() -> bool:
+    """Whether a notice can reach the screen of this machine at all."""
+    return os.access(NOTICE, os.X_OK) or bool(shutil.which('notify-send'))
+
+
 def resolve(*keys) -> bool:
     """These situations are over (a key may be a pattern). Without the module there is nothing to take away."""
     return bool(keys) and (not os.access(NOTICE, os.X_OK) or _run([NOTICE, 'resolve', '--', *keys]))

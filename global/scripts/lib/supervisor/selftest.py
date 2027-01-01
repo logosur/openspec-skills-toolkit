@@ -110,7 +110,7 @@ def sandbox_paths():
         'project pause': os.path.expanduser(os.environ.get('PROJECT_PAUSE_BIN', '~/.claude/scripts/project-pause')),
         'handoff guard': os.path.expanduser(os.environ.get('SUPERVISOR_HANDOFF_GUARD', '~/.claude/scripts/handoff-guard')),
         'machine queue': first_word(os.environ.get('SUPERVISOR_HEAVY_JOB', '~/.claude/scripts/heavy-job')),
-        'notifier': first_word(os.environ.get('SUPERVISOR_NOTIFY', '~/.claude/scripts/routines notify')),
+        'notifier': first_word(os.environ.get('SUPERVISOR_NOTIFY', '~/.claude/scripts/notice')),
         'nudger': first_word(os.environ.get('SUPERVISOR_NUDGE', '~/.claude/scripts/session-nudge')),
     }
     paths.update({f'lint root {i}': p for i, p in enumerate(lint.lint_roots())})

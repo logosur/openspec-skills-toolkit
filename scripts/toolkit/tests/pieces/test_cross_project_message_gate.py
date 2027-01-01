@@ -1741,6 +1741,11 @@ class ResumeApprovalGateTest(unittest.TestCase):
         self.send(command=broken)
         with open(self.path('notified')) as fh:
             self.assertEqual(1, len(fh.read().splitlines()))   # the second refusal does not notify again within the hour
+        stamp = os.path.join(self.path('approval-state'), 'gate-error-notified')
+        os.utime(stamp, (time.time() - 3700,) * 2)
+        self.send(command=broken)
+        with open(self.path('notified')) as fh:
+            self.assertEqual(2, len(fh.read().splitlines()), 'an hour later it says it again')
 
     def test_the_piece_off_or_missing_changes_nothing(self):
         self.cold_session()

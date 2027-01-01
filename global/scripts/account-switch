@@ -276,6 +276,7 @@ RESCUE_DEADLINE = 35 * 60      # only after this (two runs of the revive task, w
 TORN_DOWN = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\S* .*?\bSession (local_[0-9A-Za-z_-]+) torn down with "
                        r"(\d+) live task")
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+import notice_client  # noqa: E402  the desktop notices
 import safe_state  # noqa: E402  a damaged record of the switch is not "no switch"
 import switch_event  # noqa: E402  the rules its hooks share with it: when the event is over, since when a row is settled
 import switch_pass  # noqa: E402  when an account answers nobody, as the approval reads it at the send
@@ -296,13 +297,14 @@ def load(path, default):
         event = switch_event.read(path, on_damage=lambda kept: notify(
             "Claude: el registro del cambio de cuenta estaba dañado",
             "Se sigue con la última copia buena." if kept else "No hay copia buena: revisa qué sesiones siguen paradas.",
-            "critical"))
+            "account:damaged", state="event", until=now() + EVENT_TTL,
+            needs="" if kept else "hand:the record of the switch and its copy are damaged, so nobody knows which sessions wait"))
         return default if event is None else event
     if path == STATE:      # without it nobody could tell that the account changed
         return safe_state.read(path, default, kind=valid_state, on_damage=lambda kept: notify(
             "Claude: el registro de la cuenta en uso estaba dañado",
             "Se sigue con la última copia buena." if kept else "No hay copia buena: la cuenta anterior se toma del último cambio.",
-            "critical"))
+            "account:damaged", state="account"))
     try:
         with open(path) as fh:
             return json.load(fh)
@@ -386,10 +388,22 @@ def desktop_env():
     return env
 
 
-def notify(title, text, urgency="normal"):
-    if shutil.which("notify-send"):
-        subprocess.run(["notify-send", "-u", urgency, "-a", "Claude", title, text],
-                       env=desktop_env(), check=False, timeout=10)
+USAGE, SWITCH, INCOMPLETE, DIFFERENCES = "account:usage", "account:switch", "account:incomplete", "account:differences"
+
+
+def notify(title, text, key, **fields):
+    """One desktop notice about the matter `key`."""
+    notice_client.post(key, title, text, app="Claude", **fields)
+
+
+def notices_over(*keys):
+    """What those notices said no longer holds."""
+    notice_client.resolve(*keys)
+
+
+def notice_end(event):
+    """Until when a notice about this switch means anything: then nobody may act on it any more."""
+    return event_start(event) + EVENT_TTL
 
 
 # ------------------------------------------------------------------ sessions the old account left stopped
@@ -793,11 +807,12 @@ def asked_ids(queue, session, scope=ANY_SCOPE):
 
 
 def is_scheduled_run(rec):
-    """True for the record of a run of an app scheduled task (any `scheduledTaskId`, the resume task's own included):
+    """True for the record of a run of an app scheduled task (any `scheduledTaskId`, the resume task's own included), and of
+    the explanation of a notice, which comes back from the notice center while its matter is open. For a scheduled task,
     its timer recreates its work, so resuming the run would only duplicate the fresh one. The three places that build or
     filter the resume list use this one test, so they cannot diverge. 2026-12: while the old account had no usage, every
     15-minute run of another task died on the limit error and entered the list, and a resume re-ran the whole routine."""
-    return bool(rec.get("scheduledTaskId"))
+    return bool(rec.get("scheduledTaskId")) or notice_client.explanation(rec.get("cwd"))
 
 
 def stopped_sessions(folder, own_session=None):
@@ -2055,12 +2070,14 @@ def follow_limit(event):
     """After an admission that found the account spent, out of the lock: the timers for its reset and one notice to him, unless
     that reset was already followed (`note_limit`, or an earlier pass)."""
     until = (event or {}).get("not_before") or 0
+    if not until and ((event or {}).get("limit_followed") or 0) > now():
+        notices_over(USAGE)      # the use read now lifted it
     if until <= now() or abs(until - (event.get("limit_followed") or 0)) <= 60:
         return
     if note_limit(event["id"], {"until": until, "what": event.get("limit_what")}):
         notify("Claude: la cuenta nueva no tiene uso",
                f"Está sin uso ({limit_text(event.get('limit_what'))}) hasta {until_text(until)}: ninguna sesión puede "
-               "continuar hasta entonces. Si otra cuenta tiene uso, cambiar a ella es el camino.", "critical")
+               "continuar hasta entonces. Si otra cuenta tiene uso, cambiar a ella es el camino.", USAGE, until=until)
 
 
 def revive_admission_cap(now_ts=None):
@@ -2222,6 +2239,8 @@ def recheck_limit(event_id, force=False):
         elif result == "limited":
             late["not_before"], late["limit_what"] = limit["until"], limit["what"]
         save(EVENT, late)
+    if result == "lifted":
+        notices_over(USAGE)
     return result
 
 
@@ -2246,6 +2265,7 @@ def cmd_on_switch(args):
     if not event:
         return 0
     org = event["to"][1]
+    notices_over(USAGE, SWITCH, INCOMPLETE, DIFFERENCES)      # what was said about an earlier switch
     need = needed_logins(org)
     limit = None if need else account_limit(org, event["at"])
     if limit and not note_limit(event["id"], limit):
@@ -2301,7 +2321,11 @@ def cmd_on_switch(args):
             lines.append(connectors_line(missing))
     lines = [line for line in lines if line]
     if lines:
-        notify("Claude: cambio de cuenta", "\n".join(lines), "critical" if hard or need or limit else "normal")
+        about = {"key": INCOMPLETE, "state": "login", "severity": "high", "until": notice_end(event),
+                 "needs": "hand:the new account has no sign-in on this computer and only its owner can give it",
+                 "detail": "`~/.claude/scripts/account-switch login` opens the sign-in again if its terminal was closed."} if need \
+            else {"key": USAGE, "until": limit["until"]} if limit else {"key": SWITCH, "state": event["id"]}
+        notify("Claude: cambio de cuenta", "\n".join(lines), **about)
     if need and shutil.which("gnome-terminal"):
         subprocess.run(["gnome-terminal", "--geometry=160x40", "--title=Claude: iniciar sesión en la cuenta nueva",
                         "--", sys.executable, SELF, "login", "--org", org], env=desktop_env(), check=False, timeout=30)
@@ -2325,7 +2349,7 @@ def cmd_on_switch(args):
             notify("Claude: la cuenta nueva no tiene uso",
                    f"La tarea que reanuda las sesiones se cortó porque la cuenta nueva está sin uso "
                    f"({limit_text(limit['what'])}) hasta {until_text(limit['until'])}. Te aviso a esa hora; "
-                   "si otra cuenta tiene uso, cambiar a ella es el camino.", "critical")
+                   "si otra cuenta tiene uso, cambiar a ella es el camino.", USAGE, until=limit["until"])
             return 0
         note_resume_task(event["id"])
         if revive_armed(late):
@@ -2344,6 +2368,14 @@ def note_resume_task(event_id):
             save(EVENT, event)
 
 
+def stopped_detail(event):
+    """For the explanation of a notice: the sessions that wait, and how to look further."""
+    rows = [f"- {s.get('title') or s['sessionId']} ({s.get('cwd') or '?'})" for s in event.get("sessions", [])]
+    return "\n".join(["Sessions the account switch left stopped:", *rows[:NOTICE_LINES],
+                      *([f"and {len(rows) - NOTICE_LINES} more"] if len(rows) > NOTICE_LINES else []),
+                      "`~/.claude/scripts/account-switch status` and `doctor` only read."])
+
+
 def last_resort(event, rescuer=True):
     """The only notification that asks him to act on a switch: nothing that runs by itself could claim the event (the
     resume task failed and the revive task is not armed in this account, `rescuer` False, or it did not claim it
@@ -2356,7 +2388,9 @@ def last_resort(event, rescuer=True):
            f"{len(event.get('sessions', []))} sesiones siguen paradas: {task}, y la tarea que reanima supervisoras "
            f"{reviver}. Abre una sesión nueva en la app (mejor en Bypass permissions) y escribe cualquier cosa: al "
            "arrancar recibe la lista y las reanuda ella sola. Diagnóstico: ~/.claude/scripts/account-switch doctor",
-           "critical")
+           INCOMPLETE, state="stopped", severity="high", until=notice_end(event),
+           needs="hand:the task of the app and the revive task did not resume the sessions",
+           detail=stopped_detail(event))
 
 
 def schedule_rescue_check(event_id, delay):
@@ -2388,6 +2422,7 @@ def cmd_rescue_check(args):
             if late.get("id") == event["id"] and not live_claim(late):
                 late["done"] = True
                 save(EVENT, late)
+        notices_over(INCOMPLETE, USAGE)
         return 0
     note_resume_task(event["id"])
     last_resort(load(EVENT, None) or event)
@@ -2425,8 +2460,9 @@ def cmd_after_reset(args):
         if abs(limit["until"] - before) > 60:
             notify("Claude: la cuenta sigue sin uso",
                    f"La cuenta nueva sigue sin uso ({limit_text(limit['what'])}) hasta {until_text(limit['until'])}. "
-                   "Te aviso a esa hora.", "critical")
+                   "Te aviso a esa hora.", USAGE, until=limit["until"])
         return 0
+    notices_over(USAGE)
     left = pending_sessions(event)
     if not left:
         with locked():
@@ -2434,18 +2470,21 @@ def cmd_after_reset(args):
             if late.get("id") == event["id"]:
                 late["done"] = True
                 save(EVENT, late)
+        notices_over(INCOMPLETE, USAGE)
         return 0
     if revive_armed(event):
         # the revive task runs on the account with usage now and claims it (rescue_due): nothing for him to do
         notify("Claude: la cuenta ya tiene uso",
                f"{came_back} y {len(left)} sesiones siguen paradas: las reanuda la tarea que reanima supervisoras en su "
-               "próxima pasada. No tienes que hacer nada.")
+               "próxima pasada. No tienes que hacer nada.", SWITCH, state=event["id"] + ":usage")
         schedule_rescue_check(event["id"], RESCUE_DEADLINE)
         return 0
     notify("Claude: la cuenta ya tiene uso",
            f"{came_back} y {len(left)} sesiones siguen paradas. "
            "Abre una sesión nueva en la app (mejor en Bypass permissions) y escribe cualquier cosa: al arrancar "
-           "recibe la lista y las reanuda ella sola.", "critical")
+           "recibe la lista y las reanuda ella sola.", INCOMPLETE, state="stopped", severity="high", until=notice_end(event),
+           needs="hand:the revive task is not active in this account, so nothing resumes them by itself",
+           detail=stopped_detail(event))
     return 0
 
 
@@ -2517,6 +2556,8 @@ def cmd_login(args):
         good = not org or routines_org() == org
         ok = ok and good
         print("\nRutinas: " + ("bien, en la organización nueva." if good else "el token sigue en otra organización."))
+    if ok:
+        notices_over(INCOMPLETE)
     print("\nHecho." if ok else "\nAlgo no ha quedado en la cuenta nueva: vuelve a lanzar ~/.claude/scripts/account-switch login")
     warning = plan_warning()
     if warning:
@@ -2898,6 +2939,7 @@ def claim(sid, mode=None, force=False, rescue=False):
         event.setdefault("first_claimed_at", event["claimed_at"])   # for the audit: no later claim moves it
         event.pop("claim_renewed_at", None)
         save(EVENT, event)
+    notices_over(INCOMPLETE)      # a session has it now
     return event
 
 
@@ -3334,6 +3376,7 @@ def cmd_done(args):
                 return 1
             event["done"] = True
             save(EVENT, event)
+    notices_over(INCOMPLETE, USAGE)
     return 0
 
 
@@ -4080,6 +4123,8 @@ def cmd_audit(args):
                 print(f"                - {detail}")
     if getattr(args, "notify", False) and code:
         audit_notify(event, checks)
+    if not code:
+        notices_over(DIFFERENCES)
     return code
 
 
@@ -4141,7 +4186,10 @@ def audit_notify(event, checks):
         return
     lines = [f"{c['title']}: {d}" for c in due for d in c["details"]]
     notify("Claude: el cambio de cuenta dejó diferencias",
-           "\n".join(lines[:NOTICE_LINES] + ([f"y {len(lines) - NOTICE_LINES} más"] if len(lines) > NOTICE_LINES else []) + hints + ["Detalle: ~/.claude/scripts/account-switch audit"]), "critical")
+           "\n".join(lines[:NOTICE_LINES] + ([f"y {len(lines) - NOTICE_LINES} más"] if len(lines) > NOTICE_LINES else []) + hints + ["Detalle: ~/.claude/scripts/account-switch audit"]),
+           DIFFERENCES, state=",".join(sorted(c["check"] for c in due)), until=notice_end(event),
+           needs="hand:the audit after the switch found them and nothing that runs by itself corrects them",
+           detail="\n".join(lines))
     with locked():
         late = load(EVENT, None)
         if late and late.get("id") == event.get("id"):
@@ -4298,7 +4346,8 @@ def cmd_doctor(args):
         check(routines_org() == org, "token de las rutinas en la organización activa")
     else:
         print("  --  sin el motor de rutinas (scripts/routines): no hay token de rutinas que cambiar")
-    check(bool(shutil.which("gnome-terminal")) and bool(shutil.which("notify-send")), "gnome-terminal y notify-send")
+    check(bool(shutil.which("gnome-terminal")) and notice_client.available(),
+          "gnome-terminal y los avisos de escritorio")
     try:
         routines_src = open(ROUTINES).read()
     except OSError:

@@ -25,10 +25,10 @@ from __future__ import annotations
 
 import json
 import os
-import shlex
 import subprocess
 import sys
 
+import notice_client
 import resume_calibration as calibration
 import resume_cost as cost
 import resume_desk as desk
@@ -153,16 +153,26 @@ def new_asker(old, session, now=None):
     return moved
 
 
-def notify(title, text):
-    """A desktop notification through $SUPERVISOR_NOTIFY (default `routines notify`; empty: none). True when sent."""
-    cmd = os.environ.get('SUPERVISOR_NOTIFY', '~/.claude/scripts/routines notify')
-    if not cmd.strip():
-        return False
-    try:
-        argv = [os.path.expanduser(part) for part in shlex.split(cmd)] + [title, text]
-        return subprocess.run(argv, capture_output=True, text=True, timeout=30).returncode == 0
-    except (OSError, subprocess.SubprocessError, ValueError):
-        return False
+def notify(title, text, key, **fields):
+    """A desktop notice, or $SUPERVISOR_NOTIFY in its place (empty: none). True when sent."""
+    return notice_client.post(key, title, text, instead='SUPERVISOR_NOTIFY', app='Claude', **fields)
+
+
+def notice_key(batch_id):
+    return f'resume:{batch_id}'
+
+
+def _notice_fields(item_id, project, targets, view, cwd):
+    """What the explanation of a batch needs: its sessions with their cost, and what he can choose."""
+    approve = f"~/.claude/scripts/resume-approval approve --target {' '.join(targets)} --order '<his words>'"
+    return {'needs': notice_key(item_id), 'project': cwd or '', 'detail': '\n'.join([
+                f'Stopped sessions of {project} that wait for his yes, because waking each one reads its whole conversation '
+                'again and spends usage of the plan:', *(f"{_row_line(r)} · {r['session']}" for r in view['rows']),
+                f'If he says yes here, in his own words, run this with the ids he accepted: {approve}',
+                'The same question is in the questions session of the project; answering in one place is enough.']),
+            'options': [{'label': 'Reanudarlas', 'effect': f"{_sessions(len(targets))} de {project} seguirían donde se pararon."},
+                        {'label': 'No reanudarlas', 'effect': 'Se quedan paradas y no se vuelve a preguntar por ellas.',
+                         'argv': ['~/.claude/scripts/resume-approval', 'answer', item_id, '--deny', 'all']}]}
 
 
 # ---------------------------------------------------------------- figures
@@ -333,10 +343,13 @@ def _note_unresolved(targets, now, cfg):
         known = ledger._read_json(UNRESOLVED_FILE, {})
         known = {t: v for t, v in known.items() if t in targets and isinstance(v, dict)}
         fresh = [t for t in targets if t not in known]
+        over = not targets and bool(ledger._read_json(UNRESOLVED_FILE, {}))
         for target in fresh:
             known[target] = {'at': now, 'notified': False}
         retry = [t for t, v in known.items() if not v.get('notified')]
         ledger._write_json(UNRESOLVED_FILE, known)
+    if over:
+        notice_client.resolve('resume:unknown-project')
     if fresh:
         try:
             util.hook_log('resume-approval.log', f"no project to ask in for {len(fresh)} session(s) waiting for approval: "
@@ -346,7 +359,9 @@ def _note_unresolved(targets, now, cfg):
     if retry and cfg.get('notify', True):
         text = (f"{_sessions(len(retry))} esperando aprobación de las que no se sabe el proyecto, y no se les puede "
                 f"preguntar: {', '.join(retry)}. `resume-approval list` las muestra.")
-        if notify(UNRESOLVED_TITLE, text):
+        if notify(UNRESOLVED_TITLE, text, 'resume:unknown-project', needs='hand:no project could be found for these sessions',
+                  detail='`~/.claude/scripts/resume-approval list` shows them; `resume-approval approve --target ID --order '
+                         "'<his words>'` records his yes."):
             with ledger._lock():
                 known = ledger._read_json(UNRESOLVED_FILE, {})
                 for target in retry:
@@ -430,11 +445,15 @@ def sync(now=None, cfg=None):
         batch.update(targets=targets, updated=now)
         why = blocked(batch)
         if grown or why and not batch.get('blocked_told'):
-            notices.append((project, item_id, view, bool(batch.get('questions_sessions')), why))
+            notices.append((project, item_id, view, bool(batch.get('questions_sessions')), why, targets, cwd))
         if not why:
             batch.pop('blocked_told', None)
         report.append({'id': item_id, 'project': project, 'targets': targets, 'status': 'open', 'new': grown,
                        'queued': True})
+    over = [b for b in batches.values() if b.get('status') != 'open' and b.get('notified_at') and not b.get('notice_over')]
+    if over and notice_client.resolve(*(notice_key(b['id']) for b in over if b.get('id'))):
+        for batch in over:
+            batch['notice_over'] = now
     with ledger._lock():
         stored = _batches()
         for bid, batch in batches.items():   # a wake recorded as delivered while this pass was counting stays delivered
@@ -445,25 +464,27 @@ def sync(now=None, cfg=None):
         stored.update(batches)
         ledger._write_json('batches.json', stored)
     _note_unresolved(unresolved, now, cfg)
-    if len(notices) > 1 and cfg.get('notify', True):      # an account switch stops every project at once: one notice
+    if len(notices) > 1 and cfg.get('notify', True) and not notice_client.grouped('SUPERVISOR_NOTIFY'):
+        # an account switch stops every project at once: one notice
         rows = sum(len(view['rows']) for _, _, view, *_ in notices)
         text = (f"{_sessions(rows)} de {', '.join(sorted(p for p, *_ in notices))}. Se te pregunta en sus sesiones de "
                 'preguntas o, si no pueden, en la primera sesión en la que escribas.')
-        long = sorted(p for p, *_, why in notices if why)
+        long = sorted(p for p, _, _, _, why, *_ in notices if why)
         if long:
             text += f" La pregunta aún no te ha llegado en {', '.join(long)}: {LONG_WHY}."
-        if notify(NOTIFY_TITLE, text):
-            for _, item_id, _, _, why in notices:
+        if notify(NOTIFY_TITLE, text, 'resume:several', until_resolved=True):
+            for _, item_id, _, _, why, *_ in notices:
                 _stamp_notified(item_id, now, blocked=bool(why))
         notices = []
-    for project, item_id, view, has_session, why in notices:
+    for project, item_id, view, has_session, why, targets, cwd in notices:
         if cfg.get('notify', True):
             where = f'La pregunta aún no te ha llegado: {why}. {LONG_WHO}' if why \
                 else f'en «{cost.supervisor_module("settings").questions_title(project)}»' if has_session \
                 else 'sin sesión de preguntas del proyecto: `resume-approval list` las muestra'
             percent = f", ≈ {cost.fmt_pct(view['pct'])} del límite" if view['pct'] is not None else ''
             amount = ('relevo con resumen' if view.get('fresh') else _total_words(view['total']) + percent)
-            if notify(NOTIFY_TITLE + f': {project}', f"{_sessions(len(view['rows']))}, {amount}. {where}."):
+            if notify(NOTIFY_TITLE + f': {project}', f"{_sessions(len(view['rows']))}, {amount}. {where}.", notice_key(item_id),
+                      **_notice_fields(item_id, project, targets, view, cwd)):
                 _stamp_notified(item_id, now, blocked=bool(why))
     return {'enabled': True, 'batches': report}
 
@@ -775,6 +796,8 @@ def answer(batch_id, approve=(), deny=(), sonnet=(), now=None, cfg=None):
             if not left:
                 stored_batches[batch_id]['status'] = 'answered'
             ledger._write_json('batches.json', stored_batches)
+    if not left:
+        notice_client.resolve(notice_key(batch_id))
     if not left and batch.get('cwd'):
         summary = f'{len(approve)} aprobadas, {len(sonnet)} con Sonnet, {len(deny)} rechazadas'
         _ask_queue('answer', batch.get('item') or batch_id, '--text', summary)

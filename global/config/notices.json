@@ -24,7 +24,6 @@
   "commands": [
     "~/.claude/scripts/supervisor-lock watchdog --still",
     "~/.claude/scripts/resume-approval answer",
-    "~/.claude/scripts/resume-approval open-batch",
     "~/.claude/scripts/routines login",
     "~/.claude/scripts/routines failing"
   ],

@@ -242,25 +242,28 @@ goes to the real program too.
 
 | Sender | Key | Kind | Resolved by |
 |---|---|---|---|
-| watchdog, supervision stopped | `supervision:stopped:<lock>`, state = reason | informative until resolved while something will wake it; `hand` when nothing will: automatic revival exhausted, or a stop that no nudge of this run or an earlier one could wake | check `supervisor-lock watchdog --still stopped:<lock>` |
-| watchdog, no questions session | `supervision:no-questions:<lock>` | informative until resolved | check `--still no-questions:<lock>` |
+| watchdog, supervision stopped | `supervision:stopped:<lock>`, state = reason | informative until resolved while something will wake it; `hand` when nothing will: its process died and the revival is not held by memory, or it stopped for a reason other than the usage limit, for an hour or more, and no nudge of this pass went out | its next good pass; check `supervisor-lock watchdog --still stopped:<lock>` |
+| watchdog, no questions session | `supervision:no-questions:<lock>` | informative until resolved | its next good pass; check `--still no-questions:<lock>` |
 | watchdog, reports not seen | `supervision:reports`, state = turn | informative until resolved | no report left unseen |
 | turn ended without a watcher | `supervision:stopped:<lock>`, state `no-watcher` | informative until resolved | check `--still stopped:<lock>` |
 | resumes waiting | `resume:<batch>` | `resume:<batch>`, with options | the batch closes or is answered |
 | resumes of unknown project | `resume:unknown-project` | `hand` | none left |
-| approval not readable | `resume:unreadable` | informative, 1 h | life |
+| several projects with resumes waiting | `resume:several` | informative; only where nothing groups the notices | it is not posted with this module |
+| approval not readable, or its file damaged | `resume:unreadable`, `resume:damaged` | informative, 1 h and the default | life |
+| resumes of a project over their budget | `resume:spent:<title>` | informative | life |
 | account switch, no usage | `account:usage` | informative until that time: nothing can be decided about it | time, usage back, another switch |
 | account switch, summary | `account:switch`, state = event | informative | life |
-| account switch that needs a person (sign in, open a session, last resort) | `account:incomplete`, state = cause | `hand` | the switch ends, or another one starts; `--until` the switch expires |
+| account switch that needs a person (sign in, last resort) | `account:incomplete`, state = cause (`login`, `stopped`) | `hand` | a session claims the switch, the switch ends, another one starts, or the sign-in works; `--until` the switch expires |
 | account switch, differences | `account:differences` | `hand` | an audit without differences, or another switch; `--until` the switch expires. The audit runs after the end of the switch, so that end does not resolve it |
+| account switch, its own file damaged | `account:damaged`, state = file | informative; `hand` when no good copy is left, `--until` the switch expires | life |
 | routine failed | `routine:failed:<id>`, state = streak reached or not | informative until resolved; `hand` after `routine_failures` (3) in a row, since no session answers for a routine. The count is stored with the routine and the notice of that run goes out even inside the 12 hours between notices | its next good run, its disabling, removal or a new sign-in; check `routines failing <id>` |
-| routines paused by usage | `routines:paused` | informative until resolved | the pause is cleared |
+| routines paused by usage | `routines:paused` | informative until the usage is back | that time, or the pause is cleared |
 | routines sign-in | `routines:auth:<kind>` | `hand`, with action | the alert is cleared |
-| `routines notify TITLE TEXT` from a prompt | `routines:<title>` | informative, 12 h (`routine_ttl_s`) | life; the options of `post` are accepted except `--check`, `--action` and `--option` |
+| `routines notify TITLE TEXT` from a prompt | `routines:<title>` | informative, 12 h (`routine_ttl_s`) | life; the options of `post` are accepted except `--check`, `--action`, `--option` and `--until-resolved`: nobody would resolve it |
 | app relaunch | `app:<kind>` | `hand` when the app does not come back; informative otherwise | the app is back, or the state is readable |
 | session copies between accounts | `sessions:new`, `sessions:failing` | informative; the second until resolved | life; the next good pass |
 | fallback mode | `fallback:mode` | informative | life |
-| fallback provider | `fallback:<cause>:<provider>` | informative; `hand` for a refused credential or no credit left in any provider | the opposite event, in the three places that today only log it (`cli.py`, `runner.py`), not only in `notify.py` |
+| fallback provider | `fallback:down`, `fallback:credit`, `fallback:credential` | informative; `hand` for a refused credential or no credit left in any provider. The text names no provider: several with one cause are one matter | the opposite event, in the three places that today only log it (`cli.py`, `runner.py`), not only in `notify.py`; the return to the plan ends the first two |
 
 Severity is `normal` except for what stops everything or an order of the developer, which is `high`: a supervision, an
 account switch, an app or a sign-in of the routines in `hand`.
