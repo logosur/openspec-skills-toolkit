@@ -4,6 +4,7 @@ The desktop app copies every git-ignored file under `.claude/` into a worktree i
 `<repo>/.claude/worktrees/`, after the worktree hook returns. `app_copy` stands for it: the same listing, and a writer
 that refuses to go through a symbolic link.
 """
+import json
 import os
 import shutil
 import subprocess
@@ -42,9 +43,12 @@ def app_copy(main, tree):
 
 
 def reachable(tree):
-    return {os.path.relpath(os.path.join(root, name), tree)
-            for root, _, names in os.walk(os.path.join(tree, '.claude'), followlinks=True) for name in names
-            if os.path.isfile(os.path.join(root, name))}
+    """The files a session finds under .claude/, following links (`context.own` is what those links point to)."""
+    found = set()
+    for root, dirs, names in os.walk(os.path.join(tree, '.claude'), followlinks=True):
+        dirs[:] = [d for d in dirs if d != 'context.own']
+        found |= {os.path.relpath(os.path.join(root, n), tree) for n in names if os.path.isfile(os.path.join(root, n))}
+    return found
 
 
 class PrivateContextTest(unittest.TestCase):
@@ -84,9 +88,37 @@ class PrivateContextTest(unittest.TestCase):
         tree = self.opened()
         self.assertEqual(reachable(tree), set())
         self.assertEqual(self.git(tree, 'status', '--porcelain'), '')
-        self.put('.claude/context/own/note.md', 'mine', top=tree)       # the session keeps a context folder of its own
-        self.assertEqual(reachable(tree), {'.claude/context/own/note.md'})
-        self.assertFalse(Path(self.main, '.claude/context/own').exists())
+
+    def test_the_session_writes_its_own_notes_and_they_stay_in_its_worktree(self):
+        self.put('.claude/context/private/a.txt', 'secret')
+        tree = self.opened()
+        self.put('.claude/context/own/note.md', 'mine', top=tree)
+        self.put('.claude/context/private/b.md', 'mine', top=tree)       # under a name the main checkout uses too
+        for name in ('own/note.md', 'private/b.md'):
+            real = os.path.realpath(os.path.join(tree, '.claude/context', name))
+            self.assertTrue(real.startswith(tree + os.sep), real)
+            self.assertEqual(Path(real).read_text(), 'mine')
+            self.assertFalse(Path(self.main, '.claude/context', name).exists())
+        self.assertEqual(self.git(tree, 'status', '--porcelain'), '')
+
+    def test_removing_the_worktree_leaves_the_files_of_the_main_checkout(self):
+        self.put('.claude/context/private/a.txt', 'secret')
+        self.put('.claude/context/kept/doc.md', 'versioned')
+        self.git(self.main, 'add', '-f', '.claude/context/kept/doc.md')
+        self.git(self.main, 'commit', '-qm', 'doc')
+        self.put('.claude/context/kept/private.txt', 'secret')
+        tree = self.opened()
+        self.put('.claude/context/private/note.md', 'mine', top=tree)
+        for root, dirs, names in os.walk(tree):                          # every link stays inside the worktree
+            for path in (os.path.join(root, name) for name in dirs + names):
+                if os.path.islink(path):
+                    self.assertTrue(os.path.realpath(path).startswith(tree + os.sep), path)
+        r = subprocess.run([sys.executable, str(CLI), 'hook-remove'], input=json.dumps({'worktree_path': tree}),
+                           capture_output=True, text=True, env=self.env, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertFalse(os.path.exists(tree), r.stderr)
+        for name in ('private/a.txt', 'kept/private.txt'):
+            self.assertEqual(Path(self.main, '.claude/context', name).read_text(), 'secret')
 
     def test_what_the_project_lists_on_purpose_arrives(self):
         self.put('.claude/context/private/a.txt', 'secret')
@@ -108,7 +140,7 @@ class PrivateContextTest(unittest.TestCase):
     def test_a_project_without_context_gets_nothing_new(self):
         tree = self.opened()
         self.assertFalse(os.path.lexists(os.path.join(tree, '.claude/context')))
-        self.assertFalse(Path(self.main, '.claude/worktrees/.context').exists())
+        self.assertFalse(os.path.lexists(os.path.join(tree, '.claude/context.own')))
 
 
 if __name__ == '__main__':

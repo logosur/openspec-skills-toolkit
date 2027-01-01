@@ -87,6 +87,7 @@ IN_PROJECT = os.path.join('.claude', 'worktrees')
 PER_MACHINE_FILES = ('.claude/settings.local.json', 'CLAUDE.local.md', '.mcp.json')
 INCLUDE_FILE = '.worktreeinclude'
 CONTEXT = '.claude/context'
+OWN_CONTEXT = '.claude/context.own'
 MAX_INCLUDE_FILES = 2000
 DDEV_SCAN_SKIP = {'node_modules', 'vendor', 'var', 'build', 'dist', 'cache', 'tmp'}
 
@@ -283,34 +284,43 @@ def shield_context(main, folder):
     """Keep `.claude/context/` of the main checkout out of a worktree under <repo>/.claude/worktrees/.
 
     The desktop app copies every git-ignored file under .claude/ into such a worktree after this script returns, and its
-    writer does not go through a symbolic link. So each ignored piece gets a link to a private folder of the worktree,
-    where the session may still write. What .worktreeinclude lists is copied by copy_per_machine_files instead.
+    writer does not go through a symbolic link. So each ignored piece is a link to `.claude/context.own/` of the same
+    worktree: the session reads and writes its own notes there, and they are archived and removed with the worktree.
+    What .worktreeinclude lists is copied by copy_per_machine_files instead.
     """
     source = os.path.join(main, CONTEXT)
     if not inside(folder, os.path.join(main, IN_PROJECT)) or os.path.islink(source) or not os.path.isdir(source):
         return []
     listed = git(main, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory', '--', CONTEXT)
     wanted = set(per_machine_files(main))
-    private = os.path.join(main, IN_PROJECT, '.context', os.path.basename(folder))
+    own = os.path.join(folder, OWN_CONTEXT)
     links = []
     for name in listed.stdout.split('\0'):
         path = name.rstrip('/')
         dest = os.path.join(folder, path)
         if not path or path in wanted or os.path.lexists(dest):
             continue
-        target = os.path.normpath(os.path.join(private, os.path.relpath(path, CONTEXT)))
+        target = os.path.normpath(os.path.join(own, os.path.relpath(path, CONTEXT)))
         os.makedirs(target if name.endswith('/') else os.path.dirname(target), exist_ok=True)
         os.makedirs(os.path.dirname(dest), exist_ok=True)
-        os.symlink(target, dest)
+        os.symlink(os.path.relpath(target, os.path.dirname(dest)), dest)
         links.append(path)
-    # an ignore pattern ending in «/» does not match a link
-    shown = [path for path in links if git(folder, 'check-ignore', '-q', '--', path, check=False).returncode != 0]
-    if shown:
+    if not links:
+        return []
+
+    def shown(path):
+        return git(folder, 'check-ignore', '-q', '--', path, check=False).returncode != 0
+
+    # an ignore pattern ending in «/» does not match a link, and nothing names the folder behind it
+    lines = ['/' + re.sub(r'([*?\[\]\\])', r'\\\1', path) for path in links if shown(path)]
+    if shown(OWN_CONTEXT + '/probe'):
+        lines.append('/%s/' % OWN_CONTEXT)
+    if lines:
         common = git(main, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.strip()
         os.makedirs(os.path.join(common, 'info'), exist_ok=True)
         with open(os.path.join(common, 'info', 'exclude'), 'a', encoding='utf-8') as handle:
-            handle.write('\n# worktree-location: links that keep private context out of worktrees\n')
-            handle.write(''.join('/%s\n' % re.sub(r'([*?\[\]\\])', r'\\\1', path) for path in shown))
+            handle.write('\n# worktree-location: private context stays in the main checkout\n')
+            handle.write(''.join(line + '\n' for line in lines))
     return links
 
 
