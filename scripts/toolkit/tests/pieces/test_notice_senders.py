@@ -485,9 +485,20 @@ class SwitchNotice(hard.World):
                 def run_audit(event):
                     self.tick(1.3)      # the watchdog, in the seconds that the audit takes
                     return [self.mod._check('supervisors', 's', 'ok', rows=[])], None
-                with mock.patch.object(self.mod, 'run_audit', run_audit), contextlib.redirect_stdout(io.StringIO()):
-                    self.mod.cmd_audit(argparse.Namespace(json=True, notify=notify, event=None))
+                with mock.patch.object(self.mod, 'run_audit', run_audit), contextlib.redirect_stdout(io.StringIO()) as out:
+                    code = self.mod.cmd_audit(argparse.Namespace(json=True, notify=notify, event=None))
                 self.assertIn('local_sup0', self.open()[self.KEY]['text'])
+                said = json.loads(out.getvalue())
+                self.assertEqual((code, said['exit'], said['result'], said['checks'][0]['status'], self.event()['audit']['result']),
+                                 (1, 1, 'diferencias', 'difference', 'diferencias'), 'one verdict, of what it ends up saying')
+
+    def test_a_notice_without_its_record_goes_with_an_audit_that_finds_all_well(self):
+        self.start(supervisors=1)
+        with mock.patch.object(self.mod, 'mark_told'):      # whoever told him died before keeping it
+            self.assertIn('local_sup0', self.tick(0.6)['text'])
+        self.say('sup0', self.now + 5)
+        self.assertEqual(self.audit(), 0)
+        self.assertNotIn(self.KEY, self.open())
 
     def all_well_again(self, notify):
         self.start(supervisors=1)

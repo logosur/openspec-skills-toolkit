@@ -73,7 +73,8 @@ matter was over nor when nobody was there, so nothing is taken off for either.
 | With the code of this change | fails: 0, the first look had told him already | passes |
 
 Its `setUp`, and with it `test_17`, reads the store of the notice center in place of a stand-in for `notify-send`, because
-`account-switch` no longer calls that program. What they demand is the same.
+`account-switch` no longer calls that program. Both still demand one notice, and a plain repetition still fails. One thing is less
+strict: the store lists what is open, so a notice withdrawn and told again would count once, where the stand-in counted each call.
 
 ## Verdict
 

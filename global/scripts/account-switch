@@ -4428,17 +4428,18 @@ def cmd_audit(args):
             print("Sin comprobar: no hay ningún cambio de cuenta registrado.")
         return 2
     checks, plan = run_audit(event)
-    code, differences, unknown = audit_verdict(checks)
-    result = "diferencias" if differences else "sin comprobar" if unknown else "igual"
-    stored = {"at": now(), "event": event.get("id"), "result": result, "differences": differences, "unknown": unknown,
-              "lines": [f"{c['title']}: {d}" for c in checks if c["status"] == "difference" for d in c["details"]]}
     with locked():
         late = load(EVENT, None)
-        if late and late.get("id") == event.get("id"):
-            late["audit"] = stored
-            save(EVENT, late)
-            # the watchdog may have told him of one while this looked: the notice follows what is true now
+        same = late and late.get("id") == event.get("id")
+        if same:
+            # the watchdog may have told him of one while this looked: all that follows is about what is true now
             event, checks = late, [audit_supervisors(late) if c["check"] == "supervisors" else c for c in checks]
+        code, differences, unknown = audit_verdict(checks)
+        result = "diferencias" if differences else "sin comprobar" if unknown else "igual"
+        if same:
+            late["audit"] = {"at": now(), "event": event.get("id"), "result": result, "differences": differences, "unknown": unknown,
+                             "lines": [f"{c['title']}: {d}" for c in checks if c["status"] == "difference" for d in c["details"]]}
+            save(EVENT, late)
     if args.json:
         print(json.dumps({"event": event.get("id"), "exit": code, "result": result, "checks": checks,
                           "notice": pass_off_words(), "asleep": asleep_words(), "sidebar_plan": plan}, ensure_ascii=False, indent=1))
@@ -4452,6 +4453,8 @@ def cmd_audit(args):
             for detail in c["details"]:
                 print(f"                - {detail}")
     audit_notify(event, checks if getattr(args, "notify", False) else [c for c in checks if c["status"] == "ok"])
+    if not code:
+        notices_over(DIFFERENCES)      # also one that nobody kept a record of: who told him died before writing it
     return code
 
 
