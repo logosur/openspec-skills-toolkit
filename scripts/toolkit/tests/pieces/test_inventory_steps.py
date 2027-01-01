@@ -161,6 +161,26 @@ class StepsTest(unittest.TestCase):
                       origin={'kind': 'task-notification'})
         self.assertEqual([p.kind for p in self.t.read().products], ['test'])
 
+    def test_the_notice_of_what_a_dead_process_left_opens_no_turn(self):
+        self.t.prompt(60)
+        self.t.say(50)
+        self.t.prompt(40, '<task-notification>\n<task-id>__orphan_summary__:shell</task-id>\n<status>stopped</status>\n'
+                          '</task-notification>')
+        turn = self.t.read()
+        self.assertEqual((turn.open, turn.ended_at), (False, self.ago(50)))
+
+    def test_the_newest_product_is_found_without_reading_every_command(self):
+        self.t.prompt(60)
+        for ago in range(50, 30, -1):
+            self.t.call(ago, 'Bash', f'npm test -- {ago}')
+        self.t.call(20, 'Edit', {'file_path': '/a'})
+        asked = []
+        real = steps._heavy
+        self.addCleanup(setattr, steps, '_heavy', real)
+        steps._heavy = lambda command: asked.append(command) or real(command)
+        turn = self.t.read()
+        self.assertEqual((turn.last_product.kind, turn.last_product.at, asked), ('change', self.ago(20), []))
+
     def test_unreadable_is_none_and_not_an_empty_turn(self):
         self.assertIsNone(steps.read(self.t.path + '.missing', self.now))
 

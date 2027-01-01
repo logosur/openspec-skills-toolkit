@@ -2,9 +2,11 @@
 supervision whose session is gone. Facts only: each one is looked at in its own transcript, never in what it says.
 
 A ref of `find` says `id`, `cwd`, `project` (main checkout) and `lock` (the supervision it holds, or None)."""
+import contextlib
 import glob
 import importlib.machinery
 import importlib.util
+import io
 import os
 import re
 
@@ -80,7 +82,8 @@ def _ref(ctx, sid, app, cli, owner):
 def _checkout(ctx, cwd):
     if cwd not in ctx.commons:
         try:
-            ctx.commons[cwd] = projects.resolve(cwd)['checkout'] if os.path.isdir(cwd) else cwd
+            with contextlib.redirect_stderr(io.StringIO()):     # a folder outside git is said aloud by `resolve`
+                ctx.commons[cwd] = projects.resolve(cwd)['checkout'] if os.path.isdir(cwd) else cwd
         except SystemExit:
             ctx.commons[cwd] = cwd
     return ctx.commons[cwd]
@@ -131,11 +134,11 @@ def measure(ref, ctx):
 
 def _facts(thing, turn, ctx, ref):
     marks, evidence = thing.marks, thing.evidence
-    step = turn.last_step
+    step, product = turn.last_step, turn.last_product
     thing.started = turn.started_at if turn.open else None
     thing.step_at = step.at if step else None
-    thing.product_at = turn.products[-1].at if turn.products else None
-    marks.update(ended_at=turn.ended_at, repeats=turn.repeats)
+    thing.product_at = product.at if product else None
+    marks.update(ended_at=turn.ended_at, repeats=turn.repeats if turn.open else 0)
     evidence['last_step'] = {'at': step.at, 'kind': step.kind} if step else None
     order = turn.pending[-1] if turn.open and turn.pending else None
     running = False

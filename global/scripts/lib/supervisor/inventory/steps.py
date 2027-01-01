@@ -4,7 +4,10 @@ A turn is what follows the last answer that closed one. A step is an order that 
 not given. A product is a commit, a test or build that ended, a helper that delivered, or the first change of a file
 since the last commit. The start of a turn is no product here: who counts it says so (`Turn.started_at`).
 
-Public: `read(path, now)` -> Turn, or None when the transcript cannot be read."""
+Public: `read(path, now)` -> Turn, or None when the transcript cannot be read.
+
+A supervisor's turn can hold a thousand commands and understanding one costs: `last_step` and `last_product` look from
+the newest back and stop at the first, and the whole lists are only worked out when asked for."""
 import hashlib
 import json
 import os
@@ -51,16 +54,56 @@ class Turn:
     started_at: float = None       # None when the start is older than what was read
     ended_at: float = None         # when it is over
     last_at: float = None          # the newest record of the conversation
-    steps: list = field(default_factory=list)
-    products: list = field(default_factory=list)
     pending: list = field(default_factory=list)
     last_order: Order = None       # the newest order, with or without a result
-    repeats: int = 0               # orders since the last step that the turn had already given
     api_error: tuple = None        # (at, error, text) when it ended on one
+    first_given: list = field(default_factory=list)   # [(Step, args, took)] of orders not given before, oldest first
+    again: list = field(default_factory=list)         # [(at, tool, args, took)] of the ones that had been
+    plain: list = field(default_factory=list)         # the products that need no reading of a command
+    commands: list = field(default_factory=list)      # [(done, command)] that may be a test or a build
+
+    @property
+    def steps(self):
+        return [step for step, args, took in self.first_given if not _is_wait(step.kind, args, took)]
 
     @property
     def last_step(self):
-        return self.steps[-1] if self.steps else None
+        return next((step for step, args, took in reversed(self.first_given)
+                     if not _is_wait(step.kind, args, took)), None)
+
+    @property
+    def repeats(self):
+        """Orders since the last step that the turn had already given."""
+        step = self.last_step
+        return sum(1 for at, name, args, took in self.again
+                   if at >= (step.at if step else 0) and not _is_wait(name, args, took))
+
+    @property
+    def products(self):
+        found = (_built(at, command) for at, command in self.commands)
+        return sorted(self.plain + [p for p in found if p], key=lambda p: p.at)
+
+    @property
+    def last_product(self):
+        best = self.plain[-1] if self.plain else None
+        for at, command in reversed(self.commands):
+            if best and at <= best.at:
+                break
+            found = _built(at, command)
+            if found:
+                return found
+        return best
+
+
+def _is_wait(name, args, took):
+    return stalls.kind_of(name, args, took)[0] == 'wait'
+
+
+def _built(at, command):
+    kind = _heavy(command)
+    if kind is None:
+        return None
+    return Product(at, 'build' if kind in ('render', 'build', 'npm') else 'test')
 
 
 def read(path, now, whole_closed=True):
@@ -130,6 +173,8 @@ def _record(line):
         return None
     if not isinstance(rec, dict) or rec.get('type') not in ('assistant', 'user') or rec.get('isCompactSummary'):
         return None
+    if rec['type'] == 'user' and '__orphan_summary__' in _text(rec):
+        return None          # told when a process comes back: what its dead one left behind is not a turn
     ts = util.parse_ts(rec.get('timestamp'))
     if ts is None:
         return None
@@ -183,27 +228,29 @@ def _walk(turn, records, now):
             found = TOOL_USE_ID.search(text)
             if found:
                 notices.setdefault(found.group(1), (rec['_ts'], text))
-    given, found_steps, changed, repeated = set(), [], set(), []
+    given, changed = set(), set()
     for at, item in calls:
         name = str(item.get('name') or '')
         args = item.get('input') if isinstance(item.get('input'), dict) else {}
         use = item.get('id')
         end, raw = results.get(use, (None, None))
-        kind, command = stalls.kind_of(name, args, (end or now) - at)
+        took = (end or now) - at
         shell = args.get('command') if name == 'Bash' else ''
         shell = shell if isinstance(shell, str) else ''
-        turn.last_order = Order(at, name, shell, str(use), kind == 'wait')
+        turn.last_order = Order(at, name, shell, str(use), False)
         if end is None:
             turn.pending.append(turn.last_order)
-        if kind != 'wait':
-            digest = _digest(name, args)
-            if digest in given:
-                repeated.append(at)
-            else:
-                given.add(digest)
-                found_steps.append(Step(end or at, name, shell))
+        digest = _digest(name, args)
+        if digest in given:
+            turn.again.append((at, name, args, took))
+        else:
+            given.add(digest)
+            turn.first_given.append((Step(end or at, name, shell), args, took))
         product = _product(name, args, shell, end, raw, notices.get(use))
         if product is None:
+            continue
+        if product.kind is None:
+            turn.commands.append((product.at, shell))
             continue
         if product.kind == 'commit':
             changed.clear()
@@ -211,11 +258,12 @@ def _walk(turn, records, now):
             if product.path in changed:
                 continue
             changed.add(product.path)
-        turn.products.append(product)
-    turn.steps = sorted(found_steps, key=lambda s: s.at)
-    turn.products.sort(key=lambda p: p.at)
-    since = turn.steps[-1].at if turn.steps else 0
-    turn.repeats = sum(1 for at in repeated if at >= since)
+        turn.plain.append(product)
+    turn.first_given.sort(key=lambda row: row[0].at)
+    turn.plain.sort(key=lambda p: p.at)
+    turn.commands.sort(key=lambda row: row[0])
+    for order in turn.pending + [turn.last_order] * bool(turn.last_order):
+        order.wait = _is_wait(order.kind, {'command': order.command} if order.kind == 'Bash' else {}, now - order.at)
 
 
 def _digest(name, args):
@@ -226,7 +274,8 @@ def _digest(name, args):
 
 
 def _product(name, args, shell, end, raw, notice):
-    """The product an order left, or None. Nothing refused, unfinished or failed to start is one."""
+    """The product an order left, or None; with no `kind`, a command that is one if it is a test or a build. Nothing
+    refused, unfinished or failed to start is one."""
     if end is None:
         return None
     result = stalls.result_of(raw)
@@ -249,10 +298,7 @@ def _product(name, args, shell, end, raw, notice):
         return None
     if COMMIT.search(shell):
         return None if failed else Product(done, 'commit')
-    kind = _heavy(shell)
-    if kind is None:
-        return None
-    return Product(done, 'build' if kind in ('render', 'build', 'npm') else 'test')
+    return Product(done, None)
 
 
 _HEAVY = {}

@@ -1,6 +1,8 @@
 """One look at the machine: find, measure, judge. It reads and changes nothing.
 
 The pass that remembers what it saw, limits its own time and warns is another part of the change."""
+import contextlib
+import io
 import os
 import time
 
@@ -16,7 +18,8 @@ def config():
 def checkout_of(path):
     """The main checkout of a project, so that any of its worktrees names it."""
     try:
-        return projects.resolve(path)['checkout']
+        with contextlib.redirect_stderr(io.StringIO()):
+            return projects.resolve(path)['checkout']
     except SystemExit:
         return os.path.realpath(path)
 

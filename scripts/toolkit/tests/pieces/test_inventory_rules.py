@@ -137,6 +137,13 @@ class StateTest(unittest.TestCase):
         self.assertEqual(judged(resting(watcher=77, alive=False)).reason, 'no-watcher')
         self.assertIsNone(judged(resting(kind='session', ended=900)).reason)
 
+    def test_nothing_is_missing_from_a_supervision_held_back(self):         # V-31
+        for mark in ('paused', 'standby'):
+            for one in (thing(state='vacant', step=None, marks={mark: True}),
+                        thing('session', state='dead', step=90, marks={mark: True})):
+                self.assertEqual((judged(one).reason, judged(one).excused), (None, mark))
+            self.assertEqual(judged(thing(step=20, marks={mark: True})).reason, 'quiet')    # a hung turn still is
+
     def test_the_usage_limit(self):                                         # V-37
         def cut(until, **over):
             return thing('session', state='limit', step=20, marks={'ended_at': ago(20)},

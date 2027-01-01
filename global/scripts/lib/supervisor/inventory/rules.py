@@ -97,7 +97,7 @@ def _turn(thing, now, quiet, total):
 def _at_rest(thing, now, quiet):
     """A supervisor with its turn over needs its process and a watcher, or a paused project."""
     marks = thing.marks
-    if marks.get('paused') or (marks.get('alive') and marks.get('watcher')):
+    if marks.get('paused') or marks.get('standby') or (marks.get('alive') and marks.get('watcher')):
         return Verdict()
     ended = marks.get('ended_at') or thing.step_at
     return _late('no-watcher', ended + quiet * MIN, now) if ended else Verdict('undated', now)
@@ -120,6 +120,10 @@ def _one(thing, now, table):
     if thing.state in ('approval', 'dialog'):
         since = marks.get('pending_since') or thing.step_at
         return _late('approval', since + quiet * MIN, now) if since else Verdict('undated', now)
+    if thing.state in ('dead', 'vacant'):       # nothing is expected of what is paused or stood by
+        held = next((mark for mark in ('paused', 'standby') if marks.get(mark)), '')
+        if held:
+            return Verdict(excused=held)
     if thing.state == 'dead':
         return Verdict('dead', thing.step_at or thing.started or now)
     if thing.state == 'vacant':
