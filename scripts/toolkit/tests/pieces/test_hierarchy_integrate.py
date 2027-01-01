@@ -141,4 +141,5 @@ class TurnTest(IntegrateBase):
         code, _out, err = self.end(self.start(program))
         self.assertEqual(code, 0, err)
         self.assertEqual(self.git('branch', '--list', 'fix/y'), '')
-        self.assertEqual(json.dumps(self.get(rec).get('progress') or {}).count(tip), 1)
+        progress = self.get(rec).get('progress') or {}
+        self.assertEqual((progress.get('tip'), progress.get('own')), (tip, [tip]))

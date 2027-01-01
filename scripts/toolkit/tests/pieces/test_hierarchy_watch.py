@@ -127,6 +127,85 @@ class RootFindingsTest(WatchBase):
         self.assertEqual(self.words(self.watch(timeout='1')), ['TIMEOUT'])
 
 
+class ProofFindingsTest(WatchBase):
+    """What was changed by hand or renewed without end comes to the root."""
+
+    def setUp(self):
+        super().setUp()
+        self.session('local_work', turns=3, status='busy')
+        self.acquire()
+
+    def mission(self, goal, ref):
+        r = self.run_cli('mission', 'open', '--goal', goal, '--source', ref, '--finish', 'commit', '--dir', self.repo_dir)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        return r.stdout.split('OPENED ')[1].split()[0]
+
+    def edit(self, mission_id, change):
+        store = os.path.join(self.home, '.claude', 'supervisor')
+        path = next(os.path.join(top, name) for top, _dirs, names in os.walk(self.env.get('SUPERVISOR_LOCK_HOME', store))
+                    for name in names if name == mission_id + '.json')
+        with open(path) as fh:
+            rec = json.load(fh)
+        change(rec)
+        with open(path, 'w') as fh:
+            json.dump(rec, fh)
+
+    def lines(self):
+        return [line for line in self.watch(timeout='2') if not line.startswith(('TIMEOUT', 'CLOCK'))]
+
+    def test_closed_by_hand_is_a_finding_and_closed_by_the_command_is_not(self):
+        by_hand, by_command = self.mission('one', 'backlog:row 1'), self.mission('two', 'backlog:row 2')
+        self.edit(by_hand, lambda rec: rec.update(state='closed'))
+        r = self.run_cli('mission', 'close', by_command, '--why', 'not wanted', '--dir', self.repo_dir)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        out = '\n'.join(self.lines())
+        self.assertIn(f'MISSION {by_hand} closed without proof', out)
+        self.assertNotIn(by_command, out)
+
+    def test_two_missions_of_one_session_and_a_wait_renewed_without_progress(self):
+        first, second = self.mission('one', 'backlog:row 1'), self.mission('two', 'backlog:row 2')
+        for one in (first, second):                      # only a hand can write it: the command refuses
+            self.edit(one, lambda rec: rec.update(carrier={'kind': 'session', 'id': 'local_work', 'host': None}))
+        self.assertIn(f'NOMISSION twice local_work {", ".join(sorted((first, second)))}', self.lines())
+        other = self.mission('three', 'backlog:row 3')
+        for number in (1, 2):
+            r = self.run_cli('mission', 'wait', other, '--on', f'mission:{first}', '--minutes', '60', '--dir', self.repo_dir)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            said = f'MISSION {other} waited {number} times without progress'
+            self.assertEqual(said in self.lines(), number == 2)
+
+    def test_a_commit_that_changes_nothing_does_not_move_an_order(self):
+        def git(*args):
+            subprocess.run(['git', '-C', self.repo_dir, '-c', 'user.name=t', '-c', 'user.email=t@t', *args], check=True,
+                           env=self.env, capture_output=True)
+        git('branch', 'fix/order')
+        made = self.mission('his order', 'order:message 1')
+        ago = time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(time.time() - 5 * 3600))
+        self.edit(made, lambda rec: (rec.update(opened=ago, branch='fix/order'),
+                                     rec['progress'].update(at=ago, print='commit=- tasks=0 steps=- proofs=0 files=-')))
+        git('checkout', '-q', 'fix/order')
+        git('commit', '-q', '--allow-empty', '-m', 'look alive')
+        self.assertIn(f'ORDER {made} idle', '\n'.join(self.lines()))
+
+    def test_the_role_of_a_session_that_says_one_thing_and_does_another_and_of_one_with_none(self):
+        def role(session):
+            r = self.run_cli('role', '--session', session)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            return r.stdout.splitlines()[-1]
+        self.session('local_none')
+        self.assertIn('en el proyecto: none', role('local_none'))
+        r = self.run_cli('role', 'support', '--why', 'only looking',
+                         env={'CLAUDE_CODE_SESSION_ID': 'cli-local_work', 'CLAUDE_CODE_HOST_SESSION_ID': 'local_work'})
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        mine = self.mission('the feature it does', 'backlog:row 1')
+        self.edit(mine, lambda rec: rec.update(kind='feature',
+                                               carrier={'kind': 'session', 'id': 'local_work', 'host': None}))
+        said = role('local_work')                       # what it declared gives way to what it was given
+        self.assertIn('en el proyecto: feature', said)
+        self.assertIn(mine, said)
+        self.assertIn('NOMISSION session local_none', self.lines())
+
+
 class ScopeWatcherTest(WatchBase):
     def test_the_supervisor_of_a_scope_is_not_the_root(self):
         area = self.mkdir('proj/marketing')

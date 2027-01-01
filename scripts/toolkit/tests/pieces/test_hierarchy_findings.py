@@ -160,7 +160,8 @@ class EndedTest(FindingsBase):
         rest = {'what': 'the store review', 'who': 'the store', 'mission': None, 'class': 'third', 'moved': 0,
                 'confirmed': True, 'next': iso(self.now + 3600)}
         self.change(rec, remaining=rest)
-        missions.update(self.key, rec['id'], lambda one: one.update(state='closed'))
+        missions.update(self.key, rec['id'], lambda one: (one.update(state='closed'), one['history'].append(
+            {'at': iso(self.now), 'what': 'why closed', 'why': 'its rest is on record'})))
         self.assertEqual(self.of(rec), [])
         self.assertEqual(self.of(rec, 61), [f'MISSION {rec["id"]} rest «the store review» (the store)'])
 

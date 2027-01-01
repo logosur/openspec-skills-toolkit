@@ -254,6 +254,9 @@ be shown with them under it. Other projects SHALL never appear.
 - **THEN** the same sessions as before this change are listed
 
 ### Requirement: H6 Progress is measured on disk
+A new commit counts only when it leaves a file changed, and a state already seen is not progress again. A wait SHALL last
+24 hours at most; a second one with no progress between them SHALL be a finding; a third party SHALL be one that the root
+has already confirmed in a mission of the project.
 Progress SHALL be a new commit of the branch of the mission, a ticked task, a step of the flow, a proof that stopped being
 pending, or the result the mission named. A message, an uncommitted file, a renewed wait or a new subagent SHALL NOT be
 progress. A wait SHALL stop the deadline only when it is a cloud run, a queued job, another mission or a third party,
@@ -480,6 +483,9 @@ count as alive.
 - **THEN** it is refused
 
 ### Requirement: H13 A mission ends by proof and hands over
+Integration SHALL mean that the content of every commit of its own is in the main branch, by ancestry or by an equal patch:
+moving the branch away from a commit does not make it disappear, and a commit that changes no file is not work. One session
+SHALL carry one open mission at a time. A record closed without `mission close` and without proof SHALL be a finding.
 `mission done` SHALL exit 6 and list what is missing while a part of the finish is not proved on disk. When all that is left
 is a third party, a hard limit or the work of another open mission, `mission done --remaining <what> <who>` SHALL be accepted:
 that rest SHALL pass to the root as its own wait, with the day on which it is looked at again. `release --handover` of a

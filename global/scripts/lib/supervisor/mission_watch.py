@@ -108,6 +108,7 @@ def findings(key, now=None, clocks=True):
             out += _of_mission(key, rec, now, asleep)
         except Exception:       # pylint: disable=broad-except  # one record never silences the rest
             _log(rec.get('id'))
+    out += _twice(records, asleep)
     if bad:
         names = ', '.join(sorted(bad))
         out.append(Finding('NOMISSION', 'records', tuple(sorted(bad)), f'NOMISSION records {names}'))
@@ -134,11 +135,18 @@ def _of_mission(key, rec, now, asleep):
     if state == missions.PARKED or _is_asleep(asleep, rec.get('scope'), ids):
         return []
     if state == missions.OPEN:
-        found = _due(key, rec, now)
+        found, waited = _due(key, rec, now), _waited(key, mission_id)
+        out = []
+        if waited >= 2:
+            out.append(Finding('MISSION', f'{mission_id} waited', (waited,),
+                               f'MISSION {mission_id} waited {waited} times without progress'))
         if not found:
-            return []
+            return out
         step, facts = found
-        return [Finding('MISSION', mission_id, (step, *facts), f'MISSION {mission_id} {step}')]
+        return [Finding('MISSION', mission_id, (step, *facts), f'MISSION {mission_id} {step}'), *out]
+    if state == missions.CLOSED and _closed_unproved(rec):
+        return [Finding('MISSION', f'{mission_id} unproved', (),
+                        f'MISSION {mission_id} closed without proof or reason: `mission reopen` it')]
     out = []
     if state == missions.DONE:
         out.append(Finding('MISSION', mission_id, ('done',), f'MISSION {mission_id} done'))
@@ -152,6 +160,31 @@ def _of_mission(key, rec, now, asleep):
         text = f'MISSION {mission_id} rest «{rest.get("what")}» ({rest.get("who")})'
         out.append(Finding('MISSION', f'{mission_id} rest', facts, text + (', not confirmed' if unconfirmed else '')))
     return out
+
+
+def _waited(key, mission_id):
+    """The waits recorded since its last progress, read after that progress was noted."""
+    try:
+        return ((missions.get(key, mission_id) or {}).get('progress') or {}).get('waited') or 0
+    except missions.MissionError:
+        return 0
+
+
+def _closed_unproved(rec):
+    """Closed by something other than `mission close`, which writes why or that it was proved, and with no proof either."""
+    said = [one.get('what') for one in rec.get('history') or []
+            if one.get('what') in ('why closed', 'closed with its finish proved', missions.OPEN)]
+    return (not said or said[-1] == missions.OPEN) and bool(mission_progress.missing(rec))
+
+
+def _twice(records, asleep):
+    """Open missions of one session: only a hand can write it."""
+    held = {}
+    for rec in records:
+        one = missions.carrier_of(rec) or {}
+        if rec.get('state') == missions.OPEN and one.get('kind') == 'session' and not _skipped(rec, asleep):
+            held.setdefault(one['id'], []).append(rec['id'])
+    return [_nomission('twice', f'{session} {", ".join(sorted(ids))}') for session, ids in held.items() if len(ids) > 1]
 
 
 def _due(key, rec, now):
@@ -296,15 +329,21 @@ def _hour(moment):
 
 
 def _last_move(rec, checkout):
-    """(when something of it last moved on disk, (sha, moment) of the last commit of its branch or None)."""
+    """(when something of it last moved on disk, (sha, moment) of the last commit of its branch that changes a file, or
+    None). Once two states of it have been noted, only their noting says when it moved: a commit date alone does not."""
+    try:
+        rec = missions.get(rec['key'], rec['id']) or rec       # its progress may have been noted in this same look
+    except missions.MissionError:
+        _log(rec['id'])
     progress, commit = rec.get('progress') or {}, None
     for name in (rec.get('branch') and f'refs/heads/{rec["branch"]}', progress.get('tip')):
-        found = name and projects.git(['log', '-1', '--format=%h %ct', name, '--'], rec.get('repo') or checkout)
+        found = name and projects.git(['log', '-1', '--format=%h %ct', name, '--', '.'], rec.get('repo') or checkout)
         if found:
             sha, at = found.split()
             commit = sha, int(at)
             break
-    moments = mission_clock.dated(progress.get('at')), mission_clock.dated(rec.get('opened')), commit and commit[1]
+    moments = (mission_clock.dated(progress.get('at')), mission_clock.dated(rec.get('opened')),
+               commit and len(progress.get('seen') or []) < 2 and commit[1])
     return max(filter(None, moments), default=None), commit
 
 

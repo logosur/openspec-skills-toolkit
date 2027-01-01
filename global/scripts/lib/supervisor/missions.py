@@ -291,6 +291,21 @@ def _check_change(key, old, new):
         raise MissionError(EXIT_REFUSED, f'mission {old["id"]} already has the carrier {now["id"]}')
 
 
+def _held(rec):
+    """The session that carries an open mission, or None."""
+    one = carrier_of(rec) or {}
+    return one.get('id') if rec.get('state') == OPEN and one.get('kind') == 'session' else None
+
+
+def _check_one_carrier(key, old, new):
+    """One session carries one open mission at a time."""
+    session = _held(new)
+    if session and session != _held(old):
+        other = next((one for one in _scan(key)[0] if one['id'] != new['id'] and _held(one) == session), None)
+        if other:
+            raise MissionError(EXIT_REFUSED, f'the session {session} already carries {other["id"]}')
+
+
 def update(key, mission_id, change):
     """Apply `change(record)`, which edits it in place, under the lock of the project, and return the record. Nothing is
     written when it raises, changes nothing or asks for an illegal move."""
@@ -310,6 +325,7 @@ def update(key, mission_id, change):
         if new == old:
             return new
         _check_change(key, old, new)
+        _check_one_carrier(key, old, new)
         if new['state'] != old['state']:
             new['history'].append({'at': util.now_iso(), 'what': new['state'], 'from': old['state']})
         del new['history'][:-MAX_HISTORY]
