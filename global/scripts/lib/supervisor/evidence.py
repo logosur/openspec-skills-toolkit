@@ -2,12 +2,13 @@
 
 It reads the rule a question quotes, the conversation of the session that registers it (what he typed, what a control denied,
 how many members of a panel were launched) and the store of `resume-approval`. It never writes."""
+import glob
 import json
 import os
 import re
 import time
 
-from . import ask_gate, human_turns, providers, transcripts
+from . import ask_gate, human_turns, interruptions, providers, transcripts, util
 
 SCAN_S = 20                     # a conversation longer than this is read from its end as far as it goes
 MAX_FILE = 4 << 20
@@ -114,6 +115,47 @@ def _text(content):
     if isinstance(content, list):
         content = ' '.join(str(c.get('text') or '') for c in content if isinstance(c, dict))
     return str(content or '').strip()
+
+
+# ---------------------------------------------------------------- the work that waits for a question
+
+def waiters(project, names, question):
+    """What says that it waits for a question: the missions not closed and the open tasks of `project` (a folder) that hold
+    `ask:<name>` with its id or its key, its id alone, or its text. A mission that cannot be read counts when its file does."""
+    from . import backlog, projects
+    named = [re.compile(rf'ask:{re.escape(n)}(?![\w-])' + (rf'|\b{re.escape(n)}\b' if re.fullmatch(interruptions.ID, n) else ''))
+             for n in names if n]
+    whole = len(interruptions.words(question)) >= interruptions.MIN_WORDS
+
+    def waits(text):
+        return any(n.search(text) for n in named) or whole and interruptions.says(text, question)
+
+    found = []
+    try:
+        checkout = projects.resolve(project)
+        for path in sorted(glob.glob(os.path.join(glob.escape(os.path.join(util.home(), 'missions', checkout['key'])), '*.json'))):
+            try:
+                with open(path, encoding='utf-8', errors='replace') as fh:
+                    text = fh.read(MAX_FILE)
+            except OSError:
+                continue
+            rec = None
+            try:
+                rec = json.loads(text)
+            except ValueError:
+                pass
+            if isinstance(rec, dict):
+                if rec.get('state') == 'closed':
+                    continue
+                text = json.dumps([rec.get(k) for k in ('goal', 'wait', 'remaining')], ensure_ascii=False)
+            if waits(text):
+                found.append('mission ' + os.path.basename(path)[:-5])
+        for _rel, base, sub in backlog._trees(checkout['checkout'], {}):
+            found += [f'task of {name}: «{util.clip(line, 90)}»' for name, lines in sorted(backlog._base_changes(base, sub).items())
+                      for line in lines if waits(line)]
+    except (Exception, SystemExit):     # not a repository, or something that cannot be read: nothing is known to wait
+        pass
+    return found
 
 
 # ---------------------------------------------------------------- expensive resumes

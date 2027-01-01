@@ -72,6 +72,8 @@ the work can go on safely. `--tried` says what they tried; then
   undetermined    --sources, and --vote for each member of a panel that could not determine it (`undetermined`)
   cost            --batch ID of `resume-approval` (--resume implies this reason, with its own batch); --target SESSION for
                   each session to wake: an open item that already has one is printed and nothing is stored
+`--blocks nada` is refused (exit 2) while a mission or an open task of the project says that it waits for this question: it
+holds `ask:<id>`, `ask:<key>` or the text of the question.
 --as-of WHEN is the date of a proof found before now (ISO 8601); without it the proof is of this moment.
 --option TEXT names an option; one marked (Recomendado) or (Recommended) refuses an `undetermined` item: whoever can
 recommend, decides. The judgement is in lib/supervisor/interruptions.py.
@@ -635,6 +637,17 @@ def cmd_add(args):
     return store_item(args)
 
 
+def refuse_nothing(args, item_id=None):
+    """True, and says so, when `--blocks` names nothing and some work says that it waits for this question: it would never be
+    due, and nobody would see what it holds."""
+    waiting = [] if blocks_work(args.blocks) else supervisor_part('evidence').waiters(args.project, [item_id, args.key],
+                                                                                     args.question)
+    if waiting:
+        print(f'ask-queue: nothing was stored: --blocks says «{args.blocks}», and this waits for it: {"; ".join(waiting[:4])}. '
+              'Name that work in --blocks', file=sys.stderr)
+    return bool(waiting)
+
+
 def store_item(args):
     root = project_root(args.project)
     path = queue_path(root)
@@ -659,6 +672,8 @@ def store_item(args):
             else:
                 same = norm_text(existing.get('question')) == text
             if same:
+                if refuse_nothing(args, existing['id']):
+                    return 2
                 changes = {k: v for k, v in fields.items() if existing.get(k) != v}
                 if not origin_ids(existing):  # an item queued before origins were recorded takes this session's
                     session, host = origin_from_env(args.session)
@@ -677,6 +692,8 @@ def store_item(args):
                 if not lacks:
                     print(existing['id'])
                 return tell_lacks(changed, lacks, refused)
+        if refuse_nothing(args):
+            return 2
         item = {'id': f'q{time.strftime("%Y%m%d%H%M%S")}-{uuid.uuid4().hex[:6]}', 'ts': now_iso(), 'project': root,
                 'session': session, 'host_session': host, **fields, 'status': 'open', 'answer': None, **scope}
         if args.key:
