@@ -797,6 +797,28 @@ class CaseTest(ReplayBase):
                 then(minute)
         w.run(until, script)
 
+    def test_r7_10_a_dead_task_is_told_with_what_closes_it(self):
+        def scenario(w):
+            work = w.command('gone', 'node shots.js').run()
+            w.run(31, lambda m: m == 20 and killed(work))
+            return ' '.join(t for _, who, t in w.log if who == 'supervisor' and 'sin cerrar' in t)
+        text = self.replay(scenario)
+        self.assertIn('--exit not-needed --reason', text)
+        self.assertIn('--exit replaced --by', text)
+        self.assertNotIn('--decide relieved', text)
+        self.assertNotIn('Haz que cambie', text)
+
+    def test_r7_11_the_end_of_turn_does_not_ask_to_decide_a_dead_one(self):
+        def scenario(w):
+            work = w.command('gone', 'node shots.js').run()
+            w.run(200, lambda m: m == 160 and killed(work))
+            return ' '.join(t for m, who, t in w.log if who == 'supervisor' and m < 160), w.stop()
+        before, held = self.replay(scenario)
+        self.assertIn('--decide stopped', before, 'while it lives it is the way')
+        self.assertIn('--exit not-needed', held)
+        self.assertNotIn('--decide relieved', held)
+        self.assertNotIn('--decide stopped', held)
+
     def test_r7_1_killed_and_not_redone(self):
         def scenario(w):
             self.cut(w)

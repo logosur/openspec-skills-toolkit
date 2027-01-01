@@ -898,7 +898,8 @@ The tasks of one session that are due in one poll SHALL be told in one line, and
 ### Requirement: R9b What the line says
 
 The line SHALL name each task with its age, tries, state, last progress and count of notices; for queued work, who holds the slot, since
-when, and whether what launched it is gone.
+when, and whether what launched it is gone. For a task that no longer lives, the line and what holds the end of the turn SHALL give
+`--exit not-needed --reason` and `--exit replaced --by`, never `--decide`, which is refused for it.
 
 #### Scenario: R9.4 Behind another project
 

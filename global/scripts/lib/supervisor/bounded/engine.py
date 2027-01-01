@@ -823,7 +823,8 @@ def overdue_items(row, tasks, table, machine, now):
         case = found['case']
         if case and case['session'] == session and (speaks or case.get('sure')) and overdue.case_due(found, found['clock'], now):
             items.append({'clock': found['clock'], 'name': name_of(case['type'], case['id'], case['title']), 'age': case_age(found),
-                          'tries': sum(not c['env'] for c in found['cuts']), 'facts': facts(None, found, machine), 'pool': ''})
+                          'tries': sum(not c['env'] for c in found['cuts']), 'facts': facts(None, found, machine), 'pool': '',
+                          'gone': True})
     return items
 
 
