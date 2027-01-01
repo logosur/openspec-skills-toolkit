@@ -8,7 +8,7 @@ import time
 import traceback
 
 from . import (
-    actions, askdue, backlog, census, closable, cloud, human_turns, interrupted,
+    accounting, actions, askdue, backlog, census, closable, cloud, human_turns, interrupted,
     lint, lock as lock_mod, machine_queue, mission_watch, projects, providers, questions_wake,
     rc, recycle, reports, resume_admit, revival, subprojects, transcripts, settings, unshown, util, verdicts, wake_budget, wakes,
 )
@@ -330,7 +330,8 @@ def hold_while_fallback(project, interval, owner=None):
 GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE',
                 'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'WAITLOOP', 'TASKREVIEW', 'REVIEWLATE', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'QUEUESTALL', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
                 'ANSWERED', 'FALLBACK', 'FALLBACK_RUN', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'RECYCLE', 'RECYCLE-EXPIRED',
-                'RECYCLE-ROLE', 'REPORTDUE', 'DEADWAIT', 'HOLD-UNSHOWN', 'MISSION', 'NOMISSION', 'CLOCK', 'ORDER')
+                'RECYCLE-ROLE', 'REPORTDUE', 'DEADWAIT', 'HOLD-UNSHOWN', 'MISSION', 'NOMISSION', 'CLOCK', 'ORDER',
+                'UNACCOUNTED')
 REPORTS_ADOPT_EVERY_S = 600   # the watcher tries to adopt a reports session at most this often
 UNSHOWN_POLL_S = 60           # deliverables nobody has shown the developer: scanned at most this often per watcher
 UNSHOWN_REANNOUNCE_S = 10 ** 9   # each delivery (folder and last write) is announced once: the Stop hook keeps asking
@@ -889,7 +890,7 @@ def wait_events(args):
         if args.owner and time.monotonic() - last_beat >= args.beat_every:
             lock_mod.beat_owner(project, args.owner)
             last_beat = time.monotonic()
-        line = skill_line() or watcher_rearm_line()
+        line = skill_line() or watcher_rearm_line() or accounting.line(args.owner)
         if line:
             emit(line)
             return 0

@@ -208,7 +208,10 @@ def cmd_watchdog(args, pushed=frozenset()):
             continue  # the scheduled revive task wakes it; the developer hears of it only if that fails
         if alert_due(owner, kind, reason, args.realert_after):
             held = memory_gate.held_state() if kind == 'DEAD' and not revival.revive_exhausted(key, owner) else None
-            if held is not None and held['verdict'] == 'UNKNOWN':   # the memory cannot be read: not "nothing to do"
+            if getattr(args, 'recovery', None) and owner.get('session_id') in args.recovery.busy():
+                text = (f'La sesión «{title}» está colgada desde las {stamp} y se está recuperando. No hace falta '
+                        'escribir en ella.')
+            elif held is not None and held['verdict'] == 'UNKNOWN':   # the memory cannot be read: not "nothing to do"
                 since = datetime.fromtimestamp(held['unknown_since']).strftime('%H:%M') if held['unknown_since'] else stamp
                 text = (f'La sesión «{title}» no tiene proceso desde las {stamp}. No se pudo leer la memoria del equipo '
                         f'desde las {since} (`heavy-job memory` no contesta) y la reanimación lleva {int(held["minutes"])} '
@@ -332,6 +335,9 @@ def cmd_watchdog_with_nudge(args):
     stopped = switch_lines() if args.notify else []
     if stopped:
         print('\n'.join(stopped))
+    recovery = getattr(args, 'recovery', None)
+    for line in recovery.timer_pass() if recovery and args.notify else []:
+        print(line)
     try:
         titles.watchdog_sync()   # `titles --fix`: it never changes the watchdog's output contract or exit code
     except Exception as err:

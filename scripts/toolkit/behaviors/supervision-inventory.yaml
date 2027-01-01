@@ -1,0 +1,55 @@
+# Behaviour contract of the supervision inventory. How to add one, how the gates fail, how a waiver works: README.md here.
+contract: supervision-inventory
+summary: What is not advancing is found on the thing itself, said once to who can act, and nothing is touched.
+paths:
+- global/scripts/lib/supervisor/inventory/**
+- global/config/supervision.json
+behaviors:
+- id: SI-ONLY-LOOKS
+  statement: A look and a pass change nothing but the files of the inventory
+  since: '2027-01-01'
+  tests: ["scripts/toolkit/tests/pieces/test_inventory_pass.py::OnlyLooksTest::test_ten_passes_with_everything_in_alarm", "scripts/toolkit/tests/pieces/test_inventory_wiring.py::CommandTest::test_it_only_reads"]
+- id: SI-OFF
+  statement: Shipped off, and off makes no pass and writes nothing
+  since: '2027-01-01'
+  tests: ["scripts/toolkit/tests/pieces/test_inventory_pass.py::OnlyLooksTest::test_off_is_what_the_toolkit_ships", "scripts/toolkit/tests/pieces/test_inventory_pass.py::OnlyLooksTest::test_off_does_nothing"]
+- id: SI-SHADOW
+  statement: In shadow the passes write down who would be told and tell nobody
+  since: '2027-01-01'
+  tests: ["scripts/toolkit/tests/pieces/test_inventory_pass.py::OnlyLooksTest::test_shadow_writes_down_and_tells_nobody"]
+- id: SI-UNREADABLE
+  statement: A source or a system that cannot be read is an alarm and takes nothing as dead
+  since: '2027-01-01'
+  tests: ["scripts/toolkit/tests/pieces/test_inventory_pass.py::FailingSourceTest::test_it_raises", "scripts/toolkit/tests/pieces/test_inventory_pass.py::FailingSourceTest::test_it_never_returns", "scripts/toolkit/tests/pieces/test_inventory_pass.py::FailingSourceTest::test_it_answers_rubbish", "scripts/toolkit/tests/pieces/test_inventory_pass.py::FailingSourceTest::test_it_comes_back", "scripts/toolkit/tests/pieces/test_inventory_pass.py::FailingSourceTest::test_no_process_can_be_read", "scripts/toolkit/tests/pieces/test_inventory_pass.py::FailingSourceTest::test_a_row_that_cannot_be_read_twice_is_unread", "scripts/toolkit/tests/pieces/test_inventory_pass.py::FailingSourceTest::test_a_pass_out_of_time_keeps_what_it_remembered"]
+- id: SI-UNKNOWN
+  statement: A kind nobody wrote rules for is an alarm
+  since: '2027-01-01'
+  tests: ["scripts/toolkit/tests/pieces/test_inventory_pass.py::UnknownTest::test_a_new_type_nobody_wrote_rules_for", "scripts/toolkit/tests/pieces/test_inventory_pass.py::UnknownTest::test_it_reaches_the_supervisor"]
+- id: SI-AGE
+  statement: An alarm keeps its age across a relay, and coming back after a gap is not being late
+  since: '2027-01-01'
+  tests: ["scripts/toolkit/tests/pieces/test_inventory_pass.py::ClockTest::test_a_relay_does_not_move_the_age", "scripts/toolkit/tests/pieces/test_inventory_pass.py::ClockTest::test_after_a_long_gap_what_was_in_time_gets_one_quiet_limit"]
+- id: SI-TOLD
+  statement: The supervisor hears once and then at the repeat; the owner of the machine later, grouped, and again only after its repeat; what could not be shown is sent again
+  since: '2027-01-01'
+  tests: ["scripts/toolkit/tests/pieces/test_inventory_pass.py::ToldTest::test_the_supervisor_hears_once_and_again_after_the_repeat", "scripts/toolkit/tests/pieces/test_inventory_pass.py::ToldTest::test_the_owner_hears_after_half_an_hour_and_not_again_for_hours", "scripts/toolkit/tests/pieces/test_inventory_pass.py::ToldTest::test_a_notice_that_cannot_be_shown_is_sent_again", "scripts/toolkit/tests/pieces/test_inventory_pass.py::ToldTest::test_the_rows_the_recovery_reads_say_who_was_told"]
+- id: SI-MEMORY-LOST
+  statement: A memory that is damaged or gone is said
+  since: '2027-01-01'
+  tests: ["scripts/toolkit/tests/pieces/test_inventory_pass.py::ToldTest::test_a_memory_that_is_damaged_or_gone_is_said", "scripts/toolkit/tests/pieces/test_inventory_pass.py::ToldTest::test_two_passes_at_once_and_only_one_writes"]
+- id: SI-HUNG-ROWS
+  statement: inventory --hung --json gives the supervisors that stopped advancing, in format 1, and no row for one waiting for its test or asleep by order
+  since: '2027-01-01'
+  tests: ["scripts/toolkit/tests/pieces/test_inventory_wiring.py::CommandTest::test_a_hung_supervisor_is_one_row_of_format_one", "scripts/toolkit/tests/pieces/test_inventory_wiring.py::CommandTest::test_a_supervisor_waiting_for_its_test_is_not_hung", "scripts/toolkit/tests/pieces/test_inventory_wiring.py::CommandTest::test_nothing_hung_is_an_empty_list", "scripts/toolkit/tests/pieces/test_inventory_wiring.py::CommandTest::test_a_system_that_cannot_be_read_is_no_answer", "scripts/toolkit/tests/pieces/test_inventory_sources.py::RowsTest::test_a_supervisor_left_asleep_by_order_is_no_row"]
+- id: SI-STEPS
+  statement: A step is something that returned; waits, repeated readings and notices of a dead process are none
+  since: '2027-01-01'
+  tests: ["scripts/toolkit/tests/pieces/test_inventory_steps.py::StepsTest::test_the_same_readings_again_are_not_steps", "scripts/toolkit/tests/pieces/test_inventory_steps.py::StepsTest::test_a_wait_is_not_a_step", "scripts/toolkit/tests/pieces/test_inventory_steps.py::StepsTest::test_a_step_is_dated_when_it_returns", "scripts/toolkit/tests/pieces/test_inventory_steps.py::StepsTest::test_the_notice_of_what_a_dead_process_left_opens_no_turn", "scripts/toolkit/tests/pieces/test_inventory_steps.py::StepsTest::test_unreadable_is_none_and_not_an_empty_turn"]
+- id: SI-ONE-PLACE
+  statement: Rules are pure and sources do not depend on each other
+  since: '2027-01-01'
+  tests: ["scripts/toolkit/tests/pieces/test_inventory_rules.py::PartsTest::test_nobody_mixes_them"]
+- id: SI-NO-SECRETS
+  statement: What looks like a secret in a command is never shown
+  since: '2027-01-01'
+  tests: ["scripts/toolkit/tests/pieces/test_inventory_sources.py::RowsTest::test_a_secret_in_a_command_is_not_shown"]

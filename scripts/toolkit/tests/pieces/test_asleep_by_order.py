@@ -185,9 +185,12 @@ class ReviveTests(look.ReviveWorld):
         for path in self.locks():
             with open(path) as fh:
                 lock = json.load(fh)
+            # taken long ago: a lock of this very second is younger than `--skill-after 0` and is left to its own reading
+            lock['started'] = '2026-12-01T00:00:00+00:00'
             if lock['session_id'] == quiet:
-                with open(path, 'w') as fh:
-                    json.dump(dict(lock, subproject='puzzles'), fh)
+                lock['subproject'] = 'puzzles'
+            with open(path, 'w') as fh:
+                json.dump(lock, fh)
         skill = os.path.join(self.mkdir('skill'), 'SKILL.md')
         with open(skill, 'w') as fh:
             fh.write('changed')

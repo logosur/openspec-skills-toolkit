@@ -159,6 +159,7 @@ class WholeSwitch(Real):
         """Nobody goes in the first ten minutes; then one alone, and the rest once it has answered."""
         self.accounts['new'] = ({'uuid': 'o2', 'organization_type': 'claude_max'}, None)
         self.supervisors(SIZES[-3:])
+        self.mod.save(self.mod.EVENT, dict(self.event(), at=NOW))   # the ten minutes count from the switch, as the times below do
         self.follow()
         first, second, _ = sorted(self.woken.values())
         self.assertGreaterEqual(first, 10 * MIN)

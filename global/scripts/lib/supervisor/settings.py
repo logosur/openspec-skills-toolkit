@@ -189,6 +189,7 @@ WATCHDOG_DEFAULTS = {
 }
 CONFIG = _load_config('supervision', DEFAULTS)
 _RAW_CONFIG = _load_raw('supervision')
+load_raw = _load_raw      # for a key that is read and checked by its own module (`inventory`)
 
 
 def _watchdog_ok(key, value):

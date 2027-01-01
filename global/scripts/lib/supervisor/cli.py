@@ -7,6 +7,7 @@ from . import (
     lint, lock as lock_mod, mission_cmd, projects, rc, recycle, reports, reviews, revival, root_gate, settings, subprojects, titles, unshown, usage_role,
     wake_next, watch, waits, watchdog, work_role_cmd, workmode,
 )
+from .recovery import run as recover_run
 
 
 # ---------------------------------------------------------------- cli
@@ -52,6 +53,7 @@ def build_parser():
         return p
 
     add_session_commands(add)
+    add_inventory_command(add)
     for name, func in (('acquire', lock_mod.cmd_acquire), ('reclaim', lock_mod.cmd_reclaim)):
         p = add(name, func, session=True, scoped=True)
         p.add_argument('--title', help='defaults to the supervisor title of the project (config `supervisor_session_title`)')
@@ -227,6 +229,7 @@ def build_parser():
     p.add_argument('--registry-max', type=int, default=20000, help='bytes; --owner adds a REGISTRY_BIG line above it')
     p.add_argument('--beat-every', type=float, default=60, help=argparse.SUPPRESS)
     p = add('watchdog', watchdog.cmd_watchdog_with_nudge, directory=False)
+    p.set_defaults(recovery=recover_run)
     p.add_argument('--notify', action='store_true')
     p.add_argument('--nudge', action='store_true', help='also wake stopped sessions (question unanswered, usage limit renewed)')
     p.add_argument('--dead-after', type=float, default=600)
@@ -268,7 +271,22 @@ def build_parser():
     p = add('baton', baton.cmd_baton, json_out=True, scoped=True)
     p.add_argument('--lint', action='store_true', required=True, help='report every problem of the baton of --session')
     p.add_argument('--session', required=True)
+    p = add('recover', recover_run.cmd_recover, directory=False)
+    p.add_argument('id', nargs='?', help='an attempt of recovery of a hung supervisor')
+    p.add_argument('--begin', action='store_true', help='save what is running, look again and say whether to stop it')
+    p.add_argument('--answer', metavar='TEXT', help='what the application answered to the stop')
+    p.add_argument('--prove', action='store_true', help='take the attempt on by what the machine shows')
+    p.add_argument('--show', action='store_true', help='everything kept of the attempt')
+    p.add_argument('--list', action='store_true', help='attempts, open notices and what was looked at and not acted on')
+    p.add_argument('--keep', metavar='HELPER', help='a helper left behind by a recovery that may go on')
+    p.add_argument('--ack', metavar='PROJECT', help='the developer has seen the notice; with --order')
+    p.add_argument('--rearm', metavar='PROJECT', help='open the budget of the day again; with --order')
+    p.add_argument('--order', metavar='WORDS', help='the words the developer has just written')
+    p.add_argument('--probe', action='store_true', help='which ways of opening a turn the hold has been proven to stop')
+    p.add_argument('--way', help='with --probe and --of: record what that session just showed for this way')
+    p.add_argument('--of', metavar='CLI_ID', help='with --probe --way: the throwaway session')
     p = add('revive', revival.cmd_revive, json_out=True, directory=False)
+    p.set_defaults(recovery=recover_run)
     p.add_argument('--plan', action='store_true',
                    help='(default) for the task that sends, and nobody else: writes the plan and spends an attempt of each '
                         'supervisor, and of each session an API error cut, that it names')
@@ -307,6 +325,16 @@ def build_parser():
     add('hook', hook_mod.cmd_hook, directory=False)
     add('self-test', run_self_test)
     return parser
+
+
+def add_inventory_command(add):
+    from .inventory import output
+    p = add('inventory', output.cmd_inventory, json_out=True)
+    p.add_argument('--project', metavar='DIR', help='all the sessions of one project')
+    p.add_argument('--all', action='store_true', help='every project (the default without --project or --dir)')
+    p.add_argument('--hung', action='store_true', help='only the supervisors that stopped advancing')
+    p.add_argument('--would', action='store_true', help='who the passes in shadow would have told')
+    p.add_argument('--pass', dest='maker', choices=['timer', 'watcher'], help='make one remembered pass')
 
 
 def main():

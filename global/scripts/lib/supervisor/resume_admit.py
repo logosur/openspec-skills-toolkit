@@ -111,13 +111,15 @@ def _note_timeouts(targets, timeout):
         pass
 
 
-def _call(argv, source, targets, peek, text, timeout, switch=None):
+def _call(argv, source, targets, peek, text, timeout, as_stopped=False, switch=None):
     """One run of the command for `targets`: ('ok', data) | ('timeout', None) | ('error', why). Nothing is logged. A
     command that is stopped at the timeout after it wrote its whole answer (it was filing the waiting targets) has
     answered: an approval it spent is not lost."""
     args = argv + ['admit', '--source', source, '--json']
     if peek:
         args.append('--peek')
+    if as_stopped:
+        args.append('--as-stopped')
     if switch:
         args += ['--switch', str(switch)]
     text_file = None
@@ -163,7 +165,7 @@ def _text_for(text, target):
     return {target: text[target]} if isinstance(text, dict) and target in text else (None if isinstance(text, dict) else text)
 
 
-def ask(source, targets, peek=False, text=None, timeout=None, retry_each=True, switch=None):
+def ask(source, targets, peek=False, text=None, timeout=None, retry_each=True, as_stopped=False, switch=None):
     """The ledger's full answer for `targets`: the parsed `--json` dict, None when the approval is not in use, or
     {'error': {target: ('WAIT', ERROR_REASON)}} when it is in use and could not answer.
 
@@ -184,18 +186,18 @@ def ask(source, targets, peek=False, text=None, timeout=None, retry_each=True, s
     asked = [t for t in targets if t not in _backed_off(targets, timeout)]
     if not asked:
         return {'error': {t: ('WAIT', ERROR_REASON) for t in targets}}
-    kind, data = _call(argv, source, asked, peek, text, timeout, switch)
+    kind, data = _call(argv, source, asked, peek, text, timeout, as_stopped, switch)
     if kind == 'timeout':
         if len(asked) == 1 or not retry_each:
             _note_timeouts(asked, timeout)
             return {'error': _error(source, asked, 'timeout')}
-        return _ask_each(argv, source, asked, peek, text, timeout, switch)
+        return _ask_each(argv, source, asked, peek, text, timeout, as_stopped, switch)
     if kind == 'error':
         return {'error': _error(source, asked, data)}
     return data
 
 
-def _ask_each(argv, source, targets, peek, text, timeout, switch=None):
+def _ask_each(argv, source, targets, peek, text, timeout, as_stopped=False, switch=None):
     """After a timeout on several targets: one question per target, in order, until one deadline; whoever does not
     answer waits."""
     deadline = time.monotonic() + timeout
@@ -205,8 +207,7 @@ def _ask_each(argv, source, targets, peek, text, timeout, switch=None):
         if left <= 0.05:
             failed.append(target)
             continue
-        kind, data = _call(argv, source, [target], peek, _text_for(text, target), left,
-                           switch)
+        kind, data = _call(argv, source, [target], peek, _text_for(text, target), left, as_stopped, switch)
         if kind == 'ok' and data is None:
             return None     # the piece turned out to be off
         if kind == 'ok':

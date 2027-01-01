@@ -42,13 +42,23 @@ os.environ['PATH'] = _UNITS_DIR + os.pathsep + os.environ.get('PATH', os.defpath
 NO_DESKTOP = {'DBUS_SESSION_BUS_ADDRESS': 'unix:path=' + os.path.join(os.sep, 'nonexistent', 'no-desktop-in-tests'),
               'DISPLAY': '', 'WAYLAND_DISPLAY': ''}
 os.environ.update(NO_DESKTOP)
+_TEMPORARY = os.path.join(os.path.realpath(tempfile.gettempdir()), '')   # read now: a test may move `tempfile.tempdir`
 _popen = subprocess.Popen.__init__
 
 
-def _without_desktop(self, *args, **options):
-    if options.get('env') is not None:
+def _stand_in(args):
+    """True for a program a test wrote in the temporary directory and starts directly: it reaches nothing of the machine, and
+    what it records has to be exactly the environment the code under test gave it."""
+    if not isinstance(args, (list, tuple)) or not args:
+        return False
+    program = os.fsdecode(args[0])
+    return os.path.isabs(program) and os.path.realpath(program).startswith(_TEMPORARY)
+
+
+def _without_desktop(self, args, *rest, **options):
+    if options.get('env') is not None and not _stand_in(args):
         options['env'] = {**NO_DESKTOP, **options['env']}
-    _popen(self, *args, **options)
+    _popen(self, args, *rest, **options)
 
 
 subprocess.Popen.__init__ = _without_desktop

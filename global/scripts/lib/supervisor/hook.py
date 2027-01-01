@@ -8,7 +8,7 @@ import traceback
 from datetime import datetime
 
 from . import (
-    actions, appindex, ask_gate, backlog, brief, census, child_skills, closable, closing, cloud,
+    accounting, actions, appindex, ask_gate, backlog, brief, census, child_skills, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
     lock as lock_mod, meanwhile, mission_watch, providers, question_hook, rc, recycle, recycle_hook, recycle_unseen, reports_stop, session_roles,
     subprojects, supervised, titles, unshown, util, waits, work_gate,
@@ -327,7 +327,8 @@ def _hook_decide(raw):
                   f'~/.claude/scripts/supervisor-lock wait --owner {local} --timeout 600. Si la supervisión terminó '
                   f'de verdad, con todos sus objetivos verificados, libera el cerrojo: '
                   f'~/.claude/scripts/supervisor-lock release --session {local} --verdict <VEREDICTO>.')
-        return json.dumps({'decision': 'block', 'reason': reason})
+        said = accounting.line(local, may_pass=False)          # without a watcher, the end of its turn says it
+        return json.dumps({'decision': 'block', 'reason': f'{reason}\n\n{said}' if said else reason})
     util.hook_log('hook.log', f'{owner.get("key")} {local} stopped twice without a watcher armed; not blocked again')
     providers.notify(f'Supervisión sin vigilante: {owner.get("project")}',
            f'La sesión «{owner.get("title") or local}» ha terminado el turno sin vigilante armado y no se la ha '

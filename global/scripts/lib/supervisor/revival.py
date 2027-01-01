@@ -1181,6 +1181,7 @@ def _revive(args):
         print(f'unknown target {args.sent}', file=sys.stderr)
         return 2
     targets, lines = [], []
+    recovery = getattr(args, 'recovery', None)   # given by the command; not imported here
     if providers.machine_standby():
         lines.append('HOLD this machine is on standby (machine-role): no supervisor is woken from here')
         if args.json:
@@ -1226,7 +1227,7 @@ def _revive(args):
             for key in [k for k in data if k not in dead_keys
                         and (data[k] or {}).get('kind') not in ('unattended', 'stalled', 'paused-limit', 'apierr', 'skill',
                                                                 'recycled', 'report', 'approved',
-                                                                'resume-question')]:
+                                                                'resume-question', 'recover')]:
                 del data[key]  # alive again (or released): the next death is a new incident
             for key, owner in dead:
                 entry = data.get(key) or {}
@@ -1388,6 +1389,12 @@ def _revive(args):
             targets = approval_gate(targets, data, before, lines)
             targets = plan_resume_questions(data, now, live, targets, lines)   # after it: the batches of this pass count
             plan_approved(data, now, targets, lines)
+            recovering = recovery.busy() if recovery else ()
+            for target in [t for t in targets if t['session_id'] in recovering]:
+                targets.remove(target)
+                memory_gate._restore(target, data, before, lines, 'an open attempt of recovery: only its message goes')
+            data.update((key, entry) for key, entry in before.items()   # what an attempt wrote stays as it was
+                        if (entry or {}).get('kind') == 'recover' and entry.get('session') in recovering)
             targets = drop_asleep(targets, data, before, lines)
             targets = approved_first(targets, before)   # the caps below cut from the end
             targets = memory_gate.trim(targets, data, before, lines, memory_held[1])   # at most revive_max_per_pass, the rest kept
@@ -1432,8 +1439,10 @@ def _revive(args):
                 if t['reason'] == 'report' and not util.looking():
                     reports.count_attempt(t['lock_key'], t['slot'], reports.clock())
             revive_save(data)
+    recover = recovery.task_field(lines) if recovery and not util.looking() else []   # outside the plan lock it takes
     if args.json:
-        print(json.dumps({'targets': targets, 'notes': lines, 'account_switch': switch}, ensure_ascii=False, indent=1))
+        print(json.dumps({'targets': targets, 'notes': lines, 'account_switch': switch,
+                          **({'recover': recover} if recover else {})}, ensure_ascii=False, indent=1))
         return 0
     for t in targets:
         if t.get('reason') == 'apierr':
@@ -1477,7 +1486,9 @@ def _revive(args):
             continue
         print(f'REVIVE {t["session_id"]} {t["key"]} dead_since={t["dead_since"]} attempt={t["attempt"]}/'
               f'{REVIVE_MAX_ATTEMPTS}')
+    for one in recover:
+        print(f'RECOVER {json.dumps(one, ensure_ascii=False)}')
     print('\n'.join(lines))
-    if not targets:
+    if not targets and not recover:
         print('NONE nothing to revive')
     return 0

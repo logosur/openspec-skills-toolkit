@@ -141,6 +141,7 @@ empiezo la escalera.
 | `SLOTHELD pid=… <tiempo> con hueco «…» vitals=… cpu=…% rss=…GiB output=… streak=… all=yes\|no waiting=<n> oldest=… [decision=…] [yield-late]` | Un trabajo tuyo ocupa hueco mucho tiempo mientras otros esperan, o su repositorio tiene todos los huecos `slot_streak_decision_min` (120 min) seguidos, o está parado (aunque nadie espere: `waiting=0`, informativo: no se registra decisión). Dice cuánto lleva ocupando, cuántos esperan y desde cuándo, y los signos vitales de su árbol de procesos (CPU, memoria, antigüedad de la salida). `decision=needed` si falta tu decisión | Quien ocupa decide y la registra: `supervisor-lock slot-decision --session <id> --job <pid o id> --decision continue\|yield\|cloud\|stop-own --reason «…»` (al menos 20 caracteres; `yield` solo con un trabajo `--resumable` y la opción encendida; `cloud` con `--run`). El hueco de otro proyecto no se toca. `yield-late`: se pidió ceder y no cedió pasada la gracia |
 | `DEADWAIT <id> <clase> pid=… <tiempo> step=<n> «<comando>» — <prueba>` | Una sesión del proyecto, también una hija, tiene en marcha una espera en segundo plano que ya no puede acabar bien: el trabajo ya terminó (`JOB_DONE`), su objetivo murió (`TARGET_DEAD`), la salida que mira no crece (`STALE_OUTPUT`), espera al desarrollador (`DEVELOPER`) o no lleva límite y nada vivo la hará acabar (`UNBOUNDED`: un `heavy-job wait` de un trabajo en cola o en marcha no lo es, acaba cuando él acaba). Sale una vez por paso (hasta 3), cada `deadwait_reannounce_min` (30 min) | `supervisor-lock waits --text <id>` imprime el mensaje para esa sesión; se lo envías con SendMessage y lo registras con `supervisor-lock waits --sent <id> --pid <pid> --delivery delivered\|queued\|error`. Solo la sesión puede parar su espera. Tras el paso 3 sin efecto, la escalera. La supervisora nunca mata el proceso |
 | `HOLD-UNSHOWN <carpeta> <n> fichero(s), el último de hace <tiempo>: …` | Una entrega que el desarrollador debe ver o juzgar (vídeo, audio, página de revisión, informe, póster) lleva escrita menos de `unshown.window_h` horas y ninguna sesión la ha enseñado. Sale una vez por carpeta y escritura, cuando la carpeta lleva 10 min sin escribirse (un render en marcha no despierta cada minuto); mientras dure, `closable` y `wait-closer` no ofrecen ninguna sesión, la app deniega archivar y vaciar, y tú tampoco puedes reciclarte (`held=B14`) | Enseñársela tú: `SendUserFile` y su Chrome, una sola ventana, con una explicación llana (`resultados-a-la-vista`). `$L unshown` lista lo que falta. Lo que no es para él se exime con `$L unshown --waive <ruta> --why "<motivo>"`. El hook de fin de turno insiste una vez cada 10 min |
+| `UNACCOUNTED <n> not advancing: <sesiones>` | El inventario (solo con `inventory.mode` en `on`) dice que hay sesiones de tu alcance que no avanzan. Sale en tu vigilante, que hace una pasada si nadie terminó una en los últimos 10 min, y al final de tu turno si vas a terminarlo sin vigilante; una vez por fila nueva y, mientras dure, cada `repeat_min` (120 min) | `$L inventory` da las filas y desde cuándo. Mira cada una como en «Vigilar en fondo»: pídele informe o lee su salida, y registra la revisión. No se para ni se despierta nada por esta línea |
 | `NEW` | Apareció una sesión del proyecto | La miras en ese tick: con cometido, o es un hallazgo. Su modo se anota, no se cambia |
 | `MODE <id> <modo>` | Cambió el modo de permisos de una sesión | Se anota. No se sube: «Permisos y preguntas» |
 | El hook cita mensajes del desarrollador en tu sesión | El desarrollador te escribió | Contestar eso primero, en prosa; si pide un cambio, decir qué haces y cuándo |
@@ -234,11 +235,33 @@ test o la compilación que arriba no se revisa. Se contesta con datos del disco:
 | Espera externa (CI, despliegue) | La del runbook o 30 min | La salida del comando | ninguno (solo texto) |
 | Comando en segundo plano | 10 min sin salida nueva | Líneas nuevas | `DEADWAIT` |
 | El cerrojo | 30 min de latido, 2 h en `paused` | Su latido | `supervisor-lock revive` |
+| Supervisora o sesión en un turno que no avanza, con el inventario encendido | 14 min sin un paso; sin nada nuevo, 120 la supervisora y 60 la sesión | Un paso del turno y un producto | `supervisor-lock inventory` |
 
 `supervisor-lock skill-lint` comprueba que cada fila nombra su detector y cuenta cuántos plazos son solo texto: un plazo
 sin detector no se vigila, solo se escribe.
 
 Son mínimos: cuando el proyecto documenta una duración, manda el runbook, y el plazo se anota al lanzar.
+
+### Inventario de lo que no avanza
+
+Apagado de fábrica (`inventory.mode` en `supervision.json`: `off`, `shadow`, `on`). Mira en disco cada sesión sin archivar y
+dice cuál no avanza y desde cuándo; no para, no escribe ni despierta a nadie. No mira ayudantes ni órdenes en segundo plano
+por sí mismos (los cubren los límites del trabajo en segundo plano), ni contenedores, colas o la nube.
+
+| Orden | Qué da |
+|-------|--------|
+| `$L inventory [--project <checkout>] [--json]` | Las filas de ahora; no usa la memoria salvo para decir a quién se avisó |
+| `$L inventory --hung --json` | Solo las supervisoras que dejaron de avanzar (lo lee la recuperación) |
+| `$L inventory --pass timer` | Una pasada con memoria; en `shadow` apunta, en `on` avisa en el escritorio pasados 30 min |
+| `$L inventory --would` | A quién habrían avisado las pasadas en `shadow` |
+
+| Clave de `inventory` | De fábrica | Qué es |
+|----------------------|------------|--------|
+| `mode` | `off` | `shadow` apunta a quién avisaría; `on` avisa |
+| `limits` | tabla del código | Minutos `quiet` y `total` por `tipo.estado` (`session.turn`…); nunca por encima de 60 y 240 |
+| `repeat_min` / `owner_after_min` / `owner_repeat_min` | 120 / 30 / 240 | Repetir a la supervisora; avisar a la máquina; repetirle |
+| `gap_min` | 25 | Sin pasada completa durante más de esto, lo que estaba en plazo tiene otro margen |
+| `pass_budget_s` / `source_budget_s` / `thing_budget_s` | 20 / 8 / 2 | Tiempo de una pasada, de listar una fuente y de mirar una fila |
 
 ### Proyecto en pausa
 

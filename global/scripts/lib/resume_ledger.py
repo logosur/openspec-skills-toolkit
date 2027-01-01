@@ -252,24 +252,26 @@ def _app_closure(target, info, now, cfg, decision_rows):
     return None
 
 
-def admit(source, targets, text=None, now=None, cfg=None, estimator=None, peek=False, switch=None):
+def admit(source, targets, text=None, now=None, cfg=None, estimator=None, peek=False, as_stopped=False,
+          switch=None):
     """The verdict for every target of one waker (D4). Returns {'enabled', 'results': [{target, verdict, reason,
     tokens, cold_tokens, price, pct, project, rule}]}; the exit code is 0 when every target was granted, else 75.
     Nothing is written with the piece off. With `peek` an approval that grants is not spent: a waker that delivers
     through a message (the sender gate asks again and spends it) only looks; a waker that delivers on its own asks
     without `peek`, and that ask spends. `text` is the waker's message for a waiting target: one string for all, or a
-    {target: text} dict. `switch` is the account switch the waker acts for (`switch_pass`): it changes nothing unless
-    `after_switch_supervisors` is on."""
+    {target: text} dict. With `as_stopped` every target is judged as if its process had ended (a hung session is in a
+    turn and would pass unlooked at); with `peek` too it only looks: nothing enters or leaves his batch. `switch` is
+    the account switch the waker acts for (`switch_pass`): it changes nothing unless `after_switch_supervisors` is on."""
     now = cost.now_of(now)
     cfg = cfg if cfg is not None else cost.load()
     targets = list(dict.fromkeys(t for t in targets if isinstance(t, str) and t))
     if not cfg['enabled']:
         return {'enabled': False, 'results': [{'target': t, 'verdict': GRANT, 'reason': 'off'} for t in targets]}
     with cost.records_scope():   # the call records are read once for every target and every calibration
-        return _admit(source, targets, text, now, cfg, estimator, peek, switch)
+        return _admit(source, targets, text, now, cfg, estimator, peek, as_stopped, switch)
 
 
-def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
+def _admit(source, targets, text, now, cfg, estimator, peek, as_stopped=False, switch=None):
     stopped, asleep = cost.supervisor_module('stopped'), cost.supervisor_module('asleep')
     registry = list(stopped.cold_wake.registry_rows())   # read once; a generator would be empty for the second target
     if estimator is None:
@@ -291,7 +293,8 @@ def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
                 _write_json('sonnet.json', {'model': model})
         this_call = []
         for target in targets:
-            info = stopped.stopped_info(target, rows=registry, now=now)
+            info = stopped.stopped_info(target, rows=registry, now=now,
+                                        **({'as_stopped': True} if as_stopped else {}))
             est = estimator.estimate(target, info=info)
             price = est['first_call']['price']
             pct = calibration.max_percent(price, account=account, windows=windows, now=now, cfg=cfg)
@@ -376,8 +379,8 @@ def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
                 row['peek'] = True
             _log_decision(row)
             this_call.append(row)
-            if rule == 'spent':      # nothing for him to decide: the switch sends it again when the account answers
-                pass
+            if rule == 'spent' or (as_stopped and peek):
+                pass        # spent: the switch sends it again when the account answers; a look moves nothing of his batch
             elif verdict == WAIT and passed is None:
                 old = pending.get(target) if isinstance(pending.get(target), dict) else {}
                 title = info.get('title')
