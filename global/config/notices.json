@@ -53,6 +53,10 @@
     "direct_hint": "Para verlo explicado: ~/.claude/scripts/notice open",
     "session_title": "Aviso: {title}",
     "request": "Explícame qué ha pasado y qué tengo que decidir.",
-    "draft": "Explícame esto y ayúdame a decidir. Los datos del aviso:"
+    "draft": "Explícame esto y ayúdame a decidir. Los datos del aviso:",
+    "mend": "Que lo mires y lo arregles",
+    "mend_effect": "Esta sesión comprueba qué pasa y lo arregla; lo que necesite tu permiso te lo pide aquí.",
+    "leave": "Dejarlo como está",
+    "leave_effect": "No se toca nada y no se te vuelve a avisar mientras no cambie."
   }
 }

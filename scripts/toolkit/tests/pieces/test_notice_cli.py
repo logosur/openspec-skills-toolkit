@@ -211,6 +211,12 @@ class Choose(Base):
             self.notice('choose', 'd', n, code=2)
         self.assertEqual(self.read('ran'), '')
 
+    def test_what_is_offered_without_a_sender_s_option_is_done_by_hand(self):
+        self.notice('post', 'bare', 'T', 'X', '--needs', 'hand:tried')
+        for n in ('1', '2'):
+            self.assertIn('by hand', self.notice('choose', 'bare', n, code=1).stdout)
+        self.assertIn('bare', self.listed())
+
     def test_too_late(self):
         self.notice('resolve', 'd')
         self.notice('choose', 'd', '1', code=3)

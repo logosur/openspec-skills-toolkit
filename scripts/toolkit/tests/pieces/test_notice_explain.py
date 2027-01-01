@@ -73,6 +73,14 @@ class Text(Base):
         self.assertIn('notice choose KEY N', text)
         self.assertIn('--archived S', text)
 
+    def test_a_decision_without_options_can_be_put_right_or_left(self):
+        item, = self.matters('a')
+        self.assertEqual([o['label'] for o in explain.choices(item, self.cfg)], ['Look at it and put it right', 'Leave it as it is'])
+        self.assertEqual([(o['number'], o['command']) for o in explain.facts([item], self.cfg)[0]['options']], [(1, False), (2, False)])
+        self.assertIn('\n1. Look at it and put it right: ', explain.draft([item], self.cfg))
+        self.assertIn("resolve -- 'KEY'", explain.prompt([item], self.cfg, 'S'))
+        self.assertEqual(explain.choices({**item, 'needs': ''}, self.cfg), [], 'news asks for nothing')
+
     def test_it_starts_with_a_plain_request_in_the_language_of_the_developer(self):
         self.cfg['texts']['request'] = 'Explícame esto.'
         self.cfg['language'] = 'Spanish'

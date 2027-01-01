@@ -47,6 +47,23 @@ class Content(unittest.TestCase):
         self.assertEqual(op.body.splitlines()[-1], 'and 36 more')
         self.assertEqual((len(op.body.splitlines()), len(op.keys)), (5, 40))
 
+    def test_the_same_trouble_of_several_projects_is_one_line(self):
+        resumes = [matter(k, title=f'Resumes: {k}') for k in ('shop', 'blog', 'docs')]
+        (op,), _ = plan(view(resumes))
+        self.assertEqual((op.title, op.body, len(op.keys)), ('Resumes', 'blog, docs, shop', 3))
+        (op,), _ = plan(view([*resumes, matter('z')]))
+        self.assertEqual((op.title, op.body), ('4 matters need your decision', '• Resumes: blog, docs, shop\n• Title z'))
+        many = [matter(f'p{n}', title=f'Resumes: p{n}') for n in range(6)] + [matter(f'k{n}', T0 + 1) for n in range(5)]
+        (op,), _ = plan(view(many))
+        self.assertEqual(op.body.splitlines(), ['• Resumes: p0, p1, p2, p3, and 2 more', '• Title k0', '• Title k1', '• Title k2', 'and 2 more'])
+
+    def test_one_that_something_is_on_already_is_only_in_the_list(self):
+        low = [matter('d', severity='low'), news('n', severity='low')]
+        self.assertEqual(plan(view(low)), ([], None))
+        self.assertEqual([policy.why(i, view(low)) for i in low], ['only in the list'] * 2)
+        (op,), _ = plan(view([*low, matter('a')]))
+        self.assertEqual((op.keys, op.body), (['a'], 'Text a'))
+
     def test_urgent_first_then_age(self):
         items = [matter('old'), matter('new', T0 + 5), matter('urgent', T0 + 9, severity='high')]
         (op,), _ = plan(view(items))

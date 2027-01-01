@@ -120,6 +120,7 @@ A notice closed by the developer SHALL mark its matters as seen: they stay open,
 A matter SHALL be a decision only when its sender names a waiting batch of resumes, or what was
 tried before concluding that only a person can do it. Any other SHALL be stored as informative. The service SHALL NOT
 record answers by itself, and a decision tied to a batch SHALL end when the batch is closed, wherever it was answered.
+What something is already mending SHALL be only in the list until that way is exhausted.
 
 #### Scenario: A question already answered elsewhere
 - **GIVEN** a decision of a batch of resumes
@@ -129,7 +130,12 @@ record answers by itself, and a decision tied to a batch SHALL end when the batc
 #### Scenario: Something a task will solve
 - **GIVEN** a stopped supervision that the revival task is going to wake
 - **WHEN** the watchdog posts it
-- **THEN** it is informative, and it becomes a decision only when the revival is exhausted
+- **THEN** it is informative and only in the list, and it becomes a decision, and comes out, only when the revival is exhausted
+
+#### Scenario: Nothing wakes a supervision that ended its turn without a watcher
+- **GIVEN** its matter in the list
+- **WHEN** it has been quiet for an hour and no automatic way has woken it
+- **THEN** it is a decision on screen
 
 ### Requirement: Only what needs a decision insists
 An informative matter SHALL be shown at most once, in a transient notice that never stays until attended, and only within its life. A matter with a decision pending SHALL have no end of its own unless its sender declares one.
@@ -152,6 +158,10 @@ Pressing a decision notice SHALL open one session in the desktop app that alread
 #### Scenario: A press
 - **WHEN** the notice is pressed
 - **THEN** "Preparing the explanation…" replaces it within 1 second, one session identifier is prepared and that one is opened
+
+#### Scenario: A sender that offers nothing to choose
+- **WHEN** a decision without options is pressed
+- **THEN** its explanation offers to put it right in that session or to leave it as it is
 
 #### Scenario: Several signals of one press
 - **WHEN** the desktop emits the same press 5 times
@@ -263,6 +273,13 @@ The service SHALL wake only for a change in the store, a desktop signal, its nex
 - **WHEN** nothing happens for 10 minutes with matters open and seen
 - **THEN** the service has neither woken for its own reasons nor written the store
 
+### Requirement: The same trouble in several places is one line
+Matters of a notice whose titles are equal up to a colon SHALL be one line that names up to 4 of them and how many more.
+
+#### Scenario: Resumes of three projects
+- **WHEN** the resumes of three projects wait and nothing else does
+- **THEN** the notice has that title once and the three names
+
 ### Requirement: Inhibition, silence and order
 Matters held by another open one or silenced by configuration SHALL be listed and not shown. The notice SHALL order by severity and then by age, and an urgent matter SHALL NOT wait more than 5 seconds for others.
 
@@ -300,6 +317,15 @@ Every piece of the toolkit that notifies SHALL do it through the client with a s
 - **WHEN** the batch closes, wherever it was answered
 - **THEN** its matter is resolved
 
+#### Scenario: The same sessions stop waiting and wait again
+- **GIVEN** the matter of a project's resumes, closed by the developer without answering
+- **WHEN** its batch ends unanswered and another one is made with the same sessions within the time of a flap
+- **THEN** it does not come out again, and one with another session does
+
+#### Scenario: Resumes of a paused project
+- **WHEN** a session of a paused project waits for approval
+- **THEN** it is only in the list, and it comes out when the project is resumed
+
 #### Scenario: A routine works again
 - **WHEN** a failed routine ends well
 - **THEN** its matter is resolved
@@ -319,6 +345,10 @@ The stand-in for `notify-send` SHALL turn a plain call into a matter and SHALL r
 #### Scenario: A plain critical call
 - **WHEN** a script calls it with `-u critical`, a title and a text
 - **THEN** there is a decision with the key of its application and title and a life of one day
+
+#### Scenario: A script tells the end of its trouble
+- **WHEN** two calls have the same replacement hint of the desktop
+- **THEN** the second takes the place of the first
 
 #### Scenario: A call with a button
 - **WHEN** it is called with `-A`

@@ -26,6 +26,8 @@ TEXTS = {
     'direct_hint': 'To see it explained: ~/.claude/scripts/notice open', 'session_title': 'Notice: {title}',
     'request': 'Explain what happened and what I have to decide.',
     'draft': 'Explain this and help me decide. The data of the notice:',
+    'mend': 'Look at it and put it right', 'mend_effect': 'This session finds out what is wrong and mends it; what needs your permission it asks here.',
+    'leave': 'Leave it as it is', 'leave_effect': 'Nothing is touched, and you are not told again unless it changes.',
 }
 
 

@@ -135,6 +135,13 @@ class StandIn(Base):
         self.assertTrue(urgent['needs'].startswith('hand:'))
         self.assertEqual(len(self.lines()), 2)          # only the urgent one, which has two lines: there is no service here
 
+    def test_the_end_of_a_trouble_takes_the_place_of_the_trouble(self):
+        same = ('-a', 'site-watch', '-h', 'string:x-canonical-private-synchronous:shop')
+        self.gate('-u', 'critical', *same, 'The shop is down', 'x')
+        self.gate(*same, 'The shop works again')
+        (key, item), = self.items().items()
+        self.assertEqual((key, item['title'], item['needs']), ('notify-send:site-watch:shop', 'The shop works again', ''))
+
     def test_what_expects_an_answer_or_is_not_known_goes_to_the_real_one(self):
         for args in (('-A', 'yes=Yes', 'T'), ('-w', 'T'), ('-p', 'T'), ('-r', '4', 'T'), ('--new-option', 'T'), ('--help',), (), ('a', 'b', 'c')):
             self.assertEqual(self.gate(*args), '7\n')

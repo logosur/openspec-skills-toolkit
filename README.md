@@ -114,14 +114,18 @@ A desktop keeps every notice until somebody closes it, true or not. With the mod
 `notice`, and its service decides what the screen shows:
 
 - **One notice, not a queue.** All that waits for a decision is one notice with its lines, most urgent first. News go to
-  another one that passes by. Within five minutes of a banner, what arrives joins it in silence.
+  another one that passes by. Within five minutes of a banner, what arrives joins it in silence. The same trouble in several
+  projects is one line with their names.
+- **Only what is for you.** What a task is still mending (`--severity low`) is in `notice list` and not on screen; if nothing
+  mends it, it comes out as a decision.
 - **Nothing that is over.** A matter ends when its sender resolves it, when its life ends, or when its own `--check` says so,
   asked right before showing it and every five minutes while it is on screen.
 - **Nobody at the computer, nothing on screen.** After three minutes without keyboard or mouse it holds everything, and on the
   return it shows only what still holds.
 - **Closing means seen.** It is never an answer: the same situation stays quiet for a day, and a worse one comes back.
 - **A press explains.** On a decision it prepares the text with one short model call without tools, and opens that
-  conversation in the Claude app: what happens, what can be chosen and what each choice causes. Nothing is spent until the press.
+  conversation in the Claude app: what happens, what can be chosen and what each choice causes. If the sender gives no options,
+  they are to put it right there or to leave it. Nothing is spent until the press.
   If it cannot, a draft with the same data opens instead. The session ends with its matter and is archived.
 
 ```bash

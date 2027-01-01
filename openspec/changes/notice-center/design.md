@@ -73,7 +73,7 @@ pieces ──► lib/notice_client.py (core) ──► notice post|resolve ─�
 | Field | Meaning | Default |
 |---|---|---|
 | `--needs KIND:VALUE` | needs the developer (a decision), and where its answer goes: D2. Without it, informative | informative |
-| `--severity low\|normal\|high` | `high`: something the developer ordered is stopped, or something is being lost | `normal` |
+| `--severity low\|normal\|high` | `high`: something the developer ordered is stopped, or something is being lost. `low`: something is on it already, so it is only in the list (D4) | `normal` |
 | `--state S` | what distinguishes this situation of the matter; a change of state is a real change | empty |
 | `--ttl SECONDS` / `--until EPOCH` / `--until-resolved` | life | informative: 600 s; decision: until resolved |
 | `--detail TEXT` (`-`: stdin) | context for the explanation, up to 6,000 characters | empty |
@@ -104,7 +104,7 @@ place. A `--needs` of another kind, or empty, leaves the matter informative unti
 | `hand:<what was tried>` | neither a session nor an automatic task can do it, and this says what they tried | `resolve` or its check |
 
 What a session, an automatic task or a supervisor is still going to solve is informative, whatever its severity; it becomes
-a decision when that way is exhausted.
+a decision when that way is exhausted. Until then, if it only says that something is stopped and being mended, it is `low`.
 
 ### D3. Merge of repetitions
 
@@ -120,8 +120,12 @@ informative one shown in the last `repeat_s` (14,400) with the same state is sto
 
 Two slots, each with one notice at most:
 
+A matter of `low` severity is in neither: it is only in `notice list`. When it gets worse its severity rises, which is a
+change, and it comes out.
+
 - **Decision slot:** every open decision. One matter: its title and text. Several: "N matters need you" and up to 4 lines,
-  by severity and then age, then "and N more". Seen matters do not bring the notice; when something not seen does, they are
+  by severity and then age, then "and N more". Matters whose titles are equal up to a colon ("Resumes: shop", "Resumes:
+  blog") are one line that names up to 4; if there is no other line, that is the whole notice. Seen matters do not bring the notice; when something not seen does, they are
   counted in the last line.
 - **Passing slot:** informative matters not shown yet, `transient` and always `normal`, so the desktop removes it by itself. Several: one notice
   with the same 4 lines. The service withdraws it anyway when the life of its last matter ends, because behind an urgent
@@ -193,7 +197,9 @@ restart of the service.
 ### D8. The explanation and its session
 
 One section for each matter, in the order of the notice: what happens, why it is for the developer, numbered options with
-what each one causes, and what happens if nothing is done. The data goes inside a delimited block declared as data.
+what each one causes, and what happens if nothing is done. A decision whose sender gives no option has two, the same for
+every sender: that this session looks at it and puts it right, asking there for what needs permission, and to leave it. So
+there is always something to choose, also for the plain text of a script of somebody else. The data goes inside a delimited block declared as data.
 
 The same text has the standing instructions for the conversation that follows. To apply a choice, the session runs
 `notice choose KEY N VERSION --order '<their words>'`, which runs the stored, allowed command of that option, and nothing
@@ -255,18 +261,20 @@ ask the center again.
 `notify-send-gate` accepts the usual options. With `-A`, `-w`, `-p`, `-r` or an unknown option it runs the real one
 untouched. Otherwise: key `notify-send:<app>:<title>`, critical → `hand` with a life of `stray_ttl_s` (86,400), since nobody
 else is known to be on it; any other → informative. It finds the real one in `/usr/bin`, `/bin`, `/usr/local/bin`, never
-itself. The override declares it and links it; the installer does not write in `~/.local/bin`. What the notice center does not take
+itself. The override declares it and links it; the installer does not write in `~/.local/bin`. A script that tells a trouble
+and later its end gives both the same hint `string:x-canonical-private-synchronous:<name>`, with which desktops already
+replace a notice: the key is then `notify-send:<app>:<name>` and the second takes the place of the first. What the notice center does not take
 goes to the real program too.
 
 ### D12. Senders
 
 | Sender | Key | Kind | Resolved by |
 |---|---|---|---|
-| watchdog, supervision stopped | `supervision:stopped:<lock>`, state = reason | informative until resolved while something will wake it; `hand` when nothing will: its process died and the revival is not held by memory, or it stopped for a reason other than the usage limit, for an hour or more, and no nudge of this pass went out | its next good pass; check `supervisor-lock watchdog --still stopped:<lock>` |
+| watchdog, supervision stopped | `supervision:stopped:<lock>`, state = reason | informative until resolved while something will wake it; `hand` when nothing will: its process died and the revival is not held by memory, or it has been stopped for an hour or more (six, for the usage limit, whose window is of five) and no nudge of this pass went out. Informative is `low` here: only in the list | its next good pass; check `supervisor-lock watchdog --still stopped:<lock>` |
 | watchdog, no questions session | `supervision:no-questions:<lock>` | informative until resolved | its next good pass; check `--still no-questions:<lock>` |
 | watchdog, reports not seen | `supervision:reports`, state = turn | informative until resolved | no report left unseen |
-| turn ended without a watcher | `supervision:stopped:<lock>`, state `no-watcher` | informative until resolved | check `--still stopped:<lock>`. Its last beat is recent, and the app still writes for a moment after the turn: neither is a sign of life (60 s). In a stop found by the watchdog, quiet for long, anything written is |
-| resumes waiting | `resume:<batch>`, state = times it has grown | `resume:<batch>`, with options; both the yes and the refusal are options with a command that names the sessions it shows, never "all" | the batch closes or is answered; check `resume-approval still <batch>`. One that leaves rewrites it quietly; one that ran and stopped again since it was asked about counts as a new one |
+| turn ended without a watcher | `supervision:stopped:<lock>`, state `no-watcher` | informative until resolved, `low`; `hand` from the watchdog, as any other stop, if nothing wakes it | check `--still stopped:<lock>`. Its last beat is recent, and the app still writes for a moment after the turn: neither is a sign of life (60 s). In a stop found by the watchdog, quiet for long, anything written is |
+| resumes waiting | `resume:<project>`, state = times it has grown and which sessions it had then. A new batch of the same sessions, when the one before ended without an answer of his, goes on with its state: what he closed stays closed (D3) | `resume:<batch>`, with options; both the yes and the refusal are options with a command that names the sessions it shows, never "all". `low` in a paused project, and when all it would bring back is the session that writes the reports and its questions session already asks | the batch closes or is answered; check `resume-approval still <batch>`. One that leaves rewrites it quietly; one that ran and stopped again since it was asked about counts as a new one |
 | resumes of unknown project | `resume:unknown-project`, state = the last time one joined | `hand`, with its option; it names them all, and is rewritten quietly when one leaves | none left |
 | several projects with resumes waiting | `resume:several` | informative; only where nothing groups the notices | it is not posted with this module |
 | approval not readable, or its file damaged | `resume:unreadable`, `resume:damaged` | informative, 1 h and the default | life |
@@ -279,7 +287,7 @@ goes to the real program too.
 | routine failed | `routine:failed:<id>`, state = streak reached or not | informative until resolved; `hand` after `routine_failures` (3) in a row, since no session answers for a routine. The count is stored with the routine and the notice of that run goes out even inside the 12 hours between notices | its next good run, its disabling, removal or a new sign-in; check `routines failing <id>` |
 | routines paused by usage | `routines:paused` | informative until the usage is back | that time, or the pause is cleared |
 | routines sign-in | `routines:auth:<kind>` | `hand`, with action | the alert is cleared |
-| `routines notify TITLE TEXT` from a prompt | `routines:<title>` | informative, 12 h (`routine_ttl_s`) | life; the options of `post` are accepted except `--check`, `--action`, `--option` and `--until-resolved`: nobody would resolve it |
+| `routines notify TITLE TEXT` from a prompt | `routines:<title>` | informative, 12 h (`routine_ttl_s`) | life, or another one with the same `--key K` (`routines:<K>`), which takes its place: "it works again" after "it is down"; the options of `post` are accepted except `--check`, `--action`, `--option` and `--until-resolved`: nobody would resolve it |
 | app relaunch | `app:<kind>` | `hand` when the app does not come back; informative otherwise | the app is back, or the state is readable |
 | session copies between accounts | `sessions:new`, `sessions:failing` | informative; the second until resolved | life; the next good pass |
 | fallback mode | `fallback:mode` | informative | life |
@@ -294,7 +302,7 @@ of the watchdog never visits those, so it could not resolve them. `alert_due` al
 
 What a switch left stopped is told by the watchdog and by the audit. Only one of them looks at a time, from reading the event to
 keeping what he was told (`telling`): the audit waits, and the watchdog leaves it for its next tick, unless the
-other look has been on for 15 minutes; an audit that took longer than that tells nothing. The record of the last resort, which a claim also writes, is read and changed under the
+other look has been on for 15 minutes; an audit that took longer than that looks once more, and if that one froze too it tells nothing. The record of the last resort, which a claim also writes, is read and changed under the
 lock of the event.
 
 Whoever records "notified" does it from the exit code: `routines notify` returns the one of the client instead of always 0.

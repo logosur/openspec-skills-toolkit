@@ -4484,12 +4484,18 @@ def audit_summary(stored):
 
 def cmd_audit(args):
     """Read-only comparison of what the last switch should have kept. Exit 0: equal; 1: differences; 2: could not check.
-    It writes only its own result into the event (`audit`), so `status` shows it."""
+    It writes only its own result into the event (`audit`), so `status` shows it. One that froze (the computer slept) looks
+    once more: what it saw is old, and without a second look nobody would be told."""
     with telling(wait=True):
-        return audit_and_tell(args)
+        code = audit_and_tell(args, again=True)
+    if code is None:
+        with telling(wait=True):
+            code = audit_and_tell(args)
+    return code
 
 
-def audit_and_tell(args):
+def audit_and_tell(args, again=False):
+    """The exit code of one look, or None when it froze and there is another one to come (`again`)."""
     began, event = now(), load(EVENT, None)
     if getattr(args, "event", None) and (event or {}).get("id") != args.event:
         return 0   # a late timer of an earlier switch
@@ -4500,6 +4506,8 @@ def audit_and_tell(args):
             print("Sin comprobar: no hay ningún cambio de cuenta registrado.")
         return 2
     checks, plan = run_audit(event)
+    if again and now() - began > TELLING_MAX:
+        return None
     with locked():
         late = load(EVENT, None)
         same = late and late.get("id") == event.get("id")

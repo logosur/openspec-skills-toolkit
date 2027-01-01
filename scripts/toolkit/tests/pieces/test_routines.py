@@ -1216,10 +1216,13 @@ class CommandsTest(RoutinesTestCase):
     def test_the_notify_subcommand_is_wired_to_notify(self):
         self.assertEqual(self.main('notify', 'T', 'X'), 0)
         plain = {'needs': '', 'severity': 'normal', 'state': '', 'detail': '', 'project': ''}
-        self.notify.assert_called_once_with('T', 'X', **plain, ttl=43200)
+        self.notify.assert_called_once_with('T', 'X', '', **plain, ttl=43200)
         self.notify.return_value = False
         self.assertEqual(self.main('notify', 'T', 'X', '--needs', 'hand:tried', '--severity', 'high', '--until', '9'), 1)
-        self.notify.assert_called_with('T', 'X', **{**plain, 'needs': 'hand:tried', 'severity': 'high'}, until=9)
+        self.notify.assert_called_with('T', 'X', '', **{**plain, 'needs': 'hand:tried', 'severity': 'high'}, until=9)
+        self.notify.return_value = True
+        self.assertEqual(self.main('notify', 'It works again', 'X', '--key', 'site'), 0)
+        self.notify.assert_called_with('It works again', 'X', 'routines:site', **{**plain, 'state': 'It works again'}, ttl=43200)
 
     def test_notify_takes_no_command(self):
         # A restricted routine may run `routines notify`: it must not be a way to have something else run.

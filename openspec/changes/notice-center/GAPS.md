@@ -93,6 +93,14 @@ Independent reviewer, read-only, who did not write the change; the author confir
 | G-74 | low | An audit that froze took a true notice away, or posted an old one, when it went on | `audit_and_tell` | HYDRATED | D12: after 15 minutes it tells nothing; `test_notice_senders.SwitchNotice` |
 | G-75 | high | On the real machine a press took 37 seconds: every record of the app, 4 GB, was read before writing | `Explanations._ready`, `_of_the_app` | HYDRATED | D8; `test_notice_explain.Session` |
 | G-76 | low | The last resort speaking, or another switch recorded, in the instant between an audit reading the record and telling: told twice, or told of the switch before | `audit_notify` | HYDRATED | «Edge cases», a known limit of well under a second; the next look puts it right |
+| G-77 | high | Most decisions had nothing to choose: only the resumes carried options | `explain.facts`, senders | HYDRATED | D8, two options for every sender; `test_notice_explain.Text` |
+| G-78 | high | The same stopped sessions came back two minutes after being closed: each batch was another matter | `resume_batch.sync`, rule «burst» | HYDRATED | D12, a matter for each project; `test_notice_senders.Resumes` |
+| G-79 | high | What the machine was still mending, a paused project or the reports session took his screen | `cmd_watchdog`, `_notice_fields` | HYDRATED | D2, D4, D12, `low`; `test_notice_policy.Content`, `test_notice_senders` |
+| G-80 | high | A supervision without a watcher, or stopped by the usage limit, never became a decision | `tell_unwatched`, `what_was_tried` | HYDRATED | D12; `test_notice_senders.Supervision` |
+| G-81 | medium | Three lines with the same text and another project; an explanation that named sessions by their identifier | `policy.content`, `figures` | HYDRATED | D4, D12; `test_notice_policy.Content`, `test_notice_senders.Resumes` |
+| G-82 | medium | A script that told a trouble could not say that it was over | `notify-send-gate`, `routines notify` | HYDRATED | D11, D12; `test_notice_client.StandIn`, `test_routines` |
+| G-83 | medium | After an audit that froze nobody told the differences | `audit_and_tell` | HYDRATED | D12, a second look; `test_notice_senders.SwitchNotice` |
+| G-84 | low | A batch told by the earlier version had no matter in the list | `sync` | HYDRATED | D12; `test_notice_senders.Resumes` |
 
 ## Confirmation
 
@@ -105,14 +113,15 @@ correction and a test; those tests stay in the suite. In a second reading, the s
 G-45, G-46 and G-48 to G-51 and G-53; G-47 came from the self-test of the supervision, and G-52 from reading the code of G-46.
 A third reading, only of those corrections, found G-54 to G-58. A fourth one, of the union with the wakes of an account switch,
 found G-59 to G-62, and the reading of those corrections G-63 to G-65. The cloud suite found G-66, and three more readings G-67
-to G-74 and G-76. G-75 came from the trial on the real desktop.
+to G-74 and G-76. G-75 came from the trial on the real desktop, and G-77 to G-84 from
+comparing what is installed with the order of the developer.
 
 ## Pending count
 
 | Count | N |
 |---|---|
 | Pending (FACT / PENDING) | 0 |
-| HYDRATED | 76 |
+| HYDRATED | 84 |
 | Non-blocking | 0 |
 
 Gaps pending (mejora + apply): 0

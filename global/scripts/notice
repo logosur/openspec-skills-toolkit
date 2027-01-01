@@ -7,7 +7,7 @@ __doc__ = """notice: one gate between the pieces and the desktop, so that only w
 
   notice post KEY TITLE TEXT [options]      store a matter, or update the open one of that key
       --needs resume:BATCH|hand:TRIED       it needs the developer: a decision. Without it, informative
-      --severity low|normal|high            high: something ordered is stopped, or something is being lost
+      --severity low|normal|high            high: something ordered is stopped, or something is being lost; low: only in the list
       --state S                             what tells this situation from another; a new one brings the notice back
       --ttl S | --until EPOCH | --until-resolved   life (informative: 600 s; decision: until resolved)
       --detail TEXT|-                       context for the explanation (-: standard input)
@@ -175,10 +175,10 @@ def cmd_choose(args, store):
     if not item or not policy.is_open(item, store.clock()):
         print('That matter is no longer open: nothing was run.')
         return 3
-    options = item.get('options') or []
+    options = explain.choices(item, store.cfg)
     if args.version not in (None, explain.version(item)):
         print('That matter has changed since it was explained: nothing was run. This is what it says now:')
-        print(json.dumps(explain.facts([item])[0], ensure_ascii=False, indent=1))
+        print(json.dumps(explain.facts([item], store.cfg)[0], ensure_ascii=False, indent=1))
         return 3
     if not 1 <= args.number <= len(options):
         fail(f'{args.key} has {len(options)} options')
