@@ -772,6 +772,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_long_questions_session.py::LongQuestionsTests::test_he_is_asked_where_he_types_without_waiting_for_it
   - scripts/toolkit/tests/pieces/test_long_questions_session.py::StatusTests::test_status_and_audit_say_that_the_question_has_not_reached_him
   - scripts/toolkit/tests/pieces/test_account_switch_owed_questions.py::OwedQuestionsTests::test_one_whose_batch_ended_before_its_place_presents_the_next_one
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_rest.py::PausedMeanwhile::test_another_batch_of_a_project_he_paused_while_it_waited
 - id: AS-DAMAGED-RECORDS
   statement: A damaged record of the relays, of his decisions or of the account before a switch is damage, and neither stops the wakes nor reads as none.
   since: '2027-01-01'
