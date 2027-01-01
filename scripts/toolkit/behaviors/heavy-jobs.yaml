@@ -173,6 +173,20 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::PartialEntryTest::test_the_limit_with_quiet_jobs
   - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::MayEnterPartlyTest::test_only_a_reserved_job_of_the_cpu_pool_that_needs_two_or_more
   - scripts/toolkit/tests/pieces/test_heavy_job_policy.py::SimulatorMechanicsTest::test_a_reserved_head_enters_with_the_slot_there_is
+- id: HJ-WAITER-RELOADS
+  statement: A job that waits loads the program again, in the same process and with its ticket, its job id, its environment and its
+    clocks, when another program or configuration is installed; one that does not load or cannot go on is not taken.
+  since: 2027-01-01 route-by-capacity
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_a_waiter_goes_on_with_the_new_version_and_keeps_its_place
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_a_detached_job_keeps_its_environment_and_its_id
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_a_version_that_cannot_go_on_is_not_taken
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_a_new_configuration_counts_for_who_waits
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_its_clocks_go_on
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_a_detached_waiter_outlives_the_job_that_asked_for_it
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_a_stop_while_it_loads_is_heard
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_what_let_it_in_is_not_asked_again
+  - scripts/toolkit/tests/pieces/test_heavy_job_reload.py::ReloadTest::test_a_version_that_changes_while_it_is_tried_is_not_taken
 - id: HJ-FULL-POOL-DEMOTED
   statement: A run that holds every slot of its group while someone waits gives back all but one and keeps running, once;
     a hold is never demoted.
