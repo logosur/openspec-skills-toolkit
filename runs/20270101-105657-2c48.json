@@ -1,0 +1,20 @@
+{
+ "run": "20270101-105657-2c48",
+ "suite": "places-load",
+ "sha": "338fdf7287a60ebcbf0de5cdf13767e5ee84f7d4",
+ "tree": "1579b46fc09fb394ee0dde5ba39dfbd6982ebdba",
+ "exit": 2,
+ "duration_s": 3,
+ "cores": 4,
+ "machine": {
+  "model": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "busy_pct": 25,
+  "taken_pct": 0
+ },
+ "tests_file": null,
+ "tests_counts": null,
+ "summary": "VOID, sin medicion: \"the cgroup weights do nothing here\" (pesos 20 y 100 en un nucleo se reparten 1 a 1.0); no llego a correr ninguna tanda (mix, worst); no hay resultado por test",
+ "failures": [],
+ "log_tail": "places-load: weights 20 and 100 on one core share it 1 to 1.0\nplaces-load: VOID: the cgroup weights do nothing here",
+ "finished_at": "2027-01-01T10:23:11+00:00"
+}
