@@ -126,7 +126,7 @@ def ask(cfg: dict, fid: str, question: str | None, project: str | None, now_ts: 
         text = (question or '').strip() or f'{(f.get("proposal") or {}).get("text")} ({f.get("rule")})'
         args = ['add', '--project', target, '--question',
                 f'{text}\n\n{change_line(cfg, f)}\n\n{cfg["authorize_hint"]}',
-                '--default', cfg['no_default'], '--why', evidence_line(cfg, f), '--blocks', 'nothing',
+                '--default', cfg['no_default'], '--default-kind', 'not-done', '--why', evidence_line(cfg, f), '--blocks', 'nothing',
                 '--key', f'usage-watch:{fid}', '--reason', 'authorization', '--tried', TRIED,
                 '--rule', os.path.normpath(ROLE_RULE), '--says', ROLE_RULE_SAYS]
         if str(cfg['order_text']).strip():

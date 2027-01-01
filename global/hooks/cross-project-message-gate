@@ -1909,7 +1909,7 @@ def _decide() -> int:
             "envíes. El diálogo es solo para cuando el desarrollador está delante: "
             "una sesión, libre, supervisada o supervisora, en la que el desarrollador no ha "
             f"escrito en los últimos {CONFIG['presence_min']:g} minutos{dialog_presence_text()}, NO lo abre; no envía el mensaje y, si de verdad hace falta, lo anota con "
-            "`~/.claude/scripts/ask-queue add --project \"$PWD\" --question … --default \"No enviarlo\"`. "
+            "`~/.claude/scripts/ask-queue add --project \"$PWD\" --question … --default \"No enviarlo\" --default-kind not-done`. "
             "En una sesión supervisada y en la supervisora, el diálogo solo vale para un envío que el desarrollador pidió en esta "
             "sesión: si te lo acaba de ordenar aquí, el control de la supervisión lo deja pasar, con esa línea."
         )

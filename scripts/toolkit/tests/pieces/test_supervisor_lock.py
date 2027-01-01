@@ -24,6 +24,7 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces.test_ask_queue import sign_stored
 
 ENTRY = str(REPO_ROOT / 'global/scripts/supervisor-lock')
 SKILL = REPO_ROOT / 'global/skills/supervisa-sesiones/SKILL.md'
@@ -431,6 +432,7 @@ def admitted_question(test, question, reason='datum', **more):
             'question': question, 'default': 'd', 'blocks': 'b', 'status': 'open', 'admitted': reason, **more}
     with open(os.path.join(test.env['ASK_QUEUE_DIR'], 'p-x.jsonl'), 'a') as fh:
         fh.write(json.dumps(item) + '\n')
+    sign_stored(test.env['ASK_QUEUE_DIR'])
     return item['id']
 
 
@@ -2796,7 +2798,8 @@ print(json.dumps(res))
 
 
 ASK_QUEUE = str(REPO_ROOT / 'global/scripts/ask-queue')
-DATUM = ('--reason', 'datum', '--tried', 'mirado en las notas y en el sitio')     # only an admitted item can be due
+# only an admitted and signed item can be due
+DATUM = ('--reason', 'datum', '--tried', 'mirado en las notas y en el sitio', '--looked', __file__, '--default-kind', 'not-done')
 
 
 class AskDueTest(Base):
@@ -2821,8 +2824,10 @@ class AskDueTest(Base):
         return r.stdout.strip()
 
     def add(self, question, *extra, blocks='la tarea ordenada'):
-        return self.queue('add', '--project', self.repo_dir, '--question', question, '--default', 'Esperar',
-                          '--why', 'solo lo sabe el desarrollador', '--blocks', blocks, *DATUM, *extra)
+        item_id = self.queue('add', '--project', self.repo_dir, '--question', question, '--default', 'Esperar',
+                             '--why', 'solo lo sabe el desarrollador', '--blocks', blocks, *DATUM, *extra)
+        sign_stored(self.env['ASK_QUEUE_DIR'])
+        return item_id
 
     def test_beat_tells_the_owner_on_stderr_when_an_ordered_item_is_due(self):
         self.assertNotIn('ASKDUE', self.beat().stderr)
@@ -5175,8 +5180,10 @@ class SubprojectQuestionsWakeTest(SubprojectTitleBase):
         return r.stdout.strip()
 
     def add(self, scope, question, *extra):
-        return self.queue('add', '--project', self.dirs[scope], '--question', question, '--default', 'Esperar',
-                          '--why', 'solo lo sabe el desarrollador', '--blocks', 'la tarea ordenada', *DATUM, *extra)
+        item_id = self.queue('add', '--project', self.dirs[scope], '--question', question, '--default', 'Esperar',
+                             '--why', 'solo lo sabe el desarrollador', '--blocks', 'la tarea ordenada', *DATUM, *extra)
+        sign_stored(self.env['ASK_QUEUE_DIR'])
+        return item_id
 
     def call(self, body):
         return json.loads(self.python(LOADER + """

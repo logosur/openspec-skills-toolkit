@@ -3,6 +3,7 @@ I3, I6, I13). The conversation of the session is a transcript written by the tes
 file. `QuestionBase` is also the ground of `test_question_gate.py`."""
 import json
 import os
+import shlex
 import subprocess
 import sys
 import time
@@ -12,6 +13,7 @@ from datetime import datetime, timedelta, timezone
 from scripts.toolkit.tests.pieces import test_ask_queue
 
 SESSION = 'cli-asker'
+SEEN_BY = str(test_ask_queue.REPO_ROOT / 'global/hooks/supervised-skills-gate')
 RULE = 'Reserved to him:\n- money outside an approved budget, and\n  changes of the **whole server**, are his.\n'
 RESERVED = 'money outside an approved budget, and changes of the whole server, are his'
 
@@ -65,16 +67,37 @@ class QuestionBase(test_ask_queue.Base):
         return path
 
     # --- the queue ----------------------------------------------------------------------------------------------
-    def put(self, *flags, question='Which phone goes on the page?', default='Leave the gap', blocks='the page', project=None):
-        return self.run_cli('add', '--project', project or self.project, '--question', question, '--default', default,
-                            '--why', 'w', '--blocks', blocks, *flags)
+    def seen(self, *command, agent='', session=SESSION):
+        """The hook sees the command that an agent of a session is about to run: '' is the session itself."""
+        event = {'hook_event_name': 'PreToolUse', 'session_id': session, 'cwd': self.project, 'tool_name': 'Bash', 'tool_use_id': 't',
+                 'tool_input': {'command': shlex.join(['ask-queue', *command])}, **({'agent_id': agent} if agent else {})}
+        done = subprocess.run([sys.executable, SEEN_BY], input=json.dumps(event), text=True, capture_output=True, env=self.env)
+        self.assertEqual((done.returncode, done.stdout, done.stderr), (0, '', ''))
+
+    def put(self, *flags, question='Which phone goes on the page?', default='Leave the gap', blocks='the page', project=None,
+            agent=''):
+        command = ('add', '--project', project or self.project, '--question', question, '--default', default, '--why', 'w',
+                   '--blocks', blocks, *flags)
+        self.seen(*command, agent=agent)
+        return self.run_cli(*command)
+
+    def sign(self, item_id, *flags, agent='another', why='nobody here can determine it', session=SESSION):
+        command = ('sign', item_id, '--why', why, *flags)
+        self.seen(*command, agent=agent, session=session)
+        return subprocess.run([sys.executable, test_ask_queue.SCRIPT, *command], capture_output=True, text=True,
+                              env={**self.env, 'CLAUDE_CODE_SESSION_ID': session})
 
     def admitted(self, *flags, **more):
-        """The id of a new item with an admitted reason (a datum, unless the flags give another)."""
-        flags = flags if '--reason' in flags else ('--reason', 'datum', '--tried', 'looked in the site and the notes', *flags)
+        """The id of a new item with an admitted reason (a datum, unless the flags give another), signed by another agent."""
+        flags = flags if '--reason' in flags else ('--reason', 'datum', '--tried', 'looked in the site and the notes',
+                                                   '--looked', self.rule, *flags)
         done = self.put(*flags, **more)
         self.assertEqual(done.returncode, 0, done.stderr)
-        return done.stdout.strip()
+        item_id = done.stdout.strip()
+        if 'nobody signed it' in done.stderr:
+            signed = self.sign(item_id)
+            self.assertEqual(signed.returncode, 0, signed.stderr)
+        return item_id
 
     def items(self):
         return self.listing('--project', self.project)
@@ -111,7 +134,7 @@ class ReasonTest(QuestionBase):
                   self.result('toolu_s', 'message-gate: «x» is of another project, and he confirms it', True))
         proofs = {
             'authorization': ('--rule', self.rule, '--says', RESERVED),
-            'datum': (), 'asked': ('--words', 'los textos quiero elegirlos yo'),
+            'datum': ('--looked', self.rule), 'asked': ('--words', 'los textos quiero elegirlos yo'),
             'radical': ('--vote', 'radical', '--vote', 'radical', '--vote', 'radical', '--cost', 'three specs, 40 hours'),
             'undetermined': ('--sources', 'the two documents disagree', '--vote', 'undetermined', '--vote', 'undetermined',
                              '--vote', 'go on'),
@@ -128,7 +151,7 @@ class ReasonTest(QuestionBase):
 
     def test_what_is_missing_is_named_and_completing_it_admits_the_same_item(self):
         for flags, field, more in (
-                (('--reason', 'datum'), '--tried', ('--tried', 'looked in the contract and the notes')),
+                (('--reason', 'datum', '--looked', self.rule), '--tried', ('--tried', 'looked in the contract and the notes')),
                 (('--reason', 'authorization', '--tried', 'read the rules twice'), '--rule', ('--rule', self.rule, '--says', RESERVED)),
         ):
             with self.subTest(field=field):
@@ -144,10 +167,10 @@ class ReasonTest(QuestionBase):
         self.talk(self.typed('Debate it with me when something is not clear.'))
         tried = ('--tried', 'read the rules twice')
         self.refused(self.put('--reason', 'authorization', *tried, '--rule', self.rule, '--says', 'every label is his'),
-                     'not in the file', stored=True)
-        self.refused(self.put('--reason', 'asked', *tried, '--words', 'I want to choose the colour'), 'no message of his', True)
-        self.refused(self.put('--reason', 'asked', *tried, '--words', 'debate it with me', question='other'), 'discuss', True)
-        self.assertEqual(len(self.items()), 1)      # the invitation to discuss was not stored
+                     'no está en el fichero', stored=True)
+        self.refused(self.put('--reason', 'asked', *tried, '--words', 'I want to choose the colour'), 'ningún mensaje suyo', True)
+        invited = self.put('--reason', 'asked', *tried, '--words', 'debate it with me', question='other')
+        self.assertIn('nobody signed it', invited.stderr)       # whether his words ask for a question is for who signs
 
     def test_his_words_count_only_when_he_typed_them(self):
         hook = {'type': 'user', 'timestamp': self.stamp(5), 'message': {'role': 'user', 'content': [
@@ -155,7 +178,7 @@ class ReasonTest(QuestionBase):
         self.talk(hook, {'type': 'assistant', 'timestamp': self.stamp(4), 'message': {'role': 'assistant', 'content': [
             {'type': 'text', 'text': 'I want to choose the colour (human)'}]}})
         self.refused(self.put('--reason', 'asked', '--tried', 'read the rules twice', '--words', 'I want to choose the colour'),
-                     'no message of his', stored=True)
+                     'ningún mensaje suyo', stored=True)
 
     def test_afraid_of_being_wrong(self):
         flags = ('--reason', 'undetermined', '--tried', 'read the rules twice', '--sources', 'the two documents disagree')
@@ -164,9 +187,9 @@ class ReasonTest(QuestionBase):
         self.refused(self.put(*flags, *votes), 'panel', stored=True)        # votes of a panel nobody launched
         self.talk(*self.panel())
         self.refused(self.put(*flags, '--vote', 'the small one', '--vote', 'the small one', '--vote', 'undetermined'),
-                     'apply the option it voted', stored=True)
+                     'aplica la opción que votó', stored=True)
         self.refused(self.put(*flags, *votes, '--option', 'go on (Recomendado)', '--option', 'wait'),
-                     'whoever can recommend, decides', stored=True)
+                     'quien puede recomendar, decide', stored=True)
         self.assertEqual(self.put(*flags, *votes, '--option', 'go on', '--option', 'wait').returncode, 0)
 
     def test_a_panel_whose_launch_was_denied_is_no_panel(self):
@@ -178,11 +201,12 @@ class ReasonTest(QuestionBase):
         for name, args in (('AskUserQuestion', {'questions': []}), ('mcp__ccd_turn__wrap_up', {'ask': 'May I?'})):
             self.talk(self.call(name, args, 'toolu_q'), self.result('toolu_q', 'PreToolUse: no reason admits this dialog', True))
             self.refused(self.put('--reason', 'authorization', '--tried', 'asked and was denied', '--denied',
-                                  'no reason admits this dialog'), 'no control denied', stored=True)
+                                  'no reason admits this dialog'), 'ningún control ha denegado eso', stored=True)
 
-    def test_a_confirmation_is_refused_with_or_without_a_reason(self):
-        for flags in ((), ('--reason', 'datum', '--tried', 'looked in the notes')):
-            self.refused(self.put(*flags, default='Confirmar'), 'ask-queue decide', stored=False)
+    def test_a_confirmation_is_no_default(self):
+        flags = ('--reason', 'datum', '--tried', 'looked in the notes', '--looked', self.rule)
+        self.refused(self.put(*flags, default='Confirmar'), 'ask-queue decide', stored=True)
+        self.assertNotEqual(self.put(*flags, '--default-kind', 'confirm', default='Confirmar').returncode, 0)
 
     def test_without_a_reason_it_is_stored_as_today_and_says_what_it_is_worth(self):
         done = self.put()
@@ -205,8 +229,8 @@ class ReasonTest(QuestionBase):
         self.assertNotIn('admitted', self.items()[0])
 
     def test_two_at_once_lose_nothing(self):
-        command = [sys.executable, test_ask_queue.SCRIPT, 'add', '--project', self.project, '--default', 'd', '--why', 'w',
-                   '--blocks', 'b', '--reason', 'datum', '--tried', 'looked in the notes']
+        command = [sys.executable, test_ask_queue.SCRIPT, 'add', '--project', self.project, '--default', 'Not done', '--why', 'w',
+                   '--blocks', 'b', '--reason', 'datum', '--tried', 'looked in the notes', '--looked', self.rule]
         runs = [subprocess.Popen([*command, '--question', f'q{n}'], env=self.env, stdout=subprocess.DEVNULL) for n in range(6)]
         self.assertEqual([r.wait(60) for r in runs], [0] * 6)
         self.assertEqual(len([i for i in self.items() if i['admitted'] == 'datum']), 6)
@@ -241,7 +265,7 @@ class DueTest(QuestionBase):
 
 class ResumeTest(QuestionBase):
     def resume(self, *flags, question='Wake them?'):
-        return self.put('--reason', 'cost', *flags, question=question, default='No')
+        return self.put('--reason', 'cost', *flags, question=question, default='Not done')
 
     def test_the_batch_is_the_proof(self):
         for flags in ((), ('--batch', 'q20270101000000-ffffff')):
@@ -271,11 +295,11 @@ class ResumeTest(QuestionBase):
                         'spent_at': None}], fh)
         done = self.resume('--batch', 'q20270101000000-ffffff')
         self.assertEqual(done.returncode, 2)
-        self.assertIn('already has his yes', done.stderr)
+        self.assertIn('ya tiene su sí', done.stderr)
         with open(os.path.join(self.resumes, 'approvals.json'), 'w') as fh:     # let out, and the session had no turn
             json.dump([{'target': 'local_a', 'decision': 'approve', 'at': time.time() - 1800, 'expires': time.time() + 3600,
                         'spent_at': time.time() - 1200}], fh)
-        self.assertIn('already has his yes', self.resume('--batch', 'q20270101000000-ffffff').stderr)
+        self.assertIn('ya tiene su sí', self.resume('--batch', 'q20270101000000-ffffff').stderr)
         os.remove(os.path.join(self.resumes, 'approvals.json'))
         with open(os.path.join(self.resumes, 'pending.json'), 'w') as fh:
             json.dump({'local_a': {'target': 'local_a', 'cwd': self.project}}, fh)
@@ -284,7 +308,7 @@ class ResumeTest(QuestionBase):
             fh.write('def paused_marker(path):\n    return {"checkout": path}\n')
         self.env['PROJECT_PAUSE_BIN'] = pause
         done = self.resume('--batch', 'q20270101000000-ffffff')
-        self.assertIn('paused project', done.stderr)
+        self.assertIn('proyecto en pausa', done.stderr)
         self.assertEqual(self.items(), [])
 
 

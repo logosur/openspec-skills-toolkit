@@ -47,26 +47,31 @@ def _of_item(item, dialogs):
     unclear = False
     for one in sorted(dialogs, key=lambda d: -d['at']):
         index = _which(item, one)
-        if index is not None and one['answers'][index]:
-            return 'answered', one['answers'][index], one['at']
+        said = one['answers'][index] if index is not None else ''
+        if said and (interruptions.is_later(said) or interruptions.is_no_answer(item, said)):
+            return 'none', '', None
+        if said:
+            return 'answered', said, one['at']
         unclear = unclear or index is None and item.get('id') in one['ids']
     return ('unknown', 'he answered a dialog that names it and not which of its questions it was', None) if unclear \
         else ('none', '', None)
 
 
 def _which(item, dialog):
-    """The place of the question of this item in a dialog, or None: the one with its text or, in a dialog that names it, the
-    only one or the one in its place, unless another looks more like it."""
+    """The place of the question of this item in a dialog, or None: the one with its text, of now or of before it was written again,
+    or, in a dialog that names it among as many items as it has questions, the one in its place when none has the text of another."""
     texts, ids = dialog['questions'], dialog['ids']
+    for own in [item.get('question'), *(one.get('question') for one in item.get('former_texts') or [] if isinstance(one, dict))]:
+        exact = [n for n, text in enumerate(texts) if interruptions.same_text(text, own)]
+        if len(exact) == 1:
+            return exact[0]
     mine = answered.norm_question(item.get('question'))
     same = [n for n, text in enumerate(texts) if answered.similar_questions(answered.norm_question(text), mine)]
     if len(same) == 1 and (not ids or item.get('id') in ids):
         return same[0]
     if item.get('id') not in ids or len(ids) != len(texts):
         return None
-    place = ids.index(item['id'])
-    alike = [interruptions._likeness(text, item) for text in texts]
-    return place if alike[place] == max(alike) else None
+    return None if same else ids.index(item['id'])
 
 
 def _dialogs(path, since, folder):

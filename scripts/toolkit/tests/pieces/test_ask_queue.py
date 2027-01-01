@@ -17,12 +17,30 @@ from datetime import datetime, timedelta, timezone
 
 from scripts.toolkit.paths import REPO_ROOT
 
+sys.path.insert(0, str(REPO_ROOT / 'global/scripts/lib'))
+from supervisor import interruptions  # noqa: E402
+
 SCRIPT = str(REPO_ROOT / 'global/scripts/ask-queue')
 HOOK = str(REPO_ROOT / 'global/hooks/ask-queue-prompt')
 LOCK_SCRIPT = str(REPO_ROOT / 'global/scripts/supervisor-lock')
 # variables that could point a piece at the developer's real state or carry the session running the tests
 SCRUB_PREFIXES = ('ASK_QUEUE', 'ASK_GATE', 'SUPERVISOR_', 'PROJECT_PAUSE', 'CROSS_PROJECT_GATE_', 'ACCOUNT_SWITCH',
                   'CLOUD_TESTS_', 'CLAUDE_TOOLKIT_', 'CLAUDE_CODE_', 'CLAUDE_SESSION_ID', 'CLAUDE_CONFIG_DIR')
+
+
+def sign_stored(state, reason=None):
+    """Give `reason`, when there is one, to every item of a store, and a signature to those with a reason: only such an item may be
+    marked as asked or be due (I2, I19). What signing takes is in test_question_signing.py."""
+    now = datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds')
+    for name in os.listdir(state):
+        if name.endswith('.jsonl'):
+            path = os.path.join(state, name)
+            with open(path) as fh:
+                rows = [json.loads(line) for line in fh if line.strip()]
+            with open(path, 'w') as fh:
+                for row in rows:
+                    row = {**({'admitted': reason, 'proved_ts': now} if reason else {}), **row}
+                    fh.write(json.dumps({**row, 'signed': {'seal': interruptions.seal(row)}} if row.get('admitted') else row) + '\n')
 
 
 class Base(unittest.TestCase):
@@ -72,16 +90,8 @@ class Base(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return r.stdout.strip()
 
-    def admit(self):
-        """Give a reason to every item of the store: only an admitted one may be marked as asked (I2)."""
-        for name in os.listdir(self.state):
-            if name.endswith('.jsonl'):
-                path = os.path.join(self.state, name)
-                with open(path) as fh:
-                    rows = [json.loads(line) for line in fh if line.strip()]
-                now = datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds')
-                with open(path, 'w') as fh:
-                    fh.writelines(json.dumps({'admitted': 'datum', 'proved_ts': now, **row}) + '\n' for row in rows)
+    def admit(self, reason='datum'):
+        sign_stored(self.state, reason)
 
     def listing(self, *args):
         return json.loads(self.run_cli('list', '--json', *args).stdout)
@@ -331,7 +341,7 @@ class AskQueueTest(Base):
         self.run_cli('asked', a, b)
         self.assertEqual(self.run_cli('answer', a, '--text', 'sí').returncode, 0)
         self.assertEqual(self.run_cli('close', b, '--note', 'n').returncode, 0)
-        r = self.run_cli('answer', a, '--text', 'no, mejor no')
+        r = self.run_cli('answer', a, '--text', 'sí')
         self.assertEqual(r.returncode, 0)
         self.assertIn('already answered', r.stderr)
         self.run_cli('close', a)
@@ -400,7 +410,8 @@ class ResumeItemTest(Base):
         name = os.path.basename(proj)
         rid = self.add_resume(proj)
         self.run_cli('asked', rid)
-        old = self.add(proj, 'vieja', blocks='la tarea', reason='datum', tried='mirado en las notas y el sitio')
+        old = self.add(proj, 'vieja', blocks='la tarea', **AdmittedBase.PROVED)
+        self.admit(reason=None)
         edit_ts = json.loads(self.run_cli('list', '--json', '--project', proj).stdout)
         path = os.path.join(self.state, [n for n in os.listdir(self.state) if n.endswith('.jsonl')][0])
         with open(path) as fh:
@@ -417,10 +428,13 @@ class ResumeItemTest(Base):
 class AdmittedBase(Base):
     """Only an admitted item is injected, and only an admitted one can be due (I6, `developer-question-batches`)."""
 
-    DATUM = ('--reason', 'datum', '--tried', 'mirado en las notas y el sitio')
+    DATUM = ('--reason', 'datum', '--tried', 'mirado en las notas y el sitio', '--looked', __file__, '--default-kind', 'not-done')
+    PROVED = {'reason': 'datum', 'tried': DATUM[3], 'looked': __file__, 'default-kind': 'not-done'}
 
     def add(self, project, question='¿Pago el plan?', **extra):
-        return super().add(project, question, **{'reason': 'datum', 'tried': self.DATUM[3], **extra})
+        found = super().add(project, question, **{**self.PROVED, **extra})
+        self.admit(reason=None)
+        return found
 
 
 class AskQueuePromptHookTest(AdmittedBase):
@@ -785,6 +799,7 @@ class AskQueuePromptHookTest(AdmittedBase):
         r = subprocess.run([sys.executable, SCRIPT, 'add', '--project', repo, *self.DATUM, '--question', 'huérfana', '--default', 'd',
                             '--why', 'w', '--blocks', 'b'], capture_output=True, text=True, env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
+        self.admit(reason=None)
         self.assertEqual(self.hook(repo).stdout, '')
         self.assertEqual([l[2] for l in self.log_lines()], ['skip-foreign:1'])
 
@@ -802,6 +817,7 @@ class AskQueuePromptHookTest(AdmittedBase):
                                    '--default', 'd', '--why', 'w', '--blocks', 'b'], capture_output=True, text=True,
                                   env=dict(self.env, CLAUDE_CODE_SESSION_ID='cli-old2',
                                            CLAUDE_CODE_HOST_SESSION_ID='local_worker')).stdout.strip()
+        self.admit(reason=None)
         out = self.hook(repo, self.human(repo, session='cli-new')).stdout
         self.assertIn(env_item, out)
         self.assertNotIn(qid2, out)
@@ -1277,9 +1293,10 @@ class SubprojectQueueTest(SubprojectBase):
         return sorted(i['question'] for i in json.loads(r.stdout))
 
     def test_due_and_asked_paths_cannot_cross_scopes(self):
-        datum = {'reason': 'datum', 'tried': 'mirado en las notas y el sitio'}      # only an admitted item can be due (I6)
+        datum = AdmittedBase.PROVED     # only an admitted item can be due (I6)
         marketing = self.add(self.marketing, 'marketing order', order='hazlo', **datum)
         web = self.add(self.web, 'web order', order='hazlo ya', **datum)
+        self.admit(reason=None)
         self.assertEqual(self.due_ids('--subproject', 'app-web'), ['web order'])
         self.assertEqual(self.due_ids('--subproject', 'marketing'), ['marketing order'])
         self.assertEqual(self.due_ids(), ['marketing order', 'web order'])

@@ -8,10 +8,11 @@ Reading the queue is advisory: any failure gives no line and never changes what 
 import os
 import traceback
 
-from . import census, cloud, kinds, lock, providers, session_roles, subprojects, util
+from . import census, cloud, kinds, lock, providers, session_roles, settings, signing, subprojects, util
 
 ASKDUE_POLL_S = 300                 # the watcher reads the queue at most this often
 ASKDUE_REANNOUNCE_S = 6 * 3600      # an unchanged set of due ids is announced again after this long
+SIGN_REANNOUNCE_S = 3600            # what nobody signs is told again after this long, and then first, with its age
 RECOVERED_FOR_S = 24 * 3600         # a recovered answer is news this long (`announce_once` forgets what it told after 48 h)
 
 
@@ -168,7 +169,61 @@ def _due_events(project, now, owner):
         f'ASKDUE damaged (la cola de preguntas no está entera: {wrong}. Puede haber preguntas para el desarrollador que no salen '
         'en ninguna lista. No la reescribas: haz una copia, recupera la línea y repite `ask-queue list --due`)'))],
         ASKDUE_REANNOUNCE_S, now) if wrong else []
-    return damaged + _former_lines(project, now) + _due_lines(project, now, owner)
+    return damaged + _changed_lines(project, now) + _former_lines(project, now) + _due_lines(project, now, owner)
+
+
+def sign_events(project, now=None):
+    """[lines] of the questions that wait for the signature of the root (I19): told the same round, and again every hour with their
+    age. The caller puts first what `late_to_sign` says. One that blocks an order of his has waited its round once it is told."""
+    queue, items = _to_sign(project)
+    if not items:
+        return []
+    out = cloud.announce_once(project['key'], 'asksign', [(one['id'] + ('@late' if _late(queue, one, now) else ''),
+                                                           _sign_line(queue, one, now)) for one in items],
+                              SIGN_REANNOUNCE_S, now)
+    told = {one['id'] for one, line in ((i, _sign_line(queue, i, now)) for i in items) if line in out and one.get('order_proved')}
+    for item_id in told:
+        queue.modify_item(item_id, lambda item: not item.update(sign_told=util.now_iso()))
+    return sorted(out, key=lambda line: ' sign late ' not in line)
+
+
+def _to_sign(project):
+    try:
+        queue = providers.ask_queue_module()
+        state = askdue_state(project) or {}
+        return queue, state.get('sign') or []
+    except (Exception, SystemExit):
+        return None, []
+
+
+def _late(queue, item, now):
+    return bool(queue.age_hours(item.get('ts'), now) * 60 >= settings.SIGN_WAIT_MIN or item.get('order_proved'))
+
+
+def _sign_line(queue, item, now):
+    hours, late = queue.age_hours(item.get('ts'), now), _late(queue, item, now)
+    age = f'{hours:.0f} h' if hours >= 1 else f'{max(1, hours * 60):.0f} min'
+    return (f'ASKDUE sign {"late " if late else ""}{item["id"]} ({age} sin firma'
+            f'{", y bloquea una orden suya" if item.get("order_proved") else ""}: «{util.clip(item.get("question"), 120)}». Sin tu firma no '
+            'se le pregunta. Léela con '
+            f'`~/.claude/scripts/ask-queue sign {item["id"]}` y fírmala, o decídela y ciérrala: {signing.CRITERION})')
+
+
+def _changed_lines(project, now):
+    """An answer of his that came after the item was answered or closed (I21), told once."""
+    try:
+        queue = providers.ask_queue_module()
+        scope = subprojects.queue_scope(project)
+        items = [i for i in queue.read_items(queue.queue_path(queue.project_root(project['checkout']))) if queue.in_scope(i, scope)
+                 and i.get('status') == 'answered' and i.get('changed_ts') and i.get('formerly')
+                 and util.age_seconds(i['changed_ts']) < RECOVERED_FOR_S]
+    except (Exception, SystemExit):
+        return []
+    return cloud.announce_once(project['key'], 'askchanged', [(f'{i["id"]}@{i["changed_ts"]}', (
+        f'ASKDUE changed {i["id"]} (él la ha contestado ahora: «{util.clip(i.get("answer"))}». Antes '
+        + (f'constaba «{util.clip(i["formerly"][-1].get("answer"))}»' if i['formerly'][-1].get('answer')
+           else f'se cerró sin él, con «{util.clip(i.get("default"))}» por defecto')
+        + ': si eso ya se aplicó, deshazlo y aplica lo que ha contestado)')) for i in items], float('inf'), now)
 
 
 def _former_lines(project, now):

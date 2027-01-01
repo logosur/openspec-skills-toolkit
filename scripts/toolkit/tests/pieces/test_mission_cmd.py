@@ -327,7 +327,7 @@ class DoneTest(CommandBase):
         queue = library().providers.ask_queue_module()
         path = queue.queue_path(queue.project_root(self.repo))
         self.write(os.path.dirname(path), os.path.basename(path),
-                   json.dumps({'id': 'q-1', 'status': 'open', 'project': queue.project_root(self.repo)}) + '\n')
+                   json.dumps({'id': 'q-1', 'status': 'open', 'admitted': 'authorization', 'project': queue.project_root(self.repo)}) + '\n')
         self.done(made, '--remaining', 'the signature', 'ask:q-1')
         self.assertEqual(self.get(made)['remaining']['class'], 'ask')
 
@@ -412,7 +412,7 @@ class SetAsideTest(CommandBase):
         queue = library().providers.ask_queue_module()
         root = queue.project_root(self.repo)
         path = queue.queue_path(root)
-        item = {'id': 'q-1', 'status': 'open', 'project': root}
+        item = {'id': 'q-1', 'status': 'open', 'admitted': 'authorization', 'project': root}
         self.write(os.path.dirname(path), os.path.basename(path), json.dumps(item) + '\n')
         self.park(made, '--limit', 'ask:q-1')
         self.assertIsNone(progress.park_due(self.get(made)))
@@ -564,7 +564,7 @@ class QuestionFormTest(CommandBase):
         root = queue.project_root(self.repo)
         path = queue.queue_path(root)
         self.write(os.path.dirname(path), os.path.basename(path),
-                   json.dumps({'id': 'q-1', 'status': status, 'project': root}) + '\n')
+                   json.dumps({'id': 'q-1', 'status': status, 'admitted': 'authorization', 'project': root}) + '\n')
 
     def names_it(self, made):
         """What the queue reads of a record, as it reads it."""

@@ -164,7 +164,7 @@ def register_pending(project, pending):
             question, why = ask_text(project, row)
             done = subprocess.run(
                 [sys.executable, _ask_queue_bin(), 'add', '--project', project.get('checkout') or '', '--question',
-                 question, '--default', ASK_DEFAULT, '--why', why, '--blocks',
+                 question, '--default', ASK_DEFAULT, '--default-kind', 'not-done', '--why', why, '--blocks',
                  'nada: el workflow se queda manual mientras tanto', '--key', f'actions-exception:{row["workflow"]}:{mark}',
                  '--reason', 'authorization', '--tried', ASK_TRIED, '--rule', ASK_RULE, '--says', ASK_RULE_SAYS],
                 capture_output=True, text=True, timeout=ASK_TIMEOUT_S)

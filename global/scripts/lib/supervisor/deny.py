@@ -45,7 +45,7 @@ def _record():
 
 
 def _decide():
-    return ('decide tú: primero lo escrito (su orden, las reglas del proyecto, el registro de decisiones) y, si no lo zanja, el '
+    return ('decide esta sesión: primero lo escrito (su orden, las reglas del proyecto, el registro de decisiones) y, si no lo zanja, el '
             f'panel de {PANEL_SKILL}. Aplica lo decidido, anótalo con {_record()} y sigue')
 
 
@@ -67,19 +67,25 @@ def deny_reason(code, wrong, card=False, lock=None):
         return _deny(f'Aplica esa opción, anótala con `{interruptions.RECORD}` y sigue: esta pregunta {wrong}.')
     if code == 'queue-order':
         return _deny(f'Deja el trabajo en su sitio y sigue con lo demás: esta pregunta {wrong}.')
-    if code == 'go-on':
-        return _deny('Haz ahora lo que no dependa de nada, lanza el resto en segundo plano y sigue: esta pregunta ' + wrong + '.')
+    if code == 'unsigned':
+        return _deny(f'Sigue con lo que no dependa de ella: nada prueba por sí solo que esta pregunta le toque a él, y la tiene que firmar '
+                     f'otro agente ({wrong}). {"La firma la supervisora, que ya la ve en su ronda" if lock else "Lanza un subagente que lea la entrada entera y la firme o la decida"}: '
+                     f'`~/.claude/scripts/ask-queue sign <id>` le enseña la entrada y el criterio. Firmada, el mismo diálogo se abre.')
+    if code == 'unlike':
+        return _deny(f'Repite el diálogo con el texto de la entrada, letra por letra, y su línea «Mientras tanto: …»: {wrong}. Si ese texto '
+                     'no se entiende sin haber seguido la sesión, escríbelo antes de nuevo con `~/.claude/scripts/ask-queue reword <id> '
+                     '--question …`, que pide otra firma. Un asunto distinto es otra entrada.')
     where = 'con «[<id>]» en el texto de `ask`' if card else 'con «ask-queue:<id>» en metadata.source'
     boss = ''
     if isinstance(lock, dict):
         boss = (f' Lo que no puedas decidir va a decisiones_abiertas de tu informe a la supervisora '
                 f'«{lock.get("title") or lock.get("session_id") or "de este proyecto"}», con lo que aplicas mientras tanto.')
     end = ' Para terminar el turno, haz el paso siguiente o deja solo el resumen, sin `ask` ni `actions`.' if card else ''
-    add = '`~/.claude/scripts/ask-queue add --reason authorization|datum|asked|radical|undetermined|cost --tried …`'
+    add = '`~/.claude/scripts/ask-queue add --reason authorization|datum|asked|radical|undetermined|cost --tried … --default-kind …`'
     return _deny(f'Pregunta sin un motivo admitido: {wrong}. {REASON_TEST}Por eso, {_decide()}.{boss} Solo si es una autorización '
                  'que una regla o un control le reserva, un dato que solo tiene él, algo que pidió elegir, un rumbo radical, '
                  'algo que un panel no pudo determinar o una reanudación cara, regístrala con `~/.claude/scripts/ask-queue add '
-                 '--project "$PWD" --question … --default … --why … --blocks … --reason '
+                 '--project "$PWD" --question … --default … --default-kind not-done|gap|as-is-without-publishing --why … --blocks … --reason '
                  'authorization|datum|asked|radical|undetermined|cost --tried …` y su prueba (si falta algo, dice qué campo), '
                  f'y repite la pregunta {where}: se abre en el acto. Repetirla igual no la abre.{end}',
                  f'D{_decide()[1:]}.{boss}{end} Pregunta sin un motivo admitido: {wrong}. Solo si le toca a él, '
@@ -182,7 +188,7 @@ def deny_undeclared():
     """Deny json for a dialog that does not say what keeps running while it waits (meanwhile.py)."""
     reason = ('Un diálogo para esta sesión hasta que él conteste, y con ella el trabajo que no depende de la respuesta. '
               f'Antes de abrirlo: 1) comprueba con la prueba de {UNATTENDED_RULE} que la pregunta le toca a él; si no, '
-              'decide tú, anótalo y sigue sin diálogo. 2) Lanza en segundo plano (subagente, orden con '
+              'lo decide esta sesión, lo anota y sigue sin diálogo. 2) Lanza en segundo plano (subagente, orden con '
               'run_in_background, otra sesión), o termina ya, todo lo que no dependa de la respuesta. 3) Repite la misma '
               'pregunta con una línea aparte en su texto: «Mientras tanto: <qué sigue en marcha>» o «Mientras tanto: nada, '
               'porque <por qué todo lo pendiente depende de la respuesta, o que ya está hecho>». Si no contesta o lo '
@@ -254,7 +260,7 @@ def deny_absent(minutes, last_s=None, fresh=None, cwd=None):
         f'ninguna sesión parada esperándole: la pregunta está admitida y sigue en la cola, pero un diálogo no se abre ahora. '
         f'Sigue con todo lo que no dependa de ella y, al terminar el turno, puedes dejársela una vez en la caja final, con '
         f'«[<id>]» en el texto de `ask`. {REASON_TEST}La regla es {settings.DEPLOY_RULE}. Para lo demás: '
-        f'1) Decide tú con lo documentado (reglas y CLAUDE.md del proyecto, ~/.claude/rules, el registro de decisiones '
+        f'1) La sesión decide con lo documentado (reglas y CLAUDE.md del proyecto, ~/.claude/rules, el registro de decisiones '
         f'del proyecto) y, si no lo zanja, con el panel de {PANEL_SKILL} (hasta 3 agentes). Elige '
         f'{settings.DECISION_CRITERION}. Anota la decisión con '
         f'`{interruptions.RECORD}` y continúa. '
@@ -285,12 +291,11 @@ def deny_supervised(lock, minutes):
     project = lock.get('project') or 'este proyecto'
     reason = (
         f'Esta sesión la supervisa «{who}» ({project}): la pregunta está admitida y se queda en la cola, pero aquí no se le '
-        f'enseña. {REASON_TEST}En esta sesión solo va lo que pidió elegir, o su sí a algo que ordenó aquí, y mientras está '
-        f'delante (ahora no consta: no ha escrito aquí hace menos de {ask_gate.ask_gate_fresh_minutes():g} min ni, en los '
-        f'últimos {minutes:g} min, ha pedido que se le pregunte{ask_gate.dialog_clause()}; o la pregunta no es de ese '
-        f'tipo). Lo demás se le pregunta todo a la vez al final, en la sesión '
+        f'enseña. {REASON_TEST}En esta sesión solo va lo que pidió elegir, o su sí a algo que ordenó aquí, y solo si '
+        f'consta que está aquí (ha escrito hace menos de {ask_gate.ask_gate_fresh_minutes():g} min o, en los últimos {minutes:g} min, '
+        f'ha pedido que se le pregunte). Lo demás se le pregunta todo a la vez al final, en la sesión '
         f'de preguntas, cuando todo está integrado (y, donde las reglas lo autorizan, desplegado en pre-producción) y cada '
-        f'sesión hija está archivada o aparcada con su decisión en ask-queue ({settings.DEPLOY_RULE}). Decide tú con lo documentado '
+        f'sesión hija está archivada o aparcada con su decisión en ask-queue ({settings.DEPLOY_RULE}). Lo que tenga que decidir esta sesión lo decide con lo documentado '
         f'o con el panel de {PANEL_SKILL}, eligiendo {settings.DECISION_CRITERION}, y anótala con `{interruptions.RECORD}`. Si '
         f'recomiendas una opción, aplícala y dilo en tu informe; solo si no puedes determinar cuál, deja la duda en '
         f'decisiones_abiertas de tu informe a la supervisora, y sigue con todo lo que no dependa de ella. Un límite duro (dinero, credenciales, un dato que '
@@ -300,5 +305,4 @@ def deny_supervised(lock, minutes):
         f'Mientras no se le haya presentado, no digas que algo espera su respuesta. En wrap_up, quita `ask` y `actions` y deja solo el recap.')
     return _deny(reason, f'{KEEP}; díselo a la supervisora en decisiones_abiertas de tu informe y, en la caja final, deja solo el '
                          f'recap. Esta sesión la supervisa «{who}» ({project}): está admitida y se le enseña en la sesión de '
-                         f'preguntas; aquí, solo si pidió elegir o es su sí a algo que ordenó aquí, y está delante (no ha escrito en '
-                         f'los últimos {minutes:g} min{ask_gate.dialog_clause()}).')
+                         f'preguntas; aquí, solo si pidió elegir o es su sí a algo que ordenó aquí, y ha escrito hace poco.')

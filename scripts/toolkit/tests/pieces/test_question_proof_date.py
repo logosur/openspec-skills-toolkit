@@ -83,7 +83,7 @@ class ProofDateTest(QuestionBase):
         self.assertTrue(self.dialog(item))
 
     def test_a_proof_found_before_says_when_and_an_old_one_admits_nothing(self):
-        flags = ('--reason', 'datum', '--tried', 'the minutes of the month were spent')
+        flags = ('--reason', 'datum', '--tried', 'the minutes of the month were spent', '--looked', self.rule)
         for when in (self.old, 'yesterday', (datetime.now(timezone.utc) + timedelta(hours=2)).isoformat()):
             done = self.put(*flags, '--as-of', when)
             self.assertEqual(done.returncode, 2, when)

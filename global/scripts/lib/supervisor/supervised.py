@@ -62,7 +62,7 @@ def his_to_answer(text, payload, session):
     last words in this session ask to be asked."""
     asked = final_questions(text)
     items = providers.ask_queue_module().admitted_open()
-    if asked and all(any(interruptions.stands_for(item, one) for item in items) for one in asked):
+    if asked and all(any(interruptions.says(item.get('question'), one) for item in items if not interruptions.unsigned(item)) for one in asked):
         return True
     path = ask_gate.session_transcript(payload, session)
     try:
@@ -70,7 +70,7 @@ def his_to_answer(text, payload, session):
                 if path else None)
     except TimeoutError:
         return False
-    return bool(last and interruptions.asks_to_be_asked(last[1]))
+    return bool(last and ask_gate.asks_to_be_asked(last[1]))
 
 
 def stop_question(payload):

@@ -40,12 +40,16 @@ algo, la orden dice qué campo; se completa en ese mismo turno.
 | Motivo | Cuándo | Su prueba |
 |---|---|---|
 | `authorization` | Una regla escrita o un control reserva el acto a él | La frase que lo reserva y su fichero, o la negativa del control |
-| `datum` | Solo él tiene el dato | Dónde se buscó |
-| `asked` | Pidió que se le pregunte o que se le deje elegir, en eso | Sus palabras. «Debátelo conmigo» no lo es: se le contesta con tu postura y se sigue |
+| `datum` | Solo él tiene el dato | Dónde se buscó, con su ruta u orden, y la firma de otro |
+| `asked` | Pidió que se le pregunte o que se le deje elegir, en eso | Sus palabras y la firma de otro. «Debátelo conmigo» no lo es: se le contesta con tu postura y se sigue |
 | `radical` | Elegir mal tiraría una parte grande del trabajo futuro | El voto unánime del panel y el coste |
 | `undetermined` | Seguir podría hacer daño y nadie ha podido determinarlo | Las fuentes leídas y un panel que en su mayoría no pudo. Con una opción recomendada no es este motivo |
 | `cost` | Despertar sesiones caras, que él se reservó | El lote de `resume-approval` |
 
+- **La firma** (`ask-queue sign`) la pone quien no preguntó: la raíz en un proyecto supervisado, otro subagente en los demás. Su
+  criterio es uno: se le pregunta solo si ni la IA ni sus subagentes pueden determinar si es seguro seguir. El miedo a hacerlo
+  mal no es motivo.
+- **El diálogo lleva el texto de la entrada tal cual.** Para decirlo de otra forma, antes `ask-queue reword`.
 - **Un dato legal, fiscal, de identidad o de contacto** que falta deja un hueco visible, apuntado con «Dejar el hueco» por
   defecto. No se escribe un valor provisional.
 - **Una aprobación que una regla le reserva** (el póster de un vídeo, una voz) es `authorization` y no para: se sigue con el

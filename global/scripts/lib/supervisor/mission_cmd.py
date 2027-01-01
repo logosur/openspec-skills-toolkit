@@ -35,6 +35,11 @@ def _stamp(at):
     return time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(at))
 
 
+def _local(at):
+    """An hour as he reads it on his clock."""
+    return time.strftime('%H:%M (%d-%m)', time.localtime(at))
+
+
 def _project(args):
     project = projects.resolve(args.dir)
     return project, project['key']
@@ -541,10 +546,16 @@ def _names_a_question(text):
 
 
 def _queued(project, item_id):
+    """True for an unanswered question of this project that a dialog may show; one that he would never be asked is refused."""
     queue = providers.ask_queue_module()
     item = queue.find_items([item_id]).get(item_id)
-    return bool(item) and item.get('status') in queue.UNANSWERED \
-        and item.get('project') == queue.project_root(project['checkout'])
+    if not item or item.get('status') not in queue.UNANSWERED or item.get('project') != queue.project_root(project['checkout']):
+        return False
+    if not item.get('resume') and not queue.is_shown(item):
+        lacks = 'nadie la ha firmado (`ask-queue sign`)' if queue.is_admitted(item) else \
+            queue.why_not_admitted(item)
+        _fail(missions.EXIT_REFUSED, f'{item_id} no se le va a preguntar así, y no puede dejar nada suyo en espera: {lacks}')
+    return True
 
 
 def _rest(project, key, args, rec):
@@ -721,7 +732,8 @@ def cmd_park(args):
     missions.update(key, rec['id'], change)
     print(f'PARKED {rec["id"]}{also}')
     if _of_his(rec) and park.get('by') == 'hour':
-        print(f'Name it in your next message to him, with the hour it is taken up again: {park["until"]}')
+        print(f'Name it in your next message to him, with the hour it is taken up again: '
+              f'{_local(util.parse_ts(park["until"]))}')
     return 0
 
 
@@ -821,12 +833,16 @@ def cmd_audit(args):
 
 def cmd_order_add(args):
     _, key = _project(args)
-    at = _typed_by_him(args, args.words)
+    sessions = census.session_aliases(args.session) if args.session else _caller_ids()
+    try:
+        at = order_rows.ordered_at(args.words, sessions, MIN_MESSAGE)
+    except OSError as exc:
+        _fail(missions.EXIT_REFUSED, f'what he wrote there could not be read: {exc}')
     if not at:
-        _fail(missions.EXIT_REFUSED, f'those words are not, letter by letter, in a message he typed here (at least '
-                                     f'{MIN_MESSAGE} characters; --session names where)')
-    row = order_rows.add(key, args.words, at)
-    print(f'ORDER {row["id"]} {row["date"]} «{row["words"]}»')
+        _fail(missions.EXIT_REFUSED, f'those words are not, letter by letter, in a message or a dialog answer he typed here (with fewer '
+                                     f'than {MIN_MESSAGE} characters, they are the whole message; --session names where)')
+    row = order_rows.add(key, args.words, at, args.again)
+    print(f'ORDER {row["id"]} {row["date"]} «{row["words"]}»' + _times(row))
     print(f'Open what does it with --source order:{row["id"]}')
     return 0
 
@@ -834,6 +850,11 @@ def cmd_order_add(args):
 def _carried(rec):
     carrier = missions.carrier_of(rec)
     return f'{rec["id"]} ({rec["state"]}{", " + carrier["kind"] + " " + carrier["id"] if carrier else ""})'
+
+
+def _times(row):
+    """How many times he has given the order, and when he last did."""
+    return f' | given {len(row["times"])} times, last {_local(row["times"][-1])}' if len(row['times']) > 1 else ''
 
 
 def cmd_orders(args):
@@ -847,9 +868,9 @@ def cmd_orders(args):
     for row in sorted(rows, key=lambda one: str(one['date'])):
         carried = order_rows.carriers_of(key, row)
         accepted = row['accepted']
-        print(f'{row["id"]} {row["date"]} | {order_rows.state(key, carried)} | '
+        print(f'{row["id"]} {row["date"]} | {order_rows.state(key, order_rows.since_repeated(row, carried))} | '
               f'{", ".join(map(_carried, carried)) or "-"} | last progress {order_rows.last_progress(carried)} | '
-              f'«{row["words"]}»' + (f' | accepted by {accepted["by"]} {accepted["at"]}' if accepted else ''))
+              f'«{row["words"]}»' + (f' | accepted by {accepted["by"]} {accepted["at"]}' if accepted else '') + _times(row))
     for rec in order_rows.without_row(key, rows):
         print(f'NO ROW {rec["id"]}: source «{rec["source"]["ref"]}», his words are not recorded (`mission order-add`) | '
               f'{order_rows.state(key, [rec])}')
@@ -947,6 +968,7 @@ def register(sub):
     p = add('order-add', cmd_order_add, mission=False, text='one row for an order of the developer, in his words')
     p.add_argument('--words', required=True, help='what he wrote, letter by letter')
     p.add_argument('--session', help='the session he wrote it in (default: this one)')
+    p.add_argument('--again', metavar='ROW', help='the order he had already given in other words')
     add('orders', cmd_orders, mission=False, text='the list of his orders, with the state read from disk')
     p = add('order-accept', cmd_order_accept, mission=False, text='accept an order somebody else carried out')
     p.add_argument('row', help='the id of the order')

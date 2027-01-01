@@ -45,7 +45,7 @@ class TurnEndTest(refuted.RefuteBase):
 class DenialTest(refuted.RefuteBase):
     def test_it_says_first_what_to_do_and_keeps_the_rest_behind_a_command(self):
         said = self.dialog(None, '¿Uno o dos?')
-        self.assertTrue(said.startswith('Decide tú'), said)
+        self.assertTrue(said.startswith('Decide esta sesión'), said)
         self.assertLess(len(said), 800)
         command = re.search(r'Detalle: `(.+)`$', said).group(1)
         whole = subprocess.run(['bash', '-c', command], capture_output=True, text=True, check=True).stdout

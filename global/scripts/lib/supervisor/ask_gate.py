@@ -266,10 +266,8 @@ def asked(payload):
 
 
 def admitted_for(payload):
-    """What the log says of the items of an admitted question: reason and id, and whether the question is unlike its item."""
-    items = judged(payload)[2]
-    unlike = interruptions.unlike(payload, items)
-    return ' '.join(f'{i["admitted"]} {i["id"]}{" (unlike its item)" if i["id"] in unlike else ""}' for i in items)
+    """What the log says of the items of an admitted question: reason and id, and who signed it."""
+    return ' '.join(f'{i["admitted"]} {i["id"]}{" signed" if i.get("signed") else ""}' for i in judged(payload)[2])
 
 
 def reason_denial(payload, session):
@@ -302,8 +300,8 @@ def denied_questions(since):
     return found
 
 
-REASON_DENIALS = tuple('deny-' + code for code in ('unnamed', 'unadmitted', 'card-repeated', 'recommended', 'queue-order',
-                                                       'go-on', 'error'))
+REASON_DENIALS = tuple('deny-' + code for code in ('unnamed', 'unadmitted', 'unsigned', 'unlike', 'card-repeated', 'recommended',
+                                                       'queue-order', 'error'))
 
 
 def card_marker(item_id):
@@ -372,12 +370,17 @@ def repeated(payload, session):
             if done:
                 ask_gate_log(session, 'deny-answered', ASK_TOOL, ', '.join(i for i, _ in done))
                 return answered.deny_answered(done)
+            waiting = list(found.values())
+        else:
+            waiting = []
         mine = [(q, answered.norm_question(q)) for q in answered.ask_questions(tool_input)]
         path = payload.get('transcript_path')
         if not (isinstance(path, str) and os.path.isfile(path)):
             path = transcripts.session_files(session, payload.get('cwd'))[0]
         if mine and path:
             for stamp, question, answer in answered.answered_questions(path, time.time() - answered.ASK_GATE_DUP_HOURS * 3600):
+                if interruptions.is_later(answer) or any(interruptions.is_no_answer(one, answer) for one in waiting):
+                    continue
                 old = answered.norm_question(question)
                 if any(answered.similar_questions(new, old) for _, new in mine):
                     ask_gate_log(session, 'deny-duplicate', ASK_TOOL,

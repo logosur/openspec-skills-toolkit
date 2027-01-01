@@ -58,6 +58,29 @@ class Evidence:
         ends = (os.path.join(self.cwd or '', *parts[n:]) for n in range(1, len(parts)))
         return next((one for one in ends if os.path.isfile(one)), None)
 
+    def _looked(self, one):
+        """True for a path that is there, or a command (or address) that this conversation used: it is in the call of a tool
+        that is not the one that adds the question."""
+        path = os.path.join(self.cwd or '', os.path.expanduser(str(one).strip()))
+        if os.path.exists(path) or os.path.exists(re.sub(r':\d+(?:-\d+)?$', '', path)):
+            return True
+        said, deadline = interruptions.words(one), time.monotonic() + SCAN_S
+        if len(said) < 2:
+            return False
+        for file in self._files():
+            for line in human_turns.iter_lines_reverse(file):
+                if time.monotonic() > deadline:
+                    return False
+                if b'"tool_use"' not in line or b'ask-queue' in line:
+                    continue
+                try:
+                    calls = [i.get('input') for i in transcripts.content_items(json.loads(line)) if i.get('type') == 'tool_use']
+                except ValueError:
+                    continue
+                if any(interruptions.says(str(value), one) for given in calls if isinstance(given, dict) for value in given.values()):
+                    return True
+        return False
+
     def _words(self):
         return self._conversation()['words']
 

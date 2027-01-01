@@ -563,6 +563,7 @@ def _row_line(row):
             f"{cost.fmt_tokens(row['first_call']['tokens'])}{typical}, ≈ {cost.fmt_price(row['sum']['price'])}{pct}")
 
 
+PRINTED, PRINTED_KEEP = 'dialogs.json', 30
 NOTHING_LEFT = 'Ya no hay nada que decidir sobre las sesiones paradas de «{project}»: no le preguntes nada.'
 
 
@@ -655,6 +656,28 @@ def dialog(batch_id, now=None, cfg=None):
             'sessions': [{'session': r['session'], 'title': r.get('title'), 'model': r['model'], 'cache': r['cache'],
                           'tokens': r['first_call']['tokens'], 'price': r['sum']['price'], 'pct': r['pct']}
                          for r in rows]}
+
+
+def keep_printed(view):
+    """Remember the texts that were printed for a dialog: the control of questions lets these through, and no other about the
+    batch (supervision-hierarchy, I18). Returns the question of each group of «Elegir cuáles»."""
+    names = {s['session']: s['title'] or s['session'] for s in view['sessions']}
+    groups = [f"Grupo {n} de {len(view['groups'])}: ¿cuáles reanudo? " + '; '.join(names[t] for t in group)
+              for n, group in enumerate(view['groups'], 1)]
+    batch_ids = sorted(desk.held_by(desk.caller(), cost.now_of(None))) if view['batch'] == DESK else [view['batch']]
+    with ledger._lock():
+        kept = ledger._read_json(PRINTED, {})
+        kept = kept if isinstance(kept, dict) else {}
+        for batch_id in batch_ids:
+            kept[batch_id] = [*(kept.pop(batch_id, None) or []), view['text'], *groups][-PRINTED_KEEP:]
+        ledger._write_json(PRINTED, dict(list(kept.items())[-50:]))
+    return groups
+
+
+def printed(batch_id):
+    """The texts that were printed for the dialog of a batch."""
+    kept = ledger._read_json(PRINTED, {})
+    return list(kept.get(batch_id) or []) if isinstance(kept, dict) else []
 
 
 # ---------------------------------------------------------------- his answer

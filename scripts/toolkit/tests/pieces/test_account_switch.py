@@ -26,6 +26,7 @@ from contextlib import redirect_stdout
 from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces.test_ask_queue import sign_stored
 from scripts.toolkit.tests.pieces._no_units import no_units
 
 SCRIPT = os.environ.get('ACCOUNT_SWITCH_SCRIPT') or str(REPO_ROOT / 'global/scripts/account-switch')
@@ -1389,11 +1390,7 @@ class AccountSwitchTest(unittest.TestCase):
         item = self.ask('add', '--project', self.project(project), '--question', question, '--default', 'No',
                         '--why', 'w', '--blocks', 'b')
         if status != 'open':
-            path = self.queue_file(project)      # only an item with a reason may be marked as asked
-            with open(path) as fh:
-                rows = [json.loads(line) for line in fh]
-            with open(path, 'w') as fh:
-                fh.writelines(json.dumps({'admitted': 'datum', **row}) + '\n' for row in rows)
+            sign_stored(self.queue, 'datum')     # only an item with a reason and a signature may be marked as asked
             self.ask('asked', item, '--to', to)
         if status == 'answered':
             self.ask('answer', item, '--text', 'si')

@@ -118,7 +118,7 @@ def instructions(root, ids, session):
     return (f'Antes del AskUserQuestion, ejecuta `~/.claude/scripts/ask-queue asked {joined} --to {session}` para que '
             f'ninguna otra sesión las vuelva a preguntar. Pon `ask-queue:{csv}` en `metadata.source` del diálogo. '
             f'Justo después de su respuesta, ejecuta `~/.claude/scripts/ask-queue answer <id> --text "<respuesta>"` '
-            f'por cada una (así no se le repiten), y aplica lo que decida. Si responde que no le importa, regístralo '
+            f'por cada una (así no se le repiten), y aplica lo que decida. «Preguntarme más tarde» no es una respuesta: no la apuntes. Si responde que no le importa, regístralo '
             f'como respuesta con el valor por defecto. Si su mensaje es otra cosa urgente, atiéndelo primero y '
             f'deja las preguntas para después (siguen sin preguntar).')
 
@@ -135,8 +135,8 @@ def build_resume_context(root, items, session):
         lines.append(f'- [{item["id"]}] {item.get("question")} | Tanda: {batch}')
     lines.append('Antes de seguir con su petición, para cada tanda ejecuta `~/.claude/scripts/resume-approval show '
                  '<tanda> --dialog` (da el texto del diálogo, la tabla con tokens y porcentaje del límite, y las '
-                 'opciones) y preséntalo en un AskUserQuestion legible, siguiendo '
-                 f'`{RULE}`. Tras su respuesta sigue la comprobación de modelo que indique --dialog para las elegidas y ejecuta `~/.claude/scripts/resume-approval answer <tanda> '
+                 'opciones) y preséntalo en un AskUserQuestion con ese texto tal cual y, en `metadata.source`, '
+                 f'`ask-queue:<tanda>` (`{RULE}`). Tras su respuesta sigue la comprobación de modelo que indique --dialog para las elegidas y ejecuta `~/.claude/scripts/resume-approval answer <tanda> '
                  '--approve <id> ... --deny <id> ... [--sonnet <id> ...]` con lo que elija. '
                  'Para las nuevas sigue la salida de answer. El relevo queda pendiente hasta su aceptación.')
     return '\n'.join(lines)
@@ -167,8 +167,9 @@ def build_context(root, items, session, kind='own'):
     if kind == 'own':
         lines.append('Primero lanza en segundo plano, o termina, lo que pide en su mensaje: estas preguntas no lo paran. '
                      'La pregunta lleva una línea «Mientras tanto: …» que diga qué sigue en marcha.')
-    lines.append(f'{"Después" if kind == "own" else "Antes de seguir con su petición"}, preséntaselas en UN solo AskUserQuestion legible, siguiendo '
-                 f'`{RULE}` (cada pregunta se entiende sola, con párrafos cortos y sin códigos internos sin explicar). '
+    lines.append(f'{"Después" if kind == "own" else "Antes de seguir con su petición"}, preséntaselas en UN solo AskUserQuestion, cada una con su texto '
+                 f'tal cual, su línea «Mientras tanto: …» y la opción «Preguntarme más tarde» (`{RULE}`). Una que no se entienda sola se '
+                 'escribe antes de nuevo con `~/.claude/scripts/ask-queue reword <id> --question …`, y la firma otro agente. '
                  + instructions(root, ids, session))
     return '\n'.join(lines)
 
@@ -370,9 +371,11 @@ def decide(payload, queue, lock_module):
         return 'skip-supervised', ''
     root = queue.project_root(cwd)
     waiting = [i for i in queue.read_items(queue.queue_path(root)) if queue.is_unasked(i)]
-    items = [i for i in waiting if i.get('resume') or queue.is_admitted(i)]
+    items = [i for i in waiting if i.get('resume') or queue.is_shown(i)]
     decision, context = decide_admitted(items, payload, root, role, lock, queue, lock_module)
-    told = again_context([i for i in waiting if i not in items], session, queue, lock_module)
+    told = again_context([i for i in waiting if not (i.get('resume') or queue.is_admitted(i))], session, queue, lock_module)
+    sign = sign_context([i for i in waiting if queue.is_admitted(i) and i not in items], session, queue, lock_module)
+    told = '\n\n'.join(filter(None, (told, sign)))
     if told:
         decision, context = f'{decision}+again', '\n\n'.join(filter(None, (context, told)))
     return decision, context
@@ -389,6 +392,18 @@ def again_context(items, session, queue, lock_module):
     return (f'Registraste en la cola {len(ids)} pregunta(s) sin un motivo admitido: {", ".join(ids)}. No se le presentan. Decídelas '
             'con lo documentado o con un panel, anota la fuente y ciérralas con `~/.claude/scripts/ask-queue close <id>`. Si alguna '
             'es suya de verdad, regístrala otra vez con `ask-queue add --reason …` y su prueba.')
+
+
+def sign_context(items, session, queue, lock_module):
+    """What the session that queued items nobody has signed is told, once: without a signature he never sees them."""
+    mine = identify(session, lock_module)[0] if items else set()
+    ids, seen = [i['id'] for i in items if item_origin(i) & mine], f'{session}-sign'
+    if not ids or already_told(queue, seen, ids, forever=True):
+        return ''
+    remember(queue, seen, ids)
+    return (f'Registraste en la cola {len(ids)} pregunta(s) que nadie ha firmado: {", ".join(ids)}. Sin firma no se le presentan. Lanza un '
+            'subagente, que no sea quien las registró, para que lea cada una con `~/.claude/scripts/ask-queue sign <id>` y la firme o '
+            'te diga cómo decidirla.')
 
 
 def decide_admitted(items, payload, root, role, lock, queue, lock_module):

@@ -39,6 +39,10 @@ class CaseSetTest(QuestionBase):
                 found += ['--rule', self.rule, '--says', value['says']]
             elif name == 'votes':
                 found += [part for vote in value for part in ('--vote', vote)]
+            elif name == 'looked':
+                found += ['--looked', self.rule]
+            elif name == 'default_kind':
+                found += ['--default-kind', value]
             elif name != 'default':
                 found += ['--' + name, value]
         return found
@@ -103,6 +107,8 @@ class CaseSetTest(QuestionBase):
             self.assertEqual(done.returncode, 2, case['id'])
             self.assertIn('--' + case['first_missing'], done.stderr, case['id'])
         done = self.put(*self.flags(fields), question=case['text'], default=fields['default'])
+        if done.returncode == 0 and 'nobody signed it' in done.stderr and case['id'] not in cases.NOT_SIGNED:
+            self.assertEqual(self.sign(done.stdout.strip()).returncode, 0, case['id'])
         return done.stdout.strip() if done.returncode == 0 else None
 
     def test_every_case_through_the_command_and_the_hook(self):

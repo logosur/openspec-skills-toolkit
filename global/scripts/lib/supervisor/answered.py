@@ -76,11 +76,20 @@ def similar_questions(a, b):
 def same_matter(a, b):
     """False when two texts, however alike, name other figures (an amount, a number, a date), or each one names something that
     the other does not: another recipient, another target."""
-    from . import interruptions
     if sorted(re.findall(r'\d+', a)) != sorted(re.findall(r'\d+', b)):
         return False
-    a, b = interruptions.stems(a), interruptions.stems(b)
+    a, b = _stems(a), _stems(b)
     return not (a - b and b - a)
+
+
+COMMON = frozenset('el la los las un una unos unas de del al en y o que se su sus tu tus es son con por para lo le les me te mi si no a '
+                   'como cual cuales cuanto cuando donde quien ya esta este esto the a an of to in on and or is are it its this that '
+                   'for with by do does i you we be which what when where who how my your'.split())
+
+
+def _stems(text):
+    """The words of a text that name something, by their beginning."""
+    return {w[:5] for w in re.findall(r'\w+', util.fold_text(str(text))) if w not in COMMON}
 
 
 def _alike(a, b):
@@ -156,7 +165,7 @@ def deny_answered(done):
               f'El desarrollador ya las contestó o se cerraron, y preguntarlas otra vez le repite el trabajo. Quítalas '
               f'del diálogo y aplica lo que respondió; si no queda ninguna pregunta, no abras diálogo. Si su respuesta '
               f'pedía algo nuevo, registra esa decisión nueva con `~/.claude/scripts/ask-queue add --project "$PWD" '
-              f'--question … --default … --why … --blocks …` y pregunta solo esa, con sus ids en metadata.source.')
+              f'--question … --default … --default-kind … --why … --blocks …` y pregunta solo esa, con sus ids en metadata.source.')
     return json.dumps({'hookSpecificOutput': {'hookEventName': 'PreToolUse', 'permissionDecision': 'deny',
                                               'permissionDecisionReason': reason}})
 

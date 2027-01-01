@@ -9,7 +9,7 @@ import traceback
 
 from . import (
     accounting, actions, askdue, backlog, census, closable, cloud, human_turns, interrupted,
-    lint, lock as lock_mod, machine_queue, mission_watch, projects, providers, questions_wake,
+    lint, lock as lock_mod, machine_queue, mission_watch, projects, providers, order_rows, questions_wake,
     rc, recycle, reports, resume_admit, revival, subprojects, transcripts, settings, unshown, util, verdicts, wake_budget, wakes,
 )
 
@@ -704,7 +704,7 @@ def wait_events(args):
             polled['askdue'] = time.monotonic()
             try:
                 if not providers.pause_of(project.get('checkout')):
-                    out += askdue.askdue_events(project)
+                    out = order_rows.repeated_events(project) + askdue.sign_events(project) + out + askdue.askdue_events(project)
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
         if time.monotonic() - polled['unshown'] >= UNSHOWN_POLL_S:

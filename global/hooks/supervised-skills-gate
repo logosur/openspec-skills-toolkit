@@ -76,6 +76,16 @@ def ask(name, payload):
         return ''
 
 
+def note_signer(payload):
+    """Who adds or signs a question of the queue is known here and nowhere else (lib/supervisor/signing.py)."""
+    given = payload.get('tool_input')
+    if isinstance(given, dict) and 'ask-queue' in str(given.get('command')):
+        try:
+            load('signing').note(payload)
+        except Exception:
+            log_error()
+
+
 def only_reads(payload):
     """True for a call that changes nothing whoever makes it: a tool that reads, or a command made of plain reads."""
     tool, given = payload.get('tool_name'), payload.get('tool_input')
@@ -102,6 +112,8 @@ def main():
         return
     if not isinstance(payload, dict):
         return
+    if payload.get('tool_name') == 'Bash':
+        note_signer(payload)
     out = ask('child_skills', payload)
     if payload.get('hook_event_name') == 'UserPromptSubmit':
         out = joined(out, ask('work_gate', payload))       # an order counts also for a session that lacks a skill

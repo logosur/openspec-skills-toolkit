@@ -14,7 +14,7 @@ from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces import test_ask_queue, test_question_queue as queue, test_question_wrapper as wrapper
 
 TRIED = ('--tried', 'read the rules and the notes')
-DATUM = ('--reason', 'datum', *TRIED)
+DATUM = ('--reason', 'datum', *TRIED, '--looked', str(REPO_ROOT / 'README.md'))
 UNDETERMINED = ('--reason', 'undetermined', *TRIED, '--sources', 'the two documents disagree', *('--vote', 'undetermined') * 3)
 MEANWHILE = '\n\nMientras tanto: nada, porque todo lo demás ya está hecho.'
 
@@ -49,9 +49,12 @@ class RefuteBase(wrapper.WrapperBase):
         out = self.run_raw(self.event(wrapper.ASK, args, transcript_path=self.path))
         return self.reason(out) if out else ''
 
-    def reaches_him(self, question, *flags, **more):
-        """True when the question is admitted by the queue and its dialog opens: the two steps a session takes."""
+    def reaches_him(self, question, *flags, signed=False, **more):
+        """True when the question is admitted by the queue and its dialog opens: the two steps a session takes, and between them
+        the signature of another agent when `signed`."""
         done = self.put(*flags, question=question, **more)
+        if done.returncode == 0 and signed:
+            self.assertEqual(self.sign(done.stdout.strip()).returncode, 0)
         return done.returncode == 0 and self.dialog(done.stdout.strip(), question) == ''
 
     def store(self):
@@ -115,9 +118,10 @@ class NeededTest(RefuteBase):
         # with the repository as it is, without the double of `kinds` that test_question_reopened.py installs
         folder = self.mkdir('app/account/org')
         with open(os.path.join(folder, 'local_gone.json'), 'w') as fh:
-            json.dump({'sessionId': 'local_gone', 'cwd': self.project, 'isArchived': True, 'title': 'work'}, fh)
+            json.dump({'sessionId': 'local_gone', 'cliSessionId': 'cli-gone', 'cwd': self.project, 'isArchived': True, 'title': 'work'}, fh)
         self.env['SUPERVISOR_APP_SESSIONS_GLOB'] = os.path.join(self.tmp, 'app', '*', '*', 'local_*.json')
         os.makedirs(os.path.join(self.project, 'openspec'))
+        self.talk(self.typed('sigue', 300), session='cli-gone')       # it can be read, and he answered nothing there
         item_id = self.admitted('--order', 'publish it today')
         self.run_cli('asked', item_id, '--to', 'local_gone')
         self.assertEqual(self.due(), [item_id])
@@ -127,12 +131,13 @@ class NeededTest(RefuteBase):
                      'Pásame las tres versiones y te digo', 'Ese texto lo redacto yo'):
             with self.subTest(said=said):
                 self.says(self.typed(said, 5))
-                self.assertTrue(self.reaches_him(f'¿Cuál de los tres? {said}', '--reason', 'asked', *TRIED, '--words', said))
+                self.assertTrue(self.reaches_him(f'¿Cuál de los tres? {said}', '--reason', 'asked', *TRIED, '--words', said,
+                                                 '--default-kind', 'not-done', signed=True))
 
     def test_what_he_wrote_in_a_dialog_are_his_words(self):
         said = 'Los textos quiero elegirlos yo, pregúntame cada uno'
         self.says(*self.answered('¿Qué textos pongo?', said, 30))
-        self.assertTrue(self.reaches_him('¿Qué lema va en la portada?', '--reason', 'asked', *TRIED, '--words', said))
+        self.assertTrue(self.reaches_him('¿Qué lema va en la portada?', '--reason', 'asked', *TRIED, '--words', said, signed=True))
 
     def test_an_expense_that_mentions_a_queue_is_still_an_expense(self):
         for question in ('La versión está en la cola de revisión y el despliegue espera. ¿Autorizas 30 dólares por la revisión prioritaria?',
@@ -143,7 +148,8 @@ class NeededTest(RefuteBase):
     def test_a_default_that_does_nothing_is_no_confirmation(self):
         for default in ('Confirmar solo con su firma: mientras, no enviar nada', 'Está bien esperar: no publicar'):
             with self.subTest(default=default):
-                self.assertTrue(self.reaches_him(f'¿Qué fecha lleva el contrato? {default}', *DATUM, default=default))
+                self.assertTrue(self.reaches_him(f'¿Qué fecha lleva el contrato? {default}', *DATUM, '--default-kind', 'not-done',
+                                                 default=default, signed=True))
 
     def test_the_proof_outlives_the_worktree_it_was_read_in(self):
         folder = self.mkdir('worktree')
@@ -173,7 +179,7 @@ class NeedlessTest(RefuteBase):
     def test_a_batch_of_resumes_does_not_stand_for_other_questions(self):
         batch = 'q20270101000000-ffffff'
         self.batch(batch, ['local_a'])
-        item_id = self.put('--reason', 'cost', '--batch', batch, question='Wake them?', default='No').stdout.strip()
+        item_id = self.put('--reason', 'cost', '--batch', batch, question='Wake them?', default='Not done').stdout.strip()
         self.assertEqual(self.dialog(item_id, 'Wake them?'), '')
         self.assertTrue(self.dialog(item_id, 'Wake them?', '¿Qué color te gusta más?', '¿Sigo con la segunda parte?'))
 

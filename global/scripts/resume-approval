@@ -357,6 +357,7 @@ def cmd_show(args):
         print(view['text'])
         if not view['sessions']:
             return 0
+        groups = batches.keep_printed(view)
         print('')
         print('Opciones:')
         for choice in view['choices']:
@@ -369,11 +370,13 @@ def cmd_show(args):
             print(f"Instrucción interna. Solo tras su sí y solo para las elegidas sin relevo, confirma {view['required_model']} "
                   "con get_session. Si falta, usa set_session_model y verifica con get_session antes de answer. "
                   "Si no puedes cambiarlo, deja pendiente esa sesión y avisa. No envíes un mensaje de prueba.")
+        print('La pregunta del diálogo es el texto de arriba, tal cual, con su línea «Mientras tanto: …»: con otras palabras no se abre.')
         print('Para responder con `resume-approval answer` (identificadores internos: no se los enseñes tal cual al '
               'desarrollador). «Elegir cuáles» va en grupos de a cuatro, las más caras primero:')
         for n, group in enumerate(view['groups'], 1):
             names = {s['session']: s['title'] or s['session'] for s in view['sessions']}
             print(f"  grupo {n}: " + ', '.join(f"{names[t]} = {t}" for t in group))
+            print(f'    su pregunta: {groups[n - 1]}')
     else:
         print(view['text'])
     return 0

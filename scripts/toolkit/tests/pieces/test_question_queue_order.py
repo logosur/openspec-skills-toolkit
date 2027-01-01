@@ -31,20 +31,21 @@ ID = 'q20270101-aaaaaa'
 
 class OrderTest(unittest.TestCase):
     def lacks(self, question, **more):
-        return interruptions.missing({'default': 'No hacerlo', 'tried': TRIED, 'reason': 'datum', 'question': question, **more},
-                                     evidence({}))
+        return interruptions.missing({'default': 'No hacerlo', 'tried': TRIED, 'reason': 'datum', 'looked': ['rules.md'],
+                                      'question': question, **more}, evidence({}))
 
     def judged(self, text, reason='datum', item_text='One thing?'):
         event = {'tool_name': 'AskUserQuestion', 'tool_input': {'metadata': {'source': f'ask-queue:{ID}'},
                                                                 'questions': [{'question': text, 'options': []}]}}
-        return interruptions.judge(event, lambda ids: {ID: {'question': item_text, 'status': 'open', 'admitted': reason,
-                                                            'proved_ts': NOW}})
+        item = {'question': item_text, 'status': 'open', 'admitted': reason, 'proved_ts': NOW}
+        item['signed'] = {'seal': interruptions.seal(item)}
+        return interruptions.judge(event, lambda ids: {ID: item})
 
     def test_the_order_of_a_queue_is_no_question(self):
         for text in ORDER:
             self.assertEqual(self.lacks(text), ['queue-order'], text)
             self.assertEqual(self.judged(text)[0], 'queue-order', text)     # its item may say it in other words
-        self.assertIn('goes on', interruptions.explain(['queue-order'])[0])
+        self.assertIn('sigue con lo demás', interruptions.explain(['queue-order'])[0])
         self.assertEqual(interruptions.refusals(['queue-order']), ['queue-order'])
 
     def test_the_rest_passes(self):
@@ -54,7 +55,7 @@ class OrderTest(unittest.TestCase):
 
     def test_what_he_asked_to_choose_passes(self):
         self.assertEqual(self.lacks(ORDER[0], reason='asked', words='quiero elegir yo cada regla'), [])
-        self.assertIsNone(self.judged(ORDER[0], 'asked'))
+        self.assertIsNone(self.judged(ORDER[0], 'asked', ORDER[0]))
 
 
 class StoreTest(QuestionBase):

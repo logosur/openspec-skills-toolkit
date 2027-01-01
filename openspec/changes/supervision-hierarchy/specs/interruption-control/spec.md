@@ -307,7 +307,7 @@ Each question of a dialog SHALL be, without its line of what goes on meanwhile, 
 letter except for spaces and line breaks. How much two texts look alike SHALL decide nothing. To say it in plainer words
 the item is written again first, with `ask-queue reword <id>`, which passes the same controls; its former text is kept and
 its signature falls. The batch of resumes is named by its item, which a program writes: a dialog about it SHALL have that
-text. The denial SHALL give the text to show. An item added for the other half of an expense is another item.
+text, or one that `resume-approval` printed for that batch, with its figures of that moment. The denial SHALL give the text to show. An item added for the other half of an expense is another item.
 
 #### Scenario: The same item and another expense
 - **GIVEN** an item admitted to spend 12 dollars on one thing
@@ -386,8 +386,8 @@ kind SHALL NOT be admitted, and the refusal SHALL name the four. The exact names
 
 ### Requirement: I21 His answer is never lost
 An answer of his that arrives when the item was answered or closed SHALL replace the former one, and both SHALL be kept with
-their hours; the watcher SHALL say it once, and that the default has to be undone when it had been applied. A dialog SHALL
-offer the fixed option «Preguntarme más tarde»: choosing it, or dismissing the dialog, is no answer. What he writes in a dialog in his own
+their hours; the watcher SHALL say it once, and that the default has to be undone when it had been applied. What lists
+the questions that are due SHALL tell to offer the fixed option «Preguntarme más tarde» in the dialog: choosing it, or dismissing the dialog, is no answer. What he writes in a dialog in his own
 words SHALL count as his answer until another agent, who signs the item after reading them (I19), says that they are none.
 
 #### Scenario: He answers twice

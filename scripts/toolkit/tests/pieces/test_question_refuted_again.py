@@ -25,7 +25,12 @@ class NeededAgainTest(refuted.RefuteBase):
     def test_ask_me_later_is_not_his_answer(self):
         question = '¿Qué eslogan quieres en la cabecera?'
         self.says(*self.answered(question, 'no lo sé todavía, pregúntame luego', 300))
-        self.assertEqual(self.dialog(self.admitted(question=question), question), '')
+        item_id = self.admitted(question=question)
+        self.assertIn('pregúntame luego', self.dialog(item_id, question))      # nobody has read yet that it is no answer
+        self.assertNotEqual(self.sign(item_id, '--not-answer', 'words he never said').returncode, 0)
+        done = self.sign(item_id, '--not-answer', 'no lo sé todavía, pregúntame luego')
+        self.assertEqual(done.returncode, 0, done.stderr)
+        self.assertEqual(self.dialog(item_id, question), '')
 
     def test_he_asked_to_see_it_first_in_still_other_words(self):
         for said in ('no publiques nada hasta que yo lo vea', 'quiero revisarlo antes de subirlo', 'mándame una captura antes de subirla',
@@ -33,19 +38,24 @@ class NeededAgainTest(refuted.RefuteBase):
             with self.subTest(said):
                 self.says(self.typed(said, 3))
                 self.assertTrue(self.reaches_him(f'¿Publico la portada? ({said})', '--reason', 'asked', *refuted.TRIED,
-                                                 '--words', said, default='No hacerlo'))
+                                                 '--words', said, default='No hacerlo', signed=True))
 
     def test_other_defaults_that_do_nothing_are_no_confirmation(self):
         for default in ('Dejarlo como está, sin publicar', 'Mantenerlo así, sin gastar nada', 'Dejarlo como está: no se compra',
                         'Keep it as it is: nothing is bought'):
             with self.subTest(default):
-                done = self.put(*refuted.DATUM, question=f'¿Qué precio lleva? {default}', default=default)
+                done = self.put(*refuted.DATUM, '--default-kind', 'as-is-without-publishing',
+                                question=f'¿Qué precio lleva? {default}', default=default)
                 self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_a_question_written_in_plain_words_is_still_its_own(self):
         item_id = self.admitted(question='¿Qué teléfono va en la página?')
-        self.assertEqual(self.dialog(item_id, 'La web ya está terminada, pero falta el número al que llaman los clientes y solo lo '
-                                              'sabes tú.\n\n¿Cuál ponemos?'), '')
+        plain = 'La web ya está terminada, pero falta el número al que llaman los clientes y solo lo sabes tú.\n\n¿Cuál ponemos?'
+        self.assertIn('reword', self.dialog(item_id, plain))        # its text is the one of the item: that is written again first
+        self.assertEqual(self.run_cli('reword', item_id, '--question', plain).returncode, 0)
+        self.assertTrue(self.dialog(item_id, plain))                # and signed again
+        self.assertEqual(self.sign(item_id).returncode, 0)
+        self.assertEqual(self.dialog(item_id, plain), '')
 
 
 class NeedlessAgainTest(refuted.RefuteBase):
@@ -58,9 +68,16 @@ class NeedlessAgainTest(refuted.RefuteBase):
 
     def test_a_datum_has_no_recommended_answer(self):
         question, options = '¿Qué menú ponemos en la web?', [{'label': 'Lateral (Recomendado)'}, {'label': 'Superior'}]
-        done = self.put(*refuted.DATUM, '--option', 'Lateral (Recomendado)', '--option', 'Superior', question=question,
+        done = self.put(*refuted.DATUM, '--default-kind', 'provisional', '--option', 'Lateral (Recomendado)', '--option', 'Superior', question=question,
                         default='Lateral')
-        self.assertTrue(done.returncode or self.dialog(done.stdout.strip(), question, options=options))
+        item_id = done.stdout.strip()
+        self.assertTrue(done.returncode or self.dialog(item_id, question, options=options))
+        refusal = self.sign(item_id)                                # a signature that does not say why it is not enough
+        self.assertNotEqual(refusal.returncode, 0)
+        self.assertIn('decídelo', refusal.stderr)
+        self.assertTrue(self.dialog(item_id, question, options=options))
+        self.assertEqual(self.sign(item_id, '--not-enough', 'he changes the menu of his shop every season').returncode, 0)
+        self.assertEqual(self.dialog(item_id, question, options=options), '')
 
     def test_still_other_ways_to_say_do_not_ask(self):
         for said in ('no quiero que me preguntes por esto', 'deja de preguntarme cosas', 'no tienes que preguntarme nada',

@@ -17,7 +17,7 @@ from datetime import timezone
 
 from . import (
     backlog, census, cloud, deny, developer, guard_report,
-    hook as hook_mod, human_turns, language, lint, lock as lock_mod, projects,
+    hook as hook_mod, human_turns, interruptions, language, lint, lock as lock_mod, projects,
     providers, revival, runtime, session_roles, settings, transcripts,
     unattended, util, watch, watchdog,
 )
@@ -2751,7 +2751,17 @@ def cmd_self_test(args):
         with open(os.path.join(env['ASK_QUEUE_DIR'], 'selftest-gate.jsonl'), 'a') as fh:
             fh.write(json.dumps({'id': item_id, 'ts': hb_ago(0), 'project': '/selftest-gate', 'question': question, 'default': 'd',
                                  'why': 'w', 'blocks': 'nada', 'status': 'open', 'admitted': reason}) + '\n')
+        sign_all()
         return item_id
+
+    def sign_all():
+        """Sign every admitted item of the queue: one that nobody signed is not due and opens no dialog."""
+        for path in glob.glob(os.path.join(env['ASK_QUEUE_DIR'], '*.jsonl')):
+            with open(path) as fh:
+                rows = [json.loads(line) for line in fh if line.strip()]
+            with open(path, 'w') as fh:
+                fh.writelines(json.dumps({**row, 'signed': {'seal': interruptions.seal(row)}} if row.get('admitted') else row) + '\n'
+                              for row in rows)
     admitted_n = [0]
 
     def asked_input(tool, tool_input):
@@ -3036,8 +3046,10 @@ def cmd_self_test(args):
         return r.stdout.strip()
 
     def aq_item(question):
-        return aq('add', '--project', repo, '--question', question, '--default', 'd', '--why', 'w', '--blocks', 'b',
-                  '--reason', 'datum', '--tried', 'the notes and the site')
+        item_id = aq('add', '--project', repo, '--question', question, '--default', 'd', '--default-kind', 'not-done', '--why', 'w',
+                     '--blocks', 'b', '--reason', 'datum', '--tried', 'the notes and the site', '--looked', __file__)
+        sign_all()
+        return item_id
 
     def ask_in(question, ids=None, **extra):
         meta = {'source': 'ask-queue:' + ','.join(ids or [admitted_item(question=question)])} if ids != [] else {'source': 'supervisor'}
@@ -3461,7 +3473,8 @@ def cmd_self_test(args):
         check('ASKDUE: young items, or items that block nothing, are not due', r.returncode == 0 and 'ASKDUE' not in r.stderr)
         q_order = aq('add', '--project', ad_repo, '--question', '¿Qué cuenta uso?', '--default', 'Esperar', '--why', 'w',
                      '--blocks', 'la tarea ordenada', '--order', 'hazlo primero', '--reason', 'datum',
-                     '--tried', 'mirado en las notas y en el sitio')
+                     '--tried', 'mirado en las notas y en el sitio', '--looked', __file__, '--default-kind', 'not-done')
+        sign_all()
         r = run('beat', '--dir', ad_repo, '--session', 'local_ad')
         check('ASKDUE: an --order item -> beat tells the owner on stderr, stdout unchanged',
               r.returncode == 0 and r.stdout.strip().startswith('BEAT ') and f'ASKDUE 1 {q_order} ' in r.stderr

@@ -756,7 +756,7 @@ def admitted(payload):
         queue = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
         loader.exec_module(queue)
         items = queue.items_for_gate(ids)
-        return all(queue.is_admitted(items.get(i) or {}) and items[i].get('status') in ('open', 'asked') for i in ids)
+        return all(queue.is_shown(items.get(i) or {}) and items[i].get('status') in ('open', 'asked') for i in ids)
     except Exception:
         log_error('admitted')
         return False

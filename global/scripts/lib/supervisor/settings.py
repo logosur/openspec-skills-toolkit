@@ -46,6 +46,7 @@ DEFAULTS = {
     'apierr_max_wakes_per_run': 6,
     'apierr_window_h': 24,
     'presence_min': 20,
+    'sign_wait_min': 60,
     'dialog_presence_min': 0,
     'fresh_min': 3,
     'queued_reannounce_min': 120,
@@ -357,6 +358,8 @@ API_HOST = CONFIG['api_host']
 # presence: minutes of the developer's input that count as "here", and how fresh a message alone allows a question
 PRESENCE_MIN = CONFIG['presence_min']
 FRESH_MIN = CONFIG['fresh_min']
+# minutes a question may wait for the signature of the root before it is the first line of its watcher
+SIGN_WAIT_MIN = CONFIG['sign_wait_min']
 # minutes during which a dialog the developer answered here counts as their presence: 0 = off (the default), a number
 # of minutes, or `no-limit` (math.inf: it never expires). Any other value is off too, never a wider window.
 DIALOG_PRESENCE_MIN = _load_minutes('supervision', 'dialog_presence_min')
