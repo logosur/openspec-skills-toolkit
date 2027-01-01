@@ -388,6 +388,8 @@ def look(session, cwd, state, table, now, machine):
             live[name] = rec
     for task in tasks:
         rec = state['tasks'].get(task['id'])
+        if rec and rec['type'] == 'agent' and rec['start'] < task['start'] - 1:
+            goals.finished(goals.entry(table, rec['goal']), None, session, now, 'result')    # between two looks (R16f)
         if rec is None or rec.get('gone') or rec['type'] == 'agent' and rec['start'] < task['start'] - 1:
             rec = new_record(session, state, task, table, machine, now)
         rec.update(output=task['output'], command=task['command'], parent=task.get('parent', ''), path=task.get('path', ''),
@@ -547,6 +549,8 @@ def measure(task, now):
     elif task['type'] == 'agent':
         scan = stalls.scan(task['path'], now) or {'pending': [], 'calls': []}
         full = stalls.scan(task['path'], now, since=rec['start']) or scan
+        if (task.get('born') or rec['start']) < rec['start'] - 60:
+            bits.append(f'desde su último encargo; el ayudante existe desde hace {util.span(now - task["born"])}, que no cuenta')
         bits.append(f'{util.span(stalls.waited(full["calls"], rec["start"], now, ("wait",)))} en esperas')
         pending = next(iter(scan['pending']), None)
         bits.append(f'ahora «{stalls.head(pending["command"], 80) or pending["name"]}» desde hace '

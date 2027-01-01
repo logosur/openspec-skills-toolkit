@@ -119,7 +119,7 @@ def tree(task):
 def facts(session, task, view):
     rec, seen, loop = task['rec'], task['seen'], progress.stuck(task['seen'])
     return dict(name(session, rec), **tree(task), kind=kind_of(task, loop), measured=measured(rec, seen), advanced=seen.get('advanced') or 0,
-                top=max((c[0] for file in (seen.get('counts') or {}).values() for c in file.values()), default=0), news=len(seen.get('lines') or []), procs=len(task.get('pids') or ()),
+                top=max((c for file in (seen.get('counts') or {}).values() for c in file.values()), default=0), news=len(seen.get('lines') or []), procs=len(task.get('pids') or ()),
                 line=view['pool'] if view['queued'] and view['pool'] else session,
                 **{k: view[k] for k in ('mode', 'age', 'counted', 'limit', 'tries', 'queued', 'moving', 'aside')})
 

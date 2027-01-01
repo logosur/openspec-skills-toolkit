@@ -8,7 +8,7 @@ import re
 import time
 
 from .. import human_turns, stalls, transcripts, util, waits
-from . import goals, programs
+from . import goals, programs, progress
 
 TASK_FILE = re.compile(r'/tasks/([\w-]+)\.output$')
 TAIL_BYTES = 4 << 20
@@ -139,6 +139,36 @@ def helper_end(path, agent, now, noticed=False):
     return ('result' if text.strip() else 'failed'), at
 
 
+def given(mine, path):
+    """When the last order that a helper got after it had finished was given, in what its record gained since the last look,
+    or None. A message in the middle of a turn, one after a cut, or the notice of a command of its own is not one (R16f)."""
+    found = None
+    with open(path, 'rb') as fh:
+        fh.seek(mine.setdefault('read', 0))
+        for line in fh:
+            if not line.endswith(b'\n'):
+                break
+            mine['read'] += len(line)
+            if b'"tool_result"' in line:
+                continue
+            if b'"tool_use"' in line and b'"SubagentHandback"' not in line:
+                mine['done'] = False
+                continue
+            try:
+                record = json.loads(line)
+                said, whence = record.get('message') or {}, (record.get('origin') or {}).get('kind')
+            except (ValueError, AttributeError):
+                continue
+            if record.get('type') == 'assistant':
+                mine['done'] = not record.get('isApiErrorMessage') and (
+                    b'"SubagentHandback"' in line or said.get('stop_reason') in ('end_turn', 'stop_sequence'))
+            elif record.get('type') == 'user' and mine.get('done') and not record.get('isCompactSummary') \
+                    and whence != 'task-notification' and (whence or not record.get('isMeta')) \
+                    and not progress.text_of(said.get('content')).startswith('<task-notification'):
+                found, mine['done'] = util.parse_ts(record.get('timestamp')) or found, False
+    return found
+
+
 def helpers(session, cwd, now, known, alive_since, notices):
     """(tasks, {id: (how it ended, when)}, path of the transcript of the session). `known` is the table of the helpers
     seen before: a record that is lost leaves a task and not a hole."""
@@ -153,7 +183,7 @@ def helpers(session, cwd, now, known, alive_since, notices):
                 start = first_record(path)[0]
                 if start is None or written < alive_since:
                     continue                    # it was over before this process of its session began
-                mine = known[path] = {'start': start, 'id': agent, 'title': util.clip(stalls.meta_of(path)[0].get('description'), 50),
+                mine = known[path] = {'start': start, 'born': start, 'id': agent, 'title': util.clip(stalls.meta_of(path)[0].get('description'), 50),
                                       'order': goals.alike(first_record(path)[1])}
             mine['written'] = written
             how = helper_end(path, agent, now, agent in notices)
@@ -171,10 +201,14 @@ def helpers(session, cwd, now, known, alive_since, notices):
             mine['over'] = how[1]
             ended[agent] = how
             continue
-        if mine.pop('over', None):
-            mine['start'] = mine['written']             # it was woken again after it answered
+        since = None
+        with contextlib.suppress(OSError):
+            since = given(mine, path)
+        if mine.pop('over', None) or since:
+            mine['start'] = since or mine['written']    # it was woken again after it answered
         found.append({'id': agent, 'type': 'agent', 'title': mine['title'], 'cwd': cwd, 'command': '', 'start': mine['start'],
-                      'commands': [], 'path': path, 'output': '', 'parent': '', 'broken': broken, 'order': mine['order']})
+                      'commands': [], 'path': path, 'output': '', 'parent': '', 'broken': broken, 'order': mine['order'],
+                      'born': mine.get('born')})
     return found, ended, main
 
 
