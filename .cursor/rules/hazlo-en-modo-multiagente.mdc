@@ -50,8 +50,12 @@ Cumplir la tarea sin intervención manual entre iteraciones, salvo bloqueo real.
 ## Condiciones de parada permitidas
 
 - Todo está implementado y verificado.
-- Falta una credencial, acceso humano, decisión de producto, o autorización explícita para commit, push, merge o rebase.
+- Lo único que queda depende de una credencial, un acceso humano o una autorización que nadie ha escrito: está apuntado
+  (`ask-queue add`, con «No hacerlo» por defecto), no hecho, y todo lo demás está terminado.
 - El usuario interrumpe o cambia la tarea.
+
+Una duda de producto o técnica no es una condición de parada: se decide con lo escrito, con la opción que se recomendaría o con
+`panel-de-decision`, se aplica y se apunta (`ask-queue decide`).
 
 ## OpenSpec
 

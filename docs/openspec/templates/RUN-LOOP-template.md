@@ -55,12 +55,12 @@ Notes worth logging: `gate mismatch (report N / file M)`, `no progress — same 
 | Item | Value |
 |------|-------|
 | Published | `<branch>` @ `<commit>` — `<subject>` (or `skipped` / `blocked (on production branch)`) |
-| Decision | `deployed` \| `not deployed — <supervised \| excluded \| no standing order \| --no-deploy \| no deploy command>` |
+| Decision | `deployed` \| `not deployed — <another session carries the mission \| excluded \| no standing order \| --no-deploy \| no deploy command>` |
 | Deploy command | `<the project command run, if deployed>` |
 | Safeguards | `<backup / dry run / lock on a shared host, as the runbook requires>` |
 | Verified from outside | `<URL, HTTP code or function touched>` (or `reverted to <commit>`) |
 
-P8 opens no dialog: the developer's standing order is the approval. A supervised session, an excluded project, a project no standing order covers or `--no-deploy` ends at `READY TO DEPLOY`.
+P8 opens no dialog: the developer's standing order is the approval. In a supervised project, whoever carries the mission of the change deploys it. Another session's change, an excluded project, a project no standing order covers or `--no-deploy` ends at `READY TO DEPLOY`.
 
 ## Residual (production)
 

@@ -15,7 +15,7 @@ You are running **finaliza-spec**. Invoking this command is the developer's **ex
 
 Parse the slug as the **first token after** `finaliza-spec` (optional leading `/`), separated by **whitespace only** — no colon required. Example: `/finaliza-spec add-property-management-and-scoping`.
 
-If missing, infer it from the conversation context (the change just worked on). If still ambiguous, run `openspec list --json` and let the developer pick an **active** change with the AskUserQuestion tool — do **not** guess.
+If missing, infer it from the conversation context (the change just worked on). If the conversation does not settle it, run `openspec list --json` and take the active change whose files are the pending work of this window (`git status`); if none or several match, the one modified most recently. Say which one and why. The completion gate below protects a wrong pick: an incomplete change is refused.
 
 ## 2. Completion gate — refuse if the change is not complete
 
@@ -47,7 +47,7 @@ Only when the gate passes (**all artifacts complete and every task `- [x]`**) co
    git status -sb
    git diff --stat
    ```
-2. Confirm the current branch is **not** `main` (production). If it is `main`, stop and ask the developer how to proceed — do not commit to `main`.
+2. Confirm the current branch is **not** `main` (production). If it is `main`, create the working branch and switch to it, without asking: `git switch -c <prefix>/<slug>`, with the branch prefix the project documents, or `feature/`. The pending changes go with you. If that branch already exists and is not this work, add a suffix. Never commit to `main`.
 3. Stage **all** pending changes (tracked, untracked, deletions):
    ```bash
    git add -A

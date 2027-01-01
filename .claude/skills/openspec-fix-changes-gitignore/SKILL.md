@@ -12,7 +12,7 @@ Decide **version** vs **ignore** by reading content:
 1. Changes under `openspec/changes/<slug>/`
 2. E2E specs under your project's test tree when they are **ticket-scoped fix evidence**, not canonical product regression.
 
-When in doubt → ask the developer. Do not assume from slug alone (`fix-*`, `mejora-*`, `add-*`).
+The project's own rule decides first. When in doubt → **version it**: a versioned artefact can be ignored later, an ignored one can be lost. Say so in the report. Do not assume from slug alone (`fix-*`, `mejora-*`, `add-*`).
 
 ## OpenSpec — read first
 
@@ -48,7 +48,7 @@ New capability, stable API/flow, canonical E2E regression for CI.
 
 ## Agent obligation
 
-Before `git add` under classified paths: read content, update `.gitignore` for fix-only artefacts, ask when mixed fix+feature.
+Before `git add` under classified paths: read content, update `.gitignore` for fix-only artefacts, and version a mixed fix+feature one.
 
 ## Example table
 

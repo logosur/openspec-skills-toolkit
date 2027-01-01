@@ -10,9 +10,9 @@ description: "Comprueba qué queda para cerrar la sesión. Use on /cierra-sesion
 Responde a una sola pregunta: **¿puede el desarrollador cerrar esta sesión, o queda algo por hacer?**
 La respuesta se lee en cinco líneas. Todo lo que no sea "qué falta" sobra.
 
-Este skill **no ejecuta trabajo pendiente**: lo detecta y lo nombra. Arreglarlo es otra orden. La única
-acción que puede ejecutar es la que el desarrollador elija en el diálogo de la Fase 2b (p. ej. commitear
-los cambios de esta sesión), porque esa elección **es** la orden explícita.
+El veredicto va primero. Lo que falta de lo ya pedido en la sesión se termina después, sin preguntar si se sigue: ya está
+ordenado. Este skill no autoriza nada nuevo: un commit, un push o un archivado necesitan la misma autorización de siempre
+(Fase 2b).
 
 **Excepción: la nota del vault.** La regla global obliga a anotar en la bóveda de notas el trabajo
 sustantivo (feature, decisión de arquitectura, bug no trivial, incidente) sin pedir permiso. Si falta, el
@@ -37,13 +37,12 @@ Con `publish-own-work`, el proyecto ha establecido que cada sesión registra su 
 sin preguntar, y el skill lo trata como «conviene»: lo cierra registrándolo y lo dice. La línea decide solo
 **si se pregunta**, nunca el **cómo**: el flujo (rama, push, condiciones) lo describe el fichero que la lleva,
 y el skill sigue lo que ahí está escrito; si ese fichero no describe ningún flujo, el skill no improvisa uno y
-vuelve al diálogo de tres opciones. Y la autorización tiene techo: cubre **commit y push de la rama en la que
+aplica la Fase 2b. Y la autorización tiene techo: cubre **commit y push de la rama en la que
 trabaja la sesión**, y nunca un merge a la rama principal o de producción ni un despliegue, aunque la regla
 del proyecto pida más a la sesión en otros momentos; eso queda fuera del cierre y se nombra como siguiente
 paso.
 
-Sin la línea, la política es `ask`: se pregunta con el diálogo de la Fase 2b, que es la forma en que las
-reglas globales («nunca commitear por iniciativa propia») se convierten en una orden concreta. Nada más cambia
+Sin la línea, la política es `ask`: se busca otra autorización escrita y, si no la hay, se aplica la Fase 2b. Nada más cambia
 entre las dos políticas: la separación de ficheros por sesión, el veto a `git add -A`, la nota del vault y la
 forma del veredicto son iguales.
 
@@ -87,7 +86,7 @@ dumps, informes de otra tanda), así que el listado por rutas y el veto al `add 
 Del `git status` hay que separar **dos conjuntos**: los ficheros que ha tocado
 **esta sesión** (se saben por el hilo: cada edición, cada script generado) y el resto (otras sesiones
 sobre el mismo árbol, artefactos regenerados por crons, carpetas de dependencias generadas, informes). Solo el
-primer conjunto es decisión del desarrollador en esta sesión; el segundo no se toca ni se commitea.
+primer conjunto se registra; el segundo no se toca ni se commitea.
 
 Además, revisar **el hilo de esta conversación** (no todo el repo) buscando:
 
@@ -97,7 +96,7 @@ Además, revisar **el hilo de esta conversación** (no todo el repo) buscando:
 | Rojo conocido | Tests, lint o build que fallaron y no se volvieron a ejecutar en verde |
 | Verificación que falta | Se cambió código con UI observable y no se verificó en navegador |
 | Entregable anunciado | Informe, captura, PDF o artefacto prometido y no producido ni abierto |
-| Pregunta abierta | Decisión que se le trasladó al desarrollador y sigue sin respuesta |
+| Pregunta abierta | Se le preguntó algo y sigue sin respuesta: se aplica la opción por defecto (Fase 2) |
 | Proceso vivo | Servidor de desarrollo, watcher, tarea en segundo plano o worktree levantado en la sesión |
 | Código temporal | Depuración, `dd()`, logs o mocks introducidos para avanzar y no retirados |
 | Conocimiento sin anotar | Trabajo sustantivo (feature, decisión de arquitectura, bug no trivial) no anotado en el vault |
@@ -106,62 +105,48 @@ Si una señal no se puede comprobar (comando ausente, repo sin upstream), **no s
 
 ---
 
-## Fase 2 — Clasificar
+## Fase 2 — Clasificar por lo que hay en el disco
 
-| Clase | Criterio | Va en la respuesta |
-|-------|----------|--------------------|
-| **Bloquea** | Trabajo pedido sin terminar, rojo sin resolver, entregable prometido y ausente, pregunta abierta que frena el trabajo | Sí, como viñeta |
-| **Conviene** | Proceso levantado, código temporal, verificación no repetida (la nota del vault no está aquí: se escribe, ver arriba). Bajo `publish-own-work`: trabajo propio **verificado** sin subir — se registra en la rama de la sesión según el flujo que describe la regla del proyecto | Sí, como viñeta, marcado como opcional; bajo `publish-own-work` se registra y se dice el hash |
-| **Decide el desarrollador** | Bajo `ask`: cambios de **esta sesión** sin commitear (o commiteados y sin push) cuando nunca se pidió subirlos. Bajo cualquier política: trabajo propio **sin verificar**, trabajo empezado a medias, petición que quedó en el aire | **Diálogo de la Fase 2b antes del veredicto**, nunca «por si quieres subirlos» |
-| **Informativo** | Cambios sin commitear de **otras sesiones** o preexistentes en el árbol compartido; stashes antiguos | Una línea informativa, o nada |
+Cada cosa se clasifica por lo que se comprueba (git, `tasks.md`, la última ejecución, el hilo), no por lo que se recuerda ni
+preguntándole.
+
+| Clase | Criterio | Qué se hace |
+|-------|----------|-------------|
+| **Falta** | Trabajo pedido sin terminar, rojo del propio cambio sin resolver, entregable prometido y ausente, verificación no repetida tras el último cambio | Viñeta en el veredicto, y se termina a continuación, en este mismo turno, sin preguntar si se sigue |
+| **Limpieza** | Proceso levantado por la sesión, código temporal | Se cierra o se retira, y se dice en una línea |
+| **Registrar** | Trabajo propio **verificado** sin commitear o sin subir, con una regla escrita que lo autoriza (`publish-own-work`, el flujo del proyecto o una regla global del desarrollador) | Se registra como dice esa regla y se da el hash |
+| **Sin autorización** | Lo mismo, sin ninguna regla ni orden que lo autorice | Fase 2b |
+| **De otro** | Lo que depende de un tercero, o una entrada ya apuntada en la cola de preguntas | Una línea: qué y de quién depende |
+| **Informativo** | Cambios de **otras sesiones** o preexistentes en el árbol compartido; stashes antiguos; un rojo que también falla sin el cambio | Una línea, o nada |
 | **Ruido** | Todo lo ya hecho, logs, rutas, detalles de implementación | No aparece |
 
-Regla dura de las reglas globales: **no commitear ni pushear** por iniciativa propia. Los cambios de la
-sesión sin subir no son un bloqueo, pero tampoco se despachan con «por si quieres subirlos antes de
-salir»: si el desarrollador tiene que decidir, se le pregunta con opciones (Fase 2b). Su respuesta en
-el diálogo es la orden explícita para **ese** cambio, y solo para él. Bajo `publish-own-work` la orden ya
-la dio el proyecto en su regla versionada, pero solo para lo **verificado** y solo hasta la rama de la sesión:
-lo que no se ha comprobado se pregunta igual, y un merge a la principal o un deploy nunca salen de aquí.
+Lo que parecía una duda se resuelve aquí:
+
+- **Una petición que quedó a medias** sigue en pie mientras él no la haya retirado en el hilo: falta.
+- **Una petición con dos lecturas**: se toma la más probable, se dice cuál en una línea y se comprueba contra ella.
+- **Un trabajo propio sin verificar** se verifica. Si no se puede aquí, se dice por qué, y no se registra como terminado.
+- **Una pregunta que se le hizo y no contestó** no frena el cierre: se aplica la opción por defecto, se anota
+  (`ask-queue decide`, si está instalado) y se sigue.
 
 ---
 
-## Fase 2b — Dudas: abrir diálogo, no adivinar
+## Fase 2b — Lo único que se pregunta
 
-Si después de clasificar queda algo **que solo el desarrollador sabe**, se abre un diálogo de preguntas
-(`AskUserQuestion` en Claude Code, AskQuestion en Cursor) **antes** del veredicto.
+El commit o el push del trabajo propio cuando **ninguna** regla escrita ni orden los autoriza. Nada más. Antes se busca esa
+autorización en `CLAUDE.md`, las reglas del proyecto y las reglas globales del desarrollador.
 
-| Duda típica | Por qué no se resuelve sola |
-|-------------|------------------------------|
-| Una petición del hilo quedó a medias | Solo él sabe si sigue en pie o la descartó |
-| Hay trabajo empezado sin terminar | Solo él decide si se acaba ahora o se deja para la próxima sesión |
-| Hay cambios de esta sesión sin commitear (política `ask`) | Subirlos o no es decisión suya; el agente no commitea por su cuenta ni lo deja caer en una frase |
-| Lo pedido admite dos lecturas | De la lectura depende que el trabajo esté completo o no |
-| Un rojo parece ajeno al cambio | Solo él sabe si le vale cerrar con ese rojo preexistente |
+- **Si él acaba de pedir el cierre en esta sesión**, se abre un solo diálogo (`AskUserQuestion` en Claude Code, AskQuestion en
+  Cursor), con los ficheros de la sesión agrupados, la rama y estas opciones, cada una con lo que pasa después:
+  1. **Guardar y subir**: `git add` solo de esos ficheros, un commit en inglés y `git push` de la rama actual. No despliega.
+  2. **Guardar sin subir**: lo mismo, sin push; queda en esta máquina.
+  3. **Dejarlos como están**: no se toca nada.
+  Con la cola instalada, antes se apunta (`ask-queue add --reason authorization`) y el diálogo la nombra. Su respuesta es la
+  orden, para esos ficheros y ese momento.
+- **Si él no está, o no contesta**, no se hace: queda apuntado con «No hacerlo» por defecto, los ficheros siguen en el disco y el
+  veredicto lo dice en una línea.
 
-### La pregunta de los cambios sin commitear
-
-Solo bajo la política `ask`; bajo `publish-own-work` lo verificado no se pregunta, se registra. Es la más frecuente
-y tiene forma fija. Se enumeran en la propia pregunta los ficheros de la sesión
-(agrupados: «Makefile, el guard de Xdebug y sus espejos, dos reglas del proyecto») y la rama, y se
-ofrecen estas opciones, explicadas:
-
-1. **Commitear ahora, sin push**: se hace `git add` solo de esos ficheros (nunca `git add -A` ni `git add .`
-   en un árbol compartido) y un commit en inglés en la rama actual; queda local.
-2. **Commitear y hacer push**: lo anterior más `git push` de la rama actual a su upstream. Push ≠ deploy:
-   no dispara cascada ni FTP.
-3. **Dejarlos sin commitear**: no se toca nada; el veredicto lo dice en una línea.
-
-Elegir 1 o 2 **es** la orden explícita de commit/push que exigen las reglas globales, limitada a esos
-ficheros y a ese momento. Si hay ficheros de otras sesiones mezclados, se dice en la pregunta que se
-quedan fuera. Si la rama es `main` o `develop`, se avisa en la propia opción (el flujo del proyecto
-suele pedir rama de feature) y se deja elegir igual.
-
-Reglas del diálogo:
-
-- **Pregunta y opciones en lenguaje natural**, bien explicadas: qué significa elegir cada opción, qué consecuencia tiene y qué pasa justo después. Nada telegráfico. Esto es la excepción explícita a la brevedad: aquí importa que se entienda, no ahorrar palabras.
-- **Una sola tanda.** Como mucho las dudas reales (2–3), en un único diálogo. Nada de preguntar, responder, volver a preguntar.
-- **Nunca preguntar lo comprobable**: ejecutar los tests, mirar `git status`, leer `tasks.md` o releer el hilo es trabajo del agente, no del desarrollador.
-- Con la respuesta en la mano, se ejecuta lo elegido (si toca), se comprueba (`git status -sb`, hash del commit) y se da el veredicto de la Fase 3 incorporándola. Si el desarrollador no contesta, el veredicto sale igual y la duda aparece como viñeta: «no sé si X sigue en pie».
+La pregunta va en lenguaje natural, sin dar nada por sabido. Si hay ficheros de otras sesiones mezclados, se dice que quedan
+fuera. Si la rama es la principal, los cambios pasan antes a una rama de trabajo.
 
 ---
 
@@ -176,7 +161,7 @@ Estructura fija:
 - <pendiente 2>
 …
 
-<acción concreta para cerrar>
+<qué hace la sesión ahora, o de quién depende>
 ```
 
 Reglas de redacción:
@@ -196,7 +181,7 @@ No: quedan dos cosas.
 - La pantalla de alta de socio no se ha probado en el navegador desde el último cambio.
 - Prometí el informe de QA en HTML y no está generado.
 
-Dime «termínalo» y hago ambas; si prefieres cerrar ya, ninguna se pierde: el código está en la rama.
+Las hago ahora y te digo cuándo puedes cerrar. Si cierras antes no se pierde nada: el código está en la rama.
 ```
 
 ### Ejemplo — cierre limpio (tras el diálogo de la Fase 2b)
@@ -207,12 +192,12 @@ Sí, puedes cerrar. Todo lo que pediste está hecho y verificado.
 Los cambios de esta sesión están commiteados en `feature/xdebug-guard` (a1b2c3d), sin push, como has elegido.
 ```
 
-O, si eligió dejarlos:
+O, si no contestó y nada lo autoriza:
 
 ```text
 Sí, puedes cerrar. Todo lo que pediste está hecho y verificado.
 
-Los cambios de esta sesión quedan sin commitear en la rama actual, como has pedido.
+Los cambios de esta sesión siguen sin guardar en git, en la rama actual: nadie lo ha autorizado y queda apuntado.
 ```
 
 Y bajo `publish-own-work`, sin diálogo:
@@ -239,13 +224,13 @@ Con `/cierra-sesion detalle`, debajo del veredicto añadir **una línea por pend
 1. Dar veredicto sin haber ejecutado las comprobaciones de la Fase 1.
 2. Inventar pendientes plausibles («quizá falten tests») sin señal que lo respalde.
 3. Declarar «todo cerrado» cuando algo no se ha vuelto a verificar tras el último cambio.
-4. Resolver los pendientes, commitear o pushear sin que el desarrollador lo pida (elegirlo en el diálogo cuenta como pedirlo; solo para esos ficheros).
-5. Dar veredicto con una duda real sin resolver, en vez de abrir el diálogo de la Fase 2b. Incluye despachar los cambios de la sesión con «por si quieres subirlos».
-6. Abrir diálogo para algo comprobable por el agente, o encadenar varias tandas de preguntas.
+4. Commitear o pushear sin una autorización: una regla escrita, su orden o su elección en el diálogo, y solo para esos ficheros.
+5. Devolverle trabajo ya pedido («dime y lo hago», «¿sigo?») o despachar los cambios de la sesión con «por si quieres subirlos».
+6. Abrir diálogo para algo que no sea lo de la Fase 2b.
 7. Responder con tablas, logs, rutas largas o un resumen de la sesión.
 8. Superar las 10 líneas sin el argumento `detalle`.
 9. `git add -A` / `git add .` en el árbol compartido: solo los ficheros de esta sesión, uno a uno.
 10. Tratar un proyecto como `publish-own-work` sin la línea literal en un fichero versionado y en `HEAD`: deducirlo de la prosa, de la costumbre o de una edición sin commitear no cuenta.
-11. Bajo `publish-own-work`, registrar trabajo propio que no se ha verificado: eso sigue siendo una pregunta.
+11. Registrar como terminado trabajo propio que no se ha verificado: se verifica antes.
 12. Escribir, añadir o editar la línea `session-close:` en cualquier fichero: la autorización la concede el desarrollador, nunca el agente.
 13. Bajo `publish-own-work`, hacer merge a la rama principal o de producción, o desplegar: el cierre llega hasta el push de la rama de la sesión y ahí para.

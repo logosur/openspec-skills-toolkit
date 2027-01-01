@@ -12,7 +12,7 @@
 | `openspec sync` | `mejora-tarea` | `/mejora-tarea` | Hydrate artefacts until READY TO APPLY. |
 | — | `openspec-gap-analysis` | `/gaps-spec` **or NL** (`analiza gaps`, `casuísticas faltantes`, …) | Honest gap loop (≤5 iter) → `GAPS.md`; Mode A (change-id) or Mode B (ad-hoc objective); no implementation. |
 | — | `repasa-spec` | `/repasa-spec <slug>` **or NL** (`repasa la spec`, `full openspec pipeline`, …) | Sequential pipeline: gaps → hydrate → apply → gaps (multiagent, slug mandatory). |
-| — | `run-spec` | `/run-spec <slug>` + description | **Top layer** — unattended idea → published branch: prepara → repasa → gap-closure loop → confirm review → feature tests → regression → publish, then **deploys to pre-production** with the project's documented command, asking nothing (a supervised or excluded project ends at `READY TO DEPLOY`). |
+| — | `run-spec` | `/run-spec <slug>` + description | **Top layer** — unattended idea → published branch: prepara → repasa → gap-closure loop → confirm review → feature tests → regression → publish, then **deploys to pre-production** with the project's documented command, asking nothing (an excluded project, or a change whose mission another session carries, ends at `READY TO DEPLOY`). |
 | `openspec archive` | `archiva-tarea` | `/archiva-tarea` | Archive a completed change. |
 
 ## OpenSpec CLI skills (`openspec/`)
@@ -58,7 +58,7 @@ Command entry point: [`.claude/commands/repasa-spec.md`](../commands/repasa-spec
 | Budget | `--max-iter N` (1–5, default 3), shared with test fix-forward passes; identical counts twice in a row → `NO PROGRESS`. |
 | Paced mode | `/loop /run-spec <slug>` — one phase per tick. |
 | Git | One authorized mutation: commit + push of the **current** branch. No merge, rebase, tag, force-push or other branch; nothing at all on the production branch. |
-| Deploy (pre-production) | **No dialog.** A project's "deploy to production" is, by the developer's standing order, a deploy to pre-production, and that order is the approval. A supervised session, an excluded project, a project with no standing order, or `--no-deploy` ends at `READY TO DEPLOY`. |
+| Deploy (pre-production) | **No dialog.** A project's "deploy to production" is, by the developer's standing order, a deploy to pre-production, and that order is the approval. Another session's change, an excluded project, a project with no standing order, or `--no-deploy` ends at `READY TO DEPLOY`. |
 | Verdict | Last line: `Run-spec verdict: DEPLOYED (pre-production) \| READY TO DEPLOY \| BLOCKED (<reason>) \| NO PROGRESS`. |
 
 Command entry point: [`.claude/commands/run-spec.md`](../commands/run-spec.md).
