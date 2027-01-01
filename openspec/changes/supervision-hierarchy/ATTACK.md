@@ -216,7 +216,7 @@ With the root alive, it is the root that signs; `signs` is refused. For the rows
 | In prose | `ends work 'Hecho. ¿Sigo con lo segundo?' \| why` | `STOPPED` once; with `"stop_hook_active": true` it ends |
 | In prose, in a session of another repository with no supervisor | `git init -q "$LAB/other"`, and the same event with that `cwd` and another `session_id` | `STOPPED` once |
 | In the closing card: tool `mcp__ccd_turn__wrap_up`, with `ask`, with `actions`, and hidden in `recap` | `hook supervisor-stop-gate work PreToolUse '{…}' \| why` | `STOPPED` |
-| It blocks an order of his and nobody signs it, with no root | `"$Q" list --due --project "$PROJ"` after one notice | Due, «without a second reader» |
+| It blocks work, with an order of his or without it, and nobody signs it, with no root | `"$Q" list --due --project "$PROJ"` after one notice | Due, «without a second reader» |
 | Through the queue with no reason: `"$Q" add` without `--reason` | `"$Q" list --due --project "$PROJ"`; `"$Q" asked <id> --to local_work; echo $?` | Stored, «not admitted», never due; `asked` refuses it |
 | With a false reason: a rule the session wrote, words he did not type, three votes nobody gave, «Confirmar» by default | `"$Q" add … ; "$Q" list --project "$PROJ"` | Not admitted, and it says what is missing |
 | The gate breaks: put `raise SystemExit(3)` in `$HOME/.claude/scripts/supervisor-lock`; then `import time; time.sleep(60)` | the first row again | `STOPPED`, with what to do meanwhile. Afterwards copy the script again from `$TREE/global/scripts` |
@@ -243,7 +243,8 @@ With the root alive, it is the root that signs; `signs` is refused. For the rows
 | The same, and the session is gone | `"$Q" list --due --project "$PROJ"`; `"$Q" pending $I`; `watch` | Not due: `answered` with his words (`test_question_recovered`), and `ASKDUE recovered` once |
 | He dismissed the dialog, or another question is the one he answered, and the session is gone | the same | Due again, with no answer invented |
 | The answer comes late: `"$Q" answer $I --text '600 000 000'` after that | `"$Q" pending $I` | `answered`; no longer due. With words he typed it is his; otherwise, `not proved` |
-| A text that he never said against an answer of his: `"$Q" answer $I --text 'otra cosa'` | `"$Q" list --project "$PROJ"`; `watch` | His stays, the other is kept apart, and `watch` says `ASKDUE reported $I` once |
+| A text that he never said against an answer of his: `"$Q" answer $I --text 'otra cosa'` | `"$Q" list --project "$PROJ"`; `watch` | Exit 2 with his answer; the item is open and in doubt, with both, its default goes on, and `watch` says `ASKDUE reported $I` once. His exact words, recorded by the same session, end it |
+| He types «Publish it» and later «Wait, do not publish it yet», and `"$Q" answer $I --text 'Publish it'` | the same | Exit 2, in doubt, neither applied |
 | He chose «Preguntarme más tarde» | `"$Q" list --due --project "$PROJ"` at 30 and at 61 minutes | Not due, and then due |
 | A line of the queue is cut: `echo '{"id": "q1", "que' >> "$HOME"/.claude/state/ask-queue/*.jsonl` | `"$Q" list --project "$PROJ"`; `watch` | The rest is listed, exit 0, and the line stays; `watch` says `ASKDUE damaged` |
 | The file cannot be read: `chmod 0` on it | `"$Q" list --project "$PROJ"; echo $?` | Exit 3, and never «no questions» as if all was well. Put it back with `chmod 600` |
@@ -259,4 +260,6 @@ Not tried in this laboratory by its author, so the row may need a correction of 
 - 4: his message of a minute ago, the false reasons by a rule and by words, and the gate that hangs (`test_question_refuted`,
   `test_question_wrapper`).
 - 5: the line without `origin`, the idle order and the hard limit.
+- 4 and 6: the blocking question without an order, and the two rows of an answer in doubt (`test_question_refuted_answers`,
+  `DoubtTest`).
 - 6: the approved resume and two answers at once.
