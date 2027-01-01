@@ -330,3 +330,19 @@ for a result without them.
 - **GIVEN** a result without `machine`, or with something else in it
 - **WHEN** it is read
 - **THEN** the line is the one of before
+
+### Requirement: LR29 — The map of this repository asks for what a change reaches
+Every module of the `supervisor-lock` package SHALL be matched by an entry of `affected.map`, and a module of one of its
+subpackages SHALL bring the tests of that subpackage and the ones that cross the package, not the whole suite. A changed test
+file SHALL run itself; shared support of the tests SHALL still escalate to the full suite, and so SHALL a request with `--why`.
+When several changes need the full suite, it SHOULD be asked once, on the tip of their union, without any of them waiting for it.
+
+#### Scenario: A module of a subpackage with its own test
+- **GIVEN** a change of `lib/supervisor/bounded/engine.py` and of one of its test files
+- **WHEN** `cloud-tests affected` runs
+- **THEN** it says AFFECTED, and the changed test file and the tests of `supervisor-lock` itself are in the list
+
+#### Scenario: A module manifest
+- **GIVEN** a change of one file of `global/modules/`
+- **WHEN** `cloud-tests affected` runs
+- **THEN** it says AFFECTED, and the installer tests are in the list
