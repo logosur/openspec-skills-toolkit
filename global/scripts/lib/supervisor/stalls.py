@@ -331,7 +331,7 @@ def cloud_runs(command, cwd):
     """{run: state} of the cloud runs in flight that a command asks about without naming them (`cloud-tests status`, with
     or without a `grep` of the end of an id), from the ledger of the project of `cwd`."""
     from . import projects
-    if 'cloud-tests' not in command:
+    if 'cloud-tests' not in command or (cwd and not os.path.isdir(cwd)):
         return {}
     try:
         key = projects.resolve(cwd)['key']

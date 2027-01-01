@@ -788,11 +788,19 @@ def wait_events(args):
                 # left without review, and a session whose own thread does nothing but wait
                 if snap is not None:
                     from . import reviews, stalls
-                    out += reviews.poll(project, args.owner, watched, snap=snap, ask=heavy_state,
-                                        known=[r.get('cli') for r in rows.values()], quiet=found_last['reviews'])
+                    try:
+                        out += reviews.poll(project, args.owner, watched, snap=snap, ask=heavy_state,
+                                            known=[r.get('cli') for r in rows.values()], quiet=found_last['reviews'])
+                    except TimeoutError:      # another watcher holds the file: this look waits for the next round
+                        util.hook_log('wait-errors.log', 'reviews: the review file is busy, looked at in the next round')
                     out += stalls.poll(project, args.owner, watched, snap=snap, ask=heavy_state)
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+        if not polled.get('folder gone') and not os.path.isdir(project['checkout']):
+            polled['folder gone'] = True
+            gone = f'supervisor-lock: the folder of this project is gone: {project["checkout"]}'
+            print(gone, file=sys.stderr, flush=True)
+            util.hook_log('wait-errors.log', gone)
         if time.monotonic() - polled['heavy'] >= machine_queue.HEAVY_POLL_S:
             polled['heavy'] = time.monotonic()
             try:

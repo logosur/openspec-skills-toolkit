@@ -520,7 +520,9 @@ def undelivered(now=None, cfg=None, after_s=0, key=None):
     transfers, out, registry = handoff.read(), [], list(cold_wake.registry_rows())
     with cost.records_scope():      # one reading of the app records and of the call records for every session asked
         def repository(folder):
-            return cost.scoped('repository', folder, lambda: locks.repository_of(folder))
+            # a folder that is not on this machine has no repository: asked, the resolver says so on stderr every round
+            return cost.scoped('repository', folder,
+                               lambda: locks.repository_of(folder) if os.path.isdir(folder) else None)
 
         for entry in owed:
             target = entry['target']

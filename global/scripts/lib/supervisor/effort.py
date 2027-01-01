@@ -18,7 +18,9 @@ MTOK = 1_000_000
 LEARN_FROM, LEARN_LAST = 5, 10
 REVIEW = re.compile(r'^\W*Review:\s*(.+?)\s*$', re.I | re.M)
 ASKS = re.compile(r'\b(?:cloud-tests|heavy-job|gh\s+run)\b')
-ASKED = re.compile(r'(?<![\w-])(\d{8}-\d{6}-[0-9a-f]{4,6}|\d{9,})(?![\w-])')       # a run or a job, by its id
+ASKED = re.compile(r'(?<![\w-])(\d{8}-\d{6}-[0-9a-f]{4,6})(?![\w-])')     # a job or a cloud run, by its id
+GH_RUN = re.compile(r'\bgh\s+run\b')
+GH_ID = re.compile(r'(?<![\w/.-])([1-9]\d{8,})(?![\w/.-])')     # a run of Actions: a bare number, never a piece of a path
 USAGE = ('input_tokens', 'cache_creation_input_tokens', 'cache_read_input_tokens', 'output_tokens')
 LOOK_S = 300                    # how often the watcher of the root measures
 ENOUGH_MIN = 15                 # the work a mission may go on with once its finish is proved
@@ -169,12 +171,24 @@ def _note(seen, rec):
             for piece in REVIEW.findall(str(args.get('prompt') or '')):
                 reviews[piece] = reviews.get(piece, 0) + 1
         kind, command = stalls.kind_of(name, args, 0)
-        asked = set(ASKED.findall(command)) if ASKS.search(command) else set()
+        asked = asked_ids(command)
         for one in asked:
             entry = seen.setdefault('asks', {}).setdefault(one, [0, 0])
             entry[0], entry[1] = entry[0] + 1, entry[1] + count
         if not asked and kind == 'work':
             seen.pop('asks', None)
+
+
+def asked_ids(command):
+    """The jobs and runs a command asks about."""
+    if not ASKS.search(command):
+        return set()
+    return set(ASKED.findall(command)) | set(GH_ID.findall(command) if GH_RUN.search(command) else ())
+
+
+def asks_of(seen):
+    """What was counted, without what an earlier reading took for an id."""
+    return [(run, entry) for run, entry in (seen.get('asks') or {}).items() if ASKED.fullmatch(run) or GH_ID.fullmatch(run)]
 
 
 def tokens_since(seen, since):
@@ -290,7 +304,7 @@ def _asked(subject, seens, may_hold=False):
     return [[f'{subject} ask {run}', [run, *_twice(times, allowed, may_hold)],
              f'BUDGET {subject} asked {times} times about {run} with no other work in between, {reread / MTOK:.1f} Mtok '
              'read again: wait once, with a limit']
-            for seen in seens for run, (times, reread) in (seen.get('asks') or {}).items() if times > allowed]
+            for seen in seens for run, (times, reread) in asks_of(seen) if times > allowed]
 
 
 def _of_one(key, rec, state, now):
@@ -422,12 +436,15 @@ def usual_of(command, cwd, now):
     wait = waits.parse_wait(command)
     for run in (wait or {}).get('runs') or ():
         base = waits.cloud_state_dir()
-        for name in sorted(os.listdir(base)) if os.path.isdir(base) else ():
-            runs = util.read_json(os.path.join(base, name), {}).get('runs') or {}
-            if run not in runs:
+        # only the ledgers: the folder also holds locks and logs, and a lock holds a number
+        for name in sorted(n for n in os.listdir(base) if n.endswith('.json')) if os.path.isdir(base) else ():
+            ledger = util.read_json(os.path.join(base, name), {})
+            runs = ledger.get('runs') if isinstance(ledger, dict) else None
+            if not isinstance(runs, dict) or not isinstance(runs.get(run), dict):
                 continue
             times = [util.num((one.get('result') or {}).get('duration_s')) for one in runs.values()
-                     if one.get('suite') == runs[run].get('suite') and (one.get('result') or {}).get('exit') == 0]
+                     if isinstance(one, dict) and one.get('suite') == runs[run].get('suite')
+                     and (one.get('result') or {}).get('exit') == 0]
             return statistics.median(filter(None, times)) if any(times) else None
     ledger = util.read_json(os.path.join(util.home(), 'reviews', f'goals-{goals.key_of(cwd)}.json'), {})
     found = (ledger.get('goals') or {}).get(goals.goal_of({'type': 'command', 'cwd': cwd, 'command': command}))
@@ -478,7 +495,7 @@ def of_tasks(session, cwd, tasks, now, renew, machine=None):
             read(transcript, seen)
             limit = budget['minutes'] * 60
             tokens = sum(count for minute, count in seen.get('minutes') or () if minute >= start // 60 * 60)
-            for run, (times, reread) in (seen.get('asks') or {}).items():
+            for run, (times, reread) in asks_of(seen):
                 if times > settings.effort('wait_asks'):
                     said['ask'] = (f'asked {times} times about {run} with no other work in between, '
                                    f'{reread / MTOK:.1f} Mtok read again: wait once, with a limit')

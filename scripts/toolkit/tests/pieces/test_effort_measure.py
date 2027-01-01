@@ -77,6 +77,14 @@ class MeasureTest(EffortBase):
         effort.read(path, seen)
         self.assertNotIn('asks', seen)
 
+    def test_only_an_id_of_a_job_or_of_a_run_counts_as_asked_about(self):
+        folder, number = '057010660457', '18264850377'
+        seen = {'asks': {folder: [9, 9000]}}
+        self.assertEqual(effort.asked_ids(f'heavy-job status > /tmp/s/{folder}/scratchpad/{number}.log'), set())
+        self.assertEqual(effort.asked_ids(f'gh run view {number} --log > /tmp/s/{folder}/run.log'), {number})
+        self.assertEqual(effort.asked_ids(f'cloud-tests wait {RUN}'), {RUN})
+        self.assertEqual(effort.asks_of(seen), [])
+
     def test_the_root_by_the_last_hour(self):
         self.says('cli-sup', self.row(7200, 'old'), self.row(60, 'a', 700))
         self.assertEqual(effort.root_spent('local_sup', {}, self.now), 700)

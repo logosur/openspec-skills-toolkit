@@ -8,7 +8,9 @@ The callers are tested against a stand-in `resume-approval` (`_fake_approval.py`
 what the test chose, plus a few tests of the client against the real script over a throwaway state directory. No real
 session is read or woken.
 """
+import contextlib
 import datetime
+import io
 import json
 import os
 import subprocess
@@ -267,6 +269,13 @@ class UnusedYesTests(Harness):
             loaded.reset_mock()
             self.assertEqual([], ledger.undelivered(now=NOW + HOUR, after_s=30 * self.MIN, key='another-project'))
             self.assertEqual(0, loaded.call_count)
+
+    def test_a_folder_that_is_not_on_this_machine_is_passed_over_without_a_word(self):
+        self.yes(cli='away', cwd=os.path.join(self.tmp, 'not-here'))
+        with contextlib.redirect_stderr(io.StringIO()) as said:
+            ledger.undelivered(now=NOW + HOUR, after_s=30 * self.MIN, key='another-project')
+            self.undelivered(NOW + HOUR)
+        self.assertEqual('', said.getvalue())
 
     def test_nothing_is_owed_after_his_no_nor_to_what_he_left_quiet(self):
         target = self.yes()

@@ -43,6 +43,14 @@ class TaskTest(EffortBase):
         self.assertIn(f'BUDGET {rec["id"]} task t1 it usually takes 29 min', self.told(wait))
         self.assertEqual(self.told(wait, later=5), '')
 
+    def test_what_else_the_folder_of_the_ledgers_holds_is_left_alone(self):
+        wait = self.cloud(29)
+        folder = os.environ['CLOUD_TESTS_STATE']
+        for name, text in (('demo.pump.lock', '4321\n'), ('a.json', '7'), ('b.json', '{"runs": 3}')):
+            with open(os.path.join(folder, name), 'w') as fh:
+                fh.write(text)
+        self.assertEqual(effort.usual_of(wait, self.repo, self.now), 29 * 60)
+
     def test_a_suite_its_level_allows_is_not_told_within_one_and_a_half_times(self):
         self.carrier('full', damage='high')
         self.assertEqual(self.told(self.command(self.cloud(29), 35)), '')
