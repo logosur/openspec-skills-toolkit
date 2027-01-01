@@ -21,8 +21,8 @@
 | P3 gap-closure | inline, tests first | done | tasks 1.1 to 2.4 | 11:44 |
 | P4 confirm | independent review | done | `GAPS.md`, G12 to G17 | 11:58 |
 | P5 feature tests | `test_remote_entries` | done | `VERIFY.md` | 11:55 |
-| P6 regression | the tests the change reaches, in the cloud | pending | task 3.1 | — |
-| P7 publish | `git commit` + `git push` of the branch | pending | the branch of the change | — |
+| P6 regression | full suite in the cloud | done | 7991 tests, 0 failures, 0 errors; `VERIFY.md` | 13:01 |
+| P7 publish | `git commit` + `git push` of the branch | done | the branch of the change | 12:46 |
 | P8 deploy | installation by whoever integrates | pending | tasks 3.2, 3.3 | — |
 
 ## Blockers
