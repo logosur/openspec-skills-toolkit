@@ -1,4 +1,4 @@
-"""When something last advanced (R4 to R4d): a counter higher than ever, a new result of a test that executes, or news in
+"""When something last advanced (R4 to R4d): a counter of a file above its last one, a new result of a test that executes, or news in
 what a thread writes, runs or reads. Each measure is a table that its caller keeps, filled from where the last look
 stopped. Times are kept as they are and hashes as negative numbers, so that a clock that goes back moves only the times."""
 import json
@@ -15,6 +15,7 @@ BEFORE_S = 60                   # the start of a task is known to the minute
 KEPT = 4000                     # lines remembered of each thread
 ORDERS = 200
 SAME = 3                        # from the third time, the same result or the same error is a repetition
+PASSES = 3                      # the times that a counter may begin again and still be progress
 BACK_S = 15 * 60                # an error that does not come back in this time is over
 COUNTER = re.compile(r'(?<![\d/.])(\d{1,7})\s*(?:/|of|de)\s*(\d{1,7})(?![\d/])|(?<![\d.])(\d{1,3}(?:\.\d+)?)\s?%')
 WAITING = re.compile(r'\b(?:retry(?:ing)?|attempts?|timed? ?out|waiting|refused|denied|reint\w*|esper\w+|queued?|pending|'
@@ -107,10 +108,11 @@ def writing(pids, snap):
     return paths
 
 
-def output(seen, paths, now, test=False, start=0):
-    """Read what the files of a task gained: a counter higher than ever, or the result of a test while one executes. What a file
-    already had when the task began, at `start`, is not of the task."""
-    offsets = seen.setdefault('pos', {})
+def output(seen, paths, now, test=False, start=0, own=None):
+    """Read what the files of a task gained. `own` is the file of its output, where all is of the task. In another one that it
+    holds open, what was there at the first look may be of before: it is where its counters begin, and only when the file was
+    written after `start` also something that the task did."""
+    offsets, own = seen.setdefault('pos', {}), own and os.path.realpath(own)
     for path in sorted({os.path.realpath(p) for p in paths}):
         try:
             stat = os.stat(path)
@@ -123,28 +125,55 @@ def output(seen, paths, now, test=False, start=0):
                 data = fh.read(stat.st_size - at)
         except OSError:
             continue
+        text, when = data.decode('utf-8', 'replace'), min(now, stat.st_mtime)
+        if path in offsets or path == own:
+            said(seen, text, when, test, path)
+        else:
+            held(seen, text, when, test, path, stat.st_mtime >= start - BEFORE_S)
         offsets[path] = stat.st_size
-        if stat.st_mtime >= start - BEFORE_S:
-            said(seen, data.decode('utf-8', 'replace'), min(now, stat.st_mtime), test)
 
 
-def said(seen, text, at, test=False):
+def read_lines(text, test):
+    """({total: its counters, in order}, [the lines with the result of a test]) of what a file says."""
+    counters, results = {}, []
     for line in re.split(r'[\r\n]+', text):
         line = line.strip()
         if not line or WAITING.search(line):
             continue
         counted = COUNTER.search(line)
         if counted:
-            counts, total = seen.setdefault('counts', {}), counted[2] or '%'
-            value = float(counted[1] or counted[3])
-            if value > counts.get(total, 0):
-                counts[total] = value
-                advance(seen, at)
+            counters.setdefault(counted[2] or '%', []).append(float(counted[1] or counted[3]))
         elif test and RESULT.search(line):
-            known, mark = seen.setdefault('results', []), mark_of(line)
-            if mark not in known:
-                seen['results'] = (known + [mark])[-KEPT:]
-                advance(seen, at)
+            results.append(line)
+    return counters, results
+
+
+def held(seen, text, at, test, path, written):
+    """The first look at a file that was there before. Its results are not remembered: the task may write the same ones."""
+    counters, results = read_lines(text, test)
+    seen.setdefault('counts', {})[path] = {total: [values[-1], -1] for total, values in counters.items()}
+    if written and (counters or results):
+        advance(seen, at)
+
+
+def said(seen, text, at, test=False, path=''):
+    """What a file gained since the last look: a counter above the last one, or the result of a test while one executes. A lower
+    counter is another pass, and counts again from there; after PASSES of them it is a repetition, and only a higher one
+    counts."""
+    counters, results = read_lines(text, test)
+    counts = seen.setdefault('counts', {}).setdefault(path, {})
+    for total, values in counters.items():
+        top, passes = counts.get(total, (0, 0))
+        if max(values) > top:
+            counts[total] = [max(values), passes]
+            advance(seen, at)
+        elif max(values) < top and passes < PASSES:
+            counts[total] = [max(values), passes + 1]
+    known = seen.get('results', [])
+    fresh_ones = list(dict.fromkeys(m for m in map(mark_of, results) if m not in known))
+    if fresh_ones:
+        seen['results'] = (known + fresh_ones)[-KEPT:]
+        advance(seen, at)
 
 
 def ended_with_news(seen, text, command):

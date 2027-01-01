@@ -34,7 +34,7 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R3 | R3.2, R3.6 | passed |
 | R3b | R3.1, R3.3 | passed |
 | R3c | R3.4, R3.5 | passed |
-| R4 | R4.2, R4.4, R4.5, R4.7, R4.13, R4.14, R4.17 | passed |
+| R4 | R4.2, R4.4, R4.5, R4.7, R4.13, R4.14, R4.17, R4.18: `ProgressTest` and, by another agent, `test_background_refuted_first` | passed |
 | R4b | R4.1, R4.8 | passed |
 | R4c | R4.9, R4.10 | passed |
 | R4d | R4.3, R4.6, R4.11, R4.15, R4.16, R4.12 | passed |

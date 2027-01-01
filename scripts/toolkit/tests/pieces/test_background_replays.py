@@ -563,6 +563,55 @@ class ProgressTest(ReplayBase):
             return 'último avance medido' in ' '.join(text for _, _, text in w.log)
         self.assertEqual((self.replay(asked, 30 * 86400), self.replay(asked, 0)), (False, True))
 
+    def moved(self, writes, until=70, before=''):
+        """The minutes at which something advanced in a command that holds a log open: `writes(minute)` is what is added to it,
+        or ('w', text) what it is written again with."""
+        def scenario(w):
+            from supervisor import util
+            log, out = os.path.join(w.case.tmp, 'crawl.log'), []
+            w.case.write(log, before)
+            os.utime(log, (w.now - 86400, w.now - 86400))
+            work = w.command('crawl', 'python3 crawl.py >> crawl.log').run()
+            work.open(log, '0102001')
+
+            def script(minute):
+                data = util.read_json(os.path.join(w.case.env['SUPERVISOR_LOCK_HOME'], 'reviews', 'cli-a.bounded.json'), {})
+                seen = next(iter((data.get('tasks') or {}).values()), {}).get('seen') or {}
+                at = seen.get('advanced') and round((seen['advanced'] - w.start) / 60)
+                if at is not None and at not in out:
+                    out.append(at)
+                text = writes(minute)
+                if isinstance(text, tuple):
+                    w.case.write(log, text[1])
+                    os.utime(log, (w.now, w.now))
+                elif text:
+                    work.append(log, text)
+            w.run(until, script)
+            return out
+        return self.replay(scenario)
+
+    def test_r4_18_a_counter_that_begins_again(self):
+        """A second pass and a third count from their second number; what goes round and round stops being progress."""
+        two = self.moved(lambda m: f'processed {m % 30 + 1}/1000', 59)
+        self.assertEqual(two, [m for m in range(59) if m != 30])
+        phase = self.moved(lambda m: f'copied {m + 1}/40' if m < 20 else f'checked {m - 19}/90', 40)
+        self.assertEqual(phase, list(range(40)))
+        for before in ('', 'processed 900/1000\n'):
+            self.assertLessEqual(max(self.moved(lambda m: f'processed {m % 5 + 1}/1000', 70, before)), 25)
+
+    def test_r4_18_written_by_something_else_once(self):
+        """It may count once, and it does not hide what the work does later."""
+        def work(minute):
+            return f'processed {minute + 1}/1000' + ('\nprocessed 950/1000' if minute == 20 else '')
+        self.assertEqual(self.moved(work, 60), [m for m in range(60) if m != 21])
+        self.assertEqual(self.moved(lambda m: 'processed 950/1000' if m == 20 else '', 60, 'processed 900/1000\n'), [20])
+        self.assertEqual(self.moved(lambda m: 'a note' if m == 20 else '', 60, 'processed 900/1000\n'), [])
+
+    def test_r4_18_written_again_with_the_same(self):
+        for text in ('processed 45/90\n', 'processed 44/90\nprocessed 45/90\n'):
+            self.assertEqual(self.moved(lambda m: ('w', text + '.' * (m % 2)), 60), [0])
+            self.assertEqual(self.moved(lambda m: ('w', text + '.' * (m % 2 + 1)) if m else '', 60, text), [])
+
     def test_r4_5_a_helper_that_only_reads(self):
         def scenario(w):
             helper = w.helper('review', 'revisar las pantallas')

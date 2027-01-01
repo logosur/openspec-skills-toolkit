@@ -22,10 +22,15 @@ def at(now=None):
     if name not in _KNOWN:
         try:
             _KNOWN[name] = _read(name)
-        except OSError as error:
-            _KNOWN[name] = 0
+        except OSError as error:        # a full disk: asked again at the next look
             util.hook_log('hook-errors.log', f'bounded-first: {type(error).__name__}: {error}')
+            return 0
     return _KNOWN[name] if _KNOWN[name] <= now + SAME_S else 0
+
+
+def known():
+    """False when this process could neither read nor write the mark."""
+    return path() in _KNOWN
 
 
 def _read(name):
