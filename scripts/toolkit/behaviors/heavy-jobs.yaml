@@ -374,7 +374,7 @@ behaviors:
 - id: HJ-QUIET-SLOTS
   statement: With `quiet_extra_slots` above 0, a running job that hardly uses the processor does not count against the
     slots, two that look at once never both enter on the same room, and nobody is stopped when it works again; with 0
-    nothing changes.
+    nothing changes. A job in a place that a lowered setting closed is still seen and counts.
   since: 2027-01-01 route-by-capacity
   tests:
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::AdmissionTest::test_two_quiet_jobs_and_somebody_waiting
@@ -386,9 +386,13 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::AtOnceTest::test_the_quiet_one_ends_between_the_two
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::SettingsTest::test_the_places_follow_the_config_and_the_count_does_not
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::SettingsTest::test_what_is_hardly_using_the_processor
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::ClosedPlaceTest::test_everybody_sees_it_and_nobody_enters_over_it
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::ClosedPlaceTest::test_a_quiet_job_in_a_closed_place_takes_no_open_one
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::AdmissionTest::test_turned_off_with_a_job_in_the_extra_place
 - id: HJ-QUIET-MEASURED
-  statement: A job is quiet only by what its tree used over the last minute or more; one that cannot be measured counts, a
-    job with two slots is measured once, and a try with `--no-wait` uses only a measure of the last minute.
+  statement: A job is quiet only by what everything that hangs from its wrapper used, and waited for a processor to use, over
+    the last minute or more; one that cannot be measured or that covers an emulator counts, a job with two slots is measured
+    once, and a try with `--no-wait` uses only a measure of the last minute.
   since: 2027-01-01 route-by-capacity
   tests:
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::AdmissionTest::test_a_job_in_a_container_counts
@@ -400,10 +404,25 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::UseTest::test_a_try_without_waiting_uses_only_a_fresh_measure
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::TwoSlotJobTest::test_its_use_is_added_once
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::TwoSlotJobTest::test_it_is_measured_once_and_leaves_both_places
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::UseTest::test_a_process_whose_parent_died_hangs_from_the_wrapper
+  - scripts/toolkit/tests/pieces/test_heavy_job_cpu_escape.py::MeasureTest::test_a_process_whose_parent_died_hangs_from_the_wrapper
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::AdmissionTest::test_what_a_job_leaves_behind_counts
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::UseTest::test_a_container_client_that_comes_and_goes
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::TurnTest::test_the_wait_of_every_thread_is_added
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::TurnTest::test_an_idle_one_hardly_waits
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::TurnTest::test_the_wait_of_a_thread_that_ended_is_not_taken_from_the_others
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::TurnTest::test_the_processes_that_ended_are_in_the_pressure_of_its_cgroup
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::TurnTest::test_a_wait_that_cannot_be_read_counts
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::CoveredEmulatorTest::test_the_job_counts_for_who_enters_and_for_status
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::CoveredEmulatorTest::test_the_job_counts_for_who_may_pass
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::CoveredEmulatorTest::test_the_job_counts_for_the_reserved_head
 - id: HJ-STATUS-NAMES-THE-WAIT
-  statement: "`status` says which rule holds the first waiter, with its measured value and its limit, and for a full pool
-    which running jobs count and the threads each one uses."
+  statement: "`status` says which rule holds the first waiter, with its measured value and its limit, and when there is no
+    room for it which running jobs count and the threads each one uses and wants; an empty slot nobody can take is not
+    called free."
   since: 2027-01-01 route-by-capacity
   tests:
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::StatusTest::test_a_full_pool_names_who_counts
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::StatusTest::test_a_measured_rule_says_its_value_and_its_limit
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::StatusTest::test_a_first_one_that_needs_more_room_than_there_is
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::ClosedPlaceTest::test_an_empty_slot_that_nobody_can_take_is_not_called_free

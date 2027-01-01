@@ -3,8 +3,12 @@
 Run: python3 -m unittest scripts.toolkit.tests.pieces.test_heavy_job_quiet_slots
 The measure is tested over a made-up /proc with the clock in the hands of the test; the admission with real runs of the real
 script over a temporary state directory, where a minute is two seconds and a job that works is a loop that rests half the time."""
+import contextlib
+import io
 import json
 import os
+import shutil
+import signal
 import sys
 import time
 import unittest
@@ -79,6 +83,32 @@ class UseTest(UseCase):
             self.assertIsNone(uses[HJ.holder_key(job)]['cores'])
             self.assertEqual(HJ.quiet_keys(uses), set())
 
+    def test_a_process_whose_parent_died_hangs_from_the_wrapper(self):
+        job = dict(self.job(50), wrapper_pid=40)
+        self.process(40, 0)
+        self.process(50, 0, parent=40)
+        self.process(51, 0, parent=40)
+        self.cores(job)
+        self.now += 60
+        self.process(51, 54, parent=40)
+        self.assertAlmostEqual(self.cores(job)[0], 0.9, places=3)
+
+    def test_a_container_client_that_comes_and_goes(self):
+        """What the container did while the client was there is in no sample: the minute starts again when it goes."""
+        job = self.job(50)
+        self.process(50, 0)
+        self.cores(job)
+        for _ in range(7):
+            self.now += 10
+            self.process(51, 0, parent=50, argv=('docker', 'exec', 'web', 'phpunit'))
+            self.assertEqual(self.cores(job), [None])
+        shutil.rmtree(os.path.join(self.proc, '51'))
+        for _ in range(6):
+            self.now += 10
+            self.assertEqual(self.cores(job), [None])
+        self.now += 10
+        self.assertEqual(self.cores(job), [0.0])
+
     def test_a_try_without_waiting_uses_only_a_fresh_measure(self):
         self.process(50, 0)
         job = self.job(50)
@@ -94,6 +124,83 @@ class UseTest(UseCase):
         self.assertEqual(self.cores(job, look=False), [None], 'a minute old')
 
 
+class TurnTest(UseCase):
+    """LR23 on a full machine: a job without its turn uses as little as an idle one, and it is not quiet."""
+
+    def look(self, job, seconds=0):
+        """(used, wanted, is it quiet) after `seconds` more."""
+        self.now += seconds
+        uses = HJ.jobs_use([job])
+        use = uses[HJ.holder_key(job)]
+        return use['cores'], use['wanted'] and round(use['wanted'], 3), bool(HJ.quiet_keys(uses))
+
+    def thread(self, pid, tid, waited):
+        path = os.path.join(self.proc, str(pid), 'task', str(tid))
+        os.makedirs(path, exist_ok=True)
+        with open(os.path.join(path, 'schedstat'), 'w') as handle:
+            handle.write(f'0 {int(waited * 1e9)} 7\n')
+
+    def test_the_wait_of_every_thread_is_added(self):
+        job = self.job(50)
+        self.process(50, 0)
+        self.process(51, 0, parent=50, waited=100)
+        self.look(job)
+        self.process(51, 6, parent=50, waited=124)
+        self.thread(51, 52, 12)                     # one that started meanwhile
+        self.assertEqual(self.look(job, 60), (0.1, 0.7, False))
+
+    def test_an_idle_one_hardly_waits(self):
+        job = self.job(50)
+        self.process(50, 0, waited=100)
+        self.look(job)
+        self.process(50, 6, waited=106)
+        self.assertEqual(self.look(job, 60), (0.1, 0.2, True))
+
+    def test_the_wait_of_a_thread_that_ended_is_not_taken_from_the_others(self):
+        job = self.job(50)
+        self.process(50, 0)
+        self.thread(50, 52, 500)
+        self.look(job)
+        self.process(50, 0, waited=36)
+        shutil.rmtree(os.path.join(self.proc, '50', 'task', '52'))
+        self.assertEqual(self.look(job, 60), (0.0, 0.6, False))
+
+    def test_the_processes_that_ended_are_in_the_pressure_of_its_cgroup(self):
+        """A chain of short commands: each look finds another one, which has hardly waited yet."""
+        root = os.path.join(self.tmp, 'cgroup')
+        for names, unit in (({'scope': 'heavy-job-run-7.scope'}, 'heavy-job-run-7.scope'),
+                            ({'detached': '7'}, 'heavy-job-7.service')):
+            job = dict(self.job(50), **names)
+            folder = os.path.join(root, 'app.slice', unit)
+            os.makedirs(folder)
+            shutil.rmtree(self.proc, True)
+            self.process(50, 0)
+
+            def pressure(seconds):
+                with open(os.path.join(folder, 'cpu.pressure'), 'w') as handle:
+                    handle.write(f'some avg10=0.00 avg60=0.00 avg300=0.00 total={int(seconds * 1e6)}\n'
+                                 'full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n')
+            with mock.patch.dict(os.environ, {'HEAVY_JOB_CGROUP_ROOT': root}):
+                pressure(1000)
+                self.look(job)
+                pressure(1030)
+                self.process(50, 0, ended=6, waited=3)
+                self.assertEqual(self.look(job, 60), (0.1, 0.6, False), unit)
+            os.remove(os.path.join(self.tmp, HJ.USE_FILE))
+
+    def test_a_wait_that_cannot_be_read_counts(self):
+        job, path = self.job(50), os.path.join(self.proc, '50', 'task', '50', 'schedstat')
+        for text in (None, '0 0 0\n'):              # a kernel without it, and one with the accounting off
+            for _ in range(2):
+                self.process(50, 0)
+                os.remove(path)
+                if text:
+                    with open(path, 'w') as handle:
+                        handle.write(text)
+                found = self.look(job, 60)
+            self.assertEqual(found, (None, None, False), text)
+
+
 class SettingsTest(UseCase):
     def test_the_places_follow_the_config_and_the_count_does_not(self):
         for extra, places in ((0, 2), (3, 5), (-1, 2), (1.5, 2), ('2', 2), (True, 2)):
@@ -103,7 +210,7 @@ class SettingsTest(UseCase):
                 self.assertEqual((spec['n'], spec['places'], HJ.slot_budget(), HJ.slot_count()), (2, places, 2, places), extra)
 
     def test_what_is_hardly_using_the_processor(self):
-        uses = {'idle': {'cores': 0.0}, 'some': {'cores': 0.4}, 'half': {'cores': 0.5}, 'unknown': {'cores': None}}
+        uses = {'idle': {'wanted': 0.0}, 'some': {'wanted': 0.4}, 'half': {'wanted': 0.5}, 'unknown': {'wanted': None}}
         for limit, quiet in ((None, {'idle', 'some'}), (0.1, {'idle'}), (0, set()), ('x', {'idle', 'some'})):
             self.config_piece(**({} if limit is None else {'quiet_job_max_cores': limit}))
             with mock.patch.object(sys, 'stderr'):
@@ -202,6 +309,145 @@ class AtOnceTest(UseCase):
         self.assertEqual(self.probe(), [0])
 
 
+class PoolCase(UseCase):
+    """Jobs in slots of a real pool that are only a lock, a json and a made-up process; no rule but the room holds anybody."""
+
+    def setUp(self):
+        super().setUp()
+        for patch in (mock.patch.dict(os.environ, {'HEAVY_JOB_SCAN': '0'}), mock.patch.object(HJ, 'resource_block', return_value=None)):
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.open = set()
+        self.addCleanup(lambda: [os.close(handle) for handle in self.open])
+
+    def pool(self, count, extra):
+        os.environ['HEAVY_JOB_SLOTS'] = str(count)
+        self.config_piece(quiet_extra_slots=extra)
+        return HJ.pool_spec(HJ.CPU_POOL)
+
+    def take(self, slot, job):
+        """That job in that slot, until its lock is closed."""
+        handle = os.open(HJ.lock_path(self.tmp, slot), os.O_RDWR | os.O_CREAT, 0o600)
+        self.open.add(handle)
+        HJ.fcntl.flock(handle, HJ.fcntl.LOCK_EX | HJ.fcntl.LOCK_NB)
+        HJ.claim_slots([handle], [slot], self.tmp, f'id-{slot}')
+        HJ.write_info(self.tmp, slot, dict(job, slots=[slot]))
+        return handle
+
+    def end(self, handle):
+        self.open.remove(handle)
+        os.close(handle)
+
+    def enters(self):
+        """The slots that somebody who does not wait takes, and gives back; [] when there is no room."""
+        with mock.patch.object(sys, 'stderr', io.StringIO()):
+            try:
+                found = HJ.wait_for_turn(self.tmp, 1, None, True, None)
+            except SystemExit as error:
+                self.assertEqual(error.code, 75)
+                return []
+        for handle in found[0]:
+            os.close(handle)
+        return list(found[1])
+
+    def status_text(self):
+        with contextlib.redirect_stdout(io.StringIO()) as out:
+            HJ.print_pool(HJ.collect_status(), '')
+        return out.getvalue()
+
+
+class ClosedPlaceTest(PoolCase):
+    """A setting that is lowered closes places and stops nobody: a job in one of them goes on counting until it ends."""
+
+    def test_everybody_sees_it_and_nobody_enters_over_it(self):
+        for before, after in (((1, 1), (1, 0)), ((3, 0), (1, 0)), ((2, 1), (1, 1))):
+            with self.subTest(before=before, after=after):
+                slot = sum(before) - 1
+                self.pool(*before)
+                self.process(50, 0)
+                held = self.take(slot, self.job(50))
+                spec = self.pool(*after)
+                self.assertGreaterEqual(slot, spec['places'])
+                self.assertEqual(HJ.held_slots(self.tmp, spec['places']), [slot])
+                self.assertEqual(HJ.live_job_ids([spec]), {f'id-{slot}'})
+                self.assertEqual(HJ.held_jobs(), 1)
+                self.assertEqual([info['pid'] for info in HJ.gated_runs({'name': HJ.SHORT_POOL}, self.tmp, [])], [50])
+                status = HJ.collect_status()
+                self.assertEqual(([job['pid'] for job in status['jobs']], status['free_effective']), ([50], 0))
+                self.assertEqual(self.enters(), [])
+                self.end(held)
+                self.assertEqual(self.enters(), [0])
+                self.assertEqual(len(HJ.collect_status()['slots']), spec['places'], 'the empty closed place is not shown')
+
+    def test_an_empty_slot_that_nobody_can_take_is_not_called_free(self):
+        self.pool(1, 1)
+        self.process(50, 0)
+        held = self.take(1, self.job(50))
+        self.pool(1, 0)
+        text = self.status_text()
+        self.assertIn('hueco 0: vacío, pero no libre: los trabajos que cuentan ya llenan los 1 huecos\n', text)
+        self.assertIn('hueco 1: OCUPADO', text)
+        self.assertIn('Cuentan: pid 50', text)
+        self.end(held)
+        self.assertIn('hueco 0: libre\n', self.status_text())
+
+    def test_a_quiet_job_in_a_closed_place_takes_no_open_one(self):
+        """Two of extra, then one: places 0 to 2 are open, a quiet job is in 3 and one that works in 0."""
+        self.pool(2, 2)
+        self.process(50, 0)
+        self.process(60, 0)
+        self.take(0, self.job(60))
+        self.take(3, self.job(50))
+        spec = self.pool(2, 1)
+        HJ.quiet_jobs(spec, self.tmp)
+        self.now += 60
+        self.process(60, 60)
+        self.assertEqual(HJ.quiet_jobs(spec, self.tmp), {HJ.holder_key(self.job(50))})
+        self.assertEqual(self.enters(), [1])
+        self.take(1, self.job(70))
+        self.assertEqual(self.enters(), [], 'two that count')
+
+
+class CoveredEmulatorTest(PoolCase):
+    """An emulator outside the semaphore in the folder of a job takes no slot because that job's counts for both (`mark_covered`)."""
+
+    def setUp(self):
+        super().setUp()
+        self.spec = self.pool(1, 1)
+        self.mine = dict(self.job(os.getpid()), cwd=self.work)      # `mark_covered` looks for it in the real /proc
+        self.process(os.getpid(), 0)
+        self.take(0, self.mine)
+        HJ.quiet_jobs(self.spec, self.tmp)
+        self.now += 60
+        self.assertEqual(HJ.quiet_jobs(self.spec, self.tmp), {HJ.holder_key(self.mine)})
+
+    def scans(self):
+        """(what a look at the machine finds, is there room for one more)."""
+        emulator = {'pid': 7, 'kind': 'emulator', 'cwd': self.work, 'pool': HJ.CPU_POOL, 'argv': ['emulator']}
+        return ([], True), ([emulator], False)
+
+    def test_the_job_counts_for_who_enters_and_for_status(self):
+        os.environ['HEAVY_JOB_SCAN'] = '1'
+        for items, room in self.scans():
+            with mock.patch.object(HJ, 'shared_scan', side_effect=lambda age: ([dict(item) for item in items], self.now)):
+                self.assertEqual(self.enters(), [1] if room else [])
+                status = HJ.collect_status()
+            self.assertEqual((status['free_effective'], status['jobs'][0]['counts']), (1, False) if room else (0, True))
+
+    def test_the_job_counts_for_who_may_pass(self):
+        os.environ['HEAVY_JOB_SCAN'] = '1'
+        ticket = HJ.ticket_of({}, 1, 1, HJ.CPU_POOL)
+        for items, room in self.scans():
+            can_start = HJ.lazy_admission(self.spec, self.tmp, 1, dict, lambda: [dict(item) for item in items])
+            self.assertIs(can_start(ticket), room)
+
+    def test_the_job_counts_for_the_reserved_head(self):
+        waiter = {'pid': 8, 'ts': 1, 'info': {'cwd': self.work}}
+        for items, room in self.scans():
+            with mock.patch.object(HJ, 'read_queue', return_value=[waiter]), mock.patch.object(HJ.policy, 'reserved', return_value=True):
+                self.assertIs(HJ.reserved_cpu_head_fits(HJ.mark_covered([dict(item) for item in items]), 0, None), room)
+
+
 class QuietCase(IoCase):
     def pool(self, slots, **values):
         """A pool of this count, with the config piece in `values`. A job is quiet below a tenth of a thread for 2 s."""
@@ -267,6 +513,28 @@ class AdmissionTest(QuietCase):
         self.assertEqual(waiter.wait(30), 0)
         self.assertEqual([event['label'] for event in self.events('queued')].count('another'), 1, 'the same turn')
 
+    def test_turned_off_with_a_job_in_the_extra_place(self):
+        self.pool(1, quiet_extra_slots=1)
+        first = self.job('a')
+        self.wait_for(lambda: self.counting() == [], 'a measured minute', 40)
+        second = self.job('b')
+        self.pool(1)
+        self.assertEqual(self.counting(), ['a', 'b'])
+        os.killpg(first.pid, signal.SIGTERM)
+        first.wait(30)
+        self.assertEqual((self.counting(), self.status()['free_effective']), (['b'], 0))
+        self.assertEqual(self.another('3'), 75)
+        self.assertIsNone(second.poll())
+
+    def test_what_a_job_leaves_behind_counts(self):
+        """A process whose parent ended works, and the command of the job only waits."""
+        self.pool(1, quiet_extra_slots=1)
+        self.works('left')
+        self.script('left.sh', JOB.format(name='left'))
+        self.job('a', text='(./left.sh &)\ntouch {name}.started\nsleep 60')
+        self.assertEqual(self.another('8'), 75)
+        self.assertEqual(self.counting(), ['a'])
+
     def test_a_job_in_a_container_counts(self):
         self.pool(1, quiet_extra_slots=1)
         os.makedirs(os.path.join(self.work, 'bin'))
@@ -323,6 +591,17 @@ class StatusTest(QuietCase):
         line = next(line for line in text.splitlines() if 'Cuentan: ' in line)
         for job in status['jobs']:
             self.assertRegex(line, rf'pid {job["pid"]} «{job["label"]}»: [0-9.]+ hilos')
+
+    def test_a_first_one_that_needs_more_room_than_there_is(self):
+        self.pool(2)
+        self.job('a')
+        waiter = self.spawn('run', '--kind', 'tests', '--weight', '2', '--label', 'another', '--', 'true')
+        self.wait_for(lambda: waiter.pid in self.tickets(), 'the ticket')
+        status = self.status()
+        self.assertEqual((status['free_effective'], status['head']['reason']), (1, 'slots'))
+        text = self.hj('status').stdout
+        self.assertIn('los que cuentan ocupan 1 de 2 y necesita 2', text)
+        self.assertRegex(text, r'Cuentan: pid \d+ «a»: ')
 
     def test_a_measured_rule_says_its_value_and_its_limit(self):
         self.pool(2, admission_io_full_max_pct=30, admission_io_escape_after_min=0)
