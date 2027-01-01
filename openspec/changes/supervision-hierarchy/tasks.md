@@ -29,7 +29,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [ ] 1.4 The wrapper denies when the module ends badly or hangs, and is silent when it is healthy; the second identical call of `handoff-guard` needs an admitted item (I2, I11)
 - [ ] 1.5 `ask-queue decide` and `ask-queue page`: decisions with reason, undo and its cost, dear ones first, and the admitted items that are not due (I6, I7)
 ## 2. Missions — today
-- [ ] 2.1 `missions.py`: record, legal transitions, file lock, atomic write, one open mission for each change (H4, H13)
+- [x] 2.1 `missions.py`: record, legal transitions, file lock, atomic write, one open mission for each change (H4, H13)
 - [ ] 2.2 `mission_progress.py`: fingerprint, recorded waits with an end, parts of the finish not proved (H6, H13)
 - [ ] 2.3 `mission_cmd.py`: `open`, `list`, `show`, `step`, `wait`, `done --remaining`, `close`, `reopen`, `park`, `audit`, over its own parser until 7.1 joins it (H4, H8, H13, H14, H22)
 ## 3. The root does not execute — today
