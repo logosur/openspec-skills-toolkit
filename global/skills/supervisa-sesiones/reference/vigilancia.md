@@ -211,6 +211,23 @@ ayudantes y de sus órdenes en segundo plano, y tú solo de las tuyas y de que l
   correcto|bucle|zombi|atascada --did …`. Un texto vacío, genérico o repetido no se admite.
 - `$L review` sin más lista las tareas vivas de la sesión y sus datos. `task_review_min: 0` lo apaga.
 
+**Lo que tarda se justifica o se corta.** Vale para ayudantes, sesiones, órdenes, colas y pruebas en la nube, también el
+test o la compilación que arriba no se revisa. Se contesta con datos del disco:
+
+- **Producto** desde el repaso anterior: un commit, una tarea marcada, una prueba que ya pasa o el resultado pedido. Un
+  mensaje, un fichero sin guardar o «casi está» no cuentan.
+- **Tiempo:** en qué se va (trabajar, probar o esperar) y a quién espera. **Fin:** la hora, escrita; sin hora no está
+  justificado.
+- **Justificado:** produce, o espera algo que avanza y tiene fin. Sigue, con su hora.
+- **No justificado:** no ha producido nada, repite, espera algo que ya terminó, que nadie va a hacer o que tarda más que
+  el propio trabajo, ha crecido más allá de lo pedido o trabaja sobre una versión ya sustituida. En ese mismo turno se
+  quita la espera, se recorta, se parte, se releva o se para, guardando antes lo hecho.
+- Dos repasos seguidos sin producto: se releva o se para. «Correcto» no se repite sin algo nuevo que lo pruebe.
+- La supervisora raíz repasa en cada ronda todas las sesiones y tareas de su proyecto, también las suyas, y apunta una
+  línea por cada una: minutos, qué ha producido, justificado o no, qué hizo y hasta qué hora.
+- Un encargo del desarrollador que se aparta o se retrasa se le dice en ese momento, con el motivo y cuándo se retoma.
+  Apartarlo sin decírselo es un fallo.
+
 ### Plazos por defecto
 
 | Qué | Plazo | Señal de vida | Detector |
