@@ -109,7 +109,7 @@ Motivo: cada una es otro proceso vivo que casi siempre espera, y en un equipo ju
 
 ## 2026-12-22: cada sesión revisa a los 15 min las tareas en segundo plano que lanza
 
-1. Lee en `vigilancia.md` «Revisión de tareas en segundo plano», las filas `TASKREVIEW` y `WAITLOOP` y, en
+1. Lee en `vigilancia.md` «Revisión de tareas en segundo plano», las filas `TASKREVIEW`, `REVIEWLATE` y `WAITLOOP` y, en
    «Parte», qué se mira antes de escribir que algo sigue en marcha. Motivo: las señales medían silencio, y un ayudante de
    una sesión hija que encadena esperas cortas nunca calla; y nadie estaba obligado a preguntarle.
 2. Rearma el vigilante: el que tienes armado no trae las señales nuevas.
