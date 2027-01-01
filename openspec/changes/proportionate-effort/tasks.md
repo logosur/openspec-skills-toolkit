@@ -1,0 +1,36 @@
+# Tasks — proportionate-effort
+
+One implementer, in this order, one commit for each task. Each check is `python3 -m unittest` with the modules named, all of them in
+`scripts.toolkit.tests.pieces`. Tests use the synthetic machine of `test_hierarchy_findings.py`. Before editing, bring the main branch into this one: `mission_cmd.py` changed there.
+
+- [ ] 1. Budget by class, learning and its clamp in `effort.py`; the block `effort` in the configuration and `settings.py`; the options and
+  the `Budget:` line of `mission open` (R1, R8). Check: `test_effort_budget`
+- [ ] 2. `--process` with `--his-words` in place of `--votes` (R9). Check: `test_effort_process test_mission_cmd`
+- [ ] 3. Spending of a mission, of its helpers and of the root, by offset; the stored file; no second read (R2, R7). Check:
+  `test_effort_measure`
+- [ ] 4. Findings: over, advancing, enough, asked again, review rounds, root and standing watchers, joined in `mission_watch.findings`;
+  the hold of the turn (R2, R4, R5, R6). Check: `test_effort_findings test_hierarchy_stop test_hierarchy_clock`
+- [ ] 5. Checks and helpers in `reviews.due_now`: usual length over the level, serial files, twice the budget goes up (R2, R3, R6).
+  Check: `test_effort_tasks test_supervisor_reviews`
+- [ ] 6. `mission budget`: the four exits, the questions, the datum, who may decide, lowering by the carrier; the row of R8 at the end
+  and the spent in the report (R3, R4, R5, R6, R8). Check: `test_effort_exits test_mission_record`
+- [ ] 7. Text of the skill (design, D6). Check: `supervisor-lock skill-lint`, and
+  `test_supervision_hierarchy_texts`
+- [ ] 8. The six cases end to end, with the real command and hook, in `test_effort_cases.py`, one test for each. Check:
+  `test_effort_cases`
+
+The new modules are part of what `install.sh install` copies; task 6 includes the budget in `mission show`.
+
+Closing, by whoever carries the mission: the four checks of the catalogue in parallel, one complete suite in the cloud, integration,
+installation, and the six cases read on what is installed by somebody who did not write it.
+
+## Not now
+
+Noted, and they hold nothing:
+
+- lowering the CPU of the watchers themselves: the line of C4 says how much it is, and its repair is another mission;
+- budgets for a session that nobody supervises and has no mission;
+- recognising a review without its `Review:` line;
+- learning the values of `helper` and of the root;
+- a page or a chart of spending;
+- other machines and cloud sessions.
