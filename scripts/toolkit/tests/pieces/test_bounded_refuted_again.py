@@ -124,3 +124,44 @@ class HealthyWorkTest(ReplayBase):
             return [m for m, code in answers if not code]
 
         self.assertLessEqual(len(simulate(self, scenario, speaks=True)), 3)
+
+
+class StillOpenFromTheFirstRefutationTest(ReplayBase):
+    """As installed: two breakages of the first delivery that only hold with the check of the records passed."""
+
+    def test_a_transcript_the_session_cannot_read_does_not_end_the_look_of_its_other_work(self):
+        def scenario(w):
+            helper = w.helper('h1', 'implement it')
+            w.call(helper, 'Bash', {'command': 'python3 build.py'}, None)
+            w.command('crawl', 'python3 crawl.py').run()
+            w.say('cli-a', 'espero')
+            w.run(5)
+            path = os.path.join(w.transcript('cli-a')[:-len('.jsonl')], 'subagents', 'agent-h1.jsonl')
+            os.chmod(path, 0)
+            w.now = w.case.now = w.start + 20 * 60
+            try:
+                text = w.reviews.due_now('cli-a', w.case.repo_dir, True, w.now, w.reviews.stalls.Machine())[1]
+            except OSError as error:
+                return type(error).__name__
+            finally:
+                os.chmod(path, 0o600)
+            return 'told of the command' if 'crawl' in text else text[:200]
+
+        self.assertEqual(simulate(self, scenario, speaks=False), 'told of the command')
+
+    def test_the_open_case_of_a_dead_session_is_still_told_after_two_days_with_the_machine_off(self):
+        def scenario(w):
+            w.command('build', 'python3 build.py', 'screenshots').run()
+            w.run(60, lambda m: m == 10 and w.die())
+            before = w.told('supervisor')
+            reviews = os.path.join(w.case.env['SUPERVISOR_LOCK_HOME'], 'reviews')
+            for name in os.listdir(reviews):                       # every file is as old as the last poll
+                os.utime(os.path.join(reviews, name), (w.now, w.now))
+            records = os.path.join(reviews, 'limits')              # step over the folder that stops the sweep
+            os.utime(records, (w.start + 60 * 3600,) * 2)
+            w.now = w.case.now = w.start + 50 * 3600
+            w.reviews.sweep(w.now)
+            w.run(0, minutes=[50 * 60 + n for n in range(1, 91)])
+            return bool(before), len(w.told('supervisor')) > len(before)
+
+        self.assertEqual(simulate(self, scenario, speaks=False), (True, True))
