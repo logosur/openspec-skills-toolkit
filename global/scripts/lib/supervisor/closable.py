@@ -87,10 +87,23 @@ def queue_items(project):
         return UNREADABLE
 
 
-def asked_in(items, ids):
-    """The ids of the questions shown to him in that session and not answered."""
-    return [str(i.get('id')) for i in items or () if i.get('status') == 'asked'
-            and (i.get('asked_to') in ids or not i.get('asked_to') and {i.get('session'), i.get('host_session')} & ids)]
+def asked_in(items, r, ids):
+    """The ids of the questions shown to him in that session that still hold it: one that was asked, until its clock passes or its
+    dialog is gone; one that came back, only while its dialog is there. Without it, the question goes on by its own clock."""
+    return [str(i.get('id')) for i in items or ()
+            if (i.get('asked_to') in ids or not i.get('asked_to') and {i.get('session'), i.get('host_session')} & ids)
+            and (i.get('status') == 'asked' and on_screen(r, i.get('asked_ts')) is not False
+                 or i.get('status') == 'open' and 'asked_lost_ts' in i and on_screen(r, i['asked_lost_ts']))]
+
+
+def on_screen(r, since):
+    """Whether a dialog opened in a session from `since` on is still before him; None when it opened none that can be seen."""
+    from . import recycle
+    if not r['live']:
+        return False
+    path = transcripts.session_files(r.get('cli'), r.get('cwd'))[0] if r.get('cli') else None
+    found = recycle.dialogs(path, (util.parse_ts(since) or 0) - 1)
+    return any(found.values()) if found else None
 
 
 def driven(r, now):
@@ -143,7 +156,7 @@ def standing(r, project, items, idle):
     ids = {one for one in (r.get('id'), r.get('cli')) if one}
     if items == UNREADABLE:
         return KEEP, 'not known: the question queue cannot be read'
-    asked = asked_in(items, ids)
+    asked = asked_in(items, r, ids)
     if asked:
         return KEEP, f'question {", ".join(asked)} was asked in it and has no answer'
     return mission_standing(r, project.get('base_key', project['key']), idle)

@@ -381,17 +381,20 @@ def open_subagent(path):
     return bool(pending)
 
 
-def open_dialog(path):
-    if not path:
-        return False
-    pending = {}
-    for rec in transcripts.conv_records(path):
+def dialogs(path, since=0):
+    """{id: True while it has no result} of the dialogs that a transcript opened from `since` on."""
+    found = {}
+    for rec in transcripts.conv_records(path) if path else ():
         for item in transcripts.content_items(rec):
-            if item.get('type') == 'tool_use' and item.get('name') == 'AskUserQuestion':
-                pending[item.get('id')] = True
-            elif item.get('type') == 'tool_result':
-                pending.pop(item.get('tool_use_id'), None)
-    return bool(pending)
+            if item.get('type') == 'tool_use' and item.get('name') == 'AskUserQuestion' and (rec.get('_ts') or 0) >= since:
+                found[item.get('id')] = True
+            elif item.get('type') == 'tool_result' and item.get('tool_use_id') in found:
+                found[item['tool_use_id']] = False
+    return found
+
+
+def open_dialog(path):
+    return any(dialogs(path).values())
 
 
 def asked_items(lock, sid):
