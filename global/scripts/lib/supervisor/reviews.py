@@ -411,18 +411,18 @@ def due_now(session, cwd, renew, now=None, machine=None):
     machine = machine or stalls.Machine()
     mine, long, _ = bounded('due_now', ([], '', False), session, cwd, renew, now, machine)
     if speaks():
-        return mine, '\n\n'.join(filter(None, [long, budgets(session, cwd, mine, now, renew)]))
+        return mine, '\n\n'.join(filter(None, [long, budgets(session, cwd, mine, now, renew, machine)]))
     tasks, text = review_due(session, cwd, renew, now, machine)
     known = {task['id']: task for task in [*(mine or ()), *(tasks or ())]}      # a task may be on one list only
-    said = budgets(session, cwd, list(known.values()), now, renew)
+    said = budgets(session, cwd, list(known.values()), now, renew, machine)
     return tasks if tasks or not mine else mine, '\n\n'.join(filter(None, [text, long, said]))
 
 
-def budgets(session, cwd, tasks, now, renew):
+def budgets(session, cwd, tasks, now, renew, machine=None):
     """What `effort` says about these tasks. A failure of it is written down and takes nothing from the review."""
     from . import effort
     try:
-        return effort.of_tasks(session, cwd, tasks, now, renew)
+        return effort.of_tasks(session, cwd, tasks, now, renew, machine)
     except (Exception, SystemExit):
         util.hook_log('hook-errors.log', 'effort of tasks\n' + traceback.format_exc().rstrip())
         return ''

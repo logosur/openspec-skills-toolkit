@@ -1,7 +1,7 @@
 """The six cases of proportionate-effort, end to end: the real command and hooks over a synthetic machine.
 
-The lines of the root are read as its watcher reads them (`mission_watch.news`, then `mark`): the watcher itself drops them,
-see the last test."""
+The lines of the root are read as its watcher reads them (`mission_watch.news`, then `mark`); the last test runs the
+watcher itself."""
 import json
 import os
 import re
@@ -74,6 +74,13 @@ class CasesTest(ReviewBase):
             result = [one.text for one in found if one.kind == 'BUDGET']
             ''' % (self.key, self.key))
 
+    def holding(self):
+        """The `BUDGET` lines that would hold the end of the turn of the root."""
+        return self.py('''
+            from supervisor import effort, mission_watch
+            result = [one.text for one in mission_watch.findings(%r) if one.kind == 'BUDGET' and effort.HOLDS in one.facts]
+            ''' % self.key)
+
     def hold(self):
         got = subprocess.run([sys.executable, ENTRY, 'hook'], input=json.dumps(
             {'session_id': 'cli-sup', 'cwd': self.repo_dir, 'hook_event_name': 'Stop'}), capture_output=True, text=True,
@@ -129,13 +136,26 @@ class CasesTest(ReviewBase):
         [line] = self.news()
         self.assertIn('9 standing watchers use 3.5 cores', line)
         self.assertIn('mission of support', line)
-        self.assertNotIn('BUDGET', self.hold())
+        self.assertEqual(self.holding(), [])
 
     def test_c5_a_third_round_of_refutation(self):
         self.open('--damage', 'low')
         self.says(*[(f'm{n}', 1000, None, 'Try to break it.\nReview: the parser') for n in range(2)])
         [line] = self.news()
         self.assertIn('«the parser»: 2 of 1 rounds', line)
+        self.assertEqual(self.holding(), [line])            # twice what is allowed: it asks for an exit
+
+    def test_c6_a_long_complete_suite_and_a_service_are_left_alone(self):
+        mid = self.open('--damage', 'high')[0]
+        wait = self.cloud()
+        path = os.path.join(self.env['CLOUD_TESTS_STATE'], f'{self.key}.json')
+        with open(path) as fh:
+            text = fh.read()
+        self.write(path, text.replace(str(29 * 60), str(60 * 60)))      # it usually takes an hour
+        self.running(101, wait, age=50 * 60)
+        self.running(102, 'npm run dev', age=100 * 60)
+        self.assertNotIn(f'BUDGET {mid}', self.session())
+        self.assertEqual(self.holding(), [])
 
     def test_c6_what_is_not_cut(self):
         mid = self.open('--damage', 'high')[0]

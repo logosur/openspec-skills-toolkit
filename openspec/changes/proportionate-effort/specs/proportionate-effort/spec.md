@@ -104,6 +104,11 @@ done elsewhere, whether there is a cheaper way, and what is lost if it stops her
 - **WHEN** it is replaced
 - **THEN** no earlier order is needed
 
+#### Scenario: What else holds, and what does not
+- **WHEN** one wait is asked about, or a piece reviewed, twice the allowed times
+- **THEN** it holds too until an exit is recorded; only a test or a build that runs is held to the minutes of a check (a service or
+  a queue is not one), and a resumed helper counts its current run
+
 ### Requirement: R5 A met finish is enough
 When the finish of a mission is proved and its carrier goes on working, a line `BUDGET <id> enough` SHALL say so, whatever the budget.
 `enough` SHALL end the mission and keep what is left as a note that holds nothing. It SHALL be refused while a part of the finish is

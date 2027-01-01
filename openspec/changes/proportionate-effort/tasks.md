@@ -31,6 +31,8 @@ installation, and the six cases read on what is installed by somebody who did no
 
 Noted, and they hold nothing:
 
+- the lines of `BUDGET` are in English; those of the clock beside them are in the language of the developer;
+- the carrier is not told about review rounds, only the root;
 - lowering the CPU of the watchers themselves: the line of C4 says how much it is, and its repair is another mission;
 - budgets for a session that nobody supervises and has no mission;
 - recognising a review without its `Review:` line;

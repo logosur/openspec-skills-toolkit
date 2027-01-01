@@ -279,10 +279,15 @@ def _hour(at):
     return time.strftime('%H:%M', time.localtime(at))
 
 
-def _asked(subject, seens):
+def _twice(times, allowed, may_hold):
+    """The mark of a line that holds the turn: twice what is allowed, and nobody has recorded an exit yet."""
+    return [HOLDS] if may_hold and times >= 2 * allowed else []
+
+
+def _asked(subject, seens, may_hold=False):
     """The runs and jobs asked about more than `wait_asks` times with no other work between."""
     allowed = settings.effort('wait_asks')
-    return [[f'{subject} ask {run}', [run],
+    return [[f'{subject} ask {run}', [run, *_twice(times, allowed, may_hold)],
              f'BUDGET {subject} asked {times} times about {run} with no other work in between, {reread / MTOK:.1f} Mtok '
              'read again: wait once, with a limit']
             for seen in seens for run, (times, reread) in (seen.get('asks') or {}).items() if times > allowed]
@@ -302,7 +307,7 @@ def _of_one(key, rec, state, now):
                 f'Mtok, {"advancing, product at" if advancing else "no product since"} {_hour(progressed)}')
         if holds:
             text += f': record an exit with `mission budget {mid}`'
-        out.append([mid, [since, advancing, twice, *holds], text])
+        out.append([mid, [since, twice, *holds], text])
     proved = state.setdefault('proved', {})
     if rec.get('finish') and not mission_progress.missing(rec):
         if (proved.get(mid) or [None])[0] != since:
@@ -314,13 +319,14 @@ def _of_one(key, rec, state, now):
     else:
         proved.pop(mid, None)
     seens = [state['paths'][path] for path in sorted(mission_clock._paths(rec)) if path in state.get('paths', {})]
-    out += _asked(mid, seens)
+    open_ = not budget.get('exits')
+    out += _asked(mid, seens, open_)
     rounds = {}
     for seen in seens:
         for piece, times in (seen.get('reviews') or {}).items():
             rounds[piece] = rounds.get(piece, 0) + times
     allowed = int(settings.effort('review_rounds')) + (budget['size'] == 'large' or budget['damage'] == 'high')
-    out += [[f'{mid} review {piece}', [times], f'BUDGET {mid} review «{util.clip(piece, 60)}»: {times} of {allowed} '
+    out += [[f'{mid} review {piece}', [times, *_twice(times, allowed, open_)], f'BUDGET {mid} review «{util.clip(piece, 60)}»: {times} of {allowed} '
              'rounds: one more needs a case of the order or of the finish that fails; rare cases are noted, not done']
             for piece, times in rounds.items() if times > allowed]
     return out
@@ -441,7 +447,16 @@ def serial_files(command):
     return 0 if PARALLEL.search(command) else len({word for word in command.split() if TEST_FILE.search(word)})
 
 
-def of_tasks(session, cwd, tasks, now, renew):
+def _busy(task, cwd, machine):
+    """True when the command runs a test or a build now or waits for one that runs: a service or a queue is not a check."""
+    if 'testing' in task:
+        return task['testing']
+    from . import reviews       # it calls this module
+    machine = machine or stalls.Machine()
+    return any(reviews.testing(command, pid, machine, cwd) for pid, command in task.get('commands') or ())
+
+
+def of_tasks(session, cwd, tasks, now, renew, machine=None):
     """What the carrier of a mission is told about its live helpers and checks, each thing once. Those at twice their
     budget are left for the root too."""
     key = goals.key_of(cwd)
@@ -454,13 +469,19 @@ def of_tasks(session, cwd, tasks, now, renew):
     level = (rec.get('budget') or {}).get('check') or 'touched'
     lines, up = [], []
     for task in tasks or ():
-        tid, age, tokens, said = task['id'], now - task['start'], 0, {}
+        start = max(task['start'], (task.get('rec') or {}).get('run') or 0)      # a resumed one starts again
+        tid, age, tokens, said = task['id'], now - start, 0, {}
         if task['type'] == 'agent':
             transcript = task.get('path') or task['thread']['path']
             budget = from_brief(_brief_of(transcript))
             seen = seens.setdefault(transcript, {})
             read(transcript, seen)
-            limit, tokens = budget['minutes'] * 60, sum(count for _minute, count in seen.get('minutes') or ())
+            limit = budget['minutes'] * 60
+            tokens = sum(count for minute, count in seen.get('minutes') or () if minute >= start // 60 * 60)
+            for run, (times, reread) in (seen.get('asks') or {}).items():
+                if times > settings.effort('wait_asks'):
+                    said['ask'] = (f'asked {times} times about {run} with no other work in between, '
+                                   f'{reread / MTOK:.1f} Mtok read again: wait once, with a limit')
             spent_ = f'{int(age // 60)} of {budget["minutes"]} min, {tokens / MTOK:.1f} of {budget["tokens"] / MTOK:g} Mtok'
             over = age >= limit or tokens >= budget['tokens']
             twice = age >= 2 * limit or tokens >= 2 * budget['tokens']
@@ -468,15 +489,17 @@ def of_tasks(session, cwd, tasks, now, renew):
             command = task['commands'][0][1] if task.get('commands') else task.get('command') or ''
             limit = settings.effort('check_min', level) * 60
             usual = usual_of(command, cwd, now)
-            if usual and usual > limit:
+            if level != 'full' and usual and usual > limit:
                 said['level'] = (f'it usually takes {int(usual // 60)} min and the check of this mission is `{level}` '
                                  f'({int(limit // 60)} min): run only what that level asks')
             files = serial_files(command)
             if files > settings.effort('serial_files'):
                 said['serial'] = f'{files} test files in one process: split them in parallel'
+            if level == 'full':                 # a complete suite is what this mission asks for: its usual length rules
+                limit = max(limit, 1.5 * (usual or 0))
             allowed = max(limit, 1.5 * usual) if usual and usual <= limit else limit
             spent_ = f'{int(age // 60)} of {int(limit // 60)} min of a check'
-            over = age > allowed
+            over = age > allowed and _busy(task, cwd, machine)
             twice = over and age >= 2 * limit
         decided = tid in ((rec.get('budget') or {}).get('tasks') or {})
         if over and not decided:

@@ -21,7 +21,7 @@ class TaskTest(EffortBase):
 
     def command(self, command, age_min, name='t1'):
         return {'id': name, 'type': 'command', 'title': command[:40], 'start': self.now - age_min * 60,
-                'commands': [(101, command)]}
+                'commands': [(101, command)], 'testing': True}
 
     def told(self, *tasks, later=0):
         return effort.of_tasks('cli-w', self.repo, list(tasks), self.now + later * 60, True)
