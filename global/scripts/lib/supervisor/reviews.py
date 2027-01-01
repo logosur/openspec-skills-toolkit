@@ -413,7 +413,8 @@ def due_now(session, cwd, renew, now=None, machine=None):
     if speaks():
         return mine, '\n\n'.join(filter(None, [long, budgets(session, cwd, mine, now, renew)]))
     tasks, text = review_due(session, cwd, renew, now, machine)
-    said = budgets(session, cwd, tasks, now, renew)
+    known = {task['id']: task for task in [*(mine or ()), *(tasks or ())]}      # a task may be on one list only
+    said = budgets(session, cwd, list(known.values()), now, renew)
     return tasks if tasks or not mine else mine, '\n\n'.join(filter(None, [text, long, said]))
 
 

@@ -349,21 +349,18 @@ def _of_root(owner, records, state, now):
 
 
 def standing_watchers():
-    """[(age s, CPU s)] of the `supervisor-lock wait` processes of the machine, their ended children included."""
-    tick, found = os.sysconf('SC_CLK_TCK'), []
-    with open('/proc/uptime') as fh:
-        up = float(fh.read().split()[0])
-    for pid in filter(str.isdigit, os.listdir('/proc')):
+    """[(age s, CPU s)] of the `supervisor-lock wait` processes of the developer, their ended children included."""
+    tick, found, snap = os.sysconf('SC_CLK_TCK'), [], waits.Snapshot()
+    for pid, proc in snap.procs.items():
+        argv = proc['argv']
+        if not any(one.endswith('supervisor-lock') and argv[at + 1:at + 2] == ['wait'] for at, one in enumerate(argv)):
+            continue
         try:
-            with open(f'/proc/{pid}/cmdline', 'rb') as fh:
-                argv = fh.read().split(b'\0')
-            if not any(one.endswith(b'supervisor-lock') and argv[at + 1:at + 2] == [b'wait'] for at, one in enumerate(argv)):
-                continue
-            with open(f'/proc/{pid}/stat') as fh:
+            with open(os.path.join(snap.root, str(pid), 'stat')) as fh:
                 fields = fh.read().rsplit(')', 1)[1].split()
         except (OSError, IndexError):
             continue
-        found.append((up - int(fields[19]) / tick, sum(map(int, fields[11:15])) / tick))
+        found.append((time.time() - proc['start'], sum(map(int, fields[11:15])) / tick))
     return found
 
 

@@ -16,7 +16,7 @@ One implementer, in this order, one commit for each task. Each check is `python3
   and the spent in the report (R3, R4, R5, R6, R8). Check: `test_effort_exits test_mission_record`
 - [x] 7. Text of the skill (design, D6). Check: `supervisor-lock skill-lint`, and
   `test_supervision_hierarchy_texts`
-- [ ] 8. The six cases end to end, with the real command and hook, in `test_effort_cases.py`, one test for each. Check:
+- [x] 8. The six cases end to end, with the real command and hook, in `test_effort_cases.py`, one test for each. Check:
   `test_effort_cases`
 
 The new modules are part of what `install.sh install` copies; task 6 includes the budget in `mission show`.
@@ -33,4 +33,8 @@ Noted, and they hold nothing:
 - recognising a review without its `Review:` line;
 - learning the values of `helper` and of the root;
 - a page or a chart of spending;
-- other machines and cloud sessions.
+- other machines and cloud sessions;
+- OPEN, before this is installed: the watcher of a root drops the `BUDGET` lines. It always watches as a guard and `BUDGET`
+  is not in `watch.GUARD_EVENTS`; `watch.py` was out of bounds. The fix is that one word, then the sentence of `vigilancia.md`
+  goes into its signal table, and the expected failure of `test_effort_cases` loses its mark;
+- telling the carrier of a parent mission about its children (it may decide their exits, but the lines reach only the root).
