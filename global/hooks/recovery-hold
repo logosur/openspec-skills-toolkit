@@ -3,7 +3,7 @@
 # prompt that nobody typed is blocked. Its entry has a limit of 120 s, and a hook that runs out of time lets the prompt
 # in, so it works in two parts. This first one ends at once for a session that is not held; for a held one it says by
 # itself whether the text was typed, so that what the owner types passes whatever else fails. The second part
-# (recovery-hold-second, 30 s) knows whether the conversation is cold and keeps what is blocked. It does not load the
+# (scripts/lib/recovery_hold_second.py, 30 s) knows whether the conversation is cold and keeps what is blocked. It does not load the
 # supervision package.
 input=$(cat)
 re='"session_id"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_-]+)"'
@@ -14,7 +14,7 @@ hold="${SUPERVISOR_LOCK_HOME:-$HOME/.claude/supervisor}/recovery/holds/${BASH_RE
 FIRST='
 import json, os, re, subprocess, sys, time
 
-hold_path, here = sys.argv[1], sys.argv[2]
+hold_path, lib = sys.argv[1], os.path.join(sys.argv[2], "..", "scripts", "lib")
 data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
 raw = data.get("prompt") if isinstance(data.get("prompt"), str) else ""
 proc = os.environ.get("RECOVERY_HOLD_PROC") or "/proc"
@@ -81,7 +81,7 @@ def phrases():
     lines = ["This session is being continued from a previous conversation", "Background (from the session",
              "Another Claude session sent a message"]
     try:
-        with open(os.path.join(here, "recovery-hold.phrases"), encoding="utf-8") as fh:
+        with open(os.path.join(lib, "recovery_hold.phrases"), encoding="utf-8") as fh:
             lines += [one.rstrip("\n") for one in fh if one.strip() and not one.startswith("#")]
     except OSError:
         pass
@@ -127,7 +127,7 @@ try:
     limit = min(30.0, float(os.environ.get("RECOVERY_HOLD_LIMIT") or 30))
     ask = {"payload": data, "text": text, "line": line, "typed": typed, "at": now,
            "process": [found[0], found[1]] if found else None}
-    run = subprocess.run([sys.executable, "-I", os.path.join(here, "recovery-hold-second"), hold_path],
+    run = subprocess.run([sys.executable, "-I", os.path.join(lib, "recovery_hold_second.py"), hold_path],
                          input=json.dumps(ask), capture_output=True, text=True, timeout=limit)
     if run.returncode == 0:
         second = json.loads(run.stdout)

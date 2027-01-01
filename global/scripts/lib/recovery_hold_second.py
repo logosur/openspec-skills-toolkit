@@ -10,7 +10,7 @@ import sys
 import time
 from datetime import datetime
 
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), '..', 'scripts', 'lib'))
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
 import resume_cost  # noqa: E402
 import resume_ledger  # noqa: E402
 import toolkit_config  # noqa: E402

@@ -15,7 +15,7 @@ from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces.test_recovery_attempt import AttemptBase, module
 
 GLOBAL = os.path.join(REPO_ROOT, 'global')
-PARTS = ('recovery-hold', 'recovery-hold-second', 'recovery-hold.phrases')
+PARTS = ('hooks/recovery-hold', 'scripts/lib/recovery_hold_second.py', 'scripts/lib/recovery_hold.phrases')
 MIN = 60
 APP = ('bash', 'claude', 'disclaimer', 'claude-desktop', 'gnome-shell')
 
@@ -40,11 +40,10 @@ class HoldBase(unittest.TestCase):
     def setUp(self):
         self.root = tempfile.mkdtemp()
         self.addCleanup(self.clean)
-        os.makedirs(os.path.join(self.root, 'scripts'))
-        os.symlink(os.path.join(GLOBAL, 'scripts', 'lib'), os.path.join(self.root, 'scripts', 'lib'))
         os.makedirs(os.path.join(self.root, 'hooks'))
-        for part in PARTS:
-            shutil.copy(os.path.join(GLOBAL, 'hooks', part), os.path.join(self.root, 'hooks', part))
+        shutil.copytree(os.path.join(GLOBAL, 'scripts', 'lib'), self.path('scripts', 'lib'),
+                        ignore=shutil.ignore_patterns('__pycache__', 'supervisor'))
+        shutil.copy(os.path.join(GLOBAL, 'hooks', 'recovery-hold'), self.path('hooks', 'recovery-hold'))
         self.env = {'PATH': os.environ['PATH'], 'HOME': self.root, 'SUPERVISOR_LOCK_HOME': self.path('sup'),
                     'CLAUDE_TOOLKIT_CONFIG_DIR': self.path('config'), 'RESUME_APPROVAL_STATE': self.path('ledger'),
                     'RECOVERY_HOLD_PROC': self.path('proc'), 'CLAUDE_CODE_ENTRYPOINT': 'claude-desktop',
@@ -142,19 +141,19 @@ class WayInTest(HoldBase):
         self.blocked(REMINDER)
 
     def test_without_the_second_part(self):
-        os.remove(self.path('hooks', 'recovery-hold-second'))
+        os.remove(self.path('scripts', 'lib', 'recovery_hold_second.py'))
         self.both_ways()
         self.assertEqual({one['second'] for one in self.log()}, {False})
 
     def test_second_part_late(self):
-        put(self.path('hooks', 'recovery-hold-second'), 'import time\ntime.sleep(20)\n')
+        put(self.path('scripts', 'lib', 'recovery_hold_second.py'), 'import time\ntime.sleep(20)\n')
         self.env['RECOVERY_HOLD_LIMIT'] = '0.3'
         started = time.time()
         self.both_ways()
         self.assertLess(time.time() - started, 15)
 
     def test_second_part_fails(self):
-        put(self.path('hooks', 'recovery-hold-second'), 'raise SystemExit(3)\n')
+        put(self.path('scripts', 'lib', 'recovery_hold_second.py'), 'raise SystemExit(3)\n')
         self.both_ways()
 
     def test_hold_unreadable(self):
@@ -171,7 +170,7 @@ class WayInTest(HoldBase):
         self.both_ways()
 
     def test_phrases_missing(self):
-        os.remove(self.path('hooks', 'recovery-hold.phrases'))
+        os.remove(self.path('scripts', 'lib', 'recovery_hold.phrases'))
         self.both_ways()
         self.blocked(NOTICES[-1])
 
@@ -292,7 +291,7 @@ class EntryTest(unittest.TestCase):
         with open(os.path.join(GLOBAL, 'modules', 'supervision.yaml'), encoding='utf-8') as fh:
             listed = fh.read()
         for part in PARTS:
-            self.assertIn(f'{{src: global/hooks/{part}, dest: hooks/{part}', listed)
+            self.assertIn(f'{{src: global/{part}, dest: {part}', listed)
 
     def test_no_word_of_the_brake_of_pauses_is_missing(self):
         with open(os.path.join(GLOBAL, 'scripts', 'project-pause'), encoding='utf-8') as fh:
