@@ -76,10 +76,10 @@ orders as the judge and not the code. Impossible ones are listed with the reason
 | Nothing hides | the attacks of the second round, and new ones, by somebody else | pending |
 | Certain notices are told, the rest only recorded | `test_background_share` (R16 to R16c), and on the machine: what sessions and supervisors get before and after installing it | passed on the simulated machine; on the real one, pending |
 | No certain notice is false | output of `limits-check`: how many there were, and 0 false; each false one is a defect with its evidence | pending: no records yet |
-| Healthy work is left in peace: tasks | output of `limits-check` on the records of 7 days of real use, 1,000 ended tasks or more: of those that ended with 0, **of any length**, at most 5 % told to a supervisor as hung | pending: no records yet. By hand, without the counters, at most 6.1 % |
-| Healthy work is left in peace: lines | the same output: lines about them for one project and day, at most 8 in nine days of ten | pending: no records yet. By hand, 18 |
-| Healthy work is left in peace: answers | the same output: at most 5 % of the `correcto` of helpers that ended well refused | pending: no records yet |
-| Healthy work is left in peace: loose processes | the same output: no line about a tree of the table of D13 | pending: no records yet. By hand, 0 of 11 |
+| Healthy work is left in peace: tasks | output of `limits-check` on the records of 7 days of real use, 1,000 ended tasks or more: of those that ended with 0, **of any length**, at most 5 % told to a supervisor as hung | **does not pass**, by replay: 600 of 3,399, 17.7 %, see «The replay of a real machine» |
+| Healthy work is left in peace: lines | the same output: lines about them for one project and day, at most 8 in nine days of ten | **does not pass**, by replay: the worst day, 322 |
+| Healthy work is left in peace: answers | the same output: at most 5 % of the `correcto` of helpers that ended well refused | **does not pass**, by replay: 5,961 of 7,077, 84.2 %; 81.8 % once a fault of the replay was corrected |
+| Healthy work is left in peace: loose processes | the same output: no line about a tree of the table of D13 | pending: a replay has none, only the watchers write them. By hand, 0 of 11 |
 | Hung work is in the records | the same output: the three hangs provoked in a trial project, at their minutes | pending |
 | Tests notice faults | 95 % of changed lines and branches run, 95 % of injected faults noticed; survivors listed | pending |
 | Nothing else broke | related suites, `validate-toolkit`, `privacy-check`, `behavior_check` | passed, see «Run on the merged tree» |
@@ -103,9 +103,60 @@ Not by the author.
 
 ## Not proved
 
-- `limits-check --replay` has only seen synthetic transcripts. On the real ones of a machine, neither its figures nor its time are known.
+- The ceilings are not met, so nothing that depends on them is switched on. Whether the rule is wrong or the replay cannot see is known only in part (below).
+- The three hangs provoked in real sessions, and what the watchers of a real machine write: nothing of this has been installed.
 - It takes an end with 0 for a result: what an order printed is mostly gone, so an order that ended well and said nothing (R1d) is not seen as such.
 - A rebuilt record has no loose processes and no certain notices: those two ceilings are measured only on what the watchers wrote.
+
+## Run on the merged tree
+
+`origin/main` of 2027-01-01 inside. Every test alone in one process, with its simulated machine.
+
+| What | Result |
+|---|---|
+| `test_background_replays` 75, `clauses` 12, `attacks` 44, `matrix` 1 (63 combinations), `share` 32 | 164 pass |
+| `test_supervisor_reviews` 26, `waits_gates` 24, `fairness` 36, `stalls` 18, `test_task_watchdog_config` 15 | 119 pass, none with its expected value changed |
+| `validate-toolkit` | 0 errors, 0 warnings |
+| `privacy-check`, the commits of each push | 0 findings |
+| `behavior_check check` against `origin/main` | fails with three findings and no other: the three statements of D14, each with a waiver that waits for the yes of the owner |
+
+**What the suite gains in time**: 197 s of processor for the 160 tests that there were (before, about 400: each test prepared its machine with three
+starts of the program, and now one process prepares it once). Split by cores in the cloud, about 50 s with four. The limit that was asked is two minutes.
+
+**The four cases of the first day** (`RealCasesTest`), while the limits only record and with nobody answering: a cloud build that never starts, a job in a
+queue with free slots, a run of a commit that was left behind and a helper session that only waits. The supervisor is told at 40, 55, 70, 85 and 100, and it goes on
+every 15 minutes at 33 hours.
+
+## The replay of a real machine
+
+`limits-check --replay --json` on the seven whole days before 2027-01-01, read only and with its own place for what it writes. 19.8 GB in 4,395 transcripts:
+12.6 min by the clock, 9 of processor, 4 GB of memory. It is an order by hand, with a slot of its own, and its help says so. 3,950 ended tasks, 3,399 ended well.
+
+| Ceiling (D15) | Measured | Of what could be measured |
+|---|---|---|
+| told as hung, at most 5 % | 600 of 3,399, 17.7 % | 162 of 2,961, 5.5 %; of the other 438 nobody can say whether they advanced |
+| lines about healthy work, at most 8 a day | over it in many projects, 322 in the worst day | — |
+| `correcto` of helpers refused, at most 5 % | 5,961 of 7,077, 84.2 % | — |
+
+It fails, and with only what could be measured it fails too. The ceilings are as they were, and what could not be measured goes on counting against the rule (R16b,
+R16.20): the command gives it apart. What is only recorded stays so; nothing was switched on.
+
+**The refused answers, looked at one helper at a time** (the 185 that had any; every other answer, 493, was accepted). It is mostly the replay and not the rule:
+
+| How the time is counted | Refused | For the age (120 min or more) | For an estimate: no progress, a loop, past its limit |
+|---|---|---|---|
+| as the command did | 5,961 of 7,077, 84.2 % | 5,391 | 570, 8.1 % |
+| corrected: a helper that answers again after it closed is another time (W-29, `test_r16b_a_helper_woken_the_next_day_is_another_time`, red first) | 4,585 of 5,608, 81.8 % | 4,128 | 457, 8.1 % |
+| as a trial outside the command: besides, an hour or more without a record, and without an order that is waited for, is not work | 448 of 1,412, 31.7 % | 396 | 52, 3.7 % |
+
+- With the second way, 70 helpers hold 4,497 of the 4,585. Sixty of them stopped at a message that nobody answered and were taken up again the next day, 18 hours later
+  in the middle case. A transcript does not say whether its process lived in between, so the command does not take those hours out: only the watchers can know.
+- What is left for the age is six helpers that waited 11 to 34 hours for one order, 337 of the 396: from 120 minutes the rule refuses on purpose (R16a).
+- So the estimate would refuse 3.7 % of continuous work, under the ceiling, **if** the trial is right about those hours. That is a hypothesis, and the live records
+  are what proves it. Until then the refusal for an estimate is only recorded (R16, W-28): the answer is accepted, and what the program measured is written beside it.
+
+The other two ceilings were measured before that correction; the whole replay was not run again: the machine had a queue of half an hour for a heavy slot. The
+correction takes time away from helpers and adds none, so they are expected to be lower, and it is not measured.
 
 ## The attacks, before the code (task 1)
 

@@ -522,6 +522,15 @@ class RealCasesTest(ShareBase):
         told, late, _ = self.hears(scenario)
         self.every_fifteen(told, late)
 
+    def test_a_run_that_this_machine_executes_is_one_piece(self):
+        def scenario(w):
+            w.cloud('sent', known=False)
+            w.detached('20270101-090000-abcdef', ['python3', 'cloud-tests', '--repo', '/x', 'here-run', RUN_ID, 'a1b2token'])
+            return [(RUN_ID, 'cli-a')]
+        told, late, text = self.hears(scenario)
+        self.every_fifteen(told, late)
+        self.assertNotIn('here-run', text)
+
     def test_a_helper_session_that_only_waits(self):
         def scenario(w):
             w.join('local_b', 'cli-b')

@@ -346,6 +346,12 @@ def waits_for_nothing(target, cwd, snap, now):
     return record.get('state') not in ('queued', 'sent') and now - (when(record.get('finished')) or 0) >= SAW_END_S
 
 
+def carries_a_run(work, cwd):
+    """True for the job that executes on this machine a run of `cloud-tests`: one piece of work, and its run names it (R0c)."""
+    run = work['type'] == 'job' and re.search(r' here-run (\S+)', work['command'])
+    return bool(run) and (cloud_ledger(cwd).get(run[1]) or {}).get('state') in ('queued', 'sent')
+
+
 # ---------------------------------------------------------------- the list
 
 def tasks_of(session, cwd, now, machine, state):
@@ -364,6 +370,7 @@ def tasks_of(session, cwd, now, machine, state):
         for pid, _ in work['commands']:
             covered |= snap.subtree(pid)
         work['waiters'] = [(t['id'], t['parent']) for t in waiting if t['target'][1] == work['id']]
+    works = [w for w in works if not carries_a_run(w, cwd)]
     followed = {w['id'] for w in works}
     for task in waiting:
         if task['target'][1] not in followed and waits_for_nothing(task['target'], cwd, snap, now):
