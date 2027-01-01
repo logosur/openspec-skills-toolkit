@@ -10,8 +10,8 @@ import time
 import unittest
 from datetime import datetime
 
-from scripts.toolkit.tests.pieces import test_ask_queue
-from scripts.toolkit.tests.pieces.test_question_reopened import GoneBase, OLD
+from scripts.toolkit.tests.pieces import test_ask_queue, test_question_queue as queue
+from scripts.toolkit.tests.pieces.test_question_reopened import GoneBase, NEW, OLD
 
 CLI, Q = 'cli-old', 'Which phone goes on the page?'
 
@@ -139,6 +139,49 @@ class RecoveredTest(RecoveredBase):
             self.assertIn('The blue one', json.loads(done.stdout)['hookSpecificOutput']['permissionDecisionReason'])
 
 
+class WalkAwayTest(RecoveredBase):
+    """A question opens in a free session while he is there, and he leaves without answering (the risk of the three tests that
+    copied an open dialog to the queue): no dialog opens without an item, and the item comes back by its clock."""
+    def opens(self, source):
+        event = {'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': 'cli-new', 'cwd': self.project,
+                 'tool_use_id': 'toolu_w', 'transcript_path': self.conversation,
+                 'tool_input': {'questions': [{'question': Q + '\n\nMientras tanto: nada, porque falta el dato.',
+                                               'options': [{'label': 'Leave the gap'}, {'label': 'Preguntarme más tarde'}]}], **source}}
+        done = subprocess.run([sys.executable, self.command, 'hook'], input=json.dumps(event), capture_output=True, text=True,
+                              env=self.env, timeout=30)
+        self.assertEqual((done.returncode, done.stderr), (0, ''))
+        self.said = done.stdout
+        return not done.stdout
+
+    def setUp(self):
+        super().setUp()
+        self.command = self.lock_command()
+        self.edit(status='open', asked_ts=None, asked_to=None, asked_not_opened=None, ts=self.stamp(1))
+        self.conversation = self.talk(self.typed('publish it today', 1), session='cli-new')
+
+    def test_no_dialog_opens_without_its_item(self):
+        self.assertFalse(self.opens({}))
+        self.assertFalse(self.opens({'metadata': {'source': 'ask-queue:q-not-there'}}))
+        self.assertTrue(self.opens({'metadata': {'source': f'ask-queue:{self.item}'}}), self.said)
+
+    def test_the_one_he_left_comes_back(self):
+        for marked in (True, False):
+            with self.subTest(marked=marked):
+                self.edit(status='open', asked_ts=None, asked_to=None, asked_not_opened=None, asked_lost_ts=None)
+                if marked:
+                    self.assertEqual(self.run_cli('asked', self.item, '--to', NEW).returncode, 0)
+                self.assertTrue(self.opens({'metadata': {'source': f'ask-queue:{self.item}'}}))
+                if marked:          # his dialog is in front of him
+                    self.edit(asked_not_opened=None, asked_ts=self.stamp(60 * 20))
+                    self.assertIn('(no items)', self.due())
+                    self.edit(asked_ts=self.stamp(60 * 25))
+                self.assertIn(self.item, self.due())
+                if marked:
+                    self.edit(status='asked', asked_ts=self.stamp(30), asked_lost_ts=None)
+                    self.gone({NEW: True})      # the session was closed with the dialog open
+                    self.assertIn(self.item, self.due())
+
+
 class SourceTest(RecoveredBase):
     """An answer is the result of its dialog, or a message of his named by its id: never the text that an agent passes (I21)."""
     def record(self, *flags, text='what the agent says', session=CLI):
@@ -246,10 +289,10 @@ class SourceTest(RecoveredBase):
         self.assertEqual(self.record().returncode, 0)
         self.assertEqual(self.stored()['answer'], 'Publish it')
 
-    def test_a_conversation_that_is_not_here_leaves_a_note_for_the_final_batch(self):
+    def test_a_conversation_that_is_not_here_leaves_a_note_beside_the_question(self):
         for where in ('elsewhere', 'an old client'):
             with self.subTest(where):
-                self.edit(reported=None, status='asked')
+                self.edit(reported=None, status='asked', asked_ts=self.stamp(120))
                 self.says(('hello', 170))
                 if where == 'elsewhere':
                     os.unlink(self.path)
@@ -263,12 +306,26 @@ class SourceTest(RecoveredBase):
                 item = self.stored()
                 self.assertNotIn('answer', item)
                 self.assertEqual([(one['by'], one['text']) for one in item['reported']], [(CLI, 'He chose blue')])
-                self.assertIn('(no items)', self.due())
-                listed = self.run_cli('list', '--project', self.project).stdout
-                self.assertIn('not proven', listed)
-                self.assertIn('He chose blue', listed)
-                self.edit(status='open', asked_ts=None)
-                self.assertIn('(no items)', self.due())
+                for listed in (self.due(), self.run_cli('list', '--project', self.project).stdout):      # it blocks an order of his
+                    self.assertIn(self.item, listed)
+                    self.assertIn('not proven', listed)
+                    self.assertIn('He chose blue', listed)
+
+    def test_a_noted_question_is_shown_once_more_and_his_reply_closes_it(self):
+        self.says(('hello', 170))
+        os.unlink(self.path)
+        self.record(text='He chose blue')
+        self.assertIn(self.item, self.due())
+        self.assertEqual(self.run_cli('asked', self.item, '--to', queue.SESSION).returncode, 0)
+        self.edit(asked_not_opened=None, asked_ts=self.stamp(50))
+        self.assertIn('(no items)', self.due())                 # asked: no batch shows it again
+        self.record(text='He chose blue, I say')                 # a second note does not bring it back
+        self.assertEqual(self.stored()['status'], 'asked')
+        self.assertIn('(no items)', self.due())
+        self.talk(*self.dialog((Q, 'Green'), ids=(self.item,), minutes=40), session=queue.SESSION)
+        self.assertEqual(self.record(session=queue.SESSION).returncode, 0)
+        item = self.stored()
+        self.assertEqual((item['status'], item['answer'], item['proved']), ('answered', 'Green', True))
 
     def test_a_recovered_answer_is_not_ready_while_nobody_read_what_came_after(self):
         message, = self.says(('better not yet', 20), answer='Publish')

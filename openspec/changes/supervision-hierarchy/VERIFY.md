@@ -240,6 +240,7 @@ One line each, for the refuter; the assertions not named here are as they were.
 | `test_fallback_pause_sites…` | `evidence.target_state` is declared | it says what a question may offer him; the episode holds the wake itself |
 | `test_legacy_project_status_list_and_sessions_keep_their_output_shapes`, `test_legacy_output_is_exact_without_declarations` | `sessions --json` has five fields more | H3: what each session is in the project |
 | `test_an_unreadable_scoped_queue_says_only_that_and_never_widens_the_scope` (was `…announces_nothing_and…`) | the damage is told | I11 |
+| `test_question_refuted_source` | the only message after a dialog he put off, a command and an image are no answer; a note hides nothing; a recovered yes that he took back elsewhere | I21 |
 | `test_question_recovered.SourceTest` (in place of `DoubtTest` and of `test_an_answer_recorded_by_hand_stays_as_it_was_written`) | an answer has a source: a dialog, or a message named by its id | I21 |
 | Every test that recorded an answer with a text (`test_ask_queue`, `test_question_*`, `test_supervisor_lock`, `test_account_switch`, `test_usage_watch`, `test_decisions_page`) | he types it in a conversation first (`he_answers`), and the assertions stay | I21 |
 | `test_question_refuted_doubt`: the slow session, the line cut and the long conversation | «Publish it» stays and is applied, where it expected that nothing was; the two others confirm with `--read-up-to` what he typed after the dialog | I21 |

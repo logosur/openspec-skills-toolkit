@@ -121,8 +121,8 @@ class ReserveReferenceTest(unittest.TestCase):
 
 
 class ReserveChangeLogTest(unittest.TestCase):
-    def test_the_entry_exists(self):
-        """The entry in force replaces that of the reserve mode: what to read again, the watcher armed once more, and no work in a pause."""
+    def test_the_entry_in_force_replaces_the_former_ones(self):
+        """Also that of the reserve mode: what to read again, the watcher armed once more, and no work in a pause."""
         log = read(SKILL_DIR / 'reference/cambios.md')
         entry = log[log.index('## 2027-01-01: la raíz ya no ejecuta'):]
         self.assertIn('Sustituye a todas las entradas anteriores', entry)

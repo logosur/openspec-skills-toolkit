@@ -259,6 +259,8 @@ An item `asked` in a session that was archived, no longer exists, or was replace
 again, with its reason, its order and the session it was asked in kept. Every read of the queue SHALL do it, so that no
 session has to remember it. That lost showing SHALL NOT count for the window of the partial batch. When the state of the
 session cannot be read, the item SHALL stay `asked`. An answer that still comes from the former session SHALL be accepted.
+An item that stays without an answer for a whole clock (24 h) in a session that is alive SHALL be `open` again too. No dialog
+SHALL open without its item in the queue: that is why an open dialog is not copied to it.
 
 He SHALL NOT be asked again what he answered and nobody recorded. Before an item counts as due, and before a dialog with it is
 let through, the conversation where it was asked SHALL be read from that hour for the answer of a dialog to that item: the one
@@ -282,6 +284,11 @@ bounded in time and size, and a conversation that did not change SHALL be read o
 - **GIVEN** an item `asked` in the registered questions session, idle for an hour
 - **WHEN** the queue is listed
 - **THEN** it is still `asked`
+
+#### Scenario: He goes away with the dialog open
+- **GIVEN** a free session where he is, and a question of his order that opens there
+- **WHEN** he leaves without answering, and the session stays as it is
+- **THEN** the item was in the queue before it opened, it is not shown twice while the clock runs, and it is due after it
 
 #### Scenario: The state cannot be read
 - **WHEN** the record of that session cannot be read
@@ -406,17 +413,19 @@ kind SHALL NOT be admitted, and the refusal SHALL name the four. The exact names
 An answer SHALL be recorded by where he gave it, and never by its words. There are two sources, both read by the machine: the result
 of the dialog that carried the item, and one message he typed, named by its id and stored whole with its hour. The text that an agent
 passes is a note: it is never compared nor stored as his. Without a name, the dialog counts; if there is none, the only message he typed
-in that conversation after the question was shown; if he typed several, the command SHALL refuse and list them, and nothing is
+in that conversation after the question was shown, when no dialog about it ended, also by being put off or dismissed, and the message is
+words and no command; if he typed several, the command SHALL refuse and list them, and nothing is
 presented to him again. What he said without a dialog is always named. Without a source the record SHALL be refused and change nothing.
 
 What he typed in that conversation after the source SHALL be printed whole, and nothing is recorded until the session names the last of
-those messages with `--read-up-to`; they stay with the answer. An answer that the machine recovers by itself keeps them as not read:
-he is not asked again, and until a session confirms it `ask-queue list`, `pending` and the line of the watcher SHALL say that it is not
-ready to apply. Of two sources, the later by his hour SHALL stand, in any order of recording, and the other is kept.
+those messages with `--read-up-to`; they stay with the answer. An answer that the machine recovers by itself keeps them as not read, with those
+of the conversation that queued the item: he is not asked again, and until a session confirms it `ask-queue list`, `pending` and the
+line of the watcher SHALL say that it is not ready to apply. Of two sources, the later by his hour SHALL stand, in any order of recording, and the other is kept.
 
 A damaged line of a conversation SHALL be skipped and counted. When the conversation cannot be read, the item stays as it is and the
 reason is told. When it is not on this machine, or does not say which records he typed, what the session reports SHALL be kept as a
-note, not proven, with who and when: the item leaves the partial batch and waits for the final one, which shows the note. The batch
+note, not proven, with who and when. A note is no answer and changes nothing of when the question is shown: the item is open again,
+with the clock of any other, the note goes beside the question, and after a second note it stays as asked. The batch
 of a resume is the only item that closes without a source, and only when `resume-approval` has it as answered.
 
 An answer of his that arrives when the item was answered or closed SHALL replace the former one, and both SHALL be kept with
@@ -448,7 +457,7 @@ words SHALL count as his answer until another agent, who signs the item after re
 
 #### Scenario: The conversation is on another machine
 - **WHEN** a session reports «he chose blue» for a question shown where nobody can read
-- **THEN** it is refused as an answer and kept as a note, and the final batch shows the question with it
+- **THEN** it is refused as an answer and kept as a note, and the question is shown once more when it is due, with the note beside it
 
 #### Scenario: He put it off
 - **GIVEN** an item that blocks his order, answered «Preguntarme más tarde» in a session that is alive
