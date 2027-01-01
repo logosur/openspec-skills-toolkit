@@ -243,6 +243,7 @@ One line each, for the refuter; the assertions not named here are as they were.
 | `test_account_switch_end_to_end`, `test_sonnet_handoff`, `test_asleep_by_order` | his message is proved as his | the approval grants |
 | `test_interruptions` and `test_question_gate`, the set of cases | the item of each case has the options of its dialog | I19 |
 | `test_decisions_page.test_admitted_questions_that_are_not_due_are_there_with_their_default` | says the kind of its default; the page shows who signed | I20, I19 |
+| `test_ask_gate_dialog_presence`, its reader of denials | reads the whole denial from its file | I11: short denials |
 | `test_question_gate.KindsTest.test_presence_decides_only_the_place` | the dialog carries the text of its item | I18 |
 | `test_mission_cmd`: the three items `q-1` | they are signed | I19: a mission waits only behind a question that will be shown |
 | `test_mission_cmd.RejectedTest` | one minute for the whole test | it failed when the minute changed |

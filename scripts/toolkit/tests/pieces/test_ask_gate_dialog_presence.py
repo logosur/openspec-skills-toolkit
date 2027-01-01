@@ -89,7 +89,12 @@ class DialogPresenceBase(TitlesBase):
         r = self.run_cli('hook', stdin=json.dumps(payload), env=env)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn('Traceback', r.stderr)
-        return json.loads(r.stdout)['hookSpecificOutput'] if r.stdout.strip() else None
+        out = json.loads(r.stdout)['hookSpecificOutput'] if r.stdout.strip() else None
+        whole = os.path.join(self.gate_dir, 'why', session + '.txt')
+        if out and f'`cat {whole}`' in out['permissionDecisionReason']:      # I11: a short denial names the file with the whole one
+            with open(whole) as fh:
+                out['permissionDecisionReason'] = fh.read()
+        return out
 
     def decisions(self):
         path = os.path.join(self.gate_dir, 'decisions.log')
