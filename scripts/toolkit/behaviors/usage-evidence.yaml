@@ -1,0 +1,25 @@
+contract: usage-evidence
+summary: Permanent acceptance checks for usage evidence.
+paths:
+- global/scripts/lib/usage_watch/**
+- global/scripts/lib/resume_cost.py
+- global/scripts/usage-watch
+behaviors:
+- id: UE-COUNT
+  statement: Keep main and delegated usage and cache categories separate.
+  since: '2026-12-31'
+  source: docs/acceptance-controls.md#UE-COUNT
+  tests:
+  - scripts/toolkit/tests/pieces/test_usage_watch.py::CountingTest::test_main_and_subagent_usage_are_both_counted
+  - scripts/toolkit/tests/pieces/test_usage_watch.py::CountingTest::test_cache_split_and_total_only
+  - scripts/toolkit/tests/pieces/test_usage_watch.py::CountingTest::test_advisor_iteration_is_a_separate_call
+  - scripts/toolkit/tests/pieces/test_usage_watch.py::AggregateTest::test_build_sums_per_hour_model_and_kind_without_duplicates
+- id: UE-PRICE
+  statement: Do not charge cache reads at the output rate.
+  since: '2026-12-31'
+  source: docs/acceptance-controls.md#UE-PRICE
+  tests:
+  - scripts/toolkit/tests/pieces/test_resume_approval.py::EstimateTests::test_warm_resume_uses_the_cache_read_weight_and_never_the_output_weight
+  - scripts/toolkit/tests/pieces/test_resume_approval.py::EstimateTests::test_the_sonnet_variant_prices_a_cold_write_whatever_the_cache_state
+  - scripts/toolkit/tests/pieces/test_usage_watch.py::WeightTest::test_configured_weights
+  - scripts/toolkit/tests/pieces/test_usage_watch.py::WeightTest::test_unpriced_model
