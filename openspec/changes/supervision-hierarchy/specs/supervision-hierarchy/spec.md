@@ -745,7 +745,8 @@ A mission or a change whose source is an order of the developer SHALL be parked 
 already in the question queue. Any other pause SHALL be recorded with its reason and the hour at which it is taken up
 again, at most a day away, SHALL be named in the next message to him, and SHALL be a finding when that hour passes.
 Closing it with its finish not proved SHALL take his words or such a limit. His words SHALL be checked against a message
-he typed. An order with no progress on disk for `order_idle_min` SHALL be a finding, whatever state was written for it.
+he typed. A question of the queue SHALL be written in the record as `ask:<id>` and in no other form, so that the queue
+sees the work that waits for it. An order with no progress on disk for `order_idle_min` SHALL be a finding, whatever state was written for it.
 
 #### Scenario: The supervisor puts it behind other work
 - **GIVEN** an open mission whose source is a message of his

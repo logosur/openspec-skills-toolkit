@@ -23,7 +23,7 @@ from . import human_turns, missions, providers, util, waits, work_steps
 CHANGES = work_steps.CHANGES
 CLOCK_SLACK_S = 300             # a clock this far behind the start of a wait cannot be trusted to end it
 NEWER_SLACK_S = 60
-WAIT_KINDS = ('cloud', 'job', 'mission', 'third')
+WAIT_KINDS = ('cloud', 'job', 'mission', 'third', 'ask')
 RUN_OVER = ('done', 'mismatch', 'expired', 'local')
 EDITS = ('Edit', 'Write', 'MultiEdit', 'NotebookEdit')
 
@@ -285,8 +285,17 @@ def _moment(value):
     return util.parse_ts(value) if isinstance(value, str) else None
 
 
+def asked(named):
+    """Whether the question `ask:<id>` still waits for him. Raises when the queue cannot be read."""
+    queue = providers.ask_queue_module()
+    item = queue.find_items([named[len('ask:'):]]).get(named[len('ask:'):])
+    return bool(item) and item.get('status') in queue.UNANSWERED
+
+
 def over(mission, kind, one):
     """Whether what is waited for has ended before its end."""
+    if kind == 'ask':
+        return not asked(one)
     if kind == 'cloud':
         state = waits.cloud_run_state(one)
         return state is None or state in RUN_OVER
@@ -324,15 +333,13 @@ def rest_due(mission, now=None):
     return again is None or now is None or now >= again
 
 
-def _limit_over(item_id):
+def _limit_over(named):
     try:
-        queue = providers.ask_queue_module()
-        item = queue.find_items([item_id]).get(item_id)
+        if asked(str(named)):
+            return None
     except Exception:               # pylint: disable=broad-except
-        return f'whether the question {item_id} still holds it is not known'
-    if item and item.get('status') in queue.UNANSWERED:
-        return None
-    return f'the question {item_id} that held it no longer waits for him'
+        return f'whether the question {named} still holds it is not known'
+    return f'the question {named} that held it no longer waits for him'
 
 
 def park_due(mission, now=None):

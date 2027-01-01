@@ -554,6 +554,68 @@ class VoteTest(CommandBase):
         self.open('--finish', 'commit', slug=None)
 
 
+class QuestionFormTest(CommandBase):
+    """The queue refuses «nothing» as what a question blocks only while a record names it as `ask:<id>`: nothing else may be
+    written for a question, or the work that waits for it would not be seen."""
+
+    def queued(self, status='open'):
+        queue = library().providers.ask_queue_module()
+        root = queue.project_root(self.repo)
+        path = queue.queue_path(root)
+        self.write(os.path.dirname(path), os.path.basename(path),
+                   json.dumps({'id': 'q-1', 'status': status, 'project': root}) + '\n')
+
+    def names_it(self, made):
+        """What the queue reads of a record, as it reads it."""
+        rec = self.get(made)
+        return 'ask:q-1' in json.dumps([rec.get(part) for part in ('goal', 'wait', 'remaining')])
+
+    def test_a_parked_order_and_a_wait_name_the_question_in_one_form(self):
+        self.queued()
+        parked, waits = self.open(), self.open(slug='other')
+        self.run_('park', parked['id'], '--why', 'a hard limit', '--limit', 'ask:q-1', '--dir', self.repo)
+        self.assertEqual(self.get(parked)['park']['limit'], 'ask:q-1')
+        self.assertTrue(self.names_it(parked))
+        self.assertIsNone(progress.park_due(self.get(parked)))
+        self.run_('wait', waits['id'], '--on', 'ask:q-1', '--minutes', '30', '--dir', self.repo)
+        self.assertEqual(self.get(waits)['wait']['id'], 'ask:q-1')
+        self.assertTrue(self.names_it(waits))
+        self.assertTrue(progress.waiting(self.get(waits)))
+        self.queued('answered')
+        self.assertFalse(progress.waiting(self.get(waits)))
+        self.assertIn('ask:q-1', progress.park_due(self.get(parked)))
+
+    def test_any_other_form_is_refused(self):
+        self.queued()
+        made = self.open()
+        for given in ('q-1', 'ASK:q-1', 'ask q-1', 'ask:ask:q-1', 'ask:q-1 and another'):
+            with self.subTest(given=given):
+                self.run_('park', made['id'], '--why', 'x', '--limit', given, '--dir', self.repo, code=3)
+        for given in ('third:q-1', 'third:ask:q-1', 'third:the answer to ask: q-1', 'ask:q-2'):
+            with self.subTest(given=given):
+                self.run_('wait', made['id'], '--on', given, '--minutes', '30', '--dir', self.repo, code=2)
+        self.assertEqual((self.get(made)['state'], self.get(made)['wait']), ('open', None))
+
+    def test_a_parked_mission_keeps_the_question_it_waits_for(self):
+        self.queued()
+        made = self.open()
+        self.run_('park', made['id'], '--why', 'a hard limit', '--limit', 'ask:q-1', '--dir', self.repo)
+        for extra in (('--clear',), ('--on', 'third:a signature', '--minutes', '30')):
+            self.run_('wait', made['id'], *extra, '--dir', self.repo, code=3)
+        self.assertTrue(self.names_it(made))
+
+    def test_a_rest_names_the_question_in_one_form_too(self):
+        made = self.open('--finish', 'proofs', 'deployment')
+        self.flow(self.repo, said='READY TO DEPLOY')
+        self.queued()
+        for given in ('q-1', 'ASK:q-1', 'ask q-1'):
+            with self.subTest(given=given):
+                self.run_('done', made['id'], '--remaining', 'the signature', given, '--where', 'x', '--dir', self.repo,
+                          code=6)
+        self.run_('done', made['id'], '--remaining', 'the signature', 'ask:q-1', '--dir', self.repo)
+        self.assertTrue(self.names_it(made))
+
+
 class AuditTest(CommandBase):
     def session(self, cli, local, cwd, title):
         self.write(os.path.join(self.home, 'cli-sessions'), f'{cli}.json', json.dumps(

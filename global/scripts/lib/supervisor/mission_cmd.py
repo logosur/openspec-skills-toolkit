@@ -8,6 +8,7 @@ that calls; nothing here checks it. Exit 2: something is missing in the command.
 import argparse
 import json
 import os
+import re
 import shlex
 import sys
 import time
@@ -421,9 +422,13 @@ def _end(args):
     return _stamp(until)
 
 
-def _waitable(key, rec, kind, one):
+def _waitable(project, key, rec, kind, one):
     """A wait on what is not there, or has already ended, would hold nothing."""
-    if kind == 'mission':
+    if kind == 'third' and _names_a_question(one):
+        _fail(missions.EXIT_USAGE, f'«{one}» is a question of the queue: it is waited for as --on ask:<id>')
+    if kind == 'ask':
+        found = _queued(project, one[len('ask:'):])
+    elif kind == 'mission':
         other = None if one == rec['id'] else missions.get(key, one)
         found = bool(other and other['state'] == missions.OPEN)
     else:
@@ -487,13 +492,15 @@ def _confirm(key, args, rec):
 
 
 def cmd_wait(args):
-    _, key = _project(args)
+    project, key = _project(args)
     rec = _existing(key, args.id)
     on_rest = _put_off if args.day else _settle if args.settled else _confirm if args.confirm else None
     if on_rest:
         on_rest(key, args, rec)
         return 0
     if args.clear:
+        if rec['state'] == missions.PARKED:             # what holds it is what the queue sees it wait for
+            _fail(missions.EXIT_REFUSED, f'mission {rec["id"]} is parked: `mission reopen` takes it up again')
         missions.update(key, rec['id'], lambda one: one.update(wait=None))
         print(f'WAIT {rec["id"]} cleared')
         return 0
@@ -501,18 +508,30 @@ def cmd_wait(args):
     kind, _, one = (args.on or '').partition(':')
     if kind not in mission_progress.WAIT_KINDS or not one.strip():
         _fail(missions.EXIT_USAGE, f'--on: <{"|".join(mission_progress.WAIT_KINDS)}>:<id>')
-    wait = {'kind': kind, 'id': one.strip(), 'until': _end(args), 'at': util.now_iso()}
-    _waitable(key, rec, kind, wait['id'])
+    named = args.on if kind == 'ask' else one.strip()            # a question is recorded as `ask:<id>`, whole
+    wait = {'kind': kind, 'id': named, 'until': _end(args), 'at': util.now_iso()}
+    _waitable(project, key, rec, kind, wait['id'])
 
     def change(found):
         found['wait'] = wait
-        _note({'what': 'waits', 'on': f'{kind}:{wait["id"]}', 'until': wait['until']}, found)
+        _note({'what': 'waits', 'on': args.on, 'until': wait['until']}, found)
     missions.update(key, rec['id'], change)
-    print(f'WAIT {rec["id"]} {kind}:{wait["id"]} until {wait["until"]}')
+    print(f'WAIT {rec["id"]} {args.on} until {wait["until"]}')
     return 0
 
 
 # ---------------------------------------------------------------------------------------------------------------- done
+
+def _names_a_question(text):
+    """A question written some other way than `ask:<id>`: the queue would not see that the work waits for it."""
+    if re.search(r'(?i)\bask\s*:', text):
+        return True
+    bare = re.sub(r'(?i)^ask\s+', '', text)
+    try:
+        return bool(providers.ask_queue_module().find_items([bare]).get(bare))
+    except FileNotFoundError:       # no queue is installed: there is no question to name
+        return False
+
 
 def _queued(project, item_id):
     queue = providers.ask_queue_module()
@@ -544,6 +563,8 @@ def _rest(project, key, args, rec):
         if not _queued(project, who[4:]):
             refuse(f'{who[4:]} is not an unanswered item of the question queue of this project')
         rest['class'] = 'ask'
+    elif _names_a_question(who):
+        refuse(f'«{who}»: a question of the queue is named as ask:<id>, nothing else')
     elif who.lower() in ASKED_OF_HIM:
         refuse('what only he can give goes to the question queue first (`ask-queue add`), and is named as ask:<id>')
     else:
@@ -607,10 +628,10 @@ def _held_by_him(project, args, rec):
                                          f'mission was opened (at least {MIN_MESSAGE} characters; --session names where)')
         return {'by': 'words', 'words': order_rows.words_of(args.his_words)}
     if args.limit:
-        if not args.limit.startswith('ask:') or not _queued(project, args.limit[4:]):
+        if not args.limit.startswith('ask:') or not _queued(project, args.limit[len('ask:'):]):
             _fail(missions.EXIT_REFUSED, f'--limit ask:<id> names a hard limit that waits in the question queue of this '
                                          f'project; «{args.limit}» does not')
-        return {'by': 'limit', 'limit': args.limit[4:]}
+        return {'by': 'limit', 'limit': args.limit}
     return None
 
 
@@ -684,8 +705,11 @@ def cmd_park(args):
     also = _same_words(key, rec, held or {})
     park = dict(held or {}, at=util.now_iso(), why=args.why, times=((rec.get('park') or {}).get('times') or 0) + 1)
 
+    # the queue looks for the question in `wait`: without it there, «nothing» would be accepted as what it blocks
+    wait = {'kind': 'ask', 'id': park['limit'], 'at': park['at'], 'until': None} if park.get('by') == 'limit' else None
+
     def change(one):
-        one.update(state=missions.PARKED, wait=None, order=dict(NO_ORDER), park=park)
+        one.update(state=missions.PARKED, wait=wait, order=dict(NO_ORDER), park=park)
         _note({'what': 'why parked', **park}, one)
     missions.update(key, rec['id'], change)
     print(f'PARKED {rec["id"]}{also}')
@@ -875,7 +899,7 @@ def register(sub):
     p.add_argument('--minutes', type=int, help='order: its hour, from now (default and most: order_max_min)')
     workplace(p)
     p = add('wait', cmd_wait, text='record what holds its deadline, or put off the day of a rest')
-    p.add_argument('--on', metavar='KIND:ID', help='cloud:<run>, job:<id>, mission:<id> or third:<who>')
+    p.add_argument('--on', metavar='KIND:ID', help='cloud:<run>, job:<id>, mission:<id>, ask:<queue item> or third:<who>')
     p.add_argument('--until', help='the end of the wait, ISO time')
     p.add_argument('--minutes', type=int, help='the end of the wait, from now')
     p.add_argument('--clear', action='store_true', help='it waits no more')
