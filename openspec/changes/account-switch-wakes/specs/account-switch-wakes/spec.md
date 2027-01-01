@@ -78,6 +78,11 @@ expensive resume, the admission by memory and the text of a paused project stay 
 - **GIVEN** one found too late in a project without a supervisor
 - **THEN** the audit says that something differs, and the owner is told its name once
 
+#### Scenario: Many of them, or one after another
+- **GIVEN** more than five of those sessions, or some that are found one by one
+- **THEN** the notice names the five most recent, and says how many more there are and where the whole list is
+- **AND** they are news at most once an hour: one found before that joins the notice that is there, and is told when the hour is over
+
 #### Scenario: It had a turn since
 - **WHEN** it ran any turn after the switch, whoever started it
 - **THEN** the switch did not leave it stopped, and it is sent nothing
@@ -96,7 +101,8 @@ expensive resume, the admission by memory and the text of a paused project stay 
 - **GIVEN** the same session, and a log that cannot be read or that shows no process closed at the switch
 - **THEN** nothing proves that it was stopped before: the audit says that something differs, and when nobody supervises its project the
   owner is told once, by its name
-- **AND** a log that was read once counts for the whole life of the switch, also after it rotates
+- **AND** what a log said once counts for the whole life of the switch, also after it rotates: the sessions that it named stay named,
+  and one whose record arrives afterwards is a cut of the switch
 
 #### Scenario: The owner, or the pause of its project, had stopped it
 - **GIVEN** a turn that ends in «interrupted by user», or whose last entry is older than the pause of its project

@@ -76,15 +76,24 @@ class LogState(Helpers):
         self.passes(2 * HOUR)
         self.assertEqual([sid(0)], self.sends)
 
-    @unittest.expectedFailure
     def test_the_log_named_it_and_was_lost_before_its_record_arrived(self):
-        """The switch remembers that it read the log, not whom it named: the audit says that the app did not close it, and it did."""
+        """The switch remembers whom the log named, and not only that it read it: the app closed this one then, so it is sent its notice."""
         arrive = self.begin((8, NOW - 2), (0, NOW - 2), hide=True)
         self.lose()
         self.passes(20 * MIN)
         arrive()
         self.passes(2 * HOUR)
-        self.assertNotEqual(['stopped'], self.states())
+        self.assertEqual(([], [sid(0)]), (self.states(), self.sends))
+
+    def test_what_the_log_named_does_not_depend_on_when_it_is_lost(self):
+        """An hour and a half later it is named as one that the switch stopped, not as one that had stopped before."""
+        arrive = self.begin((8, NOW - 2), (0, NOW - 2), hide=True)
+        self.lose()
+        self.passes(90 * MIN)
+        arrive()
+        self.passes(3 * HOUR)
+        self.assertEqual(([None], []), (self.states(), self.sends))
+        self.assertIn(sid(0), str(self.notes))
 
     def test_fifteen_half_done_sessions_are_one_notice_and_the_old_ones_none(self):
         self.use()
@@ -97,7 +106,29 @@ class LogState(Helpers):
         self.notes.clear()
         self.passes(5 * HOUR)
         self.assertEqual(1, len(self.notes), self.notes)
-        self.assertEqual(list(range(10, 25)), [n for n in (*range(10, 25), *range(30, 35)) if sid(n) in str(self.notes)])
+        self.assertEqual(list(range(10, 15)), [n for n in (*range(10, 25), *range(30, 35)) if sid(n) in str(self.notes)],
+                         'the five most recent, by their name')
+        self.assertIn('y 10 más', str(self.notes))
+        self.assertIn('account-switch audit', str(self.notes))
+        self.assertEqual(list(range(10, 25)), [n for n in range(10, 35) if sid(n) in str(self.mod.audit_found_late(self.event()))],
+                         'and the audit has them all')
+
+    def test_records_that_arrive_one_by_one_are_news_once_an_hour(self):
+        self.use()
+        self.lose()
+        arrive = []
+        for n in range(10, 22):
+            self.half_done(n, (20 + n * 10) * MIN)
+            arrive.append(self.hidden(n))
+        self.closed()
+        self.notes.clear()
+        for k, one in enumerate(arrive, 1):
+            one()
+            self.passes(k * 10 * MIN)
+        self.passes(5 * HOUR)
+        self.assertLessEqual(len(self.notes), 3, self.notes)
+        told = self.mod.audit_told(self.event())
+        self.assertEqual([], [n for n in range(10, 22) if f'found_late:{sid(n)}' not in told], 'each one was news at some time')
         self.assertEqual([], [s for s in self.sends if s != sid(9)])
 
     def half_done(self, n, before):

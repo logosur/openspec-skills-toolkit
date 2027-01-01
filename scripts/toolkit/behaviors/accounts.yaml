@@ -658,6 +658,8 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_found_late_in_a_project_without_a_supervisor_he_is_told
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_found_late_makes_the_audit_say_that_something_differs
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_work_session_found_in_time_is_sent_once
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_log_state.py::LogState::test_fifteen_half_done_sessions_are_one_notice_and_the_old_ones_none
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_log_state.py::LogState::test_records_that_arrive_one_by_one_are_news_once_an_hour
 - id: AS-ONLY-WHAT-IT-CUT
   statement: A work session is sent the notice of a switch only when it was running then, by its last entry or by the app's log; one stopped before is named, one of which the log says nothing is a difference that somebody hears, and one that he or the pause of its project stopped is left alone.
   since: '2027-01-01'
@@ -676,6 +678,9 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_a_log_that_cannot_be_read_proves_nothing
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_a_log_that_was_read_and_rotates_still_counts
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_proof.py::LateOnes::test_a_long_command_without_the_log_and_without_a_supervisor_is_heard_of
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_log_state.py::LogState::test_the_log_named_it_and_was_lost_before_its_record_arrived
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_log_state.py::LogState::test_what_the_log_named_does_not_depend_on_when_it_is_lost
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_log_state.py::LogState::test_an_event_of_the_version_before
 - id: AS-TWO-NOTICES
   statement: A notice without an answer is followed by one more and never a third, and one that the app refused is not a notice; then the session is named as not recovered, and the switch is not closed before that.
   since: '2027-01-01'
@@ -688,6 +693,8 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_a_long_thought_after_the_notice_is_no_silence
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_a_later_cut_by_the_limit_counts_anew
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::Cases::test_6_a_notice_that_never_lands_is_sent_twice_at_most
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_proof.py::LateOnes::test_he_is_told_of_a_late_supervisor_whose_first_send_is_refused
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_proof.py::LateOnes::test_he_is_told_of_his_late_yes_whose_first_send_is_refused
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_one_the_app_refused_is_no_notice_and_is_tried_until_the_hour_is_over
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_two_sends_that_the_app_refused_are_not_two_notices
 - id: AS-NO-DOUBT-FOR-EVER
