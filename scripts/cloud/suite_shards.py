@@ -505,7 +505,7 @@ def _run(args, root: Path, plan, weights, work: Path, out) -> int:
             print(f'suite-shards: GUARD could not count the tests discover finds (exit {counter.code}); counter output:\n'
                   f'{counter.text()}', file=out)
     print(f'suite-shards: list of the {len(ended)} tests that ended: {digest(ended)}', file=out)
-    if expected is None or expected != ran_total or absent or extra:
+    if not ran_total or expected != ran_total or absent or extra:   # nothing ran: zero of zero is not all of them
         shown = 'unknown' if expected is None else expected
         print(f'suite-shards: GUARD FAILED: the shards ran {ran_total} tests and discover finds {shown}{where}', file=out)
         if absent:

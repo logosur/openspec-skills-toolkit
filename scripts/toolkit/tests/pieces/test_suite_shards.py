@@ -404,6 +404,19 @@ class RunnerTests(Tree):
                 self.assertIn(name, done.stderr)
                 self.assertNotIn('Ran ', done.stdout)
 
+    def test_files_without_a_single_test_are_red(self):
+        """unittest says `NO TESTS RAN` and leaves with an error: in parts, zero of zero must not read as all of them."""
+        self.put('tests/test_ok.py', PASSING)
+        for text in ('', 'def test_loose(): assert False\n', 'def load_tests(loader, tests, pattern): return loader.suiteClass()\n'):
+            self.put('tests/test_none.py', text)
+            with self.subTest(text):
+                done = self.run_runner('tests/test_none.py', timeout=60, shards_n=0)
+                self.assertEqual(done.returncode, 1, done.stdout)
+                self.assertIn('suite-shards: GUARD FAILED: the shards ran 0 tests', done.stdout)
+                self.assertEqual(done.stdout.splitlines()[-1], 'FAILED (failures=0, errors=1)')
+        done = self.run_runner('tests/test_none.py', 'tests/test_ok.py', timeout=60, shards_n=0)
+        self.assertEqual(done.returncode, 0, done.stdout)
+
     def test_more_shards_than_files_run_one_shard_per_file(self):
         self.put('tests/test_ok.py', PASSING)
         done = self.run_runner(timeout=60, shards_n=8)

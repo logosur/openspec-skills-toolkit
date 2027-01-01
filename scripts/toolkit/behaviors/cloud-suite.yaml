@@ -29,9 +29,10 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_suite_shards.py::FullSuiteScriptTests::test_the_summary_line_gives_the_expected_failures_apart
 - id: CS-CHOSEN-FILES-IN-PARTS
   statement: The test files a change reaches run in parts, a few at a time, each in its own process. The run is red when a
-    test of those files does not end, and stops before running anything when a file it is given is not one discover loads.
+    test of those files does not end or they hold none, and stops before running anything when a file it is given is not one discover loads.
   since: '2027-01-01'
   tests:
   - scripts/toolkit/tests/pieces/test_suite_shards.py::RunnerTests::test_only_the_files_it_is_given_run_and_the_guard_asks_for_all_of_their_tests
   - scripts/toolkit/tests/pieces/test_suite_shards.py::RunnerTests::test_a_file_it_is_given_that_discover_does_not_load_stops_it_by_name
+  - scripts/toolkit/tests/pieces/test_suite_shards.py::RunnerTests::test_files_without_a_single_test_are_red
   - scripts/toolkit/tests/pieces/test_suite_shards.py::AffectedRunTests::test_they_run_in_parts_with_few_at_a_time_because_it_also_runs_on_the_machine_of_whoever_asks
