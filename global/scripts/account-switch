@@ -4646,6 +4646,10 @@ def is_late(event, row):
     return now() - held_since(event, row) >= RESUME_ADMISSION["supervisors_late_min"] * 60
 
 
+def stopped_row(row):
+    return {"id": row["sessionId"], "name": f"{row['title']} ({row['sessionId']})", "why": row["why"], "stop": row["cut"] or 0}
+
+
 def audit_found_late(event):
     """(c4) The sessions found too late, or that the switch may have cut and the app's log does not say, in a project that no
     supervisor looks after: `CUT <id> switch` reaches nobody, so he is told. One that had stopped before the switch is not here.
@@ -4695,8 +4699,7 @@ def audit_supervisors(event):
     whatever holds it, because nothing else in its project moves; one he refused himself is only named."""
     title = "las supervisoras trabajan en la cuenta nueva"
     rows = supervisors_stopped(event)
-    late = [{"id": r["sessionId"], "name": f"{r['title']} ({r['sessionId']})", "why": r["why"], "stop": r["cut"] or 0}
-            for r in rows if not r["denied"] and is_late(event, r)]
+    late = [stopped_row(r) for r in rows if not r["denied"] and is_late(event, r)]
     stopped = [supervisor_words(r) for r in rows if not r["denied"]]
     refused = [supervisor_words(r) for r in rows if r["denied"]]
     if not stopped:
@@ -4882,7 +4885,7 @@ def audit_and_tell(args, again=False):
                 print(f"                - {detail}")
     if not same or now() - began > TELLING_MAX:
         return code   # another switch came meanwhile, or this froze and the watchdog already tells: what it saw is old
-    audit_notify(event, checks if getattr(args, "notify", False) else [c for c in checks if c["status"] == "ok"])
+    audit_notify(event, checks, tell=bool(getattr(args, "notify", False)))
     if not code:
         notices_over(DIFFERENCES)      # also one that nobody kept a record of: who told him died before writing it
     return code
@@ -4910,14 +4913,18 @@ def schedule_late_audit(event_id, delay):
 NOTICE_LINES = 10
 
 
-def audit_notify(event, checks):
+def audit_notify(event, checks, tell=True):
     """Tell him the differences not told yet for this event (`audit_told` keeps them). The supervisors and the Remote Control are
     told session by session: each stop once, and another one of the same session later is told too. A supervisor that is stopped
     gets no notice about its Remote Control, which comes back with its turn. A sidebar difference waits for sidebar_due(): before
     that, a supervisor may still apply the plan, and a timer audits again.
     One notice has everything that still holds, also what an audit of other checks found (`audit_said`), because each one takes
-    the place of the one before. What is over leaves it without being news, and with the last one the notice goes away."""
-    stopped = {r["sessionId"] for r in supervisors_stopped(event)}
+    the place of the one before. What is over leaves it without being news, and with the last one the notice goes away.
+    An audit that nobody asked to tell (`tell` off) does that too, and says nothing new: what is on the screen is never older
+    than the last look.
+    It waits for him only while there is a step that only he can give: the rest is said once, and is in the list."""
+    halted = supervisors_stopped(event)
+    stopped = {r["sessionId"] for r in halted}
     with locked():      # the last resort may have spoken, or a claim ended it, since the caller read its copy
         late = load(EVENT, None)
     if not late or late.get("id") != event.get("id"):
@@ -4928,7 +4935,7 @@ def audit_notify(event, checks):
     said = dict(before)
     grouped, (covered, alone) = notice_client.grouped(), told_by_last_resort(event)
     fresh, gone, news = {}, [], {}
-    if not event.get("remote_audit") and any(c["check"] == "remote_control" and c["status"] == "unknown" for c in checks):
+    if tell and not event.get("remote_audit") and any(c["check"] == "remote_control" and c["status"] == "unknown" for c in checks):
         # what is still missing when the time to give it back is over is told then, once, by name
         schedule_late_audit(event["id"], max(60, event_start(event) + REMOTE["give_up_min"] * 60 - now()))
         with locked():
@@ -4939,18 +4946,27 @@ def audit_notify(event, checks):
     for c in checks:
         rows = c.get("rows")
         if rows is not None:
-            if c["status"] == "unknown" and not rows:
+            if c["check"] == "supervisors":     # one he knows of is in it while it is stopped, also when the wave gives it more time
+                late = {r["id"] for r in rows}
+                rows = rows + [stopped_row(r) for r in halted if r["sessionId"] not in late and not r["denied"]
+                               and told.get(f"supervisors:{r['sessionId']}", -1) >= (r["cut"] or 0)]
+            elif c["status"] == "unknown" and not rows:
                 continue
-            rows = [r for r in rows if c["check"] == "supervisors" or r["id"] not in stopped]
+            else:
+                rows = [r for r in rows if r["id"] not in stopped]
             still = {f"{c['check']}:{r['id']}" for r in rows} | {f"{c['check']}:{i}" for i in stopped if c["check"] == "supervisors"}
             gone += [k for k in told if k.startswith(c["check"] + ":") and k not in still]
             new = [r for r in rows if f"{c['check']}:{r['id']}" in alone or r["stop"] > told.get(f"{c['check']}:{r['id']}", -1)]
+            if not tell:
+                rows, new = [r for r in rows if r not in new], []
             fresh.update({f"{c['check']}:{r['id']}": r["stop"] for r in new})
             rows = [r for r in rows if r in new or f"{c['check']}:{r['id']}" not in covered]
             said[c["check"]], news[c["check"]] = ([f"{c['wrong']}: {line}" for line in named_together(those)] for those in (rows, new))
             if not new:
                 continue
         else:
+            if not tell and c["check"] not in before:
+                continue
             if c["status"] != "unknown":
                 said[c["check"]] = [f"{c['title']}: {d}" for d in c["details"]] if c["status"] == "difference" else []
             if c["status"] != "difference" or c["check"] in told:
@@ -4968,12 +4984,15 @@ def audit_notify(event, checks):
                         save(EVENT, late)
             continue
         due.append(c)
-    said = {check: lines for check, lines in said.items() if lines} if due or before else {}
+    # past the life of the switch the watchdog looks only at the supervisors, and what nobody looks at is not said any more
+    looked = {c["check"] for c in checks} if event_expired(event) else set(said)
+    said = {check: lines for check, lines in said.items() if lines and check in looked} if due or before else {}
     # a state of its own for each news, also for two in one second; the same one while nothing is new
     state = f"{now():.6f}" if due else event.get("audit_state") or ""
     fields = {"state": state, "detail": "\n".join(line for lines in said.values() for line in lines),
               "severity": "high" if "supervisors" in said else "normal",      # nothing of its project moves
-              "needs": "hand:the audit after the switch found them and nothing that runs by itself corrects them",
+              "needs": "hand:the audit after the switch found them and nothing that runs by itself corrects them"
+              if {"supervisors", "unanswered", "found_late", "sidebar"} & set(said) else "",
               # a supervisor may stay stopped after the life of the switch: the watchdog audits it until it is back
               **({"until_resolved": True} if "supervisors" in said else {"until": notice_end(event)})}
     title = "Claude: el cambio de cuenta dejó algo sin volver"
@@ -4995,6 +5014,9 @@ def differences_text(said):
     lines = [line for check, those in said.items() if check not in by_name for line in those]
     more = [f"y {len(lines) - NOTICE_LINES} diferencias más, en el detalle"] if len(lines) > NOTICE_LINES else []
     hints = []
+    if "supervisors" in said:
+        hints.append("Una supervisora parada sigue en cuanto la abres en la app y le escribes «continúa»; si está archivada, "
+                     "desarchívala antes.")
     if "sidebar" in said:
         hints.append(f"Ninguna supervisora aplicó la barra lateral en {SIDEBAR['apply_grace_min']:g} min: desde una "
                      "sesión tuya en Bypass permissions, `~/.claude/scripts/account-switch sidebar-plan --claim` y "

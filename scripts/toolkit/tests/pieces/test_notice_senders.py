@@ -486,6 +486,16 @@ class Accounts(Store, unittest.TestCase):
         self.assertIn('berta', audit('remote_control')['text'])
         self.assertIsNone(audit('supervisors'), 'nothing is left')
 
+    def test_it_waits_for_him_only_while_there_is_a_step_for_him(self):
+        row = {'id': 'local_a', 'name': 'ana', 'why': '', 'stop': 5.0}
+        for check, rows, his in (('remote_control', [row], False), ('records', None, False), ('sidebar', None, True),
+                                 ('unanswered', [row], True), ('found_late', [row], True), ('supervisors', [row], True)):
+            found = {'check': check, 'title': check, 'wrong': check, 'status': 'difference', 'details': ['falta una']}
+            with mock.patch.object(self.mod, 'sidebar_due', lambda event: True):
+                self.mod.audit_notify(self.saved_event(), [{**found, 'rows': rows} if rows else found])
+            self.assertEqual(bool(self.matters()['account:differences']['needs']), his, check)
+        self.assertIn('«continúa»', self.matters()['account:differences']['text'], 'and it says the step')
+
     def test_two_news_in_the_same_second_are_both_news(self):
         second = int(time.time())
         for n, who in enumerate(('ana', 'berta')):
@@ -548,6 +558,48 @@ class SwitchNotice(hard.World):
         for h in hours:
             self.tick(h)
         return [h for h, key in self.news if key == self.KEY]
+
+    def test_one_that_is_back_leaves_it_also_when_the_others_get_more_time(self):
+        self.start(supervisors=2)
+        both = self.tick(0.6)['text']
+        self.assertTrue('local_sup0' in both and 'local_sup1' in both)
+        self.say('sup0', self.now + 30)
+        left = self.tick(0.7)
+        self.assertEqual(('local_sup0' in left['text'], 'local_sup1' in left['text']), (False, True), 'nobody is late now, and one is still stopped')
+        self.say('sup1', self.now + 30)
+        self.assertIsNone(self.tick(0.8))
+        self.assertEqual(len(self.news), 1, 'told once')
+
+    def test_an_audit_that_tells_nothing_new_still_puts_right_what_was_said(self):
+        self.start(supervisors=1)
+        self.clock(hard.NOW + 0.1 * 3600)
+        order = {'check': 'projects_order', 'title': 'Orden', 'status': 'difference', 'details': ['no lo tiene']}
+        self.audit(self.RECORDS)
+        self.store.mark([self.KEY], shown_at=self.now, seen_at=self.now)
+        self.audit({**self.RECORDS, 'details': ['faltan dos']}, order, notify=False)
+        item = self.open()[self.KEY]
+        self.assertEqual((item['text'].count('faltan dos'), 'falta uno' in item['text'], 'Orden' in item['text']), (1, False, False))
+        self.assertEqual(len(self.news), 1)
+        self.audit({**self.RECORDS, 'status': 'ok', 'details': []}, order, notify=False)
+        self.assertEqual(self.open(), {}, 'nothing of what it said is left')
+        self.audit(order)
+        self.assertIn('Orden', self.open()[self.KEY]['text'], 'the one that it did not say is still to be told')
+
+    def test_what_nobody_looks_at_any_more_leaves_it(self):
+        """A supervisor stays stopped past the life of the switch, and the watchdog goes on looking only at it."""
+        self.start(supervisors=1)
+        remote = {'check': 'remote_control', 'title': 'RC', 'status': 'difference', 'wrong': 'Sin Remote Control', 'details': ['w1'],
+                  'rows': [{'id': 'w1', 'name': 'w1', 'why': '', 'stop': 0}]}
+        with mock.patch.object(self.mod, 'audit_remote', return_value=remote):
+            for hours in (1.1, 5.5):
+                self.clock(hard.NOW + hours * 3600)
+                self.mod.tell_stopped()
+            self.assertIn('Sin Remote Control: w1', self.open()[self.KEY]['text'])
+            self.clock(hard.NOW + 7 * 3600)
+            self.assertTrue(self.mod.event_expired(self.event()))
+            self.mod.tell_stopped()
+        text = self.open()[self.KEY]['text']
+        self.assertEqual(('w1' in text, 'sup0' in text), (False, True), text)
 
     def last_resort(self, hours=0.6):
         self.clock(hard.NOW + hours * 3600)
