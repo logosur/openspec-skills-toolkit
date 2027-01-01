@@ -265,9 +265,11 @@ def cmd_approve(args):
     waiting = {t: bid for bid, b in batches.open_batches().items() for t in b.get('targets') or []}
     if long and all(t in waiting for t in long):     # his order has a way out: the relay, opened from this session
         for target in long:
-            batches.desk.take(os.environ.get('CLAUDE_CODE_SESSION_ID', ''), now=now, only=waiting[target])
+            pressed = bool(args.notice) and batches.current_id(args.notice) == waiting[target]
+            if not pressed:
+                batches.desk.take(os.environ.get('CLAUDE_CODE_SESSION_ID', ''), now=now, only=waiting[target])
             try:
-                done = batches.answer(waiting[target], approve=[target], now=now)
+                done = batches.answer(waiting[target], approve=[target], now=now, notice=pressed)
             except batches.AnswerError as err:
                 print(f'resume-approval: {err}', file=sys.stderr)
                 return 3
@@ -450,6 +452,7 @@ def build_parser():
     p = sub.add_parser('approve', parents=[common], help='his yes for sessions, typed in this session (project resume)')
     p.add_argument('--target', nargs='+', required=True, metavar='ID', help='the exact session ids he approved')
     p.add_argument('--order', required=True, metavar='TEXT', help='his own words')
+    p.add_argument('--notice', metavar='BATCH', help='the batch of the desktop notice that he answers here')
     p.set_defaults(func=cmd_approve)
 
     p = sub.add_parser('desk', parents=[common], help='take the questions no questions session can ask, where he is')

@@ -772,7 +772,7 @@ behaviors:
 - id: AS-ASKS-ITS-OWN-PROJECT
   statement: A session only ever asks the owner about stopped sessions of its own project, a worktree counting as its checkout. Each
     project has its own place to ask; where he types in no session of a project its batch stays open and its notice says where it is
-    answered.
+    answered. The path of its folder tells a project from another with the same name.
   since: '2027-01-01'
   tests:
   - scripts/toolkit/tests/pieces/test_resume_desk.py::DeskTests::test_a_session_is_asked_about_its_own_project_only_and_once
@@ -783,6 +783,13 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_resume_desk.py::DeskTests::test_an_order_about_a_batch_of_another_project_does_not_open_it_here
   - scripts/toolkit/tests/pieces/test_resume_desk.py::DeskTests::test_a_paused_project_and_one_asleep_by_order_do_not_ask
   - scripts/toolkit/tests/pieces/test_resume_desk.py::DeskTests::test_two_projects_with_one_name_are_not_mixed
+  - scripts/toolkit/tests/pieces/test_resume_desk.py::DeskTests::test_a_batch_an_older_version_mixed_is_read_and_split
+  - scripts/toolkit/tests/pieces/test_resume_desk.py::DeskTests::test_the_questions_session_of_the_other_project_with_that_name_never_asks
+  - scripts/toolkit/tests/pieces/test_resume_desk.py::DeskTests::test_a_folder_without_a_project_asks_in_itself_only
+  - scripts/toolkit/tests/pieces/test_resume_desk_own_project.py::OwnProject::test_two_projects_with_one_name_and_the_questions_session_of_one
+  - scripts/toolkit/tests/pieces/test_resume_desk_own_project.py::OwnProject::test_two_projects_with_one_name_are_asked_somewhere
+  - scripts/toolkit/tests/pieces/test_resume_desk_own_project.py::OwnProject::test_a_folder_without_git_is_asked_about_in_itself
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Resumes::test_two_projects_with_one_name_have_a_matter_each
   - scripts/toolkit/tests/pieces/test_resume_desk.py::DeskTests::test_the_file_of_an_older_version_gives_each_session_only_its_own
   - scripts/toolkit/tests/pieces/test_resume_desk.py::DeskTests::test_while_the_place_is_held_no_other_wake_is_owed_in_its_project
   - scripts/toolkit/tests/pieces/test_resume_desk.py::DeskTests::test_the_question_and_the_answer_are_about_the_sessions_of_the_project
@@ -797,3 +804,19 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_resume_approval_batch.py::BatchTests::test_a_name_that_is_a_word_of_another_project_is_not_that_project
   - scripts/toolkit/tests/pieces/test_sonnet_handoff.py::FreshTests::test_his_typed_order_in_another_session_of_the_project_opens_the_relay_from_there
   - scripts/toolkit/tests/pieces/test_sonnet_handoff.py::FreshTests::test_his_typed_order_in_another_project_opens_nothing_and_says_where
+- id: AS-NOTICE-ANSWERS-ITS-BATCH
+  statement: The desktop notice of stopped sessions says where they are really answered, and what he presses on it is his answer
+    for that batch whatever folder it opens in, also when a session needs a relay.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_sonnet_handoff.py::FreshTests::test_his_press_on_the_notice_opens_the_relay_whatever_folder_it_opens_in
+  - scripts/toolkit/tests/pieces/test_sonnet_handoff.py::FreshTests::test_the_notice_of_one_batch_is_no_yes_for_another
+  - scripts/toolkit/tests/pieces/test_sonnet_handoff.py::FreshTests::test_a_relay_that_cannot_be_says_why
+  - scripts/toolkit/tests/pieces/test_resume_desk_notice.py::NoticeOptionTests::test_yes
+  - scripts/toolkit/tests/pieces/test_resume_desk_notice.py::NoticeOptionTests::test_no
+  - scripts/toolkit/tests/pieces/test_resume_desk_notice.py::NoticeOptionTests::test_yes_to_one_that_needs_a_relay
+  - scripts/toolkit/tests/pieces/test_resume_desk.py::DeskTests::test_what_no_session_can_ask_says_where_it_is_answered
+  - scripts/toolkit/tests/pieces/test_resume_desk.py::DeskTests::test_his_no_given_where_he_is_asked_counts
+  - scripts/toolkit/tests/pieces/test_resume_desk_own_project.py::OwnProject::test_the_notice_of_two_projects_with_one_name
+  - scripts/toolkit/tests/pieces/test_resume_desk_own_project.py::OwnProject::test_the_notice_does_not_promise_a_question_nobody_makes
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Resumes::test_a_notice_of_an_older_version_is_rewritten_without_coming_back

@@ -29,6 +29,7 @@
   "commands": [
     "~/.claude/scripts/resume-approval answer --deny",
     "~/.claude/scripts/resume-approval approve --target --order",
+    "~/.claude/scripts/resume-approval approve --target --order --notice",
     "~/.claude/scripts/routines login --window"
   ],
   "inhibit": [

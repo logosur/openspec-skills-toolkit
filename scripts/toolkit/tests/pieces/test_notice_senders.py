@@ -270,7 +270,8 @@ class Resumes(Store, batch_tests.BatchHarness):
         item = rows['resume:proj-a']
         self.assertEqual(item['needs'], f'resume:{mine}')
         self.assertIn(target, item['detail'])
-        self.assertEqual(item['options'][0]['argv'][1:], ['approve', '--target', target, '--order={order}'], 'his yes takes his words')
+        self.assertEqual(item['options'][0]['argv'][1:], ['approve', '--target', target, '--order={order}', '--notice', mine],
+                         'his yes takes his words')
         self.assertNotIn('resume-approval', item['detail'], 'the explanation copies no command from the data')
         self.assertEqual(item['options'][1]['argv'][1:], ['answer', mine, '--deny', target])
         self.assertEqual(item['check'][1:], ['still', mine])
@@ -278,6 +279,44 @@ class Resumes(Store, batch_tests.BatchHarness):
             batch_tests.batches.answer(mine, deny=[target], now=batch_tests.NOW)
         self.assertNotIn('resume:proj-a', self.resumes())
         self.assertEqual(len(self.resumes()), 1, 'the other project still waits')
+
+    def test_two_projects_with_one_name_have_a_matter_each(self):
+        batches = batch_tests.batches
+        first = self.waiting('proj-a', 'cli-a1')
+        self.sync()
+        self.projects['proj-a'] = os.path.join(self.tmp, 'more', 'proj-a')
+        os.makedirs(self.projects['proj-a'])
+        second = self.waiting('proj-a', 'cli-a2')
+        self.sync()
+        rows = self.resumes()
+        self.assertEqual(2, len(rows))
+        its = next(k for k in rows if k != 'resume:proj-a')
+        self.assertIn(first, rows['resume:proj-a']['detail'])
+        self.assertNotIn(second, rows['resume:proj-a']['detail'])
+        self.assertIn(second, rows[its]['detail'])
+        self.assertIn(self.projects['proj-a'], rows[its]['title'])
+        batches.answer(rows['resume:proj-a']['needs'].split(':', 1)[1], deny=[first], now=batch_tests.NOW)
+        self.sync()
+        self.assertEqual({its}, set(self.resumes()), 'answering one leaves the other')
+
+    def test_a_notice_of_an_older_version_is_rewritten_without_coming_back(self):
+        """It had no mark of the notice in its yes, and could promise a question that no session makes."""
+        batches = batch_tests.batches
+        self.waiting('proj-a', 'cli-a1')
+        self.sync()
+        shutil.rmtree(self.projects['proj-a'])
+        stored = batches._batches()
+        (batch,) = stored.values()
+        batch['notice_as'] = batch['notice_as'][:3]
+        batch.pop('notice')
+        batch_tests.ledger._write_json('batches.json', stored)
+        notice_store.Store(os.environ['NOTICES_HOME']).mark(['resume:proj-a'], shown_at=1.0, seen_at=1.0)
+        self.sync()
+        item = self.resumes()['resume:proj-a']
+        self.assertTrue(item['seen_at'])
+        self.assertIn('Ninguna sesión te lo puede preguntar', item['text'])
+        self.assertIn('Se contesta en su aviso del escritorio', item['text'])
+        self.assertIn('the only place', item['detail'])
 
     def test_what_he_already_answered_leaves_the_notice_and_a_new_session_brings_it_back(self):
         batches = batch_tests.batches

@@ -318,8 +318,11 @@ SHALL be issued or accepted, because nobody can tell what the original is respon
 ### Requirement: The approval question has one live place in its own project
 A session SHALL only ever ask the owner about stopped sessions of its own project, by every path: the prompt hook, the session
 that has the account switch, the commands that show and answer a batch, and the questions sessions. A worktree counts as its
-checkout. The project of a batch and the project of a session SHALL be told as the question queue tells them; a session without a
-project, or whose project cannot be told, SHALL be given none.
+checkout. The project of a batch and the project of a session SHALL be told as the question queue tells them: by the path of the
+root folder, never by its name. Two folders with one name SHALL have a batch, a question and a desktop notice each, and the notice
+of the second SHALL say its folder. A folder that is no project SHALL count as its own. A session whose folder is gone SHALL be
+given none. An open batch that an older version mixed SHALL keep its id for the project of its folder, SHALL show only the
+sessions of that project, and the others SHALL go to a batch of their own in the next pass.
 
 When no questions session of a batch can ask (it does not run, it waits for approval itself, or its wake has been owed for
 more than five minutes), the question SHALL go to one live session of that project the owner is in: the session that has the
@@ -330,7 +333,8 @@ no process, or after an hour without a dialog on screen. The record of an older 
 be read, and SHALL give its session only the batches of its project.
 
 When he types in no session of a project, nobody else SHALL ask: its batch SHALL stay open, and its desktop notice SHALL say where it
-is answered. A project that is paused or asleep by his order SHALL NOT ask. Several projects stopped at once SHALL give one
+is answered. Where no session can ask, because the folder is gone or the project is paused, the notice SHALL say so and that it is
+answered in the notice itself, and SHALL NOT promise a question. A project that is paused or asleep by his order SHALL NOT ask. Several projects stopped at once SHALL give one
 desktop notice.
 
 The session that asks SHALL never wait for the answer it has to ask for: the questions session of an open batch is not held by
@@ -345,7 +349,23 @@ supervisor the question SHALL go to the first session of that project the owner 
 An approval SHALL be recorded only by the session that asks about the batch, and there, outside a questions session, only with
 his message in it. No session SHALL approve its own resume. His typed order for a session that needs a relay SHALL open the
 relay from the session where he typed it, if it is of the same project; in another one it SHALL open nothing and say where the
-question is answered.
+question is answered. What he presses on the desktop notice of a batch SHALL be his yes for that batch, with his words, whatever
+folder the explanation opens in: the relay SHALL be opened from there and accepted. The command of one notice SHALL NOT open the
+sessions of another batch.
+
+#### Scenario: He presses «Reanudarlas» on the notice and a session needs a relay
+- **GIVEN** the notice of a batch whose session has a long thread, explained in a folder of no project
+- **WHEN** he chooses to resume it there
+- **THEN** the relay is opened from that session, and the fresh one is accepted
+
+#### Scenario: Two projects in folders with the same name
+- **GIVEN** a stopped session in each, and a questions session of the first
+- **WHEN** the batches are made
+- **THEN** there are two, the questions session shows only its own, and the other is asked about in a session of its folder
+
+#### Scenario: The folder of the project is gone
+- **WHEN** its batch is announced
+- **THEN** the notice says that no session can ask about it and that it is answered there
 
 #### Scenario: Every questions session is stopped
 - **GIVEN** two projects whose batches wait and no questions session that can ask
