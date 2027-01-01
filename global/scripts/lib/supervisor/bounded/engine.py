@@ -18,7 +18,7 @@ import time
 from collections import Counter
 
 from .. import fairness, settings, stalls, transcripts, util, waits
-from . import account, exits, goals, left, limits, overdue, programs, progress, share, worklist
+from . import account, exits, goals, left, limits, overdue, programs, progress, share, signed, worklist
 from .worklist import clock, when
 
 SAMPLE_GAP_S = 600              # two looks that saw a cloud run sent further apart than this say nothing in between
@@ -28,6 +28,7 @@ QUIET_S = 5 * 60
 RESULTS_KEPT = 20
 TEXTS_KEPT = 40
 SEEN_LATE_S = 50                # the record of an end may be written after its process is gone
+JUSTIFIED_H = 4                 # the hours that a supervisor gives each time; 24 to a service
 EXITS = ('park', 'replaced', 'not-needed')
 CHECKS = ('Antes de parar nada, mira que no sea un límite de uso, un diálogo abierto, una herramienta larga o un merge o '
           'despliegue en curso, y guarda lo que solo exista en la tarea.')
@@ -591,6 +592,9 @@ def notice(session, items, now):
             'revisión anterior>" --time-in "<en qué se le va el tiempo y a quién espera>" --until HH:MM` (la hora a la que acaba, '
             f'{settings.TASK_HARD_LIMIT_MIN} min como mucho; en una cola que avanza vale `--position N`). Si no puedes darla, '
             'córtala o pásasela a otro.') if long else ''
+    if any(task and task['view']['old'] and task.get('left') is None and not task['rec'].get('loose')
+           and party(session, task['cwd']) == 'alone' for _, task, _ in items):
+        asks += signed.SIGN.format(session=session)
     asks += ' ' + left.ASK.format(most=settings.SERVICE_MAX_MIN // 60) if loose else ''
     return (f'Revisión de tareas en segundo plano: {len(items)} lleva(n) tiempo sin una revisión válida o se cortó sin '
             f'cerrar. Las lanzaste tú y solo tú respondes de ellas.\n{lines}\n'
@@ -819,11 +823,15 @@ def answer(args, state, tasks, task, session, cwd, now):
     elif args.exit:
         why = f'--exit {args.exit} solo vale para una tarea cortada'
     elif task.get('left') is not None and args.verdict == 'correcto':
+        task['left']['title'] = task['title']
         why = left.give(task['left'], 'justified', args.until, args.reason, now)
     elif args.expect_min:
-        why = limits.declare(found, mine, view, args.expect_min, party(session, cwd), seen, rec['start'], now)
+        who = party(session, cwd)
+        why = limits.declare(found, mine, view, args.expect_min, who, seen, rec['start'], now)
         if not why:
             acc.update(hours=[], until=None, at=now, bare=True)
+            if who == 'supervisor':
+                account.ruled(acc, 'justified', now + limits.cap(args.expect_min) - view['counted'], now)
     elif args.verdict == 'correcto':
         if speaks:
             why = exits.untrue(mine, view, seen, progress.stuck(seen), gone(task, task['snap']), now)
@@ -853,22 +861,29 @@ def answer(args, state, tasks, task, session, cwd, now):
     return ''
 
 
-def decide(args, found, session, cwd, now, loose=None):
-    """The supervisor answers a line about work that goes on (R16d). '' or why not."""
-    mine = found['clock']
+def decide(args, task, session, cwd, now):
+    """Who supervises some work answers about it (R16d); past its most, with nobody above, another agent (R16e). '' or why not."""
+    mine, view, loose, who = task['found']['clock'], task['view'], task.get('left'), party(session, cwd)
     acc = mine.setdefault('acc', {})
-    if party(session, cwd) == 'session':
+    if who == 'session':
         return '--decide es de quien supervisa esta sesión'
     if loose is not None:
-        return left.give(loose, args.decide, args.until, args.reason, now)
-    if exits.vague(args.reason or '') and args.decide == 'justified':
-        return '--reason no dice nada concreto: di por qué se justifica que siga'
+        loose['title'] = task['title']
+        return left.give(loose, args.decide, args.until, args.reason, now, who == 'supervisor')
+    if not (args.reason or '').strip() and args.decide == 'justified':
+        return 'falta --reason: di por qué se justifica que siga'
     until = None
     if args.decide == 'justified':
-        until = account.hour(args.until or '', now)
+        most = 24 if view['mode'] == 'service' else JUSTIFIED_H
+        until = account.hour(args.until or '', now, most * 3600)
         if until is None:
-            return 'para justificarla hace falta --until HH:MM, una hora que esté por venir'
-    acc['decided'] = {'how': args.decide, 'at': now, 'until': until, 'reason': util.clip(args.reason or '', 300)}
+            return f'para justificarla hace falta --until HH:MM, una hora que esté por venir y a {most} h como mucho'
+        why = signed.unsigned(task, session, cwd, now) if who == 'alone' and view['old'] else ''
+        if why:
+            return why
+    acc['decided'] = {'how': args.decide, 'at': now, 'until': until, 'reason': util.clip(args.reason or '', 300),
+                      'title': task['title']}
+    account.ruled(acc, args.decide, until, now)
     mine.pop('line', None)
     mine.pop('held', None)
     return ''
@@ -929,7 +944,7 @@ def record(args, session, cwd, now, machine):
         if task:
             task['snap'] = machine.snap
             if args.decide:
-                why = decide(args, task['found'], session, cwd, now, task.get('left'))
+                why = decide(args, task, session, cwd, now)
             else:
                 said = share.speaks() and args.verdict == 'correcto' and not args.exit and not args.expect_min
                 word = said and share.refusal(task['found']['clock'], task['view'], task['seen'], progress.stuck(task['seen']),

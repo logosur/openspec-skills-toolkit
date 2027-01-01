@@ -90,6 +90,8 @@ def declare(found, clock, view, minutes, party, seen, start, now):
     advanced = seen.get('advanced') or 0
     recent = now - advanced <= cap(settings.TASK_REVIEW_MIN) and advanced > clock.get('expect_at', 0)
     third = goals.too_many(found, clock)
+    if party == 'alone' and view['counted'] >= longest(mode):
+        return 'pasado su máximo nadie da más tiempo a su propio trabajo: lo firma otro agente, con `--decide justified`'
     own = not third and party != 'supervisor' and (mode == 'test' and recent and view['counted'] < longest(mode)
                                                    or service and not clock.get('expect'))
     if own:
@@ -106,6 +108,8 @@ def declare(found, clock, view, minutes, party, seen, start, now):
         if party == 'alone' and clock.get('alone'):
             return 'ya diste más tiempo una vez a este trabajo'
         top = view['counted'] + cap(settings.SERVICE_MAX_MIN if service else settings.TASK_HARD_LIMIT_MIN)
+        if party == 'alone':
+            top = min(top, longest(mode))
     if not view['counted'] < asked <= top:
         return f'--expect-min tiene que estar entre {int(view["counted"] // 60) + 1} y {int(top // 60)}'
     clock['limit' if mode == 'other' else 'expect'] = clock['given'] = asked

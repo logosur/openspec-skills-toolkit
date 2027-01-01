@@ -352,7 +352,7 @@ class AccountTest(ShareBase):
 
 
     def test_r16_22_what_is_not_a_decision(self):
-        """Of the session itself, without a reason that says something, and without an hour that can be read."""
+        """Of the session itself, without a reason, and without an hour that can be read."""
         why = ('--reason', 'los textos son largos y nadie más los espera hoy')
 
         def scenario(w):
@@ -361,13 +361,13 @@ class AccountTest(ShareBase):
             def then(minute):
                 if minute == 61:
                     for by, *extra in (('cli-a', '--until', w.case_time(80), *why), ('cli-sup', '--until', w.case_time(80)),
-                                       ('cli-sup', '--until', w.case_time(80), '--reason', 'ok'), ('cli-sup', *why),
+                                       ('cli-sup', *why),
                                        ('cli-sup', '--until', 'luego', *why)):
                         codes.append(w.case_exit('reader', '--decide', 'justified', *extra, by=by)[0])
                     codes.append('reader' in w.stop())
             self.reader(w, 77, then)
             return codes, heard(w, 'supervisor', 'reader')
-        self.assertEqual(self.replay(scenario), ([2, 2, 2, 2, 2, True], [60]))
+        self.assertEqual(self.replay(scenario), ([2, 2, 2, 2, True], [60]))
 
 
     def test_the_hour_that_is_given(self):
@@ -1062,3 +1062,150 @@ class CheckTest(ShareBase):
 if __name__ == '__main__':
     import unittest
     unittest.main()
+
+
+class OwnerTest(ShareBase):
+    """Past the most, the hour is signed by somebody else; without one, the owner of the machine hears of it once (R16e)."""
+    WHY = ('--reason', 'hoy')
+
+    def dog(self, w, minute):
+        """The timer of the watchdog, every 10 minutes, through its own command."""
+        if minute % 10 == 0:
+            w.cli_call('watchdog', '--notify')
+
+    def owner(self, w):
+        return [(m, text) for m, who, text in w.log if who == 'owner' and 'Trabajo sin decidir' in text]
+
+    def hangs(self, w, whose):
+        """A command that prints nothing, of each one of R16.27, and a look at the machine each 10 minutes."""
+        session = 'cli-sup' if whose == 'own' else 'cli-a'
+        if whose == 'own':
+            w.rows.append({'id': 'local_sup', 'cli': 'cli-sup', 'cwd': w.case.repo_dir, 'live': True, 'title': 'Supervisión',
+                           'transcript': None})
+        work = w.command('crawl', NEW, session=session).run()
+        if whose in ('alone', 'dead'):
+            w.unsupervised()
+        return work
+
+    def signed(self, w, thread, *extra, session='cli-a', task='crawl'):
+        """`--decide` ordered by a thread, as the CLI writes it before it runs."""
+        call = w.call(thread, 'Bash', {'command': f'supervisor-lock review --session {session} --task {task} --decide justified'},
+                      result=None)
+        out = w.case_exit(task, '--decide', 'justified', *extra, *self.WHY, by=session, session=session)
+        w.answer(thread, call)
+        return out
+
+    def test_r16_26_nobody_approves_its_own(self):
+        def scenario(w, whose):
+            session, said = 'cli-sup' if whose == 'own' else 'cli-a', {}
+            if whose == 'own':
+                w.rows.append({'id': 'local_sup', 'cli': 'cli-sup', 'cwd': w.case.repo_dir, 'live': True, 'title': 'Supervisión',
+                               'transcript': None})
+            else:
+                w.unsupervised()
+            helper = w.helper('worker', 'implementar la pantalla', session=session)
+            judge = w.helper('judge', 'revisar lo que tarda', session=session)
+
+            def script(minute):
+                writes(w, helper, minute)
+                if minute == 125:
+                    hour = ('--until', w.case_time(200))
+                    said['self'] = self.signed(w, session, *hour, session=session, task='worker')[0]
+                    said['more'] = answer(w, 'worker', '--expect-min', '150', session=session)[0]
+                    said['helper'] = self.signed(w, helper, *hour, session=session, task='worker')[0]
+                    said['nobody'] = w.case_exit('worker', '--decide', 'justified', *hour, *self.WHY, by=session, session=session)[0]
+                    said['judge'] = self.signed(w, judge, *hour, session=session, task='worker')[0]
+            w.run(0, script, range(5, 130, 5))
+            return said
+        for whose in ('own', 'alone'):
+            with self.subTest(whose=whose):
+                self.assertEqual(self.replay(scenario, whose), {'self': 2, 'more': 2, 'helper': 2, 'nobody': 2, 'judge': 0})
+
+    def test_r16_27_one_notice(self):
+        def scenario(w, whose):
+            self.hangs(w, whose)
+
+            def script(minute):
+                if minute == 20 and whose == 'dead':        # what the session left goes on without it
+                    w.detached('left', ['python3', 'publish.py'], kind='other')
+                if minute == 30 and whose == 'dead':
+                    w.die()
+                self.dog(w, minute)
+            w.run(0, script, range(0, 28 * 60 + 1, 10))
+            return self.owner(w)
+        for whose, at in (('own', 180), ('alone', 180), ('dead', 200), ('silent', 180)):
+            with self.subTest(whose=whose):
+                told = self.replay(scenario, whose)
+                self.assertEqual([m for m, _ in told], [at, at + 1440])
+                self.assertIn('demo', told[0][1])
+                self.assertIn('3 h', told[0][1])
+
+    def test_r16_28_decided(self):
+        def scenario(w, ends):
+            work = self.hangs(w, 'silent')
+
+            def script(minute):
+                if minute == 150:
+                    w.case_exit('crawl', '--decide', 'justified', '--until', w.case_time(300), *self.WHY, by='cli-sup')
+                if minute == ends:
+                    work.end()
+                self.dog(w, minute)
+            w.run(0, script, range(0, 421, 10))
+            return [m for m, _ in self.owner(w)]
+        self.assertEqual(self.replay(scenario, None), [360])
+        self.assertEqual(self.replay(scenario, 290), [])
+
+    def test_r16_28_said_that_it_was_stopped(self):
+        """It puts the notice off once, and not each time that it is said."""
+        def scenario(w):
+            self.hangs(w, 'silent')
+
+            def script(minute):
+                if minute in (170, 230, 290):
+                    w.case_exit('crawl', '--decide', 'stopped', by='cli-sup')
+                self.dog(w, minute)
+            w.run(0, script, range(0, 421, 10))
+            return [m for m, _ in self.owner(w)]
+        self.assertEqual(self.replay(scenario), [250])
+
+    def test_r16_29_several_at_once(self):
+        def scenario(w, paused):
+            w.loose(['python3', 'left_behind.py'], exe='/usr/bin/python3', session='cli-gone')
+            if paused:
+                w.providers.pause_of = lambda checkout: {'paused_at': 'x'}
+
+            def script(minute):
+                if minute == 120:
+                    self.hangs(w, 'alone')
+                self.dog(w, minute)
+            w.run(0, script, range(0, 361, 10))
+            return self.owner(w)
+        told = self.replay(scenario, False)
+        self.assertEqual([m for m, _ in told], [300])
+        self.assertIn('crawl', told[0][1])
+        self.assertIn('left_behind', told[0][1])
+        self.assertEqual(self.replay(scenario, True), [])
+
+    def test_r16_30_the_hours_of_a_supervisor(self):
+        def scenario(w):
+            helper, said = w.helper('worker', 'implementar la pantalla'), {}
+            w.command('web', 'python3 serve.py', ['python3', 'serve.py']).run().listens(8123)
+
+            def script(minute):
+                writes(w, helper, minute)
+                if minute == 60:
+                    for hours in (5, 3):
+                        for task in ('worker', 'web'):
+                            said[task, hours] = w.case_exit(task, '--decide', 'justified', '--until', w.case_time(60 + hours * 60),
+                                                            '--reason', f'para {task}', by='cli-sup')[0]
+            w.run(0, script, range(0, 66, 5))
+            from supervisor import lock, report_render, reports
+            owner = next(iter(lock.read_locks().values()))
+            shown = '\n'.join(report_render._section_work({'work': {'justified': reports._justified(owner, w.now)}}, 8))
+            w.now += 4 * 3600
+            return said, shown, [w.case_time(240)], reports._justified(owner, w.now)
+        said, shown, hours, later = self.replay(scenario)
+        self.assertEqual(said, {('worker', 5): 2, ('web', 5): 0, ('worker', 3): 0, ('web', 3): 0})
+        for word in ('para worker', 'para web', *hours):
+            self.assertIn(word, shown)
+        self.assertEqual(later, [])

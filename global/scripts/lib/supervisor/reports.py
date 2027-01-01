@@ -615,6 +615,13 @@ CLOUD_WORDS = {'RUNNER': 'trabajando', 'WORKING': 'trabajando', 'RECENT': 'con a
                'HUNG': 'sin dar señales', 'WAITING': 'esperando una respuesta', 'CHECK': 'parada', 'HOLD': 'parada'}
 
 
+def _justified(owner, now):
+    """Long work that goes on until an hour that somebody gave, with the reason (`bounded/owner.py`)."""
+    from .bounded import owner as bounded
+    return [{'title': report_render.clip(report_render.plain(w['title']), 90), 'until': time.strftime('%H:%M', time.localtime(w['until'])),
+             'reason': report_render.clip(report_render.plain(w['reason']), 160)} for w in bounded.justified(owner['key'], now)]
+
+
 def _resting_runner(row):
     """A cloud-tests runner with no run sent to it and no turn running: nothing of the queue, so not listed."""
     return row.get('verdict') == 'RUNNER' and not (row.get('busy') or row.get('worker') == 'running'
@@ -760,6 +767,9 @@ def collect(owner, due, now, cloud_enabled=True):
             return default
     snap['work'] = {'sessions': source(lambda: _sessions(owner, project, now), []) if project else [],
                     'in_flight': flight}
+    long = source(lambda: _justified(owner, now), [])
+    if long:
+        snap['work']['justified'] = long   # only when there is something: without it the snapshot is as before
     snap['queue'] = {'heavy': source(lambda: _heavy_items(project), None) if project else None,
                      'cloud': source(lambda: _cloud_items(project), None) if project and cloud_enabled else None}
     deaths = source(lambda: _app_deaths(due, now, tz), [])

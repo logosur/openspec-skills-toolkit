@@ -52,15 +52,17 @@ def item(task, mine, name, alive, now, tree, facts=''):
             'pool': '', 'tree': tree, 'start': task['start'], 'facts': '; '.join(filter(None, words))}
 
 
-def give(mine, how, until_text, reason, now):
-    """An hour and a reason, from its session or its supervisor. '' or why not."""
+def give(mine, how, until_text, reason, now, above=False):
+    """An hour and a reason, from its session or its supervisor (`above`). '' or why not."""
     if how != 'justified':                      # it was to be over: asked again if it goes on
         mine.update(how=how, at=now, until=now + cap(settings.TASK_REVIEW_MIN), reason=util.clip(reason or '', 160), kept=0)
+        account.ruled(mine, how, None, now)
         return ''
     until = account.hour(until_text or '', now, AHEAD_S)
     if until is None:
         return 'un proceso suelto de más de ' + util.span(cap(settings.SERVICE_MAX_MIN)) + ' necesita su hora: --until HH:MM'
-    if exits.vague(reason or ''):
+    if not (reason or '').strip() if above else exits.vague(reason or ''):
         return '--reason no dice nada concreto: di por qué sigue en marcha'
     mine.update(how=how, at=now, until=until, reason=util.clip(reason, 160), kept=0)
+    account.ruled(mine, how, until, now)
     return ''

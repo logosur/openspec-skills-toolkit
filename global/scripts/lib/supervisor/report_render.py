@@ -284,7 +284,8 @@ def _section_objectives(snap, limits):
 def _section_work(snap, cap):
     work = snap.get('work') or {}
     sessions, flight = work.get('sessions') or [], work.get('in_flight') or []
-    if not sessions and not flight:
+    long = work.get('justified') or []
+    if not sessions and not flight and not long:
         return [NO_WORK]
     out = []
     if sessions:
@@ -301,6 +302,11 @@ def _section_work(snap, cap):
             out.append('')
         out.append('Trabajo en curso que anota la supervisora:')
         out += _folded(flight, cap, lambda f: f'- {f.get("unit")}' + (f': {f["state"]}' if f.get('state') else ''))
+    if long:
+        if out:
+            out.append('')
+        out.append('Trabajo largo que sigue hasta una hora, con su motivo:')
+        out += _folded(long, cap, lambda w: f'- {w.get("title")}: hasta las {w.get("until")}, {w.get("reason")}')
     return out
 
 

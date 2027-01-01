@@ -90,6 +90,15 @@ def reviewed(acc, measured):
     acc['empty'] = 0 if measured else acc.get('empty', 0) + 1
 
 
+def ruled(acc, how, until, now):
+    """Keep until when a decision holds. Saying that it is over puts the notice off once."""
+    if how == 'justified':
+        acc['edge'] = until
+        acc.pop('off', None)
+    elif not acc.get('off'):
+        acc['edge'] = acc['off'] = now + cap(settings.TASK_REVIEW_MIN)
+
+
 def facts(acc, view, now, missing=True):
     """What the supervisor is to be told now, in words. Each hour is told once. With `missing`, also what the one rule
     of the supervisor does not tell yet: no account in the grace, and two reviews with nothing."""

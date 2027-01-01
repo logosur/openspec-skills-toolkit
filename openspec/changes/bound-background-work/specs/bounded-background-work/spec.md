@@ -585,7 +585,8 @@ advanced for `task_hard_limit_min`, or when the test ends.
 
 Past what the session itself can approve, only the supervisor of that session SHALL give time, `task_hard_limit_min` more each time, or
 `service_max_min` to a service: to work that advanced in the last `task_review_min` minutes, to work that could never be measured, or, once for each
-try, to a case of R15. Where no other session supervises it, the session itself SHALL be able to do it once for each goal.
+try, to a case of R15. Where no other session supervises it, the session itself SHALL be able to do it once for each goal, and never past the most of
+its kind (R16e).
 
 #### Scenario: R6.3 Output nobody can read
 
@@ -988,6 +989,7 @@ the check says.
 | a loose process (R0d) older than `service_max_min` with no hour given for it, or whose hour passed | certain |
 | a look that fails (R13) | certain |
 | an account that is missing, without an hour, late, or without product twice (R16d) | certain |
+| work past its most that nobody decided in an hour, to the owner (R16e) | certain |
 | any other | recorded |
 
 A loose process older than `service_max_min` SHALL go on only until an hour, with a reason: from its session, or from its supervisor with
@@ -1043,6 +1045,48 @@ stays silent until it.
 - **GIVEN** a loose process whose session ended at 100, still in the list of sessions or not
 - **WHEN** it gets to 240, and its supervisor justifies it until minute 500
 - **THEN** the supervisor is told at 240, and then once at 500; and nobody is told of one of another project
+
+### Requirement: R16e Past the most, a decision of somebody else, or the owner
+
+From installation, whatever the check says, work past the most of its kind (`task_max_min`; a service, `service_max_min`) that no other session supervises,
+that of a supervisor included, SHALL go on only until an hour signed by another agent, with a reason and within the hours of R16d. Who signs SHALL be taken
+from the record of the call that the CLI keeps, never from what the answer says: an agent that neither launched the work nor is the work, or
+another session. The main thread of its own session SHALL be refused; it can only say that the work was relieved or stopped. What R3 to R10 tell does not change.
+
+When live work, or a loose process past its most, has gone 60 minutes past it, or past the last hour given, without a decision, whoever supervises it, the watchdog SHALL
+give the owner of the machine one desktop notice, with the project, the work and its age; several in one. The same work SHALL NOT be told again
+for 24 hours, unless a decision about it was made since. Work set aside, a paused project and a standby machine SHALL NOT be told. `relieved` or `stopped`
+SHALL put the notice off once, by `task_review_min`.
+
+#### Scenario: R16.26 Nobody approves its own
+
+- **GIVEN** a helper past 120, of a supervisor or of a session without one
+- **WHEN** its own session justifies it, or gives it more minutes; then the helper itself does; and then another agent of that session
+- **THEN** the first three are refused and the fourth is recorded
+
+#### Scenario: R16.27 One notice and not forty-eight
+
+- **GIVEN** a command that hangs, of the supervisor itself, of a session without one, of a session that ended, or of a supervisor that does not answer
+- **WHEN** 28 hours pass and nobody decides
+- **THEN** the owner gets a notice at 180 and another 24 hours later, and no more
+
+#### Scenario: R16.28 Decided
+
+- **GIVEN** the command of R16.27, justified at 150 by who can until 300, that goes on
+- **WHEN** nobody decides again
+- **THEN** the owner hears nothing before 360, and is told then; and never, when it ends before
+
+#### Scenario: R16.29 Several at once
+
+- **GIVEN** two that hang, one of them a loose process whose session nobody saw
+- **WHEN** both have gone an hour past their most
+- **THEN** one notice names the two
+
+#### Scenario: R16.30 The hours of a supervisor
+
+- **GIVEN** a helper past its limit and a server
+- **WHEN** the supervisor justifies each of them with a short reason until 5 hours later, and then until 3
+- **THEN** only the 5 hours of the helper are refused, and the periodic report shows the reason and the hour of both
 
 ### Requirement: R16b The records switch it on
 
@@ -1128,7 +1172,9 @@ SHALL give the fact and the account, and SHALL NOT say that the work hangs.
 Product SHALL be a commit, a ticked task, a test that now passes, or the requested result. Lines read or written are not: of a helper that gave only
 those, the line SHALL say that it reads and writes and has no result yet.
 
-The supervisor SHALL answer each line with one of three: justified until an hour, with its reason; relieved; or stopped. Until it does, the case stays
+The supervisor SHALL answer each line with one of three: justified until an hour, with its reason; relieved; or stopped. That hour SHALL be at most 4
+hours later each time, 24 for a service; any reason is taken as written, and the periodic report of the project SHALL show it with its hour until
+that hour comes. Until it answers, the case stays
 open and R9c holds its turn. Work that goes on `task_review_min` minutes after it was called relieved or stopped SHALL be told again.
 
 #### Scenario: R16.15 Product and hour
