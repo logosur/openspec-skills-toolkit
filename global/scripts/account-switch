@@ -1397,8 +1397,8 @@ REMOTE_REASONS = {
     "asleep": "dormida por orden",
     "cap": "fuera del cupo de avisos de este cambio",
     "memory": "aplazada por memoria (heavy-job)",
-    "approval": "espera la aprobación de la reanudación en Preguntas de su proyecto",
-    "denied": "el desarrollador rechazó la reanudación",
+    "approval": "el control de reanudaciones la deja para luego",
+    "denied": "el desarrollador rechazó la reanudación o ya no hace falta",
     "plan": "la cuenta nueva es de un plan pequeño",
     "limit": "la cuenta nueva está sin uso",
     "time": "se acabó el tiempo de la tanda de avisos",
@@ -2048,11 +2048,16 @@ def supervisors_pass():
     return cfg["enabled"] and cfg["after_switch_supervisors"]
 
 
+def resumes_by_machine():
+    """True where nobody asks him about a wake (`decided_by` of the resume-approval piece): a held one goes by itself."""
+    return _toolkit_config("resume-approval", {"decided_by": "him"})["decided_by"] == "machine"
+
+
 def pass_off_words():
     """The one line of `status` and `audit` while the approval is on and the supervisors have no pass: after a switch each one
     above the threshold waits for his answer. None when they have it, or when there is no approval to pass."""
     cfg = _toolkit_config("resume-approval", {"enabled": False, "after_switch_supervisors": False})
-    if not cfg["enabled"] or cfg["after_switch_supervisors"]:
+    if not cfg["enabled"] or cfg["after_switch_supervisors"] or resumes_by_machine():
         return None
     return ("Aviso: las supervisoras no vuelven solas tras un cambio de cuenta; cada una cara espera tu visto bueno, porque "
             "`after_switch_supervisors` está apagada en la configuración de `resume-approval`.")
@@ -3685,7 +3690,7 @@ def steps(event, scheduled=False):
                      "sesiones «aplazadas: memoria» (no enviarlas todavía). Ninguna se pierde: ejecuta `mine --wait 100` "
                      "(espera dentro y renueva tu plazo) las veces que haga falta, hasta que no liste ninguna pendiente ni "
                      "aplazada, y solo entonces el Remote Control y `done`.")
-    if (event.get("admission") or {}).get("approval"):
+    if (event.get("admission") or {}).get("approval") and not resumes_by_machine():
         lines.append("Aprobación de reanudaciones caras: `mine` deja «aplazadas: aprobación» las sesiones cuya reanudación "
                      "gastaría muchos tokens (no enviarlas todavía): esperan el visto bueno del desarrollador en la sesión "
                      "de preguntas de su proyecto y salen en `mine` en cuanto lo da. Las «rechazadas» no se envían. Ninguna "
@@ -3924,7 +3929,11 @@ def cmd_mine(args):
         for s in by_quota:
             deferred_block.append(f"- {s.get('title') or '?'} ({s['sessionId']}) · aplazada: "
                                   f"{s.get('resume_why') or 'cupo'}")
-    if by_approval:
+    if by_approval and resumes_by_machine():
+        deferred_block.append("No enviar ahora: esperan a que la cuenta tenga uso, a su turno, o nadie las necesita. Las que "
+                              "esperan salen solas en `~/.claude/scripts/account-switch mine`; no se pregunta por ninguna:")
+        deferred_block += [f"- {s.get('title') or '?'} ({s['sessionId']}) · aplazada" for s in by_approval]
+    elif by_approval:
         deferred_block.append("Aplazadas por aprobación (no enviar: reanudarlas gastaría muchos tokens y espera el visto "
                               "bueno del desarrollador, que se le pide en la sesión de preguntas de su proyecto o, si no puede, en la "
                               "primera sesión de ese proyecto en la que escriba; vuelve a ejecutar "
@@ -4136,7 +4145,7 @@ def remote_counts(event):
 def counts_words(counts):
     words = {"sent": "avisadas", "back": "lo recuperaron solas", "supervisor": "las lleva su supervisora",
              "old": "llevaban días sin actividad", "cap": "fuera del cupo", "memory": "aplazadas por memoria",
-             "approval": "esperan aprobación", "denied": "rechazadas por el desarrollador",
+             "approval": "aplazadas por el control de reanudaciones", "denied": "rechazadas o innecesarias",
              "plan": "plan pequeño", "limit": "cuenta sin uso", "time": "se acabó el tiempo"}
     return ", ".join(f"{n} {words.get(k, k)}" for k, n in sorted(counts.items())) or "ninguna"
 
@@ -4593,6 +4602,8 @@ def audit_resumed(event):
 
 def approval_words(row):
     """A row that waits for his yes, and, when the question has not reached him, why: nobody may read that it waits for him."""
+    if resumes_by_machine():
+        return "espera su turno o a que la cuenta tenga uso: sale sola"
     try:
         import resume_batch
         why = resume_batch.not_reached([i for i in (row["sessionId"], row.get("cliSessionId")) if i])
@@ -4642,7 +4653,7 @@ def supervisors_stopped(event):
             s.get("resume_why") or ("cupo" if s.get("resume_deferred") else None)
         adm = event.get("admission") or {}
         words = {"aprobación": approval_words(s),
-                 "denegada": "la rechazó él",
+                 "denegada": "no se despierta: la rechazaste o ya no hace falta" if resumes_by_machine() else "la rechazó él",
                  "memoria": "espera a que haya memoria libre",
                  "reciente": "acaba de escribir o de recibir su aviso y puede que siga trabajando: se vuelve a mirar en unos minutos"
                  if not_now(s, event["at"]) == "reciente" else None,

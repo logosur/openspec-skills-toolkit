@@ -50,6 +50,8 @@ FRESH_MIN_SAMPLES = 5
 # D10: every value is the design's default; the machine's real values live in its private override.
 DEFAULTS = {
     'enabled': False,
+    'decided_by': 'him',        # who decides an expensive wake: 'him' (a question) or 'machine' (`resume_machine`: never one)
+    'hold_from_pct': 90,        # with 'machine': from this use of the 5-hour window on, nothing is woken until it resets
     'stale_after_min': 60,
     'approval_valid_min': 60,
     'reestimate_factor': 1.5,
@@ -95,6 +97,8 @@ def load():
         values = load_checked(PIECE, DEFAULTS)
     except Exception:
         pass
+    if values['decided_by'] == 'machine':      # both end in a question to him
+        values.update(fresh_context_tokens=0, required_sonnet='')
     return values
 
 

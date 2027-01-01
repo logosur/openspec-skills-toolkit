@@ -109,12 +109,18 @@ notes:
     `FALLBACK` once per episode and `FALLBACK_END` with run and held-session details. Without the module they behave
     exactly as before.
   - >-
+    standing-orders (config piece `standing-orders`, empty in the toolkit) lists the orders of the owner that must stay
+    in force, each with how its value is read and what must come out. `standing-orders check` runs at the end of each
+    install and once a day from the watchdog: an unmet one is named there and reaches the supervision of `signal_to`
+    as `ORDERUNMET`.
+  - >-
     resume-approval (config piece `resume-approval`, off in the toolkit) is the approval a stopped session's wake
     needs when it would be expensive: `lib/supervisor/stopped.py` is the one definition of a stopped session, the
     `resume-approval` command estimates what a wake would cost (from the usage-watch records and prices, percent of
     each limit window from a calibration of plan readings the watchdog tick stores), and every waker asks
-    `resume-approval admit` before it delivers: an expensive wake waits for his yes in its project's questions
-    session, a cheap one goes out logged with its figure, and nothing resumes without an answer. Off, every target is
+    `resume-approval admit` before it delivers: a cheap wake goes out logged with its figure and `decided_by` says who
+    decides an expensive one: `him`, it waits for his yes in its project's questions session; `machine`, nobody is
+    asked: it goes, staggered, and waits while the account has no use left. Off, every target is
     granted and nothing is written: today's behaviour. Without the usage-watch and account-switch pieces there are no
     records, no prices and no windows, so an estimate reads unknown and asks (fail safe, nothing guessed).
 # Named by these pieces and not installed by this module or its dependencies: installed by another module
@@ -150,6 +156,9 @@ files:
   - {src: global/scripts/lib/resume_digest.py, dest: scripts/lib/resume_digest.py, mode: "0755"}
   - {src: global/scripts/lib/resume_calibration.py, dest: scripts/lib/resume_calibration.py, mode: "0755"}
   - {src: global/scripts/lib/resume_ledger.py, dest: scripts/lib/resume_ledger.py, mode: "0755"}
+  - {src: global/scripts/lib/resume_machine.py, dest: scripts/lib/resume_machine.py, mode: "0755"}
+  - {src: global/scripts/standing-orders, dest: scripts/standing-orders, mode: "0755"}
+  - {src: global/scripts/lib/standing_orders.py, dest: scripts/lib/standing_orders.py, mode: "0755"}
   - {src: global/scripts/lib/resume_batch.py, dest: scripts/lib/resume_batch.py, mode: "0755"}
   - {src: global/scripts/lib/resume_desk.py, dest: scripts/lib/resume_desk.py, mode: "0755"}
   - {src: global/scripts/lib/switch_pass.py, dest: scripts/lib/switch_pass.py, mode: "0755"}
@@ -188,4 +197,4 @@ hooks:
 # supervisa-sesiones/reference/piezas-opcionales.md. Only a default: a machine's own value, or its override's, wins.
 settings:
   - global/settings/base.supervision.json
-config: [supervision, session-nudge, handoff-guard, app-relaunch, resume-approval]
+config: [supervision, session-nudge, handoff-guard, app-relaunch, resume-approval, standing-orders]

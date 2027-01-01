@@ -24,7 +24,8 @@ TRACE = bool(os.environ.get('RESUME_APPROVAL_E2E_TRACE'))
 OPUS = 'claude-opus-5-5'
 
 
-class EndToEnd(BatchHarness):
+class RealPieces(BatchHarness):
+    """The world of these tests, without any test: other files run theirs in it."""
 
     def setUp(self):
         super().setUp()
@@ -94,6 +95,9 @@ class EndToEnd(BatchHarness):
         self.transcript(cli, [{'type': 'assistant', 'isApiErrorMessage': True, 'error': 'rate_limit',
                                'timestamp': iso(at), 'message': {'model': model, 'usage': {}}}], cwd=cwd, mtime=at)
         return f'local_{cli}'
+
+
+class EndToEnd(RealPieces):
 
     # -- the cycle of an expensive resume -----------------------------------------------------------------------------
 

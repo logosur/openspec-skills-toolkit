@@ -19,7 +19,9 @@ __doc__ = """resume-approval: the cost of waking a stopped session, and his appr
                                             logged with its figure), WAIT approval (expensive by the thresholds of
                                             the piece: recorded as pending with the waker's text, and nothing
                                             resumes without his yes) or DENIED (he said no to this stop). Exit 0
-                                            when every target was granted, 75 otherwise
+                                            when every target was granted, 75 otherwise. With `decided_by: "machine"`
+                                            nothing waits for his yes: an expensive one goes, or waits for the
+                                            account's use or for its turn and its reason says until when
   resume-approval log [--last N]             the newest decisions with their figures, so he can see what went out
                                             without him
   resume-approval batch [--json]             one open item per project in its ask-queue (`add --resume`, key
@@ -128,7 +130,7 @@ def cmd_estimate(args):
         blocks += _session_lines(est, lines, extra_line)
     total_price, batch_lines, batch_extra = _batch_view(rows, now)
     if args.json:
-        print(json.dumps({'now': now, 'enabled': bool(cost.load()['enabled']), 'sessions': rows,
+        print(json.dumps({'now': now, 'enabled': bool(cost.load()['enabled']), 'decided_by': cost.load()['decided_by'], 'sessions': rows,
                           'total': dict(cost.batch(rows), pct_lines=batch_lines, extra_usage=batch_extra)},
                          ensure_ascii=False, indent=1))
         return 0

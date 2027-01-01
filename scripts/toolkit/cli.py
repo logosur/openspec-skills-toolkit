@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 
@@ -89,6 +90,27 @@ def report_access_setup(p: plan_mod.Plan) -> None:
         print(f'note     the access setup was not checked ({type(exc).__name__})')
 
 
+def report_standing_orders(p: plan_mod.Plan) -> None:
+    """End an install with the orders of his that are not in force (`standing-orders check` of what was just installed). It never
+    changes the exit code: the files are in place, and the line says what to put right."""
+    script = p.target / 'scripts' / 'standing-orders'
+    if not (p.configs.get('standing-orders') or {}).get('orders') or not script.is_file():
+        return
+    try:
+        out = subprocess.run([sys.executable, str(script), 'check'], capture_output=True, text=True, timeout=60, stdin=subprocess.DEVNULL,
+                             env=dict(os.environ, CLAUDE_TOOLKIT_CONFIG_DIR=str(p.target / 'toolkit' / 'config')))
+        lines = [x for x in out.stdout.splitlines() if x.startswith('ORDERUNMET')]
+        broken = out.returncode not in (0, 1)
+    except (OSError, subprocess.SubprocessError):
+        lines, broken = [], True
+    for line in lines:
+        print(f'WARN {line}')
+    if broken:
+        print('WARN the standing orders could not be checked: run `standing-orders check`')
+    elif not lines:
+        print('orders   every standing order is in force')
+
+
 def _record_bases(p: plan_mod.Plan, ov) -> None:
     from . import drift
     added = drift.record_bases(ov.root, p.desired)
@@ -138,6 +160,7 @@ def cmd_install(args) -> int:
             behavior_check.record_snapshot(target, inventory, p.previous.get('toolkit_version') or 'unknown')
         _record_bases(p, ov)
         report_access_setup(p)
+        report_standing_orders(p)
         return 0
     from . import contracts
     replaced = {d for d, x in p.desired.items() if x.source.startswith('override')}
@@ -154,6 +177,7 @@ def cmd_install(args) -> int:
     print(f'installed into {target}')
     _record_bases(p, ov)
     report_access_setup(p)
+    report_standing_orders(p)
     return 0
 
 

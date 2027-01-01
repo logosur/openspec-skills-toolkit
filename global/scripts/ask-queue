@@ -994,9 +994,18 @@ def open_item_for(batch, targets):
     return None
 
 
+def resumes_by_machine():
+    piece = _load_piece('resume-approval', {}) if _load_piece else None
+    return isinstance(piece, dict) and piece.get('enabled') is True and piece.get('decided_by') == 'machine'
+
+
 def cmd_add(args):
     if (args.batch or args.target) and not (args.reason in (None, 'cost')):
         print('ask-queue: --batch and --target belong to --reason cost', file=sys.stderr)
+        return 2
+    if (args.reason == 'cost' or args.target or args.resume) and resumes_by_machine():
+        print('ask-queue: no resume is asked to him here (`decided_by: "machine"` of the resume-approval piece): it goes, or it waits '
+              'for its turn. Go on with that work from what is on disk. Nothing was stored', file=sys.stderr)
         return 2
     if args.reason == 'cost' or args.target:
         with Locked(os.path.join(queue_dir(), 'resume-targets')):   # two sessions may ask for the same one at once
