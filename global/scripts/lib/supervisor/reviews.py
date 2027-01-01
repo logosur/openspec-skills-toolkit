@@ -398,8 +398,8 @@ def speaks():
 
 
 def claimed(tasks):
-    """The tasks at their limit, which the limits tell about instead of this review (R16d): their ids and processes."""
-    found = [t for t in tasks or [] if t['view'].get('old') or t['view']['due'] or t.get('account')]
+    """The tasks that the limits ask their session about now, instead of this review (R16d): their ids and processes."""
+    found = [t for t in tasks or [] if t['view']['due']]
     return {name for t in found for name in [t['id']] + [w for w, _ in t.get('waiters') or []]} \
         | {f'{pid}:' for t in found for pid, _ in t['commands']}
 
@@ -538,11 +538,10 @@ def poll(project, owner_id, rows, now=None, snap=None, ask=None):
                     lines.append('TASKREVIEW ' + ' '.join(text.split('\n')) if text else '')
                 else:
                     try:
-                        line, tasks = engine.lines_for(row, now, machine, queues)
-                        lines.append(line)
+                        lines.append(engine.lines_for(row, now, machine, queues)[0])
                     finally:
                         if not speaks():
-                            lines.append(late(row, now, machine, claimed(tasks if 'tasks' in locals() else [])))
+                            lines.append(late(row, now, machine))
                 polls['sessions'].pop(session, None)
             except (Exception, SystemExit) as error:
                 seen = polls['sessions'].setdefault(session, {})
@@ -550,12 +549,12 @@ def poll(project, owner_id, rows, now=None, snap=None, ask=None):
     return list(filter(None, lines)) + [engine.queue_line(pool, told) for pool, told in queues['lines'].items()]
 
 
-def late(row, now, machine, names):
-    """The `REVIEWLATE` line of one session in this poll, or ''."""
+def late(row, now, machine):
+    """The `REVIEWLATE` line of one session in this poll, or ''. It names also what the limits tell about (R16)."""
     with State(row['cli']) as state:
         tasks = look(row['cli'], row.get('cwd'), state, now, machine) or []
-        found = unclaimed([t for t in tasks if t['rec'].get('due') and not t['rec'].get('late')
-                           and now - t['rec']['due'] >= settings.TASK_REVIEW_GRACE_MIN * 60], names)
+        found = [t for t in tasks if t['rec'].get('due') and not t['rec'].get('late')
+                 and now - t['rec']['due'] >= settings.TASK_REVIEW_GRACE_MIN * 60]
         if not found or waits.driven_by_developer(row, now):
             return ''
         for t in found:

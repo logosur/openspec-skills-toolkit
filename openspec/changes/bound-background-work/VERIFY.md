@@ -155,4 +155,17 @@ The older replays were written for a grace of 15 and a second look at 10. The am
 `test_background_matrix`: with the same two values. Nobody answers: supervisor at 25 and 40. A first `correcto` with nothing to show: the
 session at 15, 20, 35 and 50, and the supervisor at 30 and 45. A test nobody knows: 30, and 40 for its supervisor.
 
+The tests of the controls that existed (`test_supervisor_reviews`, `test_supervisor_waits_gates`) are those of `main`, with every expected value as it
+was. They found two faults of the product: `REVIEWLATE` was missing from the events that wake a supervisor on guard, and it was silenced for
+work that the limits had already named. The starting data of five of them changed, because their work got to its limit inside the test, where R16d asks
+for an account from installation:
+
+| Test | It started with | It starts with | The requirement that asks there |
+|---|---|---|---|
+| `test_an_attended_review_never_reaches_the_supervisor_and_is_due_again` | a helper of 16 minutes, looked at again at 30 | of 15.5, looked at again at 29.5 | R16d: the account is asked at 30 |
+| `test_an_agent_that_advances_is_reviewed_too_every_fifteen_minutes` | the same | the same | R16d |
+| `test_a_real_test_of_forty_minutes_asks_nothing_of_anybody` | a test nobody knows, of 40 minutes | one that usually takes 40 | R2, R16d: a test is asked at its own limit, 30 when nobody knows it |
+| `test_the_own_watchers_are_not_tasks_but_an_agent_that_chains_them_is` | waits of 33 minutes for a job and a run that do not exist | of 28, for a job of 10 minutes and a run that exist | R2e, R16a: a wait for what does not exist is told |
+| `test_every_dead_wait_is_in_one_block_and_the_limits_do_not_grow` | waits of 40 and 50 minutes | of 31 and 32 | R16d, R9c: without an account in the grace, the turn is held from 40 |
+
 The simulated session gives a new hour only when the one that it gave has passed (design D2); before, it gave a later one in each answer.

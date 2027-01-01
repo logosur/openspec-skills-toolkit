@@ -83,7 +83,7 @@ class SessionReviewTest(ReviewBase):
         self.assertEqual(self.supervisor(12), [])
 
     def test_an_attended_review_never_reaches_the_supervisor_and_is_due_again(self):
-        self.agent('waits', self.life(16))
+        self.agent('waits', self.life(15.5))                        # at 30 it would be asked for its account too
         self.running(101, POLL, age=60)
         self.assertTrue(self.session())
         done = self.record('waits')
@@ -92,7 +92,7 @@ class SessionReviewTest(ReviewBase):
         self.assertIn('ayudante waits', self.session(15.2))
 
     def test_an_agent_that_advances_is_reviewed_too_every_fifteen_minutes(self):
-        self.agent('writes', [(16 - n, 0.1, 'Write', {'file_path': f'/x/{n}.py'}) for n in range(15)]
+        self.agent('writes', [(15.5 - n, 0.1, 'Write', {'file_path': f'/x/{n}.py'}) for n in range(15)]
                    + [(0.3, None, 'Read', {'file_path': '/x'})])
         self.assertIn('ayudante writes', self.session())
         self.assertEqual(self.record('writes').returncode, 0)
@@ -103,8 +103,20 @@ class SessionReviewTest(ReviewBase):
         self.agent('tests', [(41, 0.1, 'Edit', {}), (40, None, 'Bash', SUITE)])
         self.suite()
         self.suite(201)                                             # and one the session itself launched
+        self.usually(40 * 60)                                       # within its own limit: it takes that long
         for minutes in (0, 5, 12):
             self.assertEqual((self.session(minutes), self.supervisor(minutes)), ('', []))
+
+    def usually(self, seconds):
+        """Three good runs say how long the work that is alive now takes."""
+        self.session(-40)
+        self.py('''
+            from supervisor.bounded import engine
+            with engine.ledger(%r) as table:
+                for found in table.values():
+                    found['durations'] = [%r] * 3
+            result = None
+            ''' % (self.repo_dir, seconds))
 
     def test_the_time_inside_a_test_does_not_count_after_it_ends(self):
         self.agent('tests', [(5, 0.1, 'Edit', {}), (4.5, None, 'Bash', SUITE)])
@@ -147,7 +159,11 @@ class SessionReviewTest(ReviewBase):
     def test_the_own_watchers_are_not_tasks_but_an_agent_that_chains_them_is(self):
         for pid, command in ((201, 'supervisor-lock wait --owner x'), (202, 'cloud-tests wait r --timeout 3000'),
                              (203, f'heavy-job wait {JOB_ID} --timeout 3000'), (204, 'supervisor-lock review --watch')):
-            self.running(pid, '~/.claude/scripts/' + command, age=2000)
+            self.running(pid, '~/.claude/scripts/' + command, age=1700)
+        self.add_job(state='running')                               # what they wait for exists
+        self.write(os.path.join(self.jobs, JOB_ID, 'job.json'),
+                   json.dumps({'id': JOB_ID, 'requested_ts': self.now - 600, 'kind': 'e2e'}))
+        self.set_cloud({'r': 'queued'}, key=self.py('from supervisor import projects\nresult = projects.resolve(%r)["key"]' % self.repo_dir))
         self.assertEqual(self.session(), '')
         self.agent('chains', self.life(16, last=f'heavy-job wait {JOB_ID} --timeout 170'))
         self.assertIn('1 lleva(n)', self.session())
