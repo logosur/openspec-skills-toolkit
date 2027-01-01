@@ -11,7 +11,7 @@ before it, so a small file beside the kept list (`remote-entries.json`) keeps si
 connection at a time, so the creation of a newer entry that is connected now proves the same for the one before it. The list is the one of the account
 that is signed in, so an entry that is not in it keeps what was seen for a day.
 
-What is not proven stays, with its reason. Archiving can be undone from the app; nothing is deleted and no record of the app is edited. `verdicts`
+What is not proven stays, with its reason, and so does the permanent access of a project (`remote_permanent_prefix`), whatever names it. Archiving can be undone from the app; nothing is deleted and no record of the app is edited. `verdicts`
 decides without reading anything; `sweep` reads, asks it and sends.
 """
 import fcntl
@@ -52,6 +52,12 @@ def _entries(rows):
 
 def _names(record):
     return {_key(b) for b in record.get('bridgeSessionIds') or [] if isinstance(b, str)}
+
+
+def permanent(title):
+    """Whether an entry with this title is the permanent access of a project. Capitals and blanks do not count."""
+    prefix, text = (' '.join(str(t or '').split()).casefold() for t in (settings.REMOTE_PERMANENT_PREFIX, title))
+    return bool(prefix) and text.startswith(prefix)
 
 
 def note(rows, state, now):
@@ -102,7 +108,9 @@ def verdicts(rows, records, found, state, now, after_s):
             made = None
         if not seen and not (made is not None and now - made >= after_s):
             continue
-        if len(sessions) > 1:
+        if permanent(row.get('title')):
+            say('stay', 'it is a permanent access')
+        elif len(sessions) > 1:
             say('stay', 'more than one open session names it')
         elif newer and not str(row.get('title') or '').rstrip().endswith(settings.REMOTE_PREVIOUS_SUFFIX.strip()):
             say('stay', 'it does not have the title of a previous connection yet')
@@ -136,11 +144,13 @@ def owners(keys, pattern=None):
     """{entry: {session: 'archived' | 'open' | 'unreadable'}} over the files of every account folder, archived ones included.
 
     Two steps, because a copy of the session may not name the entry, or be cut in half: what the files name finds the session, and then
-    every copy of that session counts. One that is open makes it open; one that cannot be read makes it unreadable."""
+    every copy of that session counts. One that is open makes it open; one that cannot be read makes it unreadable. Raises OSError when a folder
+    cannot be listed: the open copy may be there, and `glob` says nothing of it."""
     wanted = set(keys)
     if not wanted:
         return {}
     pattern = pattern or census.app_glob()
+    _list_every_folder(pattern)
     files, found = {}, {key: set() for key in wanted}
     for path in glob.glob(pattern):
         name = os.path.basename(path)
@@ -154,6 +164,13 @@ def owners(keys, pattern=None):
             found[key].add(name)
     state = {name: _copies_state(files[name]) for name in set().union(*found.values())}
     return {key: {name[:-len('.json')]: state[name] for name in sorted(names)} for key, names in found.items()}
+
+
+def _list_every_folder(pattern):
+    while glob.has_magic(pattern):
+        pattern = os.path.dirname(pattern)
+        for folder in filter(os.path.isdir, glob.glob(pattern)):
+            os.scandir(folder).close()
 
 
 def _named(data):
@@ -207,14 +224,14 @@ def sweep(rows, records, fix, emit, daily=False):
                 if fix:
                     util.write_json_atomic(path, state)
     except Exception as err:
-        emit(f'REMOTE old entries: {str(err)[:200] or type(err).__name__}')
+        emit(f'OLD ENTRIES: {str(err)[:200] or type(err).__name__}')
 
 
 def _sweep(rows, records, fix, emit, daily, state, now, after_s):
     if all(r.get('connection') is None for r in _entries(rows).values()):   # kept by a version that did not write it down
         rows = cloud.cloud_active(0)[0] or []
         if all(r.get('connection') is None for r in _entries(rows).values()):
-            emit('REMOTE old entries: the list does not say which ones are connected')
+            emit('OLD ENTRIES: the list does not say which ones are connected')
             return
     note(rows, state, now)
     resting = {key for key, entry in state.items() if daily and _within(now, entry.get('rest'), DAY_S)}

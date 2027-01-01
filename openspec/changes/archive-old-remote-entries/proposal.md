@@ -23,7 +23,7 @@ Archiving one does not touch its session: among the last 600 archived entries of
 
 - **`supervisor-lock titles --fix` archives the entries that are proven old**, and so does the watchdog, which already runs it. Without `--fix` it says which ones and why.
 - **What is not proven stays**, with its reason.
-- A setting, `remote_archive_after_h` (24; 0 turns it off).
+- Two settings: `remote_archive_after_h` (24; 0 turns it off) and `remote_permanent_prefix`, how the title of a permanent access begins: those are never touched.
 
 ## Scope
 

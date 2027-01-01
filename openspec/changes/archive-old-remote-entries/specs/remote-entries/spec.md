@@ -51,6 +51,11 @@ account folder, is archived. The records of the session SHALL be found by the id
 - **WHEN** `titles --fix` runs
 - **THEN** it stays, and the line says that a record cannot be read
 
+#### Scenario: A folder that cannot be listed
+- **GIVEN** the same entry, archived in one account, and the folder of another account that cannot be listed
+- **WHEN** `titles --fix` runs
+- **THEN** it stays, and one line says which folder
+
 ### Requirement: RE3 — A day disconnected is proven, not guessed
 Only the value `disconnected` of `connection_status` SHALL count as disconnected. An entry SHALL count as disconnected for `remote_archive_after_h` when every list with it that the
 runs with `--fix` read in that time shows it so, no more than a day apart, or when a newer entry of its session, connected now, was created that long ago and after its
@@ -114,6 +119,15 @@ which ones it would archive and send nothing.
 - **GIVEN** an open session whose only entry is disconnected for a week
 - **WHEN** `titles --fix` runs
 - **THEN** it stays
+
+### Requirement: RE8 — A permanent access is never touched
+An entry whose title begins with `remote_permanent_prefix` ("Control remoto de " as it is shipped; empty turns this off), without counting capitals or extra blanks, SHALL be neither renamed
+nor archived, whatever app record names it.
+
+#### Scenario: A session names it
+- **GIVEN** the disconnected entry of a permanent access, old enough, named by an open session connected through a newer entry, or by one archived in every account
+- **WHEN** `titles --fix` or the watchdog runs
+- **THEN** it keeps its title, it is not archived, and the line says that it is a permanent access
 
 ### Requirement: RE5 — It acts on what is true now, once
 Before the first archive of a run the list SHALL be read again, and the entry SHALL still be disconnected there and, for RE1, its newer one connected. The only change sent SHALL be the

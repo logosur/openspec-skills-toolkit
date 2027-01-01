@@ -23,3 +23,10 @@ Gaps pending (mejora + apply): 0
 | G15 | important | A folder that cannot be written made `titles` fail | RE7, `listed` and `sweep` |
 | G16 | important | A list of another account erased what was seen, so with several accounts nothing was ever a day old | RE3, D4 |
 | G17 | minor | One that somebody brings back was archived again; an old date counted after a week without looking | RE5 and RE3, their scenarios |
+| G18 | blocking | Third review, by somebody who ran cases on the joined version: a permanent access that an app record names was renamed and archived | RE8 |
+| G19 | minor | The same review: the folder of an account that cannot be listed was passed over, and the open copy may be there | RE2, its scenario |
+
+Left for another change, one line each:
+
+- The list is read again once for the whole run: an entry that connects while the ones before it are being sent is archived.
+- A session archived on this machine and open on another one: only the records of this machine are read.

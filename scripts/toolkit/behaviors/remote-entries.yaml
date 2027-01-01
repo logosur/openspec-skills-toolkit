@@ -15,6 +15,13 @@ behaviors:
   tests:
   - scripts/toolkit/tests/pieces/test_remote_entries.py::VerdictTest::test_the_entry_of_an_archived_session
   - scripts/toolkit/tests/pieces/test_remote_entries.py::OwnersTest::test_the_state_of_a_session_over_its_copies
+  - scripts/toolkit/tests/pieces/test_remote_entries.py::OwnersTest::test_a_folder_of_an_account_that_cannot_be_listed_is_not_passed_over
+- id: SV-REMOTE-PERMANENT
+  statement: The permanent access of a project, known by how its title begins, is neither renamed nor archived, whatever session names it.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_remote_entries.py::VerdictTest::test_a_permanent_access_stays_whoever_names_it
+  - scripts/toolkit/tests/pieces/test_remote_entries.py::RunTest::test_a_permanent_access_is_neither_renamed_nor_archived
 - id: SV-REMOTE-DAY
   statement: The time without connection is proven by what was seen or by a newer connection, never by the last event.
   since: 174a0f33 2027-01-01

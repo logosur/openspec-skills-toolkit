@@ -11,6 +11,7 @@ import tempfile
 import time
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces import test_supervisor_lock as lock_tests
@@ -99,6 +100,13 @@ class VerdictTest(unittest.TestCase):
                 self.assertEqual(got['x'][0], want)
                 self.assertIn(text, got['x'][1])
 
+    def test_a_permanent_access_stays_whoever_names_it(self):
+        for title in ('Control remoto de Uno', '  control  REMOTO de Uno', 'Control remoto de Uno' + SUFFIX):
+            old, new = row('old', title), row('new', connection='connected', last=0, created=100)
+            for rows, records, owner in (([old, new], {'local_a': record('old', 'new')}, {}), ([old], {}, {'old': {'local_z': 'archived'}}), ([old], {}, {})):
+                with self.subTest(title, records=records, owner=owner):
+                    self.assertEqual(self.verdicts(rows, records, owner, off={'old': 99})['old'], ('stay', 'it is a permanent access'))
+
     def test_an_entry_nobody_has_looked_up_asks_for_it_and_a_young_one_does_not(self):
         self.assertEqual(self.verdicts([row('x')], off={'x': 25})['x'][0], 'look')
         self.assertEqual(self.verdicts([row('x')], off={'x': 23}), {})
@@ -152,6 +160,18 @@ class OwnersTest(unittest.TestCase):
         self.assertEqual(self.owners('E1', 'E2', 'E3', 'E4', 'E5', 'E6'), {
             'E1': {'local_all': 'archived'}, 'E2': {'local_open': 'open'}, 'E3': {'local_cut': 'unreadable'},
             'E4': {'local_silent': 'open'}, 'E5': {'local_two': 'archived', 'local_three': 'archived'}, 'E6': {}})
+
+    def test_a_folder_of_an_account_that_cannot_be_listed_is_not_passed_over(self):
+        for n in 'ab':
+            self.write(n, 'local_all', ['session_E1'], archived=n == 'a')
+        real = os.scandir
+        for locked in (os.path.join(self.app, 'b'), os.path.join(self.app, 'b', 'org')):
+            def scandir(path='.'):
+                if str(path).rstrip('/') == locked:
+                    raise PermissionError(13, 'Permission denied', locked)
+                return real(path)
+            with self.subTest(locked), mock.patch('os.scandir', scandir), self.assertRaises(PermissionError):
+                self.owners('E1')
 
     def test_an_id_written_in_a_conversation_is_not_an_entry_of_the_session(self):
         self.write('a', 'local_talk', text='see "bridgeSessionIds": ["session_E9"] and session_E9')
@@ -258,6 +278,17 @@ print(json.dumps(out))
         self.assertEqual((first['sent'], second['sent']), ([], ['cse_old']))
         self.assertIn(['cse_old', 'Uno' + SUFFIX], self.api_state()['renamed'])
 
+    def test_a_permanent_access_is_neither_renamed_nor_archived(self):
+        name = 'Control remoto de Uno'
+        rows = self.pair() + [self.entry('kept', name), self.entry('shut', name)]
+        self.record('local_a', 'Uno', bridges=['session_kept', 'session_old', 'session_new'])
+        for account in ('acct', 'acct2'):
+            self.record('local_z', 'Cerrada', bridges=['session_shut'], account=account, isArchived=True)
+        runs = self.steps({}, {'at_h': 20}, {'at_h': 40}, {'at_h': 40, 'watchdog': True}, rows=rows)
+        self.assertEqual([r['sent'] for r in runs], [['cse_old'], [], [], []])
+        self.assertFalse([r for r in self.api_state().get('renamed') or [] if r[0] in ('cse_kept', 'cse_shut')])
+        self.assertTrue(any('cse_kept' in l and 'permanent access' in l for l in runs[2]['lines']), runs[2]['lines'])
+
     def test_it_looks_at_the_service_again_before_archiving(self):
         rows = self.pair()
         again = [dict(rows[0], connection_status='connected'), rows[1]]
@@ -359,7 +390,7 @@ print(json.dumps(out))
         self.assertEqual([r['sent'] for r in runs], [[], [], [], [], ['cse_z']])
 
     def test_one_that_stays_is_looked_up_once_a_day_by_the_watchdog(self):
-        rows = [self.entry('nobody', 'Control remoto de demo')]
+        rows = [self.entry('nobody', 'Otra')]
         runs = self.steps({'watchdog': True}, {'watchdog': True, 'at_h': 20}, {'watchdog': True, 'at_h': 25}, {'at_h': 26, 'fix': False},
                           {'watchdog': True, 'at_h': 40}, {'watchdog': True, 'at_h': 50}, rows=rows)
         self.assertEqual([r['looked'] for r in runs], [[], [], ['nobody'], ['nobody'], [], ['nobody']])

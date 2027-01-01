@@ -471,7 +471,7 @@ def remote_plan(sessions, records, only_lock=None):
     """[(cloud row, expected title)] for the active Remote Control copies of the local sessions in `records`.
 
     Per local session: its copies, newest first by last event; the newest carries the local title, each older one the
-    local title plus the previous-copy suffix. A copy with no local record, and a local record without a title, are
+    local title plus the previous-copy suffix. A permanent access, a copy with no local record, and a local record without a title, are
     left alone; so is a title that looks like `supervisor-lock` output. `only_lock` keeps the sessions inside that
     lock's project."""
     ct = providers.cloud_tests_module()
@@ -492,6 +492,8 @@ def remote_plan(sessions, records, only_lock=None):
         claimed.update(ct.sid_key(r['id']) for r in rows)
         rows.sort(key=lambda r: (-(ct.iso_epoch(r.get('last_event_at')) or 0), str(r['id'])))
         for number, row in enumerate(rows):
+            if remote_entries.permanent(row.get('title')):
+                continue
             plan.append((row, local if number == 0 else local + settings.REMOTE_PREVIOUS_SUFFIX))
     return plan
 
