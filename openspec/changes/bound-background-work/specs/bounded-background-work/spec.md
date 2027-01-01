@@ -83,6 +83,10 @@ A helper SHALL leave the list only when its end is seen: the notice of its end, 
 its hand-back, with its result; or, in a workflow, its result in the journal of the run. One whose record is missing, cut, unreadable or silent, for
 however long, SHALL stay with its age, unmeasured, and the text SHALL say that it cannot be read.
 
+A helper is its session and its id, and not the place of its record: when a session goes to another folder and its records go with it, each helper SHALL keep its start,
+its clocks, what was answered of it and the commands that it launched, and nothing of it SHALL be told again. A helper whose end had been counted SHALL NOT come back
+to the list, and one that came back in a state already written SHALL leave it at the next look without a notice, a case or an end of its own.
+
 #### Scenario: R0.2 Silent for two days
 
 - **GIVEN** a helper without a record for 49 hours and without an end
@@ -100,6 +104,24 @@ however long, SHALL stay with its age, unmeasured, and the text SHALL say that i
 - **GIVEN** four helpers with records of the real shape: one closed with a text, one whose last call is its hand-back, one of a workflow whose last call gives its result and has it in the journal, and one of a workflow with a last call and nothing in the journal
 - **WHEN** 60 minutes pass
 - **THEN** the first three left without a case, and the supervisor was told of the fourth
+
+#### Scenario: R0.13 The session goes to another folder
+
+- **GIVEN** a helper that had ended, one that goes on, a command and a wait that a helper launched
+- **WHEN** their session goes to another folder, or to two others and back
+- **THEN** each party is told the same and at the same minutes as without the change, and each end is recorded once
+
+#### Scenario: R0.14 One of the records does not arrive
+
+- **GIVEN** two helpers, one that ended and one whose record is lost on the way
+- **WHEN** their session goes to another folder
+- **THEN** only the lost one is told, at the minutes of R0.9
+
+#### Scenario: R0.15 The state was already written
+
+- **GIVEN** a state where two helpers that ended, one well and one not, are kept under both folders and as live work
+- **WHEN** the next look comes
+- **THEN** both are out of the list, and there is no notice, case or end that was not there before
 
 ### Requirement: R1 The clock belongs to the work
 
@@ -141,6 +163,17 @@ wait; or, for a helper, its title, or an order alike to that of one the same ses
 A try SHALL count as cut, whatever its exit code, when its end left no notice and no record; when it ended while its review was owed without
 news since then; or when, without a test in it, it failed with the same error as the try before.
 
+An end that was written SHALL be read wherever the CLI writes it: the notice, by the name of the task or of its call; the result of the call, in the
+thread of whoever launched it, also when the call was written after the command began or waited for its turn; and the answer to the order of stopping
+it. Only what was asked and answered is the conversation: a line of any other kind, known or not, SHALL NOT hide an end. A turn that went on without a
+result that can be read saw the end. A command whose process is there has not ended, whatever it turned into, and the copy of itself that a shell makes
+is not another command: the clock of the machine going back does not change that.
+
+An end SHALL count for a command only when it is that of its own call. The result of a call in the background names its task: it is its call when
+both names are the same, and no other is. A command of a turn has no such name: of several equal calls, one whose result was written while the
+command was still there is not its own. When more than one end may still be its own, or a thread cannot be read, it ended and it is not known how,
+and that SHALL never be a good end; while one of those calls is in the background and its name cannot be read, it is an end nobody saw.
+
 #### Scenario: R1.6 Killed inside a pipe
 
 - **GIVEN** a command `x | tail` past its review whose inner process is killed, so that it ends with 0 and prints nothing
@@ -158,6 +191,33 @@ news since then; or when, without a test in it, it failed with the same error as
 - **GIVEN** a command past its review whose process is gone, without a notice nor a result
 - **WHEN** the watchers look
 - **THEN** it is an open case, and no result is recorded
+
+#### Scenario: R1.14 The end is written
+
+- **GIVEN** a command of a turn seen once; its result; and after it a copy of its call, in a line of a kind that is known and in one that is not
+- **WHEN** the watchers look for as long as the turn goes on
+- **THEN** it ended with its code and nobody is told, and so with a call written after its command began, one that waited for an equal one, and one
+  that its session stopped
+
+#### Scenario: R1.15 It is there and out of the list
+
+- **GIVEN** an order that prepares something and stays as the watcher of its session, and the copy that a shell makes of itself for a pipe
+- **WHEN** the first leaves the list and the second ends
+- **THEN** neither is an end, and nobody is told
+
+#### Scenario: R1.16 Nobody saw it, with words that look like an end
+
+- **GIVEN** a background command that dies unseen, after which its call is copied, or another command prints that it was stopped; and one moved to the
+  background by its time limit that dies
+- **WHEN** 40 minutes pass
+- **THEN** its session and its supervisor are told, also while the change only records
+
+#### Scenario: R1.17 Equal orders
+
+- **GIVEN** two equal background orders of one answer, or of two helpers, or of a helper while the main thread runs the same one in its turn
+- **WHEN** one of them ends well and the other dies unseen
+- **THEN** the one that died is an end nobody saw, and so when its process number is used again, when its turn goes on with other calls, and when it had
+  become a wait for a job
 
 ### Requirement: R1d It ended and said nothing
 

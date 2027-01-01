@@ -215,3 +215,12 @@ waivers:
     proves both sides.
   order: A session asks him only about the stopped sessions of its own project.
   test: scripts/toolkit/tests/pieces/test_long_questions_session.py::LongQuestionsTests::test_he_is_asked_where_he_types_without_waiting_for_it
+- id: SUITE-TEST-4e0e96e8-20270101
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_background_share.py::CertainTest::test_an_end_nobody_saw_waits_for_its_reader
+  reason: For one afternoon an end that nobody saw was only recorded and woke nobody, because the ends that were written were
+    not all read and every such notice was false. They are read now, so a command that dies unseen is told to its session
+    and to its supervisor again, and the silence that this test asked for is over. What is told is checked by test_r16_8_an_end_nobody_saw,
+    which was there before and passes again.
+  order: Work in the background that hangs or dies has to be told, as the change bound-background-work says; this removal
+    itself has not been ordered and waits for his yes.
