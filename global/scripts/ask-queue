@@ -1403,10 +1403,11 @@ def his_source(item, args):
     sources = [one for one in (found['dialog'], *named) if one]
     if not sources and is_his(item):
         return None, [], '', None
-    if not sources and item.get('asked_to') and not found['ended']:        # the only thing he said since he was shown it
+    # the only thing he said since he was shown it, without the orders that brought it back: those have to be named
+    if not sources and item.get('asked_to') and not found['ended']:
         shown = parse_ts(item.get('asked_ts') or item.get('asked_lost_ts'))
         after = [one for one in typed if shown and one['at'] >= shown.timestamp() and one['session'] in found['here'].get(item['asked_to'], [])
-                 and not one['text'].startswith(('/', '<command-'))]
+                 and not one['text'].startswith(('/', '<command-')) and one['id'] not in (item.get('returned_for') or [])]
         sources = after if len(after) == 1 else []
     sources = [one for one in sources if one['text'] and not (interruptions.is_later(one['text']) or interruptions.is_no_answer(item, one['text']))]
     if sources:

@@ -104,6 +104,61 @@ class OnceTest(OnceBase):
         self.assertTrue(self.is_due() or self.item in self.prompted('cli-new'), self.run_cli('list', '--project', self.project).stdout)
         self.assertIn(self.item, self.prompted('cli-new'))
 
+    def test_nothing_but_a_later_message_of_his_there_brings_it_back(self):        # holds
+        """Without one, an agent would show him the question again as often as it writes an order."""
+        order = 'print the leaflet today'
+        older, later = self.typed(order, 60 * 40), self.typed(order, 5)
+        agent = dict(later, origin={'kind': 'task-notification'})
+        relayed = dict(self.typed(f'<agent-message from="a1">\n{order}\n</agent-message>', 5), origin={'kind': 'peer'})
+        cases = {'an older message': ('cli-new', [older]), 'a notice': ('cli-new', [older, agent]),
+                 'another agent': ('cli-new', [older, relayed]), 'of a subagent': ('cli-new', [older, dict(later, isSidechain=True)]),
+                 'typed in another session': ('cli-third', [later]), 'no conversation': (None, [])}
+        for name, (session, records) in cases.items():
+            with self.subTest(name):
+                self.lives()
+                self.edit(status='asked', asked_ts=self.stamp(DAY), asked_to=OLD, asked_lost_ts=None, came_back=True,
+                          order='publish it today')
+                self.talk(self.typed('hello', DAY * 2), session='cli-new')
+                if session:
+                    self.talk(*records, session=session)
+                self.env['CLAUDE_CODE_SESSION_ID'] = 'cli-new'
+                self.add_again(order)
+                self.assertFalse(self.is_due())
+
+    @unittest.expectedFailure
+    def test_a_session_cannot_name_another_one_where_he_typed(self):
+        """`add --session` of a session where he wrote of something else (a gap: a real message of his, and not there)."""
+        self.lives()
+        self.edit(came_back=True)
+        self.talk(self.typed('hello', DAY * 2), session='cli-new')
+        self.talk(self.typed('the menu, in blue', 5), session='cli-third')
+        self.env['CLAUDE_CODE_SESSION_ID'] = 'cli-new'
+        self.put('--reason', 'datum', '--tried', 'looked in the site and the notes', '--looked', self.rule, '--session', 'cli-third')
+        self.assertFalse(self.is_due())
+
+    def add_again(self, order):
+        return self.put('--reason', 'datum', '--tried', 'looked in the site and the notes', '--looked', self.rule, '--order', order)
+
+    def test_one_message_of_his_brings_it_back_once(self):        # holds
+        self.lives()
+        self.edit(came_back=True)
+        self.talk(self.typed('print the leaflet today', 60), session='cli-new')
+        self.env['CLAUDE_CODE_SESSION_ID'] = 'cli-new'
+        self.add_again('print the leaflet today')
+        self.shows(30)
+        self.add_again('print the leaflet today, he says')
+        self.assertFalse(self.is_due())
+
+    def test_the_order_that_brought_it_back_is_not_taken_as_its_answer(self):
+        """It was shown in this session, and the only thing he typed afterwards is the order. Nobody has shown it again yet."""
+        self.lives(self.typed('hello', DAY * 3), self.typed('print the leaflet today', 5))
+        self.edit(came_back=True)
+        self.env['CLAUDE_CODE_SESSION_ID'] = recovered.CLI
+        self.add_again('print the leaflet today')
+        self.assertTrue(self.is_due())
+        done = self.run_cli('answer', self.item, '--text', 'Leave the gap')
+        self.assertNotEqual(self.stored().get('answer'), 'print the leaflet today', done.stdout + done.stderr)
+
 
 class UnreadPresenceTest(OnceBase):
     """He is here, his conversation is not read in time, and the session repeats the question as it was told to: the

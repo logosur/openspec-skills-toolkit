@@ -282,7 +282,8 @@ session cannot be read, the item SHALL stay `asked`. An answer that still comes 
 An item that stays without an answer for a whole clock (24 h) in a session that is alive SHALL be `open` again too, once:
 after the second time it waits for the final batch, or for him to write in the session that queued it. When a
 session adds it again after that, it SHALL be `open` again only if he typed in that session after the last showing, once for each
-message of his and whatever the words of the order are; that session SHALL be told of it too. Without such a message `add` SHALL
+message of his and whatever the words of the order are; that session SHALL be told of it too. That
+message SHALL be recorded as the answer only when it is named. Without such a message `add` SHALL
 leave it as it is and say so. No dialog
 SHALL open without its item in the queue: that is why an open dialog is not copied to it.
 
