@@ -296,7 +296,8 @@ def denied_questions(since):
     return found
 
 
-REASON_DENIALS = tuple('deny-' + code for code in ('unnamed', 'unadmitted', 'card-repeated', 'recommended', 'error'))
+REASON_DENIALS = tuple('deny-' + code for code in ('unnamed', 'unadmitted', 'card-repeated', 'recommended', 'queue-order',
+                                                       'error'))
 
 
 def card_marker(item_id):

@@ -31,6 +31,8 @@ def deny_reason(code, wrong, card=False, lock=None):
               f'zanja, el panel de {PANEL_SKILL}. Aplica lo decidido, anótalo con `{interruptions.RECORD}` y sigue')
     if code == 'recommended':
         return _deny(f'Esta pregunta {wrong}. Aplica esa opción, anótala con `{interruptions.RECORD}` y sigue.')
+    if code == 'queue-order':
+        return _deny(f'Esta pregunta {wrong}. Deja el trabajo en su sitio y sigue con lo demás.')
     where = 'con «[<id>]» en el texto de `ask`' if card else 'con «ask-queue:<id>» en metadata.source'
     boss = ''
     if isinstance(lock, dict):

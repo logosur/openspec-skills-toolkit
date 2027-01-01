@@ -27,6 +27,11 @@ CONFIRMS = re.compile(r'^(?:confirm(?:ar|arlo|arla|ado|ada|ed|o|)\b|(?:esta|is|i
 ASKS = re.compile(r'\b(?:pregunt\w*|consult\w*|el(?:egir|ijo|ijamos|ige)\w*|escog\w+|escoj\w+|decid(?:o|ir|ire|irlo|irla)\b|opciones'
                   r'|dialogo\w*|visto bueno|aprob\w+|apruebo|confirm\w+|dame a|ensena\w*|antes de (?:hacer|seguir|publicar|enviar)'
                   r'|ask(?:ing)?|choose|choice|decide|pick|options?|approv\w+|dialogs?|let me|show me)\b')
+# which job of a queue goes first: three signs, the last one in a sentence that asks
+QUEUE = re.compile(r'\b(?:colas?|queue\w*|huecos?|slots?)\b')
+JOB = re.compile(r'\b(?:trabajos?|jobs?|tests?|pruebas?|suites?|builds?|compila\w*|deploy\w*|despliegues?|emulado\w*|emulators?'
+                 r'|renders?|ejecuci\w*)\b')
+ORDER = re.compile(r'\b(?:primer[oa]?|adelant\w*|delante|priori\w*|que orden|first|ahead|(?:which|what) order|jump)\b')
 ID = r'q\d{8,}-[0-9a-z]+'
 CARD_ID = re.compile(rf'\[({ID}(?:\s*,\s*{ID})*)\]')
 
@@ -49,6 +54,13 @@ def said_something(text):
 
 def confirms_what_is_done(default):
     return bool(CONFIRMS.match(' '.join(words(default))))
+
+
+def asks_queue_order(question):
+    """True for a question about which job of a queue goes first. Its last paragraph, what goes on meanwhile, is not read."""
+    text = util.fold_text(re.split(r'\n\s*mientras tanto:', str(question or ''), flags=re.I)[0])
+    asking = ' '.join(re.findall(r'[^.?!\n]*\?', text))
+    return bool(QUEUE.search(text) and JOB.search(text) and ORDER.search(asking))
 
 
 def out_of_date(stamp, now):
@@ -136,6 +148,8 @@ def missing(item, read):
     reason = item.get('reason')
     if reason not in REASONS:
         return lacks + ['reason']
+    if reason != 'asked' and asks_queue_order(item.get('question')):
+        lacks.append('queue-order')
     if not said_something(item.get('tried')) and reason != 'cost':
         lacks.append('tried')
     return lacks + PROOFS[reason](item, read)
@@ -166,6 +180,8 @@ REFUSED = {
     'confirmation': f'its default confirms something already done. That is told, not asked: record it with `{RECORD}`',
     'discussion': 'those words invite to discuss, and do not ask to be asked. Say in the conversation the reading you take, '
                   'and go on',
+    'queue-order': 'which job of a queue goes first is not his to answer: the queue has its order, and the job would end before '
+                   'his answer. Leave it in its place, and the work goes on',
     'unanimous': 'the panel was not unanimous that it is radical: apply what it voted and record it with `' + RECORD + '`',
     'voted': 'the panel could determine it: apply the option it voted (in a tie, the easiest to undo) and record it with `'
              + RECORD + '`',
@@ -279,6 +295,10 @@ def judge(event, queue, now=None):
     left = uncovered(questions, items)
     if wrong or left:
         return 'unadmitted', '; '.join(wrong + ([f'sin una entrada admitida: {quoted(left)}'] if left else []))
+    ordering = [q for q in questions if asks_queue_order(q)]
+    if ordering and any(admitted(i) != 'asked' for i in items):
+        return 'queue-order', (f'pregunta qué trabajo de la cola va primero ({quoted(ordering)}): la cola ya tiene su orden y el '
+                               'trabajo acabaría antes que su respuesta')
     if _marked(event) and any(admitted(i) == 'undetermined' for i in items):
         return 'recommended', f'recomienda una opción en {quoted(_marked(event))}: quien puede recomendar, decide'
     return None
