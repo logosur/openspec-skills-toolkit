@@ -1,0 +1,165 @@
+## ADDED Requirements
+
+### Requirement: I1 The first principle of the skill
+`SKILL.md` SHALL state, before the hierarchy and before any procedure, that the purpose is to resolve what was specified
+unattended, that the developer is interrupted only when his attention is needed and neither the session nor its subagents
+can determine whether they can go on safely, and that fear of doing it badly is not a reason. The rule of unattended work
+SHALL state the same test, and the other texts SHALL point to it.
+
+#### Scenario: The order of the text
+- **WHEN** the installed `SKILL.md` is read from the top
+- **THEN** the principle is its first section, the hierarchy its second, and no instruction to ask comes before them
+
+### Requirement: I2 A question needs an admitted reason
+A dialog to the developer SHALL be allowed only when every question in it names an open item of `ask-queue` admitted for
+one of these reasons: `authorization`, `datum`, `asked`, `radical`, `undetermined` or `cost`. This SHALL hold in every
+session, the questions session and sessions without a supervisor included. The denial SHALL say how to decide and go on.
+
+#### Scenario: Nothing behind it
+- **WHEN** any session opens a dialog that names no item of the queue
+- **THEN** it is denied, and the text sends the decision to the written sources, then to the panel
+
+#### Scenario: The questions session
+- **GIVEN** the registered questions session and an item without an admitted reason
+- **WHEN** it opens a dialog with that item
+- **THEN** it is denied
+
+#### Scenario: One of two
+- **WHEN** a dialog has one admitted question and one that is not
+- **THEN** it is denied, and the one that is not is named
+
+#### Scenario: No supervisor
+- **GIVEN** a project without a lock
+- **WHEN** its session opens a dialog without an admitted item
+- **THEN** it is denied in the same way
+
+### Requirement: I3 Each reason carries its proof
+`ask-queue add --reason` SHALL refuse, with exit 2 and recording nothing, an item whose proof is missing:
+
+- `authorization`: the written rule or the control that reserves it, and the default of not doing it;
+- `datum`: what is missing and where it was looked for;
+- `asked`: the developer's words, found in his own message in that session;
+- `radical`: the unanimous vote of the panel and the cost;
+- `undetermined`: the sources read, and a panel launched by that session in which most members voted that it cannot be determined;
+- `cost`: the batch that `resume-approval` prepared.
+
+#### Scenario: Afraid of being wrong
+- **WHEN** a session adds an item as `undetermined` and no panel was launched in its transcript
+- **THEN** it is refused and the text names the panel
+
+#### Scenario: The panel chose
+- **GIVEN** a panel in which two of three members voted an option
+- **WHEN** the item is added as `undetermined`
+- **THEN** it is refused: that option is applied and recorded
+
+#### Scenario: Words he did not write
+- **WHEN** an item is added as `asked` with words that are in no message of his in that session
+- **THEN** it is refused
+
+### Requirement: I4 Whoever can recommend, decides
+A dialog, or an item, of reason `datum` or `undetermined` that marks an option as recommended SHALL be denied: the
+recommended option is the decision, to be applied, recorded with its source and how to undo it, and told afterwards.
+
+#### Scenario: A recommended option
+- **WHEN** a dialog of reason `undetermined` has an option marked «(Recomendado)» or «(Recommended)»
+- **THEN** it is denied and the text says to apply that option and record it
+
+#### Scenario: He asked to choose
+- **GIVEN** an item of reason `asked`
+- **WHEN** its dialog marks the option the session prefers
+- **THEN** it is allowed
+
+### Requirement: I5 Presence is not a reason
+A recent message of the developer, or a dialog he answered, SHALL never admit a question. It SHALL only decide where an
+admitted one is shown: in the session where he is present when it is `asked`, or the `authorization` of something he
+ordered there; otherwise in the questions session. An invitation to discuss SHALL NOT count as `asked`.
+
+#### Scenario: He has just written
+- **GIVEN** a message of his 90 seconds ago that gives an order
+- **WHEN** the session opens a dialog about how to do it, without an admitted item
+- **THEN** it is denied
+
+#### Scenario: He answered a dialog long ago
+- **GIVEN** `dialog_presence_min: no-limit` and a dialog answered two days ago
+- **WHEN** the session opens another without an admitted item
+- **THEN** it is denied
+
+#### Scenario: «Debate it with me»
+- **GIVEN** a message that invites to discuss what is not clear
+- **WHEN** the session has a doubt
+- **THEN** it answers in the conversation with the reading it takes and goes on, and a dialog is denied
+
+#### Scenario: His order needs his yes
+- **GIVEN** he ordered here a send that another control confirms only with his answer
+- **WHEN** the session opens the dialog with its `authorization` item
+- **THEN** it is allowed, and the line that says what goes on meanwhile is still required
+
+### Requirement: I6 When an admitted question is shown
+`radical` and `cost` SHALL be shown at once. `authorization`, `datum` and `undetermined` SHALL be shown before the final
+batch only when they block a piece he ordered and its next step has neither a visible gap nor a provisional value. The age
+of a question SHALL NOT bring it forward. Meanwhile only that piece SHALL be parked.
+
+#### Scenario: Old and harmless
+- **GIVEN** an admitted item three days old that blocks nothing
+- **WHEN** the due questions are listed
+- **THEN** it is not among them
+
+#### Scenario: It blocks an order
+- **GIVEN** a datum without which the only next step of an ordered piece cannot be taken
+- **WHEN** the due questions are listed
+- **THEN** it is among them, and the other pieces go on
+
+### Requirement: I7 What was decided is told, not asked
+The final batch SHALL have only admitted questions. What was done, decided on his behalf and where it can be seen SHALL be
+told in the closing message and kept in the register with its source and how to undo it; no dialog SHALL ask to confirm
+it, whether it is right, or whether he wants something else. Without an admitted question there SHALL be no final batch.
+
+#### Scenario: Ten decisions and one authorization
+- **GIVEN** a cycle that ends with ten decisions of the supervisor and one hard limit
+- **WHEN** the final batch is built
+- **THEN** it has one question, and the ten decisions are in the text
+
+#### Scenario: Nothing to ask
+- **WHEN** a cycle ends with no admitted item open
+- **THEN** no dialog is opened and no questions session is brought back
+
+### Requirement: I8 Other ways of waiting for him
+`wrap_up` with a question or buttons SHALL be denied in every session. An offered session SHALL be denied unless he asked
+for it, and a plan to approve SHALL be denied unless he put that session in plan mode. The end of a turn of a supervised
+session with a question in prose SHALL be held once, also when he is present.
+
+#### Scenario: Buttons at the end of a turn
+- **WHEN** a session without a supervisor ends with buttons to choose what follows
+- **THEN** it is denied, and the text says to do the next step or to end with the summary
+
+#### Scenario: He chose plan mode
+- **GIVEN** a session that he put in plan mode
+- **WHEN** it presents its plan
+- **THEN** it is allowed
+
+### Requirement: I9 No text pushes towards asking
+A lint SHALL fail when an installed skill, command, rule or hook text tells a session to ask the developer without
+pointing to the test of I2. The passages listed in `design.md`, «Texts that push towards asking», SHALL be changed.
+
+#### Scenario: A command that asks which one
+- **GIVEN** a command that, without an argument, tells the session to ask which change to summarize
+- **WHEN** the lint runs
+- **THEN** it fails with the file and line, until the command chooses by a rule and says which one it took
+
+### Requirement: I10 Interruptions are measured
+Every dialog SHALL be logged with its session, its reason and its items, allowed or not. The round of the root SHALL show
+those of its project since the last one, with the answers equal to the option or default the session had proposed.
+An item of a project that was asked with no right to it SHALL be a finding of that round.
+
+#### Scenario: He only confirmed
+- **GIVEN** three dialogs of the project, in two of which he chose what had been proposed
+- **WHEN** the root does its round
+- **THEN** it sees three interruptions, their reasons, and that two were answered as proposed
+
+### Requirement: I11 It fails without stopping work
+An error of this control SHALL let the dialog through and be logged, as today. `ASK_GATE=off` SHALL turn it off. An
+unanswered or dismissed dialog SHALL leave the default in force, and the work SHALL go on.
+
+#### Scenario: The queue cannot be read
+- **WHEN** the store of `ask-queue` is unreadable and a dialog is opened
+- **THEN** it is allowed and the error is logged
