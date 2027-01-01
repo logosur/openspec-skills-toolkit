@@ -1,6 +1,6 @@
 # Spec: Account-switch plan and quota admission
 
-## Requirements
+## ADDED Requirements
 
 ### Requirement: Quota-based wave admission on account switch
 `account-switch` MUST read the destination account's plan and 5-hour usage before admitting non-remote resume notices.
@@ -16,7 +16,7 @@
 
 #### Scenario: Non-low-cap plan (Max)
 - **WHEN** the destination account is on a non-low-cap plan (`max`) with a valid usage reading
-- **THEN** all pending sessions are admitted immediately as before.
+- **THEN** all pending sessions are admitted immediately as before, except where `account-switch-wakes` puts them in waves.
 
 #### Scenario: Missing usage reading
 - **WHEN** the usage reading or plan is unavailable
