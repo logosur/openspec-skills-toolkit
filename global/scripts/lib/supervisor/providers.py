@@ -29,7 +29,7 @@ def account_switch_module():
 
 
 def switch_cuts():
-    """{session id: cut} of the work sessions an account switch cut that were found too late to be sent its notice
+    """{session id: cut} of the work sessions that were stopped at an account switch and are sent no notice
     (account-switch, `found_late`). Empty without account-switch or on any error."""
     try:
         module = account_switch_module()

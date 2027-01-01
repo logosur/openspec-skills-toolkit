@@ -204,7 +204,7 @@ def ran_turn_at(cli_session_id: str, since: float):
     """Epoch of the latest answer that this session's transcript stamps at or after `since`, or None: the session ran a
     turn since then. An answer that is the API's error (`isApiErrorMessage`, e.g. the usage limit) is a refused attempt,
     not a turn. Read from the end and stopped at the first real answer, so a long transcript costs little.
-    Same rule as ran_turn_since() in ~/.claude/scripts/account-switch."""
+    Only for when account-switch cannot be loaded: its answered_at() is the rule."""
     for path in glob.glob(os.path.join(SWITCH_PROJECTS, "*", f"{cli_session_id}.jsonl")):
         try:
             for raw in _lines_backwards(path):
@@ -581,10 +581,12 @@ def switch_notice_exact(module, text: str, row: dict) -> bool:
 
 
 def note_send():
-    """Write down in the switch that one of its notices leaves now: the second is the last one (`account-switch`, `not_now`)."""
+    """Write down in the switch that one of its notices leaves now, and where the app's answer will be: the second that it takes is
+    the last one (`account-switch`, `not_now`)."""
     try:
         if _RUN["switch"]:
-            account_switch().note_send(_RUN["switch"], _RUN["to"])
+            call = _RUN["payload"]
+            account_switch().note_send(_RUN["switch"], _RUN["to"], call.get("transcript_path"), call.get("tool_use_id"))
     except Exception as exc:
         log(_RUN["sid"], "switch-send-not-noted", _RUN["to"], type(exc).__name__)
 
@@ -639,7 +641,7 @@ def account_switch_resume(to: str, inp: dict, sid: str):
     if not again:
         return "duplicate", time.strftime("%H:%M", time.localtime(got))
     if listed.get("kind") != "questions":
-        ran = ran_turn_at(listed.get("cliSessionId") or to, since)
+        ran = (module.answered_at if module else ran_turn_at)(listed.get("cliSessionId") or to, since)
         if ran is not None:
             return "ran", time.strftime("%H:%M", time.localtime(ran))
     if held:

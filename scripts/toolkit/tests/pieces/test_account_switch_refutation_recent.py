@@ -14,6 +14,9 @@ from scripts.toolkit.tests.pieces.test_account_switch_hard_cases import HOUR, NO
 from scripts.toolkit.tests.pieces.test_account_switch_refutation_wakes import MIN, Steps, cli, sid
 
 DAY = 24 * HOUR
+TAKEN = 'Message queued for session X: that session is busy, or its host is away. (delivery: queued; message_id: 1)'
+REFUSED = ('Message not delivered to session X: it is not in Bypass permissions. (delivery: undelivered; message_id: 1)',
+           '{"success":false,"message":"Not delivered to Claude Desktop session X"}')
 
 
 def call(at):
@@ -42,6 +45,23 @@ class Recent(Steps):
         super().setUp()
         self.sends, self.trace = [], []
         self.answers = True
+        self.app = None      # what the app answers to a send, in the conversation of the sender: a text, or None for no answer to read
+
+    def send(self, caller, target, text=None, cwd=None):
+        """With `app`, the call has its id and its conversation, as the real one, and the app's answer is written after it."""
+        if self.app is None:
+            return super().send(caller, target, text, cwd)
+        self.calls = getattr(self, 'calls', 0) + 1
+        path, real = os.path.join(self.tmp, f'sender-{caller}.jsonl'), json.dumps
+        named = {'transcript_path': path, 'tool_use_id': f'call{self.calls}'}
+        with mock.patch.object(json, 'dumps', lambda o, **kw: real(dict(o, **named) if 'tool_input' in (o or ()) else o, **kw)):
+            said = super().send(caller, target, text, cwd)
+        if said is None:
+            part = {'type': 'tool_result', 'tool_use_id': named['tool_use_id'], 'content': [{'type': 'text', 'text': self.app}]}
+            with open(path, 'a') as fh:
+                fh.write(json.dumps({'type': 'user', 'timestamp': hard.iso(self.now + 1), 'message': {'content': [part]}},
+                                    separators=(',', ':')) + '\n')
+        return said
 
     def again(self):
         super().again()
@@ -144,8 +164,7 @@ class Cases(Recent):
                     event = self.switch()     # -2: the process wrote that line two seconds after the switch was noticed, and died
                     listed = [s['kind'] for s in event['sessions']]
                     status = self.whole(until=20 * MIN)
-                    answered = before <= 0 and shape != 'result'      # an answer dated at the switch or later is a turn: G-01
-                    self.assertEqual([] if answered else [sid(0)], self.sends, (listed, status, self.trace))
+                    self.assertEqual([sid(0)], self.sends, (listed, status, self.trace))
 
     def test_1_supervisor_cut(self):
         self.each(True)
@@ -331,7 +350,9 @@ class Cases(Recent):
                     self.assertEqual(2 if how == 'no permission' else 1, len(self.sends), self.trace)   # no answer can be seen
 
     def test_6_a_notice_that_never_lands_is_sent_twice_at_most(self):
+        """The app took it, and it is not seen in the conversation."""
         self.use()
+        self.app = TAKEN
         self.make(0, True, [call(NOW - 300), result(NOW - 290)])
         self.land = lambda s: None
         self.switch()
@@ -431,6 +452,7 @@ class TwoNoticesAtMost(Recent):
             for lands in (True, False):
                 with self.subTest(supervisor=supervisor, lands=lands):
                     self.one(supervisor)
+                    self.app = TAKEN
                     with mock.patch.object(self, 'only_land', self.only_land if lands else lambda s: None):
                         self.whole(until=40 * MIN)
                     self.assertEqual([sid(0)] * 2, self.sends, self.trace)
@@ -468,6 +490,7 @@ class TwoNoticesAtMost(Recent):
 
     def test_the_gate_lets_no_third_one_go(self):
         self.one(False)
+        self.app = TAKEN
         self.clock(NOW + 30)
         self.take()
         self.assertIsNone(self.send('task', sid(0)))
@@ -478,6 +501,26 @@ class TwoNoticesAtMost(Recent):
             self.clock(NOW + minute * MIN)
             self.assertIn('no recibe ahora', self.send('task', sid(0)))
         self.assertEqual(2, len(self.event()['sessions'][0]['sent']))
+
+    def test_one_the_app_refused_is_no_notice_and_is_tried_until_the_hour_is_over(self):
+        for supervisor in (True, False):
+            for self.app in REFUSED:
+                with self.subTest(supervisor=supervisor, app=self.app):
+                    self.one(supervisor)
+                    self.notes.clear()
+                    with mock.patch.object(self, 'only_land', lambda s: None):
+                        self.whole(until=90 * MIN)
+                    left = [at for at, _, said in self.trace if said is None]
+                    self.assertGreaterEqual(len(left), 4, self.trace)
+                    self.assertTrue(all(b - a >= 10 * MIN for a, b in zip(left, left[1:])), left)
+                    self.assertLess(left[-1], 75 * MIN, 'and not for ever')
+                    event = self.event()
+                    self.assertEqual([], self.mod.notices(self.row(), event['at']))
+                    self.assertEqual('perdida', self.mod.not_now(self.row(), event['at']))
+                    with mock.patch.object(self.mod, 'catch_up', lambda: None):
+                        self.mod.supervisors_notice()
+                    self.assertIn('la app no entregó', str(self.notes))
+                    self.assertNotIn('no ha contestado', str(self.notes))
 
     def test_the_second_one_is_not_asked_about_again(self):
         self.assertGreaterEqual(self.mod.ANSWER_WAIT, ledger.RETURN_S)
@@ -500,6 +543,114 @@ class TwoNoticesAtMost(Recent):
         self.say(cli(0), self.now, limit=True)
         self.clock(self.now + MIN)
         self.assertEqual([], self.mod.notices(self.row(), self.event()['at']))
+
+
+class RunningAtTheSwitch(Recent):
+    """Only what the switch stopped is sent its notice: the app's own log says which processes lived, and its interruption is not his."""
+
+    def setUp(self):
+        super().setUp()
+        self.log = os.path.join(self.tmp, 'main.log')
+        patched = mock.patch.object(self.mod, 'APP_LOG', self.log)
+        patched.start()
+        self.addCleanup(patched.stop)
+
+    def closes(self, n, at, how='query iterator completed'):
+        with open(self.log, 'a') as fh:
+            fh.write(time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(at)) + f' [info] Session {sid(n)} {how}\n')
+
+    def stopped(self, at):
+        return {'type': 'user', 'timestamp': hard.iso(at),
+                'message': {'content': [{'type': 'text', 'text': '[Request interrupted by user for tool use]'}]}}
+
+    def sent(self, entries, *log, supervisor=False, until=40 * MIN):
+        self.again()
+        self.sends, self.trace = [], []
+        open(self.log, 'w').close()
+        self.use()
+        self.make(0, supervisor, entries)
+        for line in log:
+            self.closes(0, *line)
+        self.switch()
+        self.whole(until=until)
+        return self.sends
+
+    def named(self):
+        return [s['sessionId'] for s in self.mod.found_late()]
+
+    def test_a_command_of_forty_minutes_whose_process_the_app_closed(self):
+        old = [result(NOW - 41 * MIN), call(NOW - 40 * MIN)]
+        for how in ('query iterator completed', 'torn down with 2 live task(s) — settling as stopped'):
+            self.assertEqual([sid(0)], self.sent(old, (NOW - 2, how)), self.trace)
+            self.assertEqual([], self.named())
+        for when in (NOW - 30 * MIN, NOW + 30 * MIN):      # closed by something else
+            self.assertEqual([], self.sent(old, (when,)))
+            self.assertEqual([sid(0)], self.named())
+            self.assertIn('parada antes del cambio', str(self.mod.audit_resumed(self.event())))
+            self.assertNotEqual('difference', self.mod.audit_resumed(self.event())['status'])
+
+    def test_the_logout_may_be_long_before_the_new_account_signs_in(self):
+        gone = NOW - 25 * MIN
+        entries = [result(gone - 20 * MIN), call(gone - 19 * MIN)]
+        out = mock.patch.object(self.mod, 'logout_moment', lambda *a: gone)
+        with out:
+            self.assertEqual([sid(0)], self.sent(entries, (gone + 1,)), self.trace)
+            self.assertEqual([sid(0)], self.sent([call(gone - 20), result(gone - 3)]), self.trace)
+
+    def test_the_log_that_says_it_comes_later(self):
+        self.sent([], until=0)
+        self.again()
+        self.sends, self.trace = [], []
+        open(self.log, 'w').close()
+        self.use()
+        self.make(0, False, [result(NOW - 41 * MIN), call(NOW - 40 * MIN)])
+        self.assertEqual([], self.switch()['sessions'])
+        self.assertEqual([sid(0)], self.named())
+        self.closes(0, NOW - 1)
+        self.whole()
+        self.assertEqual([sid(0)], self.sends, self.trace)
+        self.assertEqual([], self.named())
+
+    def test_an_interruption_is_the_apps_only_in_the_moment_it_closes_it(self):
+        turn = [result(NOW - 90), call(NOW - 60)]
+        self.assertEqual([sid(0)], self.sent([*turn, result(NOW - 2), self.stopped(NOW - 2)], (NOW - 2,)), self.trace)
+        self.assertEqual([sid(0)], self.sent([*turn, result(NOW - 2), self.stopped(NOW - 2)]), self.trace)      # no log to read
+        self.assertEqual([], self.sent([*turn, self.stopped(NOW - 40)], (NOW - 2,)), 'his, and its process went on alive')
+        self.assertEqual([], self.named())
+        self.assertEqual([sid(0)], self.sent([*turn, self.stopped(NOW - 40)], (NOW - 2,), supervisor=True), 'its watcher died')
+        self.assertEqual('watcher', (self.event()['sessions'] + self.event().get('woken', []))[0]['kind'])
+
+    def test_what_the_pause_stopped_minutes_before(self):
+        entries = [result(NOW - 6 * MIN), call(NOW - 5 * MIN)]
+        with mock.patch.object(self.mod, 'paused_project', lambda cwd: True):
+            for paused_at, expected in ((NOW - 5 * MIN, []), (NOW - 60 * MIN, [sid(0)])):
+                with mock.patch.object(self.mod, 'paused_since', lambda cwd: paused_at):
+                    self.assertEqual(expected, self.sent(entries, (NOW - 2,)), self.trace)
+
+    def test_the_mark_of_the_pause_says_since_when(self):
+        marker = mock.Mock(paused_marker=lambda cwd: {'paused_at': hard.iso(NOW)},
+                           parse_iso=lambda text: __import__('datetime').datetime.fromisoformat(text.replace('Z', '+00:00')))
+        with mock.patch.object(self.mod, '_PAUSE', [marker]):
+            self.assertEqual(NOW, self.mod.paused_since(self.tmp))
+        with mock.patch.object(self.mod, '_PAUSE', [mock.Mock(paused_marker=lambda cwd: None)]):
+            self.assertEqual(0, self.mod.paused_since(self.tmp))
+
+    def test_a_prompt_answered_in_the_first_seconds_is_a_turn(self):
+        prompt = {'type': 'user', 'timestamp': hard.iso(NOW + 1), 'message': {'content': 'go on'}}
+        self.assertEqual([], self.sent([call(NOW - 20), result(NOW - 3), prompt, block(NOW + 3, 'text', 'end_turn')]))
+        self.assertEqual([], self.sent([call(NOW - 20), result(NOW - 3), prompt, call(NOW + 3)]), 'a turn since the switch, not a cut')
+        self.assertEqual([sid(0)], self.sent([call(NOW - 20), result(NOW - 3), call(NOW + 3)]))
+        self.assertEqual([], self.sent([call(NOW - 20), result(NOW - 3), call(NOW + 30)]), 'a dead process writes no longer')
+
+    def test_a_supervisor_asleep_or_archived_looks_after_nothing(self):
+        """`CUT <id> switch` would reach nobody: the audit names what was found late to the owner."""
+        lock = {'checkout': self.tmp, 'session_id': sid(7)}
+        with mock.patch.object(self.mod, 'supervisor_locks', lambda: [lock]):
+            for alone in (False, True):
+                with mock.patch.object(self.mod, 'leave_alone', lambda s, cwd=None: alone and s == sid(7)):
+                    self.assertEqual(not alone, self.mod.supervised(self.tmp))
+        with mock.patch.object(self.mod, 'supervisor_locks', list):
+            self.assertFalse(self.mod.supervised(self.tmp))
 
 
 if __name__ == '__main__':
