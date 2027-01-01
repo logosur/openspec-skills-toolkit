@@ -87,6 +87,11 @@ del desarrollador (`~/.claude/rules/despliegue-y-limites-duros.md`). Lo que te t
   una sesión que él no eligió. Para las marcadas «Nueva», sigue el relevo de `answer` en ese turno del usuario.
   Abre una sesión limpia con el Sonnet más reciente y exige que acepte el relevo antes de trabajar. Si Desktop no
   permite abrirla, queda pendiente. Conserva el original sin cambiar su modelo, despertarlo ni copiar su historial.
+- **Si la sesión de preguntas tiene un hilo largo** (con `fresh_context_tokens` encendida), ningún aviso la reabre: tu
+  vigilante y tu latido lo dicen con una línea `ASKDUE <lote>`. Ejecutas `$L handoff --questions --session <tu id local_…>`
+  y haces lo que imprime: abre una nueva, que acepta el relevo del buzón y presenta el lote en el acto.
+- **Para mirar qué se despertaría** se usa `$L revive --look`, que no cambia nada. `$L revive` sin esa opción planifica y
+  gasta un intento: es solo de la tarea que va a enviar.
 - **Tras su respuesta** las aprobadas salen por el camino de quien las pidió (la reclamación del cambio de cuenta, la
   reanimación, el empuje); tú no las entregas. Una aprobación sirve una vez y caduca. Las rechazadas no se vuelven a
   pedir hasta que cambie algo.

@@ -53,6 +53,9 @@ if args[0] == 'admit':
         rows.append(row)
     print(json.dumps({{'enabled': config.get('enabled', True), 'results': rows}}))
     sys.exit(0 if all(r['verdict'].startswith('GRANT') for r in rows) else 75)
+if args[0] == 'desk':
+    print(config.get('desk', ''), end='')
+    sys.exit(0)
 if args[0] == 'approved':
     print(json.dumps({{'enabled': config.get('enabled', True), 'approved': load('approved.json', [])}}))
     sys.exit(0)

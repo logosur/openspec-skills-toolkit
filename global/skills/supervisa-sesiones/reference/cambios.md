@@ -29,10 +29,19 @@ allí empieza aquí si hay hueco.
    `affected.here` en cada máquina que use esa receta: una versión anterior da por mala la sección `affected` entera.
 3. Lo que ya estaba en cola es de un commit sin esa línea y sigue como se pidió. Si bloquea algo, se pide de nuevo desde el
    commit que ya la lleva.
-4. Un `EXPIRED … reason=outdated` no es un fallo ni pide una copia local: nadie la esperaba y su rama ya tiene otro commit. Se
+4. Un `EXPIRED … reason=outdated` no es un fallo ni pide una copia local: nadie la esperaba y ninguna rama tiene ya su commit. Se
    pide la del commit de ahora si hace falta.
 5. Borra de tu registro y de tus encargos «esperar a la cola de la nube» como motivo para tener una sesión parada: desde ahora
    lo dice `not_here=…`.
+
+## 2027-01-01: mirar el plan de reanimación sin gastarlo, y la sesión de preguntas con el hilo largo
+
+Motivo: una supervisora que solo miraba `$L revive` gastaba el intento de la tarea que iba a enviar, y una sesión de preguntas
+con el hilo largo no podía recibir el aviso de lo que tenía que preguntar.
+
+1. Lee en `f5-decisiones.md` los dos puntos nuevos de «Reanudaciones caras: el lote de un proyecto».
+2. Desde este tick miras con `$L revive --look`, nunca con `$L revive` a secas.
+3. Si tu latido muestra `ASKDUE` por el hilo largo de la sesión de preguntas, abre la nueva en este tick.
 
 ## 2026-12-30: cada sesión de trabajo es de apoyo o de feature, y una feature pasa por sus tres pasos
 

@@ -18,7 +18,7 @@ import json
 import os
 import time
 
-from . import census, projects, resume_admit, subprojects, util, wake_budget, watch
+from . import asleep, census, projects, resume_admit, subprojects, util, wake_budget, watch
 from helper_policy import retired_ids   # scripts/lib: settings puts it on the path
 
 WAIT_MAX_S = 100   # one call waits at most this inside: under a Bash call's 2 minutes
@@ -84,8 +84,9 @@ def plan(project, episode):
     seen, retired = set(), retired_ids()   # a leftover helper (its role is off) is archived, not woken
     for session, count in held_sessions(project, episode):
         row = by_id.get(session)
-        if row is None or row['id'] in seen or row['id'] in retired:
-            out['gone'] += row is None or row['id'] in retired
+        left = row is None or row['id'] in retired or asleep.holds(row['id'], row.get('cwd'))   # or asleep by his order
+        if left or row['id'] in seen:
+            out['gone'] += left
             continue
         seen.add(row['id'])
         if row['id'] in sent:

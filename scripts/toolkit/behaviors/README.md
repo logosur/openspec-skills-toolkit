@@ -80,7 +80,7 @@ method the cloud full suite runs with its state at the merge-base.
 Only he can. An agent may write the waiver but cannot make it count.
 
 1. Write the entry: `python3 -m scripts.toolkit.behavior_check waive --contract C --behavior B [--test ID [--assertions]] --reason '…' --order '<his words>'`.
-   It goes into `waivers.yaml` and copies the statement and tests it removes.
+   It goes into `waivers.yaml` and copies the statement and tests it removes. Only the order of those tests is free.
    For a test of the suite: `waive --suite-test path.py::Class::method [--suite-test …] [--skip | --assertions] --reason '…' --order '<his words>'`.
    It writes one entry per test (`what: suite-test`, `suite-skip` for `--skip`, `suite-assertions` for `--assertions`)
    and refuses a test the base does not have. A test file that does not parse is waived by its path.

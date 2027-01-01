@@ -2872,6 +2872,7 @@ class ReportsSwitchedOffTest(ReportsDeliveryBase):
         self.assertNotIn('Sin sesión de informes', notice)
 
     def test_a_leftover_one_is_not_woken_rotated_nor_held_at_its_turn_end(self):
+        self.env.update(clock_env(self.at('10:05')))      # just after a real slot, the real clock generates and prunes this day
         self.ensure('10:02')
         self.usage(0, 150000, 0)
         self.developer()

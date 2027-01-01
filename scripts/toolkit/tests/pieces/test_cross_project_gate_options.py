@@ -16,6 +16,7 @@ import unittest
 from datetime import datetime, timezone
 
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces.test_cross_project_message_gate import switch_notice
 
 HOOK = str(REPO_ROOT / 'global/hooks/cross-project-message-gate')
 TOOL = 'mcp__ccd_session_mgmt__send_message'
@@ -759,7 +760,7 @@ class FreeProjectsTest(GateBase):
             json.dump({'id': 't', 'at': now - 300, 'claimed_by': SENDER, 'claimed_at': now - 60, 'done': False,
                        'sessions': [{'sessionId': f'local_{TARGET}', 'cliSessionId': TARGET, 'title': 't', 'kind': 'hard'}]}, fh)
         self.free(self.sender_repo)
-        self.assertIsNone(self.send(text=MARKER))
+        self.assertIsNone(self.send(text=switch_notice()))
         self.assertEqual(self.actions(), ['allow-account-switch'])
 
     def test_a_non_list_value_allows_nothing(self):

@@ -172,6 +172,15 @@ def retired_helpers():
         return set()
 
 
+def kept_asleep(session, cwd=None):
+    """True when the developer ordered to leave this session asleep (lib/supervisor/asleep.py)."""
+    try:
+        import resume_cost   # retired_helpers put the folder on the path
+        return resume_cost.supervisor_module('asleep').holds(session, cwd)
+    except Exception:
+        return False
+
+
 def is_questions_session(name):
     """True when a session title names a supervisor's question mailbox (config `questions_session_titles`): it waits
     for the developer by design, so waking it up does nothing useful."""
@@ -796,6 +805,8 @@ def find_stuck(min_minutes, now=None, state=None, unclassified=None):
     for reg in live:
         if reg.get('hostSessionId') in retired:
             continue  # its role is off there: its supervisor archives it, nobody makes it go on
+        if kept_asleep(reg.get('hostSessionId'), reg.get('cwd')):
+            continue
         rec = apps.get(reg.get('hostSessionId')) or {}
         if rec.get('isArchived') or reg.get('entrypoint') != 'claude-desktop':
             continue

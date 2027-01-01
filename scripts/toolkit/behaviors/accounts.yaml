@@ -16,6 +16,15 @@ paths:
 - global/scripts/lib/session_message.py
 - global/hooks/fallback-gate
 - global/scripts/lib/supervisor/revival.py
+- global/scripts/lib/supervisor/asleep.py
+- global/scripts/lib/supervisor/handoff.py
+- global/scripts/resume-approval
+- global/scripts/lib/resume_batch.py
+- global/scripts/lib/resume_desk.py
+- global/scripts/lib/resume_ledger.py
+- global/scripts/lib/switch_event.py
+- global/scripts/lib/switch_pass.py
+- global/config/resume-approval.json
 behaviors:
 - id: CSS-COPY
   statement: A session record reaches every other account/organisation folder as a private regular file with its mtime.
@@ -406,9 +415,9 @@ behaviors:
   since: 208a9ba 2026-11-26
   tests:
   - scripts/toolkit/tests/pieces/test_session_nudge.py::TestOptionalPieces::test_without_account_switch_a_limit_waits_for_its_reset
-- id: AS-REMOTE-CONTROL
-  statement: After a switch an open idle session that only lost Remote Control gets one short notice (its turn makes the app link it again), last, most recent first, a few per pass; none for a session its supervisor restores, on a small plan, under memory pressure or past the cap, and a deferred one is not a difference in the audit.
-  since: 80c4d9d 2026-12-11
+- id: AS-REMOTE-NOTICE
+  statement: After a switch an open idle session that only lost Remote Control gets one short notice (its turn makes the app link it again), last, most recent first, a few per pass; none for a session its supervisor restores, on a small plan, under memory pressure or past the cap; a deferred one stays named as missing until its Remote Control is back.
+  since: 3af4dc7d 2026-12-31
   tests:
   - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_an_open_idle_session_that_lost_remote_control_is_listed_and_gets_the_short_text_last
   - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_session_whose_supervisor_restores_remote_control_is_deferred_and_the_rest_stays_a_candidate
@@ -418,7 +427,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_next_stops_after_its_time_and_leaves_the_rest_deferred
   - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_remote_next_asks_heavy_job_and_a_wait_defers_by_memory_and_sends_nothing
   - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_no_remote_wake_at_all_on_a_small_plan_or_an_account_without_usage
-  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_audit_counts_a_deferred_remote_row_as_kept_and_only_a_sent_one_without_rc_as_a_difference
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_audit_names_a_deferred_remote_row_as_missing_until_it_is_back
 - id: AS-REMOTE-CANDIDATES
   statement: "Only a session that lost Remote Control at that switch is a candidate: not one the app already re-linked, one that ran a turn or holds the resume, an archived or scheduled one, or one he switched off."
   since: 338d82f 2026-12-11
@@ -535,3 +544,152 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_status_says_how_many_accounts_have_the_newest_order
   - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_status_with_no_order_anywhere
   - scripts/toolkit/tests/pieces/test_claude_sessions_sync.py::ProjectOrderAfterASwitch::test_status_does_not_claim_the_newest_order_while_a_removal_is_unconfirmed
+- id: AS-SWITCH-WAKES
+  statement: After a switch every supervisor is woken, first and in waves, or is in a question its owner sees, and his yes wakes the rest.
+  since: 02b76040 2026-12-31
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_end_to_end.py::SwitchEndToEnd::test_every_supervisor_is_woken_or_in_the_question_and_his_yes_wakes_the_rest
+  - scripts/toolkit/tests/pieces/test_account_switch_end_to_end.py::SwitchEndToEnd::test_with_the_pass_on_all_of_them_wake_in_waves_and_only_the_others_ask
+  - scripts/toolkit/tests/pieces/test_account_switch_end_to_end.py::SwitchEndToEnd::test_a_full_window_stops_the_waves_and_each_one_is_reported
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::PassTests::test_ten_supervisors_cut_by_a_full_window_all_come_back_in_waves_of_two
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::PassTests::test_the_passes_of_one_switch_run_out_and_he_is_told_by_name
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::PassTests::test_a_send_that_failed_uses_nothing
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::PassTests::test_an_ordinary_cut_days_later_is_not_the_switch
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::WaveTests::test_claimants_that_die_do_not_pile_up_waves
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::WaveTests::test_the_stop_applies_at_the_moment_of_sending
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::StaleAccountTests::test_the_previous_account_is_never_stored_as_the_new_one
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::StaleAccountTests::test_the_credentials_arrive_while_the_list_is_being_read
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::StaleAccountTests::test_a_stored_stop_is_worked_out_again_by_every_step
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::StaleAccountTests::test_a_remote_notice_never_goes_before_a_supervisor_that_waits_for_its_wave
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::StaleAccountTests::test_a_large_plan_without_a_five_hour_window_is_a_large_plan
+- id: AS-SPENT-ACCOUNT
+  statement: While the destination account has its 5-hour or its weekly window spent, no wake of a switch is sent, what waits is named with that reason, and it goes on by itself once the account answers again.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::SpentAccountTests::test_no_wake_of_any_kind_goes_while_the_week_is_spent_and_it_goes_on_when_it_resets
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::SpentAccountTests::test_the_task_that_claims_by_force_does_not_lift_a_limit_that_holds
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::SpentAccountTests::test_the_week_fills_between_the_list_and_the_send
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::SpentAccountTests::test_below_the_end_the_weekly_window_stops_nothing
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::SpentAccountTests::test_paid_extra_usage_is_not_a_spent_account_and_still_asks
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::SpentAccountTests::test_a_model_window_alone_does_not_spend_the_account
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::SpentAccountTests::test_a_remote_notice_alone_waits_and_comes_back
+- id: AS-SUPERVISORS-STOPPED
+  statement: Supervisors still stopped some minutes after a switch are named with their reason by status, audit and the watchdog, and the owner is told once.
+  since: 02b76040 2026-12-31
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_wakes.py::StoppedSupervisorsTests::test_each_stopped_supervisor_has_its_reason
+  - scripts/toolkit/tests/pieces/test_account_switch_wakes.py::StoppedSupervisorsTests::test_he_is_told_once_with_the_names_and_not_in_the_first_minutes
+  - scripts/toolkit/tests/pieces/test_account_switch_wakes.py::StoppedSupervisorsTests::test_the_watchdog_carries_it
+  - scripts/toolkit/tests/pieces/test_account_switch_wakes.py::StoppedSupervisorsTests::test_status_says_it_and_a_closed_switch_does_not_hide_it
+- id: AS-REMOTE-BACK
+  statement: Every open session that had Remote Control stays listed until it is back, without a quota, and the switch does not end before, and what is missing after the limit reaches the owner once, by name.
+  since: 02b76040 2026-12-31
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_every_open_session_is_listed_at_once_without_the_quota_of_six
+  - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_a_resumed_session_is_still_checked
+  - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_a_refusal_is_retried_and_stays_listed_until_it_reads_on
+  - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_the_switch_is_not_finished_while_one_is_missing
+  - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_after_the_limit_he_is_told_once_by_name_and_the_switch_can_end
+  - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_paused_projects_and_retired_helpers_are_out_and_said_so
+  - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_a_run_of_a_scheduled_task_never_uses_the_tool
+  - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_a_session_already_sent_its_notice_and_still_without_it_is_a_difference
+  - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_a_claim_does_not_close_the_switch_while_one_is_missing
+  - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_a_session_whose_record_cannot_be_read_stays_named
+  - scripts/toolkit/tests/pieces/test_account_switch_remote.py::RemoteBackTests::test_a_report_is_a_word_and_the_line_of_the_app_confirms_it
+- id: AS-DAMAGED-STATE
+  statement: A damaged record of the switch or of the waiting resumes is read from its last good copy, and damaged decisions let nothing through.
+  since: 02b76040 2026-12-31
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_end_to_end.py::SwitchEndToEnd::test_a_damaged_switch_is_read_from_its_last_good_copy
+  - scripts/toolkit/tests/pieces/test_account_switch_end_to_end.py::SwitchEndToEnd::test_a_damaged_list_of_waiting_resumes_is_not_an_empty_one
+  - scripts/toolkit/tests/pieces/test_account_switch_end_to_end.py::SwitchEndToEnd::test_damaged_decisions_never_let_a_resume_through
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::DamagedTests::test_lost_decisions_never_erase_his_no
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::DamagedTests::test_lost_decisions_never_give_a_pass_back_and_he_is_told
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::DamagedTests::test_a_damaged_switch_never_makes_a_cold_wake_cheap
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::DamagedTests::test_a_record_of_another_shape_is_damage_not_no_switch
+- id: AS-EVERY-SUPERVISOR
+  statement: After a switch every supervisor of every project, also one stopped before it, is sent its wake without a question, at real sizes and with the cost approval and the long-thread limit both on, or is named with what holds it, and the switch does not close before.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_machine_shape.py::EverySupervisorTests::test_every_supervisor_of_every_project_is_sent_its_wake_without_a_question
+  - scripts/toolkit/tests/pieces/test_account_switch_machine_shape.py::EverySupervisorTests::test_one_that_is_not_sent_is_named_with_its_reason
+  - scripts/toolkit/tests/pieces/test_account_switch_machine_shape.py::EverySupervisorTests::test_the_switch_does_not_close_while_a_supervisor_has_not_been_sent
+  - scripts/toolkit/tests/pieces/test_account_switch_machine_shape.py::EverySupervisorTests::test_one_he_refused_does_not_keep_it_open
+  - scripts/toolkit/tests/pieces/test_account_switch_machine_shape.py::EverySupervisorTests::test_while_the_key_is_off_status_and_audit_say_that_his_order_is_not_in_force
+  - scripts/toolkit/tests/pieces/test_account_switch.py::AccountSwitchTest::test_a_supervisor_is_selected_however_old_its_heartbeat_and_a_closer_only_while_it_beats
+- id: AS-WHOLE-WAVES
+  statement: One claimant that follows its instructions opens a wave of two supervisors every ten minutes until none is left, whatever the plan and the list of small plans, and the claim of one that died holds nothing.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WholeWavesTests::test_a_plan_without_a_five_hour_window_wakes_them_whatever_the_list_of_small_plans_says
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WholeWavesTests::test_with_only_a_weekly_window_the_waves_stop_when_it_is_spent_and_go_on_after_its_reset
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WholeWavesTests::test_with_a_five_hour_window_one_task_opens_a_wave_of_two_every_ten_minutes_to_the_end
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WholeWavesTests::test_the_claim_of_a_task_that_died_holds_nothing
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WholeWavesTests::test_the_prompts_of_both_tasks_handle_every_answer
+- id: AS-HIS-NO
+  statement: His refusal of a wake stands until he says otherwise or works there, through the time, an idle session and another switch.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::RefusalTests::test_a_refusal_outlives_the_idle_mark_and_a_switch
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::RefusalTests::test_a_spent_account_does_not_hide_that_he_refused_it
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::RefusalTests::test_only_he_ends_it_by_answering_again_or_by_working_there
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::RefusalTests::test_a_refusal_is_never_pruned_while_it_is_his_last_word
+- id: AS-HIS-YES
+  statement: His approval of a wake is used only by a send that reached the session, and the supervisors he approved leave first, in a bounded number of passes.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_resume_approval_callers.py::UnusedYesTests::test_a_session_that_goes_idle_after_his_yes_keeps_it
+  - scripts/toolkit/tests/pieces/test_resume_approval_callers.py::UnusedYesTests::test_another_switch_of_account_after_his_yes_keeps_it
+  - scripts/toolkit/tests/pieces/test_resume_approval_callers.py::UnusedYesTests::test_a_project_he_paused_after_his_yes_is_not_woken_and_nothing_is_used_up
+  - scripts/toolkit/tests/pieces/test_resume_approval_callers.py::UnusedYesTests::test_a_wake_the_gate_let_out_that_never_arrived_gives_the_yes_back
+  - scripts/toolkit/tests/pieces/test_resume_approval_callers.py::UnusedYesTests::test_his_yes_still_expires
+  - scripts/toolkit/tests/pieces/test_revive_look.py::ApprovedFirstTests::test_every_supervisor_approved_after_the_claimer_finished_leaves_within_the_stated_passes
+  - scripts/toolkit/tests/pieces/test_revive_look.py::ApprovedFirstTests::test_an_approved_supervisor_that_another_reason_names_goes_first_too
+- id: AS-LOOK
+  statement: Looking at the plan of the revive task changes no file, counts no attempt and asks for no admission.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_revive_look.py::LookTests::test_a_look_names_what_would_be_woken_and_changes_no_file
+  - scripts/toolkit/tests/pieces/test_revive_look.py::LookTests::test_a_look_takes_nothing_from_the_pass_that_sends
+  - scripts/toolkit/tests/pieces/test_revive_look.py::LookTests::test_a_look_asks_for_no_admission
+  - scripts/toolkit/tests/pieces/test_revive_look.py::LookTests::test_the_help_says_which_one_changes_nothing_and_which_one_charges
+- id: AS-ASLEEP
+  statement: A session its owner ordered to leave asleep is out of the waves, the revive task, the questions and their figures, the Remote Control list and the reports, and what he types in it works.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_asleep_by_order.py::SwitchTests::test_it_is_in_force_as_soon_as_it_is_written
+  - scripts/toolkit/tests/pieces/test_asleep_by_order.py::SwitchTests::test_no_wave_wakes_a_whole_project_left_asleep
+  - scripts/toolkit/tests/pieces/test_asleep_by_order.py::SwitchTests::test_no_wave_wakes_the_supervisor_of_a_subproject_left_asleep
+  - scripts/toolkit/tests/pieces/test_asleep_by_order.py::SwitchTests::test_no_wave_wakes_one_session_left_asleep
+  - scripts/toolkit/tests/pieces/test_asleep_by_order.py::SwitchTests::test_another_subproject_of_the_same_repository_is_not_touched
+  - scripts/toolkit/tests/pieces/test_asleep_by_order.py::SwitchTests::test_the_remote_control_list_leaves_it_out
+  - scripts/toolkit/tests/pieces/test_asleep_by_order.py::SwitchTests::test_no_question_offers_it_nor_counts_it_and_a_yes_to_all_does_not_wake_it
+  - scripts/toolkit/tests/pieces/test_asleep_by_order.py::SwitchTests::test_a_yes_he_gave_before_is_not_delivered
+  - scripts/toolkit/tests/pieces/test_asleep_by_order.py::SwitchTests::test_once_he_types_there_it_works_like_any_other
+  - scripts/toolkit/tests/pieces/test_asleep_by_order.py::ReviveTests::test_the_revive_task_and_the_watchdog_do_not_know_it_is_stopped
+- id: AS-QUESTION-REACHES-HIM
+  statement: The question about the wakes that wait for his yes never waits for the session that has to ask it. That session returns right after the supervisors, a fresh one takes its place when its thread is too long, and what is missing is named.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_owed_questions.py::OwedQuestionsTests::test_they_are_woken_right_after_the_supervisors_and_told_what_to_ask
+  - scripts/toolkit/tests/pieces/test_account_switch_owed_questions.py::OwedQuestionsTests::test_one_that_waits_in_its_own_batch_is_not_held_by_it
+  - scripts/toolkit/tests/pieces/test_account_switch_owed_questions.py::OwedQuestionsTests::test_one_alone_in_its_batch_does_not_wait_for_itself
+  - scripts/toolkit/tests/pieces/test_account_switch_owed_questions.py::OwedQuestionsTests::test_one_asleep_archived_paused_or_working_is_left_alone
+  - scripts/toolkit/tests/pieces/test_account_switch_owed_questions.py::OwedQuestionsWithTheLimitOfALongThread::test_they_are_woken_right_after_the_supervisors_and_told_what_to_ask
+  - scripts/toolkit/tests/pieces/test_account_switch_owed_questions.py::OwedQuestionsWithTheLimitOfALongThread::test_a_long_one_is_not_reopened
+  - scripts/toolkit/tests/pieces/test_account_switch_owed_questions.py::GateTests::test_the_notice_of_the_switch_needs_no_approval_of_its_own
+  - scripts/toolkit/tests/pieces/test_account_switch_owed_questions.py::GateTests::test_a_long_one_is_still_refused
+  - scripts/toolkit/tests/pieces/test_long_questions_session.py::LongQuestionsTests::test_no_pass_plans_a_notice_the_gate_refuses
+  - scripts/toolkit/tests/pieces/test_long_questions_session.py::LongQuestionsTests::test_the_refusal_says_who_will_ask
+  - scripts/toolkit/tests/pieces/test_long_questions_session.py::LongQuestionsTests::test_its_supervisor_opens_a_fresh_one_that_asks_at_once
+  - scripts/toolkit/tests/pieces/test_long_questions_session.py::LongQuestionsTests::test_only_its_supervisor_and_only_for_a_long_one_that_is_stopped
+  - scripts/toolkit/tests/pieces/test_long_questions_session.py::LongQuestionsTests::test_what_is_missing_is_named_and_he_is_told_once
+  - scripts/toolkit/tests/pieces/test_long_questions_session.py::LongQuestionsTests::test_he_is_asked_where_he_types_without_waiting_for_it
+  - scripts/toolkit/tests/pieces/test_long_questions_session.py::StatusTests::test_status_and_audit_say_that_the_question_has_not_reached_him
+- id: AS-DAMAGED-RECORDS
+  statement: A damaged record of the relays, of his decisions or of the account before a switch is damage, and neither stops the wakes nor reads as none.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::DamagedTests::test_a_damaged_record_of_the_relays_neither_stops_the_wakes_nor_passes_for_none
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::DamagedTests::test_his_decisions_with_both_copies_damaged_are_unknown_not_none
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::DamagedTests::test_a_switch_is_recorded_although_the_account_before_it_cannot_be_read
