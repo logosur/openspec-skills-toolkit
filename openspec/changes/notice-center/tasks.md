@@ -57,4 +57,4 @@ state, a fake desktop and a fake clock; none reaches the real desktop, app or mo
 - [x] 7.2 [machine] On the real desktop: several matters in one notice, one resolved, one closed, absence and return, a press that opens the explanation, a restart of the service with a notice on screen. Processor time in ten quiet minutes under 1 second. Screenshots for the developer.
 - [x] 7.3 [machine] `notice replay` on the real log: totals in `VERIFY.md`.
 - [x] 7.4 [machine] Someone other than the author compares R1 to R8 with the literal words in the private notes and with what the machine does.
-- [ ] 7.5 [machine] Ordered by the developer: after 7.4, the supervisors of all active projects reload the supervision skill. Check: each active one has recorded the current version; no paused project was resumed.
+- [x] 7.5 [machine] Ordered by the developer: after 7.4, the supervisors of all active projects reload the supervision skill. Check: each active one has recorded the current version; no paused project was resumed. Done 2027-01-01 19:50: the nine locks of active projects record the same current version of the skill, and the paused projects are still paused, none resumed.
