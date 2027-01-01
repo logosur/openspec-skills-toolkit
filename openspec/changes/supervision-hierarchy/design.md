@@ -210,8 +210,8 @@ and none was wrong; and no mission waited more than an hour for a carrier becaus
 three fails, the root of this project opens the mission that corrects it. Until then the other roots are told by the text,
 and their round says how many times they executed.
 
-**Cost.** Some 30 pieces of work a day go to carriers (F28, F29). The filter of the watcher (H25) goes in first because it
-saves more than that. A small order typed in the root is a mission of one line and a subagent.
+**Cost.** Some 30 pieces of work a day go to carriers (F28, F29). The filter of the watcher (H25) goes in first to pay
+for it: six turns in ten did nothing that can be seen (F16). How many tokens that saves has not been measured; task 8.7 does. A small order typed in the root is a mission of one line and a subagent.
 
 **If the control fails** it lets the call through, logs it, and the next round says that it does not work.
 

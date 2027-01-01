@@ -43,7 +43,8 @@ Causes, each checked in the text and the code (`design.md`, «Facts»):
   changes that are archived before this one.
 - Code: `global/scripts/lib/supervisor/` (new modules in `design.md`, D2), `ask-queue`, three hooks, the supervision skill,
   and the texts of `run-spec` and `multiagente` that say who deploys.
-- Cost: some 30 pieces a day go from the roots to carriers, 1.1 to 1.9 million new tokens; the watcher saves before that.
+- Cost: some 30 pieces a day go from the roots to carriers, 1.1 to 1.9 million new tokens; the watcher that
+  wakes less goes in first to pay for it, by an amount not measured yet.
 - A machine with a private overlay or its own rules keeps the old behaviour until both are changed (`design.md`, «Migration»).
 
 ## Out of scope
