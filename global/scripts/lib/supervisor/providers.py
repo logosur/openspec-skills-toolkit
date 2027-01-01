@@ -3,6 +3,7 @@ import importlib.machinery
 import importlib.util
 import json
 import os
+import re
 import shlex
 import subprocess
 import sys
@@ -177,6 +178,26 @@ def gate_admitted(sessions, episode, marker, since=None):
         return False
 
 
+def deploy_patterns():
+    """What the toolkit already knows as the command of a deploy: `deploy_patterns` of the piece `fallback-mode`, with what
+    this machine adds to it. Any doubt answers nothing."""
+    try:
+        lib = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
+        if lib not in sys.path:
+            sys.path.insert(0, lib)
+        from fallback_mode import config
+        return [p for p in config.load()['deploy_patterns'] if compiles(p)]
+    except Exception:
+        return []
+
+
+def compiles(pattern):
+    try:
+        return bool(re.compile(pattern))
+    except (re.error, TypeError):
+        return False
+
+
 def plan_projects_listed():
     """Whether any project stays on the plan during an episode (machine list or approved project override)."""
     try:
@@ -329,9 +350,13 @@ def notify(title, text, key, **fields):
 
 
 def notice_over(*keys):
-    """What those notices said no longer holds."""
-    if os.environ.get('SUPERVISOR_NOTIFY') is None:
-        _notices().resolve(*keys)
+    """What those notices said no longer holds. True when there is nothing of them left to take away."""
+    return os.environ.get('SUPERVISOR_NOTIFY') is not None or _notices().resolve(*keys)
+
+
+def notices_grouped():
+    """Whether each matter can be told on its own, because the screen groups them."""
+    return _notices().grouped('SUPERVISOR_NOTIFY')
 
 
 def run_nudge():

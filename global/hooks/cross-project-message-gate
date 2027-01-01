@@ -109,7 +109,8 @@ CONFIG = _load_config("supervision", {
     "config_session_dirs": [],
     "skill_file": "~/.claude/skills/supervisa-sesiones/SKILL.md",
     "reload_globs": ["~/.claude/skills/*/SKILL.md", "~/.claude/skills/*/reference/*.md", "~/.claude/rules/*.md",
-                     "~/.claude/scripts/supervisor-lock", "~/.claude/scripts/lib/supervisor/*.py"],
+                     "~/.claude/scripts/supervisor-lock", "~/.claude/scripts/lib/supervisor/*.py",
+                     "~/.claude/scripts/lib/supervisor/bounded/*.py"],
     "text_reload_globs": ["~/.claude/rules/*.md"],
 })
 

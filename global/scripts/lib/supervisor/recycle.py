@@ -261,14 +261,19 @@ def git_blocker(lock):
                                  timeout=10).stdout
     except (OSError, subprocess.SubprocessError):
         return False
-    paths = [line[9:] for line in listing.splitlines() if line.startswith('worktree ')] or [root]
+    return git_busy([line[9:] for line in listing.splitlines() if line.startswith('worktree ')] or [root])
+
+
+def git_busy(paths, within_s=None):
+    """True when one of those checkouts is in the middle of such an operation, begun in the last `within_s` when it is given."""
     for path in paths:
         try:
             gitdir = subprocess.run(['git', '-C', path, 'rev-parse', '--absolute-git-dir'], capture_output=True, text=True,
                                     timeout=10).stdout.strip()
         except (OSError, subprocess.SubprocessError):
             continue
-        if gitdir and any(os.path.exists(os.path.join(gitdir, name)) for name in GIT_STATE):
+        found = [p for p in (os.path.join(gitdir, name) for name in GIT_STATE) if os.path.exists(p)] if gitdir else []
+        if any(within_s is None or time.time() - util.file_mtime(p) < within_s for p in found):
             return True
     return False
 

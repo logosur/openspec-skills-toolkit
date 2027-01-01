@@ -84,6 +84,42 @@ waivers:
   reason: The client retires the advisor tool, so its daily cap, its refusal in reserve mode and the measurement of its excess
     have nothing left to act on. The control of models by task is unchanged and keeps its tests.
   order: Retire the advisor from the toolkit and keep the automatic control of models by task.
+- id: SV-REVIEW-OWNER-behavior-20270101
+  contract: supervision-signals
+  behavior: SV-REVIEW-OWNER
+  what: behavior
+  reason: Replaced by SV-REVIEW-OWNER-LIMIT. The review every 15 minutes stays. What ends is the silence towards the supervisor
+    once the work is past its limit, because a session that approved every review kept a task alive for hours.
+  order: Background work that lasts too long has to be audited and brought to an end, and not only asked about.
+  statement: The session that launched a helper or a background command has to review it at 15 minutes and every 15 after,
+    whether or not it advanced; the supervisor is told nothing while that session attends.
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_the_review_reaches_the_session_at_fifteen_minutes_and_not_the_supervisor
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_an_agent_that_advances_is_reviewed_too_every_fifteen_minutes
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_an_attended_review_never_reaches_the_supervisor_and_is_due_again
+- id: SV-REVIEW-BACKUP-behavior-20270101
+  contract: supervision-signals
+  behavior: SV-REVIEW-BACKUP
+  what: behavior
+  reason: Replaced by SV-REVIEW-BACKUP-REPEATS. An unattended review still reaches the supervisor, addressed to that session.
+    Past the limit it is told again every 15 minutes, where the old statement told it once; queued work whose queue moves
+    is told again only from the longest time.
+  order: Background work that lasts too long has to be audited and brought to an end, and not only asked about.
+  statement: A review left unattended for the grace reaches the supervisor once, addressed to that session.
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_an_unattended_review_reaches_the_supervisor_after_the_grace_once
+- id: SV-REVIEW-EXEMPT-behavior-20270101
+  contract: supervision-signals
+  behavior: SV-REVIEW-EXEMPT
+  what: behavior
+  reason: Replaced by SV-REVIEW-EXEMPT-LIMIT. A test or a build that really runs is still exempt, now only within its own
+    limit, and a service is named as not exempt. The old statement exempted a hung test for ever.
+  order: Background work that lasts too long has to be audited and brought to an end, and not only asked about.
+  statement: Only a test or a build that really runs is exempt; a queue is not, and a test repeated in a loop is not.
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_a_real_test_of_forty_minutes_asks_nothing_of_anybody
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_a_queue_is_not_a_test
+  - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::HintTest::test_a_test_repeated_over_and_over_is_a_loop_not_a_long_test
 - id: AS-REMOTE-CONTROL-test-20261231
   contract: accounts
   behavior: AS-REMOTE-CONTROL
