@@ -172,12 +172,27 @@ def waiting_batches(owner):
                   'La tanda se entrega sola después)') for bid in mine]
 
 
+def each(*sources):
+    """The lines of every source in order. A line is written down as told when its source gives it, so one that fails later takes
+    none of them with it."""
+    out = []
+    for source in sources:
+        try:
+            out += source()
+        except (Exception, SystemExit):
+            util.hook_log('askdue-errors.log', traceback.format_exc().rstrip())
+    return out
+
+
 def askdue_events(project, now=None):
     """The ASKDUE lines through announce_once: once per set of due ids, again after ASKDUE_REANNOUNCE_S."""
     owner = lock.Store().read(project['key'])
-    long = long_questions(owner) + (waiting_batches(owner) if owner else [])
-    return (cloud.announce_once(project['key'], 'longquestion', long, ASKDUE_REANNOUNCE_S, now) if long else []) \
-        + _due_events(project, now, owner)
+
+    def long_ones():
+        long = long_questions(owner) + (waiting_batches(owner) if owner else [])
+        return cloud.announce_once(project['key'], 'longquestion', long, ASKDUE_REANNOUNCE_S, now) if long else []
+    return each(long_ones, lambda: _damaged_line(project, now), lambda: _changed_lines(project, now), lambda: _former_lines(project, now),
+                lambda: _due_lines(project, now, owner))
 
 
 def queue_damage(project):
@@ -191,13 +206,12 @@ def queue_damage(project):
     return what and f'{path}: {what}'
 
 
-def _due_events(project, now, owner):
+def _damaged_line(project, now):
     wrong = queue_damage(project)
-    damaged = cloud.announce_once(project['key'], 'askdamaged', [(wrong, (
+    return cloud.announce_once(project['key'], 'askdamaged', [(wrong, (
         f'ASKDUE damaged (la cola de preguntas no está entera: {wrong}. Puede haber preguntas para el desarrollador que no salen '
         'en ninguna lista. No la reescribas: haz una copia, recupera la línea y repite `ask-queue list --due`)'))],
         ASKDUE_REANNOUNCE_S, now) if wrong else []
-    return damaged + _changed_lines(project, now) + _former_lines(project, now) + _due_lines(project, now, owner)
 
 
 def sign_events(project, now=None):
@@ -211,7 +225,7 @@ def sign_events(project, now=None):
                               SIGN_REANNOUNCE_S, now)
     told = {one['id'] for one, line in ((i, _sign_line(queue, i, now)) for i in items) if line in out and one.get('order_proved')}
     for item_id in told:
-        queue.modify_item(item_id, lambda item: not item.update(sign_told=util.now_iso()))
+        each(lambda one=item_id: queue.modify_item(one, lambda item: not item.update(sign_told=util.now_iso())) and ())
     return sorted(out, key=lambda line: ' sign late ' not in line)
 
 

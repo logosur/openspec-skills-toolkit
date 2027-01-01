@@ -704,7 +704,8 @@ def wait_events(args):
             polled['askdue'] = time.monotonic()
             try:
                 if not providers.pause_of(project.get('checkout')):
-                    out = order_rows.repeated_events(project) + askdue.sign_events(project) + out + askdue.askdue_events(project)
+                    out = askdue.each(lambda: order_rows.repeated_events(project), lambda: askdue.sign_events(project)) + out \
+                        + askdue.each(lambda: askdue.askdue_events(project))
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
         if time.monotonic() - polled['unshown'] >= UNSHOWN_POLL_S:

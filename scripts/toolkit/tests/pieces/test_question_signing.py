@@ -46,6 +46,43 @@ class SigningBase(queue.QuestionBase):
         self.assertNotIn('signed', self.item())
 
 
+class LostLineTest(SigningBase):
+    """A line that is written down as told leaves, whatever fails between its mark and its print."""
+    BREAK = """
+import sys
+sys.path.insert(0, sys.argv.pop(1))
+what = sys.argv.pop(1)
+from supervisor import askdue, projects, providers
+project = {'kind': 'git', 'key': 'demo', 'name': 'project', 'checkout': sys.argv[3], 'common_dir': None}
+projects.resolve = lambda directory: project
+def broken(*_, **__):
+    raise OSError('synthetic')
+if what == 'mark':
+    module = providers.ask_queue_module()
+    module.modify_item = broken
+    providers.ask_queue_module = lambda: module
+else:
+    setattr(askdue, what, broken)
+from supervisor import cli
+cli.main()
+"""
+
+    def wait(self, what):
+        done = subprocess.run([sys.executable, '-c', self.BREAK, str(REPO_ROOT / 'global/scripts/lib'), what, 'wait', '--dir', self.project,
+                               '--owner', 'cli-root', '--timeout', '3', '--interval', '0.5'], env=self.env, capture_output=True, text=True,
+                              timeout=60)
+        self.assertNotIn('Traceback', done.stderr)
+        return done.stdout
+
+    def test_what_fails_afterwards_takes_no_signal_with_it(self):
+        for what in ('askdue_events', '_due_lines', 'mark'):
+            with self.subTest(what):
+                self.root()
+                item_id = self.asks(question=f'Which phone for {what}?')
+                self.edit(order='publish it', order_proved=True)        # one that is marked once it is told
+                self.assertIn(f'{item_id} ', self.wait(what))
+
+
 class WhoSignsTest(SigningBase):
     def test_who_asks_does_not_sign_and_another_does(self):
         item_id = self.asks(agent='worker')
