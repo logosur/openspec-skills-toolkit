@@ -148,6 +148,10 @@ no depende de que tú leas un aviso; lo aplican tres piezas:
 Con `titles_sync` en `false` (configuración `supervision`) se apagan las piezas automáticas: el vigilante, el hook y la
 lista de la tarea.
 
+Las copias viejas de Remote Control las archiva el vigilante, o `$L titles --fix`, cuando está probado que lo son: llevan
+`remote_archive_after_h` horas desconectadas (24; `0` lo apaga) y su sesión está conectada por otra más nueva, o está
+archivada en todas las cuentas. Archivar no cierra la sesión ni borra nada. Las que se quedan, con su motivo: `$L titles`.
+
 Una hija que el desarrollador renombró a mano, una sesión que abrió él y las de una tarea programada no se tocan.
 Solo se respeta el título que tecleó él (`titleSource` `user` en la ficha); una ficha sin ese campo, o con `auto` o
 `tool`, se trata como renombrable. `$L titles` dice además cuánto lleva pendiente cada renombrado (`PENDING`) y sale

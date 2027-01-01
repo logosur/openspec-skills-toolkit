@@ -67,6 +67,7 @@ DEFAULTS = {
     'closer_session_title': 'Cierre de sesiones de {project}',
     'worker_session_title': '{project} · {task}',
     'remote_previous_suffix': ' (conexión anterior)',
+    'remote_archive_after_h': 24,
     'titles_sync': True,
     'remote_control_always': False,
     'rc_off_grace_min': 30,
@@ -346,6 +347,8 @@ def worker_title(project, task, label=None):
 
 # Remote Control copies: an older copy of the same local session keeps the local title plus this suffix
 REMOTE_PREVIOUS_SUFFIX = CONFIG['remote_previous_suffix']
+# hours an old copy must have been disconnected before `titles --fix` and the watchdog archive it (remote_entries); 0: never
+REMOTE_ARCHIVE_AFTER_H = max(0, CONFIG['remote_archive_after_h']) if math.isfinite(CONFIG['remote_archive_after_h']) else 24
 # the watchdog and `beat` keep the titles in line on their own when this is on (`supervisor-lock titles` always works)
 TITLES_SYNC = CONFIG['titles_sync']
 

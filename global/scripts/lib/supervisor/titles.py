@@ -17,7 +17,8 @@ refusals back with `titles --declined <id>`.
 A Remote Control copy of a local session (an environment of kind `bridge` in the cloud listing) keeps the title it had
 when Remote Control was switched on; it does not follow a later rename. `sync` renames each active copy through the
 sessions API (the newest copy gets the local title, older copies of the same session the local title plus
-`remote_previous_suffix`), and rewrites the title of a lock that carries another one.
+`remote_previous_suffix`), and rewrites the title of a lock that carries another one. The run over every session then archives
+the old copies that are proven old (`remote_entries`).
 """
 import contextlib
 import fcntl
@@ -28,7 +29,7 @@ import re
 import sys
 import time
 
-from . import census, cloud, lock as lock_mod, providers, session_roles, settings, subprojects, util
+from . import census, cloud, lock as lock_mod, providers, remote_entries, session_roles, settings, subprojects, util
 from helper_policy import CONFIG_KEYS as OPTIONAL_HELPERS, REPORTS, active_of, enabled as helper_on   # scripts/lib: settings puts it on the path
 
 
@@ -528,11 +529,12 @@ def sync_remote(records, fix, emit, only_lock=None):
     return counts
 
 
-def sync(fix, emit=print, session=None, remote=True, collected=None):
+def sync(fix, emit=print, session=None, remote=True, collected=None, daily=False):
     """The whole job of `titles`: RENAME lines for the local sessions of every lock (its three roles and the children of
     its supervisor), the lock titles, and the Remote Control copies (unless `remote` is off). Every rename it finds is
     recorded in the registry of pending renames, and the entries of the locks it scanned that it no longer finds are
-    dropped. `collected`, a list, receives the rename dicts. Returns 2 for an unknown `session`, else 0."""
+    dropped. `collected`, a list, receives the rename dicts; `daily` is the watchdog's run (`remote_entries.sweep`).
+    Returns 2 for an unknown `session`, else 0."""
     every = lock_mod.all_lock_files()
     locks, only = every, None
     if session:
@@ -567,7 +569,10 @@ def sync(fix, emit=print, session=None, remote=True, collected=None):
         collected += renames
     # the cloud copies of a local session are renamed whether or not the session belongs to a supervision
     if remote:
+        before = remote_entries.listed() if only is None else []   # as it is now: a suffix put by this run counts from the next one
         sync_remote(records, fix, emit, only)
+        if before:
+            remote_entries.sweep(before, records, fix, emit, daily)
     return 0
 
 
@@ -639,4 +644,4 @@ def watchdog_sync():
     """What the watchdog does each run when `titles_sync` is on: `titles --fix`, silently (no lines unless it fails). The
     renames it finds are not lost: sync records them in the registry that the Stop gate and the scheduled task read."""
     if settings.TITLES_SYNC:
-        sync(True, lambda line: None, remote=os.environ.get('SUPERVISOR_WATCHDOG_CLOUD', '1') != '0')
+        sync(True, lambda line: None, remote=os.environ.get('SUPERVISOR_WATCHDOG_CLOUD', '1') != '0', daily=True)
