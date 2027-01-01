@@ -1,0 +1,52 @@
+# Tasks — route-by-capacity
+
+## 1. The recipe and the setting
+- [x] 1.1 Config key `here` with its three values, `auto` by the count of `heavy-job` (LR10)
+- [x] 1.2 Read and check `here` of a suite and of `affected`, with the classifier (LR1, LR14)
+- [x] 1.3 `check` prints the mode and the suites with and without it (LR11)
+
+## 2. Running here
+- [x] 2.1 What `heavy-job` says of the machine, the reservation and the launch (LR2, LR3, LR8, LR12)
+- [x] 2.2 `here-run`: token, tree before and after, steps, time limit, result and log (LR5, LR15)
+- [x] 2.3 `settle` returns a dead, late or unfulfilled run, before any rule of the limit (LR5, LR8, LR16)
+
+## 3. Where it is decided
+- [x] 3.1 `request`: after the cloud does not take it, also when the launch fails (LR1, LR2)
+- [x] 3.2 The pump, one per pass (LR4)
+- [x] 3.3 `request --cloud`, existing results, newer code (LR9, LR15, LR16)
+
+## 4. Readers
+- [x] 4.1 `wait` ends only with states it knows (LR6)
+- [x] 4.2 `describe`, `poll`, `status` with the two medians; the three texts that say «in the cloud» (LR6, LR7, LR11)
+- [x] 4.3 `local-guard` and the mark of the run; tests of the guard and the cleanup (LR7)
+
+## 5. heavy-job
+- [x] 5.1 The CPU escape by real use, its key and its text (LR13, LR17)
+- [x] 5.2 The escapes are for who waits (LR18)
+
+## 6. Texts and contracts
+- [x] 6.1 `global/rules/trabajos-pesados.md`, the texts of the supervision skill, `README.md`, the help of `cloud-tests`
+- [x] 6.2 Behaviour contracts of `cloud-tests` and `heavy-job`, and the CLI contract
+- [x] 6.3 Validator, privacy check and contract check
+
+## 8. More room in the cloud
+- [x] 8.1 `runners_max`, the list of runners, `dispatch`, `settle` and the failed launch (LR19)
+- [x] 8.2 `status`, `runner`, `sweep` and the titles with several runners (LR19)
+- [x] 8.3 A run that returns gives way; `outdated`, with the lock of `wait` (LR20)
+
+## 9. Quiet jobs
+- [x] 9.1 Use per job, budget and extra slots in the admission (LR21, LR23)
+- [x] 9.2 `status` says what the first one waits for and what each job uses (LR22)
+- [x] 9.3 A reserved first one enters with the slots there are (LR24)
+- [x] 9.4 A job that works in a container is not called stalled (LR25)
+
+## 7. Proof and delivery
+- [x] 7.1 End to end with the real scripts: `heavy-job`, pump and `wait` over a throwaway repository
+- [x] 7.2 Independent review of the code: no blockers, 8 important and 9 minor findings
+- [x] 7.2b The 17 findings corrected, each reproducible one with its test
+- [x] 7.2c Independent review of section 8 (one blocker, three important, ten minor findings), corrected with their tests
+- [x] 7.2d Independent review of section 9 (five important findings) and of LR24 (one medium), corrected with their tests
+- [x] 7.3 Full suite in the cloud
+- [ ] 7.4 Integration and installation, with the private copies of the machine (whoever integrates)
+- [ ] 7.5 `affected.here` in this repository's recipe and one real request on the machine; then the `here` line offered to the
+  projects that wait most

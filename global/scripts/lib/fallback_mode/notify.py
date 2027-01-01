@@ -1,18 +1,15 @@
-"""Notices at each flip (design D4): `routines notify` when that piece exists, else `notify-send`, and always a line in
-flips.log. A missing notifier never stops a flip. The entering notice says what moved, what stays on the plan and
+"""Notices at each flip (design D4), through `notice_client`, and always a line in flips.log. A missing notifier never
+stops a flip. The entering notice says what moved, what stays on the plan and
 that the desktop app can be moved by hand; it asks nothing."""
 from __future__ import annotations
 
-import os
-import shutil
-import subprocess
+import notice_client
 
 from . import redact as R
 from . import state as st
 from .decide import extra_text
 
 redact = R.redact
-TIMEOUT_S = 15
 
 
 def reason_text(reason) -> str:
@@ -32,8 +29,8 @@ def reason_text(reason) -> str:
 
 
 def texts(kind: str, reason=None, extra=None, service: bool = False) -> tuple[str, str]:
-    """(title, text) of the notice for `kind`: enter, exit, provider-down, provider-up, unavailable, credit-out,
-    credit-back, credential-rejected.
+    """(title, text) of the notice for `kind`: enter, exit, provider-down, unavailable, credit-out, credit-back,
+    credential-rejected.
     `extra` is the reading's extra-usage summary: the entering notice says whether paid extra usage is on."""
     if kind == 'enter':
         return ('Automatic work moved to the fallback model',
@@ -63,7 +60,7 @@ def texts(kind: str, reason=None, extra=None, service: bool = False) -> tuple[st
                 'provider and the run and `fallback-mode doctor` checks the credential.')
     if kind == 'credit-back':
         return ('Reserve provider answers again', 'The reserve provider answered a run again. Queued runs can start.')
-    return ('Reserve provider answers again', 'Queued runs can start.')
+    raise ValueError(f'no notice for {kind!r}')
 
 
 def _extra(extra) -> str:
@@ -72,33 +69,33 @@ def _extra(extra) -> str:
     return text[0].upper() + text[1:] + '.'
 
 
-def routines_path():
-    return (os.environ.get('FALLBACK_MODE_ROUTINES') or shutil.which('routines')
-            or (os.path.expanduser('~/.claude/scripts/routines')
-                if os.path.isfile(os.path.expanduser('~/.claude/scripts/routines')) else None))
+# Each kind: the key of its notice (one per situation: a later event replaces the earlier one), what was tried when only a
+# person can go on, and whether it holds until `over`. A kind not listed tells nobody.
+CREDIT, DOWN, CREDENTIAL = 'fallback:credit', 'fallback:down', 'fallback:credential'
+NOTICES = {
+    'enter': ('fallback:mode', '', False),
+    'exit': ('fallback:mode', '', False),
+    'provider-down': (DOWN, '', True),
+    'unavailable': (DOWN, '', True),
+    'credit-out': (CREDIT, 'every reserve provider was tried and none has credit', True),
+    'credit-back': (CREDIT, '', False),
+    'credential-rejected': (CREDENTIAL, 'the provider refused the credential and only its owner can replace it', True),
+}
 
 
-def send(title: str, text: str):
-    """The channel used ('routines', 'notify-send') or None. Never raises."""
-    routines = routines_path()
-    attempts = []
-    if routines:
-        attempts.append(('routines', [routines, 'notify', title, text]))
-    if shutil.which('notify-send'):
-        attempts.append(('notify-send', ['notify-send', '-a', 'fallback-mode', title, text]))
-    for channel, argv in attempts:
-        try:
-            if subprocess.run(argv, capture_output=True, timeout=TIMEOUT_S).returncode == 0:
-                return channel
-        except (OSError, subprocess.SubprocessError):
-            continue
-    return None
-
-
-def announce(kind: str, now: float, episode, reason=None, extra=None, service: bool = False):
-    """Log the flip, then send its notice. Returns the channel used, or None. The log line comes first and does not
+def announce(kind: str, now: float, episode, reason=None, extra=None, service: bool = False) -> bool:
+    """Log the flip, then send its notice. Returns whether it was delivered. The log line comes first and does not
     depend on the notifier. The text carries no credential (the provider may echo one in an error)."""
     title, text = texts(kind, reason, extra, service)
     title, text = redact(title), redact(text)
     st.log_flip(now, kind, episode, redact(reason_text(reason)) if kind in ('enter', 'exit') else title)
-    return send(title, text)
+    if kind == 'exit':
+        over(CREDIT, DOWN)        # nothing waits for the reserve once the work is back on the plan
+    key, tried, lasts = NOTICES[kind]
+    return notice_client.post(key, title, text, app='fallback-mode', state=kind, until_resolved=lasts,
+                              needs=f'hand:{tried}' if tried else '')
+
+
+def over(*keys) -> None:
+    """What these notices said no longer holds: they leave the screen."""
+    notice_client.resolve(*keys)

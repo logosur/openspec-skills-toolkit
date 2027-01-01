@@ -10,10 +10,9 @@
   (`--profile`, definidos en la configuración del módulo; `routines perms <id>` muestra el resultado). Un permiso nuevo
   se añade como perfil, no ampliando el de otra rutina.
 - Una rutina no tiene las herramientas de la app. Para avisar al desarrollador usa `routines notify "<título>"
-  "<texto>"` (notificación de escritorio, también anotada en un registro); lo que requiere una decisión suya va como
-  «Necesita decisión» en el resumen, sin preguntar.
-- `notify` sirve también a otras piezas del sistema (la supervisión lo usa para sus avisos), así que
-  su forma no cambia.
+  "<texto>"` (notificación de escritorio, también anotada en un registro). Es una novedad que no le pide nada y caduca
+  sola. Si de verdad tiene que decidir algo que la rutina no puede resolver ni comprobar, además de escribirlo como
+  «Necesita decisión» en el resumen, se añade `--needs "hand:<qué se ha intentado>"`: al pulsar el aviso se le explica.
 - Si las rutinas se quedan sin credenciales, el propio motor avisa con un botón que abre `routines login`, que les
   da su propio token de un año. Quien lo vea sin sesión lo dice, no lo arregla por su cuenta.
 - Las rutinas que dependen del navegador del desarrollador solo funcionan si la extensión y el CLI usan la misma cuenta;

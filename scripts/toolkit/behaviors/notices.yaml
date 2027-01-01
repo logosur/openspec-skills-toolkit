@@ -1,0 +1,167 @@
+# The notice center: what reaches the screen, when it leaves it and what a press does. See README.md here.
+contract: notices
+summary: One notice with what still needs a decision, nothing that is over, and a press that explains it.
+paths:
+- global/scripts/notice
+- global/scripts/notify-send-gate
+- global/scripts/lib/notice_client.py
+- global/scripts/lib/notices/**
+- global/config/notices.json
+- global/modules/notices.yaml
+- global/scripts/account-switch
+- global/scripts/app-relaunch
+- global/scripts/claude-sessions-sync
+- global/scripts/routines
+- global/scripts/lib/resume_batch.py
+- global/scripts/lib/resume_ledger.py
+- global/scripts/lib/fallback_mode/notify.py
+- global/scripts/lib/supervisor/watchdog.py
+- global/scripts/lib/supervisor/providers.py
+- global/scripts/lib/supervisor/revival.py
+behaviors:
+- id: NC-ONE-NOTICE
+  statement: Everything that waits for a decision is one single notice, however many matters there are, and what arrives soon
+    after it joins without another banner.
+  since: d687c079 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_notice_center.py::Screen::test_forty_matters_are_one_notice
+  - scripts/toolkit/tests/pieces/test_notice_policy.py::Content::test_forty_matters_are_one_notice
+  - scripts/toolkit/tests/pieces/test_notice_policy.py::Timing::test_within_the_interval_it_joins_quietly_and_one_banner_comes_later
+- id: NC-REPEAT
+  statement: Posting a key again updates its matter, with the times it happened, and never adds another notice.
+  since: d687c079 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_notice_store.py::Merge::test_repetition_counts_and_keeps_the_marks
+  - scripts/toolkit/tests/pieces/test_notice_store.py::Merge::test_repeating_news_does_not_extend_its_life
+  - scripts/toolkit/tests/pieces/test_notice_store.py::Files::test_simultaneous_senders_lose_nothing
+- id: NC-OVER
+  statement: What is over is not shown, and leaves the screen if it was there; without a clear answer it stays.
+  since: d687c079 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_notice_center.py::Checks::test_over_before_showing_sends_nothing
+  - scripts/toolkit/tests/pieces/test_notice_center.py::Checks::test_over_while_on_screen_goes_within_the_recheck_time
+  - scripts/toolkit/tests/pieces/test_notice_center.py::Checks::test_no_clear_answer_keeps_it
+  - scripts/toolkit/tests/pieces/test_notice_center.py::Screen::test_one_resolved_leaves_without_a_banner_and_the_last_takes_the_notice_away
+  - scripts/toolkit/tests/pieces/test_notice_policy.py::Timing::test_old_news_is_not_shown_and_queued_news_is_withdrawn
+  - scripts/toolkit/tests/pieces/test_notice_break.py::Opening::test_solved_while_it_prepares_and_nobody_told_the_center
+  - scripts/toolkit/tests/pieces/test_notice_break.py::Elsewhere::test_an_old_check_does_not_end_a_newer_post
+- id: NC-ABSENT
+  statement: With nobody at the computer nothing comes out, and on the return only what still holds does, once.
+  since: d687c079 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_notice_center.py::Absence::test_a_night
+  - scripts/toolkit/tests/pieces/test_notice_center.py::Absence::test_all_solved
+  - scripts/toolkit/tests/pieces/test_notice_policy.py::Timing::test_absent_nothing_appears_and_nothing_wakes
+- id: NC-SEEN
+  statement: >-
+    A close by the person means seen: quiet for a day unless it gets worse, and never an answer.
+  since: d687c079 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_notice_center.py::Seen::test_closed_is_quiet_for_a_day_and_counted_with_the_next_one
+  - scripts/toolkit/tests/pieces/test_notice_center.py::Seen::test_only_a_close_by_the_person_counts
+  - scripts/toolkit/tests/pieces/test_notice_store.py::Merge::test_what_makes_it_come_back
+- id: NC-DECISION
+  statement: A matter is a decision only if it says what was tried or which batch of resumes it is; any other need stays
+    informative.
+  since: d687c079 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_notice_cli.py::Post::test_news_by_default_and_a_decision_that_says_what_was_tried
+  - scripts/toolkit/tests/pieces/test_notice_cli.py::Post::test_any_other_need_stays_informative_and_is_said
+- id: NC-PRESS
+  statement: A press on a decision opens one session with its explanation, or a draft with the same data when it cannot.
+  since: d687c079 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_notice_center.py::Press::test_it_answers_at_once_and_opens_one_session
+  - scripts/toolkit/tests/pieces/test_notice_center.py::Press::test_nothing_could_be_opened_and_a_second_press_tries_again
+  - scripts/toolkit/tests/pieces/test_notice_explain.py::Session::test_it_prepares_one_session_and_opens_that_one
+  - scripts/toolkit/tests/pieces/test_notice_explain.py::Session::test_when_it_cannot_be_prepared_or_opened_there_is_a_draft
+- id: NC-SESSION-END
+  statement: The session of an explanation has an end, somebody archives it, and no account change or revival takes it for
+    work.
+  since: d687c079 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_notice_cli.py::Sessions::test_finished_are_the_solved_the_forgotten_and_the_old_drafts
+  - scripts/toolkit/tests/pieces/test_notice_cli.py::Sessions::test_once_archived_it_is_not_listed_again
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Accounts::test_the_session_of_an_explanation_is_nobody_s_work_to_resume
+- id: NC-COMMANDS
+  statement: Only a command of the configured list is stored or run, whoever posts it and even if it left the list later.
+  since: d687c079 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_notice_cli.py::Post::test_a_command_that_is_not_in_the_list_is_left_out
+  - scripts/toolkit/tests/pieces/test_notice_cli.py::Post::test_what_records_an_answer_never_runs_by_itself_and_takes_no_other_option
+  - scripts/toolkit/tests/pieces/test_notice_cli.py::Choose::test_a_command_taken_off_the_list_later_is_not_run
+  - scripts/toolkit/tests/pieces/test_notice_cli.py::Choose::test_a_command_that_asks_for_his_words_gets_them_whole_and_runs_in_his_session
+  - scripts/toolkit/tests/pieces/test_notice_explain.py::Text::test_the_options_say_their_number_and_never_their_command
+- id: NC-DATA
+  statement: >-
+    The text of a notice reaches the explanation as data: it cannot close its block, and the session has no tools.
+  since: d687c079 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_notice_explain.py::Text::test_the_data_cannot_close_its_block
+  - scripts/toolkit/tests/pieces/test_notice_explain.py::Session::test_without_tools_customisations_nor_parent_session
+- id: NC-NEVER-LOST
+  statement: A decision reaches the desktop without the service, with a broken store or with the module missing.
+  since: d687c079 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_notice_cli.py::Direct::test_decisions_without_a_service_share_one_notice
+  - scripts/toolkit/tests/pieces/test_notice_cli.py::Direct::test_a_service_that_is_stuck_does_not_count
+  - scripts/toolkit/tests/pieces/test_notice_cli.py::Direct::test_what_cannot_be_stored_is_sent
+  - scripts/toolkit/tests/pieces/test_notice_client.py::WithTheModule::test_a_broken_center_never_swallows_a_notice
+  - scripts/toolkit/tests/pieces/test_notice_client.py::WithoutTheModule::test_an_ordinary_notice
+  - scripts/toolkit/tests/pieces/test_notice_break.py::Ends::test_nine_checks_that_time_out
+  - scripts/toolkit/tests/pieces/test_notice_break.py::Again::test_closing_does_not_see_what_got_worse_and_has_not_come_out
+  - scripts/toolkit/tests/pieces/test_notice_break.py::Again::test_an_urgent_one_does_not_wait_for_the_checks_of_the_seen_ones
+  - scripts/toolkit/tests/pieces/test_notice_break.py::Ends::test_clock_back_an_hour
+  - scripts/toolkit/tests/pieces/test_notice_break.py::Elsewhere::test_held_while_on_screen_comes_back
+  - scripts/toolkit/tests/pieces/test_notice_break.py::Killed::test_killed_after_showing_and_before_noting_it
+  - scripts/toolkit/tests/pieces/test_notice_break.py::Slow::test_a_sender_never_waits_long
+- id: NC-QUIET
+  statement: With nothing to do the service neither wakes nor writes.
+  since: d687c079 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_notice_center.py::Quiet::test_ten_quiet_minutes_neither_wake_nor_write
+- id: NC-ONE-DOOR
+  statement: No piece of the toolkit puts a notice on the screen by itself.
+  since: d687c079 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SingleDoor::test_only_the_client_and_the_center_show_notices
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SingleDoor::test_a_planted_call_is_found
+- id: NC-SENDERS
+  statement: Each sender takes its notice away when the situation ends, and asks for the developer only when nobody else can
+    go on.
+  since: d687c079 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Supervision::test_a_dead_supervision_nobody_woke_is_a_decision_until_it_beats_again
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Supervision::test_held_by_memory_it_informs_and_becomes_a_decision_when_nothing_holds_it
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Supervision::test_a_lock_that_is_gone_or_paused_holds_nothing
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Supervision::test_a_stop_that_the_watchdog_found_ends_with_the_first_thing_the_session_writes
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Resumes::test_each_project_has_its_matter_and_answering_takes_it_away
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Resumes::test_one_that_runs_and_stops_again_between_two_passes_is_asked_about_again
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Resumes::test_those_without_a_project_are_all_named_with_their_option
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Accounts::test_no_usage_ends_by_itself_and_asks_for_nothing
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Accounts::test_the_last_resort_is_a_decision_that_ends_with_the_switch
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Accounts::test_differences_wait_for_him_until_an_audit_finds_none
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Accounts::test_the_notice_of_the_differences_has_all_that_still_holds_and_nothing_else
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_one_the_last_resort_told_of_is_told_again_when_its_notice_is_over
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_one_that_the_quota_holds_after_somebody_took_the_switch_is_told_soon
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_one_that_nobody_wakes_after_somebody_took_the_switch_is_told_soon
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_one_held_by_the_quota_past_the_end_of_that_notice_is_told_too
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Accounts::test_two_news_in_the_same_second_are_both_news
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_one_cut_later_than_the_others_is_not_told_twice
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_one_dropped_from_the_list_of_the_switch_is_not_back_for_that
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_the_last_resort_ends_when_who_takes_the_switch_finds_everybody_back
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_one_told_while_an_audit_looks_stays_told
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_an_audit_that_finds_all_well_forgets_what_it_said
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_so_does_one_that_somebody_runs_only_to_look
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_one_part_put_right_leaves_the_notice_whoever_audits
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_one_that_no_wake_reaches_stays_in_the_notice_after_the_switch
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::SwitchNotice::test_where_nothing_groups_the_notices_each_one_says_only_what_is_new
+  - scripts/toolkit/tests/pieces/test_notice_senders.py::Fallback::test_what_asks_for_him_and_what_ends_it
+- id: NC-OUTSIDE
+  statement: A script that calls notify-send goes through the same gate once linked; what expects an answer goes to the real
+    program.
+  since: d687c079 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_notice_client.py::StandIn::test_news_and_what_is_urgent
+  - scripts/toolkit/tests/pieces/test_notice_client.py::StandIn::test_what_expects_an_answer_or_is_not_known_goes_to_the_real_one
+  - scripts/toolkit/tests/pieces/test_notice_client.py::StandIn::test_linked_as_notify_send_it_does_not_find_itself

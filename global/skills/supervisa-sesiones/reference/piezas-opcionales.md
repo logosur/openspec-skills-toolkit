@@ -24,12 +24,13 @@ el informe y se sigue sin ella, sin imitarla a mano.
 | Sesión de cierre (`closer_sessions` de la pieza `supervision`: `auto`, `on` u `off`; `weak_machine_ram_gib` y `weak_machine_threads`, los umbrales) | Una sesión auxiliar que verifica y archiva lo terminado mientras la supervisora sigue. En `auto` está desactivada en un equipo de poco rendimiento (16 GiB de RAM o menos, u 8 hilos o menos) y activada en los demás. `$L closer` dice cuál vale y por qué; `$L closer on` y `off`, con `--order "<sus palabras>"`, la cambian para una supervisión, solo por orden del desarrollador escrita en esa sesión | La supervisora hace F4b ella misma |
 | Sesión de informes (`reports_sessions` de la pieza `supervision`: `auto`, `on` u `off`; los mismos umbrales) | Una sesión auxiliar que enseña el informe de estado a sus horas (`informes.md`). En `auto`, activada o desactivada con el mismo criterio que la de cierre. `$L reports-session` dice cuál vale y por qué; `on` y `off`, igual que `$L closer` | El informe se genera igual y lo enseña la supervisora al final de su siguiente turno |
 | Detector de devoluciones de trabajo (`handoff-guard`, con `supervision`) | Reconoce textos que dejan trabajo al desarrollador (`HANDOFF`) | `IDLE` en guardia y la lectura del último mensaje |
-| Corredor de pruebas y builds en la nube (`cloud-tests`, módulo `heavy-jobs`) | Lanza suites fuera de la máquina y compila las apps Android en el mismo corredor de la nube; iOS, solo a mano al publicar una versión, en el flujo manual de GitHub Actions del proyecto | Las suites se corren en local; un build de app se deniega y el paso se aparca |
+| Corredor de pruebas y builds en la nube (`cloud-tests`, módulo `heavy-jobs`) | Lanza suites fuera de la máquina, o en ella si la nube las dejaría en cola y hay hueco, y compila las apps Android en el mismo corredor de la nube; iOS, solo a mano al publicar una versión, en el flujo manual de GitHub Actions del proyecto | Las suites se corren en local; un build de app se deniega y el paso se aparca |
 | Lector de sesiones en la nube | `$L cloud` y señales `CLOUD` | Esas sesiones no se ven; se dice |
 | Cambio automático de cuenta (`account-switch`, módulo `accounts`) | Reanuda sesiones cortadas por un límite en otra cuenta | `CUT` y el mensaje de reanudación de la supervisora |
 | Pausa de proyectos (`project-pause`, con `supervision`) | Duerme un proyecto entero (`RESUMED` al volver) | No hay pausas |
 | Aviso entre sesiones (`session-nudge`, con `supervision`) | Empuja sesiones ociosas con un mensaje. Un corte de red de una sesión de la app no lo empuja él: lo reintenta la tarea de reanimación (`DELEGATED revive`); el de una sesión sin registro de la app, que la tarea no ve, sí, como mucho 3 veces seguidas. Un error que reintentar no arregla (saldo, credenciales, certificado) solo queda anotado como `APIFAIL` | Lo hace la escalera de §W |
-| Rutinas de la máquina (`routines`, módulo `routines`) | Avisos de escritorio (`routines notify`) y tareas programadas que no dependen de la cuenta | Los avisos no salen; se dice en el informe |
+| Rutinas de la máquina (`routines`, módulo `routines`) | Tareas programadas que no dependen de la cuenta | No hay rutinas; se dice en el informe |
+| Gestor de avisos (`notice`, módulo `notices`) | Un solo aviso de escritorio con lo que espera una decisión; retira lo que ya no vale y al pulsarlo abre la explicación | Cada pieza saca un aviso normal, que nadie retira |
 | Herramienta de segunda opinión | Un consejo antes de una decisión compleja | El panel |
 
 Con el corredor de pruebas en la nube, al dar un encargo (F2, F6) que vaya a correr tests:
@@ -37,6 +38,10 @@ Con el corredor de pruebas en la nube, al dar un encargo (F2, F6) que vaya a cor
 - un conjunto de pasadas que en total es una suite (lotes, varias órdenes seguidas) es una suite: va a la nube si el
   proyecto la declara, o a una sola pasada con `heavy-job run`;
 - ningún encargo prohíbe `cloud-tests` a una sesión o a un subagente;
+- el sitio lo elige la petición, no el encargo: la nube primero y, si la dejaría en cola, esta máquina en el momento en que
+  `heavy-job` la admite (`HERE`). Hace falta `here` en la receta de la suite: con esperas en la cola de la nube, miras
+  `cloud-tests check` y encargas añadirlo a las que salgan en `without=`. Nadie dice «hay cola en la nube» sin el motivo
+  que da `not_here=…`, y `cloud-tests status` da la mediana de espera de cada sitio en 7 días;
 - si la receta declara `affected`, el encargo pide solo los tests afectados (`cloud-tests request --affected`), nunca
   «la suite completa» por costumbre. La completa va con su motivo (`--suite full --why "<motivo>"`) o cuando el
   selector la pide (`FULL_NEEDED`); en modo publicar primero, la pasada final la permite sin motivo. Un verde de los

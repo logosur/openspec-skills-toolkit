@@ -15,6 +15,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 import uuid
 from pathlib import Path
 
@@ -184,6 +185,19 @@ class AccountSwitchHandOff(Base):
         syncer.one_pass()
         self.assertEqual(len(self.notes), 1, self.notes)
         self.assertTrue(self.notes[0].startswith('1 '), self.notes)
+
+    def test_passes_that_keep_failing_are_told_once_and_taken_back_by_a_good_one(self):
+        client, health = mock.Mock(), css.PassHealth()
+        with mock.patch.object(css, 'notice_lib', return_value=client), mock.patch.object(css, 'log'):
+            health.good()              # an earlier run of the service may have left it on the screen
+            health.good()
+            client.resolve.assert_called_once_with('sessions:failing')
+            for _ in range(7):
+                health.bad(OSError('disk'))
+            self.assertEqual([c.args[0] for c in client.post.call_args_list], ['sessions:failing'])
+            self.assertTrue(client.post.call_args.kwargs['until_resolved'])
+            health.good()
+            self.assertEqual(client.resolve.call_count, 2)
 
 
 class ProjectOrder(Base):

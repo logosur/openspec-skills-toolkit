@@ -407,6 +407,34 @@ class ReservationTest(QueueCase):
         self.assertEqual(len(lines), 1, out.stderr)
 
 
+class PartialEntryRunTest(QueueCase):
+    """LR24 (change route-by-capacity): a reserved first one that needs two slots does not keep the only free one empty. The
+    rule, look by look, is in `test_heavy_job_quiet_slots.py`."""
+    slots = '3'
+
+    def test_three_slots_two_taken_and_four_behind_that_fit(self):
+        self.configure(pass_after_min=2 * SECOND, reserve_after_min=3 * SECOND, reserved_partial_after_min=4 * SECOND,
+                       full_pool_hold_max_min=SECOND)
+        releases = [self.holder(name)[1] for name in ('one', 'two')]
+        self.wait_held(0)
+        self.wait_held(1)
+        head, head_marker = self.starter('F', weight=2, sleep=3)
+        self.wait_registered(head)
+        time.sleep(3.2)                                  # F is reserved: none of the next ones passes it
+        behind = [self.starter(f'W{i}', sleep=0) for i in range(4)]
+        self.wait_until(lambda: self.started_at(head_marker), timeout=40, what='F starting with one slot')
+        info = self.wait_held(2)
+        self.assertEqual((info['label'], info['weight'], info['slots'], info['demoted_from']), ('F', 1, [2], 2))
+        self.assertEqual([self.started_at(marker) for _proc, marker in behind], [None] * 4)
+        for path in releases:
+            self.release(path)
+        self.assertEqual([proc.wait(timeout=60) for proc, _marker in behind], [0] * 4)
+        self.assertEqual(head.wait(timeout=60), 0)
+        self.assertIn('entro con 1 de los 2 huecos que pedí', head.stderr.read())
+        events = self.events(info['job_id'])
+        self.assertEqual([e['event'] for e in events], ['queued', 'admitted', 'demoted', 'ended'], 'reduced once')
+        self.assertEqual((events[2]['from'], events[2]['to'], events[2]['partial']), (2, 1, True))
+
 
 class LazyScanTest(unittest.TestCase):
     """The /proc walk of a waiter that asks whether it may pass is taken only when the answer needs it."""

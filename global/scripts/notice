@@ -1,0 +1,335 @@
+#!/usr/bin/env python3
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+from __future__ import annotations
+__doc__ = """notice: one gate between the pieces and the desktop, so that only what is still true and useful comes out.
+
+  notice post KEY TITLE TEXT [options]      store a matter, or update the open one of that key
+      --needs resume:BATCH|hand:TRIED       it needs the developer: a decision. Without it, informative
+      --severity low|normal|high            high: something ordered is stopped, or something is being lost
+      --state S                             what tells this situation from another; a new one brings the notice back
+      --ttl S | --until EPOCH | --until-resolved   life (informative: 600 s; decision: until resolved)
+      --detail TEXT|-                       context for the explanation (-: standard input)
+      --option JSON                         {"label", "effect", "argv"}, up to 4
+      --action JSON                         {"label", "argv"}: a button that runs it
+      --check JSON                          argv that exits 0 while it holds and 1 when it is over
+      --project DIR  --app NAME
+  notice resolve KEY|PATTERN...             it is over: it leaves the screen
+  notice list [--all] [--json]              the open matters, and why each one is or is not on screen
+  notice open                               open the explanation of what is waiting, as a press does
+  notice choose KEY N [VERSION] [--order TEXT]   apply option N of a matter (its stored command), if it is still that
+                                            VERSION; TEXT is how the developer said it, for a command that asks for it
+  notice sessions [--finished] [--archived ID] [--json]   the sessions opened by a press and not archived
+  notice doctor                             what works and what is missing
+  notice replay FILE [--json]               how many notices a log of earlier ones would have been
+  notice serve                              the service (systemd runs it)
+
+A matter is a situation, not a message: posting its key again updates it. The service groups the open ones in one notice,
+holds them while nobody is at the computer and takes away what is over. Closing the notice means "seen", never an answer.
+Without the service a decision reaches the desktop directly, in a single notice.
+
+Commands of --option, --action and --check are stored only if script and subcommand are in `commands` of the config piece
+`notices` (~/.claude/toolkit/config/notices.json); any other is left out and named on stderr.
+
+State: $NOTICES_HOME, default ~/.claude/state/notices.
+Exit codes: 0 done (`post`: stored, or delivered without the service) · 1 not done, or `doctor` found something missing ·
+2 wrong usage · 3 `choose`: the matter is no longer open, or has changed · 78 `serve` cannot run here (no Gio, or another one is serving).
+"""
+
+import argparse
+import fcntl
+import json
+import os
+import re
+import sys
+import time
+
+ENTRY = os.path.realpath(__file__)
+sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
+
+from notices import commands, direct, explain, policy, settings  # noqa: E402
+from notices.store import SEVERITIES, Store, clean, is_decision  # noqa: E402
+
+NEEDS = ('resume', 'hand')
+LOCK_TRIES = 10
+
+
+def warn(text):
+    print(f'notice: {text}', file=sys.stderr)
+
+
+def fail(text):
+    warn(text)
+    sys.exit(2)
+
+
+def parse_json(text, what, kind):
+    try:
+        value = json.loads(text)
+    except ValueError:
+        value = None
+    if not isinstance(value, kind):
+        fail(f'{what} is not the JSON {"list" if kind is list else "object"} it has to be')
+    return value
+
+
+def button(text, what, cfg):
+    """An option or an action with its command, if that command is allowed."""
+    value = parse_json(text, what, dict)
+    if not isinstance(value.get('label'), str) or not value['label'].strip():
+        fail(f'{what} needs a label')
+    return {'label': clean(value['label'], 200), 'effect': clean(value.get('effect', ''), 1000),
+            'argv': allowed(value['argv'], what, cfg['commands']) if value.get('argv') else None}
+
+
+def allowed(argv, what, lines):
+    found = commands.allowed(argv, lines)
+    if not found:
+        warn(f'{what} left out, its command is not in the list: {json.dumps(argv)[:200]}')
+    return found
+
+
+def needs_of(text):
+    """(needs, until it is resolved) from --needs; a kind that is not known stays informative."""
+    if text is None:
+        return '', False
+    kind, _, value = text.partition(':')
+    if kind in NEEDS and value.strip():
+        return text, False
+    warn(f'--needs {text!r} says neither a batch of resumes nor what was tried: kept as informative until resolved')
+    return '', True
+
+
+def cmd_post(args, store):
+    cfg = store.cfg
+    if not clean(args.key, 200) or not clean(args.title, 200):
+        fail('a matter needs a key and a title')
+    needs, until_resolved = needs_of(args.needs)
+    action = button(args.action, '--action', cfg) if args.action else None
+    fields = {'needs': needs, 'severity': args.severity, 'state': args.state, 'ttl': args.ttl, 'until': args.until,
+              'until_resolved': args.until_resolved or until_resolved, 'project': args.project, 'app': args.app,
+              'detail': sys.stdin.read(20000) if args.detail == '-' else args.detail,
+              'options': [button(o, '--option', cfg) for o in args.option], 'action': action if action and action['argv'] else None,
+              'check': allowed(parse_json(args.check, '--check', list), '--check', cfg['checks']) if args.check else None}
+    try:
+        store.post(args.key, args.title, args.text, **fields)
+    except OSError as exc:
+        warn(f'not stored ({exc}): sent directly')
+        return 0 if direct.send(clean(args.title, 200), clean(args.text, 1000), cfg) is not None else 1
+    if needs and not store.service_works() and not direct.deliver(store):
+        warn('stored, but there is no service and it could not be sent directly')
+    return 0
+
+
+def cmd_resolve(args, store):
+    for pattern in args.key:
+        store.resolve(pattern)
+    return 0
+
+
+def current_view(store, items):
+    """What the service sees, from what it wrote."""
+    slots = {policy.DECISION: policy.Slot(), policy.NEWS: policy.Slot()}
+    state = store.read('service.json', {}) if store.service_alive() else {}
+    for name, slot in state.get('slots', {}).items():
+        slots[name] = policy.Slot(**slot)
+    return policy.View(items=items, now=store.clock(), present=state.get('present', True), present_since=0, slots=slots, cfg=store.cfg)
+
+
+def cmd_list(args, store):
+    every = store.all()
+    now = store.clock()
+    view = current_view(store, every)
+    items = every if args.all else [i for i in every if policy.is_open(i, now)]
+    rows = [{**i, 'why': policy.why(i, view)} for i in policy.order(items)]
+    if args.json:
+        print(json.dumps(rows, ensure_ascii=False, indent=1))
+    else:
+        for r in rows:
+            when = time.strftime('%F %H:%M', time.localtime(r['last_at']))
+            print(f"{when}  {'decision' if is_decision(r) else 'news':8}  x{r['count']:<3} {r['why']:24}  {r['key']}  {r['title']}")
+    return 0
+
+
+def cmd_open(args, store):
+    items = [i for i in store.open_items() if is_decision(i)]
+    items = [i for i in items if not i['seen_at']] or items
+    keys = [i['key'] for i in items]
+    store.end({i['key']: i['rev'] for i in items if i.get('check') and commands.check(i, store.cfg) == commands.OVER})
+    items = policy.order([i for i in store.open_items() if i['key'] in keys])
+    opened = explain.Explanations(store).open(items) if items else None
+    if opened is None:
+        print(settings.say(store.cfg, 'solved_title'))
+        return 0
+    if not opened:
+        warn('neither the session nor a draft could be opened')
+        return 1
+    store.mark({i['key']: i['changed_at'] for i in items}, seen_at=store.clock())
+    store.wake()
+    return 0
+
+
+def cmd_choose(args, store):
+    item = store.get(args.key)
+    if not item or not policy.is_open(item, store.clock()):
+        print('That matter is no longer open: nothing was run.')
+        return 3
+    options = item.get('options') or []
+    if args.version not in (None, explain.version(item)):
+        print('That matter has changed since it was explained: nothing was run. This is what it says now:')
+        print(json.dumps(explain.facts([item])[0], ensure_ascii=False, indent=1))
+        return 3
+    if not 1 <= args.number <= len(options):
+        fail(f'{args.key} has {len(options)} options')
+    option = options[args.number - 1]
+    argv = commands.allowed(option['argv'], store.cfg['commands']) if option.get('argv') else None
+    if not argv:
+        print(f"Option {args.number} ({option['label']}) has no command: it is done by hand.")
+        return 1
+    env = None
+    if any(commands.ORDER in a for a in argv):
+        if not args.order.strip() or args.version is None:
+            fail(f"option {args.number} ({option['label']}) needs the VERSION that was explained and --order with the words of the developer")
+        argv = [a.replace(commands.ORDER, args.order) for a in argv]
+        env = dict(os.environ)      # the command looks for those words in the session that runs this
+    code, out = commands.run(argv, commands.ACTION_S, env=env)
+    print(out, end='')
+    if code != 0:
+        warn(f"option {args.number} ({option['label']}) did not work (exit {code}); the matter stays open")
+        return 1
+    print(f"Option {args.number} applied: {option['label']}")
+    return 0
+
+
+def cmd_sessions(args, store):
+    explanations = explain.Explanations(store)
+    if args.archived:
+        return 0 if explanations.archived(args.archived) else 1
+    rows = explanations.finished() if args.finished else explanations.listing()
+    if args.json:
+        print(json.dumps(rows))
+    else:
+        for r in rows:
+            print(f"{r['app'] or r['id']}  {time.strftime('%F %H:%M', time.localtime(r['opened_at']))}  {'finished' if r['finished'] else 'open'}")
+    return 0
+
+
+def cmd_serve(args, store):
+    os.makedirs(store.root, mode=0o700, exist_ok=True)
+    lock = open(os.path.join(store.root, 'service.lock'), 'a')
+    for left in range(LOCK_TRIES, -1, -1):
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:     # another service, or a sender that is asking for one and lets go at once
+            if not left:
+                warn('another one is serving')
+                return 78
+            time.sleep(0.1)
+    try:
+        from notices import desktop
+    except (ImportError, ValueError) as exc:
+        warn(f'no Gio here ({exc}): install python3-gi')
+        return 78
+    desktop.Host(store, explain.Explanations(store)).run()
+    return 0
+
+
+def cmd_doctor(args, store):
+    try:
+        from notices import desktop
+        found = desktop.probe()
+    except (ImportError, ValueError):
+        found = {'notices': '', 'presence': False}
+    explanations = explain.Explanations(store)
+    alive = store.service_alive()
+    stand_in = next((p for d in os.environ.get('PATH', '').split(os.pathsep) if os.access(p := os.path.join(d, 'notify-send'), os.X_OK)), '')
+    left = len(explanations.finished())
+    lines = [  # what, is it right, what was seen, does it count for the exit code
+        ('service', alive, 'running' if alive else 'not running: decisions go out directly', True),
+        ('work', not alive or store.service_works(), 'up to date' if alive and store.service_works() else 'behind', alive),
+        ('desktop', bool(found['notices']), found['notices'] or 'nobody attends notices', True),
+        ('presence', found['presence'], 'known' if found['presence'] else 'not known: always taken as present', True),
+        ('claude', bool(explanations._claude()), explanations._claude() or 'not found: a press opens a draft', True),
+        ('notify-send', bool(direct.real_notify_send()), direct.real_notify_send() or 'not found', True),
+        ('stand-in', os.path.basename(os.path.realpath(stand_in)) == direct.STAND_IN, stand_in or 'none in PATH', False),
+        ('matters', not store.damaged(), f'{len(store.open_items())} open, {store.damaged()} damaged files set aside', True),
+        ('sessions', not left, f'{left} finished and not archived', False),
+    ]
+    for name, right, seen, counts in lines:
+        print(f"{'ok ' if right else 'BAD' if counts else '-  '} {name:12} {seen}")
+    return 0 if all(right or not counts for _, right, _, counts in lines) else 1
+
+
+LOG_LINE = re.compile(r'^(\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d)?)\S*\s+(.*)$')
+
+
+def cmd_replay(args, store):
+    """Each line of the log as an informative matter, its key the title without figures, always present."""
+    from notices import replay
+    try:
+        with open(args.file, encoding='utf-8', errors='replace') as fh:
+            result = replay.run([m.groups() for line in fh if (m := LOG_LINE.match(line))], store.cfg)
+    except OSError as exc:
+        fail(str(exc))
+    if args.json:
+        print(json.dumps(result))
+    else:
+        print(f"{result['before']} notices in the log, {result['matters']} matters: {result['after']} notices with this one")
+    return 0
+
+
+def parser():
+    p = argparse.ArgumentParser(prog='notice', description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest='cmd', required=True)
+    c = sub.add_parser('post')
+    for name in ('key', 'title', 'text'):
+        c.add_argument(name)
+    c.add_argument('--needs')
+    c.add_argument('--severity', choices=SEVERITIES, default='normal')
+    life = c.add_mutually_exclusive_group()
+    life.add_argument('--ttl', type=seconds)
+    life.add_argument('--until', type=seconds)
+    life.add_argument('--until-resolved', action='store_true')
+    for name in ('state', 'detail', 'project', 'app'):
+        c.add_argument('--' + name, default='')
+    c.add_argument('--option', action='append', default=[])
+    c.add_argument('--action')
+    c.add_argument('--check')
+    sub.add_parser('resolve').add_argument('key', nargs='+')
+    c = sub.add_parser('list')
+    c.add_argument('--all', action='store_true')
+    c.add_argument('--json', action='store_true')
+    sub.add_parser('open')
+    c = sub.add_parser('choose')
+    c.add_argument('key')
+    c.add_argument('number', type=int)
+    c.add_argument('version', nargs='?')
+    c.add_argument('--order', default='')
+    c = sub.add_parser('sessions')
+    c.add_argument('--finished', action='store_true')
+    c.add_argument('--archived', metavar='ID')
+    c.add_argument('--json', action='store_true')
+    sub.add_parser('doctor')
+    c = sub.add_parser('replay')
+    c.add_argument('file')
+    c.add_argument('--json', action='store_true')
+    sub.add_parser('serve')
+    return p
+
+
+def seconds(text):
+    value = float(text)
+    if not 0 < value < 1e11:
+        raise argparse.ArgumentTypeError('a positive number of seconds')
+    return value
+
+
+def main(argv=None):
+    args = parser().parse_args(argv)
+    return globals()['cmd_' + args.cmd](args, Store())
+
+
+if __name__ == '__main__':
+    sys.exit(main())
