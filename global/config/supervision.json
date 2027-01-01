@@ -54,6 +54,7 @@
   "order_max_min": 60,
   "round_min": 30,
   "wait_share_max_pct": 50,
+  "order_idle_min": 120,
   "feature_branch_globs": ["feature/*", "feat/*"],
   "session_role_free_paths": [],
   "session_role_marker": "[rol de la sesión]",

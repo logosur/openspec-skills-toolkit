@@ -108,7 +108,7 @@ class GapsTest(ClockBase):
 
     def test_with_a_step_of_the_ladder_due_the_clock_names_that_one(self):
         rec = self.order(200, self.busy(200, 120))
-        lines = [line for line in self.lines() if rec['id'] in line]
+        lines = [line for line in self.lines() if rec['id'] in line and not line.startswith('ORDER')]
         self.assertEqual(len(lines), 2)
         step = lines[0].split()[2]
         self.assertIn(f'`MISSION {rec["id"]} {step}`', lines[1])

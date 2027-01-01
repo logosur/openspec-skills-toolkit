@@ -2,7 +2,8 @@
 
 The root is the session that holds the lock of the whole project.
 
-  findings(key, now)   everything due at this moment, read from disk: `MISSION <id> <state>` and `NOMISSION <what> <ids>`
+  findings(key, now)   everything due at this moment, read from disk: `MISSION <id> <state>`, `NOMISSION <what> <ids>`,
+                       `ORDER <id> <what>` for an order of the developer that is not done (H46) and `CLOCK …` (H45)
   news(key, now)       the ones not told yet, or told with other facts
   mark(key, found)     record them as told, once their lines were printed
   settle(key, found)   the root has had its say about commits and callers: they are not brought again
@@ -32,7 +33,8 @@ HELD_ONCE = ('commits', 'callers', 'callers unreadable')     # nothing closes th
 UNDONE = {'due:order': 'no ordenó avanzar en', 'due:replace': 'no cambió a quien lleva', 'done': 'no cerró',
           'rest': 'no atendió lo que quedó de', 'stalled': 'no movió', 'waiting': 'no quitó la espera de',
           'approval': 'no te preguntó lo que frena', 'queue': 'no despejó la cola de trabajos',
-          'pace': 'no recortó el gasto de la ventana de uso'}
+          'pace': 'no recortó el gasto de la ventana de uso', 'idle': 'no movió tu pedido',
+          'aside': 'no retomó tu pedido apartado'}
 
 # `subject` is what the finding is about, `facts` what makes it another one to tell
 Finding = namedtuple('Finding', 'kind subject facts text')
@@ -112,6 +114,7 @@ def findings(key, now=None, clocks=True):
             out += part(key, owner, project, records, bad, asleep, now)
         except Exception:       # pylint: disable=broad-except
             _log(part.__name__)
+    out += _orders(project['checkout'], records, asleep, now, out)
     if clocks:
         try:
             out += _clocks(key, project, records, asleep, now, out)
@@ -265,31 +268,120 @@ def _costly(local, now):
         return False
 
 
+# ------------------------------------------------------------------------------------------------- orders of the developer
+
+def _skipped(rec, asleep):
+    carrier = missions.carrier_of(rec) or {}
+    ids = census.session_aliases(carrier['id']) if carrier.get('kind') == 'session' else []
+    return _is_asleep(asleep, rec.get('scope'), ids)
+
+
+def _open_orders(records, asleep):
+    """The missions that come from an order of the developer and are not over."""
+    return [rec for rec in records
+            if (rec.get('source') or {}).get('kind') == 'order' and rec.get('state') in (missions.OPEN, missions.PARKED)
+            and not _skipped(rec, asleep)]
+
+
+def _park(rec):
+    """What `mission park` wrote, only to be quoted: whether a pause still holds is said by `mission_progress.park_due`."""
+    return rec.get('park') if isinstance(rec.get('park'), dict) else {}
+
+
+def _hour(moment):
+    at = util.parse_ts(moment) if isinstance(moment, str) else moment
+    return time.strftime('%H:%M', time.localtime(at)) if at else 'una hora que no se lee'
+
+
+def _last_move(rec, checkout):
+    """(when something of it last moved on disk, (sha, moment) of the last commit of its branch or None)."""
+    progress, commit = rec.get('progress') or {}, None
+    for name in (rec.get('branch') and f'refs/heads/{rec["branch"]}', progress.get('tip')):
+        found = name and projects.git(['log', '-1', '--format=%h %ct', name, '--'], rec.get('repo') or checkout)
+        if found:
+            sha, at = found.split()
+            commit = sha, int(at)
+            break
+    moments = util.parse_ts(progress.get('at')), util.parse_ts(rec.get('opened')), commit and commit[1]
+    return max(filter(None, moments), default=None), commit
+
+
+def _of_order(rec, checkout, now, said):
+    mission_id, out = rec['id'], []
+    if rec['state'] == missions.PARKED:
+        park, why = _park(rec), mission_progress.park_due(rec, now)
+        if why:
+            return [Finding('ORDER', f'{mission_id} aside', (why,),
+                            f'ORDER {mission_id} set aside: {why} («{park.get("why")}»)')]
+        if not park.get('until'):
+            return out          # his words, or a question that still waits for him, hold it
+    if mission_id in said:
+        return out              # it is due to be closed
+    moved, commit = _last_move(rec, checkout)
+    if moved and now - moved >= settings.order_idle_min(checkout) * 60:
+        what = f'último commit {commit[0]} a las {_hour(commit[1])}' if commit else \
+            f'sin avance en disco desde las {_hour(moved)}'
+        out.append(Finding('ORDER', f'{mission_id} idle', (commit[0] if commit else None,),
+                           f'ORDER {mission_id} idle {mission_clock._span(now - moved)}: {what}'))
+    return out
+
+
+def _orders(checkout, records, asleep, now, found):
+    """An order of the developer that is not done, open or set aside: why it was set aside when that has to be told, and
+    how long it has not moved, whatever state was typed (H46)."""
+    done = {one.subject for one in found if one.kind == 'MISSION' and one.facts[:1] == ('done',)}
+    out = []
+    for rec in _open_orders(records, asleep):
+        try:
+            out += _of_order(rec, checkout, now, done)
+        except Exception:       # pylint: disable=broad-except  # one record never silences the rest
+            _log(rec.get('id'))
+    return out
+
+
+def _aside_lines(key, checkout, now=None):
+    """What the next message to him has to name: his orders set aside by somebody else's decision (H46)."""
+    now = time.time() if now is None else now
+    lines = []
+    for rec in _open_orders(missions.all(key), _asleep_entries(checkout)):
+        if rec['state'] != missions.PARKED:
+            continue
+        park, why = _park(rec), mission_progress.park_due(rec, now)
+        if why:
+            lines.append(f'«{rec["goal"]}»: {park.get("why")} (sin retomar: {why})')
+        elif park.get('until'):
+            lines.append(f'«{rec["goal"]}»: {park.get("why")} (se retoma a las {_hour(park["until"])})')
+    return lines
+
+
 # ------------------------------------------------------------------------------------------- what belongs to no mission
 
 def _clocks(key, project, records, asleep, now, said):
     """The clock of each open mission, the queues and the pace of the usage windows (H45)."""
-    def skipped(rec):
-        carrier = missions.carrier_of(rec) or {}
-        ids = census.session_aliases(carrier['id']) if carrier.get('kind') == 'session' else []
-        return _is_asleep(asleep, rec.get('scope'), ids)
     # the missions that already have a step of the ladder: their clock names that step and no other
     ladder = {one.subject: one.text.split()[2] for one in said if one.kind == 'MISSION' and ' ' not in one.subject}
     return [Finding('CLOCK', *one)
-            for one in mission_clock.findings(key, project['checkout'], records, skipped, ladder, now)]
+            for one in mission_clock.findings(key, project['checkout'], records, lambda rec: _skipped(rec, asleep),
+                                              ladder, now)]
 
 
 def with_minutes(owner, reason):
-    """The reason of the report block with the minutes of each mission, so that the report carries them."""
+    """The reason of the report block with what the report has to carry: the minutes of each mission and the orders of
+    the developer that were set aside."""
     if not reason or owner.get('subproject') or not settings.hierarchy_on(owner.get('checkout')):
         return reason
-    try:
-        lines = mission_clock.report_lines(owner.get('key'))
-    except Exception:           # pylint: disable=broad-except
-        _log('the minutes of the report')
-        return reason
-    return f'{reason}\nEl parte lleva, por pedido, los minutos reales y los perdidos con su causa:\n' + '\n'.join(
-        f'- {line}' for line in lines) if lines else reason
+    key, checkout = owner.get('key'), owner.get('checkout')
+    for title, read in (('El parte lleva, por pedido, los minutos reales y los perdidos con su causa',
+                         lambda: mission_clock.report_lines(key)),
+                        ('Apartado de lo que pediste, que el parte nombra', lambda: _aside_lines(key, checkout))):
+        try:
+            lines = read()
+        except Exception:       # pylint: disable=broad-except
+            _log(title)
+            continue
+        if lines:
+            reason += f'\n{title}:\n' + '\n'.join(f'- {line}' for line in lines)
+    return reason
 
 
 def _nomission(what, subject, facts=()):
@@ -489,7 +581,7 @@ def _of_mission_text(key, finding):
 
 
 def _undone(key, finding):
-    if finding.kind == 'CLOCK':
+    if finding.kind in ('CLOCK', 'ORDER'):
         first, *words = finding.subject.split()
         if first in UNDONE:
             return UNDONE[first]
@@ -545,7 +637,7 @@ def stop_block(owner, local, now=None):
                          f'{"; ".join(_undone(key, one) for one in lasting)}.')
     lines = []
     for one in pending:
-        goal = f' «{_of_mission_text(key, one)[1]}»' if one.kind == 'MISSION' else ''
+        goal = f' «{_of_mission_text(key, one)[1]}»' if one.kind in ('MISSION', 'ORDER') else ''
         lines.append(f'- {one.text}{goal}')
     lines += filter(None, [left_out(key)])
     settle(key, once, now)

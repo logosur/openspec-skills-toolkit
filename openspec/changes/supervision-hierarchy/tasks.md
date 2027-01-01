@@ -34,7 +34,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [x] 2.2 `mission_progress.py`: fingerprint, recorded waits with an end, parts of the finish not proved, in the repository the record names (H6, H13)
 - [x] 2.3 `mission_cmd.py`: `open`, `list`, `show`, `step`, `wait`, `done --remaining`, `close`, `reopen`, `park`, `audit`, over its own parser until 7.1 joins it; `--worktree`, `--branch` and `--brief`; a rest left to the root names an open mission, and a day put off twice says what was answered (H4, H8, H13, H14, H22)
 - [x] 2.4 `mission park` and `close` of an order of his: his words as typed, a queued hard limit, or an hour; `mission_progress.park_due` (H46)
-- [ ] 2.5 The watcher tells `park_due` and `ORDER <id> idle` after `order_idle_min`, and the next message to him names what was set aside (H46)
+- [x] 2.5 The watcher tells `park_due` and `ORDER <id> idle` after `order_idle_min`, and the next message to him names what was set aside (H46)
 
 ## 3. The root does not execute — today
 - [x] 3.1 `shell_writes`: says «could not read» instead of dropping the command, and reads the commands of a shell script; its present tests unchanged (H37, H43)

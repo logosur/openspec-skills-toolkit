@@ -113,6 +113,7 @@ KEYS = {
         'progress_min': (dict, GRANT, 'minutes a mission may go without progress: {"feature": 60, "support": 30}'),
         'order_max_min': (int, GRANT, 'the longest an order of the root may give a mission, in minutes'),
         'round_min': (int, GRANT, 'the minutes of one round of the root'),
+        'order_idle_min': (int, GRANT, 'the minutes an order of the developer may go without moving on disk'),
         'wait_share_max_pct': (int, GRANT, 'the percent of its time an open mission may spend not working'),
     },
     'test-account': {

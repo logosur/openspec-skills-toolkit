@@ -25,8 +25,11 @@ class StopBase(FindingsBase):
         self.notify = notice.start()
         self.addCleanup(notice.stop)
         # the work session of the base project is carried by a parked mission, so nobody has to speak about it
-        spoken = self.carried('session', 'local_a', host=None, worktree=False)
-        self.change(spoken, state='parked')
+        self.parked_work(self.carried('session', 'local_a', host=None, worktree=False))
+
+    def parked_work(self, rec):
+        """Set aside work that nobody asked for in words: an order set aside would be a finding (H46)."""
+        self.change(rec, state='parked', source={'kind': 'backlog', 'ref': 'r'})
 
     def stamp(self, seconds):
         return iso(self.now + seconds)
@@ -48,7 +51,7 @@ class StopBase(FindingsBase):
     def due(self):
         """A mission due to be ordered, already printed; nothing else is pending."""
         rec = self.idle(self.worker())
-        self.mission(slug='old', worktree=False, kind='support', state='parked')
+        self.parked_work(self.mission(slug='old', worktree=False, kind='support'))
         self.assertIn(f'MISSION {rec["id"]} due:order', self.print_to_root())
         return rec
 
