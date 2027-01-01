@@ -218,6 +218,7 @@ def build_parser():
     p.add_argument('--registry-max', type=int, default=20000, help='bytes; --owner adds a REGISTRY_BIG line above it')
     p.add_argument('--beat-every', type=float, default=60, help=argparse.SUPPRESS)
     p = add('watchdog', watchdog.cmd_watchdog_with_nudge, directory=False)
+    p.set_defaults(recovery=recover_run)
     p.add_argument('--notify', action='store_true')
     p.add_argument('--nudge', action='store_true', help='also wake stopped sessions (question unanswered, usage limit renewed)')
     p.add_argument('--dead-after', type=float, default=600)
@@ -271,6 +272,7 @@ def build_parser():
     p.add_argument('--rearm', metavar='PROJECT', help='open the budget of the day again; with --order')
     p.add_argument('--order', metavar='WORDS', help='the words the developer has just written')
     p = add('revive', revival.cmd_revive, json_out=True, directory=False)
+    p.set_defaults(recovery=recover_run)
     p.add_argument('--plan', action='store_true',
                    help='(default) list the supervisors, and the sessions an API error cut, to wake now')
     p.add_argument('--sent', metavar='LOCAL_ID', help='record the delivery of a revive message')

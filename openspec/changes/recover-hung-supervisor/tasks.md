@@ -39,8 +39,8 @@ unless the event carries something attached.
 - [x] 2.3 `recovery/record.py`
 - [x] 2.4 `recovery/texts.py`: message and notices
 - [x] 2.5 `recovery/run.py` and `supervisor-lock recover` (`--begin`, `--answer`, `--prove`, `--show`, `--list`, `--keep`, `--ack`, `--rearm`)
-- [ ] 3.1 `revival.py`: the field `recover` and the kind of the plan; no other reason while an attempt is open (R3, R8)
-- [ ] 3.2 `watchdog.py`: the verdict from the timer, the notice at minute 45, their repetition, and the text of the notice of today (R5)
+- [x] 3.1 `revival.py`: the field `recover` and the kind of the plan; no other reason while an attempt is open (R3, R8)
+- [x] 3.2 `watchdog.py`: the verdict from the timer, the notice at minute 45, their repetition, and the text of the notice of today (R5)
 - [ ] 3.3 `human_turns.py`: the interruption of an attempt (R7)
 - [ ] 3.4 `lock.py`: `former` (P1); `recovery/post.py` and its call in `supervised-skills-gate`, the stop of the task included, its runs known by
   the tag and by the record, not by the folder; `stop_session` in the matcher

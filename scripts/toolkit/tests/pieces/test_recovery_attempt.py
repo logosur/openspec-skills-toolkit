@@ -57,6 +57,12 @@ class Machine:
     def saved(self, session, row):
         return self.supervisors[session]['saved']
 
+    def not_proven(self, project):
+        return None
+
+    def ordered(self, session, project):
+        return self.supervisors.get(session, {}).get('ordered')     # apart from what holds a message
+
     def holds(self, session):
         found = {'ordered': None, 'gate': 'go', 'cold': False, 'usage': True, 'service': True, 'memory': True,
                  'account_switch': False}
@@ -92,6 +98,9 @@ class AttemptBase(unittest.TestCase):
         self.record = module('recovery.record')
         self.machine = Machine()
         self.machine.add('local_a')
+        switched = mock.patch.object(module('recovery.run'), 'config', return_value={'mode': 'on'})
+        switched.start()
+        self.addCleanup(switched.stop)
 
     @property
     def run_(self):

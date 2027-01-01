@@ -122,9 +122,15 @@ class TimerTest(RunBase):
 
     def test_not_said_twice_when_the_inventory_told_it(self):
         self.machine.listed = [dict(self.machine.row('local_a'), last_step={'at': int(NOW - 46 * MIN)},
-                                    told=['quiet'])]
+                                    told=[{'party': 'owner', 'at': int(NOW)}])]   # as `inventory --hung --json` gives it
         self.run_.for_timer(self.machine)
         self.assertEqual(self.machine.notices, [])
+
+    def test_a_row_only_its_supervisor_was_told_of_still_reaches_him(self):
+        self.machine.listed = [dict(self.machine.row('local_a'), last_step={'at': int(NOW - 46 * MIN)},
+                                    told=[{'party': 'supervisor', 'at': int(NOW)}])]
+        self.run_.for_timer(self.machine)
+        self.assertEqual(len(self.machine.notices), 1)
 
     def test_a_notice_is_repeated_until_proven_or_acknowledged(self):
         self.machine.supervisors['local_a']['facts'] = {'person': 'dialog'}

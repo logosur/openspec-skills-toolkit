@@ -1,11 +1,12 @@
 """The recovery as the command `recover`, the waking task and the timer use it (design D5 to D7, D10). `rules` decides,
 `facts` reads, `record` keeps and `texts` writes; here they are put in order."""
+import glob
 import hashlib
 import os
 import time
 
 from . import facts, record, rules, texts
-from .. import human_turns, settings, transcripts, util
+from .. import human_turns, lock, revival, settings, transcripts, util
 
 SLEEP_S = 5
 REPEAT_MIN = 240
@@ -129,6 +130,11 @@ def _ended(attempt, state):
     return None if state['in_turn'] is None else not state['in_turn']
 
 
+def _not_to_be_stopped(machine, attempt):
+    return machine.ordered(attempt['session'], attempt['project']) \
+        or ('switched off' if acting(machine, attempt['project'])[1] else None)
+
+
 def begin(machine, rid):
     """Step 2 and 3: save what would be lost, read again what was seen and only then order the stop."""
     lim = _limits()
@@ -140,6 +146,10 @@ def begin(machine, rid):
             if machine.now() - attempt['at'] > lim['step_max_min'] * 60:
                 _end(machine, data, attempt, 'lapsed')
                 return _none('lapsed')
+            why = _not_to_be_stopped(machine, attempt)       # an order or the switch given after the plan
+            if why:
+                _end(machine, data, attempt, 'lapsed')
+                return _none(why)
             if record.in_course(data, but=rid):
                 return _none('another-first')
             attempt.update(step='saved', step_at=machine.now())
@@ -197,7 +207,22 @@ def _owe(machine, data, attempt, lim):
     attempt.pop('held_since', None)
     attempt.setdefault('message', texts.message(attempt, now, settings.REVIVE_MARKER))
     attempt['digest'] = hashlib.sha256(attempt['message'].strip().encode('utf-8')).hexdigest()
+    _plan_send(session, attempt['message'])
     return {'do': 'send', 'session': session, 'text': attempt['message']}
+
+
+def _plan_send(session, text):
+    """The text goes into the plan of `revive`, under the key of its lock: the gate of messages lets through only
+    that, once for each time it is written."""
+    keys = (os.path.basename(path)[:-5] for path in glob.glob(os.path.join(util.home(), 'locks', '*.json')))
+    key = next((one for one in keys if (lock.Store().read(one) or {}).get('session_id') == session), None)
+    if not key:
+        return
+    with revival.revive_locked():
+        data = revival.revive_load()
+        data[key] = {'session': session, 'kind': 'recover', 'attempts': 1, 'planned_at': time.time(),
+                     'message_sha': revival.message_sha(text)}
+        revival.revive_save(data)
 
 
 def answer(machine, rid, text):
@@ -357,7 +382,8 @@ def _late(machine, data, rows, lim, now):
     for row in rows:
         last, session = (row.get('last_step') or {}).get('at'), row.get('app_session')
         if row.get('reason') == 'quiet' and last is not None and session:
-            seen[session] = (last, row.get('project'), 'quiet' in (row.get('told') or ()))
+            seen[session] = (last, row.get('project'),
+                             any((one or {}).get('party') == 'owner' for one in row.get('told') or ()))
     for attempt in data['attempts'].values():
         open_one = attempt['step'] != 'ended' or attempt.get('outcome') not in ('recovered', 'went-on', 'lapsed')
         if open_one and attempt.get('last_step') and now - attempt['at'] < rules.DAY_S:
@@ -365,7 +391,8 @@ def _late(machine, data, rows, lim, now):
             seen[attempt['session']] = (attempt['last_step'], attempt['project'], told)
     said = data.setdefault('late', {})
     for session, (last, project, told) in seen.items():
-        if said.get(session) != last and rules.tell_due(last, now, lim, None, told):
+        if said.get(session) != last and rules.tell_due(last, now, lim, None, told) \
+                and not machine.ordered(session, project):
             said[session] = last
             _tell(machine, data, project, 'late', {'minutes': int((now - last) // 60)})
 
@@ -390,6 +417,44 @@ def for_timer(machine):
                     machine.notify(*texts.notice(kept['what'], project, kept['detail']))
     except record.Unwritable:
         pass
+
+
+# ------------------------------------------------------------------------------------------- what `revive` and the
+# watchdog call: the command gives them this module (`args.recovery`), so neither of them imports it
+
+def busy():
+    """The sessions with an open attempt: its message is the only one they get (R3). A planned one that was never begun
+    stops counting when it lapses."""
+    lim, now = _limits(), time.time()
+    return {one['session'] for one in (record.load() or {}).get('attempts', {}).values()
+            if one['step'] != 'ended' and (one['step'] != 'planned' or now - one['at'] < lim['step_max_min'] * 60)}
+
+
+def task_field(lines):
+    """`for_task`, for the waking task: a failure here is said in `lines` and never stops the rest of its pass."""
+    try:
+        return for_task(facts.Machine())
+    except Exception as err:
+        lines.append(f'RECOVERY-FAILED {type(err).__name__}: {str(err)[:200]}')
+        return []
+
+
+def timer_pass():
+    """The timer of the machine: one remembered pass of the inventory, where it has one, and then `for_timer`. Returns the
+    lines of what failed; it never raises."""
+    said = []
+    try:
+        from ..inventory import run as inventory
+        one_pass = getattr(inventory, 'one_pass', None)
+        if one_pass:
+            one_pass(maker='timer')                  # does nothing while `inventory.mode` is off
+    except Exception as err:
+        said.append(f'INVENTORY-FAILED {type(err).__name__}: {str(err)[:200]}')
+    try:
+        for_timer(facts.Machine())
+    except Exception as err:
+        said.append(f'RECOVERY-FAILED {type(err).__name__}: {str(err)[:200]}')
+    return said
 
 
 # ------------------------------------------------------------------------------------------------------------ command

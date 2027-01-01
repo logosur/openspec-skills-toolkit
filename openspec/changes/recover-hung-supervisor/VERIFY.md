@@ -66,6 +66,19 @@ Prepared by somebody who did not write the code. What is accepted is what was ob
 | P-07 | An agreed restart, nobody signs in | a relief works within 40 minutes; after signing in, the post goes back | pending |
 | P-08 | Throwaway session, held and cold; each way of opening a turn of D22, one by one, a wake of plain words and one of a `/command` included, with the second part of the hook and without it, for each version of the CLI that runs, **before any stop** | by its transcript, no answer of the model except after what the owner types and after a granted wake; the line that decided, for each. A program from the CLI, each way of T 0.5. Lines 2 to 6 over the automatic turns of 30 days that can reach an open session: none taken for typed. What fails or is not tried: no stop where the table of D22 says | pending |
 
+## Turning it on
+
+Installed is not on. The piece ships doing nothing to any session, and it must not be reported as working until the last
+row of this table has been seen. Both keys are in `supervision.json`.
+
+| Order | Key | What is then seen on the machine | What still does not happen |
+|---|---|---|---|
+| 0 | as shipped: `inventory.mode` `off`, `recovery.mode` `look` | `supervisor-lock inventory --hung` answers when somebody runs it; the waking task writes what it would do (`supervisor-lock recover --list`, lines `looked at`) | no `UNACCOUNTED`, no attempt |
+| 1 | `inventory.mode` `shadow`, then `on` | in `shadow`, `inventory --would`; in `on`, the inventory's desktop notice and `UNACCOUNTED` in the watcher of a supervisor | no attempt: `recover --list` says `the mode is look` |
+| 2 | `recovery.mode` `on`, or `look` with the project in `recovery.on` | attempts, only when `recover --probe` has passed on this machine and the waking task's text handles the `recover` field (tasks 3.4b, 3.4c, 3.6): `recover --list` shows their steps, `revive` prints `RECOVER` lines | until those three tasks are done, `recover --list` keeps saying why nothing is done |
+
+`off` in `recovery.mode` stops new attempts at any time; a message already owed still goes.
+
 ## Not verifiable here
 
 - What makes the application freeze: it was seen once, without a cause (A6).
