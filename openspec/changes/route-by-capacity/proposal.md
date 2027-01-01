@@ -21,6 +21,9 @@ holds a slot, also one that uses almost no CPU.
 | The cloud would queue it and there is no room here | QUEUED | QUEUED, and every minute it is looked at again |
 | The cloud cannot launch a runner | LAUNCH_FAILED | it runs here if there is room |
 | CPU above its limit for 20 minutes, one light job in a slot | nobody starts | one job starts |
+| The runner of the project is busy | the run waits for it | another runner takes it, up to `runners_max` |
+| A run cut by the limit returns to the queue, and newer code already asked for the same suite | it goes first | it is superseded |
+| A job in a slot uses almost no CPU | it takes the whole place | it leaves its place, up to `quiet_extra_slots` |
 
 ## What Changes
 
@@ -36,6 +39,13 @@ holds a slot, also one that uses almost no CPU.
   `heavy-job` more than one job at once, and `off` on a smaller machine.
 - **The CPU escape of `heavy-job` counts what the jobs really use**, not that they exist, and is only for who waits in the
   queue.
+- **Several runners per project**, as many as there are runs, up to `runners_max` (3). Replaying the 463 cloud runs of three days
+  with the rest unchanged, the mean wait goes from 12.7 minutes with one runner to 2.0 with two and 0.7 with three. Sending the
+  short ones first gives 9.4 with one runner and nothing more with three, so the order stays as it is.
+- **The queue forgets what nobody needs**: a run that returns to the queue gives way to a newer one of its suite and branch, and one
+  whose branch moved on while nobody waits for it expires as `outdated`.
+- **A job that hardly uses the processor does not take a place from the others.** Measured: two of three slots held for an hour by
+  jobs that used 27 % and 0 % of one thread, with four waiting.
 - `wait` no longer exits 0 for a state it does not know.
 - `check` names the suites without `here`; `status` compares the wait in both places.
 
@@ -44,8 +54,8 @@ holds a slot, also one that uses almost no CPU.
 Included: `cloud-tests`, the CPU escape of `heavy-job`, their config pieces, the rule, the supervision skill's texts, the
 behaviour contracts and their tests.
 
-Excluded: app builds, emulators, renders and load tests (never here); several cloud runs at once per project; running a suite in
-a copy of the checkout; trying this machine before a free cloud; adding `here` to the recipe of other projects (each one
+Excluded: app builds, emulators, renders and load tests (never here); sending short runs first; running a suite in a copy of the
+checkout; trying this machine before a free cloud; adding `here` to the recipe of other projects (each one
 decides it in its own repository). This repository adds it to its own, as the first user.
 
 ## Impact

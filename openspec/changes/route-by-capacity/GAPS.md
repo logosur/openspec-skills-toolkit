@@ -71,4 +71,15 @@ All 22 were accepted. «Changed» means that the solution differs from the propo
 | G-21 | D6, LR5 |
 | G-22 | D3, LR8 |
 
+Second pass, on LR19 to LR22:
+
+| ID | Gap | Resolved in |
+|----|-----|-------------|
+| G-23 | Two runners push to the results branch at the same time | the brief already retries after a rebase (D12); seen with four at once |
+| G-24 | A launch that fails would expire a run that another runner can take | LR19, «Another one cannot be launched» |
+| G-25 | `sweep` would archive a runner that is free but useful, or keep three idle ones for ever | LR19, «Nobody needs the second one any more» |
+| G-26 | A session that waits would lose its run as `outdated` | LR20, «Somebody waits for it»; entries without the mark are not judged |
+| G-27 | Slots above the count would be invisible to `status` and to the guards | D14: real slots for every reader |
+| G-28 | A container job looks quiet because its work hangs from another process | LR21, «A job in a container» |
+
 Gaps pending (mejora + apply): 0

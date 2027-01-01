@@ -238,3 +238,59 @@ slots) SHALL stay.
 - **GIVEN** a request made with a directory of its own in `PATH`
 - **WHEN** the pump, started with another `PATH`, launches the suite
 - **THEN** the suite finds the tools of that directory
+
+### Requirement: LR19 — A busy runner does not hold back the next run
+The system SHALL keep in the cloud as many runs of a project at once as `runners_max` of the `cloud-tests` piece says (3 by default, 1 or
+more). A queued run SHALL go to a runner of the project that is usable and has no run, the last used first; when there is none and
+fewer than `runners_max` have a run, a new runner SHALL be launched. Each run SHALL keep its own deadline and its own result.
+
+#### Scenario: Two requests at once
+- **GIVEN** a project with a run in the cloud and `runners_max` 3
+- **WHEN** other code is asked for
+- **THEN** it answers SENT, on another runner, and the first run is not touched
+
+#### Scenario: A free runner is used again
+- **GIVEN** two runners, one of them without a run
+- **WHEN** a request arrives
+- **THEN** it goes to the free one and nothing is launched
+
+#### Scenario: All of them busy
+- **GIVEN** `runners_max` runs in the cloud
+- **WHEN** a request arrives
+- **THEN** it starts here if it can (LR2), or answers QUEUED
+
+#### Scenario: One of them goes silent
+- **GIVEN** two runners, and the run of one past its deadline
+- **WHEN** the queue is settled
+- **THEN** only that runner is given up, and the run of the other goes on
+
+#### Scenario: Another one cannot be launched
+- **GIVEN** a runner with a run, and a launch of a second one that fails
+- **WHEN** a request arrives
+- **THEN** the run waits in the queue (or starts here), it does not fail, and it goes to the first runner when that one is free
+
+#### Scenario: Nobody needs the second one any more
+- **GIVEN** two runners without runs, both quiet for longer than the grace of `sweep`
+- **WHEN** `sweep` runs
+- **THEN** the last used one stays and the other is archived
+
+### Requirement: LR20 — The queue forgets what nobody needs
+A run that returns from the cloud to the queue SHALL be superseded when a newer request of the same suite, branch and kind exists. A
+run that returned, or that has waited longer than `outdated_after_min` (30), SHALL expire with the reason `outdated`, before it is sent, when its branch
+in the remote is gone or points to other code and no `wait` is waiting for it. Without an answer from the remote, or for a run whose
+waits cannot be known, it SHALL stay.
+
+#### Scenario: Cut by the limit, with newer code already asked for
+- **GIVEN** a run cut by the limit of the account, and a later request of its suite and branch
+- **WHEN** it goes back to the queue
+- **THEN** it is SUPERSEDED by the later one, and `wait` follows it
+
+#### Scenario: The branch moved on and nobody waits
+- **GIVEN** a run that returned to the queue, its branch two commits ahead, and no `wait` on it
+- **WHEN** its turn comes
+- **THEN** it expires as `outdated` and the next one is sent
+
+#### Scenario: Somebody waits for it
+- **GIVEN** the same run with a `wait` on it
+- **WHEN** its turn comes
+- **THEN** it is sent

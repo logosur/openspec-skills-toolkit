@@ -344,7 +344,8 @@ class Launch:
             return self.cloud_run(declared)
         if declared and 'cloud_suite' in declared:
             raise Refused(f'El proyecto pide para {self.workflow} la suite `{declared["cloud_suite"]}` en la nube: '
-                          f'`cloud-tests request --suite {declared["cloud_suite"]}`, espera su resultado y repite con --cloud-run <run>.')
+                          f'`cloud-tests request --suite {declared["cloud_suite"]} --cloud`, espera su resultado y repite con '
+                          f'--cloud-run <run>.')
         if declared:
             if command and command != declared['command']:
                 raise Refused(f'El proyecto ya declara la comprobación de {self.workflow}: `{declared["command"]}`. Repite sin --check.')
@@ -391,8 +392,8 @@ class Launch:
             cloud = cloud_tests()
             suite = next((name for name, spec in suites.items() if cloud.same_suite(command, cloud.local_match(spec))), None)
             if suite and run([f'{SCRIPTS}/cloud-tests', '--repo', self.top, 'check']).returncode == 0:
-                raise Refused(f'`{command}` es la suite `{suite}`, declarada para la nube: `cloud-tests request --suite {suite}`, espera '
-                              f'su resultado y repite con --cloud-run <run>.')
+                raise Refused(f'`{command}` es la suite `{suite}`, declarada para la nube: `cloud-tests request --suite {suite} '
+                              f'--cloud`, espera su resultado y repite con --cloud-run <run>.')
         argv = ['timeout', str(int(self.settings['check_timeout_min'] * 60)), 'bash', '-eo', 'pipefail', '-c', command]
         heavy = classifier.classify_outside_semaphore(command, self.top)
         if heavy:

@@ -29,9 +29,20 @@
 - [x] 6.2 Behaviour contracts of `cloud-tests` and `heavy-job`, and the CLI contract
 - [x] 6.3 Validator, privacy check and contract check
 
+## 8. More room in the cloud
+- [ ] 8.1 `runners_max`, the list of runners, `dispatch`, `settle` and the failed launch (LR19)
+- [ ] 8.2 `status`, `runner`, `sweep` and the titles with several runners (LR19)
+- [ ] 8.3 A run that returns gives way; `outdated`, with the lock of `wait` (LR20)
+
+## 9. Quiet jobs
+- [ ] 9.1 Use per job, budget and extra slots in the admission (LR21, LR23)
+- [ ] 9.2 `status` says what the first one waits for and what each job uses (LR22)
+
 ## 7. Proof and delivery
 - [x] 7.1 End to end with the real scripts: `heavy-job`, pump and `wait` over a throwaway repository
-- [ ] 7.2 Independent review of the code
+- [x] 7.2 Independent review of the code: no blockers, 8 important and 9 minor findings
+- [ ] 7.2b The 17 findings corrected, each reproducible one with its test
+- [ ] 7.2c Independent review of sections 8 and 9
 - [ ] 7.3 Full suite in the cloud
 - [ ] 7.4 Integration and installation, with the private copies of the machine (whoever integrates)
 - [ ] 7.5 `affected.here` in this repository's recipe and one real request on the machine; then the `here` line offered to the

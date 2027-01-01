@@ -161,3 +161,34 @@ the keys `kind`, `weight` and `note`. Each can be added without changing what is
 
 `HERE_START_S` 90, the 25 % and the 10 s of D9, one execution per run, one try per pass, the fixed list of D8, and the last line of
 the output that is not from `make` as the summary. All are constants or settings that can be changed without touching data.
+
+## D12 — Several runners per project (LR19)
+
+`data['runner']` stays what it was: the runner used last. `data['runners']` holds the others that are still usable. A runner is busy while
+a `sent` run carries its session. `dispatch` takes the queue head and looks for a usable runner without a run, the last used first; with
+none, it launches one if fewer than `runners_max` are busy. It sends one run per pass, as before: a launch can take two minutes and the
+ledger is locked meanwhile. A runner that refuses the run or lets a deadline pass is `dead` and leaves the list for `retired`.
+
+A failed launch used to expire the head of the queue, because nothing else could run it. With another runner at work the run stays
+queued: that runner will take it. The launch backoff applies to launches only, never to a runner that exists.
+
+An older copy of the script reads `runner` only: it sees one runner and behaves as before. The results are collected for every `sent`
+run, whoever runs it, and the brief already tells a runner to fetch, rebase and retry when another one pushed first.
+
+Why 3: the replay gives 0.7 minutes of mean wait, and the fourth would save less than that. The usage of the account does not grow
+with the number of runners, since the runs are the same; it is spent sooner.
+
+## D13 — What nobody needs (LR20)
+
+`settle` already supersedes nothing when a run comes back: while it was `sent`, a newer request did not touch it, and it returns with its
+original `created`, so it goes first. It now gives way with the rule of `leave_here`. For the rest, `wait` holds a shared lock on
+`<state>/waits/<run>.lock`; who wants to expire a run asks for the exclusive one. Entries made before this version carry no mark and are
+never judged. The remote is asked once, for the head of the queue, just before sending it.
+
+## D14 — Quiet jobs (LR21, LR22)
+
+The pool gets real slots (`count + quiet_extra_slots` lock files), so every reader that walks the slots sees every job. The count becomes a
+budget: the sum of the weights of the jobs that are not quiet. The use is measured as in D9, per job instead of together, with the same
+rule for what cannot be measured. A quiet job that starts to work is not stopped: nobody else enters until the budget allows it, and the
+memory, I/O and CPU rules bound the rest. A `--no-wait` try has no time to measure: it uses the last measurement that a waiter or `status`
+wrote, if it is less than a minute old, and otherwise nobody is quiet.
