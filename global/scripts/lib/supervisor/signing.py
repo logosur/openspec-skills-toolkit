@@ -14,8 +14,8 @@ from . import util
 
 TICKET_S = 900          # from the hook that sees a command to the command itself
 KEEP = 200
-ID = re.compile(r'\b(?:q[\w-]{6,}|m-[0-9a-f]{8})')
-VERB = re.compile(r'\b(?:ask-queue|mission)\b[\s\'"]+(add|sign|reword)\b')
+ID = re.compile(r'\b(?:q[\w-]{6,}|m-[0-9a-f]{8}|(?<=budget )root\b)')
+VERB = re.compile(r'\b(?:ask-queue|mission)\b[\s\'"]+(add|sign|reword|budget)\b')
 CRITERION = ('a él se le pregunta solo si ni la sesión ni sus subagentes pueden determinar si se puede seguir con seguridad. El miedo '
              'a hacerlo mal no es motivo: si tú puedes decidirlo, decídelo, anótalo y ciérralo')
 
@@ -70,12 +70,12 @@ def askers(session, *texts):
         or [{'session': session, 'agent': f'program {program}' if program else None}]
 
 
-def taken(session, item_id, *said):
-    """The agent of this session that the hook saw signing this item with these words ('' for the session itself), or None:
+def taken(session, item_id, *said, verb='sign'):
+    """The agent of this session that the hook saw signing this item (or running `verb` on it) with these words ('' for the session itself), or None:
     nobody, or several at once. Who only read it, without the words of a signature, left no ticket for one. A ticket is used once,
     also when what it asks for is refused."""
     def take(tickets):
-        mine = [t for t in tickets if t.get('session') == session and 'sign' in t.get('verbs', ()) and item_id in t.get('ids', ())
+        mine = [t for t in tickets if t.get('session') == session and verb in t.get('verbs', ()) and item_id in t.get('ids', ())
                 and all(_words(one) in (t.get('said') or '') for one in said if one)]
         for ticket in mine:
             ticket['ids'] = [one for one in ticket['ids'] if one != item_id]

@@ -13,7 +13,7 @@ import shlex
 import sys
 import time
 
-from . import (asleep, carriers, census, effort, lock as lock_mod, mission_progress, missions, order_rows, projects, providers,
+from . import (asleep, carriers, census, effort, effort_cmd, lock as lock_mod, mission_progress, missions, order_rows, projects, providers,
                settings, signing, util, work_role, work_steps)
 
 FEATURE_FINISH = ('steps', 'tasks', 'integration', 'deployment', 'proofs')
@@ -302,6 +302,7 @@ def cmd_show(args):
         left = mission_progress.missing(rec)
         print('missing: ' + ('; '.join(left) if left else 'nothing'))
         print('waiting: ' + ('yes' if mission_progress.waiting(rec) else 'no'))
+        print(effort.line(effort.budget_now(key, rec, effort.load(key), time.time())))     # the one that holds
     return 0
 
 
@@ -744,6 +745,9 @@ def cmd_done(args):
     left = mission_progress.missing(proved)
     if _unproved(dict(proved, remaining=rest), left):
         _fail(missions.EXIT_UNPROVED, '\n'.join([f'NOT DONE {rec["id"]}, not proved on disk:', *(f' - {one}' for one in left)]))
+    row = effort.ended(key, rec)
+    if row:
+        extra['budget'] = row
 
     def change(one):
         one.update(state=missions.DONE, remaining=rest, wait=None, order=dict(NO_ORDER), **extra)
@@ -814,7 +818,11 @@ def cmd_close(args):
         _fail(missions.EXIT_USAGE, 'it is an order of his and it is not done: closing it takes --his-words "<what he wrote>" '
                                    'or --limit ask:<id>. To pause it: `mission park` with --until')
 
+    row = effort.ended(key, rec)
+
     def change(one):
+        if row:
+            one['budget'] = row
         one.update(state=missions.CLOSED, wait=None, order=dict(NO_ORDER))
         _note({'what': 'why closed', 'why': why, 'unproved': left, **(held or {})} if left else
               {'what': 'closed with its finish proved'}, one)
@@ -1048,6 +1056,7 @@ def register(sub):
         one.add_argument('--paths', nargs='+', metavar='PATH', help='the files and folders it will change')
         one.add_argument('--brief', metavar='FILE', help='the brief of its carrier; a copy is kept with the record')
 
+    effort_cmd.register(add)
     p = add('open', cmd_open, mission=False, text='record a piece of work')
     p.add_argument('--goal', required=True, help='what has to be achieved, in one line')
     p.add_argument('--source', required=True, metavar='KIND:REF', help=f'{"|".join(missions.SOURCE_KINDS)}:<reference>')

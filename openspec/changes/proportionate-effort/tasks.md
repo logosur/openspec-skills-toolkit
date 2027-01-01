@@ -12,7 +12,7 @@ One implementer, in this order, one commit for each task. Each check is `python3
   the hold of the turn (R2, R4, R5, R6). Check: `test_effort_findings test_hierarchy_stop test_hierarchy_clock`
 - [x] 5. Checks and helpers in `reviews.due_now`: usual length over the level, serial files, twice the budget goes up (R2, R3, R6).
   Check: `test_effort_tasks test_supervisor_reviews`
-- [ ] 6. `mission budget`: the four exits, the questions, the datum, who may decide, lowering by the carrier; the row of R8 at the end
+- [x] 6. `mission budget`: the four exits, the questions, the datum, who may decide, lowering by the carrier; the row of R8 at the end
   and the spent in the report (R3, R4, R5, R6, R8). Check: `test_effort_exits test_mission_record`
 - [ ] 7. Text of the skill (design, D6). Check: `supervisor-lock skill-lint`, and
   `test_supervision_hierarchy_texts`

@@ -229,6 +229,27 @@ def root_spent(local, state, now):
 
 # ------------------------------------------------------------------------------------------------------------- findings
 
+def settle(key, mission_id):
+    """An exit was recorded: what the last look said of the mission holds nothing any more."""
+    state = load(key)
+    state.get('proved', {}).pop(mission_id, None)
+    state['found'] = [one for one in state.get('found') or () if one[0].split()[0] != mission_id]
+    state['looked'] = 0
+    save(key, state)
+
+
+def ended(key, rec, now=None):
+    """The budget of a mission that ends, with what was spent of it: what the next of its class learns from. None, and the
+    end goes on, when it cannot be measured."""
+    now = time.time() if now is None else now
+    try:
+        got = spent(key, rec, load(key), now)
+    except Exception:           # pylint: disable=broad-except
+        _log(rec.get('id'))
+        return None
+    return dict(got['budget'], spent={'minutes': got['minutes'], 'tokens': got['tokens'], 'at': _stamp(now)})
+
+
 def findings(key, owner, records, skip, now, measure=True):
     """[(kind, subject, facts, text)] of what parted from its budget. Measuring is the watcher's, every `LOOK_S`; whoever
     only ends a turn reads what the last look left."""
@@ -249,8 +270,9 @@ def findings(key, owner, records, skip, now, measure=True):
         state.update(found=found, looked=now)
         save(key, state)
     known = {'root', 'watchers'} | {rec['id'] for rec in records if rec.get('state') == missions.OPEN}
+    decided = {f'{rec["id"]} task {task}' for rec in records for task in ((rec.get('budget') or {}).get('tasks') or {})}
     return [('BUDGET', subject, tuple(facts), text) for subject, facts, text in [*(state.get('found') or ()), *_up(key, now)]
-            if subject.split()[0] in known]
+            if subject.split()[0] in known and subject not in decided]
 
 
 def _hour(at):
@@ -315,6 +337,8 @@ def _of_root(owner, records, state, now):
     local = owner.get('session_id')
     tokens, limit = root_spent(local, state, now), int(settings.effort('root_hour_mtok') * MTOK)
     out = _asked('root', [state['paths'][path] for path in session_paths(local) if path in state['paths']])
+    if now < (state.get('root_until') or 0):
+        return out                              # another agent justified this hour
     if tokens <= limit or _acted(records, now - 3600):
         state.pop('root_since', None)
         return out
@@ -457,9 +481,10 @@ def of_tasks(session, cwd, tasks, now, renew):
             spent_ = f'{int(age // 60)} of {int(limit // 60)} min of a check'
             over = age > allowed
             twice = over and age >= 2 * limit
-        if over:
+        decided = tid in ((rec.get('budget') or {}).get('tasks') or {})
+        if over and not decided:
             said['over'] = f'{spent_}: decide with `mission budget {mid} --task {tid}`'
-        if twice:
+        if twice and not decided:
             up.append([f'{mid} task {tid}', [tid, HOLDS], f'BUDGET {mid} task {tid} «{util.clip(task["title"], 60)}»: '
                        f'{spent_}, twice its budget with no decision of its carrier'])
         for what, text in said.items():

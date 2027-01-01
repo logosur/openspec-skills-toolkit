@@ -220,6 +220,11 @@ def report_lines(key, now=None):
             if spans:
                 listed = ', '.join(f'{cause} {int(s // 60)}' for cause, s in sorted(spans.items(), key=lambda p: -p[1]))
                 parts.append(f'{int(sum(spans.values()) // 60)} {word} ({listed})')
+        budget = rec.get('budget')
+        if budget:
+            from . import effort        # it reads the clock of this module
+            used = budget.get('spent') or effort.spent(key, rec, effort.load(key), now)
+            parts.append(f'budget: {used["minutes"]} of {budget["minutes"]} min')
         lines.append(f'«{rec.get("goal")}» ({rec["id"]}): {", ".join(parts)}')
     return lines
 
