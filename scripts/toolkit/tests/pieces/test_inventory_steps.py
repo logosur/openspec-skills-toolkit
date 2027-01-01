@@ -6,6 +6,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
 
@@ -180,6 +181,14 @@ class StepsTest(unittest.TestCase):
         steps._heavy = lambda command: asked.append(command) or real(command)
         turn = self.t.read()
         self.assertEqual((turn.last_product.kind, turn.last_product.at, asked), ('change', self.ago(20), []))
+
+    def test_a_command_that_names_no_runner_is_not_given_to_the_classifier(self):
+        import heavy_job_classifier
+        seen = []
+        with mock.patch.object(heavy_job_classifier, 'classify_command', lambda command: seen.append(command)):
+            self.assertIsNone(steps._heavy('grep -rn thing .  # only reading'))
+            steps._heavy('python3 -m pytest -q  # read by the classifier')
+        self.assertEqual(seen, ['python3 -m pytest -q  # read by the classifier'])
 
     def test_unreadable_is_none_and_not_an_empty_turn(self):
         self.assertIsNone(steps.read(self.t.path + '.missing', self.now))
