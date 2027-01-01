@@ -32,14 +32,17 @@ que el equipo se queda sin memoria.
   (`bash scripts/x.sh`, `python3 -m unittest discover …`).
 - **Una prueba de carga nunca se corre en la máquina de trabajo:** varias copias de una suite a la vez, bucles que
   ocupan la CPU a propósito o cualquier «stress» llenan todos los núcleos aunque ocupen un solo hueco. Van a
-  `cloud-tests` (una suite que el proyecto declara para eso en su receta de la nube), nunca a `heavy-job`. Un trabajo
-  que de verdad usa N núcleos declara `--weight N`.
+  `cloud-tests` (una suite que el proyecto declara para eso en su receta de la nube), nunca a `heavy-job`. Un hueco son
+  8 GiB de memoria y sitio para dos hilos: un trabajo que necesita más declara `--weight N`, y el que tenga que ir solo
+  pide más huecos de los que hay.
 - **Se lanza** con `~/.claude/scripts/heavy-job run --kind <tipo> --label '<qué>' -- <comando>`: espera un hueco en toda
   la máquina (cola por orden de llegada, con adelantos acotados, y memoria libre), lo ocupa y lo suelta al terminar,
   aunque el trabajo muera.
   Emulador que debe seguir encendido: `heavy-job hold --kind emulator --label '<avd>' -- <comando>`.
 - **Dos grupos, cada uno con su cola:** compilar apps y correr tests comparten los huecos de CPU (`default_slots` de
-  `heavy-job`; sin él, según hilos y RAM; un cambio lo ven también los que ya esperan); instalar dependencias,
+  `heavy-job`; sin él, uno por cada 8 GiB de RAM tras apartar 8, y como mucho uno por cada dos hilos; un cambio lo ven
+  también los que ya esperan). Tras arrancar uno, el siguiente espera 45 s solo si no hay memoria para los dos. Quién
+  ocupa el procesador lo dice `heavy-job status`. Instalar dependencias,
   comprobar tipos y lint tienen los suyos
   («resto», 3 por defecto), que no esperan detrás de una suite. Decide el comando, no `--kind`. Un script va al resto
   solo con `--kind install|typecheck|lint|light`, y usarlo para un script que compila o corre tests es esquivar el

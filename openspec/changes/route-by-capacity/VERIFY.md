@@ -41,5 +41,7 @@ the cloud is still to run (7.3). Tests go in
 The tests of LR13, LR17 and LR18 that describe the new behaviour fail with the `heavy-job` of before this change: the escape stays
 shut by a light job, and a try with `--no-wait` starts through the escapes.
 
-Not provable before the installation: a real request on the machine with this repository's recipe (7.5), and that the wait goes
-down in the other projects, which also need `here` in their recipes.
+On the machine, 2027-01-01: a job that waited while LR26 was installed went on with the new program in its place. A request of this repository that would have waited for the
+cloud started here at once (11:20) and was cut by its limit of 30 minutes, with the machine loaded and its ten files one after another; it went back to the cloud by itself
+(7.5, 7.6). LR27 has left no `demoted` line in the history yet: no job of two or more slots has lasted thirty minutes since. The other projects still need
+`here` in their recipes.

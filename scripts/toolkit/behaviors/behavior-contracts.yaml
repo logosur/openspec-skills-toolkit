@@ -139,3 +139,10 @@ behaviors:
   - scripts/toolkit/tests/test_installer_behavior_gate.py::SuiteGate::test_a_suite_test_gone_since_the_last_install_refuses_the_next_one
   - scripts/toolkit/tests/test_installer_behavior_gate.py::SuiteGate::test_a_suite_test_newly_skipped_or_hollowed_refuses_the_next_install
   - scripts/toolkit/tests/test_installer_behavior_gate.py::SuiteGate::test_a_snapshot_from_before_the_ratchet_installs_and_records_the_suite
+- id: BC-RUN-IN-PARTS
+  statement: The contract tests of a change run in parts, one process per test file and a few at a time, and the run is red
+    when one part fails, skips a test or leaves before its tests ended, whatever its exit code.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/test_behavior_check.py::RunAndSelection::test_the_contract_tests_of_several_files_run_in_parts_and_one_bad_part_is_red
+  - scripts/toolkit/tests/test_behavior_check.py::RunAndSelection::test_run_goes_in_parts

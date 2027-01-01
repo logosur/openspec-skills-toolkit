@@ -1141,6 +1141,14 @@ class ModeTest(HereBase):
                 mock.patch.object(mod, 'read_meminfo', return_value={'MemTotal': 15.3 * 1048576}):
             self.assertEqual(mod.auto_slot_count(), 1)
 
+    def test_few_threads_with_memory_for_two(self):
+        mod = self.module()
+        hj = mod.heavy_job_module()
+        self.write_config({})
+        with mock.patch.object(hj.os, 'cpu_count', return_value=4), mock.patch.object(hj, 'read_meminfo', return_value={'MemTotal': 24 * 1048576}), \
+                mock.patch.object(mod, 'heavy_job_module', return_value=hj):
+            self.assertEqual(mod.here_mode(), ('when-queued', ''))
+
     def test_off_starts_nothing(self):
         self.write_config({'here': 'off'})
         self.busy_runner()

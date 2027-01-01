@@ -101,5 +101,20 @@ Third pass, on LR26, found when the change was installed on a machine with a que
 | G-41 | A job that wrote once and hung is never `stalled` for who looks every quarter of an hour | LR29, «Nothing at all» |
 | G-42 | A file of tests that leaves half way with exit code 0 reads as `ok` in its line; one that hangs does not say in which test | D20; the guard was already red |
 | G-43 | A step of the example depends on a process of a test that runs next to it | the example starts its own |
+| G-44 | Somebody who did not write it, running cases: files without a single test ended green in parts, and red in series | the guard; `CS-CHOSEN-FILES-IN-PARTS` |
+
+Seen while this was done and left for another change, one line each:
+
+- `cloud-tests wait` on a run that another one replaced goes on until its limit: it should end at once and name the new one.
+- A request in the queue cannot be withdrawn, and a run already sent cannot be stopped.
+- Nobody counts the tests launched by hand: one session had four test processes alive at once outside the queue.
+- The command of a request is not tried when it is queued: one that cannot start is known after its turn.
+- In parts, each file has a home of its own: a test that looks for a piece installed on the machine is skipped there. The last line counts it.
+- `behavior_check run` in parts has no time limit, as it had none in series; stopped by its number, it leaves the part that was running.
+- A `SkipTest` raised in `setUpClass` is red for the guard. No test does it today.
+- A child of a test past its time that ignores the first signal stays alive.
+- A few tests have limits of 1 to 2.5 s and fail on a busy machine.
+- The jobs that work in a container count with the whole weight, because their threads are not seen from outside.
+- `heavy-job status` takes about five seconds, and says there is no free place while the first one in the queue is being looked at.
 
 Gaps pending (mejora + apply): 0
