@@ -175,7 +175,8 @@ that file the same calls are only counted. Each one with `bash_as root '<command
   changed, `"$L" root-gate --report --dir "$PROJ"` has a line `effect`, and `"$L" watch` of the root prints `ROOT executed …` once.
   With a command that only reads (`sleep 5`, `git fetch`, `gh pr checks 3 --watch`) it accuses nobody, whatever happened meanwhile.
   With the carrier of a mission at work, or another live session of the project, the same change is a line `effect MAIN moved to … while the
-  root ran …  (there too: …)` in the report and in the round, and the root is not told, unless its command names a merge, a push or a tag.
+  root ran …  (there too: …)` in the report and in the round, and the root is not told, unless the gate reads the merge, push or tag
+  in it, or the name of its task says it. The word in a text does not.
 - By the round (H53): push to main from another clone, or to the address of the remote, and run `"$L" watch`: one line `MAIN moved without
   a mission`, once. The commits of a mission, also squashed, cherry-picked or rebased by a server, give none.
 - Known not to be seen: what `GAPS.md` declares, a deployment, a file git does not have, and in a call of the root that writes, what

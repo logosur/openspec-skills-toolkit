@@ -227,6 +227,7 @@ One line each, for the refuter; the assertions not named here are as they were.
 | `test_root_gate.WhoTest`: `test_it_integrates_only_from_its_worktree`, `test_a_script_that_integrates_is_read_too`, `test_a_carrier_does_not_take_the_place_of_the_root`; `test_hierarchy_hook.SubagentTest.test_a_feature_without_its_steps` | refused in `deny`; in `count` only written down | H11, `count` denies nothing new |
 | `test_root_gate_refuted`: `test_it_only_looks_at_a_run_while_somebody_merges`, `test_no_tool_is_denied` | the merge gives a `MAIN` line, without an author; the session brief has its role | H53; the last one was denied before this change |
 | `test_root_gate_refuted_again.RootDoesItTest`, four cases of a merge or a tag | with the carrier alive, the fact is in the round and the report with who was there, and nobody is woken | H53, scenario «Somebody else was there» |
+| `test_root_gate_refuted_last.NamedTest.test_a_script_that_says_it` | `./tools/do push` is a fact; `make release` and `composer deploy` are added | H53, scenario «The word is not the act» |
 | `test_root_gate_refuted_again.OthersTest`, the two of a session | that session has a live process in the synthetic machine | H53: a registered session without a process is not there |
 | `test_supervised_roles_e2e`, scenario 1 | the session carries a mission | H4 |
 | `SubprojectBase.scope_mission` in `test_supervisor_lock` and `selftest.py` | the scope has a mission | H15 |
