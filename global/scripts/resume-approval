@@ -285,6 +285,7 @@ def cmd_approve(args):
         ledger.record_decision(target, 'approve', batch='order', estimate=stored, at=now, cfg=cfg, order=order)
         print(f'APPROVED {target}')
     ledger.forget_pending(args.target)
+    batches.sync_quiet(now=args.now)        # the question and its notice go with them
     return 0
 
 
@@ -375,6 +376,8 @@ def cmd_show(args):
 
 
 def cmd_answer(args):
+    if args.deny == ['all']:
+        args.deny = list((batches.find_batch(batches.current_id(args.batch)) or {}).get('targets') or [])
     try:
         done = batches.answer(args.batch, approve=args.approve or [], deny=args.deny or [], sonnet=args.sonnet or [],
                               now=args.now)
@@ -385,7 +388,13 @@ def cmd_answer(args):
         print(instruction)
     print(f"approved {len(done['approved'])} · sonnet {len(done['sonnet'])} · denied {len(done['denied'])} · "
           f"still waiting {len(done['left'])}")
+    if done['left']:
+        batches.sync_quiet(now=args.now)    # what he already answered leaves the notice
     return 0
+
+
+def cmd_still(args):
+    return 0 if batches.still(args.batch) else 1
 
 
 def cmd_wake(args):
@@ -462,9 +471,12 @@ def build_parser():
     p = sub.add_parser('answer', parents=[common], help='record his choice for the sessions of a batch')
     p.add_argument('batch', metavar='BATCH')
     p.add_argument('--approve', nargs='+', metavar='ID', help='sessions he approved')
-    p.add_argument('--deny', nargs='+', metavar='ID', help='sessions he refused')
+    p.add_argument('--deny', nargs='+', metavar='ID', help='sessions he refused (`all`: every one of the batch)')
     p.add_argument('--sonnet', nargs='+', metavar='ID', help='sessions to resume on Sonnet (sonnet_path must be on)')
     p.set_defaults(func=cmd_answer)
+    p = sub.add_parser('still', parents=[common], help='exit 0 while the sessions of a batch wait for his answer, 1 when it is over')
+    p.add_argument('batch', metavar='BATCH')
+    p.set_defaults(func=cmd_still)
     p = sub.add_parser('wake', parents=[common], help='the [reanudación] wakes owed to questions sessions')
     p.add_argument('--done', metavar='BATCH', help='mark the wake of this batch as sent')
     p.add_argument('--refresh', nargs='+', metavar='BATCH',

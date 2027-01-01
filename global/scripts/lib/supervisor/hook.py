@@ -11,7 +11,7 @@ from . import (
     actions, appindex, ask_gate, backlog, brief, census, child_skills, closable, closing, cloud,
     deny, developer, fairness, guard_report, interrupted, language, lint,
     lock as lock_mod, meanwhile, providers, rc, recycle, recycle_hook, recycle_unseen, reports_stop, reviews, session_roles,
-    subprojects, supervised, titles, unshown, util, waits, work_gate,
+    subprojects, supervised, titles, unshown, util, waits, watchdog, work_gate,
 )
 
 
@@ -336,9 +336,7 @@ def _hook_decide(raw):
                   f'~/.claude/scripts/supervisor-lock release --session {local} --verdict <VEREDICTO>.')
         return json.dumps({'decision': 'block', 'reason': reason})
     util.hook_log('hook.log', f'{owner.get("key")} {local} stopped twice without a watcher armed; not blocked again')
-    providers.notify(f'Supervisión sin vigilante: {owner.get("project")}',
-           f'La sesión «{owner.get("title") or local}» ha terminado el turno sin vigilante armado y no se la ha '
-           f'vuelto a bloquear. Ábrela y escribe «reanuda».')
+    watchdog.tell_unwatched(owner, local)
     return ''
 
 

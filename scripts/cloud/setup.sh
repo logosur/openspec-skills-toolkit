@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Setup of the cloud suites of this repository (.claude/cloud-tests.json): `full` and `stress` need what the GitHub
 # Ubuntu runner used to bring, and a cloud session may not have it. This installs, only when missing and idempotently:
-#   - socat, sqlite3, zstd and bubblewrap (apt; the fallback launcher's tests need `bwrap`), and PyYAML (pip; apt's
+#   - socat, sqlite3, zstd and bubblewrap (apt; the fallback launcher's tests need `bwrap`), dbus and python3-gi (apt; the
+#     desktop adapter of the notice center is tested on a private bus), and PyYAML (pip; apt's
 #     python3-yaml when pip refuses an externally managed Python);
 #   - best effort, never fatal: the Claude Code CLI (npm), for the real-CLI canary tests of the fallback launcher.
 # It also checks, without installing anything, what the suites cannot work without: git and Python 3 (3.12 is the
@@ -23,6 +24,16 @@ command -v socat >/dev/null 2>&1 || missing_packages+=(socat)
 command -v sqlite3 >/dev/null 2>&1 || missing_packages+=(sqlite3)
 command -v zstd >/dev/null 2>&1 || missing_packages+=(zstd)
 command -v bwrap >/dev/null 2>&1 || missing_packages+=(bubblewrap)
+command -v dbus-daemon >/dev/null 2>&1 || missing_packages+=(dbus)
+# The one of the distribution has to see it: `python3`, even in /usr/bin, may be a newer one that python3-gi is not built for.
+sees_gi() {
+  local python
+  for python in /usr/bin/python3*; do
+    "$python" -c 'import gi; gi.require_version("Gio", "2.0")' >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+sees_gi || missing_packages+=(python3-gi)
 
 if [ "${#missing_packages[@]}" -gt 0 ]; then
   if [ "$(id -u)" -eq 0 ]; then
@@ -37,6 +48,7 @@ if [ "${#missing_packages[@]}" -gt 0 ]; then
   "${privileged[@]}" apt-get install -y -qq --no-install-recommends "${missing_packages[@]}" ||
     fail "apt-get could not install ${missing_packages[*]}"
 fi
+sees_gi || fail "no Python of /usr/bin can import gi, which the tests of the notice center need"
 
 if ! python3 -c 'import yaml' >/dev/null 2>&1; then
   python3 -m pip install --quiet pyyaml 2>/dev/null ||

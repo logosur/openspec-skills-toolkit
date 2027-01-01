@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""How a piece tells the developer something on the desktop.
+
+    from notice_client import post, resolve
+    post('routine:failed:backup', 'The backup failed', 'Exit 2.', until_resolved=True)
+    resolve('routine:failed:backup')
+
+A key names a situation: posting it again updates the same notice, and `resolve` takes it away. `needs` makes it a
+decision (`notice --help` says what it takes). With the module `notices` the matter goes to its store, and its service
+decides if and when it comes out; without that module it is an ordinary notice, which nobody takes away.
+
+`$NOTICE_BIN` names another program in place of `scripts/notice` (tests).
+
+Nothing here raises, and a notice takes LIMIT_S at most, whatever fails. `post` is True only when the matter was stored or delivered, so that
+"already said" can be written down honestly.
+"""
+from __future__ import annotations
+
+import json
+import os
+import shlex
+import subprocess
+import time
+
+LIMIT_S = 5
+STAND_IN = 'notify-send-gate'
+NOTICE = os.environ.get('NOTICE_BIN') or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'notice')
+
+
+def _run(argv, limit=None) -> bool:
+    env = {'DBUS_SESSION_BUS_ADDRESS': f'unix:path=/run/user/{os.getuid()}/bus', **os.environ}     # a timer may not have it
+    try:
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=limit or LIMIT_S, env=env).returncode == 0
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return False
+
+
+def _command(argv) -> str:
+    return shlex.join(str(a) for a in argv)
+
+
+def post(key, title, text, *, needs='', severity='normal', state='', ttl=None, until=None, until_resolved=False, detail='',
+         options=(), action=None, check=None, project='', app='', instead='') -> bool:
+    """`instead`: name of an environment variable with a notifier of the caller's own. When it is set, that command gets the
+    title and the text in place of all this; set and empty, nobody is told."""
+    own = os.environ.get(instead) if instead else None
+    if own is not None:
+        try:
+            argv = [os.path.expanduser(part) for part in shlex.split(own)]
+        except ValueError:
+            return False
+        return bool(argv) and _run([*argv, title, text])
+    started = time.monotonic()
+    plain = (title, text, app, needs and severity == 'high', action)
+    if not os.access(NOTICE, os.X_OK):
+        return _plain(*plain)
+    argv = [NOTICE, 'post', '--severity', severity]
+    for name, value in (('needs', needs), ('state', state), ('ttl', ttl), ('until', until), ('detail', detail), ('project', project),
+                        ('app', app)):
+        if value not in (None, ''):
+            argv.append(f'--{name}={value}')
+    argv += ['--until-resolved'] if until_resolved else []
+    argv += [f'--option={json.dumps(o, ensure_ascii=False)}' for o in options]
+    argv += [f'--action={json.dumps(action, ensure_ascii=False)}'] if action else []
+    argv += [f'--check={json.dumps(check, ensure_ascii=False)}'] if check else []
+    if _run([*argv, '--', key, title, text], LIMIT_S * 0.8):
+        return True
+    return _plain(*plain, limit=max(started + LIMIT_S - time.monotonic(), LIMIT_S * 0.1))   # a broken center never swallows a notice
+
+
+def grouped(instead='') -> bool:
+    """Whether what is posted is grouped on the screen. Without it, whoever has several things to say says them in one."""
+    return os.environ.get(instead or '-') is None and os.access(NOTICE, os.X_OK)
+
+
+def explanation(folder) -> bool:
+    """Whether a session of this folder is one that a press on a notice opened. Nobody has to resume it: its matter is still
+    in the notice center, which shows it again."""
+    import toolkit_config
+    own = toolkit_config.load('notices', {}).get('session_dir')
+    own = own if isinstance(own, str) and own else os.path.join(os.environ.get('NOTICES_HOME') or '~/.claude/state/notices', 'explanations')
+    return bool(folder) and folder == os.path.expanduser(own)
+
+
+def available() -> bool:
+    """Whether a notice can reach the screen of this machine at all."""
+    return os.access(NOTICE, os.X_OK) or bool(_notify_send())
+
+
+def resolve(*keys) -> bool:
+    """These situations are over (a key may be a pattern). Without the module there is nothing to take away."""
+    return bool(keys) and (not os.access(NOTICE, os.X_OK) or _run([NOTICE, 'resolve', '--', *keys]))
+
+
+def _notify_send():
+    """The first `notify-send` in PATH that is not the stand-in of the notice center, which would only ask it again."""
+    places = (os.path.join(folder, 'notify-send') for folder in os.environ.get('PATH', os.defpath).split(os.pathsep) if folder)
+    return next((p for p in places if os.access(p, os.X_OK) and os.path.basename(os.path.realpath(p)) != STAND_IN), None)
+
+
+def _plain(title, text, app, urgent, action, limit=None) -> bool:
+    sender = _notify_send()
+    if not sender:
+        return False
+    if action:
+        text = f"{text}\n{action['label']}: {_command(action['argv'])}"
+    return _run([sender, '-a', app or 'Claude', '-u', 'critical' if urgent else 'normal', '--', title, text], limit)

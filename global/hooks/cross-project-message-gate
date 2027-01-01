@@ -1356,6 +1356,9 @@ def resume_approval_enabled() -> bool:
     return bool(isinstance(raw, dict) and raw.get("enabled"))
 
 
+RESUME_NOTIFY_EVERY_S = 3600
+
+
 def resume_notify_error(why: str) -> None:
     """A desktop notification that the approval could not be read, at most once an hour (the stamp is a file)."""
     try:
@@ -1371,7 +1374,8 @@ def resume_notify_error(why: str) -> None:
         with open(stamp, "w") as fh:
             fh.write(why)
         resume_batch.notify("Reanudaciones en espera", "No se puede leer la aprobación de reanudaciones: los avisos "
-                            "caros a sesiones paradas se rechazan hasta que vuelva a funcionar.")
+                            "caros a sesiones paradas se rechazan hasta que vuelva a funcionar.", "resume:unreadable",
+                            ttl=RESUME_NOTIFY_EVERY_S)
     except Exception:
         pass
 

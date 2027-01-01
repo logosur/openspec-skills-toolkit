@@ -3,6 +3,7 @@
   "time_label": "hora local",
   "browser_opener": "",
   "import_skip_ids": [],
+  "routine_failures": 3,
   "profiles": {
     "chrome": [
       "mcp__claude-in-chrome__tabs_context_mcp",

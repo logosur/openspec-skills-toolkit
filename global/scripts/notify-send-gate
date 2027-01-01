@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"exec" "/usr/bin/env" "python3" "$0" "$@"
+# A no-op string for Python. A shell that is given this file (`bash <script>`) runs it and hands the file to Python,
+# instead of running the text below as commands.
+from __future__ import annotations
+__doc__ = """notify-send-gate: `notify-send` for the scripts that are not of the toolkit, through the notice center.
+
+It takes the options of `notify-send`. A machine puts it first in PATH under that name (a link in ~/.local/bin, declared
+in its override). A notice becomes a matter of `notice` with the key `notify-send:<app>:<title>`: a critical one waits for
+the developer, since nobody else is known to be on it, and any other is news. The same one again updates the first.
+
+What expects an answer or an identifier (`-A`, `-w`, `-p`, `-r`) or has an option this does not know goes untouched to the
+program of the system, and so does everything when the notice center is not there or does not take it.
+"""
+
+import getopt
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, os.path.join(HERE, 'lib'))
+
+SHORT = 'u:t:a:i:c:h:e'
+LONG = ['urgency=', 'expire-time=', 'app-name=', 'icon=', 'category=', 'hint=', 'transient']
+
+
+def understood(argv):
+    """(options, title, text), or None when it has to go to the real program."""
+    try:
+        found, rest = getopt.gnu_getopt(argv, SHORT, LONG)
+    except getopt.GetoptError:
+        return None
+    options = {name.lstrip('-')[0]: value for name, value in found}
+    if not 1 <= len(rest) <= 2 or not rest[0].strip():
+        return None
+    return options, rest[0], rest[1] if len(rest) == 2 else ''
+
+
+def taken(argv) -> bool:
+    notice = understood(argv)
+    if not notice:
+        return False
+    options, title, text = notice
+    try:
+        import notice_client
+        from notices import settings
+        if not os.access(notice_client.NOTICE, os.X_OK):
+            return False                        # without this, the client would come back here
+        app = options.get('a', '')
+        life = {'needs': 'hand:a script sent it as urgent', 'severity': 'high', 'ttl': settings.load()['stray_ttl_s']}
+        return notice_client.post(f'notify-send:{app}:{title}', title, text, app=app, **(life if options.get('u') == 'critical' else {}))
+    except Exception:  # noqa: BLE001 - a notice of somebody else's script must come out whatever happens here
+        return False
+
+
+def main(argv):
+    if taken(argv):
+        return 0
+    from notices.direct import real_notify_send
+    real = real_notify_send()
+    if not real:
+        print('notify-send-gate: there is no notify-send in this system', file=sys.stderr)
+        return 127
+    os.execv(real, [real, *argv])
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

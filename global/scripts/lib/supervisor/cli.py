@@ -243,6 +243,8 @@ def build_parser():
                    help='wake a live, idle supervisor (running, not on guard) silent this long, when the account has usage')
     p.add_argument('--stale-after', type=float, default=2700)
     p.add_argument('--realert-after', type=float, default=0)
+    p.add_argument('--still', metavar='KIND:LOCK', help='only whether what was notified of a lock still holds (stopped, '
+                   'no-questions): 0 yes, 1 no')
     p = add('titles', titles.cmd_titles, json_out=True, directory=False)
     p.add_argument('--fix', action='store_true', help="rewrite the locks' titles and rename the Remote Control copies "
                    '(the local sessions are renamed with the app tool set_session_title)')

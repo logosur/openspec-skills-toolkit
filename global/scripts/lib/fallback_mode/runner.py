@@ -1247,8 +1247,11 @@ def execute(run_id: str, cfg: dict, now: float, clock=None) -> dict:
     episode = data.get('episode') or 0
     if notice in ('credit-out', 'unavailable', 'credit-back'):
         N.announce(notice, now, episode)
+        if notice == 'credit-back':
+            N.over(N.DOWN)
     elif notice == 'provider-up':
         S.log_flip(now, 'provider-up', episode, 'the provider answers again')
+        N.over(N.CREDIT, N.DOWN)
     elif notice == 'provider-latched':
         S.log_flip(now, 'provider-latched', episode, f'{name}: the chain goes on without it')
     record_credential(run_id, 'credential' if unserved else reason, model_exit, now, episode,
@@ -1285,5 +1288,7 @@ def record_credential(run_id: str, reason, model_exit: int, now: float, episode,
                 N.announce('credential-rejected', now, episode)
         elif model_exit == 0 and S.clear_credential(provider):
             S.log_flip(now, 'credential-accepted', episode, f'run {run_id} signed in')
+            if not S.rejections(S.credential_rejected(names)):
+                N.over(N.CREDENTIAL)
     except OSError:
         pass   # the run's own end is already recorded; the status then says nothing new

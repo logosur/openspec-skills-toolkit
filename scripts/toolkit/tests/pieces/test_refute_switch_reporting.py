@@ -23,22 +23,17 @@ class SupervisorsTold(hard.World):
 
     def setUp(self):
         super().setUp()
-        # account-switch runs `notify-send` with ~/.local/bin ahead of the PATH: this stand-in, in the throwaway HOME, records it
-        self.desktop = os.path.join(self.tmp, 'desktop.log')
-        folder = os.path.join(self.dirs['home'], '.local', 'bin')
-        os.makedirs(folder, exist_ok=True)
-        path = os.path.join(folder, 'notify-send')
-        with open(path, 'w') as fh:
-            fh.write(f'#!/usr/bin/env python3\nimport sys\nopen({self.desktop!r}, "a").write(" ".join(sys.argv[1:]).replace(chr(10), " ") + chr(10))\n')
-        os.chmod(path, 0o755)
+        # account-switch gives its notices to the notice center: this is its store, for this test alone
+        patch = mock.patch.dict(os.environ, NOTICES_HOME=os.path.join(self.tmp, 'notices'))
+        patch.start()
+        self.addCleanup(patch.stop)
 
     def shown(self):
-        """What account-switch put on the desktop."""
-        try:
-            with open(self.desktop) as fh:
-                return fh.read().splitlines()
-        except OSError:
-            return []
+        """What account-switch gave to the notice center, each time that it was news."""
+        out = subprocess.run([sys.executable, str(hard.REPO_ROOT / 'global/scripts/notice'), 'list', '--json'],
+                             capture_output=True, text=True, timeout=30, env=dict(os.environ))
+        self.assertEqual(0, out.returncode, out.stderr)
+        return [f"{item['title']} {item['text']}" for item in json.loads(out.stdout) for _ in range(item['count'])]
 
     def tick(self):
         return self.mod.supervisors_notice()
@@ -195,9 +190,9 @@ class SupervisorsTold(hard.World):
         log = self.notifier()
         self.listed(lambda path, rec: self.break_file(path, json.dumps(dict(rec, isArchived=True))))
         os.remove(os.path.join(self.dirs['sessions'], 'sup1.json'))     # archived: no process
-        said = [self.watchdog() for _ in range(2)]
-        self.assertEqual(1, len([n for n in self.notified(log) + self.shown() if 'sup1' in n]),
-                         (self.notified(log), self.shown(), said))
+        said = [self.watchdog() for _ in range(2)]      # on the real clock: the switch is long over
+        notices = [n for n in [self.told()] + self.notified(log) + self.shown() if 'sup1' in n]
+        self.assertEqual(1, len(notices), ('the look of the switch had told him already', notices, said))
 
 
 class LargePlan(hard.AccountWorld):
