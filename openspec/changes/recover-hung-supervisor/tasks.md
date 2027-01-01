@@ -27,7 +27,7 @@ unless the event carries something attached.
   process with another start (R2, R3, R4, R6)
 - [ ] 1.3 Failing tests of the held post, of the sign of life and of the matcher in the settings; the present decisions of each touched hook, recorded before
   touching it (P1, P2, P3, R2, R7)
-- [ ] 1.4 Failing tests of `admit --as-stopped`, and of the reader of stopped sessions after a stop, asked by each of its callers (R9, R10)
+- [x] 1.4 Failing tests of `admit --as-stopped`, and of the reader of stopped sessions after a stop, asked by each of its callers (R9, R10)
 - [x] 1.5 Failing tests of the hold: each kind of prompt, with and without a reminder of the system before; warm and cold; error, slow disk; what the
   session scheduled; result of the probe (R11, R12)
 - [ ] 1.6 Failing tests of the way in: typed texts with each piece of the hold broken; release; one list of phrases and one figure, compared with those of
@@ -50,11 +50,11 @@ unless the event carries something attached.
   session scheduled; the kept notices in the message (R11)
 - [x] 3.4c `recover --probe`, its result by machine, CLI, application and digest of the hook, read again at `--begin`, each way with the line that decided;
   `unasked` in the timer (R12)
-- [ ] 3.4d `recover --release` (R13)
+- [x] 3.4d `recover --release` (R13)
 - [ ] 3.4e The file with the phrases of A23, which only the hook reads; `project-pause` is not edited; its check against
   the records, only of turns that can reach an open session, in the probe and once a day in the timer (R11, R12)
 - [ ] 3.4f The outcome `replaced`; `former` in the transfer by a ticket (R9, P1)
-- [ ] 3.5 Configuration `recovery` with its limits; shipped in `look` (R8)
+- [x] 3.5 Configuration `recovery` with its limits; shipped in `look` (R8)
 - [ ] 3.6 Text of the task `reanimar-supervisoras`, supervision skill, behaviour contracts, help of the command
 
 ## Second delivery: without the application

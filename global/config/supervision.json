@@ -178,7 +178,8 @@
     "section_max_chars": 4000,
     "keep_days": 14
   },
-  "recovery": {"mode": "look", "on": []},
+  "recovery": {"mode": "look", "on": [], "gap_min": 60, "day_max": 3, "moving_min": 8, "result_min": 15,
+    "tell_by_min": 45, "stop_proof_s": 60, "step_max_min": 15, "owed_max_min": 15, "act_max_min": 30},
   "inventory": {
     "mode": "off"
   }

@@ -1,6 +1,9 @@
 """The hook `recovery-hold` (change recover-hung-supervisor, tasks 1.5 and 1.6; R11, R13, design D22). It runs as
 installed, on a synthetic home and process table."""
+import argparse
 import ast
+import contextlib
+import io
 import json
 import os
 import sys
@@ -25,7 +28,7 @@ TYPED = ('continue with the tests', '¿como va?', '/compact', '!git status', '<!
          '[Image #1] this', '<command-message>html</command-message>\n<command-name>/html</command-name>', '42 is the one')
 NOTICES = ('<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n<output-file>/tmp/o</output-file>\n'
            '</task-notification>', '<agent-message from="x">done</agent-message>', '<monitor-event>seen</monitor-event>',
-           '<unknown-marker>x</unknown-marker>', '[Request interrupted by user]', 'Try again',
+           '<scheduled-task name="x">go</scheduled-task>', '[Request interrupted by user]', '[cambio de cuenta] go',
            'Another Claude session sent a message:\n<cross-session-message from="a">go</cross-session-message>',
            '<cross-session-message from="a">go</cross-session-message>',
            'This session is being continued from a previous conversation that ran out of context.')
@@ -139,8 +142,7 @@ class WayInTest(HoldBase):
 
     def test_an_image_alone(self):
         self.passes('', attachments=[{'type': 'image'}])
-        self.blocked('', attachments=[])
-        self.blocked(REMINDER)
+        self.passes('', attachments=[])
 
     def test_without_the_first_file(self):
         os.remove(self.path('scripts', 'lib', 'recovery_hold_first.py'))
@@ -199,6 +201,71 @@ class WayInTest(HoldBase):
         self.both_ways()
 
 
+# Forms of his that the hook does not know: a pasted block alone, the view of an artifact, and an image alone, which the
+# event does not say it carries (with and without a reminder before it).
+UNKNOWN = ('<document index="1">\nsome private words 4411\n</document>', '<artifact-view url="x">\nmore\n</artifact-view>',
+           '', REMINDER)
+
+
+class NeverBlocksHimTest(HoldBase):
+    """The hold blocks only what it recognises as automatic."""
+
+    def test_what_it_does_not_know_goes_in(self):
+        for prompt in UNKNOWN:
+            with self.subTest(prompt=prompt[:20]):
+                self.passes(prompt)
+        self.blocked(NOTICES[0])
+
+    def test_and_also_when_the_hook_is_broken(self):
+        os.remove(self.path('scripts', 'lib', 'recovery_hold_first.py'))
+        for prompt in UNKNOWN:
+            self.passes(prompt)
+        self.blocked(NOTICES[0])
+        self.blocked(NOTICES[7])
+
+    def test_the_shape_is_written_and_never_the_text(self):
+        for prompt in UNKNOWN + ('[Something new 12] private words 4411',):
+            self.passes(prompt)
+        with open(self.path('sup', 'recovery', 'unknown-forms.log'), encoding='utf-8') as fh:
+            kept = fh.read()
+        for shape in ('<document>', '<artifact-view>', 'empty', 'reminders only', '[aaaaaaaaa aaa 99]'):
+            self.assertIn(shape, kept)
+        self.assertNotIn('4411', kept)
+        self.assertNotIn('private', kept)
+
+    def test_what_each_list_of_the_toolkit_calls_automatic_is_recognised(self):
+        prefixes = module('human_turns').NOT_HUMAN_PREFIXES
+        for prefix in prefixes:
+            with self.subTest(prefix=prefix):
+                self.blocked(prefix + ' and the rest')
+
+    def test_a_person_in_the_application_under_another_name_or_by_remote_control(self):
+        self.chain('claude', 'disclaimer', 'electron')
+        self.passes('carry on please')
+        self.chain('claude', 'claude', 'systemd')
+        put(self.path('proc', '101', 'cmdline'), 'claude\0remote-control\0')
+        self.env['CLAUDE_CODE_ENTRYPOINT'] = 'cli'
+        self.passes('carry on please')
+
+
+class HoldEndTest(HoldBase):
+    """A hold never outlives its day, whatever became of who set it."""
+
+    def test_past_its_day_it_holds_nothing_and_goes(self):
+        self.hold(since=self.now - 23 * 3600)
+        self.blocked(NOTICES[0])
+        self.hold(since=self.now - 25 * 3600)
+        self.passes(NOTICES[0])
+        self.assertFalse(os.path.exists(self.path('sup', 'recovery', 'holds', 'cli-a.json')))
+
+    def test_one_that_cannot_be_read_ends_too(self):
+        path = self.path('sup', 'recovery', 'holds', 'cli-a.json')
+        put(path, '{broken')
+        self.blocked(NOTICES[0])
+        os.utime(path, (self.now - 25 * 3600, self.now - 25 * 3600))
+        self.passes(NOTICES[0])
+
+
 class HoldTest(HoldBase):
     """R11: what nobody typed does not open a cold turn."""
 
@@ -214,8 +281,8 @@ class HoldTest(HoldBase):
     def test_the_reason_says_how_to_get_in(self):
         self.assertIn('put a word before it', self.send(NOTICES[0])['reason'])
 
-    def test_try_again_with_more_is_typed(self):
-        self.passes('Try again with the other one')
+    def test_words_he_could_type_are_no_phrase_of_the_application(self):
+        self.passes('Try again')
 
     def test_a_session_that_is_not_held_is_untouched(self):
         self.assertEqual(self.send(NOTICES[0], session='cli-b'), {})
@@ -288,6 +355,45 @@ class HoldTest(HoldBase):
             self.blocked(NOTICES[0])
         self.assertEqual((len(self.held()['notices']), self.held()['more']), (20, 5))
         self.assertIn('and 5 more', self.passes('what happened?'))
+
+
+class ReleaseTest(HoldBase):
+    """R13: the second way out, only by his order."""
+
+    def release(self, said):
+        run = module('recovery.run')
+        arguments = dict.fromkeys(('probe', 'way', 'of', 'list', 'keep', 'ack', 'rearm', 'id'))
+        out = io.StringIO()
+        with mock.patch.dict(os.environ, {'SUPERVISOR_LOCK_HOME': self.path('sup')}), \
+                mock.patch.object(run, 'owner_said', lambda words: said), contextlib.redirect_stdout(out):
+            run.cmd_recover(argparse.Namespace(release='local_a', order='let it go', **arguments))
+        return out.getvalue()
+
+    def test_by_the_app_id_or_the_cli_id_with_what_was_kept(self):
+        self.blocked(NOTICES[0])
+        printed = self.release(True)
+        self.assertIn('RELEASED cli-a', printed)
+        self.assertIn('b1 completed', printed)
+        self.passes(NOTICES[0])
+        self.assertIn('NOT HELD', self.release(True))
+
+    def test_without_his_order_nothing_is_released(self):
+        with self.assertRaises(SystemExit), contextlib.redirect_stderr(io.StringIO()):
+            self.release(False)
+        self.blocked(NOTICES[0])
+
+    def test_the_reason_of_a_block_names_the_way_out(self):
+        self.assertIn('recover --release cli-a --order', self.send(NOTICES[0])['reason'])
+
+
+class ShippedTest(unittest.TestCase):
+    """R8: it ships looking, with every limit written."""
+
+    def test_the_configuration(self):
+        with open(os.path.join(GLOBAL, 'config', 'supervision.json'), encoding='utf-8') as fh:
+            shipped = json.load(fh)['recovery']
+        self.assertEqual((shipped.pop('mode'), shipped.pop('on')), ('look', []))
+        self.assertEqual(shipped, module('recovery.rules').DEFAULTS)
 
 
 class EntryTest(unittest.TestCase):

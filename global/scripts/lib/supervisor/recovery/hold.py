@@ -65,6 +65,15 @@ def kept(cli):
     return lines
 
 
+def find(session):
+    """The CLI ids held under `session`, a CLI id or an app id."""
+    try:
+        names = [name[:-len('.json')] for name in os.listdir(folder()) if name.endswith('.json')]
+    except OSError:
+        return []
+    return [cli for cli in names if session in (cli, (read(cli) or {}).get('session'))]
+
+
 def release(cli):
     for gone in (path(cli), f'{path(cli)}.lock', path(cli)[:-len('.json')] + '.log'):
         try:

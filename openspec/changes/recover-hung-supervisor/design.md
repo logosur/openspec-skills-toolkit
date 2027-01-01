@@ -383,25 +383,28 @@ same default; it is not written in the hook nor in the hold.
 |---|---|
 | what the owner typed, told as below | **always passes**, as his order, whatever else fails. The kept notices go with it as context, if they can be read |
 | a wake that the gate let go: it opens as a message of another session, and its decision, not one that only looks, is later than step 3 and at most 5 minutes old | passes, one prompt for each decision. The notice of a command does not use it up |
-| anything else that nobody typed: the notice of a command, of a monitor or of a helper, a wake that the session set for itself, **though it opens with a word or a command**, an event of the application, a message without that decision | blocked and kept |
+| anything else that is recognised as automatic: the notice of a command, of a monitor or of a helper, a wake that the session set for itself, **though it opens with a word or a command**, an event of the application, a message without that decision | blocked and kept |
 
 - A yes of the owner does not let a notice in. It lets in the held message, which carries what the notices said: one yes, one wake.
 - **What is kept:** kind, identifier, time, state, path of the output and the first 500 characters; 20 at most, and how many more. The message gives
   one line for each, and `recover --show` the rest. If it cannot be kept it is blocked all the same: step 2 has the list of what was running, and it
   is read again before the message.
-- **Typed or not.** The event does not say who opened the turn (A21) and the transcript does not have it yet (A22), so it is told by the text. The
+- **Recognised or not.** The event does not say who opened the turn (A21) and the transcript does not have it yet (A22), so it is told by the text. The
+  hold never blocks what it does not recognise: a missed automatic phrase costs one repeated turn, a blocked message of the owner is not accepted. The
   reminders of the system that may come first are taken out, and the first line that fits decides:
 
 | | It is |
 |---|---|
 | 1. The run is not of the application nor of a person at a terminal: going up from the hook, the first process of the CLI does not hang from the application (A27). A person at a terminal is all three: `entrypoint` `cli`, a controlling terminal, and no other CLI above | not typed: a program resumed the conversation |
 | 2. It equals a prompt that this session scheduled | not typed |
-| 3. It opens with one of the fixed phrases of the application: the list of `project-pause`, and those of A23 in a file that only this hook reads | not typed |
+| 3. It opens with a tag or marker of the application or of the toolkit that is known, or with one of the phrases of A23 in a file that only this hook reads | not typed |
 | 4. It opens with a word, `/`, `!`, or one of the forms in which the records of the machine have shown his texts: pasted text, a command, the view of an artifact, a comment of HTML, the mark of an image | typed |
 | 5. No text, and the event carries an image or a document | typed |
-| 6. Anything else: another tag or marker, known or not; only reminders | not typed |
+| 6. Anything else: a tag or marker that is not known, only reminders, nothing at all | **passes**, and its shape is written in `recovery/unknown-forms.log`, never its words; `recover --probe` shows the shapes |
 
-  The reason of each block ends by saying that whoever wrote it can put a word before it, or release the hold. If the processes cannot be read, it goes on to line 2.
+  A run that resumes the conversation (line 1) is recognised only when it is started inside another session, or has no application above and neither the
+  `entrypoint` of one nor a person at a terminal; a CLI that serves remote control is a person. The reason of each block ends by saying that whoever wrote
+  it can put a word before it, or release the hold. If the processes cannot be read, it goes on to line 2.
 - **What the session scheduled:** the prompts of its own calls to `ScheduleWakeup` and `CronCreate` in its transcript, all of them, also the cancelled
   ones. Step 3 saves them in the hold, and they are read again when the stop is proven, because one can be set in between. They are compared without
   reminders and with the spaces joined; a command, by its name and arguments, as it was written or in its tag. If the transcript cannot be read whole,
@@ -418,6 +421,8 @@ same default; it is not written in the hook nor in the hold.
 | First, in the shell | without a hold with the identifier of this session, it ends. With one, it says by itself if the text is typed, the comparison with what was scheduled included, and lets it pass. If only that comparison cannot be made, it goes on to line 3: he gets in (D12.16). Each pass of the timer reads that list, and writes it again from the transcript if it cannot be read. It starts the second part for the rest | the entry has a limit of 120 seconds |
 | Second, with a limit of 30 seconds | is it cold, is there a granted wake; it keeps what it blocks. For a typed text it only adds the kept notices | what is not typed is blocked; what is typed has passed already |
 
+- **A hold lasts one day from when it was written,** whatever became of who set it: the hook itself ends it, and the shell part too when the first
+  part does not run.
 - **A way out that needs neither the hook nor the model:** `recover --release <session> --order "<his words>"` removes the hold, from any session in
   which he wrote those words within `presence_min`. The reason of each block names it. The timer removes the hold of a session that has been archived
   or deleted.
@@ -438,9 +443,13 @@ with the second part working, and with it missing.
 
 A block at the first tool is not added: the conversation is warm by then and what is left of the turn is cheap.
 
-**A way is proven** if the event came, the hook blocked it by one of the lines 1, 2, 3 or 6, and the transcript has no answer of the model. What the
+**A way is proven** if the event came, the hook blocked it by one of the lines 1, 2 or 3, and the transcript has no answer of the model. What the
 owner sends is proven if it passes and is answered: a word, a command, a pasted text, an image alone, in the application. The probe saves the line
 that decided, never the text. A way where the event does not come, or whose text would be taken for typed, is a way not proven.
+
+**What it reads.** Of the records of the application only the two fields it needs, without parsing them; of the transcripts neither the output of
+tools nor the answers after the first that schedule nothing; the summary of a compaction is no turn. Measured on one machine, 30 days: 50 s of
+processor (240 s before this), so neither the window is cut nor is there a cursor.
 
 **The list against the records.** The probe passes lines 2 to 6 over the automatic turns of the last 30 days, and the timer does it once a day with
 the new ones. One that would be taken for typed voids the result, with its first words in the notice, until the list has it. So a new phrase is

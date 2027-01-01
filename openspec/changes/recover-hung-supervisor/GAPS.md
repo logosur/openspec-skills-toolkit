@@ -269,12 +269,13 @@ Not written, and the case that each one leaves open.
 
 | Left | The case left open |
 |------|--------------------|
-| 0.4 and A23: the fixed phrases of the application and the forms of his pasted texts and artifact views were not observed | a form of his that the hook does not know is blocked, and he has to put a word before it; a phrase of the application is found only by the check of the records, which voids the probe until it is in the list |
+| 0.4 and A23: the fixed phrases of the application and the forms of its events were not observed | an automatic turn with a form that is not known goes in and costs one turn; its shape is written down. A phrase of the application is found only by the check of the records |
 | 0.5: a program that resumes a conversation was not tried in a real application | line 1 rests on the process names seen on one Linux machine |
-| 3.4d `recover --release` | a held session is let out only by what he types (the model answers and the timer removes the hold) or by removing its file |
-| 3.4e: the list of A23 is empty but for "Try again" | the probe voids on the first such turn of the records until the line is added |
+| 3.4e: the list of A23 starts empty | the probe will void on the first such turn of the records that the hook does not recognise, until its line is added: nothing is stopped meanwhile. This is the safe side. On one machine, 30 days of records: 30 of about 8900 automatic turns would be taken for typed, so the probe voids there today |
+| An automatic turn that is only a reminder of the system cannot be listed | it goes in, and the check of the records does not count it |
 | 3.4f the outcome `replaced` and `former` in the transfer by a ticket | a replaced supervisor can be examined again, and the post can be taken from the one that replaced it |
 | 4.x relief when he is away | a hung supervisor whose attempt fails stays hung until he comes: he is only told |
+| What the stop writes in the transcript still counts as "it ran" for a yes of his given **before** the stop (`_last_run`, not the reader of R10) | that yes is closed as used; one given after the stop is kept |
 | 5.x one post with one holder through a relief | two holders are possible once a relief exists; with none built, nothing takes a post |
 | The probe needs a person on a throwaway session, and no way of it was run on a real application | until every way is proven the piece only tells, and stops nobody |
 

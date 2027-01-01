@@ -510,6 +510,18 @@ def cmd_recover(args):
                 data['kept'].append(args.keep)
         print(f'KEPT {args.keep}')
         return
+    if getattr(args, 'release', None):
+        if not owner_said(args.order):
+            util.die('REFUSED --release: give --order "<his words>", in a session where the developer has just written '
+                     'them', 3)
+        found = records.hold.find(args.release)
+        for cli in found:
+            kept = records.hold.kept(cli)
+            records.hold.release(cli)
+            print('\n'.join([f'RELEASED {cli}', *(f'  held: {line}' for line in kept)]))
+        if not found:
+            print(f'NOT HELD {args.release}')
+        return
     for name in ('ack', 'rearm'):
         project = getattr(args, name)
         if project:

@@ -37,7 +37,7 @@ def stat(pid):
 
 
 def cli_process():
-    """The first process of the CLI above this one, as (pid, start, controlling terminal, the names above it)."""
+    """The first process of the CLI above this one, as (pid, start, controlling terminal, [(name, pid) above it])."""
     try:
         pid, chain = stat("self")[1], []
         while pid > 1 and len(chain) < 40:
@@ -48,20 +48,31 @@ def cli_process():
         return None
     for position, (name, pid, tty, start) in enumerate(chain):
         if name == "claude":
-            return pid, start, tty, [one[0] for one in chain[position + 1:]]
+            return pid, start, tty, [(one[0], one[1]) for one in chain[position + 1:]]
     return None
 
 
+def served_for_him(pid):
+    """A CLI that serves remote control: what hangs from it was typed by a person somewhere else."""
+    try:
+        with open(os.path.join(proc, str(pid), "cmdline"), "rb") as fh:
+            return b"remote-control" in fh.read()
+    except OSError:
+        return False
+
+
 def from_program(found):
-    """Neither of the application nor of a person at a terminal. False when it cannot be told."""
+    """A program that resumed the conversation, only when that is recognised: started inside another session, or with no
+    application above and neither its entrypoint nor a person at a terminal."""
     if not found:
         return False
-    for name in found[3]:
+    for name, pid in found[3]:
         if name == "claude-desktop":
             return False
         if name == "claude":
-            return True
-    return not (os.environ.get("CLAUDE_CODE_ENTRYPOINT") == "cli" and found[2] != 0)
+            return not served_for_him(pid)
+    entry = os.environ.get("CLAUDE_CODE_ENTRYPOINT")
+    return entry != "claude-desktop" and not (entry == "cli" and found[2] != 0)
 
 
 def phrases():
@@ -76,14 +87,24 @@ def phrases():
 
 
 def fixed(text):
-    return any(text == one[1:] if one.startswith("=") else text.startswith(one) for one in phrases())
+    return text.startswith(MARKS) or any(text == one[1:] if one.startswith("=") else text.startswith(one)
+                                         for one in phrases())
 
 
+# How the application and the toolkit open a turn by themselves. Only what is recognised here, by the phrases or by what
+# the session scheduled is held: anything else goes in, because a message of his must never be blocked.
+MARKS = ("<task-notification", "<agent-message", "<cross-session-message", "<scheduled-task", "<local-command",
+         "<side-sessions-event", "<ci-monitor-event", "<monitor-event", "<teammate-message", "[SYSTEM NOTIFICATION",
+         "[Subagent hand-back]", "[Request interrupted", "[cambio de cuenta]", "[reanudar proyecto]",
+         "[reanimar supervisora]", "[activar Remote Control]", "[informe de supervisión]")
+TYPED = (4, 5, 6)
 OPENERS = '/!\u00bf\u00a1\u00ab\u201c"\'('
 FORMS = ("<command-message>", "<command-name>", "<!--", "<pasted", "[Pasted", "[Image")
 
+
 def line_of(raw, attached=False, scheduled=(), found=None):
-    """The line of the table of design D22 that a prompt fits: 4 and 5 are typed. `found` is what `cli_process` said."""
+    """Why a prompt is held, or why it goes in: 1 a program, 2 what the session scheduled, 3 a recognised automatic
+    opening; 4 it opens as typed words do, 5 an attachment alone, 6 a form not known, which goes in too."""
     text, said = strip(raw), norm(raw)
     if from_program(found):
         return 1
@@ -96,8 +117,58 @@ def line_of(raw, attached=False, scheduled=(), found=None):
     return 5 if not text and attached else 6
 
 
+def shape(raw):
+    """What a form not known looks like, without any of its words."""
+    text = strip(raw)
+    if not text:
+        if not raw.strip():
+            return "empty"
+        tag = re.match("\\s*<([A-Za-z][A-Za-z0-9_-]{0,30})", raw)
+        return "reminders only" if not tag or tag.group(1) == "system-reminder" else "<" + tag.group(1) + ">"
+    tag = re.match("<([A-Za-z][A-Za-z0-9_-]{0,30})", text)
+    if tag:
+        return "<" + tag.group(1) + ">"
+    return re.sub("[^\\W\\d_]", "a", re.sub("\\d", "9", " ".join(text[:24].split())))
+
+
+def note_unknown(hold_path, raw):
+    """One line for each new shape, so that the lists can grow."""
+    path = os.path.join(os.path.dirname(os.path.dirname(hold_path)), "unknown-forms.log")
+    form = shape(raw)
+    try:
+        try:
+            with open(path, encoding="utf-8") as fh:
+                known = [json.loads(line)["shape"] for line in fh]
+        except (OSError, ValueError, KeyError):
+            known = []
+        if form not in known and len(known) < 100:
+            with open(path, "a", encoding="utf-8") as fh:
+                fh.write(json.dumps({"at": time.time(), "shape": form}) + "\n")
+    except OSError:
+        pass
+
+
+def over(hold_path):
+    """A hold lasts one day, whatever became of who set it; one that cannot be read, a day from its last change."""
+    try:
+        with open(hold_path, encoding="utf-8") as fh:
+            since = float(json.load(fh)["since"])
+    except (OSError, ValueError, KeyError, TypeError):
+        try:
+            since = os.path.getmtime(hold_path)
+        except OSError:
+            return False
+    return time.time() - since > 86400
+
+
 def main():
     hold_path = sys.argv[1]
+    if over(hold_path):
+        try:
+            os.remove(hold_path)
+        except OSError:
+            pass
+        return
     data = json.loads(sys.stdin.buffer.read().decode("utf-8", "replace"))
     raw = data.get("prompt") if isinstance(data.get("prompt"), str) else ""
     try:
@@ -109,7 +180,9 @@ def main():
     attached = any(kind in json.dumps(data.get("attachments") or []) for kind in ("image", "document"))
     line = line_of(raw, attached, scheduled, found)
     text = strip(raw)
-    typed, now = line in (4, 5), time.time()
+    typed, now = line in TYPED, time.time()
+    if line == 6:
+        note_unknown(hold_path, raw)
     try:
         with open(hold_path[:-len(".json")] + ".log", "a", encoding="utf-8") as fh:
             fh.write(json.dumps({"at": now, "line": line, "passed": typed, "second": False}) + "\n")
@@ -142,7 +215,8 @@ def main():
     else:
         print(json.dumps({"decision": "block", "reason": (
             "This session is being recovered after it hung: a notice that would open an expensive turn is held. "
-            "If you wrote this, put a word before it.")}))
+            "If you wrote this, put a word before it, or have any session release the hold: "
+            "supervisor-lock recover --release " + os.path.basename(hold_path)[:-len(".json")] + " --order <your words>.")}))
 
 
 if __name__ == "__main__":

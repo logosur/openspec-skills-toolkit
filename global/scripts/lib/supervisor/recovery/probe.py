@@ -36,7 +36,7 @@ OWNER_WAYS = {'owner-word': 'type a word', 'owner-command': 'type a /command', '
               'owner-image': 'send an image alone'}
 WAKE_WAYS = ('wakeup-words', 'wakeup-command', 'cron-words', 'cron-command')
 WAYS = tuple(BLOCKED_WAYS) + tuple(OWNER_WAYS)
-BLOCKING_LINES = (1, 2, 3, 6)
+BLOCKING_LINES = (1, 2, 3)
 CHECK_MAX_S = 2 * 86400
 AUTOMATIC = ('task_notification', 'peer', 'scheduled', 'host_synthetic', 'auto_continuation', 'system', 'sdk')
 
@@ -344,6 +344,11 @@ def report():
             print(f'  NOT PROVEN {way}: {how}')
     if data.get('void'):
         print(f'VOID {data["void"].get("why")}')
+    try:
+        with open(os.path.join(os.path.dirname(path()), 'unknown-forms.log'), encoding='utf-8') as fh:
+            print('UNKNOWN FORMS that went in: ' + ', '.join(json.loads(line)['shape'] for line in fh))
+    except (OSError, ValueError, KeyError):
+        pass
     checked = data.get('checked')
     print('CHECKED ' + time.strftime('%F %R', time.localtime(checked)) if checked else
           'NOT CHECKED the records have not been checked against the list')
