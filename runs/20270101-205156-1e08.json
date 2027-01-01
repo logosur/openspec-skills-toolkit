@@ -1,0 +1,20 @@
+{
+ "run": "20270101-205156-1e08",
+ "suite": "affected",
+ "sha": "0a441c9449651bebf966737c4e53c715706cf058",
+ "tree": "b0b8cd461ec27edc0a40f6c1c2dce4d0e11efeac",
+ "exit": 0,
+ "duration_s": 1173,
+ "cores": 4,
+ "machine": {
+  "model": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "busy_pct": 48,
+  "taken_pct": 0
+ },
+ "tests_file": null,
+ "tests_counts": null,
+ "summary": "affected: 9 pasos, 0 fallidos; 2875 tests unittest ejecutados (2493 afectados con 13 saltados, 125 validador, 33 privacidad, 224 de contrato), 0 fallos; aserciones no contadas; no hay resultado por test",
+ "failures": [],
+ "log_tail": "...........\n----------------------------------------------------------------------\nRan 11 tests in 12.971s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_shell_writes.py: 7 contract tests, 1s: passed\n.......\n----------------------------------------------------------------------\nRan 7 tests in 0.686s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_work_steps.py: 7 contract tests, 0s: passed\n.......\n----------------------------------------------------------------------\nRan 7 tests in 0.189s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_supervised_roles_texts.py: 7 contract tests, 0s: passed\n.......\n----------------------------------------------------------------------\nRan 7 tests in 0.021s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_supervised_roles_e2e.py: 7 contract tests, 11s: passed\n.......\n----------------------------------------------------------------------\nRan 7 tests in 10.351s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_supervisor_stalls.py: 7 contract tests, 7s: passed\n.......\n----------------------------------------------------------------------\nRan 7 tests in 6.430s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_inventory_wiring.py: 5 contract tests, 4s: passed\n.....\n----------------------------------------------------------------------\nRan 5 tests in 4.201s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_inventory_steps.py: 5 contract tests, 0s: passed\n.....\n----------------------------------------------------------------------\nRan 5 tests in 0.006s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_inventory_line.py: 5 contract tests, 5s: passed\n.....\n----------------------------------------------------------------------\nRan 5 tests in 5.102s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_inventory_together.py: 3 contract tests, 0s: passed\n...\n----------------------------------------------------------------------\nRan 3 tests in 0.001s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_inventory_sources.py: 2 contract tests, 1s: passed\n..\n----------------------------------------------------------------------\nRan 2 tests in 1.333s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_bounded_refuted_signing.py: 2 contract tests, 17s: passed\n..\n----------------------------------------------------------------------\nRan 2 tests in 16.784s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_bounded_refuted_again.py: 2 contract tests, 7s: passed\n..\n----------------------------------------------------------------------\nRan 2 tests in 6.508s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_inventory_rules.py: 1 contract tests, 0s: passed\n.\n----------------------------------------------------------------------\nRan 1 test in 0.011s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_background_clauses.py: 1 contract tests, 1s: passed\n.\n----------------------------------------------------------------------\nRan 1 test in 1.101s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_background_attacks.py: 1 contract tests, 6s: passed\n.\n----------------------------------------------------------------------\nRan 1 test in 6.246s\n\nOK\n\n=== scripts/toolkit/tests/pieces/test_supervisor_fairness.py: 1 contract tests, 4s: passed\n.\n----------------------------------------------------------------------\nRan 1 test in 4.088s\n\nOK\n\nbehavior-check: 22 of 22 files passed their contract tests\naffected: steps=9 failed=0",
+ "finished_at": "2027-01-01T20:12:33+00:00"
+}
