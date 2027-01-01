@@ -200,5 +200,200 @@ class TypedTest(unittest.TestCase):
             self.assertEqual(sum(b'"u1"' in line for line in human_turns.readable(path)), 1)
 
 
+def redirect(w, work, target):
+    """The shell of a command sends its own output elsewhere, as `exec >` does, or its file is taken away."""
+    path = os.path.join(w.case.proc, str(work.shell), 'fd', '1')
+    os.unlink(path)
+    os.symlink(target.format(work.output), path)
+
+
+MOVED_AWAY = {'redirected': '/x/other.log', 'deleted': '{0} (deleted)', 'renamed': '{0}.old', 'pipe': 'pipe:[9]'}
+
+
+class IdentityTest(ShareBase):
+    """A command whose output is no longer the file of its task."""
+
+    def one(self, target, when, ends_well, helper=False):
+        def scenario(w):
+            thread = w.helper('deep', 'comparar las capturas') if helper else None
+            work = in_background(w, 'one', thread) if helper else w.command('one', NEW).run()
+            if when == 0:
+                redirect(w, work, target)
+            w.say('cli-a', 'espero')
+
+            def script(minute):
+                if minute == when:
+                    redirect(w, work, target)
+                if minute == 5:
+                    work.end()
+                    if ends_well:
+                        w.notify('cli-a', work.call, 'one', 0)
+                if helper and minute in (8, 12):
+                    w.call(thread, 'Read', {'file_path': f'/{minute}'})
+            w.run(30, script)
+            return [r['how'] for r in events(w, 'ended')]
+        return simulate(self, scenario)
+
+    def check(self, ends_well, helper=False):
+        wrong = []
+        for name, target in MOVED_AWAY.items():
+            for when in (0, 3):
+                found = self.one(target, when, ends_well, helper)
+                good = bool(found) and ('lost' not in found if ends_well else found == ['lost'])
+                if not good:
+                    wrong.append((name, when, found))
+        self.assertEqual(wrong, [])
+
+    def test_a_death_is_told_whatever_became_of_the_output(self):
+        self.check(ends_well=False)
+
+    def test_a_death_in_a_helper_is_told_whatever_became_of_the_output(self):
+        self.check(ends_well=False, helper=True)
+
+    def test_an_end_with_its_notice_is_not_told(self):
+        self.check(ends_well=True)
+
+    def twins(self, dies, ends_well, ends_at, dies_at):
+        def scenario(w):
+            first = w.command('one', NEW).run()
+            w.now += 0.25
+            second = w.command('two', NEW).run()
+            w.now -= 0.25
+            work = {'one': first, 'two': second}
+            for each in work.values():
+                redirect(w, each, '/x/{0}.log'.replace('{0}', '%d' % each.shell))
+            w.say('cli-a', 'espero')
+
+            def script(minute):
+                if minute == ends_at:
+                    work[ends_well].end(notify=True)
+                if minute == dies_at:
+                    work[dies].end()
+            w.run(40, script)
+            ids = {f'{work[n].shell}:': n for n in work}
+            return sorted((next(n for k, n in ids.items() if r['id'].startswith(k)), r['how']) for r in events(w, 'ended'))
+        return dict(simulate(self, scenario))
+
+    def test_of_two_equal_ones_without_a_file_the_dead_one_is_told(self):
+        for dies, ends_well in (('two', 'one'), ('one', 'two')):
+            for ends_at, dies_at in ((3, 6), (6, 3), (4, 4)):
+                self.assertEqual(self.twins(dies, ends_well, ends_at, dies_at).get(dies), 'lost', (dies, ends_at, dies_at))
+
+    @unittest.expectedFailure  # without a task file its notice is read by the call, and its equal still runs: told lost (also before)
+    def test_of_two_equal_ones_without_a_file_the_one_that_ends_well_is_not_told(self):
+        found = self.twins(dies='two', ends_well='one', ends_at=3, dies_at=20)
+        self.assertNotEqual(found.get('one'), 'lost', found)
+
+    @unittest.expectedFailure  # the record takes the name of the process and the stop names the task: told lost (also before)
+    def test_one_stopped_after_its_output_was_deleted_is_not_told(self):
+        def scenario(w):
+            work = w.command('one', NEW).run()
+
+            def script(minute):
+                if minute == 3:
+                    redirect(w, work, '{0} (deleted)')
+                if minute == 5:
+                    work.end()
+                    stopped(w, 'cli-a', 'one', json.dumps(
+                        {'message': f'Successfully stopped task: one ({NEW})', 'task_id': 'one'}))
+            w.run(30, script)
+            return [r['how'] for r in events(w, 'ended')]
+        self.assertNotIn('lost', simulate(self, scenario))
+
+
+class TurnTwinTest(ShareBase):
+    def test_a_background_death_beside_two_equal_ends_in_a_turn(self):
+        def scenario(w):
+            helper = w.helper('deep', 'comparar las capturas')
+            work = w.command('one', NEW).run()
+            calls = [w.call(name, 'Bash', {'command': NEW}, None) for name in ('cli-a', helper)]
+            redirect(w, work, '/x/other.log')
+            w.say('cli-sup', 'miro')
+
+            def script(minute):
+                if minute == 5:
+                    work.end()
+                    for name, call in zip(('cli-a', helper), calls):
+                        w.answer(name, call, 'capturas hechas')
+            w.run(30, script)
+            return [r['how'] for r in events(w, 'ended')]
+        self.assertEqual(simulate(self, scenario), ['lost'])
+
+
+class WaitTest(ShareBase):
+    """A wait for a job of the queue that was taken for a wait for nothing, and is followed as work from then."""
+    ID = '20270101-090000-abcdef'
+
+    def wait(self, ends_well, job_appears):
+        def scenario(w):
+            work = w.command('one', f'~/.claude/scripts/heavy-job wait {self.ID} --timeout 3600').run()
+            w.say('cli-a', 'espero')
+
+            def script(minute):
+                if minute == 3 and job_appears:
+                    w.detached(self.ID, ['node', 'capture.js'], kind='other')
+                if minute == 6:
+                    work.end(notify=ends_well)
+            w.run(30, script)
+            return [(r['id'], r['how']) for r in events(w, 'ended') if r['id'] == 'one']
+        return simulate(self, scenario)
+
+    def test_one_that_dies_is_told(self):
+        self.assertEqual([self.wait(False, a) for a in (False, True)], [[('one', 'lost')]] * 2)
+
+    def test_one_that_ends_well_is_not(self):
+        found = [self.wait(True, a) for a in (False, True)]
+        self.assertFalse([f for f in found if ('one', 'lost') in f], found)
+
+
+class OtherWaitTest(ShareBase):
+    def dies(self, command, before):
+        def scenario(w):
+            before(w)
+            work = w.command('one', command).run()
+            w.say('cli-a', 'espero')
+
+            def script(minute):
+                if minute == 6:
+                    work.end()
+            w.run(30, script)
+            return [r['how'] for r in events(w, 'ended') if r['id'] == 'one']
+        return simulate(self, scenario)
+
+    def test_a_cloud_wait_for_nothing_that_dies_is_told(self):
+        self.assertEqual(self.dies('~/.claude/scripts/cloud-tests wait 20270101-090000-abcd --timeout 3600', lambda w: None),
+                         ['lost'])
+
+    def test_a_wait_for_a_running_job_has_no_record_of_its_own(self):
+        """The job is what is followed: a wait for it that dies is not told, as before."""
+        job = WaitTest.ID
+        self.assertEqual(self.dies(f'~/.claude/scripts/heavy-job wait {job} --timeout 3600',
+                                   lambda w: w.detached(job, ['node', 'capture.js'], kind='other')), [])
+
+
+class ClockTest(ShareBase):
+    def test_the_age_of_a_long_command_stays_after_jumps_of_the_clock(self):
+        def scenario(w):
+            work = w.command('one', NEW).run()
+            ages = []
+
+            def age():
+                path = os.path.join(w.case.env['SUPERVISOR_LOCK_HOME'], 'reviews', 'cli-a.bounded.json')
+                with open(path) as fh:
+                    rec = json.load(fh)['tasks']['one']
+                return round((rec['looked'] - rec['start']) / 60)
+
+            def script(minute):
+                if minute == 10:
+                    w.back(3600)
+                    w.listing()
+                if minute in (9, 12, 25):
+                    ages.append((minute, age()))
+            w.run(26, script)
+            return ages, [r['how'] for r in events(w, 'ended')]
+        ages, how = simulate(self, scenario)
+        self.assertEqual(how, [])
+        self.assertLessEqual(abs((ages[-1][1] - ages[0][1]) - (ages[-1][0] - ages[0][0])), 2, ages)
+
 if __name__ == '__main__':
     unittest.main()
