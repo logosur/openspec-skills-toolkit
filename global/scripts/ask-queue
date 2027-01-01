@@ -356,7 +356,7 @@ def corrected(item):
             or is_his(item) and item.get('asked_to') == item.get('answered_by'):
         return item
     state, text, at = his_answer(item)
-    if state != 'answered' or is_his(item) and at <= parse_ts(item['answered_ts']).timestamp():
+    if state != 'answered' or is_his(item) and int(at) <= parse_ts(item['answered_ts']).timestamp():    # stored without fractions
         return item
     return dict(settled(item, answer=text, answered_ts=local_iso(at), proved=True), _was=[item['status'], item.get('answer')])
 

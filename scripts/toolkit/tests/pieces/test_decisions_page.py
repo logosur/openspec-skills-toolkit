@@ -126,13 +126,14 @@ class PageTest(QuestionBase):
         self.assertEqual(self.run_cli('page', '--project', self.project, '--shown').returncode, 2)
 
     def test_admitted_questions_that_are_not_due_are_there_with_their_default(self):
-        harmless = self.admitted(question='Which colour do you like?', default='The blue one', blocks='nada')
+        harmless = self.admitted('--default-kind', 'provisional', question='Which colour do you like?', default='The blue one', blocks='nada')
         self.edit(ts='2026-01-01T00:00:00+00:00')
         due = self.admitted('--order', 'do it', question='Which phone goes there?')
         self.put(question='Shall I go on?', blocks='nada')      # no reason: the session decides it
         text = self.page()
         self.assertEqual(re.findall(r'<li.*?<h[23]>(.*?)</h[23]>', text), ['Which colour do you like?'])
         self.assertIn('The blue one', text)
+        self.assertIn('nobody here can determine it', text)     # who signed it, and why (I19)
         self.assertIn(due, self.run_cli('list', '--due', '--project', self.project).stdout)
         self.shown()
         self.assertEqual(self.page(), '', 'nothing new')
