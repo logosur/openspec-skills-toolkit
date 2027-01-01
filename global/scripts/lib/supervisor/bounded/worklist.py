@@ -183,11 +183,27 @@ def given(mine, path, now):
                     mine.update(start=at, done=False)
 
 
-def helpers(session, cwd, now, known, alive_since, notices):
-    """(tasks, {id: (how it ended, when)}, path of the transcript of the session). `known` is the table of the helpers
-    seen before: a record that is lost leaves a task and not a hole."""
+def follow(state, paths):
+    """The app takes the records of a session, `paths`, to another folder when the session goes to another worktree. A helper is
+    its id: whatever was kept under the place where its record was goes to where it is today. One that is nowhere stays as it was."""
+    today, here = {os.path.basename(p): p for p in paths}, set(paths)
+
+    def place_of(path):
+        return path if path in here else today.get(os.path.basename(path or ''), path)
+    known = state['helpers']
+    for path in [p for p in known if place_of(p) != p]:
+        old, new = known.pop(path), place_of(path)
+        known[new] = {**old, **known.get(new, {})}
+    tasks = list((state.get('tasks') or {}).values())
+    state.setdefault('origins', {})
+    for one in tasks + [c for c in [*state['origins'].values(), *(t.get('call') for t in tasks)] if isinstance(c, dict)]:
+        one.update({key: place_of(one[key]) for key in ('path', 'parent') if one.get(key)})
+
+
+def helpers(paths, cwd, now, known, alive_since, notices):
+    """(tasks, {id: (how it ended, when)}). `known` is the table of the helpers seen before: a record that is lost leaves a task
+    and not a hole."""
     found, ended = [], {}
-    main, paths = records_of(session, cwd)
     for path in dict.fromkeys(paths + list(known)):
         agent = re.sub(r'^agent-', '', os.path.basename(path)[:-len('.jsonl')])
         mine, broken = known.get(path), ''
@@ -222,7 +238,7 @@ def helpers(session, cwd, now, known, alive_since, notices):
         found.append({'id': agent, 'type': 'agent', 'title': mine['title'], 'cwd': cwd, 'command': '', 'start': mine['start'],
                       'commands': [], 'path': path, 'output': '', 'parent': '', 'broken': broken, 'order': mine['order'],
                       'born': mine.get('born')})
-    return found, ended, main
+    return found, ended
 
 
 # ---------------------------------------------------------------- commands
@@ -514,9 +530,12 @@ def tasks_of(session, cwd, now, machine, state):
     snap, cli = machine.snap, machine.cli_pids.get(session)
     out, ended, waiting, covered, main = [], {}, [], set(), None
     known = state.setdefault('helpers', {})
+    thread, paths = records_of(session, cwd)
+    follow(state, paths + [thread] * bool(thread))
     if cli is not None:
-        out, ended, main = helpers(session, cwd, now, known, snap.procs[cli]['start'], state.get('notices') or {})
-        mine, waiting = commands(session, cwd, snap, cli, main, list(known), state.setdefault('origins', {}))
+        main = thread
+        out, ended = helpers(paths, cwd, now, known, snap.procs[cli]['start'], state.get('notices') or {})
+        mine, waiting = commands(session, cwd, snap, cli, main, list(known), state['origins'])
         out += mine
         covered |= snap.subtree(cli)
     wanted = {t['target'][1] for t in waiting}

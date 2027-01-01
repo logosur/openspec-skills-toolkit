@@ -294,6 +294,7 @@ class World:
         self.holds, self.owner, self.works = [], 'local_sup', []
         self.timer = False              # the timer of the watchdog, every 10 minutes
         self.cli = {'cli-a': case.cli_pid, 'cli-sup': os.getppid()}
+        self.folders = {}               # the folder of each session that went to another one
         self.child, self.sup = None, None               # how each one answers what it is told; None: it does nothing
         self.child_awake = self.sup_awake = True
         self.rows = [{'id': 'local_a', 'cli': 'cli-a', 'cwd': case.repo_dir, 'live': True, 'title': 'Capturas',
@@ -533,10 +534,19 @@ class World:
     # ------------------------------------------------------------ transcripts
 
     def transcript(self, name):
-        folder = os.path.join(self.case.projects, re.sub(r'[^A-Za-z0-9-]', '-', self.case.repo_dir))
-        path = os.path.join(folder, f'{name}.jsonl')
+        folder = self.folders.get(name.split('/')[0], self.case.repo_dir)
+        path = os.path.join(self.case.projects, re.sub(r'[^A-Za-z0-9-]', '-', folder), f'{name}.jsonl')
         os.makedirs(os.path.dirname(path), exist_ok=True)
         return path
+
+    def moves_to(self, folder, session='cli-a'):
+        """The session goes to another folder, and the app takes the records of it and of its helpers there."""
+        old = self.transcript(session)
+        self.folders[session] = next(r for r in self.rows if r['cli'] == session)['cwd'] = folder
+        new = self.transcript(session)
+        os.rename(old, new)
+        if os.path.isdir(old[:-len('.jsonl')]):
+            os.rename(old[:-len('.jsonl')], new[:-len('.jsonl')])
 
     def record(self, name, kind, content, at=None, **extra):
         at = self.now if at is None else at

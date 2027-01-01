@@ -205,8 +205,8 @@ def tasks_of(session, cwd, now, machine, origins):
         start = snap.procs[pid]['start']
         mark = f'{pid}:{int(start)}'
         marks.add(mark)
-        origin = origin_of(command, start, main, agents, origins, mark)
-        if origin and origin != 'main' and any(a['path'] == origin for a in agents):
+        origin = os.path.basename(origin_of(command, start, main, agents, origins, mark))      # its folder may change
+        if origin and origin != 'main' and any(os.path.basename(a['path']) == origin for a in agents):
             owned.setdefault(origin, []).append((pid, command))
         elif not own_watcher(command, pid, snap):
             output = stdout_of(snap, pid)
@@ -218,7 +218,7 @@ def tasks_of(session, cwd, now, machine, origins):
     for agent in agents:
         start = first_ts(agent['path']) or agent['mtime']
         out.append({'id': re.sub(r'^agent-', '', agent['agent']), 'type': 'agent', 'title': agent['title'], 'start': start,
-                    'commands': owned.get(agent['path'], []), 'thread': agent, 'row': row})
+                    'commands': owned.get(os.path.basename(agent['path']), []), 'thread': agent, 'row': row})
     return out
 
 

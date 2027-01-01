@@ -434,6 +434,8 @@ def look(session, cwd, state, table, now, machine):
     for name, rec in list(state['tasks'].items()):      # first what ended: what begins now may go on with it
         if name in here or rec['type'] == 'command' and (rec['command'], rec.get('pid')) in here:
             continue
+        if rec['type'] == 'agent' and over_before(session, state, rec, table, ended, now):
+            continue
         if rec['type'] == 'command' and not rec.get('loose') and worklist.alive(machine.snap, rec):
             # it is there and out of the list: that is not an end. The watcher of the supervision has its own beat, which is told when it
             # stops; nothing tells of a wait for a job that dies, so it stays here
@@ -516,6 +518,22 @@ def left_over(session, state, task, speaks, machine, now):
         view['due'] = left.asks(mine, start, now)
     elif left.owed(mine, start, now) is None:
         view['due'] = False
+
+
+def over_before(session, state, rec, table, ended, now):
+    """True for a helper whose end had been seen and which came back to the list because its record was out of sight for a
+    while: it leaves without an end, and what was counted of it meanwhile does not count."""
+    how, at = ended.get(rec['id'], ('', None))
+    if at is None or not any(h['id'] == rec['id'] and h.get('counted') == at for h in state['helpers'].values()):
+        return False
+    written = any(c['session'] == session and c['end'] == at for e in table.values() for c in e['cuts'])
+    if not written and how not in ('result', 'owner') and now - at <= limit_s():
+        return False                            # it failed while it was told as live: nobody was told of that
+    found = goals.entry(table, rec['goal'])
+    found.update(clock={}, shadow={})
+    if (found['case'] or {}).get('id') == rec['id']:
+        goals.close(found, how, session, now)
+    return True
 
 
 def newly_ended(session, cwd, state, table, machine, ended, main, now):

@@ -150,7 +150,8 @@ def take_over(table, goal, rec, program, clock):
     same work, runs the same program, or also waits by the clock. Each minute goes once."""
     for name, found in list(table.items()):
         last, soft = found.get('last') or {}, [c for c in found.get('cuts', []) if c.get('soft')]
-        if not soft or last.get('session') != rec['session'] or last.get('parent', '') != rec.get('parent', ''):
+        if not soft or last.get('session') != rec['session'] \
+                or os.path.basename(last.get('parent', '')) != os.path.basename(rec.get('parent', '')):     # its folder may change
             continue
         since = rec['start'] - max(c['end'] for c in soft)
         near = -SAME_MOMENT_S <= since <= settings.TASK_REVIEW_MIN * 60

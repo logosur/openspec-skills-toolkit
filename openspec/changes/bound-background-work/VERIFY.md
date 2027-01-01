@@ -20,7 +20,7 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R0b | R0.3 | passed |
 | R0c | R0.5, R0.6 | passed |
 | R0d | R0.7, R0.8, R0.10, R0.11 | passed |
-| R0e | R0.2, R0.9, R0.12 | passed |
+| R0e | R0.2, R0.9, R0.12 to R0.15 | passed; the last three in `test_background_moved_folder` |
 | R1 | R1.2, R1.3 | passed |
 | R1b | R1.1, R1.5 | passed |
 | R1c | R1.6, R1.8, R1.9, R1.14, R1.15, R1.16, R1.17 | passed; the last four in `test_background_written_ends`, and R1.17 also in `test_refute_written_ends` |
@@ -376,3 +376,9 @@ Another agent then attacked that reading and found four faults: an end taken fro
 went back. Ends are now matched by the name of the task (R1.17). Replayed again on the same day, longer by then: of 36 ends recorded as unseen, 31 have their end in
 their thread and the same 5 are told by the processes; of 312 others, 7 have no answer in the replay, for the same two reasons. Of the 8 tests of R1.17 and of the
 clock, 5 fail with the library as it was before this correction; the other three are cases that the attack had asked for and that already held.
+
+A session that goes to another folder (R0e, GAPS W-82). The seven tests of `test_background_moved_folder` fail with the library as it was, and six of them compare the
+same scenario without a change, with one, and with two and back. The state of a real session, copied after it had changed of folder, had 141 records of 73 helpers, and
+68 helpers that had ended told as live, all past their review. Looked at again twice with this library: none of the 68 as live, 73 records, no notice, no new case, and no
+end recorded of any of them. With the library as it was, the same two looks leave the 68. Joined with the ends nobody saw, the call kept for each command follows its
+thread too, that of the session included; its test fails without it.

@@ -83,6 +83,10 @@ A helper SHALL leave the list only when its end is seen: the notice of its end, 
 its hand-back, with its result; or, in a workflow, its result in the journal of the run. One whose record is missing, cut, unreadable or silent, for
 however long, SHALL stay with its age, unmeasured, and the text SHALL say that it cannot be read.
 
+A helper is its session and its id, and not the place of its record: when a session goes to another folder and its records go with it, each helper SHALL keep its start,
+its clocks, what was answered of it and the commands that it launched, and nothing of it SHALL be told again. A helper whose end had been counted SHALL NOT come back
+to the list, and one that came back in a state already written SHALL leave it at the next look without a notice, a case or an end of its own.
+
 #### Scenario: R0.2 Silent for two days
 
 - **GIVEN** a helper without a record for 49 hours and without an end
@@ -100,6 +104,24 @@ however long, SHALL stay with its age, unmeasured, and the text SHALL say that i
 - **GIVEN** four helpers with records of the real shape: one closed with a text, one whose last call is its hand-back, one of a workflow whose last call gives its result and has it in the journal, and one of a workflow with a last call and nothing in the journal
 - **WHEN** 60 minutes pass
 - **THEN** the first three left without a case, and the supervisor was told of the fourth
+
+#### Scenario: R0.13 The session goes to another folder
+
+- **GIVEN** a helper that had ended, one that goes on, a command and a wait that a helper launched
+- **WHEN** their session goes to another folder, or to two others and back
+- **THEN** each party is told the same and at the same minutes as without the change, and each end is recorded once
+
+#### Scenario: R0.14 One of the records does not arrive
+
+- **GIVEN** two helpers, one that ended and one whose record is lost on the way
+- **WHEN** their session goes to another folder
+- **THEN** only the lost one is told, at the minutes of R0.9
+
+#### Scenario: R0.15 The state was already written
+
+- **GIVEN** a state where two helpers that ended, one well and one not, are kept under both folders and as live work
+- **WHEN** the next look comes
+- **THEN** both are out of the list, and there is no notice, case or end that was not there before
 
 ### Requirement: R1 The clock belongs to the work
 
