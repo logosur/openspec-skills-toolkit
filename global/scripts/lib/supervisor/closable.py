@@ -5,7 +5,7 @@ import os
 import time
 from datetime import datetime
 
-from . import census, closing, interrupted, lock as lock_mod, projects, settings, subprojects, transcripts, unshown, util, verdicts
+from . import census, closing, human_turns, interrupted, lock as lock_mod, projects, providers, settings, subprojects, transcripts, unshown, util, verdicts
 
 
 # ---------------------------------------------------------------- finished sessions (F4b, mechanical)
@@ -67,7 +67,89 @@ def holds_for(project, now):
     return found
 
 
-def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=None):
+# ---------------------------------------------------------------- what a session's work says about closing it (H14)
+KEEP, ENDED = 'keep', 'ended'     # never a candidate for now; a candidate without waiting CLOSE_IDLE_S
+UNREADABLE = 'unreadable'
+
+
+def queue_items(project):
+    """The items of the project's question queue, None on a machine without ask-queue, UNREADABLE when it cannot be
+    told."""
+    try:
+        queue = providers.ask_queue_module()
+    except FileNotFoundError:
+        return None
+    except Exception:  # pylint: disable=broad-except
+        return UNREADABLE
+    try:
+        return queue.read_items(queue.queue_path(queue.project_root(project['checkout'])))
+    except Exception:  # pylint: disable=broad-except
+        return UNREADABLE
+
+
+def asked_in(items, ids):
+    """The ids of the questions shown to him in that session and not answered."""
+    return [str(i.get('id')) for i in items or () if i.get('status') == 'asked'
+            and (i.get('asked_to') in ids or not i.get('asked_to') and {i.get('session'), i.get('host_session')} & ids)]
+
+
+def driven(r, now):
+    """Why it is his for now: he typed in it less than presence_min ago, or that cannot be told. '' otherwise."""
+    path = transcripts.session_files(r.get('cli'), r.get('cwd'))[0] if r.get('cli') else None
+    if not path:
+        return ''
+    try:
+        seen = human_turns.human_seen_since(path, now - settings.PRESENCE_MIN * 60)
+    except TimeoutError:
+        return 'not known: its conversation could not be read in time'
+    return f'he typed in it less than {settings.PRESENCE_MIN} min ago' if seen else ''
+
+
+def mission_standing(r, key, idle):
+    """(state, words) of the mission the session carries: (None, None) without one."""
+    from . import mission_progress, missions
+    try:
+        found = [missions.for_session(key, one) for one in (r.get('id'), r.get('cli'))]
+    except missions.MissionError:
+        return KEEP, 'not known: a mission record cannot be read'
+    rec = next((one for one in found if one), None)
+    if not rec:
+        return None, None
+    name, state = rec.get('id'), rec.get('state')
+    if state == 'done':
+        return KEEP, f'its mission {name} is done: close it first (mission close)'
+    if state == 'closed':
+        tree = rec.get('worktree')
+        if tree and tree != rec.get('repo') and os.path.isdir(tree):
+            shown = projects.git(['status', '--porcelain'], tree)
+            if shown is None:
+                return KEEP, f'not known: the worktree of mission {name} cannot be read'
+            if shown.strip():
+                names = ', '.join(os.path.basename(line.split()[-1]) for line in shown.splitlines()[:3])
+                return KEEP, f'unsaved work in the worktree of mission {name} ({names})'
+        return ENDED, 'misión cerrada'
+    if state == 'open' and rec.get('kind') == missions.ANSWER:
+        if r['live'] and (idle is None or idle < settings.PRESENCE_MIN * 60):
+            return KEEP, None
+        wrong = mission_progress.missing(rec)
+        if not wrong:
+            return ENDED, 'pregunta contestada'
+        return KEEP, f'its question {name} still lacks: {"; ".join(wrong)}'
+    return KEEP, None
+
+
+def standing(r, project, items, idle):
+    """(state, words): what closing must know of a session beyond how quiet it is."""
+    ids = {one for one in (r.get('id'), r.get('cli')) if one}
+    if items == UNREADABLE:
+        return KEEP, 'not known: the question queue cannot be read'
+    asked = asked_in(items, ids)
+    if asked:
+        return KEEP, f'question {", ".join(asked)} was asked in it and has no answer'
+    return mission_standing(r, project.get('base_key', project['key']), idle)
+
+
+def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=None, kept=None):
     """(candidates, held, working, cut): sessions of the project that F4b must close now, oldest first.
 
     A candidate is any non-archived app session (census.is_app_session) except the lock owner and its questions
@@ -95,6 +177,7 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
     candidates, held, working, cut = [], [], [], []
     scan = {}
     other = closing.other_supervision(project)
+    items = queue_items(project)
 
     def stuck_on(cli_pid):
         """The dead waits when every command alive under the CLI process is one (design D10), else None. One /proc pass
@@ -115,12 +198,15 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
         retired = closing.retired_role(r, owner)   # a helper whose role is off here: close it, never resume it
         stop = None if retired else interrupted.cut_info(r)
         verdict = None if stop else verdicts.close_verdict(r)
-        if not stop and not verdict and r['live'] and (idle is None or idle < CLOSE_IDLE_S):
+        state, words = (None, None) if stop else standing(r, project, items, idle)
+        if not stop and not verdict and not words and r['live'] and (idle is None or idle < CLOSE_IDLE_S):
             continue
         entry = {'id': r['id'], 'title': r.get('title') or '-', 'idle_s': idle,
                  'reason': 'dijo «Sí, puedes cerrar»' if verdict else ('ociosa' if r['live'] else 'sin proceso')}
         if retired:
             entry['reason'] = closing.RETIRED_WORDS[retired]
+        if state == ENDED:
+            entry['reason'] = words
         if verdict:
             entry['verdict'] = verdict['since']
         pid = pids.get(r.get('cli'))
@@ -147,6 +233,11 @@ def closable_report(project, owner, rows=None, kids=None, now=None, budget_s=Non
         if stop:
             cut.append({'id': r['id'], 'title': entry['title'], 'idle_s': idle, **stop})
             continue
+        why = words if state == KEEP else driven(r, now)
+        if state == KEEP or why:
+            if why and kept is not None:
+                kept.append(dict(entry, why=why))
+            continue
         candidates.append(entry)
     key = lambda e: -(e['idle_s'] or 0)
     hooked = budget_s is not None   # a Stop hook has a few seconds: it trusts what the watcher found, or lets it pass
@@ -159,11 +250,12 @@ def cmd_closable(args):
     project = projects.resolve_supervision(args.dir, getattr(args, 'subproject', None))
     with lock_mod.Store() as store:
         owner = store.read(project['key'])
-    candidates, held, working, cut = closable_report(project, owner)
+    kept = []
+    candidates, held, working, cut = closable_report(project, owner, kept=kept)
     pending = unshown.blocking(project)
     if args.json:
         print(json.dumps({'key': project['key'], 'closable': candidates, 'held': held, 'working': working, 'cut': cut,
-                          'unshown': pending}, indent=2))
+                          'unshown': pending, **({'kept': kept} if kept else {})}, indent=2))
         return 0
     for e in pending:
         print(unshown.hold_line(e))
@@ -187,6 +279,8 @@ def cmd_closable(args):
             continue
         print(f'WORKING {e["id"]} quieta {util.hours(e["idle_s"])} pero con trabajo propio en marcha'
               f'{" (pid " + str(e["pid"]) + ")" if e.get("pid") else " (subagente)"} | {e["title"]}')
+    for e in kept:
+        print(f'KEPT {e["id"]} {e["why"]} | {e["title"]}')
     stuck = sum(1 for e in working if e.get('stuck'))
     print(f'closable: {len(candidates)} to close now (F4b), {len(held)} on hold, {len(working) - stuck} quiet but working, '
           f'{stuck} stuck on dead waits, {len(cut)} cut (resume, never close)')
