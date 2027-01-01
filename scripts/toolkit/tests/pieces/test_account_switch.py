@@ -2253,9 +2253,9 @@ class AccountSwitchTest(unittest.TestCase):
         with mock.patch.dict(os.environ, TOOLKIT_MACHINE_RAM_GIB='15.3', TOOLKIT_MACHINE_THREADS='8',
                              SUPERVISOR_LOCK_HOME=self.locks_home):
             code, out = self.next_remote(mod, [time.time()])
-        self.assertEqual([r['sessionId'] for r in out['rows']], ['local_r1'])
-        self.assertEqual(self.wakes()['local_r0'], ('deferred', 'helper'))
-        self.assertIn('las sesiones de su tipo (cierre o informes) están desactivadas', self.run_cmd('status'))
+            self.assertEqual([r['sessionId'] for r in out['rows']], ['local_r1'])
+            self.assertEqual(self.wakes()['local_r0'], ('deferred', 'helper'))
+            self.assertIn('las sesiones de su tipo (cierre o informes) están desactivadas', self.run_cmd('status'))
 
     def supervised_scene(self):
         """A real supervision in a throwaway HOME (the scene of test_remote_control_always: its lock, its four sessions,

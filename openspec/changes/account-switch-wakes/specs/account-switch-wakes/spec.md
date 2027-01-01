@@ -57,6 +57,21 @@ that left because of a mark he lifts later SHALL come back at the next claim.
 - **WHEN** it answers after the switch, gets the notice from another claimer or is asleep by order
 - **THEN** it is sent nothing
 
+### Requirement: The switch is for every session
+A work session SHALL be looked at again in every pass exactly as a supervisor is: one that the switch cut inside a turn, also in the
+middle of a command, of a thought or between a text and its tool, and one whose record or conversation could not be read when the
+switch was noticed. What decides is what was open at the moment of the switch, never what came after it. The approval of an
+expensive resume, the admission by memory and the text of a paused project stay as they are.
+
+#### Scenario: Cut in the middle of a command
+- **GIVEN** a work session whose last entry is a tool call without its result
+- **WHEN** the account changes
+- **THEN** it is listed by the switch, or by the next pass when it could not be read then, and it is sent its notice once
+
+#### Scenario: Nothing was cut
+- **WHEN** it works, ended its turn by itself, is archived, was quiet long before the switch or the owner is writing in it
+- **THEN** it is sent nothing
+
 ### Requirement: A place in a wave is for a row that can go
 A row that waits for the approval, or that the owner refused, SHALL NOT take a place in a wave, and SHALL give back the one it
 had. The next candidate SHALL be asked and take the place in the same pass. A wave SHALL NOT grow beyond its size. A place

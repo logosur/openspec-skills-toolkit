@@ -639,6 +639,15 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::CutInsideATurnTests::test_one_that_cannot_be_read_for_a_moment_is_not_lost
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::CutInsideATurnTests::test_a_turn_that_ended_by_itself_was_not_cut
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::CutInsideATurnTests::test_a_row_that_left_for_a_reason_that_is_over_comes_back_at_the_next_claim
+- id: AS-EVERY-WORK-SESSION
+  statement: A work session that the switch cut in the middle of a command, a thought or a turn, or that could not be read then, is looked at again in every pass like a supervisor and sent its notice once.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_cut_in_the_middle_of_a_command_a_thought_or_before_its_tool
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_what_could_not_be_read_at_the_switch_is_read_later
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_a_closed_switch_opens_again_for_it
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_one_that_works_ended_or_is_his_gets_nothing
+  - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WorkSessionsTests::test_one_cut_in_which_he_writes_now_is_his
 - id: AS-HIS-NO
   statement: His refusal of a wake stands until he says otherwise or works there, through the time, an idle session and another switch.
   since: '2027-01-01'

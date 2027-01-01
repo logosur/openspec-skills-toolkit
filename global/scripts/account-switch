@@ -612,7 +612,8 @@ def claim_problem(event, sid):
 
 def stop_kind(entries):
     """hard: the last answer is a limit error (the app then refuses messages from other sessions until the
-    developer writes); soft: it stopped on the limit with a normal answer, or was cut in the middle of a turn."""
+    developer writes); soft: it stopped on the limit with a normal answer, or was cut in the middle of a turn: in the middle of a
+    command too, which leaves a tool call without its result."""
     answers = [e for e in entries if e.get("type") == "assistant"]
     if not answers:
         return None
@@ -624,7 +625,15 @@ def stop_kind(entries):
     after = entries[entries.index(last) + 1:]
     if any(e.get("type") == "user" for e in after):
         return "soft"   # tool results or notifications nobody answered: the turn was cut
-    return None
+    return "soft" if unfinished(last) else None
+
+
+def unfinished(answer):
+    """True when this answer was not the end of its turn: it asks for a tool, or it is only the thinking before the answer."""
+    message = answer.get("message") or {}
+    content = message.get("content")
+    kinds = {part.get("type") for part in content if isinstance(part, dict)} if isinstance(content, list) else set()
+    return message.get("stop_reason") == "tool_use" or "tool_use" in kinds or bool(kinds) and "text" not in kinds
 
 
 def cut_by_limit(rec):
@@ -830,9 +839,11 @@ def is_scheduled_run(rec):
     return bool(rec.get("scheduledTaskId"))
 
 
-def stopped_sessions(folder, own_session=None, only=None):
-    """The rows of the sessions the switch stopped, from the app's records in `folder` (`only`: of these sessions)."""
+def stopped_sessions(folder, own_session=None, only=None, at=None):
+    """The rows of the sessions the switch stopped, from the app's records in `folder` (`only`: of these sessions). A later pass
+    gives the moment of the switch in `at`, and what was written after it does not count: the switch cut what was open then."""
     out = []
+    when = at or now()
     roles = lock_roles()
     mailboxes = mailbox_ids()
     scopes = lock_scopes()
@@ -851,7 +862,7 @@ def stopped_sessions(folder, own_session=None, only=None):
         if not role and rec.get("sessionId") in mailboxes:
             queue = queue_items() if queue is None else queue
             asked = asked_ids(queue, rec, scopes.get(rec.get("sessionId"), ANY_SCOPE))
-        quiet = now() - (rec.get("lastActivityAt") or 0) / 1000 > LOOKBACK and not cut_by_limit(rec)
+        quiet = when - (rec.get("lastActivityAt") or 0) / 1000 > LOOKBACK and not cut_by_limit(rec)
         if quiet and not role and not asked:
             continue  # a supervisor on guard may be quiet for hours: it holds its lock until it releases it
         paused = paused_project(rec.get("cwd"))
@@ -860,7 +871,11 @@ def stopped_sessions(folder, own_session=None, only=None):
             # only questions_text() asks it to present the questions again
             kind = "questions"
         else:
-            kind = None if quiet else stop_kind(transcript_tail(rec["cliSessionId"]))
+            tail = [] if quiet else transcript_tail(rec["cliSessionId"])
+            tail = [e for e in tail if (_iso_epoch(e.get("timestamp") or "") or 0) <= when]
+            kind = stop_kind(tail)
+            if kind == "soft" and rec["sessionId"] in mailboxes and tail[-1].get("type") == "assistant" and unfinished(tail[-1]):
+                kind = None      # a dialog whose questions are answered, or are not its own, is not a command that was cut
             if not kind and role:
                 kind = "watcher"   # idle between turns on a background watcher the switch killed
         if kind:
@@ -934,24 +949,31 @@ def refresh_tasks(event, own_cli=None):
     return added
 
 
-def refresh_supervisors(event, own_cli=None):
-    """Add to event["sessions"] the supervisors the switch did not list and that are still stopped, True when it added any. The
-    app's records are copied between accounts by another program, which may end after the switch was noticed, and one may be
-    unreadable for a moment: every pass looks again while the switch lives, and `supervisors_stopped` names who is missing."""
+def refresh_stopped(event, own_cli=None):
+    """Add to event["sessions"] the supervisors and the work sessions the switch did not list and that are still stopped, True when
+    it added any. The app's records are copied between accounts by another program, which may end after the switch was noticed, and
+    one, or its conversation, may be unreadable for a moment: every pass looks again while the switch lives, and
+    `supervisors_stopped` names the supervisor that is missing. A questions session is listed by what it owes (`owed_questions`)."""
     if not event or len(event.get("to") or []) < 2 or not isinstance(event.get("sessions"), list):
         return False
     known = {s.get("sessionId") for s in event["sessions"] + (event.get("woken") or []) if s.get("kind") != "remote"}
-    missing = lock_owners() - known
-    rows = [s for s in stopped_sessions(os.path.join(APP_SESSIONS, *event["to"]), only=sorted(missing))
-            if s["cliSessionId"] != own_cli and not settled(s, event["at"])] if missing else []
+    folder, missing = os.path.join(APP_SESSIONS, *event["to"]), lock_owners() - known
+    try:       # the time of the file first: thousands of records, and a few moved lately
+        recent = {x.name[:-5] for x in os.scandir(folder) if x.name.startswith("local_") and x.name.endswith(".json")
+                  and x.stat().st_mtime >= event["at"] - LOOKBACK}
+    except OSError:
+        recent = set()
+    rows = [s for s in stopped_sessions(folder, only=sorted(missing | recent - known), at=event["at"])
+            if s["cliSessionId"] != own_cli and (s["sessionId"] in missing or s["kind"] != "questions")
+            and not settled(s, event["at"])]
     added = {s["sessionId"] for s in rows}
     event["sessions"] = [s for s in event["sessions"] if s.get("sessionId") not in added] + rows
     return bool(rows)
 
 
 def refresh_listed(event, own_cli=None):
-    """refresh_supervisors(), refresh_tasks() and refresh_remote(), all always run; True when one added a row."""
-    added = [refresh(event, own_cli) for refresh in (refresh_supervisors, refresh_tasks, refresh_remote)]
+    """refresh_stopped(), refresh_tasks() and refresh_remote(), all always run; True when one added a row."""
+    added = [refresh(event, own_cli) for refresh in (refresh_stopped, refresh_tasks, refresh_remote)]
     return any(added)
 
 
@@ -2901,21 +2923,36 @@ def pending_sessions(event):
 
 
 def turn_ended(entries):
-    """True when the last entry is an answer that asks for no tool: the turn ended by itself, and nothing cut it."""
-    last = entries[-1] if entries else {}
-    content = (last.get("message") or {}).get("content")
-    return last.get("type") == "assistant" and not any(
-        isinstance(part, dict) and part.get("type") == "tool_use" for part in (content if isinstance(content, list) else ()))
+    """True when the last entry is the answer that ends a turn: it ended by itself, and nothing cut it."""
+    return bool(entries) and entries[-1].get("type") == "assistant" and not unfinished(entries[-1])
 
 
 def maybe_working(s, at):
     """True while it is too early to tell a session cut inside a turn from one that goes on with it: it wrote after the switch
     (`at`) and less than MAYBE_WORKING ago. What it wrote before proves nothing: the app stops every process at the switch.
-    One that works answers and is settled; one that does not is stopped as soon as this time is over."""
-    if s.get("kind") not in ("hard", "soft"):
+    One that works answers and is settled; one that does not is stopped as soon as this time is over. One he has just written in
+    is his: it is about to answer him."""
+    if s.get("kind") in ("remote", "questions"):
+        return False
+    if he_writes(s["cliSessionId"], at):
+        return True
+    if s["kind"] not in ("hard", "soft"):
         return False
     age = transcript_age(s["cliSessionId"])
     return age is not None and age < min(MAYBE_WORKING, now() - at) and stop_kind(transcript_tail(s["cliSessionId"])) == "soft"
+
+
+def he_writes(cli, at):
+    """True when he wrote in this session after the switch (`at`) and moments ago (`presence_min`)."""
+    if SUPERVISOR_LIB not in sys.path:
+        sys.path.insert(0, SUPERVISOR_LIB)
+    try:
+        from supervisor import human_turns, settings
+        since = max(at, now() - settings.PRESENCE_MIN * 60)
+        return any(os.path.getmtime(path) >= since and human_turns.human_seen_since(path, since) is not None
+                   for path in transcript_paths(cli))
+    except Exception:       # without the supervision, or a conversation that cannot be read now: nothing says that he is there
+        return False
 
 
 def settled(s, since):
@@ -3016,11 +3053,11 @@ def resume_task_state(event):
 def reopen(event):
     """Open a closed switch again, in `event`, for its supervisors that the limit of the new account cut after they had come
     back and while the switch was within its life: they are stopped by it, so they return in its waves and nobody asks him.
-    Also for one whose record arrived after the close (`refresh_supervisors`). True when it did. One closed by force stays
+    Also for one whose record arrived after the close (`refresh_stopped`). True when it did. One closed by force stays
     closed for what it left stopped."""
     if not event or not event.get("done") or event_expired(event):
         return False
-    late = not event.get("forced_at") and refresh_supervisors(event)
+    late = not event.get("forced_at") and refresh_stopped(event)
     since, owners = max(event["at"], event.get("forced_at") or 0), lock_owners()
     known = {s["sessionId"]: s for s in (event.get("woken") or []) + event["sessions"] if s.get("kind") != "remote"}
     back = {}
@@ -3042,12 +3079,12 @@ def reopen(event):
 def catch_up():
     """What runs by itself every few minutes (the watchdog and the revive task) looks at the stored switch again: whether a closed
     one owes a wake (`reopen`), which has to be seen while it is within its life although the account may not answer until much
-    later, and whether an open one missed a supervisor (`refresh_supervisors`). True when something changed."""
+    later, and whether an open one missed a session (`refresh_stopped`). True when something changed."""
     with locked():
         event = load(EVENT, None)
         if not isinstance(event, dict) or event_expired(event):
             return False
-        changed = reopen(event) if event.get("done") else refresh_supervisors(event)
+        changed = reopen(event) if event.get("done") else refresh_stopped(event)
         if changed:
             save(EVENT, event)
         return changed

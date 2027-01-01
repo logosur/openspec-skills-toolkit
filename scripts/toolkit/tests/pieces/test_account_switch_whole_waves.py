@@ -163,7 +163,7 @@ class WholeWavesTests(Followed):
                     self.assertIn(word, step)
 
 
-class CutInsideATurnTests(Followed):
+class Cut(Followed):
     """A session whose last entry is a tool result that nobody answered, written moments before the claim: too recent to tell."""
 
     def cut(self, cli, at, kind='soft'):
@@ -217,6 +217,8 @@ class CutInsideATurnTests(Followed):
         for sid in sids:
             ledger.record_decision(sid, 'approve', at=self.now, estimate={'tokens': BIG})
 
+
+class CutInsideATurnTests(Cut):
     def test_it_is_sent_its_wake_once_when_the_two_minutes_are_over(self):
         accounts = (('only the week', {}, ['pro']), ('a 5-hour window', {'five': 10}, ['pro']),
                     ('a small plan', {'five': 10, 'plan': 'claude_pro'}, ['pro']))
@@ -290,3 +292,88 @@ class CutInsideATurnTests(Followed):
         self.clock(NOW + 40 * MIN)
         self.mod.claim('later', 'bypassPermissions', force=True)
         self.assertIn(first, [s['sessionId'] for s in self.event()['sessions']])
+
+
+class WorkSessionsTests(Cut):
+    """The switch is for every session: what cut it, or kept the list from seeing it, is looked at again like a supervisor's."""
+
+    def parts(self, kind, at=NOW - 70, stop=None, **message):
+        return {'type': 'assistant', 'timestamp': iso(at), 'message': {'stop_reason': stop, 'content': [{'type': kind, kind: 'x'}], **message}}
+
+    def unlisted(self, entries, supervisor=False, touched=None):
+        """A switch a minute ago that did not list the one session there is."""
+        self.sends = []
+        (sid,) = self.switch(**({'supervisors': 1} if supervisor else {'workers': 1}))
+        self.write(sid, entries, touched)
+        event = self.event()
+        event['sessions'] = []
+        self.mod.save(self.mod.EVENT, event)
+        self.approve([sid])
+        return sid
+
+    def write(self, sid, entries, touched=None):
+        path = self.mod.transcript_paths(sid.removeprefix('local_'))[0]
+        with open(path, 'w') as fh:
+            fh.writelines(json.dumps(e, separators=(',', ':')) + '\n' for e in entries)
+        os.utime(path, (touched or NOW - 70,) * 2)
+        self.mod._TAILS.clear()
+
+    def record(self, sid):
+        return os.path.join(self.dirs['app'], 'b', 'o2', sid + '.json')
+
+    def test_cut_in_the_middle_of_a_command_a_thought_or_before_its_tool(self):
+        for name, last in (('command', self.parts('tool_use')), ('thought', self.parts('thinking')),
+                           ('text before its tool', self.parts('text', stop='tool_use'))):
+            with self.subTest(name):
+                sid = self.unlisted([last])
+                folder = os.path.dirname(self.record(sid))
+                self.assertEqual(['soft'], [s['kind'] for s in self.mod.stopped_sessions(folder)], 'the switch lists it')
+                self.assertEqual('none', self.follow())
+                self.assertEqual([sid], self.sends, 'and a later pass does too, once')
+
+    def test_what_could_not_be_read_at_the_switch_is_read_later(self):
+        sid = self.unlisted([self.parts('tool_use')])
+        for name in ('record', 'conversation'):
+            with self.subTest(name):
+                self.sends = []
+                path = self.record(sid) if name == 'record' else self.mod.transcript_paths(sid.removeprefix('local_'))[0]
+                os.rename(path, path + '.away')
+                self.assertFalse(self.mod.refresh_stopped(self.event()))
+                os.rename(path + '.away', path)
+                self.assertTrue(self.mod.refresh_stopped(self.event()))
+
+    def test_a_closed_switch_opens_again_for_it(self):
+        sid = self.unlisted([self.parts('tool_use')])
+        self.mod.save(self.mod.EVENT, dict(self.event(), done=True))
+        self.assertTrue(self.mod.catch_up())
+        self.assertEqual('none', self.follow())
+        self.assertEqual([sid], self.sends)
+
+    def test_one_that_works_ended_or_is_his_gets_nothing(self):
+        his = {'type': 'user', 'timestamp': iso(NOW - 20), 'origin': {'kind': 'human'}, 'message': {'content': 'go on'}}
+        cut, end = self.parts('tool_use'), self.parts('text', stop='end_turn')
+        for name, entries in {'works': [cut, self.parts('tool_use', NOW - 20)], 'ended by itself': [end],
+                              'ended, and he writes in it': [end, his], 'ended, and a notice came': [end, {
+                                  'type': 'user', 'isMeta': True, 'timestamp': iso(NOW - 20), 'message': {'content': 'a task ended'}}],
+                              'archived': [cut], 'quiet since long before': [cut]}.items():
+            with self.subTest(name):
+                sid = self.unlisted(entries, touched=NOW - 20 if len(entries) > 1 else None)
+                with open(self.record(sid)) as fh:
+                    rec = json.load(fh)
+                rec.update(isArchived=name == 'archived')
+                if name.startswith('quiet'):
+                    rec['lastActivityAt'] = (NOW - 7 * 3600) * 1000
+                with open(self.record(sid), 'w') as fh:
+                    json.dump(rec, fh)
+                self.follow()
+                self.clock(NOW + 30 * MIN)
+                self.follow(claim='later', sid='later')
+                self.assertEqual([], self.sends)
+
+    def test_one_cut_in_which_he_writes_now_is_his(self):
+        sid = self.unlisted([self.parts('tool_use'), {'type': 'user', 'timestamp': iso(NOW - 20), 'origin': {'kind': 'human'},
+                                                      'message': {'content': 'go on'}}], touched=NOW - 20)
+        self.mod.claim('scheduled-task:task', 'bypassPermissions', force=True)
+        for minute in (0, 3, 15):
+            self.clock(NOW + minute * MIN)
+            self.assertEqual([], self.mine('task'))
