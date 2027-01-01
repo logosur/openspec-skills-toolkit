@@ -43,6 +43,9 @@ ROLES = (
 )
 PREVIOUS_REPORTS_ROLE = 'reports-previous'   # the earlier reports sessions of a lock (`reports_previous`), titled with a suffix
 CHILD_ROLE = 'child'            # any other session the supervisor opened: `worker_session_title`
+MISSION_ROLE = 'mission'        # the session that carries a mission: project, role of the mission and what it is about
+MISSION_WORDS = {'feature': 'funcionalidad', 'support': 'apoyo', 'answer': 'consulta'}
+MISSION_NAME_MAX = 60
 PENDING_STUCK_S = 45 * 60       # a rename pending this long means no actor is applying it: `titles` exits 1
 DECLINED_WAIT_S = 24 * 3600     # after the app refused a rename, the scheduled task leaves it alone this long
 STOP_BLOCKS_MAX = 2             # Stop blocks per (session, expected title): then the scheduled task alone retries
@@ -234,13 +237,53 @@ def child_rename(lock, sid, rec, named):
     return current, settings.worker_title(project, child_task(current, project, label), label)
 
 
+# ---------------------------------------------------------------- the sessions that carry a mission (H3)
+
+def mission_titles(lock):
+    """{local id: title} of the carriers of the unfinished missions of the project; empty when it has no missions or
+    they cannot be read. The main lock renames them; no lock renames one of them as a child."""
+    project = lock.get('project')
+    if not project:
+        return {}
+    from . import missions
+    try:
+        records = missions.all(lock_mod.base_key_of(lock))
+    except missions.MissionError:
+        return {}
+    found = {}
+    for rec in records:
+        carrier, word = missions.carrier_of(rec) or {}, MISSION_WORDS.get(rec.get('kind'))
+        name = util.clip(' '.join(str(rec.get('goal') or rec.get('slug') or '').split()), MISSION_NAME_MAX)
+        if rec.get('state') not in (missions.OPEN, missions.PARKED) or carrier.get('kind') != 'session' or not word \
+                or not name:
+            continue
+        scope = rec.get('scope')
+        found[carrier['id']] = settings.worker_title(project, f'{word} · {name}', scope if scope != 'main' else None)
+    return found
+
+
+def mission_renames(lock, records, wanted, named):
+    """[rename dict] for the carriers in `wanted` whose title differs. A session with a fixed role keeps that title, and
+    one the developer titled keeps his."""
+    out = []
+    if lock.get('subproject'):
+        return out
+    for sid, title in sorted(wanted.items()):
+        rec = records.get(sid)
+        if rec is None or sid in named or rec.get('titleSource') == 'user' or util.title_refusal(title) \
+                or same_title(rec.get('title'), title):
+            continue
+        out.append(rename_entry(lock, sid, MISSION_ROLE, rec.get('title') or '', title))
+    return out
+
+
 def role_renames(lock, records):
     """[rename dict] for the supervisor, questions and closing session of a lock whose title differs."""
     out = []
     key, project = lock.get('key'), lock.get('project')
     for role, sid, want in expected_titles(lock):
         rec = records.get(sid)
-        if rec is not None and not same_title(rec.get('title'), want):
+        if rec is not None and rec.get('titleSource') != 'user' and not same_title(rec.get('title'), want):
             out.append(rename_entry(lock, sid, role, rec.get('title') or '', want))
     return out
 
@@ -378,14 +421,15 @@ def lock_renames(lock):
     known = [sid for sid, e in data['pending'].items() if isinstance(e, dict) and e.get('lock') == key
              and e.get('role') == CHILD_ROLE]
     roles = [sid for _, sid, _ in expected_titles(lock)]
-    records = app_records(roles + known)
+    carriers = mission_titles(lock)
+    records = app_records(roles + known + list(carriers))
     named = named_sessions()
-    renames = role_renames(lock, records)
+    renames = role_renames(lock, records) + mission_renames(lock, records, carriers, named)
     for sid in known:
-        found = child_rename(lock, sid, records.get(sid), named)
+        found = child_rename(lock, sid, records.get(sid), named | set(carriers))
         if found:
             renames.append(rename_entry(lock, sid, CHILD_ROLE, *found))
-    checked = set(roles) | set(known)
+    checked = set(roles) | set(known) | set(carriers)
     registry_merge(renames, lambda sid, e: e.get('lock') == key and sid in checked)
     return renames
 
@@ -546,7 +590,9 @@ def sync(fix, emit=print, session=None, remote=True, collected=None):
     renames, scanned = [], set()
     for lock in locks:
         try:   # one broken lock file must not stop the others, nor the Remote Control copies below
-            found = role_renames(lock, records) + child_renames(lock, records, named)
+            carriers = mission_titles(lock)
+            found = role_renames(lock, records) + mission_renames(lock, records, carriers, named) \
+                + child_renames(lock, records, named | set(carriers))
             for entry in found:
                 emit(rename_line(entry))
             renames += found
