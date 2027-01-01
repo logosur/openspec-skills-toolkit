@@ -57,6 +57,7 @@ class Harness(unittest.TestCase):
         for name in ('home', 'sessions', 'projects', 'app', 'locks', 'uw-state', 'acct', 'piece', 'config', 'pause'):
             self.dirs[name] = os.path.join(self.tmp, name)
             os.makedirs(self.dirs[name])
+        self.saved = dict(os.environ)         # what was there before; other files note in it what they set
         env = mock.patch.dict(os.environ)     # put back after every other cleanup, so nothing of this world stays
         env.start()
         self.addCleanup(env.stop)
