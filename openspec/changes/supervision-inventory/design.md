@@ -242,7 +242,8 @@ Decided while building, where the text above did not say:
     for waits and background commands only for a row that is in alarm without them, then judges again. On a real machine
     with 11 supervisions and 60 sessions: 0.7 s of user processor time, of which 0.4 s is loading the command.
     With one row in alarm, on synthetic data at a load of 35 on 12 threads (user processor time of the whole command):
-    0.5 s with a turn of 300 orders, 2.3 s with one of 1500 orders of 2 kB (1.4 s for the same turn in time). It was 11 s
+    0.46 s with nothing in alarm and a short turn; 0.51 s with the row in alarm and a turn of 300 orders; 2.2 s with one of 1500
+    orders of 2 kB (1.4 s for that same turn in time). It was 11 s
     before three things: a command that names no test or build runner is not given to the classifier, the orders a turn
     waits in are read from the turn and not from a second scan of the transcript, and the main thread is not scanned to
     list the helpers. A turn of that size stays over the second.
