@@ -73,9 +73,9 @@ pieces ──► lib/notice_client.py (core) ──► notice post|resolve ─�
 | Field | Meaning | Default |
 |---|---|---|
 | `--needs KIND:VALUE` | needs the developer (a decision), and where its answer goes: D2. Without it, informative | informative |
-| `--severity low\|normal\|high` | `high`: something the developer ordered is stopped, or something is being lost | `normal` |
+| `--severity low\|normal\|high` | `high`: something the developer ordered is stopped, or something is being lost. `low`: something is on it already, so it is only in the list (D4) | `normal` |
 | `--state S` | what distinguishes this situation of the matter; a change of state is a real change | empty |
-| `--ttl SECONDS` / `--until EPOCH` / `--until-resolved` | life | informative: 600 s; decision: until resolved |
+| `--ttl SECONDS` / `--until EPOCH` / `--until-resolved` | life | informative: 600 s; decision: until resolved. The `--ttl` of a decision runs from when the developer closes it (D3) |
 | `--detail TEXT` (`-`: stdin) | context for the explanation, up to 6,000 characters | empty |
 | `--option JSON` (up to 4) | `{"label", "effect", "argv"}`: a choice, its consequence and, if there is one, the command that records it | none |
 | `--action JSON` | `{"label", "argv"}`: an extra button that runs this | none |
@@ -104,7 +104,7 @@ place. A `--needs` of another kind, or empty, leaves the matter informative unti
 | `hand:<what was tried>` | neither a session nor an automatic task can do it, and this says what they tried | `resolve` or its check |
 
 What a session, an automatic task or a supervisor is still going to solve is informative, whatever its severity; it becomes
-a decision when that way is exhausted.
+a decision when that way is exhausted. Until then, if it only says that something is stopped and being mended, it is `low`.
 
 ### D3. Merge of repetitions
 
@@ -113,6 +113,15 @@ differs, `severity` rises, or an informative matter becomes a decision. Changed 
 text, number or time is never a change. An informative life starts at `first_at`, so a repetition does not extend it; after a
 change it starts again.
 
+A decision does not run out while nobody has seen it, unless its sender gives an absolute end (`--until`). With a `ttl`, it
+ends that long after the developer closed its notice, or after its last repetition if that came later: so one that nobody
+will ever resolve does not stay in the list for good, and one that goes on happening stays closed. What was opened and not
+decided has no end.
+
+**A press is not an answer.** It marks the matter as seen only until `back_at`, `session_keep_h` (24) hours later. From then
+on the matter reads as not seen, so its notice comes out again, unless it was resolved, left as it is, or changed before. It
+depends on nothing else: neither on the scheduled task, nor on the session having been shown, sent, archived or deleted.
+
 A resolved matter that comes back within `flap_s` (600) keeps its `seen` and `shown`. After that it is new, except that an
 informative one shown in the last `repeat_s` (14,400) with the same state is stored and not shown.
 
@@ -120,8 +129,12 @@ informative one shown in the last `repeat_s` (14,400) with the same state is sto
 
 Two slots, each with one notice at most:
 
+A matter of `low` severity is in neither: it is only in `notice list`. When it gets worse its severity rises, which is a
+change, and it comes out.
+
 - **Decision slot:** every open decision. One matter: its title and text. Several: "N matters need you" and up to 4 lines,
-  by severity and then age, then "and N more". Seen matters do not bring the notice; when something not seen does, they are
+  by severity and then age, then "and N more". Matters whose titles are equal up to a colon ("Resumes: shop", "Resumes:
+  blog") are one line that names up to 4; if there is no other line, that is the whole notice. Seen matters do not bring the notice; when something not seen does, they are
   counted in the last line.
 - **Passing slot:** informative matters not shown yet, `transient` and always `normal`, so the desktop removes it by itself. Several: one notice
   with the same 4 lines. The service withdraws it anyway when the life of its last matter ends, because behind an urgent
@@ -180,7 +193,8 @@ with until it returns. `mute`: patterns that are listed and never shown.
 6. If 4 or 5 fail: `xdg-open claude://code/new?folder=…&q=…` with the facts and options readable in the draft. If that
    fails too, the notice comes back with "could not be opened" and the matters stay not seen. The developer sends the draft,
    so the texts of the matters go in it inside the same block declared as data.
-7. Opened: matters become `seen` and the slot is withdrawn. They stay open until their sender resolves them.
+7. Opened: matters become `seen` and the slot is withdrawn. They stay open until their sender resolves them, and come out
+   again if the session ends without a decision (below).
 
 One preparation at a time. If the same set of matters, with the same states, already has a session that is not finished,
 step 4 is skipped and that one is opened. The body of the notice always explains; the extra button of `--action`, shown when
@@ -193,7 +207,10 @@ restart of the service.
 ### D8. The explanation and its session
 
 One section for each matter, in the order of the notice: what happens, why it is for the developer, numbered options with
-what each one causes, and what happens if nothing is done. The data goes inside a delimited block declared as data.
+what each one causes, and what happens if nothing is done. A decision whose sender gives no option has two, the same for
+every sender: that this session looks at it and puts it right, asking there for what needs permission, and to leave it. `choose`
+applies the second: the matter stays open and quiet until it changes, and its session has nothing left to wait for. So
+there is always something to choose, also for the plain text of a script of somebody else. The data goes inside a delimited block declared as data.
 
 The same text has the standing instructions for the conversation that follows. To apply a choice, the session runs
 `notice choose KEY N VERSION --order '<their words>'`, which runs the stored, allowed command of that option, and nothing
@@ -201,14 +218,20 @@ copied from the data. The words go to the commands that ask for them, where `{or
 and then VERSION is required too, so a yes never covers what joined after the explanation:
 the yes to an expensive resume needs both, and it refuses where the developer has not just written. An
 option without a command is done by the session as any order of the developer. If the matter is no longer open, or is not the
-version that was explained, `choose` says so, with what it says now, and runs nothing (exit 3). When nothing is left, the session archives itself if it can.
+version that was explained, `choose` says so, with what it says now, and runs nothing (exit 3). The session works with the permissions
+the app gives it, and asks the developer there for what needs one. When nothing is left it says so; it does not archive itself.
 
 - **Who answers for it:** the service, which records each session it opened (identifier, matters, states, time).
-- **When it ends:** when its matters are resolved, or `session_keep_h` (24) hours after it was opened.
-- **Who archives it:** itself; if it could not, the scheduled task of the app that already archives its own earlier runs
-  (`reanimar-supervisoras`) asks `notice sessions --finished`, archives those that are not running and says it with `notice sessions --archived ID`, as the
-  session does before archiving itself. Only the app can archive, and the service never writes in the files of the app: it
+- **When it ends:** when its matters are resolved, or left as they are by the developer, and nobody has used it for 10 minutes, so it does not close on who is still
+  reading or writing in it; or `session_keep_h` (24) hours after its last use; by then the notice of what was not decided is out again (D3), and a press
+  prepares another one. One sent from a draft does not say its matters: it ends after 30 quiet minutes once none of those that
+  a draft was opened for in the last 24 hours waits. One that is not in the app, because it was never shown or the developer deleted it, is not listed.
+- **Who archives it:** the scheduled task of the app that already archives its own earlier runs, every 15 minutes, without
+  asking; archiving itself would put a request for permission in front of the developer. That task
+  (`reanimar-supervisoras`) asks `notice sessions --finished`, archives those that are not running and says it with `notice sessions --archived ID`. Only the app can archive, and the service never writes in the files of the app: it
   reads there which sessions of `session_dir` are archived, and so finds the drafts that were sent. `notice doctor` names the ones left.
+  The app keeps thousands of records, with a copy for each account: only the newest copy of each is looked at, only those of
+  `session_dir` are read whole, and a press reads them only when it may open again a session it had already prepared.
 - `session_dir` defaults to a folder of its own in the state directory, outside any repository: project supervision does not
   count it. An account change and the revival task leave alone what runs in that folder. No transcript is deleted.
 - The app asks once whether `session_dir` is trusted (seen in 1.1). Only the developer answers that; installation tells them.
@@ -248,23 +271,33 @@ because nobody is listening: the text ends with the command that does (`notice o
 A sender waits 5 s at most, all attempts included, and the way round the center never goes through the stand-in, which would
 ask the center again.
 
+**A rehearsal reaches no desktop.** A program with another home than the one of its user, with a store of its own or inside a
+test is a trial, and nothing it says is for the developer. `notice_client.desktop_env` gives the address of the real bus only
+to the machine at work, also when a timer started without it, and to a trial an address that does not exist: without one the
+libraries find the real bus alone. Every way out uses it: the client, the center, the way round without the service, the
+stand-in and `account-switch`. A trial that wants a bus of its own names it in `$NOTICES_BUS`. It opens nothing in the app either: it prepares and opens
+only with stand-ins that are in its own folder. An older program that calls
+`/usr/bin/notify-send` by its path does not pass through here.
+
 ### D11. The stand-in
 
 `notify-send-gate` accepts the usual options. With `-A`, `-w`, `-p`, `-r` or an unknown option it runs the real one
-untouched. Otherwise: key `notify-send:<app>:<title>`, critical → `hand` with a life of `stray_ttl_s` (86,400), since nobody
+untouched. Otherwise: key `notify-send:<app>:<title>`, critical → `hand` with a `ttl` of `stray_ttl_s` (172,800: one that repeats every day stays closed), since nobody
 else is known to be on it; any other → informative. It finds the real one in `/usr/bin`, `/bin`, `/usr/local/bin`, never
-itself. The override declares it and links it; the installer does not write in `~/.local/bin`. What the notice center does not take
+itself. The override declares it and links it; the installer does not write in `~/.local/bin`. A script that tells a trouble
+and later its end gives both the same hint `string:x-canonical-private-synchronous:<name>`, with which desktops already
+replace a notice: the key is then `notify-send:<app>:<name>` and the second takes the place of the first. What the notice center does not take
 goes to the real program too.
 
 ### D12. Senders
 
 | Sender | Key | Kind | Resolved by |
 |---|---|---|---|
-| watchdog, supervision stopped | `supervision:stopped:<lock>`, state = reason | informative until resolved while something will wake it; `hand` when nothing will: its process died and the revival is not held by memory, or it stopped for a reason other than the usage limit, for an hour or more, and no nudge of this pass went out | its next good pass; check `supervisor-lock watchdog --still stopped:<lock>` |
-| watchdog, no questions session | `supervision:no-questions:<lock>` | informative until resolved | its next good pass; check `--still no-questions:<lock>` |
+| watchdog, supervision stopped | `supervision:stopped:<lock>`, state = reason | informative until resolved while something will wake it; `hand` when nothing will: it waits for an answer of the developer, which no wake-up gives; its process died and the revival is not held by memory; or it has been stopped for an hour or more (six, for the usage limit, whose window is of five) and no nudge of this pass went out. Informative is `low` here: only in the list | its next good pass; check `supervisor-lock watchdog --still stopped:<lock>` |
+| watchdog, no questions session | `supervision:no-questions:<lock>` | informative until resolved, `low`: the supervisor opens that session, and its questions wait in `ask-queue` | its next good pass; check `--still no-questions:<lock>` |
 | watchdog, reports not seen | `supervision:reports`, state = turn | informative until resolved | no report left unseen |
-| turn ended without a watcher | `supervision:stopped:<lock>`, state `no-watcher` | informative until resolved | check `--still stopped:<lock>`. Its last beat is recent, and the app still writes for a moment after the turn: neither is a sign of life (60 s). In a stop found by the watchdog, quiet for long, anything written is |
-| resumes waiting | `resume:<batch>`, state = times it has grown | `resume:<batch>`, with options; both the yes and the refusal are options with a command that names the sessions it shows, never "all" | the batch closes or is answered; check `resume-approval still <batch>`. One that leaves rewrites it quietly; one that ran and stopped again since it was asked about counts as a new one |
+| turn ended without a watcher | `supervision:stopped:<lock>`, state `no-watcher` | informative until resolved, `low`; `hand` from the watchdog, as any other stop, if nothing wakes it | check `--still stopped:<lock>`. Its last beat is recent, and the app still writes for a moment after the turn: neither is a sign of life (60 s). In a stop found by the watchdog, quiet for long, anything written is |
+| resumes waiting | `resume:<project>`, state = times it has grown and which sessions it had then. A new batch of the same sessions, when the one before ended without an answer of his, goes on with its state: what he closed stays closed (D3) | `resume:<batch>`, with options; both the yes and the refusal are options with a command that names the sessions it shows, never "all". `low` in a paused project, and when all it would bring back is the session that writes the reports and its questions session already asks | the batch closes or is answered; check `resume-approval still <batch>`. One that leaves rewrites it quietly; one that ran and stopped again since it was asked about counts as a new one |
 | resumes of unknown project | `resume:unknown-project`, state = the last time one joined | `hand`, with its option; it names them all, and is rewritten quietly when one leaves | none left |
 | several projects with resumes waiting | `resume:several` | informative; only where nothing groups the notices | it is not posted with this module |
 | approval not readable, or its file damaged | `resume:unreadable`, `resume:damaged` | informative, 1 h and the default | life |
@@ -277,7 +310,7 @@ goes to the real program too.
 | routine failed | `routine:failed:<id>`, state = streak reached or not | informative until resolved; `hand` after `routine_failures` (3) in a row, since no session answers for a routine. The count is stored with the routine and the notice of that run goes out even inside the 12 hours between notices | its next good run, its disabling, removal or a new sign-in; check `routines failing <id>` |
 | routines paused by usage | `routines:paused` | informative until the usage is back | that time, or the pause is cleared |
 | routines sign-in | `routines:auth:<kind>` | `hand`, with action | the alert is cleared |
-| `routines notify TITLE TEXT` from a prompt | `routines:<title>` | informative, 12 h (`routine_ttl_s`) | life; the options of `post` are accepted except `--check`, `--action`, `--option` and `--until-resolved`: nobody would resolve it |
+| `routines notify TITLE TEXT` from a prompt | `routines:<title>` | informative, 12 h (`routine_ttl_s`); with `--needs`, no end unless it is given | life, or another one with the same `--key K` (`routines:<K>`), which takes its place: "it works again" after "it is down"; the options of `post` are accepted except `--check`, `--action`, `--option` and `--until-resolved`: nobody would resolve it |
 | app relaunch | `app:<kind>` | `hand` when the app does not come back; informative otherwise | the app is back, or the state is readable |
 | session copies between accounts | `sessions:new`, `sessions:failing` | informative; the second until resolved | life; the next good pass |
 | fallback mode | `fallback:mode` | informative | life |
@@ -292,7 +325,7 @@ of the watchdog never visits those, so it could not resolve them. `alert_due` al
 
 What a switch left stopped is told by the watchdog and by the audit. Only one of them looks at a time, from reading the event to
 keeping what he was told (`telling`): the audit waits, and the watchdog leaves it for its next tick, unless the
-other look has been on for 15 minutes. The record of the last resort, which a claim also writes, is read and changed under the
+other look has been on for 15 minutes; an audit that took longer than that looks once more, and if that one froze too it tells nothing. The record of the last resort, which a claim also writes, is read and changed under the
 lock of the event.
 
 Whoever records "notified" does it from the exit code: `routines notify` returns the one of the client instead of always 0.
@@ -319,7 +352,8 @@ Two senders at the same instant (lock); a damaged matter file (set aside, the re
 moment that is now in the future counts as long past, and a life that cannot be measured is over); full disk (the client falls to direct delivery, and a service that
 cannot write one single byte leaves its notice on screen when it ends, so each start adds one until there is room); a session without a project that is
 too long to be reopened, only with `fresh_context_tokens` on (off by default): the yes to all of them is refused and says why; more than 200 open matters (the
-oldest informative ones go first, a decision is never dropped); a press just as the matter is resolved; the desktop session
+oldest informative ones go first, a decision is never dropped); the last resort speaking, or another switch recorded, in the
+instant between an audit reading the record and telling (told twice, or of the switch before, until the next look); a press just as the matter is resolved; the desktop session
 closed and opened again; two services started by mistake (the second one exits 78); markup characters in the text (escaped).
 The notice carries no `desktop-entry` hint: with one, GNOME destroys it when the service stops.
 

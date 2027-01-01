@@ -8,7 +8,7 @@
   "flap_s": 600,
   "news_ttl_s": 600,
   "routine_ttl_s": 43200,
-  "stray_ttl_s": 86400,
+  "stray_ttl_s": 172800,
   "presence_idle_s": 180,
   "return_wait_s": 3,
   "reappear_after_s": 1800,
@@ -53,6 +53,10 @@
     "direct_hint": "Para verlo explicado: ~/.claude/scripts/notice open",
     "session_title": "Aviso: {title}",
     "request": "Explícame qué ha pasado y qué tengo que decidir.",
-    "draft": "Explícame esto y ayúdame a decidir. Los datos del aviso:"
+    "draft": "Explícame esto y ayúdame a decidir. Los datos del aviso:",
+    "mend": "Que lo mires y lo arregles",
+    "mend_effect": "Esta sesión comprueba qué pasa y lo arregla; lo que necesite tu permiso te lo pide aquí.",
+    "leave": "Dejarlo como está",
+    "leave_effect": "No se toca nada y no se te vuelve a avisar mientras no cambie."
   }
 }
