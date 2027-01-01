@@ -5,6 +5,8 @@ Run:  python3 -m unittest scripts.toolkit.tests.pieces.test_resume_by_machine -v
 
 The same synthetic world as the end to end of the approval: the real command, the real ask-queue and the real sender gate.
 """
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
@@ -23,6 +25,14 @@ import resume_ledger as ledger   # noqa: E402
 BIG = 250000
 PACE = {'burst_tokens': 600000, 'burst_window_min': 5}
 WEEK_ONLY = {'seven_day': {'utilization': 83, 'resets_at': iso(NOW + 40 * HOUR)}}
+
+
+def load_switch():
+    path = os.path.join(os.path.dirname(ASK_QUEUE), 'account-switch')
+    spec = importlib.util.spec_from_loader('switch_words', importlib.machinery.SourceFileLoader('switch_words', path))
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 class ByMachine(RealPieces):
@@ -209,6 +219,17 @@ class NobodyNeedsItAwake(ByMachine):
             json.dump({'time': NOW - 60, 'closable': [{'id': target, 'reason': 'terminada'}], 'cut': []}, fh)
         self.useless(target)
         self.assertIsNone(self.send(target), 'a message with new work still reaches it')
+
+
+class WhatTheSwitchSays(ByMachine):
+
+    def test_no_line_of_an_account_switch_waits_for_him(self):
+        switch = load_switch()
+        row = {'sessionId': 'local_x'}
+        for more, asks in (({}, False), ({'decided_by': 'him'}, True)):
+            self.set_piece({'decided_by': 'machine', **more})
+            self.assertEqual(asks, 'visto bueno' in switch.approval_words(row), more)
+            self.assertEqual(asks, switch.pass_off_words() is not None, more)
 
 
 if __name__ == '__main__':

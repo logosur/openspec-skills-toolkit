@@ -1,11 +1,15 @@
 """Orders of his that must stay in force: what is read, what counts as not met, who hears of it, and that an order rules over the machine."""
+import contextlib
+import io
 import json
 import os
+import pathlib
 import shutil
 import subprocess
 import sys
 import tempfile
 import time
+import types
 import unittest
 from unittest import mock
 
@@ -113,6 +117,25 @@ class StandingOrders(unittest.TestCase):
         self.write(os.path.join(self.config, 'supervision.json'), {'reports_sessions': 'off'})
         done = subprocess.run([sys.executable, script, 'check'], capture_output=True, text=True)
         self.assertEqual((0, 'OK 2027-01-01 reports sessions off\n'), (done.returncode, done.stdout))
+
+    def test_the_installer_names_what_is_not_in_force(self):
+        from scripts.toolkit import cli
+        target = pathlib.Path(self.tmp, 'claude')
+        (target / 'toolkit').mkdir(parents=True)
+        os.symlink(os.path.join(ROOT, 'global', 'scripts'), target / 'scripts')
+        os.symlink(self.config, target / 'toolkit' / 'config')
+        self.orders(REPORTS_OFF)
+        plan = types.SimpleNamespace(target=target, configs={'standing-orders': {'orders': [REPORTS_OFF]}})
+        for value, said in (('on', 'WARN ORDERUNMET 2027-01-01'), ('off', 'every standing order is in force')):
+            self.write(os.path.join(self.config, 'supervision.json'), {'reports_sessions': value})
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                cli.report_standing_orders(plan)
+            self.assertIn(said, out.getvalue())
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            cli.report_standing_orders(types.SimpleNamespace(target=target, configs={}))
+        self.assertEqual('', out.getvalue())
 
 
 if __name__ == '__main__':
