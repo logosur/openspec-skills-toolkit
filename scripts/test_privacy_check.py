@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import importlib.util
 import io
+import re
 import shutil
 import subprocess
 import sys
@@ -208,11 +209,118 @@ class PrivateLayer(unittest.TestCase):
         self.assertEqual(self.repo.run('--require-private')[0], 2)
 
 
+class Shortcuts(unittest.TestCase):
+    """The speed shortcuts must not lose a finding: each test is a way one of them could."""
+
+    def setUp(self):
+        self.repo = Repo()
+
+    def tearDown(self):
+        self.repo.close()
+
+    def deny(self, *entries: str) -> None:
+        self.repo.write('privacy-denylist.txt', '\n'.join(entries) + '\n', base=self.repo.override)
+
+    def raw(self, rel: str, data: bytes) -> None:
+        (self.repo.root / rel).write_bytes(data)
+
+    def found(self, *extra: str) -> list[str]:
+        return [line for line in self.repo.run(*extra)[1].splitlines() if line.startswith('ERROR ')]
+
+    def git(self, *args: str) -> None:
+        subprocess.run(['git', '-C', str(self.repo.root), '-c', 'user.name=t', '-c', 'user.email=t@example.com', *args],
+                       check=True, capture_output=True)
+
+    def test_fold_covers_every_character_ignorecase_takes_for_ascii(self):
+        every = ''.join(map(chr, range(sys.maxunicode + 1)))
+        for code in range(128):
+            for match in re.finditer(re.escape(chr(code)), every, re.IGNORECASE):
+                self.assertEqual(pc.fold(match.group(0)), chr(code).lower(), hex(ord(match.group(0))))
+
+    def test_fold_and_normalize_keep_lines_and_spaces(self):
+        for code in range(sys.maxunicode + 1):
+            text = f'a{chr(code)}b'
+            self.assertEqual(len(pc.fold(text).splitlines()), len(text.splitlines()), hex(code))
+            self.assertEqual(pc.normalize(text), re.sub(r'\s+', ' ', text).strip().lower(), hex(code))
+
+    def test_required_literals_are_only_what_every_match_holds(self):
+        cases = {
+            r'^zorb-\d+$': ('zorb-',), r'(?<![a-z])Zorb(?!x)': ('zorb',), r'(?:zorb)?-plan': ('-plan',),
+            r'(?:zorb|quux)\d': ('quux', 'zorb'), r'(?:zorb|\d+)': None, r'(?=zorb)\w+': None,
+            r'(?:ab){2,}': ('ab',), r'x*': None, r'Zórbal': ('rbal',), r'[Zz]orb': ('orb',),
+        }
+        for source, expected in cases.items():
+            with self.subTest(source=source):
+                self.assertEqual(pc.literals_of(re.compile(source, re.IGNORECASE)), expected)
+
+    def test_first_and_last_line_and_every_line_break(self):
+        self.deny('zorblax')
+        breaks = ('\n', '\r\n', '\r', '\x0b', '\x0c', '\x1c', '\x85', '\u2028', '\u2029')
+        for n, brk in enumerate(breaks):
+            self.raw(f'f{n}.md', f'zorblax{brk}clean{brk}zorblax'.encode())
+        got = self.found()
+        for n in range(len(breaks)):
+            self.assertEqual([x.split()[1] for x in got if f' f{n}.md:' in x], [f'f{n}.md:1', f'f{n}.md:3'], repr(breaks[n]))
+
+    def test_anchors_and_lookarounds_work_on_the_single_line(self):
+        self.deny(r're:^zorb\d$', r're:quux(?!\s)', r're:(?<!\s)flim', r're:\Aplugh\Z', r're:\d{3}')
+        self.repo.write('a.md', 'clean\nzorb1\nquux\nflim\nplugh\nclean 123\n')
+        self.assertEqual([x.split()[1] + ' ' + x.split()[-1] for x in self.found() if ' a.md:' in x],
+                         ['a.md:2 #1', 'a.md:3 #2', 'a.md:4 #3', 'a.md:5 #4', 'a.md:6 #5'])
+
+    def test_case_accents_and_special_foldings(self):
+        self.deny('kiss-ink', 'Zórbal Quux', 'ñandu')
+        self.repo.write('a.md', 'KISS-INK\n\u212ai\u017f\u017f-\u0131nk\nK\u0130SS-INK\nZÓRBAL QUUX\nÑANDU\n')
+        self.repo.write('b.md', 'Zo\u0301rbal Quux\nn\u0303andu\nZórbal\nQuux\n')
+        got = self.found()
+        self.assertEqual([x.split()[1] for x in got], [f'a.md:{n}' for n in range(1, 6)], got)
+
+    def test_order_within_a_line_and_across_lines(self):
+        self.deny('zorblax', 'quux')
+        self.repo.write('a.md', 'quux zorblax 8.8.4.4 8.8.8.8 me@realmail.es\nzorblax\n')
+        self.assertEqual([x.split(' ', 2)[2] for x in self.found()], [
+            "[ipv4-public] matches '8.8.4.4'", "[ipv4-public] matches '8.8.8.8'", "[email] matches 'me@realmail.es'",
+            '[private] matches private denylist entry #1', '[private] matches private denylist entry #2',
+            '[private] matches private denylist entry #1'])
+
+    def test_allowlisted_hit_does_not_hide_its_neighbour(self):
+        self.repo.write('a.md', 'keep@realmail.es other@realmail.es\n')
+        self.repo.write('scripts/privacy-allow.yaml',
+                        'allow:\n  - path: a.md\n    pattern: email\n    match: "^keep@"\n    reason: fixture\n')
+        self.assertEqual(self.found(), ["ERROR a.md:1 [email] matches 'other@realmail.es'"])
+
+    def test_quote_found_inside_longer_words_and_across_lines(self):
+        self.repo.write('files/x.md', '«zorb quux flim plugh wibble»\n', base=self.repo.override)
+        self.repo.write('a.md', 'prezorb quux\r\n\tFLIM   plugh\u2028wibbles\n')
+        self.assertEqual(len(self.found()), 1)
+        self.repo.write('old.md', 'xzorb quux flim plugh wibbley\n')
+        self.git('add', 'old.md')
+        self.git('commit', '-qm', 'base')
+        self.assertEqual(self.found('--quotes-baseline', 'HEAD'), [])
+
+    def test_staged_reads_the_index_not_the_tree(self):
+        self.deny('zorblax')
+        self.repo.write('gone.md', 'zorblax\n')
+        self.repo.write('old name.md', 'zorblax\nsame\nsame\nsame\nsame\n')
+        self.git('add', '.')
+        self.git('commit', '-qm', 'base')
+        self.git('rm', '-q', 'gone.md')
+        self.git('mv', 'old name.md', 'new "name".md')
+        self.repo.write('with space.md', 'clean\nzorblax\n')
+        self.raw('empty.md', b'')
+        self.raw('blob.bin', b'\0zorblax\n')
+        self.raw('latin.md', b'caf\xe9 zorblax\n')
+        (self.repo.root / 'link').symlink_to('/home/alice/x')
+        self.git('add', '.')
+        self.repo.write('with space.md', 'clean now\n')
+        self.assertEqual([x.split(' [')[0] for x in self.found('--staged')],
+                         ['ERROR latin.md:1', 'ERROR link:1', 'ERROR new "name".md:1', 'ERROR with space.md:2'])
+
+
 class DeclaredExceptions(unittest.TestCase):
     """The exceptions this repository declares must name their fixture exactly, not a class of values."""
 
     def test_a_home_path_exception_names_one_literal_path_and_lets_no_other_user_through(self):
-        import re
         import yaml
         entries = yaml.safe_load((HERE / 'privacy-allow.yaml').read_text(encoding='utf-8'))['allow']
         home = [e for e in entries if e.get('pattern') == 'home-path' and e.get('match')]
