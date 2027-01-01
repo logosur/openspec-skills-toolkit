@@ -3,7 +3,7 @@
 `mode` is what the work does now: `test` (a runner or a compiler executes, or a cloud run is sent), `service` (a held
 slot, or a program that listens) or `other`, a queue included. The times of a clock are in seconds."""
 from .. import settings
-from . import goals
+from . import first, goals
 
 
 def cap(minutes):
@@ -77,9 +77,10 @@ def measure(found, clock, start, now, mode, tested, advanced, loop='', sure=Fals
                     else settings.TASK_REVIEW_MIN)
         due = counted - clock.get('since', 0) >= every
         over = max(0, counted - clock.get('since', 0) - every)
+    used = min(counted, now - first.at(now))            # of its total: nothing before the first round (R16g)
     return {'mode': mode, 'age': age, 'counted': counted, 'limit': limit, 'past': past and not aside, 'due': due,
             'owed': now - over, 'tries': goals.tries(found, start), 'old': counted >= longest(mode), 'aside': aside,
-            'allowed': hour, 'spent': counted >= total(mode)}
+            'allowed': hour, 'used': used, 'spent': used >= total(mode)}
 
 
 def why_past(view):

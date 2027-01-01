@@ -374,11 +374,11 @@ def supervises(session):
 def sweep(now):
     """Drop the files of sessions that have had no background work for two days. A folder keeps its own order, and the
     ledger of a project lasts what its entries do: never less than an open case."""
-    from .bounded import goals, total
+    from .bounded import first, goals, total
     folder = os.path.join(util.home(), 'reviews')
     for name in os.listdir(folder):
         path, quiet = os.path.join(folder, name), now - util.file_mtime(os.path.join(folder, name))
-        if quiet <= KEEP_S or os.path.isdir(path) or name.startswith(total.USED) or name.startswith('goals-') and (
+        if quiet <= KEEP_S or os.path.isdir(path) or name.startswith((total.USED, first.NAME)) or name.startswith('goals-') and (
                 quiet <= goals.DURATIONS_S or goals.has_case(util.read_json(path, {}))):
             continue
         with contextlib.suppress(FileNotFoundError):

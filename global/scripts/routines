@@ -1080,7 +1080,8 @@ def notify_failure(r, count, code, report, why, output):
     """True when it was told. `why`: what the person reads; `output`: what the run left, for the explanation."""
     many = count >= MAX_FAILURES
     title = f"La rutina {r['id']} falla una y otra vez" if many else f"Rutina {r['id']} falló"
-    return notify(title, f"{f'{count} veces seguidas. ' if many else ''}{why} Informe: {report}", failure_key(r["id"]),
+    stop = f" Para que deje de intentarlo: `{SELF} disable {r['id']}`." if many else ""
+    return notify(title, f"{f'{count} veces seguidas. ' if many else ''}{why} Informe: {report}{stop}", failure_key(r["id"]),
                   state="streak" if many else "failed", until_resolved=True,
                   needs=f"hand:it ran {count} times and failed every time; no session looks after a routine" if many else "",
                   detail=f"Exit code {code}. End of its output:\n{output.strip()[-1500:]}", project=r["cwd"],

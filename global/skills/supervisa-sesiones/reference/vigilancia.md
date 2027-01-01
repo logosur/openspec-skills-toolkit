@@ -115,9 +115,9 @@ empiezo la escalera.
 | `FALLBACK_END <episodio> runs=… held=…` | Terminó el episodio; la señal lleva los desenlaces de las ejecuciones y las sesiones retenidas | Revisar e integrar solo lo verificado, despertar `held` de una en una con `$L wake-next` hasta `NONE` y anotar la duración: `modo-reserva.md`, «Salir» |
 | `GONE` | Murió su proceso con trabajo sin terminar | Mensaje de reanudación; si no vuelve, relevo |
 | `SUBAGENT_SILENT` | Un subagente tuyo calla a mitad de trabajo y no le ha tocado revisión en los últimos 15 min | Escalera, columna de subagente |
-| `TASKREVIEW Revisión de tareas…` | Trabajo en segundo plano **tuyo** con la revisión vencida: `task_review_min` (15 min) después de pedirse por primera vez o de una aprobación con avance, `task_recheck_min` (5 min) después de una sin avance, y en el acto al pasar su límite. Un test en ejecución y un servicio declarado solo al pasar su límite o si se repiten. Trae edad, intentos, último avance medido, qué hace y las órdenes de un ayudante pasadas de su límite | «Revisión de tareas en segundo plano», abajo |
-| `REVIEWLATE <sesión> no ha revisado N tarea(s) suya(s)…` | Solo mientras el control registra (`supervisor-lock limits-check` sin pasar). Esa sesión no ha atendido su propia revisión en `task_review_grace_min` (10 min) más. Una vez por vencimiento | Un mensaje a **esa sesión**, no a su ayudante: que revise las tareas que nombra la línea y lo registre. Si no contesta, escalera |
-| `TASKOVERDUE <sesión> N tarea(s) por encima de su límite: …` | Un hecho sobre trabajo de esa sesión que nadie ha resuelto. Siempre: pasa de `task_max_min` (120 min; un servicio, 240), es un proceso suelto de más de 240 min sin hora ni motivo (una vez por proceso y por hora dada, también si su sesión ya no existe), se cortó o acabó sin resultado, espera algo que ya terminó, no se puede mirar dos rondas seguidas, o **no da cuenta de sí** pasado su límite (nadie contesta en 10 min, la hora que dio ya pasó, dio otra más tarde, o dos revisiones seguidas sin nada medido). Con `limits-check` pasado, también lo que pasa de su límite (30 min) o lleva `task_review_grace_min` (10 min) sin revisión. De cada uno dice edad, intentos, estado, último avance, avisos y, en cola, quién ocupa el hueco. Se repite cada `task_review_min`; una cola que avanza, una vez y otra desde los 120 min | Decide en ese tick, una de tres, con `$L review --session <id de la línea> --task <id> --decide justified --until HH:MM --reason "…"`, `--decide relieved` (otro la sigue) o `--decide stopped` (párala). Un mensaje a **esa sesión**, no a su ayudante. Lo cortado se cierra con `--exit replaced --by <id>` o `--exit not-needed --reason …`. El fin de tu turno se retiene mientras no decidas, y lo relevado o parado que sigue a los 15 min se vuelve a decir. La hora que das es de 4 h como mucho cada vez (24 h un servicio) y sale con su motivo en el informe periódico; hasta ella, mientras su sesión conteste, no se te repite. **Nadie aprueba su propio trabajo pasado su máximo, tú tampoco:** lo paras, lo relevas o un ayudante que no lo lanzó lo mira y firma él mismo esa orden. Lo que nadie decide en 60 min se le avisa al desarrollador, una vez al día, y el aviso se retira cuando se decide o acaba |
+| `TASKREVIEW Revisión de tareas…` | Trabajo en segundo plano **tuyo** con la revisión vencida (15 min; 5 tras una sin avance; en el acto al pasar su límite). | «Revisión de tareas en segundo plano», abajo |
+| `REVIEWLATE <sesión> no ha revisado N tarea(s) suya(s)…` | Solo mientras `supervisor-lock limits-check` no pasa: esa sesión no atendió su revisión en `task_review_grace_min` (10 min) más | Un mensaje a **esa sesión**, no a su ayudante: que revise las tareas que nombra la línea y lo registre. Si no contesta, escalera |
+| `TASKOVERDUE <sesión> N tarea(s) por encima de su límite: …` | Trabajo de esa sesión que nadie ha resuelto: pasa de 120 min (240 un servicio o un proceso suelto), se cortó, espera algo ya terminado, no se puede mirar, **no da cuenta de sí** o ha gastado todo su tiempo. Se repite cada 15 min | Decide en ese tick: `$L review --session <id de la línea> --task <id> --decide justified --until HH:MM --reason "…"`, `--decide relieved` (otro la sigue) o `--decide stopped` (párala). Un mensaje a **esa sesión**, no a su ayudante. El fin de tu turno se retiene mientras no decidas. **Nadie aprueba su propio trabajo pasado su máximo, tú tampoco.** |
 | `WAITLOOP <sesión> main sin avance desde las HH:MM (…), … esperando [en cola de heavy-job (…)] «orden»` | El hilo principal de esa sesión solo encadena esperas en primer plano, así que ni ella misma puede revisarse: `stall_wait_share` (0,6) o más de los últimos `stall_window_min` (15 min) en esperas, sin escribir ficheros, sin commits y sin terminar una orden de trabajo, y nada de lo que espera se está ejecutando. Una vez por episodio | Mira qué espera. En cola: que adelante lo que no depende de ese trabajo o lo desacople (`heavy-job run --detach`). Un servicio que no arranca: que lea su error. Un solo mensaje a la sesión; si en otro plazo no avanza, escalera |
 | `REF` | Se movió una rama de integración | Verificar lo integrado y seguir con lo autorizado de F7 |
 | `HANDOFF <id>` | Una sesión ociosa acabó devolviendo el trabajo y el desarrollador no le escribe | Como una pregunta al final del turno |
@@ -197,63 +197,19 @@ Cada paso va a **Trabajo en vuelo** con su nuevo plazo.
 
 ### Revisión de tareas en segundo plano
 
-**Quien lanza una tarea es quien la vigila.** Vale para cualquier sesión, supervisada o no: cada una responde de su
-trabajo en segundo plano, y tú solo del tuyo y de que las demás atiendan el suyo.
+**Quien lanza una tarea es quien la vigila**, en cualquier sesión. Tú, solo lo tuyo y que las demás atiendan lo suyo.
 
-- **Qué cuenta.** Ayudantes, las órdenes que dejan en segundo plano, tus órdenes y esperas, y los trabajos desacoplados
-  y pasadas en la nube que te nombran. Solo queda fuera la orden que ejecuta un vigilante de la supervisión y nada más.
-- **El reloj es del trabajo.** La edad cuenta desde que se pidió por primera vez el mismo objetivo en ese worktree y suma
-  los intentos cortados (parado, muerto, sin tiempo, sin turno). Relanzarlo, cambiarle la etiqueta o la sesión no lo pone
-  a cero; solo un final por sí mismo. Con `goal_tries_max` (3) intentos cortados decide quien supervisa.
-- **Límites.** `task_hard_limit_min` (30 min); cada aprobación con avance medido lo mueve a 30 min desde entonces, hasta
-  `task_max_min` (120). Un test o una compilación que se ejecuta de verdad tiene el doble de lo que suele tardar (entre 15
-  y 120 min; 30 si no se conoce) y ese tiempo no cuenta en lo anterior. Un servicio o un hueco sostenido, lo declarado
-  (hasta `service_max_min`, 240). Una cola no es un test.
-- **Respuestas** (`$L review --task <id> --doing … --as-ordered yes|no --verdict correcto|bucle|zombi|atascada --did …`).
-  Antes se pregunta al ayudante con SendMessage o se lee la salida de la orden. Se comparan con la máquina: `correcto` se
-  niega sin avance nuevo, repitiéndose, sin proceso o pasados los 120 min; los otros veredictos se anotan y la revisión sigue
-  pendiente. `--expect-min <min en total>` da más tiempo a lo que avanza (lo que no se puede medir o un segundo plazo
-  de servicio, solo quien supervisa), y nunca más allá de los 120 min, o 240 de un servicio: desde ahí, hora firmada. `--exit park` aparca lo que espera en cola, una vez y mientras
-  haya otro trabajo de verdad. Lo cortado se cierra con `--exit replaced --by <id>` o `--exit not-needed --reason …`.
-- **Lo que tarda da cuenta de sí.** Desde su límite, `correcto` lleva además `--produced "<qué ha producido desde la revisión
-  anterior>" --time-in "<en qué se le va el tiempo y a quién espera>" --until HH:MM` (30 min como mucho; en una cola que avanza
-  vale `--position N`; a un servicio le basta la hora). Esa hora es su límite desde entonces. Es una pregunta, no una
-  acusación: lo sano contesta y sigue. Leer o escribir líneas no es producto: lo es un commit, una tarea hecha, un test que
-  ahora pasa o lo que se pidió.
-- **Pasado su máximo, una hora firmada, y con tope.** `$L review --task <id> --decide justified --until HH:MM --reason "…"`, de
-  quien supervisa. Entre todas las firmas suman 4 h (24 h un servicio o un proceso suelto): acaba a las 6 h, o a las 28.
-- **Al gastarlo se corta; no se pregunta.** Ese mismo turno: se guarda lo hecho (commits, lista de lo que falta y el error
-  exacto), se para, y lo que queda se parte o se da a otro nuevo. Relanzar lo mismo no da más tiempo. Una hora después, al
-  desarrollador le llega un solo aviso de que la supervisión ha fallado. Un merge, un rebase o un despliegue en curso no se corta. Si
-  la línea dice que la orden solo lo **menciona**, mira si hay uno en marcha; si no lo hay, se corta.
-  Solo un mensaje suyo posterior, que hable de ese trabajo, lo alarga, y una vez, para uno solo: `--order <id del mensaje>`.
-- **Primero registra, después habla.** Hasta que `$L limits-check` pasa, lo que pasa de 30 min sin dar señales solo se anota, y
-  rigen `TASKREVIEW` y `REVIEWLATE` como siempre. Lo cierto y la cuenta de lo que tarda se dicen desde el primer día.
-- **Antes de parar nada:** que no sea un límite de uso, un diálogo, una herramienta larga, un merge o un despliegue en
-  curso, y se guarda lo que solo exista en la tarea.
-- **Cómo llega.** El hook `task-review` deja un vigilante que no gasta plan y despierta a la sesión. El fin de turno se
-  retiene, dos veces como mucho, con una revisión pendiente, un caso abierto o tareas vivas sin vigilante. A ti te llega
-  por tu `wait`, como `TASKREVIEW`.
-- `$L review` sin más lista las tareas vivas, sus datos y los casos abiertos. Una sesión que lleva el desarrollador se
-  avisa a sí misma y no se te reporta. `task_review_min: 0`, una pausa del proyecto y un episodio de reserva lo callan sin
-  mover ningún reloj.
+Revisión a los 15 min. Desde los 30, cada respuesta dice qué ha producido y hasta qué hora. Desde los 120 (240 un servicio)
+sigue solo con una hora firmada, y a las 6 h (28) se corta guardando lo hecho. Ante la primera `TASKREVIEW`, `REVIEWLATE` o
+`TASKOVERDUE` se lee `tareas-en-segundo-plano.md`: qué cuenta, límites, respuestas y cómo se cierra.
 
-**Lo que tarda se justifica o se corta.** Vale para ayudantes, sesiones, órdenes, colas y pruebas en la nube, también el
-test o la compilación que arriba no se revisa. Se contesta con datos del disco:
+**Lo que tarda se justifica o se corta**, sea ayudante, sesión, orden, cola, prueba o compilación. Se contesta con datos del
+disco (producto, en qué se va el tiempo, hora de fin) y, si no se justifica, en ese mismo turno se recorta, se releva o se
+para: criterio en ese mismo fichero.
 
-- **Producto** desde el repaso anterior: un commit, una tarea marcada, una prueba que ya pasa o el resultado pedido. Un
-  mensaje, un fichero sin guardar o «casi está» no cuentan.
-- **Tiempo:** en qué se va (trabajar, probar o esperar) y a quién espera. **Fin:** la hora, escrita; sin hora no está
-  justificado.
-- **Justificado:** produce, o espera algo que avanza y tiene fin. Sigue, con su hora.
-- **No justificado:** no ha producido nada, repite, espera algo que ya terminó, que nadie va a hacer o que tarda más que
-  el propio trabajo, ha crecido más allá de lo pedido o trabaja sobre una versión ya sustituida. En ese mismo turno se
-  quita la espera, se recorta, se parte, se releva o se para, guardando antes lo hecho.
-- Dos repasos seguidos sin producto: se releva o se para. «Correcto» no se repite sin algo nuevo que lo pruebe.
-- La supervisora raíz repasa en cada ronda todas las sesiones y tareas de su proyecto, también las suyas, y apunta una
-  línea por cada una: minutos, qué ha producido, justificado o no, qué hizo y hasta qué hora.
+- La supervisora raíz repasa en cada ronda todo su proyecto, también lo suyo, y apunta una línea por sesión o tarea:
+  minutos, producto, justificado o no, qué hizo y hasta qué hora.
 - Un encargo del desarrollador que se aparta o se retrasa se le dice en ese momento, con el motivo y cuándo se retoma.
-  Apartarlo sin decírselo es un fallo.
 
 ### Plazos por defecto
 
@@ -263,8 +219,8 @@ test o la compilación que arriba no se revisa. Se contesta con datos del disco:
 | Sesión ocupada sin actividad (`--hung-after`) | 20 min | Inactividad | `HUNG` |
 | Informe de F2 | 15 min | Un turno nuevo | ninguno (solo texto) |
 | Subagente | 20 min | Su informe | `SUBAGENT_SILENT` (solo los tuyos) |
-| Trabajo en segundo plano tuyo | Revisión a los 15 min (5 tras una sin avance); límite 30 min | Avance medido y tu revisión registrada | `TASKREVIEW` |
-| Trabajo de una sesión hija | Su límite más `task_review_grace_min` (10 min), y cada 15 | Que el programa vea el caso cerrado | `TASKOVERDUE`, `REVIEWLATE` |
+| Trabajo en segundo plano tuyo | Revisión a los 15 min (5 tras una sin avance); límite 30 min | Tu revisión registrada | `TASKREVIEW` |
+| Trabajo de una sesión hija | Su límite más 10 min, y cada 15 | El caso cerrado | `TASKOVERDUE`, `REVIEWLATE` |
 | Espera externa (CI, despliegue) | La del runbook o 30 min | La salida del comando | ninguno (solo texto) |
 | Comando en segundo plano | 10 min sin salida nueva | Líneas nuevas | `DEADWAIT` |
 | El cerrojo | 30 min de latido, 2 h en `paused` | Su latido | `supervisor-lock revive` |

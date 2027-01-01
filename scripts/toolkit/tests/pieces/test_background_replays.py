@@ -553,6 +553,16 @@ class ProgressTest(ReplayBase):
             return answer(w, 'suite', '--expect-min', '60')[0]
         self.assertEqual((self.replay(asked, True), self.replay(asked, False)), (0, 2))
 
+    def test_r4_17_what_a_file_had_before(self):
+        """A file that the work opens and never writes: what it says is of weeks ago."""
+        def asked(w, age):
+            log = os.path.join(w.case.tmp, 'old.log')
+            w.command('suite', 'bash run_suite.sh').run().writes(log).append(log, 'step 12/90')
+            os.utime(log, (w.now - age, w.now - age))
+            w.run(15)
+            return 'último avance medido' in ' '.join(text for _, _, text in w.log)
+        self.assertEqual((self.replay(asked, 30 * 86400), self.replay(asked, 0)), (False, True))
+
     def test_r4_5_a_helper_that_only_reads(self):
         def scenario(w):
             helper = w.helper('review', 'revisar las pantallas')

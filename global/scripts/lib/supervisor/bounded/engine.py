@@ -18,7 +18,7 @@ import time
 from collections import Counter
 
 from .. import fairness, settings, stalls, transcripts, util, waits
-from . import account, exits, goals, left, limits, overdue, programs, progress, share, signed, total, worklist
+from . import account, exits, first, goals, left, limits, overdue, programs, progress, share, signed, total, worklist
 from .worklist import clock, when
 
 SAMPLE_GAP_S = 600              # two looks that saw a cloud run sent further apart than this say nothing in between
@@ -64,6 +64,7 @@ class State:
         self.path, self.tables, self.now, self.boot = base_path(name) + '.json', tables, now, boot
 
     def __enter__(self):
+        first.at(self.now)              # before any file of these limits is there
         os.makedirs(os.path.dirname(self.path), exist_ok=True)
         self.fh = open(self.path[:-len('.json')] + '.lock', 'w')
         deadline = time.monotonic() + LOCK_WAIT_S
@@ -309,7 +310,7 @@ def observe(task, rec, found, machine, cwd, now):
             task['broken'] = task['broken'] or 'no se puede leer su registro'
     else:
         paths = progress.writing(pids, snap) | ({task['output']} if task['output'] else set())
-        progress.output(seen, paths, now, began is not None)
+        progress.output(seen, paths, now, began is not None, rec['start'])
     progress.settle(seen, now)
     state = stalls.process_state(pids, machine, now) if began is None else None
     lined = worklist.place(task, pids, machine)

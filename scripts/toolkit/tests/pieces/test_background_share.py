@@ -1143,6 +1143,22 @@ class OwnerTest(ShareBase):
                 self.assertIn('demo', told[0][1])
                 self.assertIn('3 h', told[0][1])
 
+    def test_r16_44_the_first_hour_of_the_rule(self):
+        """Work that was already past its most when the rule arrived: its supervision is asked first, and has its hour."""
+        def scenario(w, decided):
+            self.hangs(w, 'silent')
+            w.case.write(os.path.join(w.case.env['SUPERVISOR_LOCK_HOME'], 'reviews', 'first-round.json'), json.dumps({'at': w.case.now + 200 * 60}))
+
+            def script(minute):
+                if minute == 230 and decided:
+                    w.case_exit('crawl', '--decide', 'justified', '--until', w.case_time(300), *self.WHY, by='cli-sup')
+                if minute >= 200:
+                    self.dog(w, minute)
+            w.run(0, script, range(0, 291, 10))
+            return [m for m, _ in self.owner(w)]
+        self.assertEqual(self.replay(scenario, False), [260])
+        self.assertEqual(self.replay(scenario, True), [])
+
     def test_r16_28_decided(self):
         def scenario(w, ends):
             work = self.hangs(w, 'silent')

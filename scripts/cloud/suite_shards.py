@@ -4,13 +4,16 @@
 `unittest discover -s scripts/toolkit/tests -t .` runs every test in one process, one after the other. This splits the
 same files into N shards and runs each shard in its own process, so a pass takes about 1/N of the time on N cores.
 
-  python3 scripts/cloud/suite_shards.py plan [--shards N]
-  python3 scripts/cloud/suite_shards.py run  [--shards N] [--workers N] [--timeout SECONDS]
+  python3 scripts/cloud/suite_shards.py plan [--shards N] [FILE...]
+  python3 scripts/cloud/suite_shards.py run  [--shards N] [--workers N] [--timeout SECONDS] [FILE...]
   python3 scripts/cloud/suite_shards.py names
 
 With more shards than workers (`--workers`), that many run at a time and the next one starts as soon as one ends. With
 `--shards 0` every file is a shard of its own: a split made beforehand is as good as its guess of what each file takes,
 and this one needs none, except to start the longest ones first.
+
+With files (the tests a change reaches: `affected.run` of the recipe), only those run, and the guard asks for every test
+they hold. A file that `discover` would not load stops it before anything runs: it is never left out in silence.
 
 The planner (`plan`, and the first half of `run`):
   - lists the files `unittest discover` would load under --tests-dir: `test*.py` with an importable name, in the
@@ -82,6 +85,8 @@ COUNT_CODE = ('import sys, unittest\n'
               's = unittest.defaultTestLoader.discover(sys.argv[1], top_level_dir=sys.argv[2])\n'
               'open(sys.argv[3], "w", encoding="utf-8").write("\\n".join(sorted(ids(s))))\n'
               'print("DISCOVER_COUNT", s.countTestCases())\n')
+# the same for some files: loaded by name as their shards load them, for `discover` takes a folder and not a list
+COUNT_SOME_CODE = COUNT_CODE.replace('discover(sys.argv[1], top_level_dir=sys.argv[2])', 'loadTestsFromNames(sys.argv[4:])')
 NAMES_SHOWN = 20
 
 
@@ -157,10 +162,21 @@ def verify_plan(files: list[str], plan: list[list[str]]) -> None:
         raise PlanError('the shard plan does not cover the test files exactly once: ' + '; '.join(problems))
 
 
-def make_plan(root: Path, tests_dir: str, shards: int) -> tuple[list[list[str]], dict[str, int]]:
+def chosen_files(root: Path, asked: list[str], files: list[str]) -> list[str]:
+    """The files of `files` (all that discover loads) that were asked for, once each. One that is not there is an error."""
+    named = {name: Path(os.path.relpath(root / name, root)).as_posix() for name in asked}
+    unknown = [name for name, path in named.items() if path not in files]
+    if unknown:
+        raise PlanError('not a test file that discover loads: ' + ', '.join(unknown))
+    return sorted(set(named.values()))
+
+
+def make_plan(root: Path, tests_dir: str, shards: int, asked: list[str] | None = None) -> tuple[list[list[str]], dict[str, int]]:
     files = discover_files(root, tests_dir)
     if not files:
         raise PlanError(f'no test file under {tests_dir}')
+    if asked:
+        files = chosen_files(root, asked, files)
     known = known_seconds()
     weights = {name: known.get(name) or weigh(root / name) for name in files}
     plan = split(weights, shards or len(files))
@@ -345,9 +361,11 @@ def run_jobs(jobs: list[Job], on_done, workers: int | None = None) -> None:
             job._signal(signal.SIGKILL)
 
 
-def counter_job(args, root: Path, work: Path) -> Job:
-    """The process that asks `discover` which tests there are: their number in its log, their names in `names.txt`."""
-    return Job('discover count', [sys.executable, '-c', COUNT_CODE, args.tests_dir, args.top, str(work / 'names.txt')],
+def counter_job(args, root: Path, work: Path, modules: list[str] | None = None) -> Job:
+    """The process that asks which tests there are, all that `discover` finds or those of some `modules`: their number in
+    its log, their names in `names.txt`."""
+    return Job('discover count', [sys.executable, '-c', COUNT_SOME_CODE if modules else COUNT_CODE, args.tests_dir, args.top,
+                                  str(work / 'names.txt'), *(modules or [])],
                shard_env(work, 0, not getattr(args, 'shared_home', False)), work / 'count.log', COUNT_TIMEOUT_S, root)
 
 
@@ -384,7 +402,7 @@ def children_cpu() -> float:
 def run(args, out=sys.stdout) -> int:
     root = Path(args.root).resolve()
     try:
-        plan, weights = make_plan(root, args.tests_dir, args.shards)
+        plan, weights = make_plan(root, args.tests_dir, args.shards, args.files)
     except PlanError as exc:
         print(f'suite-shards: {exc}', file=sys.stderr)
         return 2
@@ -414,7 +432,7 @@ def _run(args, root: Path, plan, weights, work: Path, out) -> int:
                   file=out, flush=True)
     counter = None
     if args.expect_tests is None:
-        counter = counter_job(args, root, work)
+        counter = counter_job(args, root, work, sorted(modules_of) if args.files else None)
         jobs.insert(0, counter)
     workers = args.workers or len(jobs)
     print(f'suite-shards: {count} shards, {workers} at a time', file=out, flush=True)
@@ -477,6 +495,7 @@ def _run(args, root: Path, plan, weights, work: Path, out) -> int:
     cores = os.cpu_count() or 1
     print(f'suite-shards: processor: {used:.0f}s used of {cores * wall:.0f}s ({cores} cores for {wall:.0f}s)', file=out)
 
+    where = ' in these files' if args.files else ''
     expected, absent, extra = args.expect_tests, set(), set()
     if counter is not None:
         known = discovered(counter, work)
@@ -486,9 +505,9 @@ def _run(args, root: Path, plan, weights, work: Path, out) -> int:
             print(f'suite-shards: GUARD could not count the tests discover finds (exit {counter.code}); counter output:\n'
                   f'{counter.text()}', file=out)
     print(f'suite-shards: list of the {len(ended)} tests that ended: {digest(ended)}', file=out)
-    if expected is None or expected != ran_total or absent or extra:
+    if not ran_total or expected != ran_total or absent or extra:   # nothing ran: zero of zero is not all of them
         shown = 'unknown' if expected is None else expected
-        print(f'suite-shards: GUARD FAILED: the shards ran {ran_total} tests and discover finds {shown}', file=out)
+        print(f'suite-shards: GUARD FAILED: the shards ran {ran_total} tests and discover finds {shown}{where}', file=out)
         if absent:
             print(f'suite-shards: GUARD never ended ({len(absent)}): {some(absent)}', file=out)
         if extra:
@@ -496,7 +515,7 @@ def _run(args, root: Path, plan, weights, work: Path, out) -> int:
         errors_total += 1
         bad.append('guard')
     else:
-        print(f'suite-shards: guard ok: the shards ran the {ran_total} tests discover finds', file=out)
+        print(f'suite-shards: guard ok: the shards ran the {ran_total} tests discover finds{where}', file=out)
 
     print(f'suite-shards: {count} shards, {len(bad)} problem(s){": " + ", ".join(bad) if bad else ""}', file=out)
     if red:
@@ -536,7 +555,7 @@ def names_command(args) -> int:
 def plan_command(args) -> int:
     root = Path(args.root).resolve()
     try:
-        plan, weights = make_plan(root, args.tests_dir, args.shards)
+        plan, weights = make_plan(root, args.tests_dir, args.shards, args.files)
     except PlanError as exc:
         print(f'suite-shards: {exc}', file=sys.stderr)
         return 2
@@ -559,6 +578,8 @@ def main(argv=None) -> int:
         p.add_argument('--tests-dir', default=DEFAULT_TESTS_DIR, help='start folder of discover, relative to root')
         p.add_argument('--top', default='.', help='top-level folder of discover (-t), relative to root')
         p.add_argument('--shards', type=int, default=os.cpu_count() or 1, help='parts to split the files into; 0: one per file')
+        if name != 'names':
+            p.add_argument('files', nargs='*', metavar='FILE', help='only these test files, relative to root (all without it)')
         if name == 'run':
             p.add_argument('--timeout', type=float, default=DEFAULT_TIMEOUT_S, help='seconds a shard may run')
             p.add_argument('--workers', type=int, default=0, help='shards that run at a time; 0: all of them')
