@@ -305,3 +305,13 @@ switch on until the specification changes; the three reworded statements of D14 
 the backup and of the exemption are not yet wholly true, and the yes should be asked saying so.
 
 Pending of this round: 0.
+
+## Decisions while coding
+
+Taken by the author of the second code, with the specification as the source. None changes a requirement.
+
+| ID | Decision | Why |
+|---|---|---|
+| W-01 | The three contracts of D14 have new ids (`SV-REVIEW-OWNER-LIMIT`, `SV-REVIEW-BACKUP-REPEATS`, `SV-REVIEW-EXEMPT-LIMIT`) and the old ones are retired | `behavior_check` refuses another statement under the same id and no waiver covers that; an id that disappears can be approved |
+| W-02 | `SV-REVIEW-BACKUP-REPEATS` says "past that limit it is told again" and names the queue that moves | R8b tells that work once and then from 120, and while the change records what is below the most is told once, as today: "every 15 until attended" would be false in both cases |
+| W-03 | `READY-TO-APPLY.md` said NOT READY after the sixth round closed everything | the sixth round and the last commit of the specification say that it can be coded |

@@ -8,24 +8,25 @@ paths:
 - global/scripts/lib/supervisor/fairness.py
 - global/hooks/task-review
 behaviors:
-- id: SV-REVIEW-OWNER
-  statement: The session that launched a helper or a background command has to review it at 15 minutes and again after
-    every answer; while its answers are accepted and the work is below its limit the supervisor is told nothing.
-  since: eeb2b7c8 2026-12-22
+- id: SV-REVIEW-OWNER-LIMIT
+  statement: The session that launched a helper or a background command has to review it at 15 minutes and every 15 after,
+    whether or not it advanced; the supervisor is told nothing while that session attends and the work is below its limit.
+  since: 8e353f3c 2027-01-01
   tests:
   - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_the_review_reaches_the_session_at_fifteen_minutes_and_not_the_supervisor
   - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_an_agent_that_advances_is_reviewed_too_every_fifteen_minutes
   - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_an_attended_review_never_reaches_the_supervisor_and_is_due_again
-- id: SV-REVIEW-BACKUP
-  statement: Work past its limit whose review is still owed after the grace reaches the supervisor, addressed to that
-    session, and again every task_review_min until the program sees it closed.
-  since: eeb2b7c8 2026-12-22
+- id: SV-REVIEW-BACKUP-REPEATS
+  statement: A review left unattended for the grace reaches the supervisor, addressed to that session, also below the limit
+    of the work; past that limit it is told again every task_review_min until it is attended or the case is closed, except
+    queued work whose queue moves, which is told again from task_max_min.
+  since: 8e353f3c 2027-01-01
   tests:
   - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_an_unattended_review_reaches_the_supervisor_after_the_grace_once
-- id: SV-REVIEW-EXEMPT
-  statement: Only a test or a build that really runs is exempt, within its own limit; a queue is not, and a test repeated
-    in a loop is not.
-  since: eeb2b7c8 2026-12-22
+- id: SV-REVIEW-EXEMPT-LIMIT
+  statement: Only a test or a build that really runs is exempt, within its own limit; a queue is not, a service is not,
+    and a test repeated in a loop is not.
+  since: 8e353f3c 2027-01-01
   tests:
   - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_a_real_test_of_forty_minutes_asks_nothing_of_anybody
   - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_a_queue_is_not_a_test

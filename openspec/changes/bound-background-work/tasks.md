@@ -46,7 +46,8 @@ Every test asks for the exact minute, never for a range.
       a queue that moves is told once, and `QUEUESTALL` is not touched:
       `test_r8_7_the_signal_of_the_queue_goes_on`, and `test_both_ask_each_at_its_minute` in `test_supervisor_fairness` (R2d, R3, R8, R8b, R9, D2)
 - [ ] 10. Answers: a text already used, no processes left, a late one, and who gives time to what (R5, R6b)
-- [ ] 11. The three contracts with the statements of D14, their tests, and the list for the owner; the table of signals of the skill
+- [ ] 11. The three contracts with the ids and statements of D14 (written, they do not change any more), the one of the mode that records, their tests, and the
+      list for the owner; the table of signals of the skill
 - [ ] 12. Older tests that asserted the opposite: same names, corrected bodies. Every one of them listed in `VERIFY.md`, with what it said and what it says
 - [ ] 13. Bring in `origin/main`; related suites, `validate-toolkit`, `privacy-check`, `behavior_check`, with their output in `VERIFY.md`
 - [ ] 14. Coverage of the changed lines and injected faults, with every survivor listed

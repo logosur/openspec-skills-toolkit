@@ -260,19 +260,23 @@ With `--watch`, `serve` or `dev` it is a service or other work. What only launch
 ## D14. The three contracts that were reworded (R3, R9)
 
 The first delivery changed three statements of `supervision-signals.yaml`, and two of them promised less. They go back to the old text plus what the order
-adds. Reworded contracts need the owner's yes; it is not given here.
+adds. `behavior_check` protects a statement: a revised one takes a new id, and the old id disappears, which only the yes of the owner allows. It is not
+given here.
 
-| Contract | Statement |
-|---|---|
-| `SV-REVIEW-OWNER` | The session that launched a helper or a background command has to review it at 15 minutes and every 15 after, whether or not it advanced; the supervisor is told nothing while that session attends and the work is below its limit. |
-| `SV-REVIEW-BACKUP` | A review left unattended for the grace reaches the supervisor, addressed to that session, also below the limit of the work; and again every `task_review_min` until it is attended or the case is closed. |
-| `SV-REVIEW-EXEMPT` | Only a test or a build that really runs is exempt, within its own limit; a queue is not, a service is not, and a test repeated in a loop is not. |
+| Retired | In its place | Statement |
+|---|---|---|
+| `SV-REVIEW-OWNER` | `SV-REVIEW-OWNER-LIMIT` | The session that launched a helper or a background command has to review it at 15 minutes and every 15 after, whether or not it advanced; the supervisor is told nothing while that session attends and the work is below its limit. |
+| `SV-REVIEW-BACKUP` | `SV-REVIEW-BACKUP-REPEATS` | A review left unattended for the grace reaches the supervisor, addressed to that session, also below the limit of the work; past that limit it is told again every `task_review_min` until it is attended or the case is closed, except queued work whose queue moves, which is told again from `task_max_min`. |
+| `SV-REVIEW-EXEMPT` | `SV-REVIEW-EXEMPT-LIMIT` | Only a test or a build that really runs is exempt, within its own limit; a queue is not, a service is not, and a test repeated in a loop is not. |
 
 What the old text gave and is not kept, because the order asks for the opposite:
 
 1. **"Nothing while that session attends"** ends at the limit: from there the supervisor hears although every review was answered.
-2. **"Once"** is now every 15 minutes until something changes.
+2. **"Once"** is now every 15 minutes until something changes, past the limit. Queued work whose queue moves is the exception of R8b.
 3. **The exemption of a test** ends at its limit.
+
+The three are true in both modes of D15. While the change only records, the limit that is told is the most (`task_max_min`, `service_max_min`), and a
+contract of its own says so (`SV-LIMIT-RECORD`): it takes nothing away, so it needs nobody's yes.
 
 ## D15. How often healthy work is told
 
