@@ -107,7 +107,7 @@ class ExitTest(ExitBase):
         rec = self.over()
         self.assertIn('Budget: 45 min', self.run_('show', rec['id']))
         self.assertIn('spent:', self.run_('budget', rec['id']))
-        self.assertIn('of 45 min', '\n'.join(mission_clock.report_lines(self.key, self.now)))
+        self.assertIn('de 45 min', '\n'.join(mission_clock.report_lines(self.key, self.now)))
 
     def test_done_keeps_what_was_spent(self):
         rec = self.over()

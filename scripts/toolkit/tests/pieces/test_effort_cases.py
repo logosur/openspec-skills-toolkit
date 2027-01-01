@@ -146,7 +146,6 @@ class CasesTest(ReviewBase):
             self.assertIn('damage `high`', self.mission('budget', mid, '--decide', 'cut', *ASKED, '--minutes', '10', *cut,
                                                         session='cli-sup', code=3))
 
-    @unittest.expectedFailure       # `BUDGET` is not in watch.GUARD_EVENTS, and the watcher of a root always guards
     def test_the_watcher_of_the_root_prints_them(self):
         self.open('--damage', 'low')
         self.says(*[(f'm{n}', 1000, None, 'Try to break it.\nReview: the parser') for n in range(2)])

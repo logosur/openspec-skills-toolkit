@@ -224,7 +224,7 @@ def report_lines(key, now=None):
         if budget:
             from . import effort        # it reads the clock of this module
             used = budget.get('spent') or effort.spent(key, rec, effort.load(key), now)
-            parts.append(f'budget: {used["minutes"]} of {budget["minutes"]} min')
+            parts.append(f'presupuesto: {used["minutes"]} de {budget["minutes"]} min')
         lines.append(f'«{rec.get("goal")}» ({rec["id"]}): {", ".join(parts)}')
     return lines
 
