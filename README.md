@@ -253,6 +253,7 @@ Every key belongs to one of five classes:
 | `routines.json` | `profile_lift` | grant | common denies one of its profiles takes back: `{name: [rule]}` |
 | `stores.json` | `apps` | grant | its store apps: `{alias: {...}}`, as in the machine piece |
 | `supervision.json` | `deploy_excluded` | restrict | never pushed or deployed without the developer, even where deploys are pre-authorised |
+| `supervision.json` | `asleep` | restrict | sessions nothing automatic wakes, no question offers and no report counts as stopped, until the entry is taken out: `["*"]` (the whole project), a subproject id or `main`, or a session id. What the developer types in one still works, and "wake them all" never includes it |
 | `supervision.json` | `actions_auto_allowed` | grant-each | CI workflows of it that keep an automatic trigger, declared by its supervisor and approved entry by entry by the machine's owner: `[{"workflow": "<file name>", "why": "<what it does that nothing else can>"}]`; a blank or filler `why` (under 4 words or 20 characters, a placeholder) is never in force, and only the supervisor or an unsupervised session may write it |
 | `supervision.json` | `free_messages` | grant | its sessions may write to any session without a dialog |
 | `supervision.json` | `subprojects` | declare | how its repository is divided among supervisors: `{id: {...}}` (wins over the machine's entry for it) |

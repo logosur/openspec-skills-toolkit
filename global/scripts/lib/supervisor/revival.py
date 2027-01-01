@@ -1,5 +1,6 @@
 """Supervisors, and any session an API error cut, to wake through the app task, and the record of each wake-up."""
 import contextlib
+import copy
 import fcntl
 import glob
 import hashlib
@@ -13,7 +14,7 @@ import time
 import traceback
 
 from . import (
-    app_death, census, cold_wake, lint, lock as lock_mod, memory_gate, projects, providers, reports, settings, subprojects, transcripts,
+    app_death, asleep, census, cold_wake, lint, lock as lock_mod, memory_gate, projects, providers, reports, settings, subprojects, transcripts,
     resume_admit, unattended, util, wake_budget,
 )
 from helper_policy import REPORTS, enabled as helper_on, retired_ids   # scripts/lib: settings puts it on the path
@@ -44,6 +45,9 @@ def revive_path():
 
 @contextlib.contextmanager
 def revive_locked():
+    if util.looking():
+        yield   # a look reads the last plan whole (it is replaced, never rewritten) and leaves no file, not even the lock
+        return
     os.makedirs(util.home(), exist_ok=True)
     with open(revive_path() + '.lock', 'a') as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
@@ -63,6 +67,8 @@ def revive_load():
 
 
 def revive_save(data):
+    if util.looking():
+        return
     tmp = revive_path() + f'.{os.getpid()}.tmp'
     with open(tmp, 'w') as fh:
         json.dump(data, fh, indent=1, ensure_ascii=False)
@@ -88,7 +94,7 @@ def dead_supervisors(dead_after):
     for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
         key = os.path.basename(path)[:-5]
         owner = store.read(key)
-        if not owner or not owner.get('session_id') or providers.pause_of(owner.get('checkout')):
+        if not owner or not owner.get('session_id') or providers.pause_of(owner.get('checkout')) or asleep.lock(owner):
             continue
         if owner.get('session_id') not in live and util.age_seconds(owner.get('heartbeat')) > dead_after:
             out.append((key, owner))
@@ -181,7 +187,7 @@ def stalled_supervisors(stalled_after, now=None):
         owner = store.read(key)
         rec = live.get((owner or {}).get('session_id'))
         short = min(LIMIT_CUT_AFTER_S, stalled_after)
-        if (not owner or not rec or owner.get('state') != 'running'
+        if (not owner or not rec or owner.get('state') != 'running' or asleep.lock(owner)
                 or util.age_seconds(owner.get('heartbeat')) <= short or (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout')))):
             continue
         # a turn cut by the usage limit shows at once in the main transcript (its newest record is the limit's error),
@@ -245,7 +251,7 @@ def paused_limit_supervisors():
         key = os.path.basename(path)[:-5]
         owner = store.read(key)
         rec = live.get((owner or {}).get('session_id'))
-        if (not owner or not rec or not lock_mod.paused_for_limit(owner) or backlog.on_guard(owner)
+        if (not owner or not rec or not lock_mod.paused_for_limit(owner) or backlog.on_guard(owner) or asleep.lock(owner)
                 or (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout')))):
             continue
         out.append((key, owner, rec.get('status') == 'busy'))
@@ -331,7 +337,7 @@ def skill_supervisors(after_s=None, now=None):
     for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
         key = os.path.basename(path)[:-5]
         owner = store.read(key)
-        if not owner or not owner.get('session_id'):
+        if not owner or not owner.get('session_id') or asleep.lock(owner):
             continue
         paused = bool(providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout')))
         changed = lint.skill_newer(owner, include_scripts=lint.broad_reload(owner.get('checkout')))
@@ -794,6 +800,9 @@ def account_switch_rescue():
     pending and nobody claimed it (2026-12-11: the app spawned the resume task's session and never gave it its prompt),
     else None. Advisory: an absent or older account-switch, or any error, gives None."""
     try:
+        again = getattr(providers.account_switch_module(), 'catch_up', None)
+        if callable(again) and not util.looking():
+            again()      # it may owe a wake it did not know of: a supervisor cut after the close, or listed late
         due = getattr(providers.account_switch_module(), 'rescue_due', None)
         found = due() if callable(due) else None
         return found if isinstance(found, dict) and found.get('command') else None
@@ -821,12 +830,31 @@ def account_switch_admission_cap(now):
     return None, None
 
 
+def drop_asleep(targets, data, before, lines):
+    """The targets without those he ordered to leave asleep, whose entries stay as they were before this pass."""
+    kept = []
+    for target in targets:
+        if not asleep.holds(target['session_id']):
+            kept.append(target)
+            continue
+        if target['key'] in before:
+            data[target['key']] = copy.deepcopy(before[target['key']])
+        else:
+            data.pop(target['key'], None)
+        lines.append(f'ASLEEP {target["session_id"]} {target["key"]}: asleep by his order; not named')
+    return kept
+
+
 def approval_gate(targets, data, before, lines):
     """The approval of resumes (resume-approval `admit --peek`): a target the ledger does not grant is put back exactly
     like a trimmed one (a DEFER line, no attempt spent) and its text is kept for the batch. The gate spends the approval
     at the send, so this only looks. The skill-reload notices ask as `skill-reload`, so that the batch and the log say a
     rule change is what would wake a stopped supervisor; every other reason asks as `revive`. With the piece off, or not
     installed, it is a no-op."""
+    if util.looking():   # asking stores the text and opens the batch of his question
+        if targets and resume_admit.command() is not None:
+            lines.append('LOOK the approval and the budget of wakes are not asked: a target named here may still have to wait')
+        return targets
     kept = list(targets)
     for source in ('skill-reload', 'revive'):
         group = [t for t in targets if (t.get('reason') == 'skill') == (source == 'skill-reload')]
@@ -990,6 +1018,9 @@ def plan_resume_questions(data, now, live, targets, lines):
             lines.append(f'WAIT-QUESTION {sid} {key}: woken for another reason in this run')
         elif hold:
             lines.append(f'{hold[0]}-QUESTION {sid} {key}: {hold[1]}')
+        elif all(w.get('blocked') for w in wakes):     # the gate would refuse it: no plan, no attempt
+            lines.append(f'LONG-QUESTION {sid} {key}: {wakes[0]["blocked"]}; its supervisor opens a fresh one '
+                         '(`supervisor-lock handoff --questions`), or the first session he types in asks him')
         elif entry['attempts'] >= REVIVE_MAX_ATTEMPTS:
             lines.append(f'GIVEUP-QUESTION {sid} {key} attempts={entry["attempts"]}: the desktop notice named the batch')
         elif now - entry.get('planned_at', 0) < REVIVE_RETRY_S:
@@ -1001,7 +1032,8 @@ def plan_resume_questions(data, now, live, targets, lines):
         del data[key]   # answered or closed: the next question is a new incident
     if not due:
         return targets
-    fresh = approval_wakes(refresh=sorted(set().union(*due.values())))
+    # to judge the sessions of a batch again writes in it: a look takes the batch as it stands
+    fresh = rows if util.looking() else approval_wakes(refresh=sorted(set().union(*due.values())))
     if fresh is None:
         lines.append('HOLD-QUESTION the approval did not answer: its questions wait for the next run')
         return targets
@@ -1081,7 +1113,31 @@ def plan_approved(data, now, targets, lines):
             del data[key]   # spent, settled or expired: nothing is owed
 
 
+def approved_first(targets, before):
+    """`targets` with the supervisors he approved in front, whatever reason names them: his yes is given, and after the
+    task that claimed an account switch has finished this task is the only one that can deliver it. Those nobody has tried
+    go before one whose send failed, then the oldest yes first, so that with a cap of P targets per pass N of them are all
+    sent in ceil(N / P) passes."""
+    said = {row['target']: util.num(row.get('at')) or 0 for row in resume_admit.approved() or []} if targets else {}
+    owners = lock_owners_by_session() if said else {}
+    first = [t for t in targets if t['session_id'] in said and t['session_id'] in owners]
+    first.sort(key=lambda t: (util.num((before.get(t['key']) or {}).get('attempts')) or 0, said[t['session_id']]))
+    return first + [t for t in targets if t not in first]
+
+
 def cmd_revive(args):
+    """`--look` answers what the next pass would name and changes nothing. Without it (`--plan`) the pass is real: the plan
+    is what the sender gate lets through, and each name on it has one attempt less."""
+    if not getattr(args, 'look', False):
+        return _revive(args)
+    if args.plan or args.sent or args.text:
+        print('revive: --look only looks; it goes alone (or with --json)', file=sys.stderr)
+        return 2
+    with util.look_only():
+        return _revive(args)
+
+
+def _revive(args):
     now = time.time()
     if getattr(args, 'text', None):
         return cmd_revive_text(args)
@@ -1306,6 +1362,8 @@ def cmd_revive(args):
             plan_skill(data, now, skill_supervisors(None if skill_after is None else skill_after * 60, now),
                        dead_keys | stalled_keys | paused_keys | set(recycled) | set(pending) | {t['key'] for t in targets}, lines, targets)
             plan_report(data, now, live, set(api_handled), lines, targets)
+            # whatever reason named it, what he ordered to leave asleep is put back and asks nothing
+            targets = drop_asleep(targets, data, before, lines)
             # resume-approval (change resume-cost-approval, D7): what was planned asks first, before the caps, so that every
             # expensive wake reaches his batch in one pass; then the wakes he already approved are added (D6)
             targets = approval_gate(targets, data, before, lines)
@@ -1317,6 +1375,8 @@ def cmd_revive(args):
                 memory_gate._restore(target, data, before, lines, 'an open attempt of recovery: only its message goes')
             data.update((key, entry) for key, entry in before.items()   # what an attempt wrote stays as it was
                         if (entry or {}).get('kind') == 'recover' and entry.get('session') in recovering)
+            targets = drop_asleep(targets, data, before, lines)
+            targets = approved_first(targets, before)   # the caps below cut from the end
             targets = memory_gate.trim(targets, data, before, lines, memory_held[1])   # at most revive_max_per_pass, the rest kept
             switch_cap, switch_note = account_switch_admission_cap(now)
             if switch_note:
@@ -1329,7 +1389,8 @@ def cmd_revive(args):
             # it does not grant is put back exactly like a trimmed one, so a deferral never spends an attempt
             # only a cold start spends the budget: a notice to a session that has a process asks for nothing
             cold = set(cold_wake.cold_only([t['session_id'] for t in targets]))
-            granted = wake_budget.admit('revive', [t['session_id'] for t in targets if t['session_id'] in cold])
+            granted = None if util.looking() else wake_budget.admit(
+                'revive', [t['session_id'] for t in targets if t['session_id'] in cold])
             if granted is not None:
                 for target in [t for t in targets if granted.get(t['session_id'])]:
                     memory_gate._restore(target, data, before, lines,
@@ -1355,10 +1416,10 @@ def cmd_revive(args):
                         entry['clis'] = clis
                         entry.setdefault('cli', clis[0])
             for t in targets:   # only now is a report attempt spent: a wake any hold above took back cost nothing
-                if t['reason'] == 'report':
+                if t['reason'] == 'report' and not util.looking():
                     reports.count_attempt(t['lock_key'], t['slot'], reports.clock())
             revive_save(data)
-    recover = recovery.task_field(lines) if recovery else []   # outside the lock of the plan, which it writes
+    recover = recovery.task_field(lines) if recovery and not util.looking() else []   # outside the plan lock it takes
     if args.json:
         print(json.dumps({'targets': targets, 'notes': lines, 'account_switch': switch,
                           **({'recover': recover} if recover else {})}, ensure_ascii=False, indent=1))

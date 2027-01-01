@@ -86,6 +86,9 @@ KEYS = {
     'supervision': {
         'deploy_excluded': (bool, RESTRICT, 'never pushed or deployed without the developer, even where deploys '
                                             'are pre-authorised'),
+        'asleep': (list, RESTRICT, 'sessions nothing automatic wakes, no question offers and no report counts as stopped, '
+                                   'until the entry is taken out: "*" (the whole project), a subproject id or "main", or '
+                                   'a session id. What the developer types in one still works'),
         'actions_auto_allowed': (list, GRANT_EACH, "workflows of this project that keep an automatic trigger, each "
                                                    "declared by the project's supervisor with a real reason and in "
                                                    "force only once the machine's owner approved that entry (entries "

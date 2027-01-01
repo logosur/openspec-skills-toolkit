@@ -1806,14 +1806,18 @@ def usable_fallback(current, now, session=None):
 
 def memory_hold_open(event, now):
     """True while the budget's hold may still apply to a deferred row: the switch is not done and is younger than
-    `account_switch_ttl_s`, counted from `max(at, not_before)` as `account-switch` counts it."""
+    `account_switch_ttl_s`, counted as `account-switch` counts it (`switch_event.expired`: not while a row waits)."""
     if event.get('done'):
         return False
     ttl = load_checked('supervision', {'account_switch_ttl_s': 21600}).get('account_switch_ttl_s')
     ttl = float(ttl) if isinstance(ttl, (int, float)) and not isinstance(ttl, bool) and ttl > 0 else 21600.0
-    not_before = event.get('not_before')
-    start = max(float(event['at']), float(not_before) if isinstance(not_before, (int, float)) else 0.0)
-    return now - start < ttl
+    try:
+        import switch_event
+        return not switch_event.expired(event, now, ttl)
+    except ImportError:
+        not_before = event.get('not_before')
+        start = max(float(event['at']), float(not_before) if isinstance(not_before, (int, float)) else 0.0)
+        return now - start < ttl
 
 
 def cold_start_stopped_task_decision(payload, now):
@@ -1838,9 +1842,14 @@ def cold_start_stopped_task_decision(payload, now):
     if not enabled or cold_min <= 0:
         return False
     state_dir = os.environ.get('ACCOUNT_SWITCH_STATE') or os.path.join(paths.claude_dir(), 'state', 'account-switch')
+    where = os.path.join(state_dir, 'event.json')
     try:
-        with open(os.path.join(state_dir, 'event.json')) as fh:
-            event = json.load(fh)
+        try:
+            import switch_event      # a damaged record is read from its last good copy
+            event = switch_event.read(where)
+        except ImportError:
+            with open(where) as fh:
+                event = json.load(fh)
     except (OSError, ValueError):
         return False
     if not isinstance(event, dict) or not isinstance(event.get('at'), (int, float)):
@@ -1862,6 +1871,8 @@ def cold_start_stopped_task_decision(payload, now):
     # the resume approval holds its rows the same way (change resume-cost-approval): his yes has not come yet
     if (adm or {}).get('approval') is True:
         waiting |= set((adm or {}).get('approval_deferred') or [])
+    # and so does the quota: a session that waits for its wave is not woken early by what stopped in it
+    waiting |= set((adm or {}).get('quota_deferred') or [])
     if not in_window and not (session in waiting and memory_hold_open(event, now)):
         return False   # past the cold-start window only a row the budget or the approval still lists as deferred stays held
     if not low_cap and session not in waiting:

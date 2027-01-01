@@ -210,6 +210,9 @@ integrate or fallback hand-off outside the isolated tests until section 8.
       `--all-subprojects` lists all; the ask gate denies a worker and lets only its own questions session ask (first
       run). Not verified: the Stop hook's scoped target list (it stops first on "skill not loaded" for test supervisors
       that may not load the skill), and a closer actually closing a closable worker (no worker reached closable).
+      Archived with this task open (2027-01-01): the specification describes what is installed and in use. What is not
+      verified is taken over by the change `supervision-hierarchy`, tasks 6.2 and 6.3 (archiving and helpers, by scope) and
+      8.6 (its acceptance with one session of each kind).
 - [x] 8.4 **[prod-verify]** Register synthetic questions and OpenSpec changes for all three scopes, including one legacy
       queue entry with no field, then exercise list/due/answered and backlog/park behavior.
       Check: old entries appear only in main; every new question and change appears only in its assigned scope; a due or

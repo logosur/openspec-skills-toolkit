@@ -111,7 +111,7 @@ def _note_timeouts(targets, timeout):
         pass
 
 
-def _call(argv, source, targets, peek, text, timeout, as_stopped=False):
+def _call(argv, source, targets, peek, text, timeout, as_stopped=False, switch=None):
     """One run of the command for `targets`: ('ok', data) | ('timeout', None) | ('error', why). Nothing is logged. A
     command that is stopped at the timeout after it wrote its whole answer (it was filing the waiting targets) has
     answered: an approval it spent is not lost."""
@@ -120,6 +120,8 @@ def _call(argv, source, targets, peek, text, timeout, as_stopped=False):
         args.append('--peek')
     if as_stopped:
         args.append('--as-stopped')
+    if switch:
+        args += ['--switch', str(switch)]
     text_file = None
     try:
         if text:
@@ -163,7 +165,7 @@ def _text_for(text, target):
     return {target: text[target]} if isinstance(text, dict) and target in text else (None if isinstance(text, dict) else text)
 
 
-def ask(source, targets, peek=False, text=None, timeout=None, retry_each=True, as_stopped=False):
+def ask(source, targets, peek=False, text=None, timeout=None, retry_each=True, as_stopped=False, switch=None):
     """The ledger's full answer for `targets`: the parsed `--json` dict, None when the approval is not in use, or
     {'error': {target: ('WAIT', ERROR_REASON)}} when it is in use and could not answer.
 
@@ -171,7 +173,7 @@ def ask(source, targets, peek=False, text=None, timeout=None, retry_each=True, a
     `timeout` (`retry_each`; the end-of-turn hook, which has no time to spare, turns it off): the targets that answer
     keep their answer, and each one that does not waits (it is missing from `results`). A target that timed out is not
     asked again with the same timeout for `BACKOFF_S` seconds, and for a day it is the last one asked that way: a slow
-    target cannot keep the others without an answer pass after pass."""
+    target cannot keep the others without an answer pass after pass. `switch` names the account switch the caller acts for."""
     targets = list(dict.fromkeys(t for t in targets if t))
     argv = command()
     if argv is None or not targets:
@@ -184,18 +186,18 @@ def ask(source, targets, peek=False, text=None, timeout=None, retry_each=True, a
     asked = [t for t in targets if t not in _backed_off(targets, timeout)]
     if not asked:
         return {'error': {t: ('WAIT', ERROR_REASON) for t in targets}}
-    kind, data = _call(argv, source, asked, peek, text, timeout, as_stopped)
+    kind, data = _call(argv, source, asked, peek, text, timeout, as_stopped, switch)
     if kind == 'timeout':
         if len(asked) == 1 or not retry_each:
             _note_timeouts(asked, timeout)
             return {'error': _error(source, asked, 'timeout')}
-        return _ask_each(argv, source, asked, peek, text, timeout, as_stopped)
+        return _ask_each(argv, source, asked, peek, text, timeout, as_stopped, switch)
     if kind == 'error':
         return {'error': _error(source, asked, data)}
     return data
 
 
-def _ask_each(argv, source, targets, peek, text, timeout, as_stopped=False):
+def _ask_each(argv, source, targets, peek, text, timeout, as_stopped=False, switch=None):
     """After a timeout on several targets: one question per target, in order, until one deadline; whoever does not
     answer waits."""
     deadline = time.monotonic() + timeout
@@ -205,7 +207,7 @@ def _ask_each(argv, source, targets, peek, text, timeout, as_stopped=False):
         if left <= 0.05:
             failed.append(target)
             continue
-        kind, data = _call(argv, source, [target], peek, _text_for(text, target), left, as_stopped)
+        kind, data = _call(argv, source, [target], peek, _text_for(text, target), left, as_stopped, switch)
         if kind == 'ok' and data is None:
             return None     # the piece turned out to be off
         if kind == 'ok':
@@ -221,10 +223,10 @@ def _ask_each(argv, source, targets, peek, text, timeout, as_stopped=False):
     return {'enabled': True, 'results': rows}
 
 
-def admit(source, targets, peek=False, text=None, timeout=None, retry_each=True):
+def admit(source, targets, peek=False, text=None, timeout=None, retry_each=True, switch=None):
     """Ask for `targets`, in order. None: not in use, all granted. Else {target: None (granted) | (verdict, reason)}."""
     targets = list(dict.fromkeys(t for t in targets if t))
-    data = ask(source, targets, peek=peek, text=text, timeout=timeout, retry_each=retry_each)
+    data = ask(source, targets, peek=peek, text=text, timeout=timeout, retry_each=retry_each, switch=switch)
     if data is None:
         return None
     if 'error' in data:
@@ -270,7 +272,7 @@ def approved(timeout=None):
     except ValueError:
         timeout = TIMEOUT_S
     try:
-        out = subprocess.run(argv + ['approved', '--json'], capture_output=True, text=True, timeout=timeout,
+        out = subprocess.run(argv + ['approved', '--json'] + (['--look'] if util.looking() else []), capture_output=True, text=True, timeout=timeout,
                              stdin=subprocess.DEVNULL)
         data = json.loads(out.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):

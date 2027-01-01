@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 import unittest
+import unittest.mock
 
 from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces._fake_approval import FakeApproval
@@ -165,6 +166,70 @@ class ApproveCommandTests(Harness):
         self.assertEqual(0, done.returncode)
         self.assertIn('off', done.stdout)
         self.assertEqual([], ledger.approved_unspent(now=NOW))
+
+
+class UnusedYesTests(Harness):
+    """An approval is used up by the wake that reached the session, never by the clock nor by a pass that only looked."""
+
+    MIN = 60
+
+    def owed(self, at):
+        return [row['target'] for row in ledger.approved_unspent(now=at)]
+
+    def yes(self, cli='big', last=NOW - 50 * 60, switch=NOW - 40 * 60, **extra):
+        target = self.seed_stopped(cli, 400000, at=last, **extra)
+        self.switched(switch)
+        ledger.record_decision(target, 'approve', at=NOW, text='sigue', estimate={'tokens': 400000})
+        return target
+
+    def switched(self, at):
+        with open(os.path.join(self.dirs['acct'], 'event.json'), 'w') as fh:
+            json.dump({'at': at, 'from': ['a', 'b'], 'to': ['c', 'd']}, fh)
+
+    def test_a_session_that_goes_idle_after_his_yes_keeps_it(self):
+        """It was stopped for another reason; an hour after its last turn the record also calls it idle, and that is no turn."""
+        target = self.yes()
+        for minutes in (0, 5, 11, 16, 55):
+            self.assertEqual([target], self.owed(NOW + minutes * self.MIN), minutes)
+        self.assertEqual('approval', ledger.admit('gate', [target], now=NOW + 56 * self.MIN)['results'][0]['reason'])
+
+    def test_another_switch_of_account_after_his_yes_keeps_it(self):
+        target = self.yes(last=NOW - 3 * HOUR)
+        self.switched(NOW + 60)
+        self.assertEqual([target], self.owed(NOW + 120))
+
+    def test_one_that_ran_a_turn_after_his_yes_needs_no_wake(self):
+        target = self.yes()
+        self.calls_file([self.call('big', NOW + 60, ctx=400000)])
+        self.assertEqual([], self.owed(NOW + 120))
+        self.assertEqual('WAIT approval', self.admit('gate', [target], at=NOW + 3 * HOUR)['results'][0]['verdict'])
+
+    def test_a_project_he_paused_after_his_yes_is_not_woken_and_nothing_is_used_up(self):
+        target = self.yes()
+        for paused, owed in ((NOW + 60, []), (NOW - 60, [target])):
+            info = dict(ledger.cost.supervisor_module('stopped').stopped_info(target, now=NOW + 120), stopped=True,
+                        reasons=['paused'], paused_at=paused)
+            with unittest.mock.patch.object(ledger.cost.supervisor_module('stopped'), 'stopped_info', return_value=info):
+                self.assertEqual(owed, self.owed(NOW + 120))
+        self.assertEqual([target], self.owed(NOW + 120))
+
+    def test_a_wake_the_gate_let_out_that_never_arrived_gives_the_yes_back(self):
+        """Another control may refuse the same message, or the app may not deliver it: nothing was sent."""
+        target = self.yes()
+        send = lambda at: ledger.admit('gate', [target], now=at)['results'][0]['reason']
+        self.assertEqual('approval', send(NOW + 60))
+        self.assertEqual([], self.owed(NOW + 90), 'it is on its way')
+        self.assertNotEqual('approval', send(NOW + 90))
+        self.assertEqual([target], self.owed(NOW + 20 * self.MIN))
+        self.assertEqual('approval', send(NOW + 20 * self.MIN))
+        self.calls_file([self.call('big', NOW + 20 * self.MIN + 5, ctx=400000)])
+        self.assertEqual([], self.owed(NOW + 40 * self.MIN), 'this one arrived')
+        self.assertNotEqual('approval', send(NOW + 50 * self.MIN))
+
+    def test_his_yes_still_expires(self):
+        target = self.yes()
+        self.assertEqual('approval', ledger.admit('gate', [target], now=NOW + 60)['results'][0]['reason'])
+        self.assertEqual([], self.owed(NOW + 25 * HOUR))
 
 
 class NudgeApprovalTests(NudgeTestCase):

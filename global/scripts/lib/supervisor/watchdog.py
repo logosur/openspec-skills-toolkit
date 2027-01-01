@@ -7,7 +7,7 @@ import traceback
 from datetime import datetime
 
 from . import (
-    census, cloud, lock as lock_mod, memory_gate, providers, reports, revival, settings, subprojects, titles, transcripts,
+    asleep, census, cloud, lock as lock_mod, memory_gate, providers, reports, revival, settings, subprojects, titles, transcripts,
     util,
 )
 
@@ -155,8 +155,8 @@ def cmd_watchdog(args, pushed=frozenset()):
         owner.setdefault('key', key)
         use_cloud = os.environ.get('SUPERVISOR_WATCHDOG_CLOUD', '1') != '0'
         reports.ensure_for(owner, cloud_enabled=use_cloud)   # its own pause and standby checks; silent, never raises, never changes this output
-        if (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))):
-            continue  # a project the developer paused is quiet on purpose: no alert, no incident
+        if (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))) or asleep.lock(owner):
+            continue  # a project the developer paused, or a supervision he left asleep, is quiet on purpose: no alert, no incident
         if use_cloud and owner.get('checkout'):
             cloud.refresh_cloud_snapshot(owner)  # the Stop hook's cloud block reads it
         beat_age = util.age_seconds(owner.get('heartbeat'))
@@ -193,7 +193,10 @@ def cmd_watchdog(args, pushed=frozenset()):
         return 0
     warn_no_mailbox(no_mailbox, [(k, o) for k, o, *_ in incidents])
     warn_unseen_reports(unseen)
+    by_switch = switch_supervisors() if any(kind for _, _, kind, *_ in incidents) else set()
     for key, owner, kind, reason, ts, detail, was_pushed in incidents:
+        if kind and owner.get('session_id') in by_switch:
+            continue  # an account switch stopped it: `switch_lines` tells it, with the reason, once
         stamp = datetime.fromtimestamp(ts).strftime('%H:%M') if ts else util.clock(owner.get('heartbeat'))
         title, project = owner.get('title') or owner.get('session_id'), subprojects.lock_project_name(owner, key)
         delivered = False
@@ -286,6 +289,25 @@ def resume_batch_lines():
         return []
 
 
+def switch_supervisors():
+    """The session ids of the supervisors whose stop account-switch tells itself (its told_by_switch()). Empty on any error."""
+    try:
+        fn = getattr(providers.account_switch_module(), 'told_by_switch', None)
+        return set(fn()) if callable(fn) else set()
+    except Exception:
+        return set()
+
+
+def switch_lines():
+    """The `SWITCH-STOPPED` lines of the supervisors an account switch left stopped (account-switch's supervisors_notice(),
+    which tells the owner once). Nothing without account-switch or on any error: advisory, like the rest."""
+    try:
+        fn = getattr(providers.account_switch_module(), 'supervisors_notice', None)
+        return list(fn()) if callable(fn) else []
+    except Exception:
+        return []
+
+
 def cmd_watchdog_with_nudge(args):
     if providers.machine_standby():
         # a standby machine only reports: no wake-up, no desktop notice, no rename of the remote copies
@@ -307,6 +329,9 @@ def cmd_watchdog_with_nudge(args):
     batch_lines = resume_batch_lines()
     if batch_lines:
         print('\n'.join(batch_lines))
+    stopped = switch_lines() if args.notify else []
+    if stopped:
+        print('\n'.join(stopped))
     recovery = getattr(args, 'recovery', None)
     for line in recovery.timer_pass() if recovery and args.notify else []:
         print(line)

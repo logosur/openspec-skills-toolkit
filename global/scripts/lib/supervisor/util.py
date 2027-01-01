@@ -1,4 +1,5 @@
 """Helpers shared by every module: clock, JSON files, text and process exits."""
+import contextlib
 import json
 import os
 import re
@@ -74,7 +75,26 @@ def tail_json_lines(path, limit=TAIL_BYTES):
     return found
 
 
+_LOOKING = [False]
+
+
+def looking():
+    """True while a command that only looks runs (`revive --look`): `hook_log` and `write_json_atomic` write nothing."""
+    return _LOOKING[0]
+
+
+@contextlib.contextmanager
+def look_only():
+    _LOOKING[0] = True
+    try:
+        yield
+    finally:
+        _LOOKING[0] = False
+
+
 def write_json_atomic(path, data):
+    if looking():
+        return
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + f'.{os.getpid()}.tmp'
     with open(tmp, 'w') as fh:
@@ -109,6 +129,8 @@ def clock(stamp):
 # ---------------------------------------------------------------- hook
 
 def hook_log(name, text):
+    if looking():
+        return
     os.makedirs(home(), exist_ok=True)
     with open(os.path.join(home(), name), 'a') as fh:
         fh.write(f'{now_iso()} {text}\n')

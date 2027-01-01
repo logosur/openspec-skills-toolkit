@@ -51,11 +51,17 @@ def stale_after_s():
 
 
 def account_transition_at():
-    """Epoch of the newest account transition (the account-switch event, its `at`), or None when there is none or it
-    cannot be read. The event is the machine's own record of the switch; an app-log line is not re-read here."""
-    root = os.path.expanduser(os.environ.get('ACCOUNT_SWITCH_STATE', '~/.claude/state/account-switch'))
-    event = util.read_json(os.path.join(root, 'event.json'), None)
-    return util.num((event or {}).get('at')) if isinstance(event, dict) else None
+    """Epoch of the newest account transition (the account-switch event, its `at`), or None when there is none. A damaged or
+    lost record is read from its good copy; with no copy, the transition counts as late as it can have been, so that a wake
+    that may be cold is not priced as a warm one. An app-log line is not re-read here."""
+    try:
+        if _LIB not in sys.path:
+            sys.path.insert(0, _LIB)
+        import switch_event
+    except Exception:
+        return None
+    event = switch_event.read()
+    return util.num(event.get('at')) if event is not None else switch_event.unknown_since()
 
 
 def _last_call_ts(ids):
@@ -84,6 +90,13 @@ def _limit_cut_at(paths):
                 and recs[-1].get('error') == 'rate_limit':
             return recs[-1]['_ts']
     return None
+
+
+def _last_turn_at(paths):
+    """Epoch of the last answer that is not an API error, in the end of the transcripts that is read, or None."""
+    found = [rec['_ts'] for path in paths for rec in transcripts.conv_records(path)
+             if rec['type'] == 'assistant' and not rec.get('isApiErrorMessage') and rec.get('_ts')]
+    return max(found) if found else None
 
 
 def _paused_marker(cwd):
@@ -148,7 +161,8 @@ def stopped_info(session, rows=None, now=None, as_stopped=False):
     rows = cold_wake.matching(cold_wake.registry_rows() if rows is None else rows, [session])
     ids, cwd, title = identity(session, rows)
     info = {'session': session, 'ids': ids, 'busy': _busy(rows), 'cwd': cwd, 'title': title,
-            'stopped': False, 'reasons': [], 'event': None, 'last_activity': None}
+            'stopped': False, 'reasons': [], 'event': None, 'last_activity': None, 'limit_cut': None, 'last_turn': None,
+            'paused_at': None}
     if info['busy'] and not as_stopped:
         return info   # in a turn: a message is read at its next tool round and starts nothing
 
@@ -173,10 +187,11 @@ def stopped_info(session, rows=None, now=None, as_stopped=False):
         events.append(activity + stale_after_s())
     elif activity is None and silenced is not None:
         reasons.append('idle')      # no answer is known: cold
-    cut = _limit_cut_at(paths)
+    info['limit_cut'] = cut = _limit_cut_at(paths)
     if cut is not None:
         reasons.append('limit-cut')
         events.append(cut)
+    info['last_turn'] = _last_turn_at(paths)
     transition = account_transition_at()
     if transition is not None and (activity is None or transition > activity):
         reasons.append('account-changed')
@@ -184,7 +199,7 @@ def stopped_info(session, rows=None, now=None, as_stopped=False):
     marker = _paused_marker(cwd)
     if marker is not None:
         reasons.append('paused')
-        at = util.parse_ts(marker.get('paused_at')) if marker else None
+        info['paused_at'] = at = util.parse_ts(marker.get('paused_at')) if marker else None
         if at is not None:
             events.append(at)
     info['reasons'] = [r for r in REASONS if r in reasons]
