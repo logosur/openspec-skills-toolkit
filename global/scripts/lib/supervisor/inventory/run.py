@@ -16,10 +16,11 @@ from . import memory, rules, sources
 MODES = ('off', 'shadow', 'on')
 PASS_BUDGET_S, SOURCE_BUDGET_S, THING_BUDGET_S = 20, 8, 2
 OLDEST_SHOWN = 3
+NAMED_TOGETHER = 10
 
 
 NUMBERS = ('gap_min', 'repeat_min', 'owner_after_min', 'owner_repeat_min', 'pass_budget_s', 'source_budget_s',
-           'thing_budget_s')
+           'thing_budget_s', 'together_min', 'together_window_min')
 
 
 def config():
@@ -195,13 +196,28 @@ def _shadow(data, now):
     data['would'] = data['would'][-memory.WOULD_KEPT:]
 
 
+def _day(at):
+    return time.strftime('%d-%m %H:%M', time.localtime(at))
+
+
 def _line(rows):
-    rows = sorted(rows, key=lambda r: r['alarm']['since'])
-    shown = '; '.join(f"{r['id']} {r['label']!r} ({r['alarm']['reason']} since "
-                      f"{time.strftime('%d-%m %H:%M', time.localtime(r['alarm']['since']))})"
-                      for r in rows[:OLDEST_SHOWN])
-    more = len(rows) - OLDEST_SHOWN
-    return f'{len(rows)} not advancing: {shown}' + (f'; and {more} more' if more > 0 else '')
+    """One entry for each alarm, the oldest first: the rows that stopped together are one."""
+    alarms, together = [], {}
+    for row in sorted(rows, key=lambda r: r['alarm']['since']):
+        if row.get('group'):
+            together.setdefault(row['kind'], []).append(row)
+        else:
+            since = row['alarm']['since']
+            alarms.append((since, f"{row['id']} {row['label']!r} ({row['alarm']['reason']} since {_day(since)})"))
+    for kind, members in together.items():
+        group = members[0]['group']
+        more = len(members) - NAMED_TOGETHER
+        alarms.append((group['since'], f"{len(members)} {kind}{'s' if len(members) > 1 else ''} of {group['of']} that "
+                       f"stopped together since {_day(group['since'])} (look for the common cause): "
+                       + ', '.join(r['id'] for r in members[:NAMED_TOGETHER]) + (f' and {more} more' if more > 0 else '')))
+    shown = '; '.join(text for _, text in sorted(alarms)[:OLDEST_SHOWN])
+    more = len(alarms) - OLDEST_SHOWN
+    return f'{len(alarms)} not advancing: {shown}' + (f'; and {more} more' if more > 0 else '')
 
 
 def _tell_owner(data, now):
@@ -219,8 +235,10 @@ def _tell_owner(data, now):
             row['undelivered'] = now
 
 
-def notice(supervisor, now=None):
-    """The line a supervisor has to hear now, or None. Giving it counts as telling it."""
+def notice(supervisor, now=None, said=None):
+    """The line a supervisor has to hear now, or None. Giving it counts as telling it.
+
+    `said(seconds)` gives the ids of the sessions that other signals named in that time: their rows count as told."""
     if mode() != 'on':
         return None
     now = time.time() if now is None else now
@@ -229,11 +247,19 @@ def notice(supervisor, now=None):
         with memory.locked():
             data = memory.read()[0]
             rows = [r for r in data['rows'].values() if r['answers'] == supervisor and 'supervisor' in r['tell']]
-            if not any(memory.due(r, 'supervisor', now, settled) for r in rows):
+            due = [r for r in rows if memory.due(r, 'supervisor', now, settled)]
+            if not due:
                 return None
-            for row in rows:
+            named = said(settled.get('repeat_min', memory.REPEAT_MIN) * 60) if said else set()
+            heard = [r for r in rows if r['id'].split(':', 1)[-1] in named]
+            rows = [r for r in rows if r not in heard]
+            for row in heard:
+                if row in due:
+                    memory.mark_told(row, 'supervisor', now)
+            told = any(r in due for r in rows)
+            for row in rows if told else []:
                 memory.mark_told(row, 'supervisor', now)
             memory.write(data)
-            return f'UNACCOUNTED {_line(rows)}'
+            return f'UNACCOUNTED {_line(rows)}' if told else None
     except OSError:
         return None
