@@ -7,7 +7,8 @@
 
 A key names a situation: posting it again updates the same notice, and `resolve` takes it away. `needs` makes it a
 decision (`notice --help` says what it takes). With the module `notices` the matter goes to its store, and its service
-decides if and when it comes out; without that module it is an ordinary notice, which nobody takes away.
+decides if and when it comes out; without that module, or while it fails, it is an ordinary notice, which nobody takes away:
+the next one of its key takes its place.
 
 `$NOTICE_BIN` names another program in place of `scripts/notice` (tests).
 
@@ -16,6 +17,8 @@ Nothing here raises, and a notice takes LIMIT_S at most, whatever fails. `post` 
 """
 from __future__ import annotations
 
+import fcntl
+import hashlib
 import json
 import os
 import pwd
@@ -53,12 +56,19 @@ def desktop_env(env=None) -> dict:
     return {'DBUS_SESSION_BUS_ADDRESS': f'unix:path=/run/user/{os.getuid()}/bus', **env}
 
 
-def _run(argv, limit=None) -> bool:
+def _output(argv, limit=None):
+    """What it printed, or None if it did not work."""
     env = desktop_env()
     try:
-        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=limit or LIMIT_S, env=env).returncode == 0
+        done = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=limit or LIMIT_S, env=env,
+                              text=True, errors='replace')
     except (OSError, ValueError, subprocess.SubprocessError):
-        return False
+        return None
+    return done.stdout if done.returncode == 0 else None
+
+
+def _run(argv, limit=None) -> bool:
+    return _output(argv, limit) is not None
 
 
 def _command(argv) -> str:
@@ -77,7 +87,7 @@ def post(key, title, text, *, needs='', severity='normal', state='', ttl=None, u
             return False
         return bool(argv) and _run([*argv, title, text])
     started = time.monotonic()
-    plain = (title, text, app, needs and severity == 'high', action)
+    plain = (key, title, text, app, needs and severity == 'high', action)
     if not os.access(NOTICE, os.X_OK):
         return _plain(*plain)
     argv = [NOTICE, 'post', '--severity', severity]
@@ -124,10 +134,61 @@ def _notify_send():
     return next((p for p in places if os.access(p, os.X_OK) and os.path.basename(os.path.realpath(p)) != STAND_IN), None)
 
 
-def _plain(title, text, app, urgent, action, limit=None) -> bool:
-    sender = _notify_send()
+def _desktop(limit) -> str:
+    """Which one is running, or nothing. Its numbers begin again with each one, and then they are those of other notices."""
+    return _output(['gdbus', 'call', '--session', '--dest', 'org.freedesktop.DBus', '--object-path', '/org/freedesktop/DBus',
+                    '--method', 'org.freedesktop.DBus.GetNameOwner', 'org.freedesktop.Notifications'], limit) or ''
+
+
+def _place(desktop, key) -> str:
+    """The file with the number that the notice of this key has on this desktop, in the folder that ends with the machine."""
+    folder = os.path.expanduser(os.environ.get('NOTICES_HOME') or '~/.claude/state/notices') if rehearsal() else \
+        os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}'
+    return os.path.join(folder, 'claude-plain-notices', hashlib.sha256(f'{desktop}\n{key}'.encode(errors='replace')).hexdigest()[:24])
+
+
+def _hold(place, until):
+    """Two at once of one key would be two notices. Whoever does not let go in time does not stop this one."""
+    while time.monotonic() < until:
+        try:
+            return fcntl.flock(place, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            time.sleep(0.02)
+
+
+def _in_its_place(sender, key, notice, end) -> bool:
+    """Put it where the one of this key is. False when it did not go, because this desktop or this program cannot do it."""
+    def left():
+        return max(end - time.monotonic(), 0.1)
+    desktop, sent = _desktop(min(1, left() / 2)), False
+    try:
+        if desktop:
+            path = _place(desktop, key)
+            os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+            with open(path, 'a+', encoding='ascii', errors='replace') as place:
+                _hold(place, time.monotonic() + left() / 2)
+                place.seek(0)
+                last = place.read(20).strip()
+                last = last if last.isdecimal() and 0 < int(last) < 2 ** 32 else ''
+                out = _output([sender, '-p', *(['-r', last] if last else []), *notice], left())
+                sent = out is not None
+                if sent and out.strip().isdecimal():
+                    place.truncate(0)
+                    place.write(out.strip())
+    except (OSError, ValueError):
+        pass
+    return sent
+
+
+def _plain(key, title, text, app, urgent, action, limit=None) -> bool:
+    """An ordinary notice, in the place of the one of this key: one that repeats never piles up."""
+    sender, end = _notify_send(), time.monotonic() + (limit or LIMIT_S)
     if not sender:
         return False
     if action:
         text = f"{text}\n{action['label']}: {_command(action['argv'])}"
-    return _run([sender, '-a', app or 'Claude', '-u', 'critical' if urgent else 'normal', '--', title, text], limit)
+    notice = ['-a', app or 'Claude', '-u', 'critical' if urgent else 'normal', '--', title, text]
+    if _in_its_place(sender, key, notice, end):
+        return True
+    left = end - time.monotonic()       # a repeated notice is better than none
+    return left > 0 and _run([sender, *notice], left)

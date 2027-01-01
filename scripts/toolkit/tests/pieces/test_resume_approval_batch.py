@@ -70,6 +70,12 @@ class BatchHarness(Harness):
                        'title': title or self.title_for(project), 'isArchived': False,
                        'lastActivityAt': int(NOW * 1000)}, fh)
 
+    def app_record(self, local, project, **fields):
+        directory = os.path.join(self.dirs['app'], 'acct', 'org')
+        os.makedirs(directory, exist_ok=True)
+        with open(os.path.join(directory, local + '.json'), 'w') as fh:
+            json.dump({'sessionId': local, 'cwd': self.project(project), 'title': local, 'isArchived': False, **fields}, fh)
+
     def notifier(self):
         """A fake desktop notifier that appends what it was told to a file; returns that file's path."""
         log = os.path.join(self.tmp, 'notified.log')
@@ -123,6 +129,22 @@ class BatchTests(BatchHarness):
         self.assertEqual(first['id'], item['id'])
         self.assertIn('2 sesiones paradas de proj-a', item['question'])
         self.assertEqual(1, len(batches.open_batches()))
+
+    def test_a_session_that_was_archived_is_not_asked_about(self):
+        gone, open_one = self.waiting('proj-a', 'cli-a1'), self.waiting('proj-b', 'cli-b1')
+        batches.sync(now=NOW)
+        self.app_record(gone, 'proj-a', isArchived=True)
+        self.app_record(open_one, 'proj-b')
+        batches.sync(now=NOW + 60)
+        self.assertEqual([[open_one]], [b['targets'] for b in batches.open_batches().values()])
+        self.assertEqual('closed', self.queue_items('proj-a')[0]['status'])
+        self.admit('revive', [gone], text='otra vez')
+        batches.sync(now=NOW + 120)
+        self.assertEqual(1, len(self.queue_items('proj-a')), 'another attempt to wake it asks nothing either')
+        self.app_record(gone, 'proj-a')
+        self.admit('revive', [gone], text='otra vez')
+        batches.sync(now=NOW + 180)
+        self.assertEqual(2, len(batches.open_batches()), 'taken out of the archive, it counts again')
 
     def test_the_item_closes_when_nothing_is_left_and_a_new_batch_opens_after_an_answered_one(self):
         target = self.waiting('proj-a', 'cli-a1')

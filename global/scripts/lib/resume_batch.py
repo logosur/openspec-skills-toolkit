@@ -436,7 +436,9 @@ def sync(now=None, cfg=None):
     complete_entries()
     pending = {t: e for t, e in ledger.pending().items() if isinstance(e, dict)}
     asleep = cost.supervisor_module('asleep')
-    quiet = [t for t, e in pending.items() if asleep.holds(t, e.get('cwd'))]     # ordered after it had asked
+    with cost.records_scope():      # put to sleep or archived after it had asked: there is nothing left to decide
+        quiet = [t for t, e in pending.items()
+                 if asleep.holds(t, e.get('cwd')) or (cost.app_record_of(t) or {}).get('isArchived')]
     if quiet:
         ledger.forget_pending(quiet)
         pending = {t: e for t, e in pending.items() if t not in quiet}
