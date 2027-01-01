@@ -1,7 +1,10 @@
 """How the work of each kind ends, and what that leaves to be told: a detached job, a run in the cloud, a helper that somebody
-stopped or woke again, and a clock that is not inherited. `test_background_replays` has the ends of the commands."""
+stopped or woke again, and a clock that is not inherited. And what breaks in a look, which silences nothing else.
+`test_background_replays` has the ends of the commands."""
+import importlib
 import json
 import os
+import types
 
 from scripts.toolkit.tests.pieces.test_background_attacks import AttackBase, both
 from scripts.toolkit.tests.pieces.test_background_replays import answer, killed, refused, writes
@@ -86,6 +89,115 @@ class HelperEndTest(AttackBase):
             w.run(80, script)
             return both(w, 'ayudante docs')
         self.assertEqual(self.replay(scenario), ([75], []))
+
+
+class CommandEndTest(AttackBase):
+    def test_the_owner_stopped_it(self):
+        def scenario(w, whom):
+            work = w.command('a', 'node capture.js').run()
+
+            def script(minute):
+                if minute == 17:
+                    work.end()
+                    w.record('cli-a', 'user', '<task-notification><task-id>a</task-id><status>killed</status>'
+                                              f'<summary>Background command was stopped{whom}</summary></task-notification>')
+            w.run(18, script)
+            return 'orden a' in w.gate()
+        self.assertEqual([self.replay(scenario, whom) for whom in (' by the user', '')], [False, True])
+
+    def test_one_moved_to_the_background_is_not_asked_about_twice(self):
+        def scenario(w):
+            work = w.command('a', 'node capture.js', visible=False).run()
+
+            def script(minute):
+                if minute == 16:                        # the CLI gives it a name and a file of its own
+                    work.visible = True
+                    for pid in (work.shell, work.leaf):
+                        work.link(pid)
+            return both(w.run(29, script), 'node capture.js'), both(w.run(0, None, [30]), 'orden a')[0]
+        self.assertEqual(self.replay(scenario), (([15], [25]), [30]))
+
+    def test_a_helper_cut_with_its_session_is_owed_when_it_is_back(self):
+        def scenario(w):
+            helper, held = w.helper('docs', 'escribir la guía'), []
+
+            def script(minute):
+                if minute < 10:
+                    writes(w, helper, minute)
+                if minute == 10:
+                    w.die()
+                if minute == 12:
+                    w.revive()
+                    w.case.add_proc(w.cli['cli-a'], 1, ['claude'])      # a process that was not there before
+                    held.append(w.gate())
+            w.run(13, script)
+            return 'ayudante docs' in held[0]
+        self.assertTrue(self.replay(scenario))
+
+
+class BrokenLookTest(AttackBase):
+    def hang(self, w):
+        w.unsupervised()
+        w.timer = True
+        return w.command('crawl', 'python3 crawl.py').run()
+
+    def owner(self, w):
+        return [m for m, who, _ in w.log if who == 'owner']
+
+    def library(self, w, name):
+        return importlib.import_module(f'{w.reviews.__package__}.bounded.{name}')
+
+    def test_the_watchdog_goes_on_without_the_notice_of_the_owner(self):
+        def scenario(w):
+            self.library(w, 'owner').tell = lambda *a: 1 / 0
+            code = w.cli_call('watchdog', '--notify')[0]
+            with open(os.path.join(w.case.env['SUPERVISOR_LOCK_HOME'], 'hook-errors.log')) as fh:
+                return code, 'bounded-owner' in fh.read()
+        self.assertEqual(self.replay(scenario), (0, True))
+
+    def test_a_project_that_may_be_paused_or_not_is_looked_at(self):
+        def scenario(w, breaks):
+            self.hang(w)
+            owner = self.library(w, 'owner')
+            owner.reviews = types.SimpleNamespace(kept_still=(lambda cwd: 1 / 0) if breaks else (lambda cwd: True))
+            w.run(0, None, range(0, 200, 10))
+            return self.owner(w)
+        self.assertEqual([self.replay(scenario, breaks) for breaks in (True, False)], [[180], []])
+
+    def test_what_was_told_is_forgotten_two_days_after_it_ends(self):
+        def scenario(w):
+            work, path = self.hang(w), os.path.join(w.case.env['SUPERVISOR_LOCK_HOME'], 'reviews', 'owner.json')
+
+            def kept():
+                with open(path) as fh:
+                    return len(json.load(fh)['told'])
+            w.run(0, None, range(0, 200, 10))
+            work.end(notify=True)
+            return [(w.run(0, None, [minute]), kept())[1] for minute in (200, 180 + 2870, 180 + 2880)]
+        self.assertEqual(self.replay(scenario), [1, 1, 0])
+
+    def test_the_sessions_that_are_closed_cannot_be_looked_at(self):
+        def scenario(w):
+            w.command('crawl', 'python3 crawl.py').run()
+            self.library(w, 'engine').left_behind = lambda *a: 1 / 0
+            w.run(40)
+            return w.told('supervisor', 'sesiones cerradas')[:1], bool(w.told('supervisor', 'orden crawl'))
+        told, rest = self.replay(scenario)
+        self.assertEqual(len(told), 1)
+        self.assertTrue(rest)
+
+
+class WatcherGoneTest(AttackBase):
+    def test_a_turn_with_live_work_and_nobody_to_wake_it_is_held_and_not_for_ever(self):
+        def scenario(w, alive):
+            w.command('a', 'node capture.js').run()
+            w.watcher(alive)
+            w.run(3)
+            return ['nada te despertará' in w.gate(tasks=[{'status': 'running'}]) for _ in range(6)]
+        self.assertEqual(self.replay(scenario, True), [False] * 6)
+        held = self.replay(scenario, False)
+        self.assertTrue(held[0])
+        self.assertFalse(held[-1])
 
 
 class ClockLeftTest(AttackBase):
