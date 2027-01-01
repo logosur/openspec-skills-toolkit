@@ -246,10 +246,12 @@ def _hook_decide(raw):
             if verdict:
                 repeated = ask_gate.ask_gate_backstop(payload, session)  # never raises; an answered question is not asked again
                 repeated = repeated or meanwhile.verdict(payload, str(session), owner=True)   # never raises either
+                ask_gate.dialog_result(payload, str(session), not repeated)
                 if repeated:
                     return repeated
                 ask_gate.ask_gate_log(session, f'allow-{verdict[0]}-owner', payload.get('tool_name'), verdict[1])
                 return ''
+        ask_gate.dialog_result(payload, str(session), False)
         ask_gate.ask_gate_log(session, 'owner-deny', payload.get('tool_name'), f'lock owner {local}')
         if ask_gate.parked_tool_kind(payload):
             return deny.deny_parked_tool(ask_gate.parked_tool_kind(payload), owner)

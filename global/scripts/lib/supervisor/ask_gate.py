@@ -297,7 +297,7 @@ def denied_questions(since):
 
 
 REASON_DENIALS = tuple('deny-' + code for code in ('unnamed', 'unadmitted', 'card-repeated', 'recommended', 'queue-order',
-                                                       'error'))
+                                                       'go-on', 'error'))
 
 
 def card_marker(item_id):
@@ -329,6 +329,19 @@ def mark_card(payload, session):
                 fh.write(f'{payload.get("tool_use_id") or "-"} {session}\n')
     except OSError:
         ask_gate_error(f'{session[:8]} card marker\n' + traceback.format_exc().rstrip())
+
+
+def dialog_result(payload, session, opened):
+    """Tell the queue whether the dialog of this question opens, so that an item marked as asked counts only when he sees it.
+    Never raises: the verdict does not depend on it."""
+    if payload.get('tool_name') != ASK_TOOL:
+        return
+    try:
+        ids = interruptions.named_ids(payload)
+        if ids:
+            providers.ask_queue_module().dialog_result(set(ids), opened)
+    except Exception:
+        ask_gate_error(f'{session[:8]} {ASK_TOOL} its mark as asked was not settled\n' + traceback.format_exc().rstrip())
 
 
 def ask_gate_backstop(payload, session):
@@ -505,6 +518,7 @@ def ask_gate_decide(payload, locks):
         stopped = _decide(payload, locks, session, tool)
         if not stopped:
             mark_card(payload, session)
+        dialog_result(payload, session, not stopped)
         return stopped
     except Exception as exc:
         ask_gate_error(f'{session[:8]} {tool} {asked(payload)}\n' + traceback.format_exc().rstrip())

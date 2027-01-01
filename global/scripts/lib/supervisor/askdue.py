@@ -150,7 +150,27 @@ def askdue_events(project, now=None):
         + _due_events(project, now, owner)
 
 
+def queue_damage(project):
+    """What is wrong with the file of the queue of a project, '' when it is whole, or there is none."""
+    try:
+        queue = providers.ask_queue_module()
+        path = queue.queue_path(queue.project_root(project['checkout']))
+        what = queue.damage(path)
+    except (Exception, SystemExit):
+        return ''
+    return what and f'{path}: {what}'
+
+
 def _due_events(project, now, owner):
+    wrong = queue_damage(project)
+    damaged = cloud.announce_once(project['key'], 'askdamaged', [(wrong, (
+        f'ASKDUE damaged (la cola de preguntas no está entera: {wrong}. Puede haber preguntas para el desarrollador que no salen '
+        'en ninguna lista. No la reescribas: haz una copia, recupera la línea y repite `ask-queue list --due`)'))],
+        ASKDUE_REANNOUNCE_S, now) if wrong else []
+    return damaged + _due_lines(project, now, owner)
+
+
+def _due_lines(project, now, owner):
     state = askdue_state(project)
     line = askdue_line(project, state, owner) if state else None
     if not line:
