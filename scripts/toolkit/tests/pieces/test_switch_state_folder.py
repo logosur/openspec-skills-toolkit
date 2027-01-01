@@ -238,6 +238,8 @@ class ATestRun(Machine):
         import switch_event
         for words, tests in ((('python3', '-m', 'unittest', 'x'), True), (('/usr/bin/python3.12', '-B', '-m', 'pytest'), True),
                              (('pytest', 'x'), True), (('python3', 'pieces/test_x.py'), True),
+                             (('python3', 'run.py', 'shard', '--record', '/tmp/r.json', 'some.package.test_x'), True),
+                             (('python3', 'account-switch', 'on-switch', '--event', 'test_x'), False),
                              (('bash', '-c', 'python3 -m unittest'), False), (('python3', 'scripts/supervisor-lock', 'watchdog'), False),
                              (('claude', 'pytest'), False), ((), False)):
             with self.subTest(words):

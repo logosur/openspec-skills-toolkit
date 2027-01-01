@@ -97,11 +97,12 @@ def _account_home():
 
 
 def _runs_tests(words):
-    """True for the command line of a Python that runs tests: `-m unittest`, `-m pytest`, `pytest`, `test_x.py`."""
+    """True for the command line of a Python that runs tests: `-m unittest`, `-m pytest`, `pytest`, `test_x.py`, or a runner that is
+    given test modules by name, `some.package.test_x`."""
     names = [os.path.basename(word) for word in words[:12]]
     if not names or not names[0].startswith(("python", "pytest", "py.test")):
         return False
-    return any(name in ("unittest", "pytest", "py.test") or re.fullmatch(r"test_\w+\.py", name) for name in names)
+    return any(name in ("unittest", "pytest", "py.test") or re.fullmatch(r"test_\w+\.py|(\w+\.)+test_\w+", name) for name in names)
 
 
 def under_tests():
