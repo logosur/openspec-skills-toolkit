@@ -482,3 +482,8 @@ behaviors:
   since: 2027-01-01 route-by-capacity
   tests:
   - scripts/toolkit/tests/pieces/test_heavy_job_vitals.py::TreeVitalsTest::test_a_job_that_works_in_a_container_is_not_stalled
+- id: HJ-SLOT-FREE-AT-END
+  statement: A slot is free as soon as its command ends; the process that watches over the job never holds its lock.
+  since: 2027-01-01 route-by-capacity
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_scope.py::GuardStartTest::test_the_lock_is_free_as_soon_as_the_command_ends_however_late_the_guard_runs

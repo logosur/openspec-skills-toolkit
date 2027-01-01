@@ -182,3 +182,12 @@ cannot be told. On a system that does not count what a process writes, nothing S
 - **GIVEN** a job without CPU, without output and without one more byte on disk since the last look
 - **WHEN** `status` is asked
 - **THEN** it says `stalled`, as before, also when it had written something and the last look was eleven minutes ago
+
+### Requirement: LR30 — A slot is free as soon as its command ends
+The process that watches over a scoped job SHALL never hold the lock of a slot that `sh` can name, not even between its birth and its
+first instruction, so a job that ends at once leaves its slot free at that instant.
+
+#### Scenario: The command ends before the watcher has run
+- **GIVEN** a job whose command ends at once, and a watcher the machine has not given a turn yet
+- **WHEN** somebody asks for the slot right after the command ends
+- **THEN** it is free
