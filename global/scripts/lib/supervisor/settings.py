@@ -162,6 +162,8 @@ DEFAULTS = {
     'progress_min': {'feature': 60, 'support': 30},
     'order_max_min': 60,
     'round_min': 30,
+    'order_idle_min': 120,
+    'wait_share_max_pct': 50,
 }
 # The task watchdog (specs session-wait-watchdog and machine-queue-fairness). Kept apart from DEFAULTS because a wrong
 # value of these is reported on stderr (`_checked`), where load_checked drops it without a word.
@@ -328,6 +330,18 @@ def order_max_min(cwd=None):
 def round_min(cwd=None):
     """The minutes of one round of the root."""
     return _minutes_of(project_get('supervision', 'round_min', cwd), CONFIG['round_min'], DEFAULTS['round_min'])
+
+
+def order_idle_min(cwd=None):
+    """The minutes an order of the developer may go without moving on disk before it is a finding (H46)."""
+    return _minutes_of(project_get('supervision', 'order_idle_min', cwd), CONFIG['order_idle_min'],
+                       DEFAULTS['order_idle_min'])
+
+
+def wait_share_max_pct(cwd=None):
+    """The share of its time, in percent, that an open mission may spend not working before it is a finding (H45)."""
+    return _minutes_of(project_get('supervision', 'wait_share_max_pct', cwd), CONFIG['wait_share_max_pct'],
+                       DEFAULTS['wait_share_max_pct'])
 
 
 ACCOUNT_SWITCH_MARKER = CONFIG['account_switch_marker']

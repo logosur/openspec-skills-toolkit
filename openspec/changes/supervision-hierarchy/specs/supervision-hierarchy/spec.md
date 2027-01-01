@@ -778,6 +778,42 @@ root SHALL deliver it or give the mission to another carrier, and say which.
 - **WHEN** the session that showed him the question no longer exists
 - **THEN** the approval is still owed by the root
 
+### Requirement: H45 An open order moves, or the round says why not
+Each open mission SHALL have a clock read from disk: the time it worked and the time it waited, each wait with what it was
+on (a cloud run, the local queue, a usage limit, an approval of the developer, another mission, a third party or nobody).
+Time with nobody, and time after what was waited for ended, SHALL count as lost from its first minute. The clock SHALL be
+built from what is already measured and SHALL NOT add a store.
+The watcher of the root SHALL give a `CLOCK` line, with its cause and the one action that removes it, when nothing has run
+for an open mission for `progress_min`; when the share of its time not working passes `wait_share_max_pct`; when a job or a
+cloud run has waited longer than the work it waits to do, or a job waits with a slot free; when at the measured pace a usage
+window would be used up before it resets while missions are open, naming who spends most and what to cut; and, from the
+first minute, when an approval only the developer can give blocks a mission and was not asked. A reading of the window that
+is missing or old SHALL be said and SHALL hold no turn. A line SHALL stop only when what it says changes: seeing it, or a
+turn held for it, does not close it. The report to the developer SHALL carry, for each mission, its worked and its lost
+minutes with the cause.
+
+#### Scenario: Two gaps at the usage limit
+- **GIVEN** a mission opened 14 hours ago whose session was cut by a usage limit twice, for 285 and 253 minutes
+- **WHEN** the clock is read
+- **THEN** 538 minutes are waiting on the usage limit, and the round says the share and the cause
+
+#### Scenario: Nobody resumes after the reset
+- **GIVEN** a limit that reset 100 minutes ago and no turn since
+- **THEN** those 100 minutes are lost and the line says to send the carrier on
+
+#### Scenario: A short test behind a long one
+- **GIVEN** a job of two minutes queued for ten behind one that holds its slot for an hour
+- **THEN** one line names both and what to run or stop
+
+#### Scenario: A free slot with jobs waiting
+- **GIVEN** a job that waits twelve minutes with a slot free
+- **THEN** one line says so, with why the queue holds it
+
+#### Scenario: Seen and not moved
+- **GIVEN** a stalled line that was printed and held a turn of the root
+- **WHEN** the next round comes and nothing ran
+- **THEN** the line is still there
+
 ### Requirement: H46 An order of the developer is never set aside in silence
 A mission or a change whose source is an order of the developer SHALL be parked only with his words, or with a hard limit
 already in the question queue. Any other pause SHALL be recorded with its reason and the hour at which it is taken up

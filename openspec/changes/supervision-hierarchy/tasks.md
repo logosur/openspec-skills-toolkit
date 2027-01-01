@@ -34,7 +34,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [x] 2.2 `mission_progress.py`: fingerprint, recorded waits with an end, parts of the finish not proved, in the repository the record names (H6, H13)
 - [x] 2.3 `mission_cmd.py`: `open`, `list`, `show`, `step`, `wait`, `done --remaining`, `close`, `reopen`, `park`, `audit`, over its own parser until 7.1 joins it; `--worktree`, `--branch` and `--brief`; a rest left to the root names an open mission, and a day put off twice says what was answered (H4, H8, H13, H14, H22)
 - [x] 2.4 `mission park` and `close` of an order of his: his words as typed, a queued hard limit, or an hour; `mission_progress.park_due` (H46)
-- [ ] 2.5 The watcher tells `park_due` and `ORDER <id> idle` after `order_idle_min`, and the next message to him names what was set aside (H46)
+- [x] 2.5 The watcher tells `park_due` and `ORDER <id> idle` after `order_idle_min`, and the next message to him names what was set aside (H46)
 - [x] 2.6 `order_rows.py` and `mission orders`, `order-add`, `order-accept`: rows in his words, state from disk, no self-acceptance (H47)
 - [x] 2.7 `--paths` in `open` and `step`: the open missions that share one are named (H48)
 - [x] 2.8 `mission reject` and `present`: after two rejections nothing ends or starts before he saw the next delivery (H49)
@@ -49,9 +49,10 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [ ] 3.6 Time of the hook with everything connected: under 10 ms more for each call at the 95th percentile, over 1 000 recorded events
 - [x] 3.7 `root_launch.py`: a session of the root in another project is denied, unless the brief quotes his order of that same session (H51)
 ## 4. Watching — today
-- [ ] 4.1 **First of all.** In every phase the watcher of the root ends only with the events of guard, findings together, the same facts once (H25)
+- [x] 4.1 **First of all.** In every phase the watcher of the root ends only with the events of guard, findings together, the same facts once (H25)
 - [ ] 4.2 `mission_watch.py`: findings, one finding with the open changes without a mission, also while others work, callers that could not be read, the two steps with `carriers.state`, what is left out, with a fixed clock (H7, H8, H16, H20, H39, H42, H44)
 - [ ] 4.3 The end of a turn: the root held once for each set printed, his line after three ignored rounds with what the root failed to do, whoever ended can rest, the free line of the round; a broken store holds nothing (H7, H16, H17, H24)
+- [x] 4.4 `mission_clock.py`: the clock of each open mission, what the round says of stalls, waits, queues, approvals and the pace of the usage window, and the minutes in the report (H45)
 ## 5. Text — today
 - [x] 5.1 `SKILL.md`, `raiz.md` and `cometido.md` (H23, I1)
 - [x] 5.2 The other references without isolation nor permanence, and the six files deleted, in the commit that 7.7 joins (H15, H18, H23)

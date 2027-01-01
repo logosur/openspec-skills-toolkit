@@ -9,7 +9,7 @@ import traceback
 
 from . import (
     actions, askdue, backlog, census, closable, cloud, human_turns, interrupted,
-    lint, lock as lock_mod, machine_queue, projects, providers, questions_wake,
+    lint, lock as lock_mod, machine_queue, mission_watch, projects, providers, questions_wake,
     rc, recycle, reports, resume_admit, revival, subprojects, transcripts, settings, unshown, util, verdicts, wake_budget, wakes,
 )
 
@@ -330,7 +330,7 @@ def hold_while_fallback(project, interval, owner=None):
 GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', 'MODELSTALL', 'HANDOFF', 'IDLE',
                 'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'WAITLOOP', 'TASKREVIEW', 'REVIEWLATE', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'QUEUESTALL', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
                 'ANSWERED', 'FALLBACK', 'FALLBACK_RUN', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'RECYCLE', 'RECYCLE-EXPIRED',
-                'RECYCLE-ROLE', 'REPORTDUE', 'DEADWAIT', 'HOLD-UNSHOWN')
+                'RECYCLE-ROLE', 'REPORTDUE', 'DEADWAIT', 'HOLD-UNSHOWN', 'MISSION', 'NOMISSION', 'CLOCK', 'ORDER')
 REPORTS_ADOPT_EVERY_S = 600   # the watcher tries to adopt a reports session at most this often
 UNSHOWN_POLL_S = 60           # deliverables nobody has shown the developer: scanned at most this often per watcher
 UNSHOWN_REANNOUNCE_S = 10 ** 9   # each delivery (folder and last write) is announced once: the Stop hook keeps asking
@@ -470,6 +470,9 @@ def wait_events(args):
         return 0
     if hold_while_fallback(project, args.interval, args.owner):
         return 0
+    # H25: the root is woken only for what it has to decide, so in every phase it watches as a guard does
+    root = mission_watch.watches_as_root(project, args.owner)
+    guard = args.guard or root
     cache = {}
     excluded = set(args.exclude or [])
     if args.owner:
@@ -545,7 +548,7 @@ def wait_events(args):
                         seen_input = now  # unknown: counted as present, so nothing fires on a guess
                     if seen_input is None:
                         out[('HANDOFF', sid)] = f'HANDOFF {sid} «{fragment}»'
-                elif args.guard and not r.get('awaiting') and (r.get('idle_s') or 0) >= args.away_after:
+                elif guard and not r.get('awaiting') and (r.get('idle_s') or 0) >= args.away_after:
                     # on guard TURN is filtered out, so a hand-back the patterns miss, or a session that simply
                     # stopped, would stay invisible until TIMEOUT. Once per idle stretch, without any pattern: idle_s
                     # counts the developer's messages too, so this is also --away-after s without their input
@@ -642,7 +645,7 @@ def wait_events(args):
             cut_now[:] = []
             verdict_now[:] = []
             return {}  # advisory for the Stop hook: never changes what wait reports
-        if not args.guard:
+        if not guard:
             return {}
         return {('CLOSABLE', e['id']): f'CLOSABLE {e["id"]} {util.hours(e["idle_s"])}'
                 for e in candidates if e['id'] not in excluded}
@@ -660,7 +663,7 @@ def wait_events(args):
     heads_before = heads()
     last_beat = time.monotonic()
     polled = {'cloud': -1e9, 'heavy': -1e9, 'backlog': -1e9, 'askdue': -1e9, 'actions': -1e9, 'rc': -1e9, 'recycle': -1e9,
-              'reports': -1e9, 'waits': -1e9, 'unshown': -1e9}
+              'reports': -1e9, 'waits': -1e9, 'unshown': -1e9, 'missions': -1e9}
 
     heavy = {'at': -1e9, 'state': None}
 
@@ -684,7 +687,7 @@ def wait_events(args):
                 out += cloud.cloud_events(project)
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-        if args.guard and time.monotonic() - polled['backlog'] >= cloud.CLOUD_POLL_S:
+        if guard and time.monotonic() - polled['backlog'] >= cloud.CLOUD_POLL_S:
             # a guard with documented work left is woken for it (a park that expired, a change that appeared)
             polled['backlog'] = time.monotonic()
             try:
@@ -780,6 +783,27 @@ def wait_events(args):
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
         return out
+    def mission_news():
+        """What the root has not been told about its missions and about what belongs to none (H7, H16), every POLL_S."""
+        if not root or time.monotonic() - polled['missions'] < mission_watch.POLL_S:
+            return []
+        polled['missions'] = time.monotonic()
+        try:
+            return mission_watch.news(project['key'])
+        except Exception:
+            util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+            return []
+
+    def mission_told(fresh):
+        """Their lines are printed: only now do they count as told. Then the line about what is left out."""
+        try:
+            mission_watch.mark(project['key'], fresh)
+            line = mission_watch.left_out(project['key'])
+            if line:
+                emit(line)
+        except Exception:
+            util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
+
     answer_source = (None, None)
     if args.owner:
         try:  # the queue file is resolved once per wait: project_root runs git
@@ -941,7 +965,7 @@ def wait_events(args):
                 events.extend(f'CLOSABLE {i} cierre-ok' for i in sorted(said))
             except Exception:
                 pass
-        line = None if args.guard else all_idle(after)
+        line = None if guard else all_idle(after)
         if line:
             events.append(line)
         events.extend(machine_events(rows))
@@ -950,9 +974,13 @@ def wait_events(args):
             if heads_now[name] != heads_before[name]:
                 events.append(f'REF {name} {(heads_before[name] or "-")[:8]}->{(heads_now[name] or "-")[:8]}')
         events.extend(answered_events(rows))
-        if args.guard:
+        fresh = mission_news()
+        events.extend(finding.text for finding in fresh)
+        if guard:
             events = [e for e in events if e.split(' ', 1)[0] in GUARD_EVENTS]
         if events:
             for event in events:
                 emit(event)
+            if fresh:
+                mission_told(fresh)
             return 0
