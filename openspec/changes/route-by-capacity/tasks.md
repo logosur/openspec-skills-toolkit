@@ -58,6 +58,8 @@
 - [x] 7.3 Full suite in the cloud (LR1 to LR25)
 - [ ] 7.3b Full suite in the cloud with LR26
 - [ ] 7.3c Full suite in the cloud with LR27 to LR29 and the pool of files, under 15 minutes
+- [ ] 7.3e LR30: the lock of a slot outlived a command that ends at once (1 error in the full suite; 31 of 600 in a probe with
+  the shell alone, 0 of 600 corrected)
 - [x] 7.3d The names of the tests before and after the pool of files: none lost
 - [x] 7.4 Integration and installation, with the private copies of the machine (whoever integrates)
 - [ ] 7.4b The same for LR26, checked with a job that waits while it is installed
