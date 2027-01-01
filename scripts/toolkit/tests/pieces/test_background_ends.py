@@ -7,7 +7,8 @@ import os
 import types
 
 from scripts.toolkit.tests.pieces.test_background_attacks import AttackBase, both
-from scripts.toolkit.tests.pieces.test_background_replays import answer, killed, refused, writes
+from scripts.toolkit.tests.pieces.test_background_replays import answer, killed, refused, sentence, writes
+from scripts.toolkit.tests.pieces.test_supervisor_waits import RUN_ID
 
 JOB = '20270101-090000-abcdef'
 
@@ -232,3 +233,63 @@ class ThirdTryTest(AttackBase):
         self.assertTrue(refused(own), own)
         self.assertEqual(above[0], 0, above)
         self.assertTrue(refused(again), again)
+
+
+class RefusedAnswerTest(AttackBase):
+    def test_an_answer_that_does_not_hold_together_is_not_taken(self):
+        def scenario(w):
+            work = w.command('a', 'bash make_app.sh', 'build').run()
+            w.run(20, lambda minute: work.print(f'compiling step {minute}/400'))
+            said = {'parts': w.cli_call('review', '--session', 'cli-a', '--dir', w.case.repo_dir, '--task', 'a', '--doing',
+                                        'compila el paso veinte de la aplicación'),
+                    'ordered': w.review('a', *sentence(50), 'correcto', 'cli-a', 'no'),
+                    'way out': answer(w, 'a', '--exit', 'not-needed', '--reason', 'ya no hace falta', verdict='atascada'),
+                    'unknown': answer(w, 'other')}
+            return {name: (code, text) for name, (code, text) in said.items()}
+        said = self.replay(scenario)
+        for name, code, words in (('parts', 2, 'faltan datos'), ('ordered', 2, 'no puede ser «correcto»'),
+                                  ('way out', 2, 'solo vale para una tarea cortada'), ('unknown', 1, 'no es una tarea viva')):
+            with self.subTest(name):
+                self.assertEqual(said[name][0], code, said[name])
+                self.assertIn(words, said[name][1])
+
+    def test_past_its_limit_it_gives_an_hour_that_is_to_come(self):
+        def scenario(w):
+            w.accounts = False
+            helper = w.helper('a', 'escribir la guía')
+            w.run(31, lambda minute: writes(w, helper, minute))
+            why = ('--produced', 'nada nuevo desde que empezó la descarga', '--time-in', 'espera la respuesta del servidor de datos')
+            return [answer(w, 'a', *why, *hour) for hour in ((), ('--until', 'tarde'), ('--until', w.case_time(50)))]
+        without, wrong, _ = self.replay(scenario)
+        self.assertIn('falta a qué hora acaba', without[1])
+        self.assertIn('no es una hora que esté por venir', wrong[1])
+
+    def test_a_way_out_through_a_run_that_is_over(self):
+        def scenario(w, later):
+            w.cloud('queued')
+            job = w.command('piece', 'bash a.sh', 'test').queue(2)
+            w.run(16)
+            if not later:
+                w.cloud('done')
+            code = w.exit_queue(job, 'cloud', 'la misma suite está pedida en la nube para este commit', '--run', RUN_ID)[0]
+            held = [bool(self.exit_of(w, job))]
+            w.cloud('done')
+            return code, held + [bool(self.exit_of(w, job))]
+        self.assertEqual(self.replay(scenario, True), (0, [True, False]))
+        self.assertEqual(self.replay(scenario, False), (2, [False, False]))
+
+    def exit_of(self, w, job):
+        from supervisor import fairness
+        return fairness.valid_record(w.case.key, 'exits', str(job.inner), w.now)
+
+
+class SilenceTest(AttackBase):
+    def test_a_helper_that_was_asked_about_is_not_told_as_silent_too(self):
+        def scenario(w):
+            helper = w.helper('docs', 'escribir la guía')
+            held = {}
+            for minute in range(0, 41):
+                w.run(0, None, [minute])
+                held[minute] = w.reviews.covers('cli-a', os.path.basename(helper), w.now)
+            return [held[minute] for minute in (14, 16, 29)], w.reviews.covers('cli-a', 'agent-other', w.now)
+        self.assertEqual(self.replay(scenario), ([False, True, True], False))
