@@ -160,9 +160,6 @@ def long_questions(owner):
 def waiting_batches(owner):
     """[(batch id, line)] of the expensive resumes that wait for a questions session that is archived: the batch stays pending,
     and is delivered once the root brings the session back (H19)."""
-    told = bring_back(owner)
-    if not told:
-        return []
     try:
         import resume_batch
         import resume_cost
@@ -173,6 +170,10 @@ def waiting_batches(owner):
                       and lock.repository_of(batch['cwd']) == key)
     except (Exception, SystemExit):
         util.hook_log('askdue-errors.log', traceback.format_exc().rstrip())
+        return []
+    # looking for an archived questions session reads the head of every app record: only for a batch that waits
+    told = bring_back(owner) if mine else ''
+    if not told:
         return []
     return [(bid, f'ASKDUE {bid} (una tanda de reanudaciones espera su visto bueno y no hay sesión donde preguntárselo.{told} '
                   'La tanda se entrega sola después)') for bid in mine]

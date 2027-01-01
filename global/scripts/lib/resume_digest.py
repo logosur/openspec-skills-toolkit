@@ -17,6 +17,7 @@ from __future__ import annotations
 import bisect
 import hashlib
 import json
+import math
 import os
 import sys
 import tempfile
@@ -346,6 +347,11 @@ class Store:
             return ()
         lo, hi = (bisect.bisect_right(order, at, key=ts.__getitem__) for at in (start, end))
         return order[lo:hi]
+
+    def between(self, start, end):
+        """The records of `records` with start <= instant <= end, in the same order, without building the others."""
+        before = math.nextafter(start, -FOREVER)
+        return [self.record(n, row) for n in range(len(self.days)) for row in sorted(self._between(n, before, end))]
 
     def any_between(self, start, end):
         return any(len(self._between(n, start, end)) for n in range(len(self.days)))

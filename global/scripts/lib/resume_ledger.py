@@ -496,10 +496,11 @@ def approved_unspent(now=None, cfg=None, settle=True):
     return out
 
 
-def undelivered(now=None, cfg=None, after_s=0):
+def undelivered(now=None, cfg=None, after_s=0, key=None):
     """[{target, ids, at, cwd, key}] of the sessions he said yes to `after_s` ago or more and that ran nothing since, sent or
     not, expired or not: a yes of his is owed until its session has a turn. Left out: his newer no, one that sleeps by his
-    order, one of a paused project and one that is gone or was replaced. Read only."""
+    order, one of a paused project and one that is gone or was replaced. With `key`, only those of that project: the
+    others are told from their folder, before anything is read about what they did. Read only."""
     now = cost.now_of(now)
     cfg = cfg if cfg is not None else cost.load()
     if not cfg['enabled']:
@@ -515,16 +516,25 @@ def undelivered(now=None, cfg=None, after_s=0):
         return []
     stopped, asleep, providers, kinds, handoff, locks = (cost.supervisor_module(one) for one in (
         'stopped', 'asleep', 'providers', 'kinds', 'handoff', 'lock'))
-    transfers, out = handoff.read(), []
-    for entry in owed:
-        target = entry['target']
-        info = stopped.stopped_info(target, now=now)
-        ids, cwd = info.get('ids') or [target], info.get('cwd')
-        if not cwd or _ran_since(info, entry.get('at') or 0) or asleep.holds(target, cwd, ids) \
-                or providers.pause_of(cwd) or handoff.redirected(transfers, ids) \
-                or kinds.gone(target, locks.repository_of(cwd)):
-            continue
-        out.append({'target': target, 'ids': ids, 'at': entry.get('at'), 'cwd': cwd, 'key': locks.repository_of(cwd)})
+    cold_wake = cost.supervisor_module('cold_wake')
+    transfers, out, registry = handoff.read(), [], list(cold_wake.registry_rows())
+    with cost.records_scope():      # one reading of the app records and of the call records for every session asked
+        def repository(folder):
+            return cost.scoped('repository', folder, lambda: locks.repository_of(folder))
+
+        for entry in owed:
+            target = entry['target']
+            if key is not None:
+                folder = stopped.identity(target, cold_wake.matching(registry, [target]))[1]
+                if not folder or repository(folder) != key:
+                    continue
+            info = stopped.stopped_info(target, rows=registry, now=now)
+            ids, cwd = info.get('ids') or [target], info.get('cwd')
+            if not cwd or _ran_since(info, entry.get('at') or 0) or asleep.holds(target, cwd, ids) \
+                    or providers.pause_of(cwd) or handoff.redirected(transfers, ids) \
+                    or kinds.gone(target, repository(cwd)):
+                continue
+            out.append({'target': target, 'ids': ids, 'at': entry.get('at'), 'cwd': cwd, 'key': repository(cwd)})
     return out
 
 

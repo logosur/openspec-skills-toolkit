@@ -511,7 +511,7 @@ def _changes(key, owner, project, records, bad, asleep, now):
 def _approvals(key, owner, project, records, bad, asleep, now):
     """What he approved and its session has not run since (H27). The root delivers it, or gives the mission to another carrier."""
     return [_nomission('approval', one['target'])
-            for one in _resume()[0].undelivered(now, after_s=settings.round_min(project['checkout']) * 60)
+            for one in _resume()[0].undelivered(now, after_s=settings.round_min(project['checkout']) * 60, key=key)
             if one['key'] == key]
 
 

@@ -135,6 +135,9 @@ def walk(root, floor, budget, skip=()):
                         continue
                     stack.append((entry.path, in_delivery or name in IMAGE_DIRS))
                     continue
+                # outside a delivery folder only a page counts (`kind_of`): every other name is left at once
+                if not in_delivery and not name.lower().endswith(('.html', '.htm')):
+                    continue
                 if not entry.is_file(follow_symlinks=False):
                     continue
                 kind = kind_of(name, os.path.splitext(name)[1].lower(), in_delivery)

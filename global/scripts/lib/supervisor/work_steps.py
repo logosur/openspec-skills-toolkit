@@ -39,8 +39,8 @@ def read(path):
         return ''
 
 
-def git(top, *args, ok=(0,)):
-    """The output of a git command, or None when it fails."""
+def git(top, *args, ok=(0,), codes=None):
+    """The output of a git command, or None when it fails. `codes` takes the exit code of a command that ran."""
     import subprocess       # here, because a hook that runs for every call loads this module
     env = {key: value for key, value in os.environ.items() if not key.startswith('GIT_')}
     env['GIT_OPTIONAL_LOCKS'] = '0'
@@ -49,6 +49,8 @@ def git(top, *args, ok=(0,)):
                               stdin=subprocess.DEVNULL, timeout=5, env=env)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
+    if codes is not None:
+        codes.append(done.returncode)
     return done.stdout.decode('utf-8', 'surrogateescape') if done.returncode in ok else None
 
 

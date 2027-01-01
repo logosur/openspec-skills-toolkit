@@ -329,17 +329,32 @@ def cloud_tests_module():
     return _CLOUD_TESTS[1]
 
 
+SHARE_S = 0         # above zero in a process that waits: how old a queue state read by another watcher it takes as its own
+
+
 def heavy_job_state():
-    """`heavy-job status --json`, or None."""
+    """`heavy-job status --json`, or None. It costs more than a second of CPU: the watchers, that ask once a minute each,
+    share one answer (SHARE_S); everything else always asks."""
     cmd = os.environ.get('SUPERVISOR_HEAVY_JOB', '~/.claude/scripts/heavy-job')
     if not cmd.strip():
         return None
     argv = [os.path.expanduser(part) for part in shlex.split(cmd)] + ['status', '--json']
+    path, asked = os.path.join(util.home(), 'cache', 'heavy-state.json'), time.time()
+    if SHARE_S:
+        kept = util.read_json(path, None)
+        if isinstance(kept, dict) and kept.get('argv') == argv and 0 <= asked - (util.num(kept.get('at')) or 0) < SHARE_S:
+            return kept.get('state')
     try:
         out = subprocess.run(argv, capture_output=True, text=True, timeout=30).stdout
-        return json.loads(out)
+        state = json.loads(out)
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
+    if SHARE_S:
+        try:
+            util.write_json_atomic(path, {'at': asked, 'argv': argv, 'state': state})
+        except OSError:
+            pass
+    return state
 
 
 # ---------------------------------------------------------------- watchdog
