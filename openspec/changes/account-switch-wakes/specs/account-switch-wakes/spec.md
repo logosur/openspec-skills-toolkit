@@ -320,12 +320,12 @@ permissions that starts meanwhile, opened or resumed, SHALL be asked to do it.
 - **THEN** it gets the errand too
 
 ### Requirement: Supervisors still stopped are reported with their reason
-When `resume_admission.supervisors_late_min` minutes have passed since the switch could begin and a supervisor listed in it has
-not worked, `account-switch status`, `account-switch audit` and the watchdog SHALL name it with the reason that holds it, also
-when the switch was closed. The owner SHALL be told once per switch, by name. A supervisor he refused himself SHALL be named
+When `resume_admission.supervisors_late_min` minutes have passed since the switch, or since the last supervisor that came back, and one is
+still stopped, `account-switch status`, `account-switch audit` and the watchdog SHALL name it with the reason that holds it, also
+when the switch was closed. The owner SHALL be told once for each stop, by name. A supervisor he refused himself SHALL be named
 and SHALL NOT cause a notice.
 
-#### Scenario: Supervisors waiting twenty minutes after the switch
+#### Scenario: Supervisors waiting half an hour after the switch
 - **WHEN** the watchdog runs and some supervisors wait for approval and others for their wave
 - **THEN** each has its own reason and he gets one notice, however many times the watchdog runs
 
