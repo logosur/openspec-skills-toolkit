@@ -114,9 +114,47 @@ class RootTest(StopBase):
         rec = self.due()
         with mock.patch.object(hook, 'wait_armed', return_value=True), \
                 mock.patch.object(hook.lint, 'skill_newer', return_value=None), \
-                mock.patch.object(hook.recycle_hook, 'skill_missing_after_clear', return_value=False):
+                mock.patch.object(hook.recycle_hook, 'skill_missing_after_clear', return_value=False), \
+                mock.patch.object(hook.guard_report, 'report_block', return_value=''):
             out = hook.hook_decide(json.dumps(self.stop('cli-sup')))
         self.assertIn(f'MISSION {rec["id"]} due:order', json.loads(out)['reason'])
+
+
+class PrecedenceTest(StopBase):
+    """The line about missions never takes the place of another control of the end of a turn."""
+
+    CONTROLS = (('developer', 'developer_block'), ('recycle_unseen', 'stop_block'), (None, 'paused_limit_block'),
+                ('interrupted', 'cut_block'), ('waits', 'stop_block'), ('fairness', 'queue_block'),
+                ('fairness', 'slot_block'), ('titles', 'stop_block'), ('recycle', 'role_text_block'),
+                ('recycle', 'stop_block'), ('actions', 'stop_block'), ('rc', 'stop_block'), ('unshown', 'stop_block'),
+                ('closable', 'closable_block'), ('cloud', 'cloud_block'), ('backlog', 'guard_block'),
+                ('backlog', 'idle_block'), ('language', 'english_block'), ('guard_report', 'report_block'))
+
+    def reason(self):
+        with mock.patch.object(hook, 'wait_armed', return_value=True), \
+                mock.patch.object(hook.lint, 'skill_newer', return_value=None), \
+                mock.patch.object(hook.recycle_hook, 'skill_missing_after_clear', return_value=False):
+            out = hook.hook_decide(json.dumps(self.stop('cli-sup')))
+        return json.loads(out)['reason'] if out else ''
+
+    def test_every_other_control_speaks_first(self):
+        rec = self.due()
+        for module, name in self.CONTROLS:
+            holder = getattr(hook, module) if module else hook
+            with self.subTest(control=f'{module}.{name}'), \
+                    mock.patch.object(holder, name, return_value='the other control'):
+                self.assertTrue(self.reason().startswith('the other control'))
+        # none of those turns counted as holding the mission: it is still due once nothing else pends
+        with mock.patch.object(hook.guard_report, 'report_block', return_value=''):
+            self.assertIn(f'MISSION {rec["id"]} due:order', self.reason())
+
+    def test_off_adds_nothing_to_the_end_of_a_turn_or_to_the_watcher(self):
+        self.due()
+        project = {'key': self.key, 'checkout': self.repo, 'subproject': None}
+        self.assertTrue(watch.watches_as_root(project, 'local_sup'))
+        with mock.patch.object(watch.settings, 'hierarchy_on', return_value=False):
+            self.assertNotIn('MISSION', self.reason())
+            self.assertFalse(watch.watches_as_root(project, 'local_sup'))
 
 
 class ScopeTest(StopBase):

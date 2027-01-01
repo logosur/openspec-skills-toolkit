@@ -24,6 +24,10 @@ missions, watch, census = (importlib.import_module(f'{library().__name__}.{name}
 class FindingsBase(CarrierBase):
     def setUp(self):
         super().setUp()
+        # an author the machine exports would replace the one these commits are given
+        for name in [name for name in self.env if name.startswith(('GIT_AUTHOR_', 'GIT_COMMITTER_'))]:
+            del self.env[name]
+            os.environ.pop(name, None)
         self.now = time.time()
         os.makedirs(os.path.join(self.repo, 'openspec', 'changes'), exist_ok=True)
 
