@@ -208,6 +208,8 @@ class WaitTest(CommandBase):
 
     def test_a_wait_has_what_it_waits_for_and_its_end(self):
         made = self.open()
+        missions.update(self.key, made['id'], lambda rec: rec['history'].append(
+            {'at': iso(time.time()), 'what': 'third party confirmed', 'who': 'the store'}))
         self.wait(made, '--on', 'third:the store', '--minutes', '120')
         self.assertTrue(progress.waiting(self.get(made), time.time() + 7000))
         self.wait(made, '--clear')
@@ -615,6 +617,53 @@ class QuestionFormTest(CommandBase):
                           code=6)
         self.run_('done', made['id'], '--remaining', 'the signature', 'ask:q-1', '--dir', self.repo)
         self.assertTrue(self.names_it(made))
+
+
+class HoldTest(CommandBase):
+    """No deadline is put off for ever."""
+
+    def test_a_wait_lasts_a_day_at_most_and_a_third_party_is_one_already_known(self):
+        made = self.open()
+        self.run_('wait', made['id'], '--on', 'third:x', '--minutes', '100000', '--dir', self.repo, code=2)
+        self.assertIn('third party', self.run_('wait', made['id'], '--on', 'third:x', '--minutes', '60', '--dir', self.repo,
+                                               code=2))
+        other = self.open('--finish', 'commit', slug=None, source='backlog:row 2')
+        missions.update(self.key, other['id'], lambda rec: rec['history'].append(
+            {'at': iso(time.time()), 'what': 'third party confirmed', 'who': 'The Store'}))
+        self.run_('wait', made['id'], '--on', 'third:the store', '--minutes', '1440', '--dir', self.repo)
+        self.assertTrue(progress.waiting(self.get(made)))
+        far = missions.update(self.key, made['id'], lambda rec: rec['wait'].update(until=iso(time.time() + 90 * 86400)))
+        self.assertFalse(progress.waiting(far, time.time() + 25 * 3600))
+
+    def test_a_progress_already_seen_is_not_progress_again(self):
+        made = self.carried_feature()
+        self.run_('show', made['id'], '--dir', self.repo)
+        command._noted_progress(self.key, self.get(made))
+        for name, moved in (('a.py', True), (None, False), ('undo', False), ('redo', False)):
+            with self.subTest(step=name):
+                if name == 'a.py' or name == 'redo':
+                    self.write(self.tree, 'a.py', 'x\n')
+                    self.commit(self.tree, 'work')
+                elif name == 'undo':
+                    self.git(self.tree, 'rm', '-q', 'a.py')
+                    self.commit(self.tree, 'undone')
+                else:
+                    self.commit(self.tree, 'nothing', empty=True)
+                self.assertEqual(command._noted_progress(self.key, self.get(made))[1], moved)
+
+    def test_one_session_carries_one_open_mission(self):
+        first = self.open()
+        take = lambda made: missions.update(self.key, made['id'],
+                                            lambda rec: missions.set_carrier(rec, 'session', 'cli-w'))
+        take(first)
+        second = self.open('--finish', 'commit', slug=None, source='backlog:row 2')
+        with self.assertRaises(missions.MissionError):
+            take(second)
+        missions.update(self.key, first['id'], lambda rec: rec.update(state='closed'))
+        take(second)
+        text = self.run_('reopen', first['id'], '--why', 'again', '--dir', self.repo)
+        self.assertIn('cli-w', text)
+        self.assertEqual((self.get(first)['state'], missions.carrier_of(self.get(first))), ('open', None))
 
 
 class AuditTest(CommandBase):

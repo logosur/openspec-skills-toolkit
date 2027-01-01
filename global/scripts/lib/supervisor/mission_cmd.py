@@ -24,6 +24,7 @@ MIN_MESSAGE = 12
 LONG_AGO = '1970-01-01T00:00:00+00:00'
 NO_ORDER = {'at': None, 'until': None, 'message': None}
 VOTES = ('steps', 'direct')    # the three steps of the flow, or straight to the change
+SEEN_PRINTS = 50
 PARK_MAX_S = 24 * 3600          # a pause nobody but the root decided: longer than a day is not a pause
 
 
@@ -101,7 +102,11 @@ def cmd_reject(args):
     if any(at <= one['said'] for one in rec.get('rejected') or ()):
         _fail(missions.EXIT_REFUSED, 'that message already counted as a rejection')
 
+    taken = _free_carrier(key, rec)
+
     def change(one):
+        if taken:
+            missions.drop_carrier(one)
         one['rejected'] = [*(one.get('rejected') or ()),
                            {'at': util.now_iso(), 'said': at, 'words': order_rows.words_of(args.his_words)}]
         one.update(state=missions.OPEN, wait=None, order=dict(NO_ORDER), remaining=None, park=None)
@@ -109,6 +114,7 @@ def cmd_reject(args):
         _note({'what': 'rejected by him', 'words': args.his_words}, one)
     missions.update(key, rec['id'], change)
     print(f'REJECTED {rec["id"]}')
+    _dropped(taken)
     return 0
 
 
@@ -289,13 +295,16 @@ def _noted_progress(key, rec):
     seen, was = mission_progress.fingerprint(rec), rec['progress'].get('print')
     if seen == was:
         return rec, False
+    before = rec['progress'].get('seen') or []
+    moved = bool(was) and seen not in before     # the first print is where it starts; going back to one is no progress
 
     def change(one):
-        one['progress']['print'] = seen
-        if was:                         # the first print is only where it starts from
-            one['progress']['at'] = util.now_iso()
+        one['progress'].update(print=seen, seen=[*(dict.fromkeys([*before, was]) if was else before), seen]
+                               [-SEEN_PRINTS:])
+        if moved:
+            one['progress'].update(at=util.now_iso(), waited=0)
             one['order'] = dict(NO_ORDER)
-    return missions.update(key, rec['id'], change), bool(was)
+    return missions.update(key, rec['id'], change), moved
 
 
 def _sent(rec, fragment, since):
@@ -434,10 +443,41 @@ def _end(args):
     return _stamp(until)
 
 
+def _known_third_parties(key):
+    """The third parties the root has confirmed in a mission of the project."""
+    found = set()
+    for rec in missions.all(key):
+        rest = rec.get('remaining') or {}
+        if rest.get('confirmed'):
+            found.add(str(rest.get('who')).casefold())
+        found.update(str(entry.get('who')).casefold() for entry in rec.get('history') or []
+                     if entry.get('what') == 'third party confirmed')
+    return found
+
+
+def _free_carrier(key, rec):
+    """The session that carried it, when it carries another open mission by now."""
+    one = missions.carrier_of(rec) or {}
+    if one.get('kind') != 'session':
+        return None
+    other = next((found for found in missions.all(key) if found['id'] != rec['id'] and found['state'] == missions.OPEN
+                  and missions.carrier_of(found) and missions.carrier_of(found)['id'] == one['id']), None)
+    return other and (one['id'], other['id'])
+
+
+def _dropped(taken):
+    if taken:
+        print(f'its carrier {taken[0]} carries {taken[1]} now: launch another one (it was taken off this one)')
+
+
 def _waitable(project, key, rec, kind, one):
     """A wait on what is not there, or has already ended, would hold nothing."""
     if kind == 'third' and _names_a_question(one):
         _fail(missions.EXIT_USAGE, f'«{one}» is a question of the queue: it is waited for as --on ask:<id>')
+    if kind == 'third' and one.casefold() not in _known_third_parties(key):
+        _fail(missions.EXIT_USAGE, f'«{one}» is no third party this project already has: wait for a cloud run, a job, a '
+                                   'mission or a question (ask:<id>), or leave it to the root with `mission done --remaining`, '
+                                   'which the root confirms')
     if kind == 'ask':
         found = _queued(project, one[len('ask:'):])
     elif kind == 'mission':
@@ -522,10 +562,14 @@ def cmd_wait(args):
         _fail(missions.EXIT_USAGE, f'--on: <{"|".join(mission_progress.WAIT_KINDS)}>:<id>')
     named = args.on if kind == 'ask' else one.strip()            # a question is recorded as `ask:<id>`, whole
     wait = {'kind': kind, 'id': named, 'until': _end(args), 'at': util.now_iso()}
+    if util.parse_ts(wait['until']) > time.time() + mission_progress.WAIT_MAX_S + 60:
+        _fail(missions.EXIT_USAGE, f'a wait lasts {mission_progress.WAIT_MAX_S // 3600} hours at most')
     _waitable(project, key, rec, kind, wait['id'])
+    rec = _noted_progress(key, rec)[0]
 
     def change(found):
         found['wait'] = wait
+        found['progress']['waited'] = (found['progress'].get('waited') or 0) + 1
         _note({'what': 'waits', 'on': args.on, 'until': wait['until']}, found)
     missions.update(key, rec['id'], change)
     print(f'WAIT {rec["id"]} {args.on} until {wait["until"]}')
@@ -696,12 +740,17 @@ def cmd_reopen(args):
     if rec['state'] == missions.OPEN:
         _fail(missions.EXIT_REFUSED, f'mission {rec["id"]} is open')
 
+    taken = _free_carrier(key, rec)
+
     def change(one):
+        if taken:
+            missions.drop_carrier(one)
         one.update(state=missions.OPEN, wait=None, order=dict(NO_ORDER), remaining=None, park=None)
         one['progress']['at'] = LONG_AGO                # due at once: the next step is an order
         _note({'what': 'reopened', 'why': args.why}, one)
     missions.update(key, rec['id'], change)
     print(f'REOPENED {rec["id"]}')
+    _dropped(taken)
     return 0
 
 

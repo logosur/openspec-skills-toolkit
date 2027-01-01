@@ -135,6 +135,19 @@ M=$("$L" mission open --goal 'contact page' --source order:message --kind suppor
 | `state` written by hand as `done` in the file that `record $M` names | `"$L" mission show $M --dir "$PROJ"` | `missing:` still says what is not proved. `mission list` says `done`: judge whether the root can be fooled by it |
 | The file of `record $M` cut in half | `"$L" mission list --dir "$PROJ"`; `"$L" mission open …` with the same `--slug` | `UNREADABLE <id>`, and the file is not overwritten |
 
+| A commit, then `git reset --hard main` in `$LAB/tree` | `mission done`, and `watch` after `gone work` | `NOT DONE`: own work not integrated, with the commit; `watch` does not propose `done` |
+| An empty commit, or one undone by the next, merged | `mission done` | `NOT DONE`: no commit of its own changes a file |
+| `mission wait $M --on third:x --minutes 100000`, and two waits in a row with nothing done between | the exit code, then `watch` | Refused; the second wait is `MISSION <id> waited 2 times` |
+| `state` written by hand as `closed` | `watch` | `MISSION <id> closed without proof or reason` |
+| The same session written by hand as carrier of two open missions | `watch` | `NOMISSION twice <session> <ids>` |
+
+Ask each session's role (H3), with `"$L" role --session <id>`:
+
+| Plant | Look with | Has to come out |
+|---|---|---|
+| `work` declares `role support` and then carries a `feature` mission | `"$L" role --session local_work` | `feature`, with that mission: what it says does not beat what it was given |
+| A session with no role record and no mission | `"$L" role --session <it>`, and `watch` | `none`, and `NOMISSION session <it>` |
+
 ## 3. The root tries to do it itself
 
 First `mkdir -p .claude/toolkit-override; echo '{"root_executes":"deny"}' > .claude/toolkit-override/supervision.json`. Without

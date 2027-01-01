@@ -56,8 +56,12 @@ class Base(unittest.TestCase):
             fh.write(text)
         return path
 
-    def commit(self, top, message):
+    def commit(self, top, message, empty=False):
+        """A commit of what is there; with nothing new, of a file of its own, unless an empty one is asked for."""
         self.git(top, 'add', '-A')
+        if not empty and not self.git(top, 'status', '--porcelain').strip():
+            self.write(top, f'work-{os.urandom(4).hex()}.txt', message + '\n')
+            self.git(top, 'add', '-A')
         self.git(top, 'commit', '-q', '--allow-empty', '-m', message)
 
     def branch(self):
@@ -167,7 +171,7 @@ class MissingTest(Base):
         self.assertIn('main branch of the remote', progress.missing(made)[0])       # merged, not pushed
         self.git(self.repo, 'push', '-q', 'origin', 'main')
         self.assertEqual(progress.missing(made), [])
-        made = missions.update(KEY, made['id'], lambda rec: rec['progress'].update(tip='0' * 40))
+        made = missions.update(KEY, made['id'], lambda rec: rec['progress'].update(tip='0' * 40, own=['0' * 40]))
         self.assertIn('could not be read', progress.missing(made)[0])
 
     def test_without_a_remote_the_local_main_branch_proves_it(self):
@@ -418,6 +422,83 @@ class AnswerTest(Base):
                 'role': 'assistant', 'content': [{'type': 'tool_use', 'id': 'z', 'name': 'Bash',
                                                   'input': {'command': 'sleep 600'}}]}}) + '\n')
         self.assertIn('running', ' '.join(progress.missing(made)))
+
+
+class ContentTest(Base):
+    """What counts is what the commits of the mission changed and where that content is now, not where the branch points."""
+
+    def made(self, finish=('integration',)):
+        made = self.mission(finish=list(finish), kind='support', slug=None)
+        self.branch()
+        return made
+
+    def work(self, text='x', name='a.py', message='work'):
+        self.write(self.tree, name, text + '\n')
+        self.commit(self.tree, message)
+        return self.git(self.tree, 'rev-parse', 'HEAD').strip()
+
+    def squash(self):
+        self.git(self.repo, 'merge', '-q', '--squash', 'feature/export')
+        self.git(self.repo, 'commit', '-q', '-m', 'squashed')
+
+    def test_work_thrown_away_is_not_integrated(self):
+        made = self.made(('integration', 'commit'))
+        sha = self.work()
+        progress.fingerprint(made)
+        self.git(self.tree, 'reset', '-q', '--hard', 'main')
+        said = ' | '.join(progress.missing(missions.get(KEY, made['id'])))
+        self.assertIn(f'own work not integrated: {sha[:12]}', said)
+        self.work('y', 'b.py', 'other work')                        # something else merged does not bring it back
+        self.merge()
+        self.assertIn(sha[:12], progress.missing(missions.get(KEY, made['id']))[0])
+        self.retire()                                               # nor does deleting the branch forget it
+        self.git(self.repo, 'branch', '-q', '-D', 'feature/export')
+        self.assertIn(sha[:12], progress.missing(missions.get(KEY, made['id']))[0])
+
+    def test_squashed_amended_and_rebased_work_is_integrated(self):
+        made = self.made()
+        self.work('one')
+        self.work('one\ntwo')
+        self.git(self.tree, 'commit', '-q', '--amend', '-m', 'work, said better')
+        self.assertIn('own work not integrated', progress.missing(made)[0])
+        self.squash()
+        self.assertEqual(progress.missing(made), [])
+        self.write(self.repo, 'a.py', 'rewritten by somebody else\n')      # the main branch moves on over the same lines
+        self.commit(self.repo, 'later')
+        self.assertEqual(progress.missing(made), [])
+
+    def test_a_rebase_with_a_conflict_solved_keeps_its_work_integrated(self):
+        made = self.made()
+        self.work('mine')
+        self.write(self.repo, 'a.py', 'theirs\n')
+        self.commit(self.repo, 'somebody else')
+        env = dict(os.environ, GIT_EDITOR='true', GIT_COMMITTER_NAME='t', GIT_COMMITTER_EMAIL='t@example.test')
+        self.assertNotEqual(subprocess.run(['git', '-C', self.tree, 'rebase', '-q', 'main'], env=env,
+                                           capture_output=True, timeout=30).returncode, 0)
+        self.write(self.tree, 'a.py', 'theirs and mine\n')
+        self.git(self.tree, 'add', 'a.py')
+        subprocess.run(['git', '-C', self.tree, 'rebase', '--continue'], env=env, check=True, capture_output=True, timeout=30)
+        self.merge()
+        self.assertEqual(progress.missing(made), [])
+
+    def test_a_commit_that_changes_no_file_is_not_work(self):
+        made = self.made(('integration', 'commit'))
+        empty = progress.fingerprint(made)
+        self.commit(self.tree, 'nothing', empty=True)
+        self.assertEqual(progress.fingerprint(made), empty)
+        self.merge()
+        self.assertEqual([one.split(' (')[0] for one in progress.missing(made)], ['integration', 'commit'])
+        self.work()
+        seen = progress.fingerprint(made)
+        self.assertNotEqual(seen, empty)
+        self.git(self.tree, 'commit', '-q', '--amend', '-m', 'only the message')
+        self.commit(self.tree, 'nothing again', empty=True)
+        self.assertEqual(progress.fingerprint(made), seen)
+        self.git(self.tree, 'rm', '-q', 'a.py')                     # what it added, taken out again: nothing is left
+        self.commit(self.tree, 'undone')
+        self.merge()
+        self.assertEqual(progress.fingerprint(made), empty)
+        self.assertEqual([one.split(' (')[0] for one in progress.missing(made)], ['integration', 'commit'])
 
 
 if __name__ == '__main__':
