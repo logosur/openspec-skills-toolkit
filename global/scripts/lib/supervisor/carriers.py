@@ -26,6 +26,7 @@ LINE = re.compile(r'^[ \t>*-]*Mission:[ \t]*([\w.-]+)[ \t.]*$', re.M | re.I)
 NO_MISSION = 'none'
 WRITING_S = 300             # a transcript written this recently, under its own process, is a carrier at work
 MAX_PARENTS = 12
+FIRST_LINES = 200
 COMMAND = '~/.claude/scripts/supervisor-lock'
 
 # alive: True, False, or None when nothing proves it either way (`gone` decides); ended: its last turn is closed (a session:
@@ -164,6 +165,39 @@ def promote(key, mission, seen=None, now=None):
     except missions.MissionError as exc:
         util.hook_log('hook-errors.log', f'carrier of {mission["id"]} not recorded: {exc.text}')
         return mission
+
+
+def _first_message(session):
+    """The first message of a CLI session, or None when it cannot be read: for one that another opened, its brief."""
+    from . import human_turns, transcripts
+    path = transcripts.session_files(session, os.getcwd())[0]
+    try:
+        with open(path or '', 'rb') as fh:
+            for _ in range(FIRST_LINES):
+                line = fh.readline()
+                if not line:
+                    break
+                try:
+                    rec = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(rec, dict) and rec.get('type') in ('user', 'attachment') and not rec.get('isMeta'):
+                    text = human_turns.human_text(rec)
+                    if text:
+                        return text
+    except OSError:
+        pass
+    return None
+
+
+def unlinked(mission_id, session):
+    """Why a CLI session does not check a mission whose launch is not yet linked to anybody, or '': the one that the launch
+    started got the line of the mission in its first message."""
+    text = _first_message(session)
+    if text is None:
+        return ('nobody can know who carries it yet: its launch is not recorded as carrier and the first message of this '
+                'session cannot be read. The session that launched it signs it, or another whose first message can be read')
+    return 'whoever carries a mission does not sign it: another one checks it' if mission_id in named(text) else ''
 
 
 # ------------------------------------------------------------------------------------------------------- launching one

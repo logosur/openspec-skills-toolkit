@@ -582,7 +582,10 @@ rewrite does not. A branch merged and deleted before any look is proved with `do
 branch that it did not have at `open`. A change of mode is a change. A `file:` result is proved when its content differs
 from what it was at `open`, never by its date. A feature SHALL have own work outside `openspec/changes`, unless opened as
 only documents, and its `proofs` and `deployment` SHALL be signed by an agent that is not its carrier (`mission sign`, the
-identity of I19); a deployment with no folder of a change is that signature. Every park SHALL have an hour, 24 hours at
+identity of I19); a deployment with no folder of a change is that signature. While a launch is pending and not yet linked,
+the session that it started is the carrier: a signature SHALL be refused to a session whose first message names the mission
+and, with the reason and who signs, to one whose first message cannot be read; the session that launched it, and the one that
+holds the supervision, keep signing. Every park SHALL have an hour, 24 hours at
 most, unless his words or a hard limit of the queue hold it, and a finding when it passes. Two missions that wait for each
 other SHALL be a finding at once. One session SHALL carry one open mission at a time. A record closed without
 `mission close` and without proof SHALL be a finding.

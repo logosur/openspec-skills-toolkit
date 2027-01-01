@@ -401,6 +401,25 @@ class SignTest(CommandBase):
             self.sign(made, 'cli-w')
         self.assertEqual(self.get(made)['signed']['proofs']['agent'], 'agent-reviewer')
 
+    def test_a_launch_not_yet_linked_does_not_sign_and_another_does(self):
+        """H42: the session that a launch started is its carrier before the record links them."""
+        self.branch()
+        made = self.open('--worktree', self.tree, '--branch', 'feature/export')
+        made = missions.update(self.key, made['id'], lambda rec: missions.set_pending(rec, 'toolu_start', host='cli-sup'))
+        self.told(f'Export the invoices.\nMission: {made["id"]}\n')
+        self.told('Look at what was delivered.', carrier='cli-other')
+        with mock.patch.dict(os.environ, {'ASK_QUEUE_DIR': os.path.join(self.home, 'ask')}):
+            for agent in ('', 'agent-helper'):
+                self.seen(made, 'cli-w', agent)
+                self.assertIn('another one', self.sign(made, 'cli-w', code=3))
+            self.seen(made, 'cli-unknown')
+            self.assertIn('nobody can know', self.sign(made, 'cli-unknown', code=3))
+            self.assertNotIn('signed', self.get(made))
+            for session in ('cli-other', 'cli-sup'):
+                self.seen(made, session)
+                self.sign(made, session)
+                self.assertEqual(self.get(made)['signed']['proofs']['session'], session)
+
 
 class SetAsideTest(CommandBase):
     """H46: an order of the developer is never set aside in silence."""
