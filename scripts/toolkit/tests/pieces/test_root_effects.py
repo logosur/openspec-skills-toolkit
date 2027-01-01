@@ -165,7 +165,12 @@ class EffectTest(EffectBase):
         self.assertEqual({one['what'] for one in self.found()}, {'main'})
         self.assertEqual({one['ref'] for one in self.found()}, {'refs/heads/main', 'refs/remotes/origin/main'})
         self.assertIn('./tools/unknown', self.found()[0]['command'])
+        cloud = importlib.import_module(self.effects.__name__.replace('root_effects', 'cloud'))
+        cloud.begin_round()
+        lost = self.told()
+        cloud.drop_round()        # the round whose lines never came out
         lines = self.told()
+        self.assertEqual(lines, lost)
         self.assertTrue(lines and all(line.startswith('ROOT executed main ') for line in lines), lines)
         self.assertRegex(lines[0], r'\b\d\d:\d\d\b')
         self.assertIn('./tools/unknown', lines[0])

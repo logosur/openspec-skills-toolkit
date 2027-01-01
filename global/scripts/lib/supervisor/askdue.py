@@ -173,8 +173,7 @@ def waiting_batches(owner):
 
 
 def each(*sources):
-    """The lines of every source in order. A line is written down as told when its source gives it, so one that fails later takes
-    none of them with it."""
+    """The lines of every source in order: one that fails takes none of the others with it."""
     out = []
     for source in sources:
         try:
@@ -225,7 +224,8 @@ def sign_events(project, now=None):
                               SIGN_REANNOUNCE_S, now)
     told = {one['id'] for one, line in ((i, _sign_line(queue, i, now)) for i in items) if line in out and one.get('order_proved')}
     for item_id in told:
-        each(lambda one=item_id: queue.modify_item(one, lambda item: not item.update(sign_told=util.now_iso())) and ())
+        cloud.once_out(lambda one=item_id: each(
+            lambda: queue.modify_item(one, lambda item: not item.update(sign_told=util.now_iso())) and ()))
     return sorted(out, key=lambda line: ' sign late ' not in line)
 
 

@@ -382,7 +382,9 @@ without him; without that it is refused, and the item is decided.
 
 The signature SHALL NOT be another place where his questions are lost. An unsigned item SHALL be told to the root by its
 watcher in the same round, to sign it or to decide it; after `sign_wait_min` (60) minutes it SHALL be the first line of the watcher, with its age, and
-at once when it blocks an order of his. When the root is dead, asleep or paused, any subagent other than who added it SHALL
+at once when it blocks an order of his. What the watcher tells SHALL count as told only once its lines are out: when its output
+breaks, or something else of the same round fails, the next wait SHALL tell it again, and a log that cannot be written SHALL
+take no line with it. When the root is dead, asleep or paused, any subagent other than who added it SHALL
 be able to sign, as in a project without a root. An unsigned item that blocks an order of his SHALL count as due once a
 round, or without a live root a notice to the session that added it, has told it, so that it never waits more than one; what
 lists it SHALL say that it has no second reader. Without a live root this SHALL hold for
@@ -395,6 +397,11 @@ SHALL NOT go in one question of a dialog that has options.
 - **GIVEN** a subagent that printed an item and did not sign it
 - **WHEN** the session that added it runs `sign` in a way that the hook does not recognise
 - **THEN** it is refused, and the text says how to write it
+
+#### Scenario: The line never came out
+- **GIVEN** a round with an unsigned item, a due question and an order given again
+- **WHEN** the output of the watcher breaks at its first line
+- **THEN** none of the three counts as told, the next wait prints the three, and the one after it none
 
 #### Scenario: Other options
 - **GIVEN** an item signed with the options «leave it off» and «spend 20 euros»
