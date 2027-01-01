@@ -492,6 +492,22 @@ class SwitchNotice(hard.World):
                 self.assertEqual((code, said['exit'], said['result'], said['checks'][0]['status'], self.event()['audit']['result']),
                                  (1, 1, 'diferencias', 'difference', 'diferencias'), 'one verdict, of what it ends up saying')
 
+    def test_what_an_audit_finds_while_the_watchdog_looks_stays_in_the_notice(self):
+        self.start(supervisors=2)
+        self.say('sup0', hard.NOW + 0.3 * 3600, limit=True)
+        self.tick(0.6)
+        look = self.mod.audit_supervisors
+
+        def slow_look(event):
+            found = look(event)
+            with mock.patch.object(self.mod, 'audit_supervisors', look):
+                self.audit(self.RECORDS)        # a whole audit, in the seconds that the watchdog takes
+            return found
+        with mock.patch.object(self.mod, 'audit_supervisors', slow_look):
+            self.tick(0.9)
+        for part in ('local_sup0', 'local_sup1', 'falta uno'):
+            self.assertIn(part, self.open()[self.KEY]['text'])
+
     def test_a_notice_without_its_record_goes_with_an_audit_that_finds_all_well(self):
         self.start(supervisors=1)
         with mock.patch.object(self.mod, 'mark_told'):      # whoever told him died before keeping it

@@ -83,6 +83,9 @@ Independent reviewer, read-only, who did not write the change; the author confir
 | G-64 | low | The notice of the last resort stayed when who took the switch found everybody back | `account-switch`, `claim` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
 | G-65 | low | An audit withdrew a stop that the watchdog told of while it looked | `account-switch audit` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
 | G-66 | low | The second of two news told in one second was not taken as news | `audit_notify` | HYDRATED | D12; `test_notice_senders.Accounts` |
+| G-67 | low | An audit said "the same" and named a difference, when a supervisor stopped or came back while it looked | `account-switch audit` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
+| G-68 | low | A notice whose record was never written stayed after an audit that found all well | `account-switch audit` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
+| G-69 | low | What an audit told of while the watchdog looked left the notice until the next audit | `audit_notify` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
 
 ## Confirmation
 
@@ -94,14 +97,15 @@ A second reviewer, who had not written it, tried to break the finished code and 
 correction and a test; those tests stay in the suite. In a second reading, the same reviewer closed ten of the twelve and found
 G-45, G-46 and G-48 to G-51 and G-53; G-47 came from the self-test of the supervision, and G-52 from reading the code of G-46.
 A third reading, only of those corrections, found G-54 to G-58. A fourth one, of the union with the wakes of an account switch,
-found G-59 to G-62, and the reading of those corrections G-63 to G-65. The cloud suite found G-66.
+found G-59 to G-62, and the reading of those corrections G-63 to G-65. The cloud suite found G-66, and a fifth reading G-67 to
+G-69.
 
 ## Pending count
 
 | Count | N |
 |---|---|
 | Pending (FACT / PENDING) | 0 |
-| HYDRATED | 66 |
+| HYDRATED | 69 |
 | Non-blocking | 0 |
 
 Gaps pending (mejora + apply): 0

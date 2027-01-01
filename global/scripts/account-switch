@@ -4528,6 +4528,10 @@ def audit_notify(event, checks):
     that, a supervisor may still apply the plan, and a timer audits again.
     One notice has everything that still holds, also what an audit of other checks found (`audit_said`), because each one takes
     the place of the one before. What is over leaves it without being news, and with the last one the notice goes away."""
+    with locked():
+        late = load(EVENT, None)
+    if late and late.get("id") == event.get("id"):      # another look may have told him something since the caller read its copy
+        event = dict(event, **{k: late.get(k) for k in ("audit_notified", "audit_said", "audit_state", "last_resort")})
     told, due = audit_told(event), []
     before = event.get("audit_said") or {}
     said = dict(before)
