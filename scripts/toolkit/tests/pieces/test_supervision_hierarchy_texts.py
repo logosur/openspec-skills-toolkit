@@ -5,6 +5,7 @@ The first half runs the real `skill-lint` over throwaway skills. The second half
 import json
 import os
 import re
+import re
 import shutil
 
 from scripts.toolkit.paths import REPO_ROOT
