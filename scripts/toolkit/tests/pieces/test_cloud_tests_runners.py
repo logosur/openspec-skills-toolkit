@@ -62,6 +62,29 @@ class CloudBase(BuildBase):
     def finish(self, rid):
         self.publish_result(rid, self.entry(rid)['tree'])
 
+    def cloud(self, age_s=60, **changed):
+        """The sessions API lists every session of the ledger that is not archived, without an event for `age_s`, `changed` by their
+        number of launch: `s1={'worker_status': 'running'}`."""
+        last = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - age_s))
+        data = self.read_ledger()
+        known = {x['session'] for x in [data['runner']] + data['runners'] + (data.get('retired') or [])}
+        gone = self.archived()
+        with open(self.env['CLOUD_TESTS_API_FAKE'], 'w') as f:
+            json.dump({'archived': gone, 'sessions': [
+                dict({'id': sid.replace('session_', 'cse_'), 'status': 'active', 'worker_status': 'idle', 'status_bucket': 'completed',
+                      'environment_kind': 'anthropic_cloud', 'last_event_at': last, 'title': 'Cloud runner', 'config': {'sources': []}},
+                     **changed.get(f's{n}', {})) for n, sid in enumerate(sorted(known), 1) if sid.replace('session_', 'cse_') not in gone]}, f)
+
+    def archived(self):
+        try:
+            with open(self.env['CLOUD_TESTS_API_FAKE']) as f:
+                return [sid.replace('session_', 'cse_') for sid in json.load(f).get('archived') or []]
+        except FileNotFoundError:
+            return []
+
+    def cse(self, rid):
+        return self.entry(rid)['session'].replace('session_', 'cse_')
+
 
 class RunnersTest(CloudBase):
     """LR19: a busy runner does not hold back the next run."""
@@ -186,36 +209,169 @@ class RunnersTest(CloudBase):
         self.ask('ci')
         self.assertEqual(self.launches(), 3)
 
-    def cloud_sessions(self, age_s):
-        """The sessions API lists the two runners, both without work for `age_s`."""
-        last = time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime(time.time() - age_s))
-        with open(self.env['CLOUD_TESTS_API_FAKE'], 'w') as f:
-            json.dump({'sessions': [{'id': sid.replace('session_', 'cse_'), 'status': 'active', 'worker_status': 'idle',
-                                     'status_bucket': 'completed', 'environment_kind': 'anthropic_cloud', 'last_event_at': last,
-                                     'title': 'Cloud runner', 'config': {'sources': []}} for sid in self.sessions()]}, f)
-
     def test_nobody_needs_the_second_one_any_more(self):
         first, second = self.ask(), self.ask('plain')
-        used, spare = self.entry(second)['session'], self.entry(first)['session']
-        self.cloud_sessions(5 * 3600)
-        self.assertNotIn('ARCHIVED', self.cli('sweep').stdout, 'both have a run')
+        used, spare = self.entry(second)['session'], self.cse(first)
+        mod = self.module()
+        step = lambda: mod.archive_read_runners(mod.Project(self.proj), set())
+        self.cloud(5 * 3600)
+        self.assertFalse(step())
+        self.assertEqual(self.archived(), [], 'both have a run')
         self.finish(first)
         self.finish(second)
         self.poll()
-        self.cloud_sessions(600)
-        self.assertNotIn('ARCHIVED', self.cli('sweep').stdout, 'both were used a moment ago')
-        self.cloud_sessions(5 * 3600)
-        out = self.cli('sweep').stdout
-        self.assertIn(f"ARCHIVED {self.module().Project(self.proj).key} {spare.replace('session_', 'cse_')} ", out)
-        self.assertEqual(out.count('ARCHIVED'), 1, out)
+        self.cloud()
+        self.assertFalse(step())
+        self.assertEqual(self.archived(), [spare])
         self.assertEqual(self.entry(self.ask('ci'))['session'], used)
-        self.assertEqual(self.sessions(), [used])
+        self.assertEqual((self.sessions(), self.launches()), ([used], 2))
 
     def test_all_of_them_get_the_title_of_the_project(self):
         self.ask()
         self.ask('plain')
-        self.cloud_sessions(60)
+        self.cloud()
         self.assertEqual(self.cli('sweep').stdout.count('RENAMED'), 2)
+
+
+class ArchiveTest(CloudBase):
+    """A finished test session does not stay open."""
+
+    def two_finished(self):
+        """(the ids of the sessions of two runs with their results read, the last used first)."""
+        first, second = self.ask(), self.ask('plain')
+        ids = [self.cse(second), self.cse(first)]
+        self.finish(first)
+        self.finish(second)
+        self.poll()
+        self.cloud()
+        return ids
+
+    def read_step(self):
+        mod = self.module()
+        return mod.archive_read_runners(mod.Project(self.proj), set())
+
+    def test_one_that_the_list_does_not_have_is_asked_for_once(self):
+        last, spare = self.two_finished()
+        mod, asked, absent = self.module(), [], set()
+        with unittest.mock.patch.object(mod, 'active_cloud_sessions', lambda: asked.append(1) or []):
+            for _ in range(3):
+                self.assertFalse(mod.archive_read_runners(mod.Project(self.proj), absent))
+        self.assertEqual((len(asked), absent), (1, {mod.sid_key(spare)}))
+
+    def test_the_sweep_leaves_none(self):
+        last, spare = self.two_finished()
+        out = self.cli('sweep').stdout
+        self.assertEqual(sorted(self.archived()), sorted([last, spare]), out)
+        self.assertIn('cloud_sessions_open=0 with_a_run=0', self.cli('status', cwd=self.proj).stdout)
+        self.ask('ci')
+        self.assertEqual(self.launches(), 3, 'an archived runner is not used again')
+
+    def test_one_with_a_run_stays(self):
+        first, second = self.ask(), self.ask('plain')
+        self.cloud(5 * 3600)
+        self.assertFalse(self.read_step())
+        self.cli('sweep')
+        self.assertEqual(self.archived(), [])
+        self.assertIn('cloud_sessions_open=2 with_a_run=2', self.cli('status', cwd=self.proj).stdout)
+        self.finish(first)
+        self.poll()
+        self.cloud(5 * 3600)
+        self.cli('sweep')
+        self.assertEqual(self.archived(), [self.cse(first)])
+        self.assertEqual(self.entry(second)['state'], 'sent')
+
+    def test_one_that_a_queued_run_can_use_stays(self):
+        last, spare = self.two_finished()
+        self.change(lambda data: data['runs'].update(Q=dict(next(iter(data['runs'].values())), state='queued', created=time.time())))
+        self.assertFalse(self.read_step())
+        self.cli('sweep', env={'CLOUD_TESTS_NO_PUMP': '1'})
+        self.assertEqual(self.archived(), [])
+        mod = self.module()
+        data = dict(self.read_ledger(), limit={'until': time.time() + 3600})
+        self.assertEqual(mod.warm_sessions(data, time.time(), keep_last=False), set(), 'nothing leaves the queue until then')
+
+    def test_one_that_is_ending_its_turn_waits(self):
+        last, spare = self.two_finished()
+        self.cloud(s1={'worker_status': 'running'}, s2={'worker_status': 'running'})
+        self.assertTrue(self.read_step(), 'the pump looks again')
+        self.cli('sweep')
+        self.assertEqual(self.archived(), [])
+
+    def test_one_that_may_still_publish_waits_three_hours(self):
+        first = self.ask()
+        self.finish(first)
+        self.poll()
+        silent = self.ask('plain')
+        session = self.cse(silent)
+        self.assertEqual(session, self.cse(first), 'with one result read and another run without it')
+        self.change_run(silent, deadline=time.time() - 60)
+        self.poll()
+        self.assertNotEqual(self.cse(silent), session, 'another runner has the run now')
+        self.cloud(2 * 3600)
+        self.assertFalse(self.read_step())
+        self.cli('sweep')
+        self.assertEqual(self.archived(), [])
+        self.cloud(4 * 3600)
+        self.cli('sweep')
+        self.assertEqual(self.archived(), [session])
+
+    def test_once_another_one_finishes_its_run_the_silent_one_goes(self):
+        silent = self.ask()
+        session = self.cse(silent)
+        self.change_run(silent, deadline=time.time() - 60)
+        self.poll()
+        self.finish(silent)
+        self.poll()
+        self.change(lambda data: data['runs'].update(old=dict(data['runs'][silent], session=session.replace('cse_', 'session_'))))
+        self.cloud()
+        self.assertFalse(self.read_step())
+        self.assertEqual(self.archived(), [session])
+
+    def test_a_refused_archive_is_tried_again_and_said_after_three_times(self):
+        last, spare = self.two_finished()
+        mod, answers = self.module(), []
+        real = mod.api_call
+
+        def refuse(method, path, body=None):
+            if method != 'POST':
+                return real(method, path, body)
+            answers.append(path)
+            return 403, {}
+        with unittest.mock.patch.object(mod, 'api_call', refuse), unittest.mock.patch('sys.stdout'):
+            for times in (1, 2, 3):
+                mod.cmd_sweep(unittest.mock.Mock(dry_run=False))
+                self.assertEqual(len(answers), 2 * times)
+                said = self.cli('status', cwd=self.proj).stdout.count('NOT_ARCHIVED')
+                self.assertEqual(said, 2 if times == 3 else 0)
+        self.assertIn(f"NOT_ARCHIVED {spare.replace('cse_', 'session_')}: the cloud refused 3 times (HTTP 403)", self.cli('status', cwd=self.proj).stdout)
+        self.cli('sweep')
+        self.assertEqual(sorted(self.archived()), sorted([last, spare]))
+        self.assertNotIn('NOT_ARCHIVED', self.cli('status', cwd=self.proj).stdout)
+
+    def test_no_run_is_sent_to_one_that_is_being_archived(self):
+        self.two_finished()
+        mod, seen = self.module(), []
+        real = mod.api_call
+
+        def look(method, path, body=None):
+            if method == 'POST':
+                seen.append([r.get('dead') for r in mod.runners(self.read_ledger())])
+            return real(method, path, body)
+        with unittest.mock.patch.object(mod, 'api_call', look), unittest.mock.patch('sys.stdout'):
+            mod.cmd_sweep(unittest.mock.Mock(dry_run=False))
+        self.assertEqual(seen, [[True, True]] * 2)
+
+    def test_the_pump_does_it_and_without_the_sessions_api_it_ends_as_before(self):
+        last, spare = self.two_finished()
+        env = {'CLOUD_TESTS_PUMP_INTERVAL': '0'}
+        p = self.cli('pump', cwd=self.proj, env=env)
+        self.assertEqual((p.returncode, self.archived()), (0, [spare]), p.stdout + p.stderr)
+        self.cloud(s1={'worker_status': 'running'}, s2={'worker_status': 'running'})
+        self.change(lambda data: data.pop('archived'))
+        self.assertEqual(self.cli('pump', cwd=self.proj, env=env).returncode, 0)
+        os.unlink(self.env['CLOUD_TESTS_API_FAKE'])
+        p = self.cli('pump', cwd=self.proj, env=env)
+        self.assertEqual((p.returncode, p.stdout.count('SKIP archive')), (0, 1), p.stdout + p.stderr)
 
 
 class OutdatedTest(CloudBase):
