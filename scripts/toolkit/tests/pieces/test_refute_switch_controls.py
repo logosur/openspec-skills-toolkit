@@ -254,11 +254,18 @@ class RealGate(hard.World):
         self.assertIsNotNone(self.send('local_work0', self.row_text('local_work0')))
 
     def test_25_the_same_notice_is_repeated_only_while_nothing_reached_the_session(self):
-        """The app may lose a send, so the same text goes again with the same pass; once it landed it is refused."""
+        """The app may lose a send, so the same text goes again with the same pass, when the first has had ANSWER_WAIT to arrive
+        (before that nobody knows, and two would land one after the other); once it landed it is refused."""
         self.start(supervisors=1)
         self.claim(SENDER)
         text = self.row_text('local_sup0')
         self.assertIsNone(self.send('local_sup0', text))
+        self.assertIsNotNone(self.send('local_sup0', text), 'it may still arrive')
+        event = self.event()
+        sent = next(r for r in event['sessions'] if r['sessionId'] == 'local_sup0')['sent']
+        self.assertEqual(1, len(sent), 'one that the gate refused is not written down')
+        sent[0]['at'] -= self.mod.ANSWER_WAIT + 1
+        self.mod.save(self.mod.EVENT, event)
         self.assertIsNone(self.send('local_sup0', text), 'the first one was lost')
         self.assertEqual(1, len([a for a in json.load(open(self.store('approvals.json'))) if a.get('decision') == 'switch']), 'one pass, not two')
         self.say('sup0', time.time() + 1)
