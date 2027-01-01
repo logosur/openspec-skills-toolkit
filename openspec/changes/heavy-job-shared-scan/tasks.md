@@ -12,3 +12,6 @@
 - [x] 8. The second look of 7: the analyses are looked for only in what is light without them, so nothing beside one can be lowered,
   compared with the classifier before 6 over every combination; the own 75 of a preflight comes out as 1, with no file.
 - [ ] 9. Affected tests of 6, 7 and 8 in the cloud, and its install.
+- [x] 10. A script that is not shell is no longer read as shell in the second look, which is skipped when nothing read names an
+  analysis and reuses the split of the first.
+- [ ] 11. 10 in the cloud with the next whole round, and its install.

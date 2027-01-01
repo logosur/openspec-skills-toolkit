@@ -46,7 +46,8 @@ files or nothing to analyse they SHALL stay light. The rest group SHALL have its
 
 ### Requirement: R1.5 — What goes with a static analysis decides
 A command SHALL be judged first as if static analyses did not exist, and keep that verdict when it is not light. Only a light
-one SHALL be searched for an analysis, together with what runs beside it in the same container.
+one SHALL be searched for an analysis, together with what runs beside it in the same container. In a Python script its name
+SHALL count only as the program of a call that starts one; in a PHP or Node script it SHALL NOT count.
 
 #### Scenario: A suite beside the analysis
 - **GIVEN** the command `vendor/bin/phpstan analyse && vendor/bin/phpunit`, also inside `docker run --rm`
@@ -57,6 +58,11 @@ one SHALL be searched for an analysis, together with what runs beside it in the 
 - **GIVEN** the command `docker compose run --rm api sh -c "phpstan analyse && phpunit" && npx playwright test`
 - **WHEN** it is classified
 - **THEN** it is `e2e`, as it was without the analysis
+
+#### Scenario: A script that only searches for the word
+- **GIVEN** a Python script with `if 'phpstan' in line:` and no call that runs it
+- **WHEN** `python3 <script>` is launched
+- **THEN** it is light, and with `subprocess.run(['phpstan', 'analyse'])` in it, `lint`
 
 ### Requirement: R1.6 — A cloud preflight without room is not a failure
 A check of the recipe that never started for lack of room SHALL be skipped, saying so, and keep its turn for the next request.

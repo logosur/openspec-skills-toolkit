@@ -15,11 +15,14 @@ in the cloud, never on this machine; heavy-job-gate and heavy-job refuse it. It 
 which also looks inside `heavy-job run|hold` and inside scripts that gate themselves, because a slot does not make
 a local build acceptable.
 """
+import ast
 import fnmatch
+import functools
 import glob
 import os
 import re
 import shlex
+import warnings
 
 MAX_DEPTH = 8
 # Two pools (see "Pools" in the heavy-job docstring). The cpu pool keeps the historical files.
@@ -42,6 +45,9 @@ STATIC_NO_RUN = {'--version', '-V', '--help', '-h', '--init', '--clear-cache', '
 STATIC_VALUE_OPTS = {'-b', '--generate-baseline', '-c', '--configuration', '--config', '-l', '--level', '-a', '--autoload-file', '--memory-limit',
                      '--error-format', '--output-format', '--threads', '--report', '-r', '--root', '--set-baseline',
                      '--use-baseline', '--php-version'}
+# The calls of a Python program that start another one, from `subprocess`, `os` and `asyncio` (or a helper named like them).
+PYTHON_RUNS = {'run', 'call', 'check_call', 'check_output', 'getoutput', 'getstatusoutput', 'Popen', 'system', 'popen',
+               'create_subprocess_exec', 'create_subprocess_shell', 'execl', 'execlp', 'execv', 'execvp'}
 DOCKER_RUN_VALUE_OPTS = {'-v', '--volume', '-w', '--workdir', '-e', '--env', '--env-file', '-u', '--user', '--name',
                          '--network', '--net', '--entrypoint', '-p', '--publish', '--mount', '--platform', '-m', '--memory',
                          '--memory-swap', '--cpus', '--cpuset-cpus', '-l', '--label', '--add-host', '-h', '--hostname',
@@ -284,6 +290,12 @@ def _prepare(text):
 
 def _split_commands(command):
     """Split a shell line into simple commands (lists of words)."""
+    return [list(words) for words in _split_once(command)]
+
+
+@functools.lru_cache(maxsize=32)
+def _split_once(command):
+    """`_split_commands`, done once for the two looks at the same text: on a long one it is nearly all the cost."""
     text = _prepare(_strip_heredocs(command))
     try:
         lex = shlex.shlex(text, posix=True, punctuation_chars=True)
@@ -550,6 +562,7 @@ _FIND_TIMED = False  # True while `find_timed_run` runs: only a `timeout` around
 _TIMED = None     # the duration of the `timeout` around the text being walked by `find_timed_run`
 _ANALYSES = False  # True in the second look at a command (`_look_for_analyses`), the only one that knows of static analyses
 _INSIDE = False    # True while that look decides whether a container runs one
+_NAMED = False     # True when a text read in the first look names one: without it there is nothing to look for again
 _RESOLVE = 0      # depth of the package.json / Makefile resolutions in progress
 _RECIPE_FORMS = {}     # id of a recipe's list -> (the list, its comparable forms)
 _RECIPES = {}     # directory -> its cloud recipe's local commands (argv lists), cached for one process
@@ -1204,6 +1217,12 @@ def _heavy_rules(argv):
     return None
 
 
+def _note_names(*texts):
+    """Remember that one of these texts names a static analysis (`phpstan`, `stan:ci`, `psalm`)."""
+    global _NAMED
+    _NAMED = _NAMED or any('stan' in text or 'psalm' in text for text in texts)
+
+
 def _look_for_analyses(look, *args):
     """`look(*args)` again, now seeing the static analyses. Whoever decides looks first without them, as if they did not exist,
     and keeps whatever it finds: beside an analysis nothing can lose its kind, its group or its places."""
@@ -1262,6 +1281,40 @@ def _static_script(argv):
             STATIC_OTHER_WORDS | STATIC_NO_RUN):
         return _static_hit(' '.join([_base(argv[0])] + argv[1:]))
     return None
+
+
+def _foreign_script(argv, stages):
+    """'python' or 'other' when a script is not shell, by the interpreter before it or by its extension, else None."""
+    before = _base(stages[-2][0]) if stages and len(stages) > 1 else ''
+    if before.startswith('python') or argv[0].endswith('.py'):
+        return 'python'
+    return 'other' if before in ('node', 'nodejs', 'php') else None
+
+
+def _static_in_python(text, depth, outside):
+    """A static analysis that a Python program runs: the program of a call that starts one (`PYTHON_RUNS`), written there. Its
+    name anywhere else is only text. A suite that the same program runs beside it gives its kind first."""
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter('ignore')
+            tree = ast.parse(text)
+    except (SyntaxError, ValueError, RecursionError, MemoryError):
+        return None
+    hits = []
+    for call in ast.walk(tree):
+        if not isinstance(call, ast.Call) or getattr(call.func, 'attr', getattr(call.func, 'id', '')) not in PYTHON_RUNS:
+            continue
+        listed = call.args and isinstance(call.args[0], (ast.List, ast.Tuple))
+        words = [w.value if isinstance(w, ast.Constant) and isinstance(w.value, str) else '?'
+                 for w in (call.args[0].elts if listed else call.args)]
+        if words and (listed or len(words) > 1):
+            hits.append(_classify_one(words, depth + 1, outside))
+        elif words:
+            hits.append(classify_command(words[0], depth + 1, outside))
+    hits = [hit for hit in hits if hit]
+    if not any(hit[0] == STATIC for hit in hits):
+        return None
+    return next((hit for hit in hits if hit[0] != STATIC), hits[0])
 
 
 def _check_ffmpeg(args):
@@ -1461,7 +1514,10 @@ def _check_make(args):
 
 def classify_argv(argv):
     """Classify ONE simple command given as an argv list. Returns (kind, reason) or None (light)."""
-    return _classify_one(argv) or _look_for_analyses(_classify_one, argv)
+    global _NAMED
+    _NAMED = False
+    _note_names(*map(str, argv))
+    return _classify_one(argv) or (_look_for_analyses(_classify_one, argv) if _NAMED else None)
 
 
 def _classify_one(argv, _depth=0, _outside=False):
@@ -1515,7 +1571,16 @@ def _judge(argv, batched, via_shell, depth, outside, stages=None):
         return ('e2e' if runner == 'playwright' else 'tests',
                 f'{runner} {how}: lote tras lote es la suite entera')
     if not runner and not (set(argv[1:]) & DRY_RUN_FLAGS):   # `release.sh --dry-run` builds nothing
-        hit = _script_check(argv[0], via_shell, depth, outside)
+        language = _foreign_script(argv, stages)
+        python = _read_script(argv[0], True) if language == 'python' and depth < MAX_DEPTH else None
+        if python:
+            _note_names(python[1])
+        hit = None
+        if not (_ANALYSES and language):
+            hit = _script_check(argv[0], via_shell, depth, outside)
+        elif python:
+            hit = _static_in_python(python[1], depth, outside)
+            hit = hit and (hit[0], f'el script {_base(python[0])} corre {hit[1]}')
         if hit:
             return hit
     return _declared_heavy(argv, stages) or (_static_script(argv) if _ANALYSES else None)
@@ -1539,8 +1604,11 @@ def classify_command(command, _depth=0, _outside=False, cwd=None):
 
     `cwd` is the directory the line starts in (default: the process cwd); `cd X` inside the line moves it, so
     relative test directories are counted where the command would really run."""
+    global _NAMED
+    _NAMED = _NAMED and _depth > 0
+    _note_names(command)
     found = _classify_line(command, _depth, _outside, cwd)
-    if found or _depth or _ANALYSES or _FIND_APP or _FIND_STACK or _FIND_TIMED:
+    if found or _depth or _ANALYSES or not _NAMED or _FIND_APP or _FIND_STACK or _FIND_TIMED:
         return found
     return _look_for_analyses(_classify_line, command, _depth, _outside, cwd)
 
