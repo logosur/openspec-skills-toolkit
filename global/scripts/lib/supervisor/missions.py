@@ -308,13 +308,16 @@ def _need(value, what):
         raise MissionError(EXIT_USAGE, f'{what}: missing')
 
 
-def set_pending(rec, tool_use_id, *, host=None, alive=None, now=None):
-    """For `change`: a launch that has to show its metadata within a minute to be the carrier. With a carrier recorded,
-    `alive` is what the caller found out about it (this module does not look): only False lets the launch take its place."""
+def set_pending(rec, tool_use_id, *, host=None, alive=None, started=None, now=None):
+    """For `change`: a launch that has to show its metadata to be the carrier.
+
+    This module looks at nothing, so the caller says what it found. `started`: whether the launch already pending has
+    metadata (if it has, promote it first); it is free only when older than a minute and `started` is False. `alive`:
+    whether the recorded carrier is; only False lets the launch take its place."""
     _need(tool_use_id, 'carrier')
     now = time.time() if now is None else now
     other = pending_of(rec)
-    if other and other['id'] != tool_use_id and not pending_expired(rec, now):
+    if other and other['id'] != tool_use_id and not (pending_expired(rec, now) and started is False):
         raise MissionError(EXIT_REFUSED, f'mission {rec["id"]} has the launch {other["id"]} pending')
     former = carrier_of(rec)
     if former:
