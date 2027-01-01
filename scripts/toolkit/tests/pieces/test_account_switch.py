@@ -337,7 +337,7 @@ class AccountSwitchTest(unittest.TestCase):
 
     def test_the_scheduled_task_says_what_it_no_longer_does(self):
         task = (REPO_ROOT / 'global/scheduled-tasks/account-switch-resume/SKILL.md').read_text(encoding='utf-8')
-        design = (REPO_ROOT / 'openspec/changes/revive-task-never-prompts/design.md').read_text(encoding='utf-8')
+        design = (REPO_ROOT / 'openspec/changes/archive/2027-01-01-revive-task-never-prompts/design.md').read_text(encoding='utf-8')
         # Connectors: handed over in the summary, never offered from the task.
         self.assertIn('«Necesita decisión: conectar', task)
         self.assertIn('Necesita decisión: conectar', design)

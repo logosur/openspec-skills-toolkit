@@ -593,7 +593,7 @@ class DocumentedTest(ScopeCase):
     def test_no_text_says_that_the_command_still_gets_a_signal_with_pdeathsig_off(self):
         """With `pdeathsig: false` there is no PR_SET_PDEATHSIG and no guard: nobody receives a signal."""
         files = ('global/scripts/heavy-job', 'global/rules/trabajos-pesados.md',
-                 'openspec/changes/memory-guard/specs/memory-guard/spec.md', 'openspec/changes/memory-guard/design.md')
+                 'openspec/specs/memory-guard/spec.md', 'openspec/changes/archive/2027-01-01-memory-guard/design.md')
         for name in files:
             text = (REPO_ROOT / name).read_text(encoding='utf-8')
             for false_claim in ('only the command gets the signal', 'only the command receives SIGTERM',

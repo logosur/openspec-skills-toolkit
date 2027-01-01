@@ -23,7 +23,7 @@ for name in [n for n in dir(Running) if n.startswith('test_')]:
 
 class Proof(Running):
 
-    @unittest.expectedFailure      # G-09 of openspec/changes/account-switch-wakes/GAPS.md
+    @unittest.expectedFailure      # G-09 of openspec/changes/archive/2027-01-01-account-switch-wakes/GAPS.md
     def test_closed_minutes_before_the_switch(self):
         """The app's own log says that its process had ended nine minutes before, and nothing ended at the switch."""
         for shape in ([result(NOW - 11 * MIN), call(NOW - 10 * MIN)], [call(NOW - 11 * MIN), result(NOW - 10 * MIN)]):

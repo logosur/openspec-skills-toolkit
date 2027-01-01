@@ -30,7 +30,7 @@ first sign of trouble with Ctrl-C, which kills everything it started. It prints 
 phase. The four phases (quiet and loaded, network open and none) matter because on 2026-12-21 the stall was traced to
 opencode's background install of its plugin package, which needs the internet: with a route out the stall was frequent
 once a run lasted more than about ten seconds, with no route out (or only the fallback relay) it never showed. Paste the
-four summaries into `openspec/changes/fallback-opencode-engine/design.md` (fact F16) and tick task 0.6 only when the quiet
+four summaries into `openspec/changes/archive/2027-01-01-fallback-opencode-engine/design.md` (fact F16) and tick task 0.6 only when the quiet
 phases stall at most once in twenty.
 
 ## Android build preset
