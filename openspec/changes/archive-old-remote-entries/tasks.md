@@ -15,7 +15,7 @@ Each task ends with its test, seen red first. Tests in `scripts/toolkit/tests/pi
 - [x] 2.4 Text: the docstrings, `reference/arranque.md` and the README; a behaviour contract
 
 ## 3. Prove
-- [ ] 3.1 The tests the change reaches, green on a published commit, and a review by somebody who did not write it
+- [x] 3.1 The tests the change reaches, green on a published commit, and a review by somebody who did not write it
 - [ ] 3.2 On the machine: the count before, `titles` without `--fix` against it, one archived and its session still open ten minutes later, the older copies, and the count; the ones of
   archived sessions a day later
 - [ ] 3.3 On the machine, with a session of this project that is archived: open it again, switch Remote Control on, and write down what the app does

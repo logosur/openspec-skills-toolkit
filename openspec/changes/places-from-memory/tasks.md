@@ -36,7 +36,7 @@ Each task ends with its test, seen red first. Tests in `scripts/toolkit/tests/pi
   - Passes with 6 when the last end and the median end are at most 1.05 times those of the best of the others in both batches, and in the worst one the work beside takes at most
     1.25 times what it takes with 3. What a failure leads to: D2
 - [x] 5.2 The same 24 hours replayed with two, three, four and six places: the wait, and from asked to ended (design, F2)
-- [ ] 5.3 Full suite in the cloud, and a review by somebody who did not write it
+- [x] 5.3 Full suite in the cloud, and a review by somebody who did not write it
 - [x] 5.4 On the machine: an hour with three places (from the history kept) against an hour with six. For each kind of job, the wait, the length and from asked to ended; free
   memory, processor pressure, and the jobs that end other than 0, reading the new ones
-- [ ] 5.5 After installing: the fixed number of the machine is taken away, `status` still says 6, and its figures of a known load in a scope are right
+- [x] 5.5 After installing: the fixed number of the machine is taken away, `status` still says 6, and its figures of a known load in a scope are right
