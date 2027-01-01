@@ -36,8 +36,8 @@ def listed(names):
 # ---------------------------------------------------------------- the figures
 
 def well(row):
-    """True for a task that ended with 0."""
-    return row['how'] in ('result', 'neither') and row.get('code') == 0
+    """True for a task that ended with 0, also when the rule took its end for a cut. That of a helper says it in `how`."""
+    return row.get('code') == 0 and (row['how'] in ('result', 'neither') or row['how'] == 'cut' and row['type'] != 'agent')
 
 
 def key(row):
@@ -102,7 +102,7 @@ def figures(rows, days):
             ends[key(row)] = row
     good = {k: r for k, r in ends.items() if well(r)}
     notices = [r for r in rows if r['e'] == 'notice']
-    hung = {key(r) for r in notices if r['fact'] in ('limit', 'old')} & set(good)
+    hung = {key(r) for r in notices if r['fact'] in ('limit', 'old', 'case')} & set(good)
     lines, about = defaultdict(set), defaultdict(set)
     for row in notices:
         if key(row) in good:

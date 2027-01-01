@@ -7,6 +7,7 @@ import contextlib
 import fcntl
 import json
 import os
+import re
 import time
 
 from .. import settings, util
@@ -82,6 +83,25 @@ def looked(now):
         missed(now)
         return
     write(now, [{'e': 'look'}])
+
+
+def open_path(session):
+    return os.path.join(folder(), 'open', re.sub(r'[^\w.-]', '_', str(session)) + '.json')
+
+
+def opened(session):
+    """{mark of a goal: (when the supervisor would hear, the notice)} of the cut tries of a session that are only written
+    down. Read and written under the lock of the file of that session."""
+    found = util.read_json(open_path(session), {})
+    return found if isinstance(found, dict) else {}
+
+
+def keep_open(session, table, now):
+    try:
+        os.makedirs(os.path.dirname(open_path(session)), mode=0o700, exist_ok=True)
+        util.write_json_atomic(open_path(session), table)
+    except OSError:
+        missed(now)
 
 
 def read(now):

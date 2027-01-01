@@ -130,6 +130,9 @@ def step(session, task, shadow, view, gone, now):
     rec = task['rec']
     rec.setdefault('project', project_of(rec))
     record.looked(now)
+    table = record.opened(session)
+    if table.pop(mark(rec), None):              # it is alive again: its cut try is not open
+        record.keep_open(session, table, now)
     certain(session, task, now)
     rows = rule(task['found'], shadow, view, task['seen'], rec['start'], progress.stuck(task['seen']), gone, now)
     if rows:
@@ -148,9 +151,24 @@ def ended(session, rec, found, how, code, at, now):
     record.write(now, rows)
 
 
+def mark(rec):
+    """What tells one goal from another, without its command."""
+    return str(progress.mark_of(rec['goal']))
+
+
 def case(session, rec, found, now):
+    """A case was opened. What is not certain of it is only written down: `told` does it when its moment comes."""
     opened = found['case']
-    record.write(now, [dict(name(session, rec), e='case', how=opened['how'], sure=opened['sure'], at=opened['at'])])
+    row = dict(name(session, rec), how=opened['how'], sure=opened['sure'], at=opened['at'])
+    record.write(now, [dict(row, e='case')])
+    if not opened['sure'] and not speaks():
+        shadow = found['shadow']                # the minutes of `overdue.case_due`
+        at = shadow['told'] + overdue.every() if shadow.get('told') else \
+            min(shadow.get('due') or opened['at'], opened['at']) + cap(settings.TASK_REVIEW_GRACE_MIN)
+        age = sum(c['seconds'] for c in found['cuts'])
+        notice = dict(row, e='notice', cls='recorded', fact='case', line=session, age=age, counted=age)
+        table = dict(record.opened(session), **{mark(rec): [at, notice]})
+        record.keep_open(session, table, now)
 
 
 NAMED = re.compile(r'(ayudante|orden) (\S+) «')
@@ -159,7 +177,11 @@ NAMED = re.compile(r'(ayudante|orden) (\S+) «')
 def told(session, items, now):
     """What the supervisor was told in this poll. Of live work, while the rule is only recorded, the next look writes it."""
     record.looked(now)
-    rows = []
+    table = record.opened(session)
+    due = [name for name, (at, _) in table.items() if at <= now]
+    rows = [table.pop(name)[1] for name in due]
+    if due:
+        record.keep_open(session, table, now)
     for item in items:
         found = NAMED.match(item['name'])
         if not found or item.get('live') and not speaks():

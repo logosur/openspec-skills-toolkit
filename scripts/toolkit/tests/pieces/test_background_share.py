@@ -257,7 +257,7 @@ class RecordTest(ShareBase):
                 return until, None
             work.end(notify=True, code=143)
             w.run(0, minutes=[111])
-            kept = ''.join(open(p).read() for p in glob.glob(os.path.join(folder(w), '*.jsonl')))
+            kept = json.dumps(events(w))
             return until, (minutes(w, events(w, 'answer', id='crawl', why='still')), events(w, 'notice', id='crawl', cls='recorded'),
                            minutes(w, events(w, 'notice', id='crawl', cls='recorded')), events(w, 'ended', id='crawl'),
                            [word for word in ('crawl.py', 'python3', w.case.tmp) if word in kept])
@@ -310,13 +310,15 @@ class RecordTest(ShareBase):
             chain(w, lambda n: (f'sleep 840; cat f{n}.log', ['sleep', '840']), until=150, said='cat: f.log: No such file or directory')
             w.works[-1].end(notify=True)             # the last one of the chain: only the loose process goes on
             w.run(0, minutes=range(155, 16 * 60 + 1, 5))
-            chained = [e for e in events(w, 'notice', cls='recorded') if e['id'].startswith('try')]
-            return [e for e in events(w, 'notice', cls='certain')], max(e['counted'] for e in chained) // 60, \
-                max(e['age'] for e in events(w, 'notice', cls='recorded') if e['id'].startswith(str(loose))) // 3600, \
-                [t for _, who, t in w.log if who == 'supervisor' and ('en cola' in t or str(loose) in t)]
+            recorded = events(w, 'notice', cls='recorded')
+            return events(w, 'notice', cls='certain'), \
+                [(e['id'], m) for e, m in zip(recorded, minutes(w, recorded)) if e['id'].startswith('try')], \
+                max(e['age'] for e in recorded if e['id'].startswith(str(loose))) // 3600, \
+                [t for _, who, t in w.log if who == 'supervisor' and ('en cola' in t or str(loose) in t or 'orden try' in t)]
         certain, chained, loose, told = self.replay(scenario)
-        self.assertGreaterEqual(chained, 120)
-        self.assertEqual((certain, loose, told), ([], 15, []))
+        # every other one ends while its review is owed: the minute is the one of R1.10, and then one more for each pair
+        self.assertEqual(chained, [(f'try{n}', 30 + 14 * (n - 1)) for n in range(1, 10, 2)])
+        self.assertEqual((certain, loose, told), ([], 16, []))
 
 
 class CertainTest(ShareBase):

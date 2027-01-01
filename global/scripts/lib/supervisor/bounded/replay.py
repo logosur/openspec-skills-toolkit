@@ -3,6 +3,7 @@ kept: the transcripts, the history of `heavy-job` and the ledgers of the cloud (
 
 The rule is the one of the watchers (`share.rule`), one look a minute, with what was recorded by that minute. What a command
 printed is mostly gone: one whose output no thread read has no measure, and it counts as told from its limit to its end.
+What it said at its end is not known either: an end with 0 is taken for a result.
 A queue is only believed when one job of the history fits the command; a service cannot be told from the rest."""
 import bisect
 import glob
