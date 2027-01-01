@@ -4,6 +4,7 @@ import glob
 import importlib.util
 import json
 import os
+import re
 import time
 
 from . import hold, probe, texts
@@ -13,6 +14,11 @@ LIB = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))
 DAY = 86400
 BACK_S = 30 * DAY
 PASSES = ('granted', 'gate-off')
+# the output of a tool is most of a transcript and is never a turn: it is not even parsed
+RESULTS = (b'"type":"tool_result"', b'"type": "tool_result"')
+# the CLI id among the text fields that open the record, so that one of a nested object is never taken for it
+CLI_ID = re.compile(rb'\A\s*\{(?:\s*"[^"\\]*"\s*:\s*"[^"\\]*"\s*,)*?\s*"cliSessionId"\s*:\s*"([^"\\]+)"')
+ARCHIVED = re.compile(rb'"isArchived"\s*:\s*(true|false)')
 
 
 def _first_part():
@@ -23,22 +29,32 @@ def _first_part():
 
 
 def app_sessions():
-    """The records of the application's sessions, as {app id: record}."""
+    """The records of the application's sessions, as {app id: {cliSessionId, isArchived}}. The two fields are searched
+    for and the rest is not parsed: the records of one machine add up to gigabytes."""
     found = {}
     for path in glob.glob(os.path.expanduser(settings.APP_SESSIONS_GLOB)):
-        record = util.read_json(path, None)
-        if isinstance(record, dict):
-            found[record.get('sessionId') or os.path.basename(path)[:-len('.json')]] = record
+        try:
+            with open(path, 'rb') as fh:
+                raw = fh.read()
+        except OSError:
+            continue
+        head, archived = CLI_ID.match(raw), ARCHIVED.search(raw)
+        cli = head.group(1).decode('utf-8', 'replace') if head else None
+        if not head and b'"cliSessionId"' in raw:      # written another way: this one is read whole
+            cli = (util.read_json(path, None) or {}).get('cliSessionId')
+        found[os.path.basename(path)[:-len('.json')]] = {
+            'cliSessionId': cli,
+            'isArchived': bool(archived) and archived.group(1) == b'true'}
     return found
 
 
-def _records(path):
-    with open(path, encoding='utf-8', errors='replace') as fh:
+def _records(path, wanted=None):
+    with open(path, 'rb') as fh:
         for line in fh:
-            if '"assistant"' not in line and '"user"' not in line:
+            if b'"assistant"' not in line and b'"user"' not in line or wanted and not wanted(line):
                 continue
             try:
-                record = json.loads(line)
+                record = json.loads(line.decode('utf-8', 'replace'))
             except ValueError:
                 continue
             if isinstance(record, dict):
@@ -51,7 +67,10 @@ def _answer(record):
 
 
 def _turn(record):
-    """(text, attached) of a record of the person's side; None for the result of a tool."""
+    """(text, attached) of a record of the person's side; None for the result of a tool and for the summary of a
+    compaction, which open no turn."""
+    if record.get('isCompactSummary'):
+        return None
     content = (record.get('message') or {}).get('content')
     if isinstance(content, str):
         return content, False
@@ -75,7 +94,11 @@ def turns(since):
             if not path or os.path.getmtime(path) < since - 60:    # a file's clock lags a little
                 continue
             answered, scheduled = False, []
-            for record in _records(path):
+            def wanted(line):     # once it has answered, of its other answers only those that schedule are read
+                return not any(mark in line for mark in RESULTS) and (
+                    not answered or b'"user"' in line or b'"ScheduleWakeup"' in line or b'"CronCreate"' in line)
+
+            for record in _records(path, wanted):
                 if _answer(record):
                     answered = True
                     content = (record.get('message') or {}).get('content')
@@ -103,7 +126,9 @@ def check(now=None):
     since = data.get('checked') if fresh and data.get('checked') else now - BACK_S
 
     def typed(turn):
-        return first.line_of(turn['text'], turn['attached'], turn['scheduled']) in (4, 5)
+        # A turn that is only a reminder cannot be listed: it goes in, at the price of that turn.
+        line = first.line_of(turn['text'], turn['attached'], turn['scheduled'])
+        return line in first.TYPED and (line != 6 or bool(first.strip(turn['text'])))
 
     probe.check_records(turns(since), typed, of, at=now)
 
@@ -151,8 +176,9 @@ def sweep(machine):
         data = hold.read(cli)
         if not data:
             continue
+        expired = machine.now() - data['since'] > DAY      # the hook ends it by itself; this only tidies
         if data.get('probe'):
-            if machine.now() - data['since'] > DAY:
+            if expired:
                 hold.release(cli)
             continue
         record = apps.get(data.get('session'))
@@ -162,6 +188,8 @@ def sweep(machine):
         path = transcripts.session_files(cli, '')[0]
         found = _after(path, data['since']) if path else None
         if not found:
+            if expired:
+                hold.release(cli)
             continue
         when, tokens, opener = found
         cold = data.get('answered') is None or when - data['answered'] >= stopped.stale_after_s()

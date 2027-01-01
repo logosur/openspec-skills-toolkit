@@ -208,7 +208,24 @@ class LoadedTest(ProbeBase):
         self.assertIn('not installed', self.probe.not_passed(PROJECT))
 
 
-class RecordsTest(ProbeBase):
+class AppRecordsTest(ProbeBase):
+    def test_two_fields_are_read_without_parsing_the_record(self):
+        records = module('recovery.records')
+        self.write('app/a/b/local_a.json', '{"sessionId": "local_a", "cliSessionId": "cli-a", "isArchived": false}')
+        self.write('app/a/b/local_b.json', '{"cliSessionId":"cli-b","isArchived":true,"rest":[{"cliSessionId":"x"}]}')
+        self.write('app/a/b/local_c.json', '{not json at all')
+        self.write('app/a/b/local_d.json', '{"sessionId": "local_d", "n": 1, "rest": [{"cliSessionId": "nested"}]}')
+        with mock.patch.object(records.settings, 'APP_SESSIONS_GLOB', os.path.join(self.dir, 'app', '*', '*', 'local_*.json')), \
+                mock.patch.object(records.util, 'read_json', wraps=records.util.read_json) as parsed:
+            found = records.app_sessions()
+        self.assertEqual(found, {'local_a': {'cliSessionId': 'cli-a', 'isArchived': False},
+                                 'local_b': {'cliSessionId': 'cli-b', 'isArchived': True},
+                                 'local_c': {'cliSessionId': None, 'isArchived': False},
+                                 'local_d': {'cliSessionId': None, 'isArchived': False}})
+        self.assertEqual([call.args[0][-12:] for call in parsed.call_args_list], ['local_d.json'])
+
+
+class TimerRecordsTest(ProbeBase):
     """The timer: the holds that are over, the one that woke without his yes and the turns of the records."""
 
     def setUp(self):
@@ -241,6 +258,22 @@ class RecordsTest(ProbeBase):
     def held(self, **more):
         self.hold.change('cli-a', lambda _: {'session': 'local_a', 'project': 'alpha', 'since': self.now - 600,
                                              'answered': self.now - 7200, 'scheduled': [], **more})
+
+    def test_the_summary_of_a_compaction_is_no_turn(self):
+        self.transcript_of(self.answer(800), self.said(100, '<a-tag/>\nThe summary', isCompactSummary=True))
+        self.assertEqual(list(self.records.turns(self.now - 1000)), [])
+
+    def test_the_output_of_the_tools_and_the_later_answers_are_not_parsed(self):
+        result = {'type': 'user', 'timestamp': self.stamp(700), 'message': {'content': [{'type': 'tool_result'}]}}
+        wake = self.answer(600)
+        wake['message']['content'] = [{'type': 'tool_use', 'name': 'ScheduleWakeup', 'input': {'prompt': 'look again'}}]
+        self.transcript_of(self.said(900, 'do it', opened='human'), self.answer(800), *[result] * 50,
+                           *[self.answer(700)] * 50, wake, self.said(100, '<task-notification>x'))
+        with mock.patch.object(self.records.json, 'loads', wraps=json.loads) as parsed:
+            turns = list(self.records.turns(self.now - 1000))
+        self.assertEqual([one['text'] for one in turns], ['do it', '<task-notification>x'])
+        self.assertEqual(turns[1]['scheduled'], ['look again'])
+        self.assertEqual(parsed.call_count, 4)
 
     def sweep(self):
         self.passed()
