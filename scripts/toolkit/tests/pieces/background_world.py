@@ -420,9 +420,17 @@ class World:
         self.works.append(work)
         return work
 
-    def own_watcher(self, command, session='cli-a', owner='local_a', name='watch'):
-        """A watcher of the supervision that really executes, under an order of `session`."""
-        return self.command(name, command, ['python3', SUPERVISOR_LOCK, 'wait', '--owner', owner], session).run()
+    def own_watcher(self, command, session='cli-a', owner='local_a', name='watch', above=()):
+        """A watcher of the supervision that really executes, under an order of `session`; `above`: the words of the program that
+        stays between the two, as `timeout` does."""
+        work, argv = self.command(name, command, 'plain', session), ['python3', SUPERVISOR_LOCK, 'wait', '--owner', owner]
+        if not above:
+            return work.run(argv)
+        self.case.add_proc(work.inner, work.shell, [*above, *argv], age=0, cwd=work.cwd)
+        holder = self.holder
+        work.run(argv)
+        self.holder = holder                            # it is no job of the queue
+        return work
 
     def loose(self, argv, exe='/usr/bin/bash', parent=1, session='cli-a', project=False, child=True):
         """A process that no longer hangs from the session that started it. Its environment says which one it was."""

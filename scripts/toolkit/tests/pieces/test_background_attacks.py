@@ -63,7 +63,7 @@ class HiddenWorkTest(AttackBase):
             for name, command in joined.items():
                 w.command(name, command).run()
             for name, command in alone.items():
-                w.own_watcher(command, name=name)
+                w.own_watcher(command, name=name, above={'limit': ['timeout', '22000'], 'after': ['env', 'A=1']}.get(name, ()))
             beside = w.own_watcher(f'{watcher} & node collect.js', name='beside')
             w.case.add_proc(w.pid(), beside.shell, ['node', 'collect.js'], age=0, cwd=w.case.repo_dir)
             w.own_watcher(watcher, owner='local_sup', name='other')

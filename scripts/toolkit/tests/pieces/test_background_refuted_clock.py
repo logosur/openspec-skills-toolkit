@@ -56,7 +56,7 @@ class WatcherTest(total.TotalBase):
     def waiting(self, w, before):
         """Who hears of a supervisor's own watcher of three hours, launched with `before` in front."""
         w.timer = True
-        w.own_watcher(before + '~/.claude/scripts/supervisor-lock wait --owner local_a')
+        w.own_watcher(before + '~/.claude/scripts/supervisor-lock wait --owner local_a', above=before.split())
         w.run(0, None, range(0, 181, 10))
         return sorted({who for _, who, _ in w.log})
 
