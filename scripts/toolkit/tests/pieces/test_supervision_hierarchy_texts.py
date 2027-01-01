@@ -5,7 +5,6 @@ The first half runs the real `skill-lint` over throwaway skills. The second half
 import json
 import os
 import re
-import re
 import shutil
 
 from scripts.toolkit.paths import REPO_ROOT
@@ -207,7 +206,7 @@ class BackgroundLimitsTest(sl.Base):
 
     def test_the_reload_page_gives_the_hierarchy_first(self):
         text = reference('cambios.md')
-        entries = re.findall(r'^## (2\d{3}-.*)$', text, re.M)
+        entries = re.findall(r'## (2\d{3}-\d\d-\d\d: \S+ \S+ \S+ \S+ \S+)', text)
         self.assertIn('la raíz ya no ejecuta', entries[0])   # a scope hands over before it arms or reviews anything
         self.assertIn('Sustituye a todas las entradas anteriores a esa fecha', flat(text))
         self.assertIn('Las de esa misma fecha siguen debajo y sí se aplican', flat(text))
