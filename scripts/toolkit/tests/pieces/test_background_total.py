@@ -175,6 +175,28 @@ class FirstRoundTest(TotalBase):
             return past, first.at() == w.now, first.since(w.now - 86400, w.now) == w.now
         self.assertEqual(simulate(self, scenario), (True, True, True))
 
+    def test_r16_47_a_mark_that_could_not_be_written(self):
+        """A full disk at the first look: nothing is kept that makes the next one take the mark for lost."""
+        def scenario(w):
+            from supervisor import util
+            from supervisor.bounded import first
+            os.unlink(first.path())
+            first._KNOWN.clear()
+            write, w.timer = util.write_json_atomic, True
+            _task, works = self.start(w, 'other')
+
+            def full(path, data):
+                if path == first.path():
+                    raise OSError(28, 'No space left on device')
+                write(path, data)
+            util.write_json_atomic = full
+            w.run(0, works, [22 * 60])
+            kept = [n for n in os.listdir(os.path.dirname(first.path())) if n.endswith('.bounded.json') or n.startswith('goals-')]
+            util.write_json_atomic, seen = write, len(w.log)
+            w.run(0, works, range(22 * 60 + 10, 28 * 60 + 21, 10))
+            return [n for n in kept if n.endswith('.json')], [m - 22 * 60 for m, _, text in w.log[seen:] if SPENT in text][:1]
+        self.assertEqual(simulate(self, scenario), ([], [370]))
+
 
 class CutTest(TotalBase):
     def signed(self, w, task, *hours):

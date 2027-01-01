@@ -94,7 +94,8 @@ class State:
 
     def __exit__(self, kind, *exc):
         try:
-            if kind is None and json.dumps(self.data, sort_keys=True) != self.before:
+            # without the mark of the first round, this file would make the next look take it for lost
+            if kind is None and first.known() and json.dumps(self.data, sort_keys=True) != self.before:
                 util.write_json_atomic(self.path, self.data)
         finally:
             self.fh.close()
@@ -210,7 +211,7 @@ def end(session, cwd, state, rec, table, machine, ended, main, now):
     found = goals.entry(table, rec['goal'])
     clock_now = found['clock'] if share.speaks() else found['shadow']
     if rec.get('output') and rec['type'] != 'agent':
-        progress.output(rec.setdefault('seen', {}), [rec['output']], now)
+        progress.output(rec.setdefault('seen', {}), [rec['output']], now, own=rec['output'])
     spans = rec.get('spans')
     # it was still executing its test when last seen: that stretch reaches to its end
     if spans and how != 'environment' and spans[-1][1] >= rec.get('looked', now) and 0 < at - spans[-1][1] <= SAMPLE_GAP_S:
@@ -310,7 +311,7 @@ def observe(task, rec, found, machine, cwd, now):
             task['broken'] = task['broken'] or 'no se puede leer su registro'
     else:
         paths = progress.writing(pids, snap) | ({task['output']} if task['output'] else set())
-        progress.output(seen, paths, now, began is not None, rec['start'])
+        progress.output(seen, paths, now, began is not None, rec['start'], task['output'])
     progress.settle(seen, now)
     state = stalls.process_state(pids, machine, now) if began is None else None
     lined = worklist.place(task, pids, machine)

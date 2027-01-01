@@ -386,9 +386,13 @@ to save what only exists in the task.
 
 ### Requirement: R4 Progress is what the program measured
 
-Progress SHALL be only: a counter of finished work higher than ever, in the output or in a file the processes hold open for writing; the
+Progress SHALL be only: a counter of finished work above the last one of the same file, in the output or in a file the processes hold open for writing; the
 result of another test, while a runner executes; and, for a helper or a session, a line written or read that is new for its thread once cleaned as
 in R4c, or an order that brought news. What never gave any of them SHALL be said to be unmeasured.
+
+The counters SHALL be kept for each file, and each look compared with the one before. What a file that is not the output of the task said at the first look SHALL
+only be where its counters begin. A counter that goes down SHALL be another pass: it is no progress itself, and what goes above it is, up to 3 times for a file; from
+then on it is a repetition, and only a counter above the last pass counts.
 
 #### Scenario: R4.2 A counter
 
@@ -431,6 +435,15 @@ in R4c, or an order that brought news. What never gave any of them SHALL be said
 - **GIVEN** a command that holds open a file written 30 days ago, in which there is a counter
 - **WHEN** it is looked at
 - **THEN** no progress is measured: what was written before the work began is not of the work
+
+#### Scenario: R4.18 What a counter of a held file may do
+
+- **GIVEN** a command that appends `1/1000`, `2/1000`… to a log; the same with a log that already held `900/1000`; a counter that begins again, in a second pass or in
+  another phase with another total; one that goes round from 1 to 5 for ever; a log in which something else writes `950/1000` once; and a log written again with the
+  same counter
+- **WHEN** it is looked at each minute
+- **THEN** the first two have the same answers and notices; the second pass and the other phase are progress from their second and first number; the round one stops
+  being progress at its fourth turn; what something else wrote counts once at most and hides nothing that the work writes later; and the same counter again is never progress
 
 ### Requirement: R4b Activity is not progress
 
@@ -1258,6 +1271,7 @@ work from the first round. When the mark cannot be read or written, or is missin
 - **GIVEN** a command of 22 hours at the first round, and a mark that somebody deletes, or damages, at each look
 - **WHEN** the next round looks
 - **THEN** it is told to be cut: no round gives the whole time anew
+- **AND** when the mark could not be written at the first look, that look keeps nothing, and the next one is the first
 
 ### Requirement: R16b The records switch it on
 
