@@ -18,7 +18,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 | 7 Joining | `cli.py`, `lock.py`, `revival.py`, `handoff.py`, `child_skills.py`, `askdue.py`, `ask-queue-prompt`, `session-nudge`, `supervision.yaml`, three references | After |
 
 ## 0. Before, or beside
-- [ ] 0.1 Today, one person: archive `supervised-session-roles`, `supervisor-subprojects` and `unattended-never-blocks`, or record why not. This change modifies their requirements and cannot be archived before. It stops no track
+- [x] 0.1 Today, one person: archive `supervised-session-roles`, `supervisor-subprojects` and `unattended-never-blocks`, or record why not. This change modifies their requirements and cannot be archived before. It stops no track. Archived on 2027-01-01
 - [x] 0.2 Today, first, half an hour: the keys `hierarchy`, `root_executes`, `root_write_dirs`, `deploy_commands`, `progress_min`, `order_max_min` and `round_min` in `global/config/supervision.json` and `settings.py`, with their class in the override of a project: `root_executes: deny` restricts, `hierarchy: off` needs approval (H24, H38)
 - [x] 0.3 Probe, by the supervisor: `archive_session`, `unarchive_session` and `archive_session` of an idle helper session, in bypass permissions, from a turn that the developer did not open. The three worked at once, with no card (H19). Not tried: the supervisor of another scope, and a session in another permission mode
 
@@ -76,7 +76,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [x] 7.8 The suite in the cloud over everything together, and the rows of «Cases that fail today» in `VERIFY.md`
 
 ## 8. On the machine, by whoever installs
-- [ ] 8.1 The three trials of `cases/agent-scenarios.md`, one run each, read by somebody who did not write the text. Before installing
+- [x] 8.1 The three trials of `cases/agent-scenarios.md`, one run each, read by somebody who did not write the text. Before installing. Run on 2027-01-01 by someone who did not write the text: the three pass; one sentence of `raiz.md` corrected (the root signed a deployment it had not seen from outside)
 - [ ] 8.2 The overlay cut down to the policy file; the rules of the machine in `design.md`, «Rules of the machine that contradict this»; the written authorization to archive what ended. Before 8.4: a carrier that reads «only the supervisor deploys» refuses
 - [ ] 8.3 Install. Each awake root runs `mission audit` that day; asleep, paused and expensive ones untouched (H20, H22)
 - [ ] 8.4 Once 8.2 and 8.3 are done, one real merge was made by a subagent that carries a mission, and each case of the table of D7 passes over the installed files: `root_executes: deny` in the override of this toolkit's own project, and the denials read by somebody who did not write the control (H9, H13, H20, H38, H39, H42, H44)
