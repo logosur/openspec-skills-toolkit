@@ -322,7 +322,7 @@ def main():
         module = load('heavy_job', SCRIPT)
         kind, why = result
         try:
-            slots = module.slot_count()
+            slots = module.slot_budget()
         except Exception:
             slots = None
         try:

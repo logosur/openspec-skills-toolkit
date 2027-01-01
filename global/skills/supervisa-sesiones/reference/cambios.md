@@ -16,6 +16,24 @@ repasar sus aparcados), el paso se escribe aquí, la entrada más reciente arrib
 
 Al recargar, se aplican las entradas desde la última anotada en tu historial y se anota hasta dónde llegaste.
 
+## 2027-01-01: una suite que la nube dejaría en cola empieza en esta máquina si hay hueco
+
+Motivo: la nube corría una suite de cada proyecto a la vez, y las peticiones esperaban allí una hora o más con huecos libres
+aquí, porque nadie miraba esta máquina al pedirlas. Ahora la nube corre hasta tres de cada proyecto a la vez, y lo que no cabe
+allí empieza aquí si hay hueco.
+
+1. Lee «Si la nube la dejaría en cola» en `trabajos-pesados.md` y la lista de `piezas-opcionales.md`.
+2. Una vez, en tu proyecto: `cloud-tests check`. A cada suite de `without=` que pueda correr en la máquina del desarrollador
+   le encargas su `here` en `.claude/cloud-tests.json` (una orden que la receta ya declare en `local_commands`; en `affected`,
+   `true`), con el flujo normal del proyecto. Sin esa línea nada cambia para él. Antes, `cloud-tests --help` tiene que nombrar
+   `affected.here` en cada máquina que use esa receta: una versión anterior da por mala la sección `affected` entera.
+3. Lo que ya estaba en cola es de un commit sin esa línea y sigue como se pidió. Si bloquea algo, se pide de nuevo desde el
+   commit que ya la lleva.
+4. Un `EXPIRED … reason=outdated` no es un fallo ni pide una copia local: nadie la esperaba y ninguna rama tiene ya su commit. Se
+   pide la del commit de ahora si hace falta.
+5. Borra de tu registro y de tus encargos «esperar a la cola de la nube» como motivo para tener una sesión parada: desde ahora
+   lo dice `not_here=…`.
+
 ## 2027-01-01: mirar el plan de reanimación sin gastarlo, y la sesión de preguntas con el hilo largo
 
 Motivo: una supervisora que solo miraba `$L revive` gastaba el intento de la tarea que iba a enviar, y una sesión de preguntas

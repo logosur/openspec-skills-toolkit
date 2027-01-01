@@ -3,5 +3,8 @@
   "excluded_owners": [],
   "excluded_paths": [],
   "stale_deadline_h": 3,
+  "runners_max": 3,
+  "outdated_after_min": 30,
+  "here": "auto",
   "runner_session_title": "Tests en la nube de {project}"
 }

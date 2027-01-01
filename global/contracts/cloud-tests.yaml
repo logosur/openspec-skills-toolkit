@@ -56,6 +56,10 @@ probes:
     args: [--help]
     exit: [0]
     contains: ['affected [--base REF]', 'request --affected']
+  - name: help says where a suite runs and how to ask for the cloud only
+    args: [--help]
+    exit: [0]
+    contains: ['request   answers HERE', 'affected.here', 'request --cloud', 'HERE mode=']
   - name: affected outside a repository says LOCAL
     args: [affected]
     exit: [3]

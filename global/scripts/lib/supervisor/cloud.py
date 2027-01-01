@@ -133,7 +133,7 @@ def cloud_runner_ids(key):
     data = util.read_json(os.path.join(ct.STATE_DIR, f'{key}.json'), {}) or {}
     runs = data.get('runs') if isinstance(data.get('runs'), dict) else {}
     ids = {ct.sid_key((data.get('runner') or {}).get('session'))}
-    ids |= {ct.sid_key(x.get('session')) for x in data.get('retired') or [] if isinstance(x, dict)}
+    ids |= {ct.sid_key(x.get('session')) for key in ('runners', 'retired') for x in data.get(key) or [] if isinstance(x, dict)}
     ids |= {ct.sid_key(e.get('session')) for e in runs.values() if isinstance(e, dict) and e.get('session')}
     busy = {ct.sid_key(e.get('session')) for e in runs.values()
             if isinstance(e, dict) and e.get('state') == 'sent' and e.get('session')}

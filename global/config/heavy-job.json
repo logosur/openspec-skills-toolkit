@@ -1,5 +1,7 @@
 {
   "default_slots": "auto",
+  "quiet_extra_slots": 0,
+  "quiet_job_max_cores": 0.5,
   "series_max_files": 10,
   "series_window_min": 60,
   "reap_grace_s": 10,
@@ -27,6 +29,7 @@
   "admission_disk_max_wait_min": 30,
   "admission_cpu_some_max_pct": 0,
   "admission_cpu_escape_after_min": 20,
+  "admission_cpu_escape_jobs_max_pct": 25,
   "scan_share_s": 15,
   "app_scope_globs": [
     "app.slice/app-com.anthropic.Claude-*.scope",
@@ -46,6 +49,7 @@
   "short_ban_h": 24,
   "pass_after_min": 10,
   "reserve_after_min": 45,
+  "reserved_partial_after_min": 10,
   "full_pool_hold_max_min": 30,
   "need_memory_max_wait_min": 30,
   "keep_turn_window_min": 60,

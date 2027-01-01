@@ -199,7 +199,8 @@ class IoSettingsTest(IoCase):
         self.assertEqual(values, {'admission_io_full_max_pct': 0, 'admission_disk_min_free_gib': 0,
                                   'admission_disk_min_free_pct': 0, 'admission_io_escape_after_min': 20,
                                   'admission_disk_max_wait_min': 30,
-                                  'admission_cpu_some_max_pct': 0, 'admission_cpu_escape_after_min': 20})
+                                  'admission_cpu_some_max_pct': 0, 'admission_cpu_escape_after_min': 20,
+                                  'admission_cpu_escape_jobs_max_pct': 25})
         self.assertEqual(err, '')
 
     def test_zero_and_a_string_for_the_two_durations_fall_back_with_one_line_each(self):
@@ -217,7 +218,8 @@ class IoSettingsTest(IoCase):
         self.assertEqual(values, {'admission_io_full_max_pct': 33.5, 'admission_disk_min_free_gib': 2.5,
                                   'admission_disk_min_free_pct': 7.5, 'admission_io_escape_after_min': 0.02,
                                   'admission_disk_max_wait_min': 0.5,
-                                  'admission_cpu_some_max_pct': 0, 'admission_cpu_escape_after_min': 20})
+                                  'admission_cpu_some_max_pct': 0, 'admission_cpu_escape_after_min': 20,
+                                  'admission_cpu_escape_jobs_max_pct': 25})
         self.assertEqual(err, '')
 
     def test_a_limit_out_of_range_or_of_the_wrong_type_is_off(self):
