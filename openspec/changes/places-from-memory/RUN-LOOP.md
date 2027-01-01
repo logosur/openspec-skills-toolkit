@@ -9,7 +9,7 @@
 | iteration | `1` |
 | started | `2027-01-01T10:30:00` |
 | updated | `2027-01-01T13:30:00` |
-| verdict | `DONE` |
+| verdict | `DEPLOYED` |
 
 ## Phases
 
