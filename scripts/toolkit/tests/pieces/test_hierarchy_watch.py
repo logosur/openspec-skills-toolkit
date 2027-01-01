@@ -133,6 +133,9 @@ class ScopeWatcherTest(WatchBase):
         self.configure(subprojects={'proj': {'marketing': {'paths': ['marketing']}}})
         self.session('local_work', turns=3, status='busy', cwd=area)
         self.session('local_mkt', cwd=area)
+        r = self.run_cli('mission', 'open', '--goal', 'prepare the campaign', '--source', 'order:message 1', '--kind', 'support',
+                         '--finish', 'file:README.md', '--scope', 'marketing', '--dir', self.repo_dir)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.acquire('--subproject', 'marketing', session='local_mkt', directory=area)
         lines = self.watch(owner='local_mkt', directory=area,
                            during=lambda: self.session('local_work', turns=4, status='idle', cwd=area))

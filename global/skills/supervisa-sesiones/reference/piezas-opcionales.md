@@ -49,3 +49,24 @@ procedimiento está en `heavy-job memory --help`.
 20 s a 6 min 40 s, frente a los 2 min 40 s a 3 min 20 s de serie (10). A cambio, la variable apaga dos modos que reintentan más
 tiempo: la espera larga con la API saturada y los reintentos persistentes. Los dos están apagados de serie (2.1.336), así que no
 se pierde nada; si un día se activan, compensa quitarla.
+
+### Inventario de lo que no avanza
+
+Apagado de fábrica (`inventory.mode` en `supervision.json`: `off`, `shadow`, `on`). Mira en disco cada sesión sin archivar y
+dice cuál no avanza y desde cuándo; no para, no escribe ni despierta a nadie. No mira ayudantes ni órdenes en segundo plano
+por sí mismos (los cubren los límites del trabajo en segundo plano), ni contenedores, colas o la nube.
+
+| Orden | Qué da |
+|-------|--------|
+| `$L inventory [--project <checkout>] [--json]` | Las filas de ahora; no usa la memoria salvo para decir a quién se avisó |
+| `$L inventory --hung --json` | Solo las supervisoras que dejaron de avanzar (lo lee la recuperación) |
+| `$L inventory --pass timer` | Una pasada con memoria; en `shadow` apunta, en `on` avisa en el escritorio pasados 30 min |
+| `$L inventory --would` | A quién habrían avisado las pasadas en `shadow` |
+
+| Clave de `inventory` | De fábrica | Qué es |
+|----------------------|------------|--------|
+| `mode` | `off` | `shadow` apunta a quién avisaría; `on` avisa |
+| `limits` | tabla del código | Minutos `quiet` y `total` por `tipo.estado` (`session.turn`…); nunca por encima de 60 y 240 |
+| `repeat_min` / `owner_after_min` / `owner_repeat_min` | 120 / 30 / 240 | Repetir a la supervisora; avisar a la máquina; repetirle |
+| `gap_min` | 25 | Sin pasada completa durante más de esto, lo que estaba en plazo tiene otro margen |
+| `pass_budget_s` / `source_budget_s` / `thing_budget_s` | 20 / 8 / 2 | Tiempo de una pasada, de listar una fuente y de mirar una fila |
