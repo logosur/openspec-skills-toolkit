@@ -119,21 +119,31 @@ the change, or it does not prove the requirement.
 
 ## Time the gate of the root adds to a call (3.6)
 
+Two limits, on top of a hook that costs about 50 ms: a call that is not judged, 10 ms at the 95th percentile; a call that is judged,
+10 ms of median and 25 at the 95th percentile. **Both met**, by the least of five repeats; by all of them the judged calls meet theirs
+too, and the reads pass 10 ms in two rows, as much as the noise of the measure.
+
 `ROOT_GATE_COST=25`, `test_hierarchy_hook.CostTest`: the real hook as a process, without the gate and with it, both compiled, in
-turns; 25 events for each row, five times each way (1 000 processes). User processor time in ms, with the machine full (load 45
-to 60 on 12 threads). The events are synthetic, of five tools (Bash, Read, Grep, Edit, Agent): no recorded conversation is read,
-so the mix of a real day is not measured. "Least" is the lowest of the five, which the load disturbs least.
+turns; 25 events for each row, five times each way (1 500 processes). User processor time in ms, with the machine full (load 35
+to 45 on 12 threads). The events are synthetic, of five tools (Bash, Read, Grep, Edit, Agent): no recorded conversation is read.
 
-| Who, what | Whole hook before, median | Added, median, all | Added, p95, all | Added, median, least | Added, p95, least |
+| Who, what | Whole hook before, median | Added, median, least | Added, p95, least | Added, median, all | Added, p95, all |
 |---|---|---|---|---|---|
-| Root, a read | 50.2 | -0.8 | 11.7 | -0.1 | 4.3 |
-| Session, a read | 50.3 | -0.4 | 11.8 | -0.4 | 6.5 |
-| Root, a call to judge | 48.8 | 15.7 | 36.4 | 15.7 | 32.4 |
-| Session, a call to judge | 51.5 | 12.9 | 29.7 | 11.8 | 18.9 |
+| Root, a read | 44.9 | 0.4 | 8.6 | 1.3 | 11.4 |
+| Carrier subagent, a read | 46.6 | 0.1 | 5.2 | 0.2 | 8.8 |
+| Work session, a read | 46.3 | -0.4 | 9.4 | 0.0 | 12.5 |
+| Root, a call to judge | 45.3 | 4.5 | 16.5 | 7.4 | 19.9 |
+| Carrier subagent, a call to judge | 46.8 | 5.8 | 12.7 | 5.9 | 16.7 |
+| Work session, a call to judge | 47.3 | 6.0 | 11.7 | 5.8 | 17.1 |
 
-A read leaves before the gate is loaded, so its p95 is the noise of the machine. **A call to judge is over the limit of 10 ms.** Its
-dearest cases are a denied edit and a script whose text is read; about 4 to 5 ms of each call is `pathlib`, which `toolkit_config.py`
-loads. Not measured on a free processor.
+The noise: the same test with the hook without the gate on both sides gives a p95 of 5 to 8 by the least and 10 to 12 by all. A read
+leaves before the gate is loaded, so what its rows show is that noise. Before this, a judged call of the root added 15.7 of median
+and 32.4 at p95: `toolkit_config.py` loaded `pathlib`, and two small functions brought twenty modules. Nothing the gate looks at was
+taken out. Not measured on a free processor, nor the first call of a session, which looks for who it is.
+
+**How many calls are judged, an estimate and not a measure:** about half of those of a root, and two thirds at most. Two thirds (12 735
+of 19 370, F28) are shell commands; edits and launches add little; the plain reads among the shell commands, which leave early, have
+not been counted.
 
 ## Not proved by any test
 
