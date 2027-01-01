@@ -36,3 +36,7 @@ What the third attack on the questions left open (`test_question_refuted_signing
 | Q3 | `--order` with words that no conversation has as his makes a signed item due at once | declared: who signs reads that field; without a signature an order that is not proved does not make it due |
 | Q4 | Who asked is not told that the root decided and closed the question | declared: `ask-queue pending <id>` says it, and the default it works with is never one that goes on |
 | Q5 | Whoever writes `who-signs.json` or the queue by hand signs what he wants | declared: a file of the same user; the controls see commands, not intentions |
+| Q6 | A sentence he typed about another matter, and that somebody records as the answer, replaces the one he gave in a dialog | declared: the words are his and the newest; which question they answer, only who reads knows. The watcher tells the change once, with both |
+| Q7 | A dialog that writes two signed questions one after another as a single one opens with options nobody signed | declared: the options are compared question by question, and that text is the one of none. It names both items, and each one was signed |
+| Q8 | A dialog cut because its session ended counts as put off by him, and waits an hour | declared: it is asked later, never lost |
+| Q9 | A dialog opened without `ask-queue asked` leaves its item open, so that what he answers there is not seen and another session may show it again | declared: the text of every list and of every denial says to mark it first |

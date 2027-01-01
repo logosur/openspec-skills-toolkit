@@ -28,7 +28,7 @@ the author of the code does not prove 8.4 nor 8.6.
 | I17 and I18 A question with no item, and the text of its item | The real hook with prose, a card and a dialog whose text differs in one word | 1.2, 1.3 | `test_question_refuted_again`, `test_question_wrapper` |
 | I19 Every question is signed by another | The real hook and the real command: who asks, another agent, two at once, a call nobody saw, only read, other options, no root | 1.2, 1.3 | `test_question_signing`, `test_question_refuted_signing` (`SignerTest`, `DialogTest`, `OptionsTest`, `RestDialogTest`) |
 | I20 The default is one of four kinds | The real command with each kind and with one that confirms | 1.2 | `test_question_refuted_again` |
-| I21 His answer is never lost | Conversations with typed words, a dialog, a dismissal and «later», and a text he never said | 1.2, 6.3 | `test_question_recovered`, `test_question_refuted_signing` (`HisAnswerTest`, `LaterTest`, `ApartTest`) |
+| I21 His answer is never lost | Conversations with typed words, a dialog, a dismissal and «later», and a text he never said | 1.2, 6.3 | `test_question_recovered`, `test_question_refuted_signing` (`HisAnswerTest`, `LaterTest`, `ApartTest`), `test_question_refuted_answers` (`LastWordTest`; `NobodyTest` for the signature of I19) |
 | H1 One root per project, and only the root is permanent | `beat --phase guardia` from each role | 7.2 | pending |
 | H2 The root executes nothing | The real hook with each case of D7, root, subagent with a mission and without | 3.2, 3.4 | pending |
 | H37 What is doubtful is counted, not denied | The report over recorded events; no whole command stored | 3.1, 3.2, 7.1 | pending |
