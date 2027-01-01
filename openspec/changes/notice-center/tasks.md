@@ -49,12 +49,12 @@ state, a fake desktop and a fake clock; none reaches the real desktop, app or mo
 - [x] 6.1 `modules/notices.yaml`, `config/notices.json`, `contracts/notice.yaml`, `core.yaml`. Check: `python3 scripts/validate-toolkit.py`.
 - [x] 6.2 Unit `claude-notices.service.in` and a service without timer in `scripts/toolkit/services.py`: enable, restart on change, disable, retire. Check: `scripts.toolkit.tests.test_services`.
 - [x] 6.3 `README.md`, `docs/maintaining-toolkit.md`, `rules/rutinas-globales.md`, `scheduled-tasks/reanimar-supervisoras` (archive the finished ones), `reference/piezas-opcionales.md`, example of the override. Check: validator and privacy scan.
-- [ ] 6.4 Whole suite on the published branch, in the cloud; `behavior_check` and `privacy-check.py --require-private` on the machine.
+- [x] 6.4 Whole suite on the published branch, in the cloud; `behavior_check` and `privacy-check.py --require-private` on the machine.
 
 ## 7. In use
 
-- [ ] 7.1 [machine] Merge, install, service enabled, stand-in linked, `notice doctor` exits 0.
-- [ ] 7.2 [machine] On the real desktop: several matters in one notice, one resolved, one closed, absence and return, a press that opens the explanation, a restart of the service with a notice on screen. Processor time in ten quiet minutes under 1 second. Screenshots for the developer.
+- [x] 7.1 [machine] Merge, install, service enabled, stand-in linked, `notice doctor` exits 0.
+- [x] 7.2 [machine] On the real desktop: several matters in one notice, one resolved, one closed, absence and return, a press that opens the explanation, a restart of the service with a notice on screen. Processor time in ten quiet minutes under 1 second. Screenshots for the developer.
 - [x] 7.3 [machine] `notice replay` on the real log: totals in `VERIFY.md`.
-- [ ] 7.4 [machine] Someone other than the author compares R1 to R8 with the literal words in the private notes and with what the machine does.
+- [x] 7.4 [machine] Someone other than the author compares R1 to R8 with the literal words in the private notes and with what the machine does.
 - [ ] 7.5 [machine] Ordered by the developer: after 7.4, the supervisors of all active projects reload the supervision skill. Check: each active one has recorded the current version; no paused project was resumed.

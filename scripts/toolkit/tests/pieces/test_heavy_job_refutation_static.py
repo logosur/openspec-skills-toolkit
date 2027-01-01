@@ -39,20 +39,22 @@ class WhatItIs(harness.IoCase):
             with self.subTest(command):
                 self.assertIsNone(kind(command))
 
-    @unittest.expectedFailure  # refused, and told to wait for the processor: light in 1e680241
     def test_what_analyses_nothing_or_a_single_file_is_not_held(self):
         wrong = [c for c in ('make phpstan-install', 'make psalm-install', 'composer phpstan --help', './tools/install.sh psalm',
                              'vendor/bin/phpstan analyse -b b.neon src/Foo.php') if kind(c)]
         self.assertEqual([], wrong)
 
-    @unittest.expectedFailure  # not seen: also in 1e680241, which saw none
     def test_however_it_is_launched(self):
         self.script('stan.sh', 'vendor/bin/phpstan analyse src')
         missed = [c for c in ('vendor/bin/psalm --threads 16', 'symfony php vendor/bin/phpstan analyse', 'symfony composer phpstan',
-                              'ddev php vendor/bin/phpstan analyse', 'bash stan.sh') if kind(c, self.work) != 'lint']
+                              'ddev php vendor/bin/phpstan analyse', './stan.sh', 'bash ./stan.sh') if kind(c, self.work) != 'lint']
         self.assertEqual([], missed)
 
-    @unittest.expectedFailure  # «lint» for all: 1e680241 says tests, e2e, ml, render
+    @unittest.expectedFailure  # no script named without a folder is read, whatever it runs: also in 1e680241 (places-from-memory, GAPS)
+    def test_a_script_named_without_its_folder(self):
+        self.script('stan.sh', 'vendor/bin/phpstan analyse src')
+        self.assertEqual('lint', kind('bash stan.sh', self.work))
+
     def test_what_goes_with_it_decides(self):
         wrong = {c: k for c, k, was in ((c, kind(c), was) for c, was in (
             ('vendor/bin/phpstan analyse && vendor/bin/phpunit', 'tests'), ('composer phpstan; npx playwright test', 'e2e'),
@@ -66,14 +68,12 @@ class WhatItIs(harness.IoCase):
                 with self.subTest(command, said=said):
                     self.assertEqual('cpu', HJ.pool_for(['bash', '-c', command], said)[0])
 
-    @unittest.expectedFailure  # the rest lane: 1e680241 sends it to the lane of the tests
     def test_a_suite_beside_it_in_a_container_keeps_the_lane_of_the_tests(self):
         command = 'docker run --rm -v $PWD:/app php:8.3 sh -c "vendor/bin/phpstan analyse && vendor/bin/phpunit"'
         self.assertEqual('cpu', HJ.pool_for(['bash', '-c', command], None)[0])
 
 
 class TheHook(GateHelpers, unittest.TestCase):
-    @unittest.expectedFailure  # «--kind lint … no compila apps ni corre tests»: 1e680241 says --kind e2e
     def test_an_e2e_suite_after_the_analysis_is_named_as_such(self):
         self.assertIn('--kind e2e', self.assert_denied(self.bash('composer phpstan; npx playwright test')))
 
@@ -124,7 +124,6 @@ class Queue(harness.IoCase):
             return None
         return time.monotonic() - start
 
-    @unittest.expectedFailure  # it runs in the short lane: 1e680241 refuses it (2), an e2e suite is never short
     def test_an_e2e_suite_after_the_analysis_does_not_take_the_short_lane(self):
         self.set_cpu(5)
         self.env.update(HEAVY_JOB_SHORT_SLOTS='1', PATH=self.work + os.pathsep + self.env['PATH'])
@@ -132,7 +131,6 @@ class Queue(harness.IoCase):
         done = self.hj('run', '--short', '--label', 'x', '--', 'bash', '-c', ANALYSIS + ' analyse; npx playwright test')
         self.assertEqual(2, done.returncode, self.events('admitted'))
 
-    @unittest.expectedFailure  # weight 1: 1e680241 gives a model two places
     def test_a_model_after_the_analysis_keeps_its_two_places(self):
         self.set_cpu(5)
         self.env['PATH'] = self.work + os.pathsep + self.env['PATH']
@@ -154,7 +152,6 @@ class Queue(harness.IoCase):
             self.assertLess(self.seconds(self.put(what, './suite.sh', kind=what), start), self.AFTER - 2, what)
         self.assertEqual([None, None], [p.poll() for p in held])
 
-    @unittest.expectedFailure  # one clock for both lanes, and each analysis that goes in sets it to zero: some 6 s more for each
     def test_they_do_not_take_the_escape_of_the_tests(self):
         """A suite that came first, and three analyses after it in the other lane. Whoever looks first takes the escape: the suite
         looks once a second here, so that the order is always the same one."""
@@ -204,7 +201,6 @@ class PreCheck(cloud.Base):
     def test_a_check_that_fails_stops_it(self):
         self.assertEqual(6, self.run_it(1)[0])
 
-    @unittest.expectedFailure  # goes on: «PREFLIGHT_SKIPPED ci (no room here in 10 min)»; 1e680241 stops with 6
     def test_a_check_that_ran_and_failed_with_75_stops_it(self):
         end, said = self.run_it(75)
         self.assertEqual(6, end, said)
