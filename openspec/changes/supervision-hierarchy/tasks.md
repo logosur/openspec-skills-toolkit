@@ -26,7 +26,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [x] 1.1 `interruptions.py`: reasons, proofs and what is missing, pure functions. First the test that runs `cases/interruptions.json`, which fails today; the five cases of the second delivery are expected to pass through and say so (I3)
 - [x] 1.2 `ask-queue add --reason …`, exit 2 that names the field; `list --due` by order or by a day of blocked work, only admitted; one item for each target of a resume (I3, I6, I13, `developer-question-batches`)
 - [x] 1.3 `ask_gate` and `deny`: one test for every kind of session, presence only chooses the place, closing card, offers, plans, prose; the log with reason and item, read by the round; not knowing whether he is present denies nothing (I2, I5, I8, I11, `questions-session-top-level`)
-- [ ] 1.4 The wrapper denies when the module ends badly or hangs, and is silent when it is healthy; the second identical call of `handoff-guard` needs an admitted item (I2, I11)
+- [x] 1.4 The wrapper denies when the module ends badly or hangs, and is silent when it is healthy; the second identical call of `handoff-guard` needs an admitted item (I2, I11)
 - [x] 1.5 `ask-queue decide` and `ask-queue page`: decisions with reason, undo and its cost, dear ones first, and the admitted items that are not due (I6, I7)
 - [x] 1.6 In `ask-queue`, each read returns to `open` what was asked in a session that is gone, by `kinds.gone` (a double until 6.1): the five questions of a replaced session, an archived one, a live one, a state that cannot be read, a late answer (I16)
 ## 2. Missions — today
