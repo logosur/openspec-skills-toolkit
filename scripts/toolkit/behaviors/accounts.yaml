@@ -673,6 +673,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_the_mark_of_the_pause_says_since_when
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_a_prompt_answered_in_the_first_seconds_is_a_turn
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_a_log_that_shows_nothing_of_the_switch_proves_nothing
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_a_log_that_cannot_be_read_proves_nothing
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_a_log_that_was_read_and_rotates_still_counts
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_proof.py::LateOnes::test_a_long_command_without_the_log_and_without_a_supervisor_is_heard_of
 - id: AS-TWO-NOTICES

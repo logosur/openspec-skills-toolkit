@@ -326,7 +326,7 @@ class Cases(Recent):
 
     def test_6_truncated_or_unreadable_after_the_list(self):
         for supervisor in (True, False):
-            for how in ('empty', 'garbage', 'no permission'):
+            for how in ('empty', 'garbage', 'unreadable'):
                 with self.subTest(how, supervisor=supervisor):
                     self.again()
                     self.sends, self.trace = [], []
@@ -334,20 +334,22 @@ class Cases(Recent):
                     self.make(0, supervisor, [call(NOW - 20), result(NOW - 3)])
                     self.switch()
                     path = self.path(0)
-                    if how != 'no permission':
+                    if how != 'unreadable':
                         with open(path, 'w') as fh:
                             fh.write('' if how == 'empty' else '\x00\x01{]\n' * 50)
                         os.utime(path, (NOW - 3, NOW - 3))
                         self.whole()
                     else:
-                        os.chmod(path, 0)
+                        os.rename(path, path + '.kept')
+                        os.mkdir(path)      # nobody can read it, root neither
                         self.land = lambda s: None
                         try:
                             self.whole()
                         finally:
-                            os.chmod(path, 0o644)
+                            os.rmdir(path)
+                            os.rename(path + '.kept', path)
                             del self.land
-                    self.assertEqual(2 if how == 'no permission' else 1, len(self.sends), self.trace)   # no answer can be seen
+                    self.assertEqual(2 if how == 'unreadable' else 1, len(self.sends), self.trace)   # no answer can be seen
 
     def test_6_a_notice_that_never_lands_is_sent_twice_at_most(self):
         """The app took it, and it is not seen in the conversation."""
@@ -611,6 +613,15 @@ class RunningAtTheSwitch(Recent):
                     for _ in range(3):
                         self.mod.tell_stopped()
                     self.assertEqual(0 if supervised else 1, len([n for n in self.notes if sid(0) in str(n)]), self.notes)
+
+    def test_a_log_that_cannot_be_read_proves_nothing(self):
+        folder = os.path.join(self.tmp, 'log-folder')
+        os.mkdir(folder)
+        for where in (folder, os.path.join(self.tmp, 'no-log')):
+            with self.subTest(where=where), mock.patch.object(self.mod, 'APP_LOG', where):
+                self.assertEqual([], self.sent([result(NOW - 41 * MIN), call(NOW - 40 * MIN)], others=True))
+                self.assertEqual(['unread'], [s['unproven'] for s in self.mod.found_late()])
+                self.assertEqual('difference', self.mod.audit_resumed(self.event())['status'])
 
     def test_a_log_that_was_read_and_rotates_still_counts(self):
         self.assertEqual([], self.sent([result(NOW - 41 * MIN), call(NOW - 40 * MIN)], others=True))
