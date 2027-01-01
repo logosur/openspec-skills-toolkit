@@ -29,7 +29,9 @@ Each task ends with its test, seen red first. Tests in `scripts/toolkit/tests/pi
   - Two batches of 24 jobs asked for at once. The mix, as measured (F3): 8 of 0.25 threads, 1 of 1.25, 5 of 3.5, and 10 that use a container for 1.3. The worst: each calm for a third of
     its time and then with 4 threads, half of them in containers. Each job has a fixed amount of work, so it lasts longer when the threads do not reach.
   - Beside them, as measured, work of normal priority: three sessions of 2.5 threads and containers of 2.
-  - Priorities with cgroup weights: 20 for each job, 100 for each session and each container. A run that cannot set them is void (exit 2), as one where the places were not in use.
+  - Priorities with cgroup weights: 20 for each job, 100 for each session and each container. Where the cgroups have no weight, the nice value that gives each process its part
+    of it. A run where neither does anything is void (exit 2), as one where the places were not in use. (The first run was void before any batch: the cloud machine took the
+    weights and shared one core 1 to 1. The nice values are since then; what is measured and the margins are as written.)
   - Each number of places twice, in the order 3, 4, 6, 6, 4, 3, and the mean of both. Said for each: the end of the last job, of the median one and of the mean, and the work done beside.
   - Passes with 6 when the last end and the median end are at most 1.05 times those of the best of the others in both batches, and in the worst one the work beside takes at most
     1.25 times what it takes with 3. What a failure leads to: D2
