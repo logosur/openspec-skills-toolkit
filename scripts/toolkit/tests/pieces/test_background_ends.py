@@ -293,3 +293,37 @@ class SilenceTest(AttackBase):
                 held[minute] = w.reviews.covers('cli-a', os.path.basename(helper), w.now)
             return [held[minute] for minute in (14, 16, 29)], w.reviews.covers('cli-a', 'agent-other', w.now)
         self.assertEqual(self.replay(scenario), ([False, True, True], False))
+
+
+class WaitingForTest(AttackBase):
+    def test_a_command_that_waits_for_a_run_has_its_time_while_the_run_executes(self):
+        def scenario(w, state):
+            w.cloud(state, requester='cli-b')
+            w.command('a', f'until cloud-tests status {RUN_ID} | grep -q done; do sleep 60; done; python3 collect.py', ['sleep', '60']).run()
+            w.run(20)
+            return w.told('session', 'orden a')
+        self.assertEqual([self.replay(scenario, state) for state in ('sent', 'queued')], [[], [15]])
+
+    def test_a_wait_for_a_run_that_ended_is_a_command_fifteen_minutes_later(self):
+        def scenario(w):
+            w.cloud('queued', requester='cli-b')
+            w.command('a', f'~/.claude/scripts/cloud-tests wait {RUN_ID} --timeout 7200').run()
+
+            def script(minute):
+                if minute == 10:
+                    w.cloud('done', requester='cli-b')
+                    path = os.path.join(w.case.cloud_state_dir, f'{w.case.key}.json')
+                    with open(path) as fh:
+                        data = json.load(fh)
+                    data['runs'][RUN_ID]['finished'] = w.iso()
+                    w.case.write(path, json.dumps(data))
+            w.run(40, script)
+            return w.told('session', 'orden a')
+        self.assertEqual(self.replay(scenario), [25, 40])
+
+    def test_works_that_get_to_their_limit_in_the_same_queue_go_in_one_line(self):
+        def scenario(w):
+            w.command('first', 'bash a.sh', 'test').queue(1)
+            w.run(56, lambda minute: w.command('second', 'bash b.sh', 'test').queue(2) if minute == 10 else None)
+            return [(m, 'first' in t, 'second' in t) for m, who, t in w.log if who == 'supervisor']
+        self.assertEqual(self.replay(scenario), [(25, True, False), (40, True, True), (55, True, True)])
