@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import glob
 import io
+import itertools
 import json
 import os
 import shutil
@@ -177,12 +178,12 @@ class CutInsideATurnTests(Followed):
             if row['cliSessionId'] == cli:
                 row['kind'] = kind
 
-    def switch(self, at=NOW - 30, **who):
+    def switch(self, at=NOW - 30, account=None, **who):
         """A switch a minute ago whose sessions wrote for the last time at `at`, claimed now."""
         self.again()
         for path in glob.glob(os.path.join(self.dirs['locks'], 'locks', '*.json')):
             os.remove(path)
-        self.use()
+        self.use(**(account or {}))
         self.start(**who)
         for row in self.rows:
             self.cut(row['cliSessionId'], at)
@@ -217,10 +218,13 @@ class CutInsideATurnTests(Followed):
             ledger.record_decision(sid, 'approve', at=self.now, estimate={'tokens': BIG})
 
     def test_it_is_sent_its_wake_once_when_the_two_minutes_are_over(self):
-        for who in ({'supervisors': 1}, {'workers': 1}, {'supervisors': 3, 'workers': 1}):
-            with self.subTest(**who):
+        accounts = (('only the week', {}, ['pro']), ('a 5-hour window', {'five': 10}, ['pro']),
+                    ('a small plan', {'five': 10, 'plan': 'claude_pro'}, ['pro']))
+        for (name, account, small), who in itertools.product(
+                accounts, ({'supervisors': 1}, {'workers': 1}, {'supervisors': 3, 'workers': 1})):
+            with self.subTest(name, **who), self.lists(small):
                 self.sends = []
-                sids = self.switch(**who)
+                sids = self.switch(account=account, **who)
                 self.approve(s for s in sids if 'work' in s)
                 self.assertEqual('none', self.follow())
                 self.assertEqual(sorted(sids), sorted(self.sends))
@@ -261,8 +265,17 @@ class CutInsideATurnTests(Followed):
                         self.send_all('task')
                 self.assertEqual([], self.sends)
 
+    def test_a_turn_that_ended_by_itself_was_not_cut(self):
+        """Nothing is owed to a work session; a supervisor lost its watcher, so it is woken as one."""
+        for who, kinds in (({'workers': 1}, []), ({'supervisors': 1}, ['watcher'])):
+            with self.subTest(**who):
+                (sid,) = self.switch(at=NOW - 61, **who)
+                self.say(sid.removeprefix('local_'), NOW - 61)
+                self.mod.claim('scheduled-task:task', 'bypassPermissions', force=True)
+                self.assertEqual(kinds, [s['kind'] for s in self.event()['sessions']])
+
     def test_one_that_cannot_be_read_for_a_moment_is_not_lost(self):
-        """Nothing but `settled` takes a row out: an unreadable transcript says nothing."""
+        """An unreadable transcript says nothing."""
         (sid,) = self.switch(at=NOW - 61, supervisors=1)
         with mock.patch.object(self.mod, 'transcript_tail', lambda cli: []):
             self.mod.claim('scheduled-task:task', 'bypassPermissions', force=True)

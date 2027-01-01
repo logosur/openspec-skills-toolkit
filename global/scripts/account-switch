@@ -1910,19 +1910,17 @@ def row_text(s):
 
 class Approvals:
     """The answers of the resume approval in one admission pass (`resume-approval admit --source account-switch --peek`),
-    asked once per row: which rows it holds, and why. With the approval off, or not installed, it holds none."""
+    asked once per row: which rows it holds, and why. With the approval off, or not installed, it holds none. One that may be
+    working is held from the start, whatever the approval, and nobody is asked about it (`maybe_working`)."""
 
     def __init__(self, event):
-        self.held, self.asked, self.in_use, self.at = {}, set(), None, event.get("at") or 0
+        self.held = {s["sessionId"]: "reciente" for s in event.get("sessions") or [] if maybe_working(s, event.get("at") or 0)}
+        self.asked, self.in_use = set(self.held), None
         self.switch = {"switch": event.get("id")} if supervisors_pass() else {}
 
     def ask(self, rows):
         """The rows of `rows` that may go now, in order. The questions session of an open batch is not asked about: he is asked
-        through it, so it would wait for its own answer (the sender gate has the same exception). One that may be working is
-        held too, with the approval off as well, and nobody is asked about it (`maybe_working`)."""
-        recent = {s["sessionId"] for s in rows if s["sessionId"] not in self.asked and maybe_working(s, self.at)}
-        self.held.update(dict.fromkeys(recent, "reciente"))
-        self.asked |= recent
+        through it, so it would wait for its own answer (the sender gate has the same exception)."""
         desks = questions_desks() if any(s.get("kind") == "questions" for s in rows) else {}
         ask_him = {s["sessionId"] for s in rows if s.get("kind") == "questions" and s["sessionId"] in desks}
         for sid in ask_him:
@@ -2863,8 +2861,8 @@ MAYBE_WORKING = 120
 def pending_sessions(event):
     """The sessions of the event still stopped now: a second claimer must not resume twice what the first one did,
     and one that already holds the resume in its transcript got it from an earlier claimer or a send before a compaction.
-    Only settled() takes a row out. One that wrote a moment ago, or cannot be read, stays: the admission holds it while it
-    may be working (`maybe_working`) and looks at it again in every pass.
+    Only that, settled(), or a last turn that ended by itself (or no conversation at all) takes a row out. One that wrote a moment ago, or cannot be read,
+    stays: the admission holds it while it may be working (`maybe_working`) and looks at it again in every pass.
     A session of any kind but "questions" that has run a turn since the switch is not stopped any more (the app, or
     a task that wakes supervisors, got to it first): see settled(). A "watcher" or "tasks" session was not cut: it
     stays while it holds no resume and has run no turn since the switch.
@@ -2892,8 +2890,22 @@ def pending_sessions(event):
         if s.get("kind") in ("watcher", "tasks"):
             out.append(dict(s))
             continue
-        out.append(dict(s, kind=stop_kind(transcript_tail(cli)) or s["kind"]))
+        tail = transcript_tail(cli)
+        k = stop_kind(tail)
+        if not k and (turn_ended(tail) or not transcript_paths(cli)):
+            if s["sessionId"] not in lock_owners():
+                continue
+            k = "watcher"      # a supervisor is never done: its watcher died with its process
+        out.append(dict(s, kind=k or s["kind"]))
     return out
+
+
+def turn_ended(entries):
+    """True when the last entry is an answer that asks for no tool: the turn ended by itself, and nothing cut it."""
+    last = entries[-1] if entries else {}
+    content = (last.get("message") or {}).get("content")
+    return last.get("type") == "assistant" and not any(
+        isinstance(part, dict) and part.get("type") == "tool_use" for part in (content if isinstance(content, list) else ()))
 
 
 def maybe_working(s, at):
@@ -3508,7 +3520,7 @@ def cmd_mine(args):
     if recent:
         deferred_block.append("Acaban de escribir y puede que sigan trabajando (no enviar ahora; en dos minutos se sabe, y salen "
                               "en `mine` si siguen paradas):")
-        deferred_block += [f"- {s.get('title') or '?'} ({s['sessionId']}) · aplazada: reciente" for s in recent]
+        deferred_block += [f"- {s.get('title') or '?'} · aplazada: reciente" for s in recent]
     if by_quota:
         spent = spent_words(event)
         deferred_block.append(f"Aplazadas porque {spent}: no envíes nada, ninguna podría contestar. Salen solas cuando vuelva:"

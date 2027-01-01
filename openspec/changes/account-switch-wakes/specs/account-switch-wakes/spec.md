@@ -43,7 +43,7 @@ becomes idle, nor another switch SHALL end it.
 
 ### Requirement: Only what is settled leaves the list
 A listed session SHALL leave the list of the switch only when it holds the notice, ran a turn since the switch, was archived or is
-asleep by order. One cut inside a turn that wrote after the switch and less than two minutes ago is too recent to tell: it SHALL
+asleep by order, or when its last turn ended by itself and it supervises nothing. One cut inside a turn that wrote after the switch and less than two minutes ago is too recent to tell: it SHALL
 stay listed, take no place in a wave, be sent nothing and be looked at again in every pass, and the switch SHALL NOT be closed
 meanwhile. What it wrote before the switch is no proof that it works, and a transcript that cannot be read proves nothing. A row
 that left because of a mark he lifts later SHALL come back at the next claim.

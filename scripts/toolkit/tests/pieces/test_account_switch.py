@@ -420,7 +420,7 @@ class AccountSwitchTest(unittest.TestCase):
     def test_a_working_session_is_not_resumed_twice(self):
         self.transcript('busy', [user('x'), answer('Lanzo los tests.'), user('[tool_result]')], age=10)
         self.transcript('hard1', [user('x'), answer(LIMIT, error=True)])
-        self.event([('busy', 'soft'), ('hard1', 'hard')])
+        self.event([('busy', 'soft'), ('hard1', 'hard')], at=time.time() - 60)   # it wrote after the switch
         text = self.hook(mode='bypassPermissions')
         self.assertNotIn('local_busy', text)
         self.assertIn('local_hard1', text)
