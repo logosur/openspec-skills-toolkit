@@ -74,4 +74,5 @@ Left for later, none of them leaves a supervisor asleep or spends without his ye
 - [x] A wake can be sent twice before the app shows its first one (`test_25` of the controls): same text and same pass, one pass
   used, refused once it landed. The reason is in `design.md`.
 - [x] The reset hour with a year in a limit message is read by `session-nudge` (`test_reset_with_a_date_that_carries_its_year`).
-- [ ] A test that proves the sandbox keeps `notify-send` and the session bus away from a child with a clean environment.
+- [x] A test proves the sandbox keeps `notify-send` and the session bus away from a child with a clean environment
+  (`test_notify_send_and_the_bus_stay_away_from_a_child_with_a_clean_environment`).

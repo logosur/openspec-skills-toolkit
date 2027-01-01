@@ -31,6 +31,20 @@ class NoDesktopTests(unittest.TestCase):
     def test_nor_does_a_program_of_the_machine_given_an_environment_of_its_own(self):
         self.assertEqual(package.NO_DESKTOP, seen([sys.executable, '-c', SHOW], env={}))
 
+    def test_notify_send_and_the_bus_stay_away_from_a_child_with_a_clean_environment(self):
+        script = 'command -v notify-send; echo "$DBUS_SESSION_BUS_ADDRESS|$DISPLAY|$WAYLAND_DISPLAY|$XDG_RUNTIME_DIR"'
+
+        def child(**options):
+            done = subprocess.run(['/bin/sh', '-c', script], capture_output=True, text=True, timeout=60, **options)
+            return done.stdout.splitlines()
+        # the one that inherits finds the stand-in of the package before the real program
+        found = child()[0]
+        self.assertTrue(found.startswith(os.path.join(tempfile.gettempdir(), 'no-real-units-')), found)
+        # with an environment of its own it may find the real one, which then has no bus and no display to reach
+        bus, display, wayland, runtime = child(env={'PATH': '/usr/bin:/bin'})[-1].split('|')
+        self.assertEqual(package.NO_DESKTOP['DBUS_SESSION_BUS_ADDRESS'], bus)
+        self.assertEqual(('', '', ''), (display, wayland, runtime))
+
     def test_a_stand_in_written_by_a_test_records_only_what_it_is_given(self):
         directory = tempfile.mkdtemp(prefix='stand-in-')
         self.addCleanup(shutil.rmtree, directory, True)
