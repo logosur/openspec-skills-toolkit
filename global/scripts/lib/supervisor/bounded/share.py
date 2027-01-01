@@ -55,6 +55,7 @@ def rule(found, clock, view, seen, start, loop, gone, now):
         clock.setdefault('due', view['owed'])
     else:
         clock.pop('due', None)
+        clock.pop('ruled', None)
     if 'due' in clock and now - (clock.get('asked') or 0) >= cap(settings.TASK_REVIEW_MIN):
         why = refusal(clock, view, seen, loop, gone, now)
         # a service, or a test that advances, gets the time it needs from its own session
@@ -67,7 +68,7 @@ def rule(found, clock, view, seen, start, loop, gone, now):
             clock.update(asked=now, answered=now)
         rows.append({'e': 'answer', 'why': why})
     if overdue.due(clock, view, now):
-        clock['told'] = now
+        clock.update(told=now, ruled=now)
         rows.append({'e': 'notice', 'cls': 'recorded', 'fact': 'limit'})
         given(found, clock, view, seen, start, now, 'supervisor')
     return rows

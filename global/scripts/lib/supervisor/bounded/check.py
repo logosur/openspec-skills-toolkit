@@ -148,7 +148,7 @@ def provoked(rows, names):
     return found, wrong
 
 
-def problems(seen, rebuilt):
+def problems(seen):
     """What is missing or over, in words."""
     out, hung, refused = [], seen['hung'], seen['refused']
     if len(seen['days']) < settings.LIMITS_DAYS_MIN:
@@ -191,7 +191,7 @@ def cmd_limits_check(args):
     if args.replay:
         seen['false'] = false_ones(live)        # a rebuilt record has no certain notices of its own
     seen['provoked'], wrong = provoked(live, args.provoked or [])
-    seen['problems'] = problems(seen, args.replay) + wrong + false_words(seen['false'])
+    seen['problems'] = problems(seen) + wrong + false_words(seen['false'])
     seen['notes'], seen['passed'] = notes, not seen['problems']
     if seen['passed']:
         record.switch_on(now, {k: seen[k] for k in ('days', 'tasks')} | {'hung': seen['hung']['told'], 'of': seen['hung']['of']})
