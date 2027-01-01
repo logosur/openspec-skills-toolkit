@@ -130,6 +130,10 @@ files:
   - {src: global/hooks/wait-gate, dest: hooks/wait-gate, mode: "0755"}
   - {src: global/hooks/task-review, dest: hooks/task-review, mode: "0755"}
   - {src: global/hooks/supervised-skills-gate, dest: hooks/supervised-skills-gate, mode: "0755"}
+  - {src: global/hooks/recovery-hold, dest: hooks/recovery-hold, mode: "0755"}
+  - {src: global/scripts/lib/recovery_hold_first.py, dest: scripts/lib/recovery_hold_first.py, mode: "0755"}
+  - {src: global/scripts/lib/recovery_hold_second.py, dest: scripts/lib/recovery_hold_second.py, mode: "0755"}
+  - {src: global/scripts/lib/recovery_hold.phrases, dest: scripts/lib/recovery_hold.phrases}
   - {src: global/scripts/lib/workflow_triggers.py, dest: scripts/lib/workflow_triggers.py, mode: "0755"}
   - {src: global/scripts/lib/helper_policy.py, dest: scripts/lib/helper_policy.py, mode: "0755"}
   - {src: global/scripts/project-pause, dest: scripts/project-pause, mode: "0755"}

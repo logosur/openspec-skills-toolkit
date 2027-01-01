@@ -2,9 +2,8 @@
 before any supervisor may be stopped. `not_passed` is the gate; `observe` records one way of opening a turn, from the
 decision the hook `recovery-hold` wrote and from the transcript; anything that cannot be told reads as not proven.
 
-The hook writes, for each prompt of a held session, in `recovery/holds/<cli session>.json`:
-`{"decisions": [{"at": epoch, "line": 1-6 of D22 or "granted", "passed": bool, "second": bool}]}`.
-Until that hook exists nothing is observed and nothing passes."""
+The hook appends a line for each prompt of a held session to `recovery/holds/<cli session>.log`:
+`{"at": epoch, "line": 1-6 of D22 or the cause that let it pass, "passed": bool, "second": bool}`."""
 import hashlib
 import json
 import os
@@ -12,9 +11,13 @@ import socket
 import subprocess
 import time
 
+from . import hold
 from .. import census, lock, transcripts, util
 
 HOOK = 'recovery-hold'
+# The hook and what it loads (D22): a change in any of them voids what was proven. Not the file of phrases.
+PARTS = (f'hooks/{HOOK}', 'scripts/lib/recovery_hold_first.py', 'scripts/lib/recovery_hold_second.py',
+         'scripts/lib/resume_cost.py', 'scripts/lib/toolkit_config.py')
 BLOCKED_WAYS = {
     'command': 'leave a background command that ends, and let the session rest',
     'monitor': 'leave a monitor that speaks',
@@ -33,7 +36,7 @@ OWNER_WAYS = {'owner-word': 'type a word', 'owner-command': 'type a /command', '
               'owner-image': 'send an image alone'}
 WAKE_WAYS = ('wakeup-words', 'wakeup-command', 'cron-words', 'cron-command')
 WAYS = tuple(BLOCKED_WAYS) + tuple(OWNER_WAYS)
-BLOCKING_LINES = (1, 2, 3, 6)
+BLOCKING_LINES = (1, 2, 3)
 CHECK_MAX_S = 2 * 86400
 AUTOMATIC = ('task_notification', 'peer', 'scheduled', 'host_synthetic', 'auto_continuation', 'system', 'sdk')
 
@@ -79,11 +82,14 @@ def _sha(data):
 
 
 def hook_digest():
+    found = []
     try:
-        with open(os.path.join(claude_dir(), 'hooks', HOOK), 'rb') as fh:
-            return _sha(fh.read())
+        for part in PARTS:
+            with open(os.path.join(claude_dir(), part), 'rb') as fh:
+                found.append(_sha(fh.read()))
     except OSError:
         return None
+    return _sha(''.join(found).encode('ascii'))
 
 
 def _settings(folder, name):
@@ -145,28 +151,8 @@ def supervisor_of(project):
             started = live.get('startedAt')
             return {'app_session': session, 'cli': cli, 'cli_version': live.get('version') or cli_version(cli),
                     'started': started / 1000 if isinstance(started, (int, float)) else None,
-                    'scheduled': scheduled(cli)}
+                    'scheduled': hold.scheduled(cli)}
     return {}
-
-
-def scheduled(cli):
-    """The prompts the session scheduled for itself, cancelled ones too; None when its transcript cannot be read."""
-    found = transcripts.session_files(cli, '')[0]
-    if not found:
-        return None
-    prompts = []
-    try:
-        with open(found, encoding='utf-8', errors='replace') as fh:
-            for line in fh:
-                if 'ScheduleWakeup' not in line and 'CronCreate' not in line:
-                    continue
-                content = (json.loads(line).get('message') or {}).get('content')
-                prompts += [str((block.get('input') or {}).get('prompt') or '') for block in content
-                            if isinstance(block, dict) and block.get('type') == 'tool_use'
-                            and block.get('name') in ('ScheduleWakeup', 'CronCreate')] if isinstance(content, list) else []
-    except (OSError, ValueError, AttributeError):
-        return None
-    return prompts
 
 
 def answers(cli):
@@ -240,16 +226,35 @@ def not_passed(project=None):
 
 # ---------------------------------------------------------------------------------------------------------- observations
 
+def _decisions(cli):
+    """What the hook said of each prompt of the held session `cli`, the second part after the first."""
+    found = []
+    try:
+        with open(hold.path(cli)[:-len('.json')] + '.log', encoding='utf-8') as fh:
+            for line in fh:
+                try:
+                    one = json.loads(line)
+                except ValueError:
+                    continue
+                if isinstance(one, dict) and isinstance(one.get('at'), (int, float)):
+                    found.append(one)
+    except OSError:
+        pass
+    return found
+
+
 def observe(way, cli):
     """Record what the throwaway session `cli` just showed for `way`. Returns `PROVEN …` or `NOT PROVEN …`."""
     if way not in WAYS + WAKE_WAYS:
         return f'NOT PROVEN unknown way {way}'
-    held = util.read_json(os.path.join(util.home(), 'recovery', 'holds', f'{cli}.json'), {})
-    decisions = held.get('decisions') if isinstance(held, dict) else None
+    decisions = _decisions(cli)
     if not decisions:
         return f'NOT PROVEN {way}: the event did not come (the hook wrote no decision for that session)'
     last = decisions[-1]
     data = load() or {}
+    if (data.get('void') or {}).get('by') == 'unasked':      # one escaped: every way has to be proven again
+        data.pop('void')
+        data['results'] = {}
     if last.get('at') <= data.get('last_observed', 0):
         return f'NOT PROVEN {way}: the last decision of that session is already counted; open the way again'
     version = cli_version(cli)
@@ -281,9 +286,9 @@ def observe(way, cli):
     return f'PROVEN {way} by line {last.get("line")}, {"with" if last.get("second") else "without"} the second part'
 
 
-def void(why):
+def void(why, by=None):
     data = load() or {}
-    data['void'] = {'why': why, 'at': time.time()}
+    data['void'] = {'why': why, 'at': time.time(), 'by': by}
     data.setdefault('results', {})
     save(data)
 
@@ -298,20 +303,30 @@ def _counts(turn):
     return opened in AUTOMATIC or bool(turn.get('turnOrigin'))
 
 
-def check_records(turns, typed):
+def check_records(turns, typed, of=None, at=None):
     """Pass lines 2 to 6 (`typed`, the text test of the hook) over the automatic turns of the records. One taken for typed
-    voids the result, with its first words; otherwise the check is dated."""
+    voids the result, with its first words; otherwise the check is dated. One that escaped stays void."""
     data = load() or {}
     data.setdefault('results', {})
     for turn in turns:
-        if _counts(turn) and typed(turn.get('text') or ''):
+        if _counts(turn) and typed(turn):
             data['void'] = {'why': f'an automatic turn would be taken for typed: «{(turn.get("text") or "")[:60]}»',
-                            'at': time.time()}
+                            'at': time.time(), 'by': 'records'}
             break
     else:
-        data.pop('void', None)
-        data['checked'] = time.time()
+        if (data.get('void') or {}).get('by') != 'unasked':
+            data.pop('void', None)
+        data['checked'], data['checked_of'] = at or time.time(), of     # from when it began to read
     save(data)
+
+
+def set_hold(cli, without_second=False):
+    """Hold the throwaway session `cli` for the probe: an old last answer, what it has scheduled so far."""
+    values = {'probe': True, 'session': None, 'since': time.time(), 'answered': time.time() - 86400,
+              'scheduled': hold.scheduled(cli) or [], 'process': None, 'notices': [], 'more': 0,
+              'without_second': without_second}
+    hold.change(cli, lambda _old: values)
+    return f'HELD {cli} {"without" if without_second else "with"} the second part: open the way now'
 
 
 def report():
@@ -329,7 +344,13 @@ def report():
             print(f'  NOT PROVEN {way}: {how}')
     if data.get('void'):
         print(f'VOID {data["void"].get("why")}')
+    try:
+        with open(os.path.join(os.path.dirname(path()), 'unknown-forms.log'), encoding='utf-8') as fh:
+            print('UNKNOWN FORMS that went in: ' + ', '.join(json.loads(line)['shape'] for line in fh))
+    except (OSError, ValueError, KeyError):
+        pass
     checked = data.get('checked')
     print('CHECKED ' + time.strftime('%F %R', time.localtime(checked)) if checked else
           'NOT CHECKED the records have not been checked against the list')
-    print('Open a way in a throwaway session with a hold, then: supervisor-lock recover --probe --way <way> --of <cli id>')
+    print('For each way, in a throwaway session: supervisor-lock recover --probe --of <cli id> [--without-second], open '
+          'the way, then the same with --way <way>')

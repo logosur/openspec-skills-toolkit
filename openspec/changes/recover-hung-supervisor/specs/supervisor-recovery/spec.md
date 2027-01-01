@@ -378,9 +378,16 @@ reader that asks if a session is stopped. An error of the service SHALL NOT coun
 
 ### Requirement: R11 A cold supervisor does not wake by itself
 
-From before the stop until the model answers again, and while the conversation is cold, a prompt that nobody typed SHALL be blocked before it reaches
-the model, unless it is a wake that the gate of costs let go. What it said SHALL be kept and SHALL go with the held message. If the hold cannot be
+From before the stop until the model answers again, for a day at most, and while the conversation is cold, a prompt that is **recognised as automatic**
+SHALL be blocked before it reaches the model, unless it is a wake that the gate of costs let go. A form that is not known SHALL pass and its shape,
+never its words, SHALL be written down: a missed automatic phrase costs one repeated turn, a blocked message of the owner is not accepted. What it said SHALL be kept and SHALL go with the held message. If the hold cannot be
 written, nothing SHALL be stopped. Cold SHALL be read from the figure of the gate of costs.
+
+#### Scenario: The program that set the hold died
+
+- **GIVEN** a hold written more than a day ago that nothing removed
+- **WHEN** a notice arrives
+- **THEN** it passes and the file is removed
 
 #### Scenario: A command that ends after the stop
 
@@ -391,10 +398,10 @@ written, nothing SHALL be stopped. Cold SHALL be read from the figure of the gat
 #### Scenario: What passes and what does not
 
 - **GIVEN** a held session, and one by one: a text of the owner; a wake let go by the gate 1 minute ago; a second prompt after it; the notice of a
-  command, of a monitor and of a helper; the same with a reminder of the system before; a reminder and nothing else; a text with a marker nobody
-  knows; a notice when he has said yes and the message has not gone
+  command, of a monitor and of a helper; the same with a reminder of the system before; a notice when he has said yes and the message has not gone;
+  a pasted block alone, the view of an artifact, an image alone that the event does not say it carries, a reminder and nothing else
 - **WHEN** each one arrives
-- **THEN** the first two pass, the first with the kept notices; the others are blocked and kept
+- **THEN** the first two pass, the first with the kept notices; the notices are blocked and kept; the last four pass and their shape is written
 
 #### Scenario: A wake that the session set for itself
 
@@ -485,7 +492,7 @@ pending. An automatic turn of the records that would be taken for typed, or a co
 
 #### Scenario: A phrase that the list does not have
 
-- **GIVEN** a probe that passed, and an automatic turn, by its record, that opens with plain words and is not in the list: in a session of the
+- **GIVEN** a probe that passed, and an automatic turn, by its record, that the hook does not recognise and is more than a reminder: in a session of the
   application after an answer of the model; as the first prompt of a session; in a run without the application; in a session resumed from the CLI; a
   record with neither `turnOrigin` nor `origin`; one with a `turnOrigin` not known
 - **WHEN** the timer checks the records

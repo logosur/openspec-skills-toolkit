@@ -57,6 +57,21 @@ class Machine:
     def saved(self, session, row):
         return self.supervisors[session]['saved']
 
+    def hold(self, session, project):
+        why = self.supervisors[session].get('unheld')
+        if not why:
+            self.supervisors[session]['hold'] = self.time
+        return why
+
+    def rehold(self, session):
+        return self.supervisors[session].get('reread', True)
+
+    def unhold(self, session):
+        self.supervisors[session].pop('hold', None)
+
+    def kept(self, session):
+        return self.supervisors[session].get('kept', [])
+
     def not_proven(self, project):
         return None
 

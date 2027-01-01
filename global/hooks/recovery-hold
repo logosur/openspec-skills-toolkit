@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# UserPromptSubmit hook of the recovery of a hung supervisor (design D22, R11 and R13): while a session is held, a
+# prompt that nobody typed is blocked. Its entry has a limit of 120 s, and a hook that runs out of time lets the prompt
+# in, so it works in two parts. This first one ends at once for a session that is not held; for a held one it says by
+# itself whether the text is recognised as automatic; anything else goes in, whatever else fails. The second part
+# (scripts/lib/recovery_hold_second.py, 30 s) knows whether the conversation is cold and keeps what is blocked. It does not load the
+# supervision package.
+input=$(cat)
+re='"session_id"[[:space:]]*:[[:space:]]*"([A-Za-z0-9_-]+)"'
+[[ $input =~ $re ]] || exit 0
+hold="${SUPERVISOR_LOCK_HOME:-$HOME/.claude/supervisor}/recovery/holds/${BASH_REMATCH[1]}.json"
+[ -e "$hold" ] || exit 0
+
+here=${0%/*}
+if out=$(printf '%s' "$input" | python3 -I -S "$here/../scripts/lib/recovery_hold_first.py" "$hold"); then
+    [ -n "$out" ] && printf '%s\n' "$out"
+    exit 0
+fi
+# Not even the first part ran: only a notice recognised at a glance is held, and for a day at most.
+[ -n "$(find "$hold" -mmin +1440 2>/dev/null)" ] && exit 0
+re='"prompt"[[:space:]]*:[[:space:]]*"(<task-notification|<agent-message|<cross-session-message|<scheduled-task|<side-sessions-event|<ci-monitor-event|\[SYSTEM NOTIFICATION|\[Subagent hand-back\]|Another Claude session sent a message)'
+[[ $input =~ $re ]] || exit 0
+printf '%s\n' '{"decision": "block", "reason": "This session is held and its hook failed: this notice is not let in. If you wrote this, put a word before it."}'

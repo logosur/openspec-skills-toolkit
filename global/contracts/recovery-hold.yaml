@@ -1,0 +1,13 @@
+piece: recovery-hold
+dest: hooks/recovery-hold
+kind: hook
+event: UserPromptSubmit
+probes:
+  - name: a session that is not held passes silently
+    stdin: {session_id: probe-not-held, prompt: "<task-notification>done</task-notification>"}
+    exit: [0]
+    stdout: empty
+  - name: an event without a session passes silently
+    stdin: {prompt: hello}
+    exit: [0]
+    stdout: empty

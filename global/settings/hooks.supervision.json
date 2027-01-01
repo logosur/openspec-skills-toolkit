@@ -78,6 +78,15 @@
           "timeout": 10
         }
       ]
+    },
+    {
+      "hooks": [
+        {
+          "type": "command",
+          "command": "~/.claude/hooks/recovery-hold",
+          "timeout": 120
+        }
+      ]
     }
   ],
   "SessionStart": [

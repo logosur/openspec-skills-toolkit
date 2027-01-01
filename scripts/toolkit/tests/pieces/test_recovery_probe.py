@@ -7,6 +7,7 @@ import shutil
 import tempfile
 import time
 import unittest
+from datetime import datetime, timezone
 from unittest import mock
 
 from scripts.toolkit.tests.pieces.test_work_role import library
@@ -26,7 +27,8 @@ class ProbeBase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.dir)
         self.now = time.time()
         self.hook = os.path.join(self.dir, 'hooks', 'recovery-hold')
-        self.write('hooks/recovery-hold', 'the hook')
+        for part in self.probe.PARTS:
+            self.write(part, part)
         self.entry()
         self.app = '20.1.0'
         self.session = {'app_session': 'local_a', 'cli': 'cli-a', 'cli_version': CLI, 'started': self.now + 60,
@@ -122,8 +124,8 @@ class NotPassedTest(ProbeBase):
 class ObserveTest(ProbeBase):
     def hold(self, line, passed, second=True, answered=False, at=None):
         at = at or self.now
-        self.write('state/recovery/holds/cli-t.json', json.dumps(
-            {'decisions': [{'at': at, 'line': line, 'passed': passed, 'second': second}]}))
+        self.write('state/recovery/holds/cli-t.log',
+                   json.dumps({'at': at, 'line': line, 'passed': passed, 'second': second}) + '\n')
         return [at + 5] if answered else [at - 500]
 
     def observe(self, way, **hold):
@@ -167,7 +169,7 @@ class RecordsTest(ProbeBase):
 
     def check(self, *turns):
         self.passed(checked=False)
-        self.probe.check_records(turns, typed=lambda text: text.startswith('carry'))
+        self.probe.check_records(turns, typed=lambda turn: turn['text'].startswith('carry'))
         return self.probe.load()
 
     def test_only_a_turn_that_could_reach_an_open_session_voids(self):
@@ -191,6 +193,151 @@ class CommandTest(ProbeBase):
             self.probe.report()
         self.assertIn('monitor', out.getvalue())
         self.assertIn('records', out.getvalue())
+
+
+class LoadedTest(ProbeBase):
+    def test_any_part_of_the_hook_changed_voids_the_result(self):
+        for part in self.probe.PARTS:
+            with self.subTest(part=part):
+                self.passed()
+                self.assertEqual(self.probe.not_passed(PROJECT), None)
+                self.write(part, 'another')
+                self.assertIn('another hook', self.probe.not_passed(PROJECT))
+                self.write(part, part)
+        os.remove(os.path.join(self.dir, self.probe.PARTS[2]))
+        self.assertIn('not installed', self.probe.not_passed(PROJECT))
+
+
+class AppRecordsTest(ProbeBase):
+    def test_two_fields_are_read_without_parsing_the_record(self):
+        records = module('recovery.records')
+        self.write('app/a/b/local_a.json', '{"sessionId": "local_a", "cliSessionId": "cli-a", "isArchived": false}')
+        self.write('app/a/b/local_b.json', '{"cliSessionId":"cli-b","isArchived":true,"rest":[{"cliSessionId":"x"}]}')
+        self.write('app/a/b/local_c.json', '{not json at all')
+        self.write('app/a/b/local_d.json', '{"sessionId": "local_d", "n": 1, "rest": [{"cliSessionId": "nested"}]}')
+        with mock.patch.object(records.settings, 'APP_SESSIONS_GLOB', os.path.join(self.dir, 'app', '*', '*', 'local_*.json')), \
+                mock.patch.object(records.util, 'read_json', wraps=records.util.read_json) as parsed:
+            found = records.app_sessions()
+        self.assertEqual(found, {'local_a': {'cliSessionId': 'cli-a', 'isArchived': False},
+                                 'local_b': {'cliSessionId': 'cli-b', 'isArchived': True},
+                                 'local_c': {'cliSessionId': None, 'isArchived': False},
+                                 'local_d': {'cliSessionId': None, 'isArchived': False}})
+        self.assertEqual([call.args[0][-12:] for call in parsed.call_args_list], ['local_d.json'])
+
+
+class TimerRecordsTest(ProbeBase):
+    """The timer: the holds that are over, the one that woke without his yes and the turns of the records."""
+
+    def setUp(self):
+        super().setUp()
+        self.records, self.hold = module('recovery.records'), module('recovery.hold')
+        self.transcript = os.path.join(self.dir, 'projects', 'p', 'cli-a.jsonl')
+        self.apps = {'local_a': {'sessionId': 'local_a', 'cliSessionId': 'cli-a'}}
+        self.told = []
+        for target, name, value in ((self.records.transcripts, 'session_files', lambda *_: (self.transcript, [])),
+                                    (self.records, 'app_sessions', lambda: self.apps)):
+            patch = mock.patch.object(target, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.machine = mock.Mock(now=lambda: self.now, notify=lambda *said: self.told.append(said))
+
+    def stamp(self, ago):
+        return datetime.fromtimestamp(self.now - ago, timezone.utc).isoformat()
+
+    def said(self, ago, text, opened='task_notification', **more):
+        return {'type': 'user', 'timestamp': self.stamp(ago), 'turnOrigin': opened, 'entrypoint': 'claude-desktop',
+                'message': {'content': text}, **more}
+
+    def answer(self, ago, **more):
+        return {'type': 'assistant', 'timestamp': self.stamp(ago),
+                'message': {'model': 'm', 'usage': {'cache_creation_input_tokens': 900}}, **more}
+
+    def transcript_of(self, *records):
+        self.write('projects/p/cli-a.jsonl', ''.join(json.dumps(one) + '\n' for one in records))
+
+    def held(self, **more):
+        self.hold.change('cli-a', lambda _: {'session': 'local_a', 'project': 'alpha', 'since': self.now - 600,
+                                             'answered': self.now - 7200, 'scheduled': [], **more})
+
+    def test_the_summary_of_a_compaction_is_no_turn(self):
+        self.transcript_of(self.answer(800), self.said(100, '<a-tag/>\nThe summary', isCompactSummary=True))
+        self.assertEqual(list(self.records.turns(self.now - 1000)), [])
+
+    def test_the_output_of_the_tools_and_the_later_answers_are_not_parsed(self):
+        result = {'type': 'user', 'timestamp': self.stamp(700), 'message': {'content': [{'type': 'tool_result'}]}}
+        wake = self.answer(600)
+        wake['message']['content'] = [{'type': 'tool_use', 'name': 'ScheduleWakeup', 'input': {'prompt': 'look again'}}]
+        self.transcript_of(self.said(900, 'do it', opened='human'), self.answer(800), *[result] * 50,
+                           *[self.answer(700)] * 50, wake, self.said(100, '<task-notification>x'))
+        with mock.patch.object(self.records.json, 'loads', wraps=json.loads) as parsed:
+            turns = list(self.records.turns(self.now - 1000))
+        self.assertEqual([one['text'] for one in turns], ['do it', '<task-notification>x'])
+        self.assertEqual(turns[1]['scheduled'], ['look again'])
+        self.assertEqual(parsed.call_count, 4)
+
+    def sweep(self):
+        self.passed()
+        self.records.sweep(self.machine)
+        return self.hold.read('cli-a'), (self.probe.load() or {}).get('void')
+
+    def test_woke_cold_without_his_yes(self):
+        self.held()
+        self.transcript_of(self.said(60, '<task-notification>x</task-notification>'), self.answer(50))
+        held, void = self.sweep()
+        self.assertIsNone(held)
+        self.assertIn('900 tokens', void['why'])
+        self.assertIn('900 tokens', self.told[0][1])
+
+    def test_his_turn_a_granted_wake_or_a_warm_one_are_no_escape(self):
+        for name in ('his', 'granted', 'warm'):
+            with self.subTest(name=name):
+                self.held(**({'answered': self.now - 300} if name == 'warm' else {}))
+                self.transcript_of(self.said(60, 'go', 'human' if name == 'his' else 'peer'), self.answer(50))
+                if name == 'granted':
+                    with open(self.hold.path('cli-a')[:-5] + '.log', 'w') as fh:
+                        fh.write(json.dumps({'at': self.now - 60, 'line': 'granted', 'passed': True}) + '\n')
+                self.assertEqual(self.sweep(), (None, None))
+
+    def test_it_stays_while_the_model_has_not_answered_and_goes_with_its_session(self):
+        self.held()
+        self.transcript_of(self.answer(7200), self.answer(30, isApiErrorMessage=True))
+        self.assertIsNotNone(self.sweep()[0])
+        self.apps['local_a']['isArchived'] = True
+        self.assertEqual(self.sweep(), (None, None))
+
+    def test_one_that_escaped_stays_void_until_proven_again(self):
+        self.probe.void('escaped', by='unasked')
+        self.probe.check_records([], typed=lambda turn: False)
+        self.assertEqual(self.probe.load()['void']['by'], 'unasked')
+
+    def test_the_records_against_the_list(self):
+        wake = {'type': 'tool_use', 'name': 'ScheduleWakeup', 'input': {'prompt': 'look at it'}}
+        self.transcript_of(self.said(500, 'first of the session'), self.answer(400, message={'model': 'm', 'content': [wake]}),
+                           self.said(300, '<task-notification>x</task-notification>'),
+                           self.said(200, 'look at it', 'scheduled'), self.said(100, 'I wrote this', 'human'))
+        self.records.check(self.now)
+        self.assertIsNone(self.probe.load().get('void'))
+        self.assertTrue(self.probe.load()['checked'])
+        self.transcript_of(self.answer(400), self.said(-5, 'The application says something new', 'system'))
+        self.records.check(self.now)
+        self.assertIn('«The application says', self.probe.load()['void']['why'])
+
+    def test_once_a_day_and_only_where_a_probe_was_made(self):
+        with mock.patch.object(self.records, 'check') as check:
+            self.records.daily(self.now)
+            self.passed(checked=False)
+            self.records.daily(self.now)
+            self.passed()
+            self.records.daily(self.now + 60)
+        self.assertEqual(check.call_count, 1)
+
+    def test_a_held_throwaway_session(self):
+        self.write('projects/p/cli-a.jsonl', '')
+        with mock.patch.object(self.hold.transcripts, 'session_files', lambda *_: (self.transcript, [])):
+            self.assertIn('without', self.probe.set_hold('cli-a', without_second=True))
+        held = self.hold.read('cli-a')
+        self.assertTrue(held['probe'] and held['without_second'] and held['answered'] < self.now - 3600)
+        self.assertEqual(self.sweep()[0]['probe'], True)
 
 
 if __name__ == '__main__':
