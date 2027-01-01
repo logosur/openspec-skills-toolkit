@@ -61,6 +61,12 @@ wording of G1. A job of an older version has no `need` in its json: it is counte
 | G23 | Independent review: the stamp had the places that fit, not those asked for; fixed, with a test for the short lane |
 | G24 | Independent review: six ways to break PM2 left the tests green; each one turns one red now |
 | G25 | Independent review, accepted: a full-pool first job may give way to one that then finds itself in the pause. It ends with the pause, and before this change both waited it out too |
+| G26 | Third review, by somebody who ran cases on the joined version: a pressure reading that is not text broke `run` and `status`, and one that is not a number let nobody in | The reading is ignored; `test_a_reading_that_is_not_text_or_not_a_number_is_no_reading` |
+
+Left for another change, one line each:
+
+- A settings file that cannot be read falls back to `auto` without a word, also when it said fewer places.
+- `status` may give the same number to a job in a place that is closed now and to one of the other group.
 
 Added by whoever integrates: the number of places is judged by when the work ends, not by how long it waits (PM1, D2, 5.1, 5.2, 5.4).
 

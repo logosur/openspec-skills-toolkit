@@ -348,6 +348,17 @@ class StatusThreadsTest(PlacesCase):
         self.assertEqual(HJ.session_directory(cgroup, {name, argv0}), os.getcwd())
         self.assertIsNone(HJ.session_directory(cgroup, {'another-program'}))
 
+    def test_a_reading_that_is_not_text_or_not_a_number_is_no_reading(self):
+        for name, data in (('bytes', b'some avg10=\xff\xfe avg60=1.00\n'), ('nan', b'some avg10=nan avg60=nan\n'), ('inf', b'some avg10=inf avg60=inf\n')):
+            path = os.path.join(self.dir, name)
+            os.makedirs(path)
+            for leaf in ('cpu.pressure', 'cgroup.procs'):
+                with open(os.path.join(path, leaf), 'wb') as handle:
+                    handle.write(data)
+            with self.subTest(name):
+                self.assertIsNone(HJ.parse_pressure_file(os.path.join(path, 'cpu.pressure')))
+                self.assertIsNone(HJ.session_directory(path, {'any'}))
+
     def test_only_the_command_looks(self):
         found = self.status()['threads']
         self.assertEqual(set(found), set(self.FIGURES))
