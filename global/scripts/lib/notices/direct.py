@@ -5,7 +5,7 @@ import os
 import re
 
 from notices import commands, policy, settings
-from notices.store import is_decision
+from notices.store import is_decision, past
 
 PLACES = ('/usr/bin/notify-send', '/bin/notify-send', '/usr/local/bin/notify-send')
 STAND_IN = 'notify-send-gate'
@@ -44,7 +44,7 @@ def deliver(store) -> bool:
             return True
         last = store.read(FILE, {})
         sent = last.get('sent', {})
-        if all(i['key'] in sent and sent[i['key']][0] == i['state'] and now - sent[i['key']][1] < cfg['repeat_s'] for i in items):
+        if all(i['key'] in sent and sent[i['key']][0] == i['state'] and now - past(sent[i['key']][1], now) < cfg['repeat_s'] for i in items):
             return True
         title, body = policy.content(items, cfg, policy.DECISION)
         urgent = any(i['severity'] == 'high' for i in items)
@@ -59,8 +59,5 @@ def take(store) -> int:
     """The service takes over: the identifier to close (0: none), forgotten here."""
     last = store.read(FILE, {})
     if last:
-        try:
-            os.unlink(os.path.join(store.root, FILE))
-        except OSError:
-            pass
+        store.forget(FILE)
     return last.get('id', 0)

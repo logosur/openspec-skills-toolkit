@@ -2,6 +2,7 @@
 
 Needs python3-gi and dbus-daemon. In the cloud both are installed by scripts/cloud/setup.sh, so there a missing one fails.
 """
+import glob
 import json
 import os
 import shutil
@@ -22,6 +23,17 @@ try:
 except (ImportError, ValueError):
     gi = None
 MISSING = [name for name, there in (('python3-gi', gi), ('dbus-daemon', shutil.which('dbus-daemon'))) if not there]
+
+
+def python_with_gi():
+    """The distribution builds python3-gi only for its own Python, and in the cloud `python3` may be another one."""
+    for path in sorted(glob.glob('/usr/bin/python3*')):
+        if subprocess.run([path, '-c', 'import gi; gi.require_version("Gio", "2.0")'], capture_output=True).returncode == 0:
+            return path
+    return None
+
+
+ELSEWHERE = None if gi else python_with_gi()
 
 NOTICES = '''<node><interface name="org.freedesktop.Notifications">
 <method name="Notify"><arg type="s" direction="in"/><arg type="u" direction="in"/><arg type="s" direction="in"/><arg type="s" direction="in"/>
@@ -97,7 +109,25 @@ class Server:
 
 
 @unittest.skipIf(MISSING and not os.environ.get('CLAUDE_CODE_REMOTE'), 'missing: ' + ', '.join(MISSING))
+class Elsewhere(unittest.TestCase):
+    """One test of this file, or of another that builds on it, run by the Python that has python3-gi."""
+
+    def __init__(self, test):
+        super().__init__('check')
+        self.test = test
+
+    def id(self):
+        return self.test.id()
+
+    def check(self):
+        r = subprocess.run([ELSEWHERE, '-W', 'ignore', '-m', 'unittest', self.id()], cwd=REPO, capture_output=True, text=True, timeout=120)
+        self.assertEqual(r.returncode, 0, r.stderr)
+
+
 class DesktopTest(unittest.TestCase):
+    def run(self, result=None):
+        return Elsewhere(self).run(result) if ELSEWHERE else super().run(result)
+
     def setUp(self):
         self.assertFalse(MISSING, 'scripts/cloud/setup.sh has to install them')
         self.tmp = tempfile.mkdtemp(prefix='notice-desktop-')

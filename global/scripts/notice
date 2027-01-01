@@ -18,7 +18,7 @@ __doc__ = """notice: one gate between the pieces and the desktop, so that only w
   notice resolve KEY|PATTERN...             it is over: it leaves the screen
   notice list [--all] [--json]              the open matters, and why each one is or is not on screen
   notice open                               open the explanation of what is waiting, as a press does
-  notice choose KEY N                       apply option N of a matter (its stored command)
+  notice choose KEY N [VERSION]             apply option N of a matter (its stored command), if it is still that VERSION
   notice sessions [--finished] [--archived ID] [--json]   the sessions opened by a press and not archived
   notice doctor                             what works and what is missing
   notice replay FILE [--json]               how many notices a log of earlier ones would have been
@@ -33,7 +33,7 @@ Commands of --option, --action and --check are stored only if script and subcomm
 
 State: $NOTICES_HOME, default ~/.claude/state/notices.
 Exit codes: 0 done (`post`: stored, or delivered without the service) · 1 not done, or `doctor` found something missing ·
-2 wrong usage · 3 `choose`: the matter is no longer open · 78 `serve` cannot run here (no Gio, or another one is serving).
+2 wrong usage · 3 `choose`: the matter is no longer open, or has changed · 78 `serve` cannot run here (no Gio, or another one is serving).
 """
 
 import argparse
@@ -51,6 +51,7 @@ from notices import commands, direct, explain, policy, settings  # noqa: E402
 from notices.store import SEVERITIES, Store, clean, is_decision  # noqa: E402
 
 NEEDS = ('resume', 'hand')
+LOCK_TRIES = 10
 
 
 def warn(text):
@@ -129,10 +130,10 @@ def cmd_resolve(args, store):
 def current_view(store, items):
     """What the service sees, from what it wrote."""
     slots = {policy.DECISION: policy.Slot(), policy.NEWS: policy.Slot()}
-    if store.service_alive():
-        for name, slot in store.read('service.json', {}).get('slots', {}).items():
-            slots[name] = policy.Slot(**slot)
-    return policy.View(items=items, now=store.clock(), present=True, present_since=0, slots=slots, cfg=store.cfg)
+    state = store.read('service.json', {}) if store.service_alive() else {}
+    for name, slot in state.get('slots', {}).items():
+        slots[name] = policy.Slot(**slot)
+    return policy.View(items=items, now=store.clock(), present=state.get('present', True), present_since=0, slots=slots, cfg=store.cfg)
 
 
 def cmd_list(args, store):
@@ -153,16 +154,18 @@ def cmd_list(args, store):
 def cmd_open(args, store):
     items = [i for i in store.open_items() if is_decision(i)]
     items = [i for i in items if not i['seen_at']] or items
-    over = [i['key'] for i in items if i.get('check') and commands.check(i, store.cfg) == commands.OVER]
-    store.end(over)
-    items = policy.order([i for i in items if i['key'] not in over])
-    if not items:
+    keys = [i['key'] for i in items]
+    store.end({i['key']: i['rev'] for i in items if i.get('check') and commands.check(i, store.cfg) == commands.OVER})
+    items = policy.order([i for i in store.open_items() if i['key'] in keys])
+    opened = explain.Explanations(store).open(items) if items else None
+    if opened is None:
         print(settings.say(store.cfg, 'solved_title'))
         return 0
-    if not explain.Explanations(store).open(items):
+    if not opened:
         warn('neither the session nor a draft could be opened')
         return 1
-    store.mark([i['key'] for i in items], seen_at=store.clock())
+    store.mark({i['key']: i['changed_at'] for i in items}, seen_at=store.clock())
+    store.wake()
     return 0
 
 
@@ -172,6 +175,10 @@ def cmd_choose(args, store):
         print('That matter is no longer open: nothing was run.')
         return 3
     options = item.get('options') or []
+    if args.version not in (None, explain.version(item)):
+        print('That matter has changed since it was explained: nothing was run. This is what it says now:')
+        print(json.dumps(explain.facts([item])[0], ensure_ascii=False, indent=1))
+        return 3
     if not 1 <= args.number <= len(options):
         fail(f'{args.key} has {len(options)} options')
     option = options[args.number - 1]
@@ -204,11 +211,15 @@ def cmd_sessions(args, store):
 def cmd_serve(args, store):
     os.makedirs(store.root, mode=0o700, exist_ok=True)
     lock = open(os.path.join(store.root, 'service.lock'), 'a')
-    try:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-    except BlockingIOError:
-        warn('another one is serving')
-        return 78
+    for left in range(LOCK_TRIES, -1, -1):
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            break
+        except BlockingIOError:     # another service, or a sender that is asking for one and lets go at once
+            if not left:
+                warn('another one is serving')
+                return 78
+            time.sleep(0.1)
     try:
         from notices import desktop
     except (ImportError, ValueError) as exc:
@@ -287,6 +298,7 @@ def parser():
     c = sub.add_parser('choose')
     c.add_argument('key')
     c.add_argument('number', type=int)
+    c.add_argument('version', nargs='?')
     c = sub.add_parser('sessions')
     c.add_argument('--finished', action='store_true')
     c.add_argument('--archived', metavar='ID')

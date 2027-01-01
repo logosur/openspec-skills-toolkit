@@ -45,11 +45,12 @@ def run(argv, timeout, **kwargs) -> tuple[int | None, str]:
 
 
 def check(item, cfg) -> str:
-    """Does the matter still hold? Only an exit 1 says that it is over."""
+    """Does the matter still hold? Only an exit 1 says that it is over, and not the one of a program that broke."""
     argv = allowed(item.get('check'), cfg)
     if not argv:
         return UNKNOWN
-    return {0: HOLDS, 1: OVER}.get(run(argv, CHECK_S)[0], UNKNOWN)
+    code, out = run(argv, CHECK_S)
+    return UNKNOWN if 'Traceback (most recent call last)' in out else {0: HOLDS, 1: OVER}.get(code, UNKNOWN)
 
 
 def session_env() -> dict:

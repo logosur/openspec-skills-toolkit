@@ -24,6 +24,7 @@
   "commands": [
     "~/.claude/scripts/supervisor-lock watchdog --still",
     "~/.claude/scripts/resume-approval answer",
+    "~/.claude/scripts/resume-approval still",
     "~/.claude/scripts/routines login",
     "~/.claude/scripts/routines failing"
   ],
@@ -36,8 +37,8 @@
     "news": "{n} novedades",
     "line": "• {title}",
     "more": "y {n} más",
-    "earlier_one": "y uno anterior que ya viste",
-    "earlier": "y {n} anteriores que ya viste",
+    "earlier_one": "Además, uno anterior que ya viste.",
+    "earlier": "Además, {n} anteriores que ya viste.",
     "preparing_title": "Preparando la explicación…",
     "preparing_text": "Se abrirá en la app en unos segundos.",
     "solved_title": "Ya está resuelto",

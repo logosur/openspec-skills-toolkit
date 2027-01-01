@@ -222,7 +222,7 @@ The preparation SHALL run without tools, settings, hooks or project files, in a 
 - **THEN** it exits 2 and stores nothing
 
 #### Scenario: Choosing too late
-- **WHEN** `notice choose` is used on a resolved matter
+- **WHEN** `notice choose` is used on a resolved matter, or on one that changed after it was explained
 - **THEN** it exits 3 and runs nothing
 
 ### Requirement: No notice is lost and none needs the service

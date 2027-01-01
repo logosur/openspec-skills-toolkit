@@ -23,10 +23,11 @@ KEEP_ENDED_S = 3 * 86400
 STUCK_S = 20
 SEVERITIES = ('low', 'normal', 'high')
 _CONTROL = re.compile(r'[\x00-\x08\x0b-\x1f\x7f-\x9f\u200b-\u200f\u202a-\u202e\u2060-\u2069\ufeff]')
+_BROKEN = re.compile('[\ud800-\udfff]')     # bytes that were not UTF-8: they cannot be written
 
 
 def clean(text, limit) -> str:
-    text = _CONTROL.sub('', str(text or '').replace('\r\n', '\n')).strip()
+    text = _BROKEN.sub('\ufffd', _CONTROL.sub('', str(text or '').replace('\r\n', '\n'))).strip()
     return text if len(text) <= limit else text[:limit - 1].rstrip() + '…'
 
 
@@ -40,9 +41,14 @@ def end_of(item):
     return min(ends) if ends else None
 
 
+def past(moment, now):
+    """A stored time, or long ago if the clock went back behind it: nobody waits for a time that will not come."""
+    return moment if moment <= now else 0.0
+
+
 def is_open(item, now) -> bool:
-    if item.get('ttl') and now < item['first_at'] - 60:
-        return False            # the clock went back: a life that cannot be measured is over
+    if item.get('ttl') and item['life_from'] - now > item['ttl']:
+        return False            # the clock went back more than a whole life: one that cannot be measured is over
     end = end_of(item)
     return end is None or now < end
 
@@ -92,6 +98,10 @@ class Store:
     def save(self, name, data):
         os.makedirs(self.root, mode=0o700, exist_ok=True)
         self.write(os.path.join(self.root, name), data)
+
+    def forget(self, name):
+        with contextlib.suppress(OSError):
+            os.unlink(os.path.join(self.root, name))
 
     def _load(self, path):
         try:
@@ -185,9 +195,9 @@ class Store:
             return item
         item = {**born, **fresh}
         if not worse:
-            if now - end_of(old) <= self.cfg['flap_s']:
+            if now - past(end_of(old), now) <= self.cfg['flap_s']:
                 item.update(marks)
-            elif not fresh['needs'] and old.get('shown_at') and now - old['shown_at'] < self.cfg['repeat_s']:
+            elif not fresh['needs'] and old.get('shown_at') and now - past(old['shown_at'], now) < self.cfg['repeat_s']:
                 item['shown_at'] = old['shown_at']
         return item
 
@@ -208,10 +218,10 @@ class Store:
         with self.locked():
             return self._end(lambda i: i['key'] == pattern or fnmatch.fnmatchcase(i['key'], pattern))
 
-    def end(self, keys, rev=None) -> list[str]:
-        """End these matters; with `rev`, only if nobody has posted them again since."""
+    def end(self, revs) -> list[str]:
+        """End these matters, {key: revision}: what was asked about that revision says nothing of a later one."""
         with self.locked():
-            return self._end(lambda i: i['key'] in keys and rev in (None, i['rev']))
+            return self._end(lambda i: revs.get(i['key']) == i['rev'])
 
     def _end(self, chosen):
         now = self.clock()
@@ -222,20 +232,27 @@ class Store:
         return [i['key'] for i in done]
 
     def mark(self, keys, **marks):
-        """Set `shown_at` or `seen_at`. Not a post: the revision stays."""
+        """Set `shown_at` or `seen_at`. Not a post: the revision stays. With {key: `changed_at`}, what has changed since is
+        another situation, which nobody has seen."""
+        versions = keys if isinstance(keys, dict) else {}
         with self.locked():
             for key in keys:
                 item = self.get(key)
-                if item:
+                if item and versions.get(key, item['changed_at']) == item['changed_at']:
                     self.write(self._path(key), {**item, **marks})
+
+    def wake(self):
+        """Have the service look again: a mark alone does not tell it."""
+        with self.locked():
+            self._bump()
 
     # the service, as a sender sees it
 
     def service_alive(self) -> bool:
-        """True while a service holds its lock."""
+        """True while a service holds its lock. Asked with a shared one: two that ask do not take each other for it."""
         try:
             with open(os.path.join(self.root, 'service.lock'), 'a') as fh:
-                fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                fcntl.flock(fh, fcntl.LOCK_SH | fcntl.LOCK_NB)
                 return False
         except BlockingIOError:
             return True

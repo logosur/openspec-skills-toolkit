@@ -43,6 +43,8 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_notice_center.py::Checks::test_no_clear_answer_keeps_it
   - scripts/toolkit/tests/pieces/test_notice_center.py::Screen::test_one_resolved_leaves_without_a_banner_and_the_last_takes_the_notice_away
   - scripts/toolkit/tests/pieces/test_notice_policy.py::Timing::test_old_news_is_not_shown_and_queued_news_is_withdrawn
+  - scripts/toolkit/tests/pieces/test_notice_break.py::Opening::test_solved_while_it_prepares_and_nobody_told_the_center
+  - scripts/toolkit/tests/pieces/test_notice_break.py::Elsewhere::test_an_old_check_does_not_end_a_newer_post
 - id: NC-ABSENT
   statement: With nobody at the computer nothing comes out, and on the return only what still holds does, once.
   since: d687c079 2027-01-01
@@ -104,6 +106,11 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_notice_cli.py::Direct::test_what_cannot_be_stored_is_sent
   - scripts/toolkit/tests/pieces/test_notice_client.py::WithTheModule::test_a_broken_center_never_swallows_a_notice
   - scripts/toolkit/tests/pieces/test_notice_client.py::WithoutTheModule::test_an_ordinary_notice
+  - scripts/toolkit/tests/pieces/test_notice_break.py::Ends::test_nine_checks_that_time_out
+  - scripts/toolkit/tests/pieces/test_notice_break.py::Ends::test_clock_back_an_hour
+  - scripts/toolkit/tests/pieces/test_notice_break.py::Elsewhere::test_held_while_on_screen_comes_back
+  - scripts/toolkit/tests/pieces/test_notice_break.py::Killed::test_killed_after_showing_and_before_noting_it
+  - scripts/toolkit/tests/pieces/test_notice_break.py::Slow::test_a_sender_never_waits_long
 - id: NC-QUIET
   statement: With nothing to do the service neither wakes nor writes.
   since: d687c079 2027-01-01

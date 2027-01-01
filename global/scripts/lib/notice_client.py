@@ -11,7 +11,7 @@ decides if and when it comes out; without that module it is an ordinary notice, 
 
 `$NOTICE_BIN` names another program in place of `scripts/notice` (tests).
 
-Nothing here raises or takes more than LIMIT_S. `post` is True only when the matter was stored or delivered, so that
+Nothing here raises, and a notice takes LIMIT_S at most, whatever fails. `post` is True only when the matter was stored or delivered, so that
 "already said" can be written down honestly.
 """
 from __future__ import annotations
@@ -19,17 +19,18 @@ from __future__ import annotations
 import json
 import os
 import shlex
-import shutil
 import subprocess
+import time
 
-LIMIT_S = 15
+LIMIT_S = 5
+STAND_IN = 'notify-send-gate'
 NOTICE = os.environ.get('NOTICE_BIN') or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'notice')
 
 
-def _run(argv) -> bool:
+def _run(argv, limit=None) -> bool:
     env = {'DBUS_SESSION_BUS_ADDRESS': f'unix:path=/run/user/{os.getuid()}/bus', **os.environ}     # a timer may not have it
     try:
-        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=LIMIT_S, env=env).returncode == 0
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=limit or LIMIT_S, env=env).returncode == 0
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
 
@@ -49,6 +50,7 @@ def post(key, title, text, *, needs='', severity='normal', state='', ttl=None, u
         except ValueError:
             return False
         return bool(argv) and _run([*argv, title, text])
+    started = time.monotonic()
     plain = (title, text, app, needs and severity == 'high', action)
     if not os.access(NOTICE, os.X_OK):
         return _plain(*plain)
@@ -61,7 +63,9 @@ def post(key, title, text, *, needs='', severity='normal', state='', ttl=None, u
     argv += [f'--option={json.dumps(o, ensure_ascii=False)}' for o in options]
     argv += [f'--action={json.dumps(action, ensure_ascii=False)}'] if action else []
     argv += [f'--check={json.dumps(check, ensure_ascii=False)}'] if check else []
-    return _run([*argv, '--', key, title, text]) or _plain(*plain)     # a broken center never swallows a notice
+    if _run([*argv, '--', key, title, text], LIMIT_S * 0.8):
+        return True
+    return _plain(*plain, limit=max(started + LIMIT_S - time.monotonic(), LIMIT_S * 0.1))   # a broken center never swallows a notice
 
 
 def grouped(instead='') -> bool:
@@ -80,7 +84,7 @@ def explanation(folder) -> bool:
 
 def available() -> bool:
     """Whether a notice can reach the screen of this machine at all."""
-    return os.access(NOTICE, os.X_OK) or bool(shutil.which('notify-send'))
+    return os.access(NOTICE, os.X_OK) or bool(_notify_send())
 
 
 def resolve(*keys) -> bool:
@@ -88,10 +92,16 @@ def resolve(*keys) -> bool:
     return bool(keys) and (not os.access(NOTICE, os.X_OK) or _run([NOTICE, 'resolve', '--', *keys]))
 
 
-def _plain(title, text, app, urgent, action) -> bool:
-    sender = shutil.which('notify-send')
+def _notify_send():
+    """The first `notify-send` in PATH that is not the stand-in of the notice center, which would only ask it again."""
+    places = (os.path.join(folder, 'notify-send') for folder in os.environ.get('PATH', os.defpath).split(os.pathsep) if folder)
+    return next((p for p in places if os.access(p, os.X_OK) and os.path.basename(os.path.realpath(p)) != STAND_IN), None)
+
+
+def _plain(title, text, app, urgent, action, limit=None) -> bool:
+    sender = _notify_send()
     if not sender:
         return False
     if action:
         text = f"{text}\n{action['label']}: {_command(action['argv'])}"
-    return _run([sender, '-a', app or 'Claude', '-u', 'critical' if urgent else 'normal', '--', title, text])
+    return _run([sender, '-a', app or 'Claude', '-u', 'critical' if urgent else 'normal', '--', title, text], limit)

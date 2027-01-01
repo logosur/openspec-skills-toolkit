@@ -25,7 +25,15 @@ command -v sqlite3 >/dev/null 2>&1 || missing_packages+=(sqlite3)
 command -v zstd >/dev/null 2>&1 || missing_packages+=(zstd)
 command -v bwrap >/dev/null 2>&1 || missing_packages+=(bubblewrap)
 command -v dbus-daemon >/dev/null 2>&1 || missing_packages+=(dbus)
-/usr/bin/python3 -c 'import gi; gi.require_version("Gio", "2.0")' >/dev/null 2>&1 || missing_packages+=(python3-gi)
+# The one of the distribution has to see it: `python3`, even in /usr/bin, may be a newer one that python3-gi is not built for.
+sees_gi() {
+  local python
+  for python in /usr/bin/python3*; do
+    "$python" -c 'import gi; gi.require_version("Gio", "2.0")' >/dev/null 2>&1 && return 0
+  done
+  return 1
+}
+sees_gi || missing_packages+=(python3-gi)
 
 if [ "${#missing_packages[@]}" -gt 0 ]; then
   if [ "$(id -u)" -eq 0 ]; then
@@ -40,6 +48,7 @@ if [ "${#missing_packages[@]}" -gt 0 ]; then
   "${privileged[@]}" apt-get install -y -qq --no-install-recommends "${missing_packages[@]}" ||
     fail "apt-get could not install ${missing_packages[*]}"
 fi
+sees_gi || fail "no Python of /usr/bin can import gi, which the tests of the notice center need"
 
 if ! python3 -c 'import yaml' >/dev/null 2>&1; then
   python3 -m pip install --quiet pyyaml 2>/dev/null ||

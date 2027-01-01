@@ -1199,7 +1199,7 @@ class CommandsTest(RoutinesTestCase):
         self.assertEqual(found['other']['profiles'], [])
 
     def test_notify_logs_and_sends_a_desktop_notification(self):
-        with mock.patch.object(R.shutil, 'which', return_value='/usr/bin/notify-send'), \
+        with mock.patch.object(R.notice_client, '_notify_send', return_value='/usr/bin/notify-send'), \
                 mock.patch.object(R.notice_client, 'NOTICE', '/nonexistent'):
             self.assertTrue(REAL_NOTIFY('Title', 'Text one line'))
         sent = [c for c in self.fake_calls if c and c[0] == '/usr/bin/notify-send']
@@ -1208,7 +1208,7 @@ class CommandsTest(RoutinesTestCase):
             self.assertTrue(fh.read().rstrip().endswith('\tTitle\tText one line'))
 
     def test_notify_without_notify_send_only_logs(self):
-        with mock.patch.object(R.shutil, 'which', return_value=None), mock.patch.object(R.notice_client, 'NOTICE', '/nonexistent'):
+        with mock.patch.object(R.notice_client, '_notify_send', return_value=None), mock.patch.object(R.notice_client, 'NOTICE', '/nonexistent'):
             self.assertFalse(REAL_NOTIFY('Title', 'Text'))
         self.assertEqual(self.fake_calls, [])
         self.assertTrue(os.path.exists(R.NOTIFY_LOG))
@@ -1240,7 +1240,7 @@ class CommandsTest(RoutinesTestCase):
         inner = R.subprocess.run.side_effect
         def spy(cmd, *a, **k):
             self.fake_calls.append(cmd)
-            if cmd and cmd[0] == 'notify-send':
+            if cmd and os.path.basename(cmd[0]) == 'notify-send':
                 return subprocess.CompletedProcess(cmd, 0, '', '')
             return inner(cmd, *a, **k)
         patcher = mock.patch.object(R.subprocess, 'run', side_effect=spy)

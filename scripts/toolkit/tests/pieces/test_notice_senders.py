@@ -19,6 +19,7 @@ from scripts.toolkit.tests.pieces import test_supervisor_memory_gate as memory_t
 
 GLOBAL = os.path.join(REPO_ROOT, 'global')
 sys.path.insert(0, os.path.join(GLOBAL, 'scripts', 'lib'))
+from notices import store as notice_store  # noqa: E402
 from supervisor import memory_gate  # noqa: E402
 NOTICE = os.path.join(GLOBAL, 'scripts', 'notice')
 
@@ -78,6 +79,19 @@ class Supervision(Store, memory_tests.MemoryGateTest):
             json.dump(owner, fh)
         return owner
 
+    def live_transcript(self):
+        """The supervisor's process is alive, and this is the file where the app writes its conversation."""
+        folder = self.env['SUPERVISOR_SESSIONS_DIR']
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'sup.json'), 'w') as fh:
+            json.dump({'sessionId': 'cli-sup', 'hostSessionId': 'local_sup', 'cwd': self.repo_dir, 'pid': os.getpid()}, fh)
+        path = os.path.join(self.env['SUPERVISOR_PROJECTS_DIR'], 'demo', 'cli-sup.jsonl')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'w') as fh:
+            fh.write(json.dumps({'type': 'assistant', 'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime()),
+                                 'message': {'role': 'assistant', 'content': [{'type': 'text', 'text': 'Done.'}]}}) + '\n')
+        return path
+
     def watchdog(self, *extra):
         r = self.run_cli('watchdog', '--notify', *extra)
         self.assertEqual(r.returncode, 0, r.stderr)
@@ -129,6 +143,15 @@ class Supervision(Store, memory_tests.MemoryGateTest):
         item = self.matters()[self.stopped]
         self.assertEqual((item['needs'], item['state']), ('', 'no-watcher'))
         self.assertEqual(self.lock()['alert_kind'], 'STALE')
+        # the app goes on writing the end of that turn, and the next pass of the watchdog finds the lock with a recent beat
+        transcript = self.live_transcript()
+        self.assertTrue(self.still(), 'nothing has moved since')
+        self.watchdog()
+        self.assertIn(self.stopped, self.matters())
+        os.utime(transcript, (time.time() + 300,) * 2)
+        self.assertFalse(self.still(), 'it works again')
+        self.watchdog()
+        self.assertNotIn(self.stopped, self.matters())
 
 
 class Resumes(Store, batch_tests.BatchHarness):
@@ -160,11 +183,35 @@ class Resumes(Store, batch_tests.BatchHarness):
         self.assertIn(target, item['detail'])
         self.assertEqual([bool(o.get('argv')) for o in item['options']], [False, True],
                          'his yes is given in words in the session; only the no is a command')
-        self.assertEqual(item['options'][1]['argv'][1:], ['answer', mine, '--deny', 'all'])
+        self.assertEqual(item['options'][1]['argv'][1:], ['answer', mine, '--deny', target])
+        self.assertEqual(item['check'][1:], ['still', mine])
         with mock.patch.object(batch_tests.batches, '_may_approve', side_effect=lambda batch_id, batch, *a: batch):
             batch_tests.batches.answer(mine, deny=[target], now=batch_tests.NOW)
         self.assertNotIn(f'resume:{mine}', self.resumes())
         self.assertEqual(len(self.resumes()), 1, 'the other project still waits')
+
+    def test_what_he_already_answered_leaves_the_notice_and_a_new_session_brings_it_back(self):
+        batches = batch_tests.batches
+        first, second = self.waiting('proj-a', 'cli-a1'), self.waiting('proj-a', 'cli-a2')
+        self.sync()
+        (key, item), = self.resumes().items()
+        bid = key.split(':', 1)[1]
+        notice_store.Store(os.environ['NOTICES_HOME']).mark([key], shown_at=1.0, seen_at=1.0)
+        self.assertEqual(item['options'][1]['argv'][4:], sorted([first, second]))
+        with mock.patch.object(batches, '_may_approve', side_effect=lambda batch_id, batch, *a: batch):
+            batches.answer(bid, deny=[first], now=batch_tests.NOW)
+        self.sync()
+        item = self.resumes()[key]
+        self.assertEqual(item['options'][1]['argv'][4:], [second], 'the one he refused is not asked about again')
+        self.assertNotIn(first, item['detail'])
+        self.assertTrue(item['seen_at'], 'one less is nothing new')
+        self.assertTrue(batches.still(bid))
+        third = self.waiting('proj-a', 'cli-a3')
+        self.sync()
+        item = self.resumes()[key]
+        self.assertEqual((item['seen_at'], item['options'][1]['argv'][4:]), (None, sorted([second, third])))
+        batches.ledger.forget_pending([second, third])
+        self.assertFalse(batches.still(bid))
 
     def test_one_notice_for_several_projects_only_where_nothing_groups_them(self):
         log = self.notifier()

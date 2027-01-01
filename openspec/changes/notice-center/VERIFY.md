@@ -1,27 +1,66 @@
 # VERIFY — notice-center
 
-State: `pending` until the proof exists. Nothing has been implemented.
+State: `proved` by an automatic test that ran green on the machine; `cloud` and `desktop` wait for the run on the final tip and for the
+installed service.
 
 | Requirement | Request | Proof | State |
 |---|---|---|---|
-| One notice per slot on screen | R1, R3 | tests 2.3, 3.3; screenshot 7.2 | pending |
-| Nothing obsolete is shown | R2 | tests 2.4, 3.3; 7.2 | pending |
-| Absence holds notices | R6 | tests 2.4, 3.3; 7.2 | pending |
-| Repetitions are one matter | R1, R3 | test 2.2; replay 7.3 | pending |
-| Closing means seen | R1 | tests 3.3; 1.2, 7.2 | pending |
-| A decision says where its answer goes | R5 | tests 2.5, 3.3, 5.3 | pending |
-| Only what needs a decision insists | R5 | tests 2.3, 2.4; 7.2 | pending |
-| Pressing opens an explanation to decide on | R4 | tests 4.2, 4.3; 1.1, 7.2 | pending |
-| The temporary session has an owner and an end | R4, K5 | test 4.4; 7.2 | pending |
-| The explanation handles text as data | R4, K4 | tests 3.1, 4.1, 4.2, 4.4 | pending |
-| No notice is lost and none needs the service | K1 | tests 3.2, 3.5, 5.1 | pending |
-| Event driven | R7 | test 3.3; processor time measured in 7.2 | pending |
-| Inhibition, silence and order | R5 | test 2.5 | pending |
-| Every sender goes through it | R8 | tests 5.2 to 5.6, 5.8 | pending |
-| Outside scripts can be covered | R8 | test 5.7; 7.1 | pending |
-| The state can be inspected | R5 | tests 3.1, 3.5, 3.6 | pending |
+| One notice per slot on screen | R1, R3 | tests 2.3, 3.3; screenshot 7.2 | proved · desktop |
+| Nothing obsolete is shown | R2 | tests 2.4, 3.3; 7.2 | proved · desktop |
+| Absence holds notices | R6 | tests 2.4, 3.3; 7.2 | proved · desktop |
+| Repetitions are one matter | R1, R3 | test 2.2; replay 7.3 | proved |
+| Closing means seen | R1 | tests 3.3; 1.2, 7.2 | proved · desktop |
+| A decision says where its answer goes | R5 | tests 2.5, 3.3, 5.3 | proved |
+| Only what needs a decision insists | R5 | tests 2.3, 2.4; 7.2 | proved · desktop |
+| Pressing opens an explanation to decide on | R4 | tests 4.2, 4.3; 1.1, 7.2 | proved (app: below) · desktop |
+| The temporary session has an owner and an end | R4, K5 | test 4.4; 7.2 | proved |
+| The explanation handles text as data | R4, K4 | tests 3.1, 4.1, 4.2, 4.4 | proved |
+| No notice is lost and none needs the service | K1 | tests 3.2, 3.5, 5.1 | proved |
+| Event driven | R7 | test 3.3; processor time measured in 7.2 | proved · desktop |
+| Inhibition, silence and order | R5 | test 2.5 | proved |
+| Every sender goes through it | R8 | tests 5.2 to 5.6, 5.8 | proved |
+| Outside scripts can be covered | R8 | test 5.7; 7.1 | proved · desktop |
+| The state can be inspected | R5 | tests 3.1, 3.5, 3.6 | proved |
 | Reload of the supervision skill in active projects | added by the developer | 7.5 | pending |
+
+## Evidence
+
+### 1.1 The app opens what a press prepares (2027-01-01, real app, nobody at the computer)
+
+- `claude --resume <id> --desktop`, from a terminal of its own (`script`), opened in the app a session made with `claude -p`: exit 0
+  and "Imported CLI session … as Desktop session local_…". The explanation already written was on screen, with its two options, the model
+  Sonnet and the permission mode "Don't ask".
+- `claude://code/new?q=…&folder=…` opened a new session with the text written and not sent, under a note of the app asking for caution
+  with a prompt that comes from outside. Its model and mode were the ones of the app.
+- The first time, the app asked whether the folder is trusted; the second, it did not. Only the developer answers that.
+- So D7 and D8 stay as written. The app did not archive the session by itself: the scheduled task does it (D8).
+
+### 1.2 What GNOME 46 does (2027-01-01, a GNOME Shell of its own: headless, private bus, home and runtime folder)
+
+Real pointer events on the real shell, so nothing appeared on the developer's desktop. `explain` ran against a stand-in for `claude`.
+
+| Case | Result |
+|---|---|
+| The cross of the banner | reason 2; the matter stays open, is seen and does not come back |
+| Each notice destroyed with the reason a dismissal gives (the "Clear all" button itself was not pressed) | reason 2; every matter seen, tray empty |
+| Six matters, one of them repeated | one notice, "6 asuntos", four lines and "y 2 más"; the five that joined did it without a banner |
+| Two of six resolved | the same notice, four lines, no banner (`low`) |
+| A `high` matter | critical banner that stays; when another matter is resolved it is redrawn in place, still critical |
+| Nobody there | nothing shown; a matter resolved meanwhile never came out |
+| Back | one notice, with what is still open and how many were already seen |
+| A press on the banner | the action arrives and `claude` is launched once; its stand-in left no session, and the notice says it could not be opened and offers to retry |
+| The service stopped and started with a notice on screen | one notice after the start, rewritten without a banner |
+| All resolved | tray empty |
+| Information | its banner, and nine seconds later nothing in the tray |
+| Ten minutes, one matter repeated every minute, somebody there | 0.02 s of processor after 0.10 s to start; one matter, "x10" |
+
+Not proved here: a press that ends in the explanation open in the app. Its second half is 1.1; the whole is part of 7.2.
+
+### 7.3 The real log, replayed
+
+2,621 notices in ten weeks are 206 matters and would have come out 1,064 times at most. That is the ceiling: a log does not say when a
+matter was over nor when nobody was there, so nothing is taken off for either.
 
 ## Verdict
 
-**READY TO APPLY**. Every proof is still pending.
+**IMPLEMENTED**. What is left: 1.2, the cloud run on the final tip (6.4) and the installed service (7.1, 7.2, 7.4, 7.5).

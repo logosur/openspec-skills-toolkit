@@ -49,6 +49,18 @@ Independent reviewer, read-only, who did not write the change; the author confir
 | G-30 | high | Nothing recorded that a session was archived | former D8 | HYDRATED | D8, `notice sessions --archived` |
 | G-31 | low | Texts that contradicted each other: options of `routines notify`, default life, rewriting while absent, idle service taken for stuck, row of `no-watcher` | former D2, D5, D12, spec | HYDRATED | the same places |
 | G-32 | high | `claude --resume --desktop` refuses a redirected output | tried on the real app (1.1) | HYDRATED | D7; 4.2 |
+| G-33 | high | A press, a check or an end of an earlier situation closed the newer one | `store.end`, `store.mark` by key | HYDRATED | D6, versions; `Elsewhere` in `test_notice_break.py` |
+| G-34 | high | A choice could be applied to a batch that had changed after it was explained | `notice choose KEY N` | HYDRATED | D8, `VERSION`; "Choosing too late"; the refusal names its sessions (D12) |
+| G-35 | high | An unseen decision withdrawn without an answer never came back | `policy.py` | HYDRATED | D5; `test_held_while_on_screen_comes_back` |
+| G-36 | high | With slow checks the round started again and nothing was shown | `center.py` | HYDRATED | D5, one round; `test_nine_checks_that_time_out` |
+| G-37 | high | With the clock moved back nothing was shown until it caught up | `policy.py` | HYDRATED | «Edge cases»; `test_clock_back_*` |
+| G-38 | high | With the disk full each start left one more notice and repeated for ever | `center._save`, `desktop.py` | HYDRATED | D9; `DiskFull` |
+| G-39 | high | Two senders at once took each other for a service, and one could stop the start of the real one | `store.service_alive` | HYDRATED | D9, shared lock and retries; `Together` |
+| G-40 | high | After a restart of the desktop while the developer was away, presence was not heard again | `desktop.py` | HYDRATED | `Restarted` |
+| G-41 | high | The explanation opened although the matter was solved while it was prepared | `explain.open` | HYDRATED | D7.2; `Opening` |
+| G-42 | high | The draft carried the texts of the senders as if they were instructions | `explain.draft` | HYDRATED | D7.6; `test_notice_explain.py` |
+| G-43 | high | A supervision that had just stopped without a watcher resolved its own notice | `watchdog.py` | HYDRATED | D12, 60 s; `test_notice_senders.py` |
+| G-44 | low | A sender could wait several limits in a row, and a broken center was asked twice through the stand-in | `notice_client.py` | HYDRATED | D10; `Slow`, `StandIn` |
 
 ## Confirmation
 
@@ -56,12 +68,15 @@ The reviewer read the rewritten artefacts again: 19 of the first 23 closed, 4 st
 G-26 to G-31 and in the rows they belong to (G-04, G-06, G-10, G-11). Two findings rest on the semantics of systemd and are
 proved in 6.2 and 7.2, not in the text.
 
+A second reviewer, who had not written it, tried to break the finished code and found twelve more (G-33 to G-44). Each has its
+correction and a test that fails without it; those tests stay in the suite.
+
 ## Pending count
 
 | Count | N |
 |---|---|
 | Pending (FACT / PENDING) | 0 |
-| HYDRATED | 32 |
+| HYDRATED | 44 |
 | Non-blocking | 0 |
 
 Gaps pending (mejora + apply): 0

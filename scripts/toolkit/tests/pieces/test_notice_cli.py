@@ -194,6 +194,16 @@ class Choose(Base):
         self.notice('choose', 'never', '1', code=3)
         self.assertEqual(self.read('ran'), '')
 
+    def test_one_that_changed_after_it_was_explained_runs_nothing_and_says_what_it_is_now(self):
+        explained = f"{self.listed()['d']['changed_at']:.3f}"
+        self.notice('post', 'd', 'T', 'Much worse', '--state', 'worse', '--needs', 'resume:b1', '--option',
+                    json.dumps({'label': 'Go on', 'argv': [self.tool, 'answer', 'b2']}))
+        out = self.notice('choose', 'd', '1', explained, code=3).stdout
+        self.assertIn('Much worse', out)
+        self.assertEqual(self.read('ran'), '')
+        self.notice('choose', 'd', '1', json.loads(out[out.index('{'):])['version'])
+        self.assertEqual(self.read('ran'), 'answer b2\n')
+
     def test_a_command_taken_off_the_list_later_is_not_run(self):
         with open(os.path.join(self.tmp, 'config', 'notices.json'), 'w') as fh:
             json.dump({'commands': []}, fh)
@@ -260,6 +270,34 @@ class Inspect(Base):
 
     def test_open_with_nothing_waiting(self):
         self.assertIn('Already solved', self.notice('open').stdout)
+
+    def test_open_ends_what_is_over_and_says_so(self):
+        self.notice('post', 'k', 'T', 'x', '--needs', 'hand:x', '--check', json.dumps([self.tool, 'still']))
+        self.program('tool', 'exit 1')
+        self.assertIn('Already solved', self.notice('open').stdout)
+        self.assertEqual(self.listed(), {})
+
+    def test_what_he_opened_by_command_leaves_the_screen(self):
+        self.program('claude', 'exit 1')
+        self.program('systemd-run', 'while [ "$1" != -- ]; do shift; done; shift; exec "$@"')
+        self.program('xdg-open', f'printf "%s" "$1" > {self.tmp}/opened')
+        self.env['PATH'] = f'{self.tmp}:/usr/bin:/bin'
+        self.notice('post', 'k', 'T', 'x', '--needs', 'hand:x')
+        def revision():
+            with open(os.path.join(self.state, 'rev.json')) as fh:
+                return json.load(fh)['rev']
+        before = revision()
+        self.notice('open')
+        self.assertIn('claude://code/new', self.read('opened'))
+        self.assertTrue(self.listed()['k']['seen_at'])
+        self.assertGreater(revision(), before, 'the service looks again')
+
+    def test_the_list_says_why_nothing_comes_out_while_he_is_away(self):
+        self.notice('post', 'k', 'T', 'x', '--needs', 'hand:x')
+        self.service()
+        with open(os.path.join(self.state, 'service.json'), 'w') as out:
+            json.dump({'processed_rev': 1, 'present': False}, out)
+        self.assertEqual(self.listed()['k']['why'], 'waiting for the return')
 
 
 class Serve(Base):

@@ -68,6 +68,7 @@ def stale_text(reason, title, hh, detail, pushed=False):
 
 
 HAND_AFTER_S = 3600     # a stop that the automatic wake-ups did not end in this time needs a person
+TURN_TAIL_S = 60        # the app still writes in the transcript for a moment after the hook that ends a turn
 
 
 def stopped_key(key):
@@ -102,7 +103,7 @@ def still(what):
     if not alerted or (util.parse_ts(owner.get('heartbeat')) or 0) > alerted:
         return False
     main = transcripts.session_files(rec.get('sessionId'), rec.get('cwd'))[0] if rec else None
-    return not main or util.file_mtime(main) <= alerted or (stale_reason(rec, time.time(), -1) or ('',))[0] in ('api', 'limit')
+    return not main or util.file_mtime(main) <= alerted + TURN_TAIL_S or (stale_reason(rec, time.time(), -1) or ('',))[0] in ('api', 'limit')
 
 
 def live_records():
@@ -304,6 +305,8 @@ def cmd_watchdog(args, pushed=frozenset()):
         if delivered:
             mark_alerted(key, owner, alerted_at=util.now_iso(), alert_kind=kind, alert_reason=reason or None,
                          alert_needs=bool(tried))
+        elif kind is None and owner.get('alert_reason') == 'idle' and still(f'stopped:{key}'):
+            pass    # its last beat is recent, but it ended the turn without a watcher and nothing has moved since
         elif kind is None and ('alerted_at' in owner or 'alert_kind' in owner):
             providers.notice_over(stopped_key(key))
             mark_alerted(key, owner, alerted_at=None, alert_kind=None, alert_reason=None, alert_needs=None)

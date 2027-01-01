@@ -102,6 +102,8 @@ class Host:
             if idle >= limit:
                 self._gone_idle()
                 self.center.absent_since = self.center.clock() - idle / 1000
+            elif not self.center.present:       # the compositor started again meanwhile, and its watches went with it
+                self.center.on_presence(True)
         except GLib.Error:
             self.idle_watch = 0
             if not self.center.present:
@@ -131,6 +133,9 @@ class Host:
         self._subscribe(NAME, PATH, 'ActionInvoked', lambda i, action: self.step(self.center.on_action, i, action))
         self._subscribe(IDLE_NAME, IDLE_PATH, 'WatchFired', self._watch_fired)
         self.step(self.center.start)
+        if self.failure:            # the loop does not run yet, so nothing has stopped: end here, and start clean next time
+            self.store.forget('service.json')
+            raise self.failure
         Gio.bus_watch_name_on_connection(self.bus, NAME, Gio.BusNameWatcherFlags.NONE, lambda *_: self.step(self.center.on_owner, True),
                                          lambda *_: self.step(self.center.on_owner, False))
         Gio.bus_watch_name_on_connection(self.bus, IDLE_NAME, Gio.BusNameWatcherFlags.NONE, lambda *_: self.step(self._watch_presence), None)

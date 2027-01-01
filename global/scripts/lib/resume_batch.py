@@ -162,17 +162,25 @@ def notice_key(batch_id):
     return f'resume:{batch_id}'
 
 
-def _notice_fields(item_id, project, targets, view, cwd):
-    """What the explanation of a batch needs: its sessions with their cost, and what he can choose."""
+def still(batch_id):
+    """Whether the sessions of this batch still wait for his answer."""
+    batch = find_batch(current_id(batch_id)) or {}
+    return batch.get('status') == 'open' and bool(set(batch.get('targets') or []) & set(ledger.pending()))
+
+
+def _notice_fields(item_id, project, targets, view, cwd, growths):
+    """What the explanation of a batch needs: its sessions with their cost, and what he can choose. Its state changes only when
+    a session joins (`growths`): one that leaves rewrites the notice and does not bring it back."""
     approve = f"~/.claude/scripts/resume-approval approve --target {' '.join(targets)} --order '<his words>'"
-    return {'needs': notice_key(item_id), 'project': cwd or '', 'detail': '\n'.join([
+    return {'needs': notice_key(item_id), 'state': str(growths), 'project': cwd or '',
+            'check': ['~/.claude/scripts/resume-approval', 'still', item_id], 'detail': '\n'.join([
                 f'Stopped sessions of {project} that wait for his yes, because waking each one reads its whole conversation '
                 'again and spends usage of the plan:', *(f"{_row_line(r)} · {r['session']}" for r in view['rows']),
                 f'If he says yes here, in his own words, run this with the ids he accepted: {approve}',
                 'The same question is in the questions session of the project; answering in one place is enough.']),
             'options': [{'label': 'Reanudarlas', 'effect': f"{_sessions(len(targets))} de {project} seguirían donde se pararon."},
                         {'label': 'No reanudarlas', 'effect': 'Se quedan paradas y no se vuelve a preguntar por ellas.',
-                         'argv': ['~/.claude/scripts/resume-approval', 'answer', item_id, '--deny', 'all']}]}
+                         'argv': ['~/.claude/scripts/resume-approval', 'answer', item_id, '--deny', *targets]}]}
 
 
 # ---------------------------------------------------------------- figures
@@ -444,7 +452,9 @@ def sync(now=None, cfg=None):
         _merge(batches, mine, item_id, now)
         batch.update(targets=targets, updated=now)
         why = blocked(batch)
-        if grown or why and not batch.get('blocked_told'):
+        batch['growths'] = batch.get('growths', 0) + bool(grown)
+        fewer = batch.get('notice_targets') not in (None, targets) and notice_client.grouped('SUPERVISOR_NOTIFY')
+        if grown or fewer or why and not batch.get('blocked_told'):
             notices.append((project, item_id, view, bool(batch.get('questions_sessions')), why, targets, cwd))
         if not why:
             batch.pop('blocked_told', None)
@@ -473,8 +483,8 @@ def sync(now=None, cfg=None):
         if long:
             text += f" La pregunta aún no te ha llegado en {', '.join(long)}: {LONG_WHY}."
         if notify(NOTIFY_TITLE, text, 'resume:several', until_resolved=True):
-            for _, item_id, _, _, why, *_ in notices:
-                _stamp_notified(item_id, now, blocked=bool(why))
+            for _, item_id, _, _, why, targets, _ in notices:
+                _stamp_notified(item_id, now, targets, blocked=bool(why))
         notices = []
     for project, item_id, view, has_session, why, targets, cwd in notices:
         if cfg.get('notify', True):
@@ -484,16 +494,16 @@ def sync(now=None, cfg=None):
             percent = f", ≈ {cost.fmt_pct(view['pct'])} del límite" if view['pct'] is not None else ''
             amount = ('relevo con resumen' if view.get('fresh') else _total_words(view['total']) + percent)
             if notify(NOTIFY_TITLE + f': {project}', f"{_sessions(len(view['rows']))}, {amount}. {where}.", notice_key(item_id),
-                      **_notice_fields(item_id, project, targets, view, cwd)):
-                _stamp_notified(item_id, now, blocked=bool(why))
+                      **_notice_fields(item_id, project, targets, view, cwd, batches[item_id]['growths'])):
+                _stamp_notified(item_id, now, targets, blocked=bool(why))
     return {'enabled': True, 'batches': report}
 
 
-def _stamp_notified(item_id, now, blocked=False):
+def _stamp_notified(item_id, now, targets, blocked=False):
     with ledger._lock():
         stored = _batches()
         if isinstance(stored.get(item_id), dict):
-            stored[item_id].update({'notified_at': now}, **({'blocked_told': now} if blocked else {}))
+            stored[item_id].update({'notified_at': now, 'notice_targets': targets}, **({'blocked_told': now} if blocked else {}))
             ledger._write_json('batches.json', stored)
 
 

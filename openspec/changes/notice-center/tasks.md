@@ -7,7 +7,7 @@ state, a fake desktop and a fake clock; none reaches the real desktop, app or mo
 ## 1. What everything depends on
 
 - [x] 1.1 [machine] A session made with `claude -p` without customisations opens in the app with `claude --resume <id> --desktop`, and a draft with `claude://code/new`. Once, with the developer inactive. Record both in `VERIFY.md`; if the first fails, D7 keeps only the draft, and D8 loses the recorded session. Its permission mode and whether it can archive itself, also recorded. (R4, K3)
-- [ ] 1.2 [machine] Reasons given by GNOME on a single close and on "Clear all", and the three operations of D4 (close and send low, redraw a critical one, close and send critical). Record in `VERIFY.md`. (D4, D6, D7)
+- [x] 1.2 [machine] Reasons given by GNOME on a single close and on "Clear all", and the three operations of D4 (close and send low, redraw a critical one, close and send critical). Record in `VERIFY.md`. (D4, D6, D7)
 
 ## 2. Matters and policy
 
@@ -55,6 +55,6 @@ state, a fake desktop and a fake clock; none reaches the real desktop, app or mo
 
 - [ ] 7.1 [machine] Merge, install, service enabled, stand-in linked, `notice doctor` exits 0.
 - [ ] 7.2 [machine] On the real desktop: several matters in one notice, one resolved, one closed, absence and return, a press that opens the explanation, a restart of the service with a notice on screen. Processor time in ten quiet minutes under 1 second. Screenshots for the developer.
-- [ ] 7.3 [machine] `notice replay` on the real log: totals in `VERIFY.md`.
+- [x] 7.3 [machine] `notice replay` on the real log: totals in `VERIFY.md`.
 - [ ] 7.4 [machine] Someone other than the author compares R1 to R8 with the literal words in the private notes and with what the machine does.
 - [ ] 7.5 [machine] Ordered by the developer: after 7.4, the supervisors of all active projects reload the supervision skill. Check: each active one has recorded the current version; no paused project was resumed.

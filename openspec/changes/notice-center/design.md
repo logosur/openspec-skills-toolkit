@@ -147,7 +147,10 @@ into a plain close.
   `reappear_after_s` (1,800) or more: three minutes without input are not a reason to insist.
 - Present: a new or changed matter waits `group_wait_s` (30; 5 if `high`) and then joins the notice. It appears if the last
   appearance of its slot was at least `group_interval_s` (300) ago, or if it is `high`; otherwise it joins quietly and the
-  appearance comes when the interval ends, once for all.
+  appearance comes when the interval ends, once for all. An unseen decision that left the screen without an answer (something
+  held it, or it was over and came back) waits for that turn too, and never jumps it.
+- The checks before an appearance are one round: an answer counts until the round ends, however long the others take, and it
+  covers the decisions already seen that the last line counts.
 - While a decision with a check is on screen it is checked again every `recheck_s` (300), only while present.
 
 `inhibit`: lines `WHILE => HOLD HOLD...`, each one a key pattern. While an open matter matches `WHILE`, those that match a
@@ -158,19 +161,23 @@ with until it returns. `mute`: patterns that are listed and never shown.
 
 - Closed by the developer (reason 2) without a press of that notice before it: its matters become `seen`.
 - Expired, closed by the service, or lost with the desktop: not seen.
+- Every mark and every end names the version of the matter it is about. What changed meanwhile, or was posted again, is
+  another situation: a press or a check of the earlier one says nothing about it.
 
 `seen` is never an answer: nothing is written in any queue.
 
 ### D7. Pressing
 
 1. The first press of a notice counts; the rest, and the close that GNOME sends after it, are ignored.
-2. Checks run again. Nothing left: passing notice "Already solved", no model call.
+2. Checks run again. Nothing left: passing notice "Already solved", no model call. The same if the last matter is solved while
+   the explanation is prepared: nothing opens, and the prepared session counts as archived.
 3. "Preparing the explanation…" appears at once in the same slot.
 4. `claude -p` with a fresh `--session-id` and a `--name`, no tools, no customisations, low effort, the configured model,
    limit `explain_timeout_s` (45), in `session_dir`, without the variables of a parent session.
 5. `claude --resume <id> --desktop`, limit 20 s, with a pseudo-terminal: it refuses a redirected output (seen in 1.1).
 6. If 4 or 5 fail: `xdg-open claude://code/new?folder=…&q=…` with the facts and options readable in the draft. If that
-   fails too, the notice comes back with "could not be opened" and the matters stay not seen.
+   fails too, the notice comes back with "could not be opened" and the matters stay not seen. The developer sends the draft,
+   so the texts of the matters go in it inside the same block declared as data.
 7. Opened: matters become `seen` and the slot is withdrawn. They stay open until their sender resolves them.
 
 One preparation at a time. If the same set of matters, with the same states, already has a session that is not finished,
@@ -187,9 +194,9 @@ One section for each matter, in the order of the notice: what happens, why it is
 what each one causes, and what happens if nothing is done. The data goes inside a delimited block declared as data.
 
 The same text has the standing instructions for the conversation that follows. To apply a choice, the session runs
-`notice choose KEY N`, which runs the stored, allowed command of that option, and nothing copied from the data. An option
-without a command is done by the session as any order of the developer. If the matter is no longer open, `choose` says so and
-runs nothing (exit 3). When nothing is left, the session archives itself if it can.
+`notice choose KEY N VERSION`, which runs the stored, allowed command of that option, and nothing copied from the data. An
+option without a command is done by the session as any order of the developer. If the matter is no longer open, or is not the
+version that was explained, `choose` says so, with what it says now, and runs nothing (exit 3). When nothing is left, the session archives itself if it can.
 
 - **Who answers for it:** the service, which records each session it opened (identifier, matters, states, time).
 - **When it ends:** when its matters are resolved, or `session_keep_h` (24) hours after it was opened.
@@ -210,7 +217,8 @@ Python of the system, the one that has `python3-gi`. Exit 78 (`RestartPreventExi
 holds the lock. It does not look at the role of the machine: it only shows what the pieces of that machine post, and the
 ones that a standby machine holds post nothing there.
 
-It holds a lock file while alive: that is how the client knows, without waiting. It writes the last revision it processed; a
+It holds a lock file while alive: that is how the client knows, without waiting. Who asks takes it shared, so two that ask at
+once do not take each other for a service, and the service tries for a second before it gives up. It writes the last revision it processed; a
 matter waiting more than 20 s for an alive service counts as no service.
 
 On start, when the owner of the bus name changes, and when it finds a direct notice of D10 (also after being stuck), it
@@ -219,7 +227,9 @@ sender ends, so an inherited notice would be deaf. After a restart of the servic
 since it was already on the desktop; with a new owner of the bus name the desktop is empty, and it appears. A press whose
 explanation was being prepared counts as not seen.
 
-A desktop that does not answer is tried again every 30 s. An error inside the service ends it, and systemd starts it again.
+A desktop that does not answer is tried again every 30 s. An error inside the service ends it, and systemd starts it again; one
+in its start also discards what it had written, or it would repeat for ever. What is on screen is written at once, so the next
+process can close it. With the disk full it goes on with what it remembers and tries to write again.
 
 `notice doctor` says: service alive, processing, desktop, presence, `claude` and its options, the real `notify-send`, whether
 the stand-in is the first in `PATH`, and sessions past their end. Exit 0, or 1 with what is missing.
@@ -229,6 +239,9 @@ the stand-in is the first in `PATH`, and sessions past their end. Exit 0, or 1 w
 The client uses the real `notify-send` by absolute path, always replacing its own previous notice, and only for decisions;
 an informative one stays in the list. The same key and state is not repeated within `repeat_s`. Pressing it opens nothing,
 because nobody is listening: the text ends with the command that does (`notice open`).
+
+A sender waits 5 s at most, all attempts included, and the way round the center never goes through the stand-in, which would
+ask the center again.
 
 ### D11. The stand-in
 
@@ -245,8 +258,8 @@ goes to the real program too.
 | watchdog, supervision stopped | `supervision:stopped:<lock>`, state = reason | informative until resolved while something will wake it; `hand` when nothing will: its process died and the revival is not held by memory, or it stopped for a reason other than the usage limit, for an hour or more, and no nudge of this pass went out | its next good pass; check `supervisor-lock watchdog --still stopped:<lock>` |
 | watchdog, no questions session | `supervision:no-questions:<lock>` | informative until resolved | its next good pass; check `--still no-questions:<lock>` |
 | watchdog, reports not seen | `supervision:reports`, state = turn | informative until resolved | no report left unseen |
-| turn ended without a watcher | `supervision:stopped:<lock>`, state `no-watcher` | informative until resolved | check `--still stopped:<lock>` |
-| resumes waiting | `resume:<batch>` | `resume:<batch>`, with options | the batch closes or is answered |
+| turn ended without a watcher | `supervision:stopped:<lock>`, state `no-watcher` | informative until resolved | check `--still stopped:<lock>`. Its last beat is recent, and the app still writes for a moment after the turn: neither is a sign of life (60 s) |
+| resumes waiting | `resume:<batch>`, state = times it has grown | `resume:<batch>`, with options; the refusal names the sessions it shows, never "all" | the batch closes or is answered; check `resume-approval still <batch>`. One that leaves rewrites it quietly |
 | resumes of unknown project | `resume:unknown-project` | `hand` | none left |
 | several projects with resumes waiting | `resume:several` | informative; only where nothing groups the notices | it is not posted with this module |
 | approval not readable, or its file damaged | `resume:unreadable`, `resume:damaged` | informative, 1 h and the default | life |
@@ -285,15 +298,15 @@ Module `notices`, depends on `core`, config piece `notices`, contract `notice`. 
 the last start, disable on uninstall, and retire when its module is no longer installed.
 
 `scripts/cloud/setup.sh` installs `python3-gi` and `dbus`; in the cloud, the test of the desktop adapter fails, and is not
-skipped, when they are missing.
+skipped, when they are missing. They run with the Python of the distribution, the only one `python3-gi` is built for.
 
 A test reads the sources of `global/` and fails if a file other than `notices/direct.py`, `notify-send-gate` and the client
 starts `notify-send`.
 
 ## Edge cases
 
-Two senders at the same instant (lock); a damaged matter file (set aside, the rest goes on); clock moved backwards (life
-counted from the earlier of the two); full disk (the client falls to direct delivery); more than 200 open matters (the
+Two senders at the same instant (lock); a damaged matter file (set aside, the rest goes on); clock moved backwards (a
+moment that is now in the future counts as long past, and a life that cannot be measured is over); full disk (the client falls to direct delivery); more than 200 open matters (the
 oldest informative ones go first, a decision is never dropped); a press just as the matter is resolved; the desktop session
 closed and opened again; two services started by mistake (the second one exits 78); markup characters in the text (escaped).
 The notice carries no `desktop-entry` hint: with one, GNOME destroys it when the service stops.

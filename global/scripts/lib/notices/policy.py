@@ -11,7 +11,7 @@ import fnmatch
 from dataclasses import dataclass, field
 
 from notices import settings
-from notices.store import SEVERITIES, is_decision, is_open
+from notices.store import SEVERITIES, is_decision, is_open, past
 
 DECISION, NEWS = 'decision', 'news'
 APPEAR, QUIET, WITHDRAW, CHECK = 'appear', 'quiet', 'withdraw', 'check'
@@ -29,6 +29,7 @@ class Slot:
     critical: bool = False
     appeared_at: float = 0.0
     lost: bool = False      # closed by a restart of the service: put back without a banner
+    versions: dict = field(default_factory=dict)    # key -> `changed_at` of what the notice says
 
 
 @dataclass
@@ -41,6 +42,7 @@ class View:
     cfg: dict
     away_s: float = 0.0                             # how long the absence before `present_since` was
     checked: dict = field(default_factory=dict)     # key -> when its check last answered
+    answered: set = field(default_factory=set)      # keys whose check answered in the round that is under way
     frozen: bool = False                            # an explanation is being prepared: the decision slot is not ours
 
 
@@ -86,19 +88,24 @@ def _ready_at(fresh, view):
     """When the matters that wait have been grouped long enough, the return to the desk included."""
     high = any(i['severity'] == 'high' for i in fresh)
     wait = view.cfg['group_wait_high_s' if high else 'group_wait_s']
-    return max(min(i['changed_at'] for i in fresh) + wait, view.present_since + view.cfg['return_wait_s']), high
+    return max(min(past(i['changed_at'], view.now) for i in fresh) + wait, past(view.present_since, view.now) + view.cfg['return_wait_s']), high
 
 
 def _unchecked(items, view, max_age):
-    return [i['key'] for i in items if i.get('check') and view.now - view.checked.get(i['key'], 0) >= max_age]
+    """The matters to ask about. An answer of the round under way is good however long the others take."""
+    return [i['key'] for i in items if i.get('check') and i['key'] not in view.answered
+            and view.now - past(view.checked.get(i['key'], 0), view.now) >= max_age]
 
 
 def _decisions(view, usable, later):
     slot, cfg = view.slots[DECISION], view.cfg
-    unseen = order([i for i in usable if is_decision(i) and not i['seen_at']])
-    earlier = sum(1 for i in usable if is_decision(i) and i['seen_at'])
+    decisions = [i for i in usable if is_decision(i)]
+    unseen = order([i for i in decisions if not i['seen_at']])
+    earlier = len(decisions) - len(unseen)
     back = view.away_s >= cfg['reappear_after_s']
-    fresh = [i for i in unseen if not i['shown_at'] or back and i['shown_at'] < view.present_since]
+    new = [i for i in unseen if not i['shown_at'] or back and i['shown_at'] < view.present_since]
+    # what left the screen without an answer (it was held, or over and back) comes out again, but never ahead of its turn
+    fresh = new + [i for i in unseen if i not in new and i['key'] not in slot.keys]
     joining = unseen
     if fresh:
         at, high = _ready_at(fresh, view)
@@ -107,9 +114,9 @@ def _decisions(view, usable, later):
             if view.present:
                 later(at)
         else:
-            free = slot.appeared_at + cfg['group_interval_s']
-            if high or view.now >= free:
-                stale = _unchecked(unseen, view, CHECK_FRESH_S)
+            free = past(slot.appeared_at, view.now) + cfg['group_interval_s']
+            if _high(new) or view.now >= free:
+                stale = _unchecked(decisions, view, CHECK_FRESH_S)
                 if stale:
                     return Op(DECISION, CHECK, stale)
                 title, body = content(unseen, cfg, DECISION, earlier)
@@ -126,7 +133,7 @@ def _decisions(view, usable, later):
         stale = _unchecked(joining, view, cfg['recheck_s'])
         if stale:
             return Op(DECISION, CHECK, stale)
-        later(min(view.checked.get(i['key'], 0) for i in joining if i.get('check')) + cfg['recheck_s'])
+        later(min(past(view.checked.get(i['key'], 0), view.now) for i in joining if i.get('check')) + cfg['recheck_s'])
     return None
 
 
@@ -147,7 +154,7 @@ def _news(view, usable, later):
     if not fresh or not view.present:
         return None
     at, high = _ready_at(fresh, view)
-    at = at if high else max(at, slot.appeared_at + cfg['group_interval_s'])
+    at = at if high else max(at, past(slot.appeared_at, view.now) + cfg['group_interval_s'])
     if view.now < at:
         later(at)
         return None
@@ -183,6 +190,6 @@ def why(item, view: View) -> str:
             return 'on screen'
     if item['seen_at']:
         return 'seen'
-    if item['shown_at']:
+    if item['shown_at'] and not is_decision(item):
         return 'shown'
     return 'grouping' if view.present else 'waiting for the return'

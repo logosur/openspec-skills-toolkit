@@ -5,9 +5,10 @@ in a thread and `done(result)` back in the loop. After each call the host looks 
 """
 from __future__ import annotations
 
+import contextlib
+
 from notices import commands, direct, policy, settings
 from notices.policy import APPEAR, CHECK, DECISION, NEWS, QUIET, Slot
-from notices.store import is_open
 
 LOW, NORMAL, CRITICAL = 0, 1, 2
 CLOSED_BY_PERSON = 2
@@ -19,19 +20,24 @@ class DesktopGone(Exception):
     """Nobody is attending the notifications now."""
 
 
+def versions_of(items) -> dict:
+    return {i['key']: i['changed_at'] for i in items}
+
+
 class Center:
     def __init__(self, store, desktop, host, explanations, present=True):
         self.store, self.desktop, self.host, self.explanations = store, desktop, host, explanations
         self.cfg, self.clock = store.cfg, store.clock
         self.present, self.present_since, self.absent_since, self.away_s = present, 0.0, self.clock(), 0.0
         self.slots = {DECISION: Slot(), NEWS: Slot()}
-        self.checked, self.checking = {}, set()
+        self.checked, self.checking, self.answered = {}, set(), set()
+        self.unwritten = {}         # key -> (version, marks) that the disk did not take
         self.connected = True
         self.preparing = None       # keys being explained
         self.message = 0            # the "preparing" notice, or the last passing word of the service itself
         self.last = (0, [])         # the decision notice closed last: its press may arrive after its close
         self.next_at = None
-        self._saved = None
+        self._rev, self._saved = 0, None
 
     # life
 
@@ -51,13 +57,16 @@ class Center:
 
     def tick(self):
         """Bring the screen in line with the store, and say when to look again."""
-        rev = at = None
+        at = None
         for _ in range(8):
             rev, items = self.store.snapshot()
             self._close(direct.take(self.store))
             if not self.connected:
                 break
+            items = self._marked(items)
             ops, at = policy.plan(self._view(items))
+            if not any(op.kind == CHECK for op in ops):
+                self.answered.clear()
             try:
                 moved = [self._do(op, items) for op in ops]
             except DesktopGone:
@@ -68,17 +77,45 @@ class Center:
         self.next_at = at
         open_keys = {i['key'] for i in items}
         self.checked = {k: t for k, t in self.checked.items() if k in open_keys}
-        self._save(rev)
+        self._rev = rev
+        self._save()
 
     def _view(self, items):
         return policy.View(items=items, now=self.clock(), present=self.present, present_since=self.present_since, slots=self.slots,
-                           cfg=self.cfg, away_s=self.away_s, checked=self.checked, frozen=self.preparing is not None)
+                           cfg=self.cfg, away_s=self.away_s, checked=self.checked, answered=self.answered,
+                           frozen=self.preparing is not None)
 
-    def _save(self, rev):
-        state = {'processed_rev': rev, 'message': self.message, 'preparing': self.preparing, 'slots': {n: vars(s) for n, s in self.slots.items() if s.id}}
+    # what stays written. With the disk full the service goes on with what it remembers.
+
+    def _save(self):
+        """What the next process has to close and put back, and what the command shows."""
+        state = {'processed_rev': self._rev, 'present': self.present, 'message': self.message, 'preparing': self.preparing,
+                 'slots': {name: {'id': s.id, 'keys': list(s.keys), 'critical': s.critical, 'appeared_at': s.appeared_at}
+                           for name, s in self.slots.items() if s.id}}
         if state != self._saved:
-            self.store.save('service.json', state)
-            self._saved = {**state, 'slots': {n: dict(s) for n, s in state['slots'].items()}}
+            with contextlib.suppress(OSError):
+                self.store.save('service.json', state)
+                self._saved = state
+
+    def _mark(self, versions, **marks):
+        try:
+            self.store.mark(versions, **marks)
+        except OSError:
+            for key, version in versions.items():
+                self.unwritten[key] = (version, {**self.unwritten.get(key, (0, {}))[1], **marks})
+
+    def _end(self, revs):
+        with contextlib.suppress(OSError):
+            self.store.end(revs)
+
+    def _marked(self, items):
+        """These matters with the marks that could not be written, which are tried again."""
+        for key, (version, marks) in list(self.unwritten.items()):
+            with contextlib.suppress(OSError):
+                self.store.mark({key: version}, **marks)
+                del self.unwritten[key]
+        lost = self.unwritten
+        return [{**i, **lost[i['key']][1]} if i['key'] in lost and lost[i['key']][0] == i['changed_at'] else i for i in items]
 
     # the three operations
 
@@ -95,9 +132,11 @@ class Center:
             ident = self.desktop.notify(op.title, op.body, urgency=urgency, transient=op.slot == NEWS, replaces=slot.id if redraw else 0,
                                         actions=self._actions(op, items))
             appeared = now if op.kind == APPEAR else slot.appeared_at
-            self.slots[op.slot] = Slot(ident, op.keys, op.title, op.body, op.critical, appeared)
+            versions = versions_of([i for i in items if i['key'] in op.keys])
+            self.slots[op.slot] = Slot(ident, op.keys, op.title, op.body, op.critical, appeared, versions=versions)
+            self._save()        # at once: a process that dies now leaves a notice that the next one has to close
             if op.kind == APPEAR:
-                self.store.mark(op.keys, shown_at=now)
+                self._mark(versions, shown_at=now)
         else:
             self._close(slot.id)
             self.slots[op.slot] = Slot(appeared_at=slot.appeared_at)
@@ -128,8 +167,9 @@ class Center:
         key = item['key']
         self.checking.discard(key)
         self.checked[key] = self.clock()
+        self.answered.add(key)
         if answer == commands.OVER:
-            self.store.end([key], rev=item['rev'])
+            self._end({key: item['rev']})
         self.tick()
 
     # what the desktop tells
@@ -149,7 +189,7 @@ class Center:
             return
         self.connected = there
         if there:
-            self.store.mark(self.slots[DECISION].keys, shown_at=None)
+            self._mark(self.slots[DECISION].versions, shown_at=None)
             self.slots = {DECISION: Slot(), NEWS: Slot()}
             self.message = 0
             self.tick()
@@ -162,7 +202,7 @@ class Center:
                 if name == DECISION:
                     self.last = (ident, slot.keys)
                     if reason == CLOSED_BY_PERSON:
-                        self.store.mark(slot.keys, seen_at=self.clock())
+                        self._mark(slot.versions, seen_at=self.clock())
                 self.slots[name] = Slot(appeared_at=slot.appeared_at)
                 self.tick()
                 return
@@ -191,15 +231,14 @@ class Center:
         items = [i for i in self.store.open_items() if i['key'] in keys]
 
         def look():
-            return [i['key'] for i in items if i.get('check') and commands.check(i, self.cfg) == commands.OVER]
+            return {i['key']: i['rev'] for i in items if i.get('check') and commands.check(i, self.cfg) == commands.OVER}
 
-        self.host.submit(look, lambda over: self._looked(items, over))
+        self.host.submit(look, lambda over: self._looked(keys, over))
         self.tick()
 
-    def _looked(self, items, over):
-        self.store.end(over)
-        now = self.clock()
-        left = [i for i in items if i['key'] not in over and (j := self.store.get(i['key'])) and is_open(j, now)]
+    def _looked(self, keys, over):
+        self._end(over)
+        left = [i for i in self.store.open_items() if i['key'] in keys]
         if left:
             self.host.submit(lambda: self.explanations.open(policy.order(left)), lambda opened: self._opened(left, opened))
         else:
@@ -210,10 +249,12 @@ class Center:
     def _opened(self, items, opened):
         self.preparing = None
         keys = [i['key'] for i in policy.order(items)]
-        if opened:
+        if opened is None:
+            self._say('solved')
+        elif opened:
             self._close(self.message)
             self.message = 0
-            self.store.mark(keys, seen_at=self.clock())
+            self._mark(versions_of(items), seen_at=self.clock())
         else:
             self._close(self.message)
             self.message = 0
@@ -225,7 +266,7 @@ class Center:
             # as if it showed the matters: the plan leaves it alone until one of them changes
             unseen = [i for i in policy.order(self.store.open_items()) if i['key'] in keys]
             title, body = policy.content(unseen, self.cfg, DECISION, self._earlier()) if unseen else ('', '')
-            self.slots[DECISION] = Slot(ident, keys, title, body, False, self.clock(), lost=not ident)
+            self.slots[DECISION] = Slot(ident, keys, title, body, False, self.clock(), lost=not ident, versions=versions_of(items))
         self.tick()
 
     def _earlier(self):
@@ -237,7 +278,7 @@ class Center:
         if not argv:
             self.tick()
             return
-        self.store.mark(keys, seen_at=self.clock())
+        self._mark(versions_of([item]), seen_at=self.clock())
 
         def work():
             return commands.run(commands.scoped(argv), commands.ACTION_S, env=commands.clean_env(commands.session_env()))[0]
