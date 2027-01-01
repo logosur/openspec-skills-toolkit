@@ -391,11 +391,13 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::AdmissionTest::test_turned_off_with_a_job_in_the_extra_place
 - id: HJ-QUIET-MEASURED
   statement: A job is quiet only by what everything that hangs from its wrapper used, and waited for a processor to use, over
-    the last minute or more; one that cannot be measured or that covers an emulator counts, a job with two slots is measured
-    once, and a try with `--no-wait` uses only a measure of the last minute.
+    the last minute or more; one that cannot be measured, has no cgroup of its own or covers an emulator counts, a job with
+    two slots is measured once, and a try with `--no-wait` uses only a measure of the last minute.
   since: 2027-01-01 route-by-capacity
   tests:
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::AdmissionTest::test_a_job_in_a_container_counts
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::AdmissionTest::test_a_job_without_a_cgroup_of_its_own_counts
+  - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::TurnTest::test_a_job_without_a_cgroup_of_its_own_counts
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::AdmissionTest::test_without_waiting
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::UseTest::test_the_threads_over_a_minute
   - scripts/toolkit/tests/pieces/test_heavy_job_quiet_slots.py::UseTest::test_an_old_idle_hour_does_not_hide_that_it_works

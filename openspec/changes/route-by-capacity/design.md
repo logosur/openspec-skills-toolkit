@@ -195,7 +195,9 @@ The use is measured as in D9, per job instead of together, with the same rule fo
 enough: a job without its turn uses as little as an idle one. So the time its threads waited for a processor is added (second field of
 `/proc/<pid>/task/<tid>/schedstat`, thread by thread, since those of a thread that ended go away with it). `cpu.pressure` of the job's own
 cgroup remembers what ended between two looks, but it only completes the other: it counts one wait where many threads wait, and the kernel
-averages it over the processors a thread went through (a loop that used 62 % of a thread and waited 38 % read 16 %).
+averages it over the processors a thread went through (a loop that used 62 % of a thread and waited 38 % read 16 %). So with several
+short processes at once the wait may still be read short. Without that cgroup (no `systemd`, or `scope` false) what the short ones waited
+is nowhere, and the job counts.
 
 A quiet job that starts to work is not stopped: nobody else enters until the budget allows it, and the memory, I/O and CPU rules bound the
 rest. A `--no-wait` try has no time to measure: it uses the last measurement that a waiter or `status` wrote, if it is less than a minute

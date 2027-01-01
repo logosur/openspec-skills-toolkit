@@ -25,8 +25,9 @@ on every poll, so a raised number reaches the jobs that were already in the queu
 Quiet jobs: with `quiet_extra_slots` (0: off) the compile-and-test pool has that many slot files more than N, and N is what
 the running jobs that are not quiet may weigh together with the one that enters; every other rule stays. A job is quiet when
 its tree used, and waited for a processor to use, less than `quiet_job_max_cores` (0.5) threads over the last minute or more. One
-that cannot be measured counts, and so does one that covers an emulator outside the semaphore; but what a service that was already
-running or a container started through an API does for a job is not seen. Nobody is stopped when a quiet one works again, nor when
+that cannot be measured counts (without a cgroup of its own, no job can: see `scope`), and so does one that covers an emulator
+outside the semaphore; but what a service that was already running or a container started through an API does for a job is not
+seen, and the wait of several short processes at once may be read short (the cgroup counts them as one). Nobody is stopped when a quiet one works again, nor when
 a setting is lowered: the next one waits. Waiters and `status` measure and leave it in $HEAVY_JOB_DIR/cpu-use.json; a `--no-wait`
 try only reads what they left in the last minute.
 
@@ -2691,13 +2692,15 @@ def jobs_use(infos, look=True):
 def measure_use(root, info, use, now):
     """Look at a job's tree: add a sample to `use` ([when, seconds of CPU used, seconds its threads waited for a processor]) and
     say what it used and wanted since the newest one that is QUIET_S old. A look that cannot tell (the process is gone, there
-    is a container client, the wait cannot be read) throws the samples away: what happened meanwhile is not in them."""
+    is a container client, it has no cgroup of its own, the wait cannot be read) throws the samples away: what happened
+    meanwhile is not in them."""
     samples, before, waits = use['samples'], use['waits'], None
     try:
         pids = tree_pids(root, job_root(info))
         used = sum(tree_cpu_ticks(root, pid) for pid in pids) / (os.sysconf('SC_CLK_TCK') or 100)
         use['container'] = any(container_client(root, pid) for pid in pids)
-        waits = None if use['container'] else turn_waits(root, pids)
+        cgroup = None if use['container'] else cgroup_wait(info)
+        waits = None if cgroup is None else turn_waits(root, pids)
     except (TypeError, KeyError, ValueError):          # a process that is gone
         pass
     use.update(at=now, waits=waits or {})
@@ -2705,7 +2708,7 @@ def measure_use(root, info, use, now):
         samples.clear()
     if waits is None:
         return
-    waits['cgroup'] = cgroup_wait(info)
+    waits['cgroup'] = cgroup
     grown = {key: wait - before.get(key, 0) for key, wait in waits.items()}
     waited = max(grown.pop('cgroup'), sum(max(0, wait) for wait in grown.values())) + samples[-1][2] if samples else 0
     old = [sample for sample in samples if now - sample[0] >= QUIET_S]
@@ -2738,17 +2741,17 @@ def turn_waits(root, pids):
 
 
 def cgroup_wait(info):
-    """The seconds in which some process of the job's own cgroup waited for a processor, by its `cpu.pressure`, or 0 without
-    one. It remembers the processes that ended between two looks, which `turn_waits` never sees, but it cannot take its
-    place: it counts one wait where many threads wait, and the kernel averages it over the processors a thread went through
-    (a loop that waited 38 % of the time read 16 %)."""
+    """The seconds in which some process of the job's own cgroup waited for a processor, by its `cpu.pressure`, or None without
+    one (`run` started it as a plain child) or when it cannot be read. It remembers the processes that ended between two looks,
+    which `turn_waits` never sees, but it cannot take its place: it counts one wait where many threads wait, and the kernel
+    averages it over the processors a thread went through (a loop that waited 38 % of the time read 16 %)."""
     unit = f'{DETACHED_UNIT_PREFIX}{info["detached"]}.service' if info.get('detached') else info.get('scope')
     root = user_service_cgroup()
     for path in glob.glob(os.path.join(root, '*', unit, 'cpu.pressure')) if unit and root else ():
         for line in (_read_bytes(path) or b'').splitlines():
             if line.startswith(b'some'):
                 return int(line.rsplit(b'=', 1)[1]) / 1e6
-    return 0
+    return None
 
 
 def quiet_keys(uses):

@@ -42,8 +42,9 @@ notes:
     `admission_cpu_escape_jobs_max_pct` (25) of the machine.
   - >-
     `quiet_extra_slots` of heavy-job (0, off, by default) lets that many jobs more run while running ones are quiet: less than
-    `quiet_job_max_cores` (0.5) threads used or waited for over a minute. What cannot be measured counts, and every other limit
-    stays. Not seen: what a service that was already running, or a container started through an API, does for a job.
+    `quiet_job_max_cores` (0.5) threads used or waited for over a minute. What cannot be measured counts (a job needs a cgroup
+    of its own: `scope`), and every other limit stays. Not seen: what a service that was already running, or a container
+    started through an API, does for a job; and the wait of several short processes at once may be read short.
   - "Projects that must never go to the cloud are listed in the cloud-tests config piece (excluded_names, excluded_owners, excluded_paths); by default none is."
   - >-
     A cloud run that the pump finds more than 3 hours past its deadline is expired, not relaunched (its requester is

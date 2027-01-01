@@ -26,15 +26,40 @@ while :; do
 done'''
 
 
+SYSTEMD_RUN = '''#!/bin/sh
+# like `systemd-run --scope`: a cgroup with the name of the unit, and the command after `--`
+for a; do shift; case $a in --unit=*) unit=${a#--unit=};; --) break;; esac; done
+mkdir -p "$HEAVY_JOB_CGROUP_ROOT/app.slice/$unit"
+echo 'some avg10=0.00 avg60=0.00 avg300=0.00 total=0' > "$HEAVY_JOB_CGROUP_ROOT/app.slice/$unit/cpu.pressure"
+exec "$@"
+'''
+
+
 class UseCase(MeasureCase):
-    """In this process: a made-up /proc, and a state directory and a config folder that belong to the test."""
+    """In this process: a made-up /proc and a made-up cgroup for each job, and a state directory and a config folder that
+    belong to the test."""
 
     def setUp(self):
         super().setUp()
+        self.cgroups = os.path.join(self.tmp, 'cgroup')
         patch = mock.patch.dict(os.environ, {'HEAVY_JOB_DIR': self.tmp, 'CLAUDE_TOOLKIT_CONFIG_DIR': self.config,
-                                             'HEAVY_JOB_SLOTS': '2', 'HEAVY_JOB_LIGHT_SLOTS': '0'})
+                                             'HEAVY_JOB_SLOTS': '2', 'HEAVY_JOB_LIGHT_SLOTS': '0',
+                                             'HEAVY_JOB_CGROUP_ROOT': self.cgroups})
         patch.start()
         self.addCleanup(patch.stop)
+
+    def pressure(self, unit, seconds):
+        """The cgroup of that unit says that some process of it has waited this long for a processor."""
+        folder = os.path.join(self.cgroups, 'app.slice', unit)
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'cpu.pressure'), 'w') as handle:
+            handle.write(f'some avg10=0.00 avg60=0.00 avg300=0.00 total={int(seconds * 1e6)}\n'
+                         'full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n')
+
+    def job(self, pid):
+        unit = f'heavy-job-run-{pid}.scope'
+        self.pressure(unit, 0)
+        return dict(super().job(pid), scope=unit)
 
     def cores(self, *jobs, look=True):
         uses = HJ.jobs_use(jobs, look)
@@ -167,26 +192,40 @@ class TurnTest(UseCase):
 
     def test_the_processes_that_ended_are_in_the_pressure_of_its_cgroup(self):
         """A chain of short commands: each look finds another one, which has hardly waited yet."""
-        root = os.path.join(self.tmp, 'cgroup')
         for names, unit in (({'scope': 'heavy-job-run-7.scope'}, 'heavy-job-run-7.scope'),
                             ({'detached': '7'}, 'heavy-job-7.service')):
             job = dict(self.job(50), **names)
-            folder = os.path.join(root, 'app.slice', unit)
-            os.makedirs(folder)
             shutil.rmtree(self.proc, True)
             self.process(50, 0)
-
-            def pressure(seconds):
-                with open(os.path.join(folder, 'cpu.pressure'), 'w') as handle:
-                    handle.write(f'some avg10=0.00 avg60=0.00 avg300=0.00 total={int(seconds * 1e6)}\n'
-                                 'full avg10=0.00 avg60=0.00 avg300=0.00 total=0\n')
-            with mock.patch.dict(os.environ, {'HEAVY_JOB_CGROUP_ROOT': root}):
-                pressure(1000)
-                self.look(job)
-                pressure(1030)
-                self.process(50, 0, ended=6, waited=3)
-                self.assertEqual(self.look(job, 60), (0.1, 0.6, False), unit)
+            self.pressure(unit, 1000)
+            self.look(job)
+            self.pressure(unit, 1030)
+            self.process(50, 0, ended=6, waited=3)
+            self.assertEqual(self.look(job, 60), (0.1, 0.6, False), unit)
             os.remove(os.path.join(self.tmp, HJ.USE_FILE))
+
+    def test_a_job_without_a_cgroup_of_its_own_counts(self):
+        """The same chain in a job that `run` started as a plain child: what those commands waited is nowhere."""
+        job = self.job(50)
+        plain = {key: value for key, value in job.items() if key != 'scope'}
+        for name, other in (('plain child', plain), ('its cgroup is gone', dict(job, scope='heavy-job-run-8.scope')),
+                            ('detached without a unit', dict(plain, detached='9'))):
+            with self.subTest(name):
+                self.process(50, 0)
+                self.look(other)
+                self.process(50, 0, ended=6, waited=3)
+                self.assertEqual(self.look(other, 60), (None, None, False))
+
+    def test_a_cgroup_that_is_lost_starts_the_minute_again(self):
+        job, path = self.job(50), os.path.join(self.cgroups, 'app.slice', 'heavy-job-run-50.scope', 'cpu.pressure')
+        self.process(50, 0)
+        self.look(job)
+        self.assertEqual(self.look(job, 60), (0.0, 0.0, True))
+        os.remove(path)
+        self.assertEqual(self.look(job, 10), (None, None, False))
+        self.pressure('heavy-job-run-50.scope', 40)
+        self.assertEqual(self.look(job, 10), (None, None, False))
+        self.assertEqual(self.look(job, 60), (0.0, 0.0, True))
 
     def test_a_wait_that_cannot_be_read_counts(self):
         job, path = self.job(50), os.path.join(self.proc, '50', 'task', '50', 'schedstat')
@@ -449,6 +488,15 @@ class CoveredEmulatorTest(PoolCase):
 
 
 class QuietCase(IoCase):
+    def setUp(self):
+        """Each job in a made-up cgroup of its own, as on a machine with systemd."""
+        super().setUp()
+        self.script('systemd-run')
+        with open(os.path.join(self.work, 'systemd-run'), 'w') as handle:
+            handle.write(SYSTEMD_RUN)
+        self.env.update(HEAVY_JOB_SCOPE_LAUNCHER='systemd', HEAVY_JOB_SYSTEMD_RUN=os.path.join(self.work, 'systemd-run'),
+                        HEAVY_JOB_CGROUP_ROOT=os.path.join(self.tmp, 'cgroup'))
+
     def pool(self, slots, **values):
         """A pool of this count, with the config piece in `values`. A job is quiet below a tenth of a thread for 2 s."""
         self.env.update(HEAVY_JOB_SLOTS=str(slots), HEAVY_JOB_QUIET_S='2')
@@ -544,6 +592,13 @@ class AdmissionTest(QuietCase):
         self.assertEqual(self.counting(), ['a'])
         self.assertRegex(self.hj('status').stdout, r'Cuentan: pid \d+ «a»: \? hilos')
 
+    def test_a_job_without_a_cgroup_of_its_own_counts(self):
+        self.env['HEAVY_JOB_SCOPE_LAUNCHER'] = 'none'
+        self.pool(1, quiet_extra_slots=1)
+        self.job('a')
+        self.assertEqual(self.another('7'), 75)
+        self.assertEqual(self.counting(), ['a'])
+
     def test_without_waiting(self):
         """It has no time to measure: it enters on what a `status` of the last minute left, and only then."""
         self.pool(1, quiet_extra_slots=1)
@@ -609,10 +664,11 @@ class StatusTest(QuietCase):
         self.set_io(80)
         waiter = self.spawn('run', '--kind', 'tests', '--label', 'another', '--', 'true')
         self.wait_for(lambda: waiter.pid in self.tickets(), 'the ticket')
-        head = self.status()['head']
+        text, head = 'holder desconocido', {'reason': 'slots'}
+        while head['reason'] == 'slots' or 'holder desconocido' in text:     # the waiter has the free slot in its hand while it looks
+            head, text = self.status()['head'], self.hj('status').stdout
         self.assertEqual((head['pid'], head['reason']), (waiter.pid, 'io-pressure'))
         self.assertIn('80 % > 30 %', head['text'])
-        text = self.hj('status').stdout
         self.assertIn(f'El primero espera por: {head["text"]}', text)
         self.assertNotIn('Cuentan: ', text, 'there is a free slot')
 

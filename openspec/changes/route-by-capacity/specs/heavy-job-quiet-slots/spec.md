@@ -28,13 +28,18 @@ SHALL go on counting until it ends.
 
 ### Requirement: LR23 — Quiet is measured, never supposed
 A running job SHALL be quiet only when everything that hangs from its wrapper used, and waited for a processor to use, less than
-`quiet_job_max_cores` (0.5) threads over the last minute or more. One whose use or wait cannot be measured SHALL count, and so SHALL one
-that covers an emulator outside the semaphore. A job that holds two slots SHALL be measured once.
+`quiet_job_max_cores` (0.5) threads over the last minute or more. One whose use or wait cannot be measured, or without a readable
+cgroup of its own, SHALL count, and so SHALL one that covers an emulator outside the semaphore. A job that holds two slots SHALL be measured once.
 
 #### Scenario: A job without its turn
 - **GIVEN** a full machine and a running job that used 0.1 threads over the last minute and waited for a processor for 0.6 more
 - **WHEN** another one waits
 - **THEN** it counts as a job that uses the processor
+
+#### Scenario: A job without a cgroup of its own
+- **GIVEN** a running job that was started as a plain child (no `systemd`, or `scope` false) and hardly uses the processor
+- **WHEN** another one waits
+- **THEN** it counts: the wait of its processes that ended is nowhere
 
 #### Scenario: What a command leaves behind
 - **GIVEN** a running job whose command only waits while a process whose parent ended keeps a thread busy

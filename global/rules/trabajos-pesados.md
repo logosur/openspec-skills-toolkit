@@ -46,9 +46,10 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   semáforo.
 - **Un trabajo que casi no usa el procesador deja su sitio (apagado por defecto):** con `quiet_extra_slots` por encima de
   0, compilar y tests tienen esos sitios de más, y no cuenta el trabajo que en el último minuto usó y pidió (lo que usó
-  más lo que esperó turno de procesador) menos de `quiet_job_max_cores` (0,5) hilos. El que no se puede medir cuenta; lo
-  que no se ve desde fuera es lo que hace por él un servicio que ya estaba en marcha o un contenedor lanzado por la API,
-  sin cliente. Lo demás (memoria, disco, E/S, CPU y turno) sigue igual, y si vuelve a trabajar, o se baja el ajuste, no se
+  más lo que esperó turno de procesador) menos de `quiet_job_max_cores` (0,5) hilos. El que no se puede medir cuenta
+  (sin cgroup propio, ninguno se puede); lo que no se ve desde fuera es lo que hace por él un servicio que ya estaba en
+  marcha o un contenedor lanzado por la API, sin cliente, y con varios procesos cortos a la vez la espera leída puede
+  quedarse corta. Lo demás (memoria, disco, E/S, CPU y turno) sigue igual, y si vuelve a trabajar, o se baja el ajuste, no se
   para a nadie: espera el siguiente.
 - `tsc`, eslint, ruff y similares son ligeros: no hace falta envolverlos. phpstan y psalm no, porque usan todos los
   núcleos.
