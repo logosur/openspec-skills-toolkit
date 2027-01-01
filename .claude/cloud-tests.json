@@ -74,7 +74,8 @@
     ],
     "full_on": [
       "install.sh",
-      "scripts/toolkit/**",
+      "scripts/toolkit/*.py",
+      "scripts/toolkit/tests/**",
       "global/modules/**",
       "global/settings/**",
       "global/systemd/**",
@@ -291,7 +292,9 @@
       "scripts/*.py",
       "scripts/*.yaml",
       "scripts/stress-selftest.sh",
-      "scripts/cloud/README.md"
+      "scripts/cloud/README.md",
+      "scripts/cloud/suite-seconds.json",
+      "scripts/toolkit/behaviors/**"
     ],
     "max_tests": 60,
     "timeout_min": 30

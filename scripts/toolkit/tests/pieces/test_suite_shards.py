@@ -2,6 +2,7 @@
 the planner on a synthetic tree, and the runner driven on a tree of a few tiny test files. Nothing here runs the real
 suite."""
 import importlib.util
+import json
 import os
 import re
 import shutil
@@ -12,6 +13,7 @@ import textwrap
 import time
 import unittest
 from pathlib import Path
+from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
 
@@ -52,6 +54,24 @@ class E(unittest.TestCase):
     @unittest.skip('no')
     def test_skipped(self): pass
     def test_skips_itself(self): self.skipTest('no')
+'''
+ODD = '''
+import unittest
+class O(unittest.TestCase):
+    @unittest.expectedFailure
+    def test_expected(self): self.fail()
+    @unittest.expectedFailure
+    def test_unexpected(self): pass
+    def test_subtest(self):
+        with self.subTest(1): self.fail()
+        with self.subTest(2): pass
+    def test_skipped_part(self):
+        with self.subTest(1): self.skipTest('no')
+    def test_late(self): self.addCleanup(self.fail)
+class Never(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls): raise RuntimeError('no')
+    def test_never(self): pass
 '''
 HOME_PROBE = '''
 import os, unittest
@@ -272,6 +292,58 @@ class RunnerTests(Tree):
         self.assertIn('suite-shards: 1 shards, 0 problem(s)', done.stdout)
 
 
+    def test_one_shard_per_file_runs_as_many_at_a_time_as_workers(self):
+        here = str(self.root)
+        probe = ('import os, time, unittest\nclass P(unittest.TestCase):\n    def test_a(self):\n'
+                 f'        mine = {here!r} + "/at-" + str(os.getpid())\n        open(mine, "w").close()\n'
+                 f'        time.sleep(0.6)\n        alive = [p for p in os.listdir({here!r}) if p.startswith("at-")]\n'
+                 '        os.remove(mine)\n        self.assertLessEqual(len(alive), 2, alive)\n')
+        for i in range(5):
+            self.put(f'tests/test_p{i}.py', probe)
+        done = self.run_runner('--workers', '2', timeout=60, shards_n=0)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn('suite-shards: 5 shards, 2 at a time', done.stdout)
+        self.assertRegex(done.stdout, r'shard \d/5 finished in \d+s: ok \(tests/test_p3\.py\)')
+        self.assertIn('guard ok: the shards ran the 5 tests discover finds', done.stdout)
+
+    def test_the_longest_file_of_the_last_run_starts_first(self):
+        for name in ('test_a', 'test_b', 'test_new'):
+            self.put(f'tests/{name}.py', PASSING)
+        kept = self.root / 'seconds.json'
+        kept.write_text('{"seconds": {"tests/test_b.py": 90.4, "tests/test_a.py": 2, "tests/test_gone.py": 500}}')
+        with mock.patch.object(shards, 'known_seconds', lambda read=shards.known_seconds: read(kept)):
+            plan, weights = shards.make_plan(self.root, 'tests', 0)
+        self.assertEqual(plan, [['tests/test_b.py'], ['tests/test_new.py'], ['tests/test_a.py']])   # the new one: its 3 tests
+        self.assertEqual(weights['tests/test_b.py'], 90)
+        for broken in ('', '[]', '{"seconds": 3}', '{"seconds": {"tests/test_a.py": "x"}}'):
+            kept.write_text(broken)
+            self.assertEqual(shards.known_seconds(kept), {}, broken)
+
+    def test_the_record_says_how_every_test_ended(self):
+        self.put('tests/test_ok.py', PASSING)
+        self.put('tests/test_bad.py', FAILING)
+        self.put('tests/test_skip.py', SKIPPING)
+        self.put('tests/test_odd.py', ODD)
+        record = self.root / 'record.json'
+        done = self.run_runner('--record', str(record), timeout=60, shards_n=0)
+        self.assertEqual(done.returncode, 1, done.stdout)
+        ended = json.loads(record.read_text())['tests']
+        self.assertEqual({name.split('.', 2)[2]: how for name, how in ended.items() if 'Never' not in name}, {
+            'A.test_one': 'passed', 'A.test_two': 'passed', 'A.test_three': 'passed',
+            'B.test_fine': 'passed', 'B.test_broken': 'failed',
+            'E.test_skipped': 'skipped', 'E.test_skips_itself': 'skipped',
+            'O.test_expected': 'expected failure', 'O.test_unexpected': 'unexpected success', 'O.test_subtest': 'failed',
+            'O.test_skipped_part': 'skipped', 'O.test_late': 'failed'})
+        self.assertNotIn('tests.test_odd.Never.test_never', ended)
+
+    def test_a_file_without_tests_is_not_a_failure(self):
+        self.put('tests/test_ok.py', PASSING)
+        self.put('tests/test_none.py', 'x = 1\n')
+        done = self.run_runner(timeout=60, shards_n=0)
+        self.assertEqual(done.returncode, 0, done.stdout)
+        self.assertIn('guard ok: the shards ran the 3 tests discover finds', done.stdout)
+
+
 class FullSuiteScriptTests(Tree):
     def bash(self, script, env=None):
         merged = {k: v for k, v in os.environ.items() if not k.startswith('FULL_SUITE_')}
@@ -296,7 +368,36 @@ class FullSuiteScriptTests(Tree):
         bad = self.bash(stub, {'FULL_SUITE_SHARDS': 'many'}).stdout
         self.assertIn('discover -s scripts/toolkit/tests -t .', bad)
         cores = self.bash(stub).stdout
-        self.assertRegex(cores, r'(discover -s scripts/toolkit/tests -t \.|suite_shards\.py run --shards \d+)')
+        self.assertRegex(cores, r'suite_shards\.py run --shards 0 --timeout 2100 --workers [1-9]\d* --record /\S+')
+        four = self.bash(f'nproc() {{ echo 4; }}; {stub}').stdout
+        self.assertIn('--workers 6 ', four)      # the tests wait half of their time
+        self.assertIn('--workers 7 ', self.bash(stub, {'FULL_SUITE_WORKERS': '7'}).stdout)
+        self.assertIn('--workers 1 ', self.bash(stub, {'FULL_SUITE_WORKERS': 'many'}).stdout)
+
+    def test_the_contracts_read_the_discover_step_unless_it_ran_in_series(self):
+        stub = (f'source "{FULL_SUITE}"; run_step() {{ echo "STEP $1 :: ${{*:2}}"; }}; discover_step; contracts_step; '
+                '[ -e "${ended_record:-/nowhere}" ] || echo clean')
+        read = self.bash(stub).stdout
+        record = re.search(r'--record (\S+)', read).group(1)
+        self.assertIn(f'STEP behaviour contracts run :: python3 -m scripts.toolkit.behavior_check run --all --ran {record}\n', read)
+        self.assertIn('clean', read)
+        again = self.bash(stub, {'FULL_SUITE_SHARDS': '1'}).stdout
+        self.assertIn('STEP behaviour contracts run :: python3 -m scripts.toolkit.behavior_check run --all\n', again)
+
+    def test_a_step_next_to_the_others_is_reported_like_the_rest(self):
+        start = f'source "{FULL_SUITE}"; start_aside "aside" bash -c '
+        end = '; run_step "first" echo one; finish_aside; summary; echo "exit=$?"'
+        good = self.bash(start + "'echo its output; sleep 1'" + end).stdout
+        self.assertLess(good.index('=== first: ok'), good.index('its output'))
+        self.assertRegex(good, r'=== aside: ok in \d+s')
+        self.assertRegex(good, r'    aside: \d+s, next to the others\n')
+        self.assertIn('steps_failed=0\nexit=0', good)
+        bad = self.bash(start + "'echo its output; exit 3'" + end).stdout
+        self.assertIn('=== aside: FAILED (exit 3)', bad)
+        self.assertIn('steps_failed=1 failed: aside\nexit=1', bad)
+        cut = self.bash(f'source "{FULL_SUITE}"; start_aside "aside" sleep 3; kill -KILL $aside_pid; '
+                        'finish_aside; summary; echo "exit=$?"').stdout
+        self.assertIn('steps_failed=1 failed: aside\nexit=1', cut)
 
     def test_the_summary_line_keeps_its_format_and_adds_up_the_shards(self):
         self.put('tests/test_ok.py', PASSING)

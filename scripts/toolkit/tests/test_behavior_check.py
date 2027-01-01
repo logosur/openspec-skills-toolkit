@@ -405,6 +405,31 @@ class RunAndSelection(Repo):
                     del __import__('sys').modules[name]
             self.assertFalse(bc.run_tests([f'{self.test_rel}::Probe::test_two'], self.root))
 
+    def test_run_reads_how_the_tests_ended_in_a_run_that_was_recorded(self):
+        record, name = self.tmp / 'record.json', f'{self.pkg}.test_probe.Probe.'
+        passed = {name + test: 'passed' for test in ('test_one', 'test_two', 'test_inherited')}
+
+        def read(tests):
+            record.write_text(json.dumps({'tests': tests}))
+            return self.cli('run', '--all', '--ran', str(record))
+        with mock.patch.object(bc, 'run_tests', side_effect=AssertionError('they already ran')):
+            code, out = read(passed)
+            self.assertEqual(code, 0, out)
+            self.assertIn('3 of 3 contract tests passed in the recorded run', out)
+            for how in ('failed', 'skipped', 'expected failure', 'unexpected success'):
+                code, out = read({**passed, name + 'test_two': how})
+                self.assertEqual(code, 1, out)
+                self.assertIn(f'FAIL: {self.test_rel}::Probe::test_two: {how} (a contract test must run and pass)', out)
+                self.assertEqual(out.splitlines()[-1], 'FAILED (failures=1)')
+            del passed[name + 'test_one']
+            code, out = read(passed)
+            self.assertEqual(code, 1, out)
+            self.assertIn('Probe::test_one: not run', out)
+            record.write_text('')                          # the run was cut before it wrote it
+            code, out = self.cli('run', '--all', '--ran', str(record))
+            self.assertEqual(code, 1, out)
+            self.assertIn('is not a record of a run', out)
+
 
 class InstallSnapshot(Repo):
     def test_the_install_gate_compares_with_what_the_last_install_recorded(self):
