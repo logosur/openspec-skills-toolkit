@@ -209,6 +209,10 @@ piece `heavy-job`):
     reserved: nobody passes it, and a full-pool head waits no longer than that plus the longest run. A full-pool head
     lets a long-waiting backlog that can start go first until its own turn is reserved. The light pool and the short
     lane stay strictly first come, first served.
+  - Partial entry (cpu pool, `run` only): a reserved first waiter of weight 2 or more that for `reserved_partial_after_min`
+    (10; 0: off) in a row has seen a slot free, but not all of its own, enters with the ones there are instead of keeping them
+    empty. Every other rule is asked with its whole weight, and the time in which one of them says no is not counted. It runs on
+    like a demoted one (`demoted` in the ledger, with `partial`).
   - Demotion: a `run` whose weight is the whole pool (2 or more) and that has held every slot for
     `full_pool_hold_max_min` (30) while somebody waits gives back all its slots but the first and runs on (once;
     `demoted` in the ledger and the interventions log). A full-pool `hold` is never demoted (`no-demote` in status).
@@ -2810,6 +2814,17 @@ def probe_budget(spec, directory, n, weight, quiet):
     return fds, slots, held, busy
 
 
+def probe_partly(spec, directory, n, weight, quiet, taken):
+    """`probe_budget` for the whole `weight`, or for what there is when only part of it is free (`taken`: by unwrapped jobs)."""
+    found = probe_budget(spec, directory, n, weight, quiet)
+    room = free_weight(n, spec, found[2], found[3], taken)
+    if not 0 < room < weight:
+        return found
+    for handle in found[0]:
+        os.close(handle)
+    return probe_budget(spec, directory, n, room, quiet)
+
+
 def tree_cpu_ticks(root, pid):
     """CPU ticks of a process and of its children that already ended."""
     data = _read_bytes(os.path.join(root, str(pid), 'stat'))
@@ -4562,6 +4577,11 @@ def head_wait(state, slots_block, holders, others, readings, now, fair):
     block = block or slots_block(weight) or resource_block(
         spec, weight, holders, others, now=now, cwd=info.get('cwd') or os.getcwd(),
         io_gated=info.get('io_gated', spec['name'] != LIGHT_POOL), **readings)
+    partly = info.get('partly')             # only its own poll knows it (LR24)
+    if block and block['reason'] == 'slots' and partly:
+        more = f'con los que hay tampoco entra: {partly}' if isinstance(partly, str) else \
+            f'si sigue habiendo alguno libre, entra con los que haya dentro de {span_text(max(0, partly - now))}'
+        block = dict(block, text=f'{block["text"]}; {more}')
     if block is None and info.get('need') is not None:
         block = need_block(info['need'], memory_settings())
     if block is None and info.get('reason') == 'passable':      # only its own poll knows it (`defer_full_pool`)
@@ -4664,6 +4684,7 @@ def collect_status():
                 hostname=socket.gethostname(),
                 **{'yield': yield_config},
                 fairness={'pass_after_min': fair.pass_after_min, 'reserve_after_min': fair.reserve_after_min,
+                          'reserved_partial_after_min': fair.reserved_partial_after_min,
                           'full_pool_hold_max_min': fair.full_pool_hold_max_min,
                           'need_memory_max_wait_min': fair.need_memory_max_wait_min,
                           'short_slots': fair.short_slots, 'short_max_s': fair.short_max_s},
@@ -4701,7 +4722,9 @@ def holder_text(entry):
         parts.append(f'(desacoplado {info["detached"]})')
     if isinstance(info.get('yield_requested_ts'), (int, float)):
         parts.append('(se le pidió ceder el hueco' + (' y no lo ha cedido a tiempo: yield-late)' if info.get('yield_late') else ')'))
-    if info.get('demoted_from'):
+    if info.get('partial'):
+        parts.append(f'(pidió {info["demoted_from"]} huecos y entró con los que había: partial)')
+    elif info.get('demoted_from'):
         parts.append(f'(ocupaba los {info["demoted_from"]} huecos y dejó los demás a la cola hace '
                      f'{age_text(info.get("demoted_at"))}: demoted)')
     if info.get('counts') is False:
@@ -5739,8 +5762,11 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
         return loaded[0]
     need_unmet_since = None       # since when a reserved head with a free slot has not had its declared need
     disk_since = None             # since when the free disk is what holds this waiter, without a break
+    partly_s, partly_at, blind = 0.0, None, True     # how long it could have entered with fewer slots, the last look that found so
+    # (None: that look found something else), and whether the last look found no slot at all (LR24)
     scan_age = scan_share_s()     # how old a scan may be this poll: 0 once a shared one would let the job in
     passes = spec['name'] == CPU_POOL and ticket is not None    # only the cpu pool passes (design D3)
+    demotable = passes and ticket['info'].get('mode') != 'hold'     # a hold keeps the slots it asked for
     who = _WAITING.get('who') or {}
     cwd = who.get('cwd') or os.getcwd()
     io_gated = bool(who.get('io_gated', spec['name'] != LIGHT_POOL))
@@ -5763,8 +5789,9 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                   'primero de la cola; lo que ya está en marcha sigue hasta terminar.', file=sys.stderr)
             announced = None
         ahead, behind = turn_split(directory, ticket)
-        block = {'reason': 'slots', 'wait': None, 'text': f'sin hueco libre ({n} huecos{which}{need})'}
-        fds, slots, held, busy, shown, unwrapped = [], [], [], [], [], []
+        block = no_room = {'reason': 'slots', 'wait': None, 'text': f'sin hueco libre ({n} huecos{which}{need})'}
+        fds, slots, held, busy, shown, unwrapped, mine = [], [], [], [], [], [], []
+        room_seen, partly_note = False, None     # did this poll find a slot?; when it enters with fewer, or what rule says no
         io_now = _UNREAD            # this poll's I/O reading, once taken (None: no reading)
         now = time.time()
         poll_started = scan_started = time.monotonic()
@@ -5789,7 +5816,9 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                      'text': f'{queue_text(len(ahead))} antes que este trabajo (primero: {queue_line(queue_entry(ahead[0]), numbered=False)})'}
         else:
             quiet = quiet_jobs(spec, directory, look=not no_wait)
-            fds, slots, held, busy = probe_budget(spec, directory, n, weight, quiet)
+            partly = demotable and not ahead and policy.may_enter_partly(me, now, fair)
+            fds, slots, held, busy = probe_partly(spec, directory, n, weight, quiet, 0) if partly else \
+                probe_budget(spec, directory, n, weight, quiet)
         if fds and scan_enabled():
             # The /proc walk is slow: do not hold the slots meanwhile, or other waiters would see them taken
             # by a holder without json. Probe again afterwards, which is quick.
@@ -5797,13 +5826,15 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                 os.close(handle)
             shown, scan_started = shared_scan(scan_age)
             unwrapped = counted_unwrapped(mark_covered(shown))
-            quiet = quiet_alone(quiet, directory, shown)
-            fds, slots, held, busy = probe_budget(spec, directory, n, weight, quiet)
-        if fds:
             mine = [u for u in unwrapped if unwrapped_pool(u) == spec['name']]
-            if n - len(busy) - slots_taken(mine) < weight:
+            quiet = quiet_alone(quiet, directory, shown)
+            fds, slots, held, busy = probe_partly(spec, directory, n, weight, quiet, slots_taken(mine)) if partly else \
+                probe_budget(spec, directory, n, weight, quiet)
+        if fds:
+            if n - len(busy) - slots_taken(mine) < len(slots):
                 block['text'] = f'sin hueco libre ({n} huecos{which}{need}; los trabajos sin envolver también ocupan)'
             else:
+                room_seen = True
                 holders, others = admission_inputs(spec['name'], admission_pools(spec, directory, held), unwrapped,
                                                    mine)
                 mem = read_meminfo().get('MemAvailable')
@@ -5843,6 +5874,17 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                         block = {'reason': 'passable', 'wait': None,
                                  'text': 'ocupa todos los huecos y detrás espera desde hace rato un trabajo que puede '
                                          'arrancar: lo dejo pasar (entra en cuanto su turno queda reservado)'}
+                last, partly_at = partly_at, None
+                if len(slots) < weight:
+                    left = None
+                    if block is None:
+                        partly_at = time.monotonic()
+                        partly_s += partly_at - (last or partly_at)
+                        left = max(0.0, fair.reserved_partial_after_s - partly_s)
+                    partly_note = block['text'] if block else round(time.time() + left)
+                    if left != 0:
+                        # what holds it is still the room, whatever the other rules say of its whole weight
+                        block, short_of_need = dict(no_room, wait=left), None
                 if block is None and scan_started < poll_started:
                     # an older scan of another waiter would let it in: look again now, before taking the slot
                     for handle in fds:
@@ -5859,6 +5901,9 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                         shown = [spec['offset'] + i for i in slots]
                         print(f'heavy-job: {slots_text(shown)} {"libres" if len(slots) > 1 else "libre"} tras '
                               f'{int(time.monotonic() - started)} s, adelante.', file=sys.stderr)
+                    if len(slots) < weight:
+                        print(f'heavy-job: entro con {len(slots)} de los {weight} huecos que pedí: llevaba {span_text(partly_s)} '
+                              'el primero de la cola, con el turno reservado, y los demás no quedaban libres.', file=sys.stderr)
                     claim_slots(fds, slots, directory, job_id)
                     if ticket is None and _WAITING.get('who'):    # --no-wait: it was never queued, it starts now
                         ledger_queued(_WAITING['who'], spec['name'], weight, time.time_ns())
@@ -5879,10 +5924,16 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                     waits_mark(None)
                     ledger('admitted', job_id, slots=[spec['offset'] + i for i in slots], **waits_fields(),
                            **({'io_escape': True} if escaped else {}), **({'cpu_escape': True} if cpu_escaped else {}))
+                    if len(slots) < weight:
+                        ledger('demoted', job_id, **{'from': weight, 'to': len(slots), 'partial': True})
                     _WAITING.clear()
                     return fds, slots, directory, weight
             for handle in fds:
                 os.close(handle)
+        if not room_seen:
+            # one look alone does not start the count again: who reads a slot takes its lock for an instant
+            partly_s, partly_at = 0.0 if blind else partly_s, None
+        blind = not room_seen
         if block['reason'] == 'disk':
             # a full disk is never skipped, but a wait for it ends (design D6): the waiter's own clock, restarted by any
             # poll that is held by something else; disk-wait.json is only for `status`
@@ -5905,7 +5956,8 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
         reserved_now = me is not None and policy.reserved(me, time.time(), fair)
         passable_now = passes and not reserved_now and block['reason'] != 'queue' and fair.pass_after_s > 0 and \
             any(policy.waited(t, now) >= fair.pass_after_s for t in policy_tickets(behind, spec['name']))
-        update_ticket(ticket, reason=block['reason'], passable=passable_now or block['reason'] == 'passable')
+        update_ticket(ticket, reason=block['reason'], passable=passable_now or block['reason'] == 'passable',
+                      partly=partly_note)
         if short_of_need is not None and reserved_now and not ahead:
             # whatever rule this poll reports (pressure, settle, I/O...), the clock runs while the need is not met
             need_unmet_since = need_unmet_since or time.monotonic()
@@ -5964,12 +6016,14 @@ def project_of(cwd):
 def build_info(slots, weight, kind, pid, args, mode, spec=None):
     cwd = os.getcwd()
     spec = spec or {'name': CPU_POOL, 'offset': 0}
+    partly = {'demoted_from': weight, 'demoted_at': now_iso(), 'partial': True} if len(slots) < weight else {}
     return {
         'slot': slots[0],
         'slots': list(slots),
         'pool': spec['name'],
         'shown_slots': [spec['offset'] + i for i in slots],
-        'weight': weight,
+        'weight': len(slots),
+        **partly,
         'pid': pid,
         'mode': mode,
         'kind': kind,
@@ -7674,7 +7728,7 @@ def print_report(report):
     print(f'Turnos recuperados: {turns["kept"]} (mediana entre cancelar y volver a pedirlo: '
           f'{turns["kept_median_gap_min"] if turns["kept_median_gap_min"] is not None else "n/d"} min); perdidos: '
           f'{turns["lost"]}')
-    print(f'Cortos parados por pasar del límite: {report["overstays"]}; trabajos que dejaron huecos: '
+    print(f'Cortos parados por pasar del límite: {report["overstays"]}; trabajos que dejaron huecos o entraron con menos: '
           f'{report["demotions"]}')
     oom = report['oom']
     print('Matados por falta de memoria (systemd-oomd): ' + ('desconocido: no pude leer el diario' if oom == 'unknown'

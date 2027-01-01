@@ -145,12 +145,22 @@ class FullPoolHeadTest(unittest.TestCase):
         self.assertTrue(policy.defer_full_pool(head, [stuck, late], NOW, DEFAULTS, cannot, pool_size=2))
 
 
+class MayEnterPartlyTest(unittest.TestCase):
+    def test_only_a_reserved_job_of_the_cpu_pool_that_needs_two_or_more(self):
+        off = policy.settings({'reserved_partial_after_min': 0})
+        for who, s, found in ((ticket(46, weight=2), DEFAULTS, True), (ticket(1, weight=2, priority=True), DEFAULTS, True),
+                              (ticket(44, weight=2), DEFAULTS, False), (ticket(46), DEFAULTS, False),
+                              (ticket(46, weight=2, pool='light'), DEFAULTS, False), (ticket(46, weight=2), off, False)):
+            self.assertIs(policy.may_enter_partly(who, NOW, s), found, who)
+
+
 class SettingsTest(unittest.TestCase):
     def test_the_defaults(self):
         s = policy.settings({})
         self.assertEqual(s.warnings, [])
         self.assertEqual((s.short_slots, s.short_max_s, s.short_ban_h, s.pass_after_min, s.reserve_after_min),
                          (1, 300, 24, 10, 45))
+        self.assertEqual(s.reserved_partial_after_min, 10)
         self.assertEqual((s.full_pool_hold_max_min, s.need_memory_max_wait_min, s.keep_turn_window_min,
                           s.keep_turn_max_restores, s.history_max_lines, s.report_journal_timeout_s),
                          (30, 30, 60, 3, 20000, 20))
@@ -332,15 +342,26 @@ class SimulatorMechanicsTest(unittest.TestCase):
 
     def test_a_long_waiter_passes_a_weight_two_head_in_the_new_policy(self):
         trace = [job(0, 5000, project='a'), job(1, 5000, weight=2, kind='ml', project='b'), job(2, 60, project='c')]
-        new = policy.simulate(trace, 'new', policy.settings({'short_slots': 0}))
+        new = policy.simulate(trace, 'new', policy.settings({'short_slots': 0, 'reserved_partial_after_min': 0}))
         self.assertAlmostEqual(new[2].start, 2 + 600)                         # at its pass_after_min, on the free slot
         self.assertEqual(new[1].start, 5000)                                  # the head enters when the slots drain
 
     def test_a_fresh_arrival_does_not_pass(self):
         trace = [job(0, 5000, project='a'), job(1, 5000, weight=2, kind='ml', project='b'), job(2, 60, project='c')]
         new = policy.simulate(trace, 'new', policy.settings({'short_slots': 0, 'pass_after_min': 0,
-                                                              'full_pool_hold_max_min': 0}))
+                                                              'full_pool_hold_max_min': 0, 'reserved_partial_after_min': 0}))
         self.assertEqual(new[2].start, 10000)
+
+    def test_a_reserved_head_enters_with_the_slot_there_is(self):
+        """Three slots, two long jobs, a weight-2 head and four of weight 1 that come when it is reserved already."""
+        trace = [job(0, 20000, project='a'), job(0, 20000, project='b'), job(10, 1000, weight=2, project='c'),
+                 *(job(3000 + i, 100, project='d') for i in range(4))]
+        new = policy.simulate(trace, 'new', policy.settings({'short_slots': 0}), cpu_slots=3)
+        entered = 10 + 45 * MIN + 10 * MIN
+        self.assertEqual((new[2].start, new[2].end, new[2].demoted), (entered, entered + 1000, True))
+        self.assertEqual([r.start for r in new[3:]], [entered + 1000 + 100 * i for i in range(4)])
+        off = policy.simulate(trace, 'new', policy.settings({'short_slots': 0, 'reserved_partial_after_min': 0}), cpu_slots=3)
+        self.assertEqual(off[2].start, 20000, 'it kept the slot empty for the other two')
 
     def test_a_full_pool_job_is_demoted_while_somebody_waits(self):
         trace = [job(0, 20000, weight=2, kind='ml', project='a'), job(100, 60, project='b')]
