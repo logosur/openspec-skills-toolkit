@@ -3,6 +3,7 @@
   fingerprint(mission)    one line that moves only with progress: a commit of its own on its branch, a ticked task, a step of
                           the flow, a proof that stopped being pending, a result it named
   waiting(mission, now)   True while a recorded wait with an end holds its deadline
+  rest_due(mission, now)  True when the day to look again at what a finished mission left to the root has come
   missing(mission)        the parts of its finish that nothing on disk proves, as «part (why)»
 
 What cannot be read proves nothing: the part is missing, and the print stays the one already recorded, so that a failure
@@ -274,6 +275,17 @@ def waiting(mission, now=None):
     except Exception as exc:        # pylint: disable=broad-except  # what cannot be asked about holds no deadline
         _log(mission, exc)
         return False
+
+
+def rest_due(mission, now=None):
+    """`remaining` is {what, who, mission, next, class, moved}: what a done (or closed since) mission left to the root.
+    A day that cannot be read is due: it is never lost."""
+    rest = mission.get('remaining')
+    if not isinstance(rest, dict) or mission.get('state') not in (missions.DONE, missions.CLOSED):
+        return False
+    now = time.time() if now is None else _moment(now)
+    again = _moment(rest.get('next'))
+    return again is None or now is None or now >= again
 
 
 # ------------------------------------------------------------------------------------------------------------- missing

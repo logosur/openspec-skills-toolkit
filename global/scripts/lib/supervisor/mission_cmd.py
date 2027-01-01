@@ -1,0 +1,656 @@
+"""The `mission` command (supervision-hierarchy, H4, H8, H13, H14, H22): open, list, show, step, wait, done, close, reopen,
+park and audit. `register` hangs it from a parser; `python3 -m supervisor.mission_cmd` runs it by itself.
+
+It writes the record and looks at the disk. Who may run each command is decided by the hook (H39), which sees the subagent
+that calls; nothing here checks it. Exit 2: something is missing in the command. 3: not now. 5: a record cannot be used.
+6: not proved on disk.
+"""
+import argparse
+import json
+import os
+import shlex
+import sys
+import time
+
+from . import (carriers, census, mission_progress, missions, projects, providers, settings, util, work_role, work_steps,
+               lock as lock_mod)
+
+FEATURE_FINISH = ('steps', 'tasks', 'integration', 'deployment', 'proofs')
+THIRD_PARTY_PARTS = ('deployment', 'proofs')    # what may still wait on somebody else when the work of the mission is done
+SELF = ('me', 'self', 'myself')
+ASKED_OF_HIM = ('developer', 'the developer', 'him', 'user', 'the user', 'owner', 'the owner', 'el desarrollador', 'él')
+MIN_MESSAGE = 12
+LONG_AGO = '1970-01-01T00:00:00+00:00'
+NO_ORDER = {'at': None, 'until': None, 'message': None}
+
+
+def _fail(code, text):
+    raise missions.MissionError(code, text)
+
+
+def _stamp(at):
+    return time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(at))
+
+
+def _project(args):
+    project = projects.resolve(args.dir)
+    return project, project['key']
+
+
+def _existing(key, mission_id):
+    found = missions.get(key, mission_id)
+    if found is None:
+        _fail(missions.EXIT_USAGE, f'there is no mission {mission_id}: `mission list` shows them')
+    return found
+
+
+def _open_one(key, mission_id):
+    found = _existing(key, mission_id)
+    if found['state'] != missions.OPEN:
+        _fail(missions.EXIT_REFUSED, f'mission {mission_id} is {found["state"]}')
+    return found
+
+
+def _caller_ids():
+    ids = []
+    for name in ('CLAUDE_CODE_HOST_SESSION_ID', 'CLAUDE_CODE_SESSION_ID'):
+        ids += census.session_aliases(os.environ.get(name, '').strip())
+    return list(dict.fromkeys(ids))
+
+
+def _note(entry, rec):
+    rec['history'].append({'at': util.now_iso(), **entry})
+
+
+# ---------------------------------------------------------------------------------------------------------------- open
+
+def _workplace(args):
+    """The fields that say where the work is done, checked."""
+    given = {}
+    if args.worktree:
+        if not os.path.isdir(args.worktree):
+            _fail(missions.EXIT_USAGE, f'--worktree: {args.worktree} is not a folder')
+        given['worktree'] = os.path.realpath(args.worktree)
+    if args.branch:
+        given['branch'] = args.branch.strip()
+    return given
+
+
+def _brief(args):
+    if not args.brief:
+        return None
+    try:
+        with open(args.brief, encoding='utf-8') as fh:
+            text = fh.read()
+    except (OSError, ValueError) as exc:
+        _fail(missions.EXIT_USAGE, f'--brief: {args.brief} cannot be read: {exc}')
+    if not text.strip():
+        _fail(missions.EXIT_USAGE, f'--brief: {args.brief} is empty')
+    return text
+
+
+def _store_brief(key, mission_id, text):
+    path = missions.brief_path(key, mission_id)
+    with open(path + '.tmp', 'w', encoding='utf-8') as fh:
+        fh.write(text)
+    os.replace(path + '.tmp', path)
+    return path
+
+
+def _default_finish(project):
+    deploys = settings.DEPLOY_PREAUTHORISED and project['name'] not in settings.EXCLUDED_PROJECTS
+    return [part for part in FEATURE_FINISH if part != 'deployment' or deploys]
+
+
+def cmd_open(args):
+    project, key = _project(args)
+    kind = args.kind or (missions.FEATURE if args.slug else missions.SUPPORT)
+    kind_of_source, _, ref = args.source.partition(':')
+    finish = [one for given in args.finish or () for one in given.split(',')]
+    if not finish and kind == missions.FEATURE:
+        finish = _default_finish(project)
+    place, brief = _workplace(args), _brief(args)
+    owner = args.owner or next((rec['id'] for rec in (missions.for_session(key, one) for one in _caller_ids())
+                                if rec and rec['state'] == missions.OPEN), missions.ROOT)
+    made = missions.open_(key, goal=args.goal, source={'kind': kind_of_source, 'ref': ref}, finish=finish, kind=kind,
+                          owner=owner, slug=args.slug, scope=args.scope)
+    place['repo'] = project['checkout']
+    if brief is not None:
+        place['brief'] = _store_brief(key, made['id'], brief)
+    made = missions.update(key, made['id'], lambda rec: rec.update(place))
+    seen = mission_progress.fingerprint(made)
+    made = missions.update(key, made['id'], lambda rec: rec['progress'].update(print=seen))
+    print(f'OPENED {made["id"]} {kind} owner={owner} finish={",".join(made["finish"]) or "-"}')
+    print(f'Line for the brief of whoever carries it: Mission: {made["id"]}')
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------- list, show
+
+def _line(rec):
+    carrier = missions.carrier_of(rec)
+    who = f'{carrier["kind"]} {carrier["id"]}' if carrier else 'pending' if missions.pending_of(rec) else '-'
+    return (f'{rec["id"]} {rec["state"]} {rec["kind"]} {rec.get("slug") or "-"} owner={rec.get("owner")} carrier={who} | '
+            f'{util.clip(str(rec.get("goal")), 100)}')
+
+
+def cmd_list(args):
+    _, key = _project(args)
+    shown = [rec for rec in missions.all(key) if args.all or rec['state'] != missions.CLOSED]
+    for rec in shown:
+        print(_line(rec))
+    for one in missions.damaged(key):
+        print(f'UNREADABLE {one}: {missions.path_of(key, one)}')
+    if not shown:
+        print('no mission')
+    return 0
+
+
+def cmd_show(args):
+    _, key = _project(args)
+    rec = _existing(key, args.id)
+    print(json.dumps(rec, indent=2, ensure_ascii=False))
+    if rec['state'] in (missions.OPEN, missions.DONE):
+        left = mission_progress.missing(rec)
+        print('missing: ' + ('; '.join(left) if left else 'nothing'))
+        print('waiting: ' + ('yes' if mission_progress.waiting(rec) else 'no'))
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------- step
+
+def _noted_progress(key, rec):
+    """Record progress made since the last look: it starts the deadline again and ends a standing order."""
+    seen, was = mission_progress.fingerprint(rec), rec['progress'].get('print')
+    if seen == was:
+        return rec, False
+
+    def change(one):
+        one['progress']['print'] = seen
+        if was:                         # the first print is only where it starts from
+            one['progress']['at'] = util.now_iso()
+            one['order'] = dict(NO_ORDER)
+    return missions.update(key, rec['id'], change), bool(was)
+
+
+def _sent(rec, fragment, since):
+    """Whether a message with these words, or of this id, reached the transcript of the carrier after `since`."""
+    words = ' '.join(fragment.split())
+    path = carriers.state(rec).transcript
+    if not path or len(words) < MIN_MESSAGE:
+        return False
+    try:
+        with open(path, 'rb') as fh:
+            for line in fh:
+                if b'"user"' not in line and b'"queued_command"' not in line:
+                    continue
+                try:
+                    one = json.loads(line)
+                except ValueError:
+                    continue
+                if not isinstance(one, dict) or (util.parse_ts(one.get('timestamp')) or 0) < since:
+                    continue
+                if one.get('type') == 'user':
+                    content = (one.get('message') or {}).get('content')
+                elif (one.get('attachment') or {}).get('type') == 'queued_command':
+                    content = one['attachment'].get('prompt')
+                else:
+                    continue
+                if isinstance(content, list):
+                    content = ' '.join(str(part.get('text') or '') for part in content
+                                       if isinstance(part, dict) and part.get('type') == 'text')
+                if words == one.get('uuid') or words in ' '.join(str(content or '').split()):
+                    return True
+    except OSError:
+        return False
+    return False
+
+
+def _due_for_order(key, rec):
+    rec, moved = _noted_progress(key, rec)
+    if moved:
+        _fail(missions.EXIT_REFUSED, 'there was progress since the last look: its deadline starts again')
+    until = util.parse_ts(rec['order'].get('until'))
+    if until:
+        _fail(missions.EXIT_REFUSED, f'it already has an order until {rec["order"]["until"]}' if until > time.time() else
+              f'the hour of its order passed ({rec["order"]["until"]}): the next step is `mission step {rec["id"]} replace`')
+    if mission_progress.waiting(rec):
+        _fail(missions.EXIT_REFUSED, f'it waits for {rec["wait"]["kind"]} {rec["wait"]["id"]} until {rec["wait"]["until"]}')
+    allowed = settings.progress_min(rec['kind'], rec.get('repo'))
+    idle = (time.time() - (util.parse_ts(rec['progress'].get('at')) or 0)) / 60
+    if idle < allowed:
+        _fail(missions.EXIT_REFUSED, f'not due: {int(idle)} of {allowed} minutes without progress')
+    return rec
+
+
+def _step_order(key, args, rec):
+    for name in ('action', 'proof', 'message'):
+        if not (getattr(args, name) or '').strip():
+            _fail(missions.EXIT_USAGE, f'--{name}: an order gives one action, how it is proved and the message that sent it')
+    longest = settings.order_max_min(rec.get('repo'))
+    now = time.time()
+    if args.until:
+        until = util.parse_ts(args.until) or 0
+    else:
+        until = now + 60 * (longest if args.minutes is None else args.minutes)
+    if not now < until <= now + longest * 60 + 60:
+        _fail(missions.EXIT_USAGE, f'the hour of an order is at most {longest} minutes from now')
+    if not missions.carrier_of(rec):
+        _fail(missions.EXIT_REFUSED, 'nobody carries it: there is nobody to give an order to, launch a carrier')
+    rec = _due_for_order(key, rec)
+    if not _sent(rec, args.message, util.parse_ts(rec['progress'].get('at')) or 0):
+        _fail(missions.EXIT_REFUSED, f'that message is not in the transcript of its carrier: send it first, then record it '
+                                     f'with at least {MIN_MESSAGE} of its characters')
+    order = {'at': _stamp(now), 'until': _stamp(until), 'message': args.message, 'action': args.action,
+             'proof': args.proof}
+
+    def change(one):
+        one['order'] = order
+        _note({'what': 'ordered', 'action': args.action, 'until': order['until']}, one)
+    missions.update(key, rec['id'], change)
+    print(f'ORDERED {rec["id"]} until {order["until"]}')
+
+
+def _step_replace(key, rec):
+    rec = carriers.promote(key, _noted_progress(key, rec)[0])
+    if missions.carrier_of(rec) or missions.pending_of(rec):
+        until = util.parse_ts(rec['order'].get('until'))
+        if not carriers.gone(rec) and not (until and until <= time.time()):
+            _fail(missions.EXIT_REFUSED, f'its carrier is at work and the hour of its order is not over (until '
+                                         f'{rec["order"]["until"]})' if until else
+                  'its carrier is at work and has had no order: `mission step <id> order` comes first')
+
+    def change(one):
+        missions.drop_carrier(one)
+        one['order'] = dict(NO_ORDER)
+        _note({'what': 'replaced'}, one)
+    missions.update(key, rec['id'], change)
+    print(f'REPLACED {rec["id"]}: it takes a new carrier. Launch it with the line: Mission: {rec["id"]}')
+
+
+def cmd_step(args):
+    _, key = _project(args)
+    rec = _open_one(key, args.id)
+    place, brief = _workplace(args), _brief(args)
+    if not args.what and not place and brief is None:
+        _fail(missions.EXIT_USAGE, 'say the step: order, replace, or --worktree, --branch and --brief')
+    if place or brief is not None:
+        if brief is not None:
+            place['brief'] = _store_brief(key, rec['id'], brief)
+        rec = missions.update(key, rec['id'], lambda one: one.update(place))
+        print(f'WORKPLACE {rec["id"]} worktree={rec.get("worktree") or "-"} branch={rec.get("branch") or "-"}')
+    if args.what == 'order':
+        _step_order(key, args, rec)
+    elif args.what == 'replace':
+        _step_replace(key, rec)
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------- wait
+
+def _end(args):
+    now = time.time()
+    if args.until:
+        until = util.parse_ts(args.until)
+    else:
+        until = now + 60 * args.minutes if args.minutes else None
+    if not until or until <= now:
+        _fail(missions.EXIT_USAGE, 'a wait has its end: --until <ISO time to come> or --minutes <n>')
+    return _stamp(until)
+
+
+def _known(key, mission_id, kind, one):
+    from . import waits
+    if kind == 'cloud':
+        found = waits.cloud_run_state(one) is not None
+    elif kind == 'job':
+        found = waits.detached_state(one, waits.snapshot())[0] != 'unknown'
+    elif kind == 'mission':
+        other = None if one == mission_id else missions.get(key, one)
+        found = bool(other and other['state'] == missions.OPEN)
+    else:
+        found = True
+    if not found:
+        _fail(missions.EXIT_USAGE, f'there is no {kind} «{one}» to wait for' + (
+            ': another mission that is open' if kind == 'mission' else ''))
+
+
+def _new_day(value):
+    """The moment a day starts here, as it is written in the record."""
+    try:
+        day = time.strptime(value, '%Y-%m-%d')
+    except ValueError:
+        _fail(missions.EXIT_USAGE, '--day: YYYY-MM-DD')
+    if time.strftime('%Y-%m-%d', day) < time.strftime('%Y-%m-%d'):
+        _fail(missions.EXIT_USAGE, '--day: that day has passed')
+    return _stamp(time.mktime(day))
+
+
+def _put_off(key, args, rec):
+    rest = rec.get('remaining')
+    if not rest:
+        _fail(missions.EXIT_REFUSED, 'nothing of this mission was left to the root')
+    again = _new_day(args.day)
+    said = [(args.answered or '').strip(), (args.where or '').strip()]
+    if rest.get('moved') and not all(said):
+        _fail(missions.EXIT_REFUSED, 'this day was already put off once: say what the third party answered with --answered '
+                                     'and where it was looked up with --where')
+
+    def change(one):
+        one['remaining'] = dict(one['remaining'], next=again, moved=(rest.get('moved') or 0) + 1, answered=said[0],
+                                where=said[1])
+        _note({'what': 'put off', 'next': again, 'answered': said[0], 'where': said[1]}, one)
+    missions.update(key, rec['id'], change)
+    print(f'DAY {rec["id"]} {args.day}')
+
+
+def _settle(key, args, rec):
+    rest = rec.get('remaining')
+    if not rest:
+        _fail(missions.EXIT_REFUSED, 'nothing of this mission was left to the root')
+
+    def change(one):
+        one['remaining'] = None
+        _note({'what': 'rest settled', 'rest': rest['what'], 'how': args.settled}, one)
+    missions.update(key, rec['id'], change)
+    print(f'SETTLED {rec["id"]}: {rest["what"]}')
+
+
+def cmd_wait(args):
+    _, key = _project(args)
+    rec = _existing(key, args.id)
+    if args.day or args.settled:
+        (_put_off if args.day else _settle)(key, args, rec)
+        return 0
+    if args.clear:
+        missions.update(key, rec['id'], lambda one: one.update(wait=None))
+        print(f'WAIT {rec["id"]} cleared')
+        return 0
+    rec = _open_one(key, args.id)
+    kind, _, one = (args.on or '').partition(':')
+    if kind not in mission_progress.WAIT_KINDS or not one.strip():
+        _fail(missions.EXIT_USAGE, f'--on: <{"|".join(mission_progress.WAIT_KINDS)}>:<id>')
+    wait = {'kind': kind, 'id': one.strip(), 'until': _end(args), 'at': util.now_iso()}
+    _known(key, rec['id'], kind, wait['id'])
+
+    def change(found):
+        found['wait'] = wait
+        _note({'what': 'waits', 'on': f'{kind}:{wait["id"]}', 'until': wait['until']}, found)
+    missions.update(key, rec['id'], change)
+    print(f'WAIT {rec["id"]} {kind}:{wait["id"]} until {wait["until"]}')
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------- done
+
+def _queued(project, item_id):
+    queue = providers.ask_queue_module()
+    item = queue.find_items([item_id]).get(item_id)
+    return bool(item) and item.get('status') in queue.UNANSWERED \
+        and item.get('project') == queue.project_root(project['checkout'])
+
+
+def _rest(project, key, args, rec):
+    """The record of what is left to somebody else, or an exit 6 that says why it does not pass."""
+    what, who = (one.strip() for one in args.remaining)
+
+    def refuse(why):
+        _fail(missions.EXIT_UNPROVED, f'NOT DONE {rec["id"]}: {why}')
+
+    if not what or not who:
+        _fail(missions.EXIT_USAGE, '--remaining <what is left> <who has it>')
+    mine = {rec['id'], (missions.carrier_of(rec) or {}).get('id'), *SELF}
+    if who.lower() in mine or who in _caller_ids():
+        refuse('what is its own is not left to anybody: finish it')
+    rest = {'what': what, 'who': who, 'mission': None, 'moved': 0}
+    by = args.by or (who if who.startswith('m-') else None)
+    if who.lower() == missions.ROOT or by:
+        other = missions.get(key, by) if by else None
+        if not other or other['state'] != missions.OPEN or other['id'] == rec['id']:
+            refuse('a rest left to the root names the open mission that will do it: open it and give it with --by <id>')
+        rest.update({'class': 'mission', 'who': missions.ROOT, 'mission': other['id']})
+    elif who.startswith('ask:'):
+        if not _queued(project, who[4:]):
+            refuse(f'{who[4:]} is not an unanswered item of the question queue of this project')
+        rest['class'] = 'ask'
+    elif who.lower() in ASKED_OF_HIM:
+        refuse('what only he can give goes to the question queue first (`ask-queue add`), and is named as ask:<id>')
+    else:
+        rest['class'] = 'third'
+    rest['next'] = _new_day(args.day) if args.day else _stamp(time.time() + 86400)
+    return rest
+
+
+def _unproved(rec, left):
+    """The parts still missing that nobody else can be holding."""
+    if not rec.get('remaining'):
+        return left
+    return [one for one in left if one.split(' (')[0] not in THIRD_PARTY_PARTS]
+
+
+def cmd_done(args):
+    project, key = _project(args)
+    rec = _open_one(key, args.id)
+    if args.slug and args.slug != rec.get('slug'):
+        rec = missions.update(key, rec['id'], lambda one: one.update(slug=args.slug))
+    rest = _rest(project, key, args, rec) if args.remaining else None
+    left = mission_progress.missing(rec)
+    if _unproved(dict(rec, remaining=rest), left):
+        _fail(missions.EXIT_UNPROVED, '\n'.join([f'NOT DONE {rec["id"]}, not proved on disk:', *(f' - {one}' for one in left)]))
+
+    def change(one):
+        one.update(state=missions.DONE, remaining=rest, wait=None, order=dict(NO_ORDER))
+    missions.update(key, rec['id'], change)
+    print(f'DONE {rec["id"]}' + (f'; the root keeps «{rest["what"]}» ({rest["who"]}) until {rest["next"]}' if rest else ''))
+    return 0
+
+
+# ------------------------------------------------------------------------------------------------ close, reopen, park
+
+def cmd_close(args):
+    _, key = _project(args)
+    rec = _existing(key, args.id)
+    if rec['state'] == missions.CLOSED:
+        _fail(missions.EXIT_REFUSED, f'mission {rec["id"]} is closed')
+    left = _unproved(rec, mission_progress.missing(rec))
+    why = (args.why or '').strip()
+    if left and not why:
+        _fail(missions.EXIT_UNPROVED, '\n'.join([f'NOT CLOSED {rec["id"]}, not proved on disk:',
+                                                 *(f' - {one}' for one in left), 'Closing it all the same takes --why.']))
+
+    def change(one):
+        one.update(state=missions.CLOSED, wait=None, order=dict(NO_ORDER))
+        _note({'what': 'why closed', 'why': why, 'unproved': left} if left else {'what': 'closed with its finish proved'}, one)
+    missions.update(key, rec['id'], change)
+    print(f'CLOSED {rec["id"]}' + (f' without proof of: {"; ".join(left)}' if left else ''))
+    return 0
+
+
+def cmd_reopen(args):
+    _, key = _project(args)
+    rec = _existing(key, args.id)
+    if rec['state'] == missions.OPEN:
+        _fail(missions.EXIT_REFUSED, f'mission {rec["id"]} is open')
+
+    def change(one):
+        one.update(state=missions.OPEN, wait=None, order=dict(NO_ORDER), remaining=None)
+        one['progress']['at'] = LONG_AGO                # due at once: the next step is an order
+        _note({'what': 'reopened', 'why': args.why}, one)
+    missions.update(key, rec['id'], change)
+    print(f'REOPENED {rec["id"]}')
+    return 0
+
+
+def cmd_park(args):
+    _, key = _project(args)
+    rec = _existing(key, args.id)
+
+    def change(one):
+        one.update(state=missions.PARKED, wait=None, order=dict(NO_ORDER))
+        _note({'what': 'why parked', 'why': args.why}, one)
+    missions.update(key, rec['id'], change)
+    print(f'PARKED {rec["id"]}')
+    return 0
+
+
+# --------------------------------------------------------------------------------------------------------------- audit
+
+def _replaced(locks):
+    out = set()
+    for owner in locks:
+        former = (owner.get('reclaimed_from') or {}).get('session_id')
+        out.update([former] if former else [])
+        out.update(one for one in owner.get('reports_previous') or [] if isinstance(one, str))
+    return out
+
+
+def _covered(key, ids, cwd, repo):
+    if any(rec and rec['state'] != missions.CLOSED for rec in (missions.for_session(key, one) for one in ids)):
+        return True
+    rec = missions.for_worktree(key, cwd) if cwd and os.path.realpath(cwd) != repo else None
+    return bool(rec and rec['state'] != missions.CLOSED)
+
+
+def _proposal(project, row, ids, scope):
+    """The `mission open` line that the role record, the change, the branch and the title of a session suggest."""
+    cwd = row.get('cwd') or ''
+    checkout = work_steps.checkout_of(cwd) if os.path.isdir(cwd) else None
+    top = checkout[0] if checkout else None
+    branch = work_steps.branch(top) if top and top != project['checkout'] else ''
+    role = work_role.read(*ids) or {}
+    new = work_steps.new_changes(top, top) if top and branch else []
+    slug = role.get('slug') or (new[0] if len(new) == 1 else None)
+    title = ' '.join(str(row.get('title') or 'no title').split())
+    argv = ['mission', 'open', '--goal', title, '--source', f'spec:{slug}' if slug else f'backlog:{title}']
+    if slug:
+        argv += ['--slug', slug]
+    elif branch and role.get('role') != work_role.SUPPORT:
+        argv += ['--finish', 'integration']
+    else:
+        argv += ['--finish', '<what shows that it is finished>']
+    if branch:
+        argv += ['--worktree', top, '--branch', branch]
+    if scope:
+        argv += ['--scope', scope]
+    return shlex.join(argv)      # a title is data: pasted into a shell it must run nothing
+
+
+def cmd_audit(args):
+    project, key = _project(args)
+    locks = [one for one in lock_mod.all_lock_files() if lock_mod.base_key_of(one) == key]
+    root = {one.get(field) for one in locks if not one.get('subproject') for field in ('session_id', 'mailbox', 'closer',
+                                                                                      'reports')}
+    helpers = {one.get(field) for one in locks for field in ('mailbox', 'closer', 'reports')}
+    replaced, mine = _replaced(locks), set(_caller_ids())
+    rows = census.collect_sessions(project, False, {}, all_scopes=True)
+    paused = providers.pause_of(project['checkout'])
+    found = 0
+    for row in rows:
+        ids = [one for one in dict.fromkeys((row['id'], row.get('cli'))) if one]
+        if set(ids) & ((root | helpers | mine) - {None}):
+            continue
+        try:
+            covered = _covered(key, ids, row.get('cwd'), project['checkout'])
+        except missions.MissionError as exc:
+            print(f'NOT KNOWN {row["id"]}: {exc.text}')
+            continue
+        if set(ids) & replaced:
+            print(f'REPLACED {row["id"]} «{row.get("title")}»: hand over what it has and archive it')
+        elif covered:
+            continue
+        elif paused:
+            print(f'LEFT OUT {row["id"]}: its project is paused')
+        else:
+            scope = next((one['subproject'] for one in locks
+                          if one.get('subproject') and one.get('session_id') in ids), None)
+            print(f'PROPOSE {row["id"]}: {_proposal(project, row, ids, scope)}')
+        found += 1
+    seen = {one for row in rows for one in (row['id'], row.get('cli'))}
+    for one in locks:
+        if one.get('subproject') and one.get('session_id') not in seen:
+            print(f'LOCK {one["subproject"]}: its session {one.get("session_id")} is not open; release it or give it a '
+                  f'mission')
+            found += 1
+    print(f'{found} without a mission. Nothing was written.')
+    return 0
+
+
+# -------------------------------------------------------------------------------------------------------------- parser
+
+def register(sub):
+    """Hang `mission` from the subparsers of a parser."""
+    parser = sub.add_parser('mission', help='the record of each piece of work: goal, owner, finish and its state')
+    verbs = parser.add_subparsers(dest='verb', required=True)
+
+    def add(name, func, mission=True, text=None):
+        one = verbs.add_parser(name, help=text, description=text)
+        if mission:
+            one.add_argument('id', help='the id of the mission')
+        one.add_argument('--dir', default=None, help='a folder of the repository (default: the current one)')
+        one.set_defaults(func=func)
+        return one
+
+    def workplace(one):
+        one.add_argument('--worktree', metavar='PATH', help='the worktree where it is done')
+        one.add_argument('--branch', metavar='NAME', help='its branch')
+        one.add_argument('--brief', metavar='FILE', help='the brief of its carrier; a copy is kept with the record')
+
+    p = add('open', cmd_open, mission=False, text='record a piece of work')
+    p.add_argument('--goal', required=True, help='what has to be achieved, in one line')
+    p.add_argument('--source', required=True, metavar='KIND:REF', help=f'{"|".join(missions.SOURCE_KINDS)}:<reference>')
+    p.add_argument('--finish', nargs='+', metavar='PART', help=f'how one knows it is finished. {missions.finish_help()}. '
+                   'A feature without it gets its steps, tasks, integration, deployment where authorised, and proofs')
+    p.add_argument('--kind', choices=missions.KINDS, help='default: feature with --slug, support without')
+    p.add_argument('--slug', help='the OpenSpec change')
+    p.add_argument('--owner', help='root, or the mission it hangs from (default: that of this session, else root)')
+    p.add_argument('--scope', default='main', help='the subproject')
+    workplace(p)
+    p = add('list', cmd_list, mission=False, text='the missions of the repository')
+    p.add_argument('--all', action='store_true', help='the closed ones too')
+    add('show', cmd_show, text='one record, and what its finish still misses')
+    p = add('step', cmd_step, text='say where it is done, order its carrier, or replace it')
+    p.add_argument('what', nargs='?', choices=('order', 'replace'))
+    p.add_argument('--action', help='order: the one concrete action')
+    p.add_argument('--proof', help='order: what will show that it was done')
+    p.add_argument('--message', help='order: words, or the record id, of the message that already sent it')
+    p.add_argument('--until', help='order: its hour, ISO time')
+    p.add_argument('--minutes', type=int, help='order: its hour, from now (default and most: order_max_min)')
+    workplace(p)
+    p = add('wait', cmd_wait, text='record what holds its deadline, or put off the day of a rest')
+    p.add_argument('--on', metavar='KIND:ID', help='cloud:<run>, job:<id>, mission:<id> or third:<who>')
+    p.add_argument('--until', help='the end of the wait, ISO time')
+    p.add_argument('--minutes', type=int, help='the end of the wait, from now')
+    p.add_argument('--clear', action='store_true', help='it waits no more')
+    p.add_argument('--day', metavar='YYYY-MM-DD', help='the next day the root looks at what was left to it')
+    p.add_argument('--settled', metavar='WHAT', help='the rest is over: what happened')
+    p.add_argument('--answered', help='with --day, from the second time: what the third party answered')
+    p.add_argument('--where', help='with --day, from the second time: where that was looked up')
+    p = add('done', cmd_done, text='end it, with its finish proved on disk')
+    p.add_argument('--slug', help='name the change of a mission opened without one')
+    p.add_argument('--remaining', nargs=2, metavar=('WHAT', 'WHO'),
+                   help='what is left is not its own. WHO: a third party, ask:<queue item>, or root with --by')
+    p.add_argument('--by', metavar='ID', help='the open mission that will do what is left to the root')
+    p.add_argument('--day', metavar='YYYY-MM-DD', help='when the root looks at it again (default: tomorrow)')
+    p = add('close', cmd_close, text='close it after looking at the disk')
+    p.add_argument('--why', help='needed when something of its finish is not proved')
+    add('reopen', cmd_reopen, text='it is not done after all').add_argument('--why', required=True, help='what fails')
+    add('park', cmd_park, text='set it aside').add_argument('--why', required=True)
+    add('audit', cmd_audit, mission=False, text='sessions and locks without a mission, and one proposed for each')
+
+
+def run(args):
+    try:
+        return args.func(args)
+    except missions.MissionError as exc:
+        print(exc.text, file=sys.stderr)
+        return exc.code
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(prog='supervisor-lock')
+    register(parser.add_subparsers(dest='cmd', required=True))
+    return run(parser.parse_args(['mission', *(sys.argv[1:] if argv is None else argv)]))
+
+
+if __name__ == '__main__':
+    sys.exit(main())
