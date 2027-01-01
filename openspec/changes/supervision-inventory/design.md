@@ -304,3 +304,14 @@ nobody has seen, each minute; the one listing of the app folders per pass.
 
 Installed, the live watchers of the same machine, load over 20: 27 to 65 % of a core each before (`ps`, nine of them), 18 to
 32 %, mean 24 %, after (seven started after the install, 150 s window once warm).
+
+Second pass, on the expensive polls: a conversation that grew is read from where the last look ended (it was half of the
+remaining cost); a large folder of app records whose mtime did not move is not listed again within 60 s; a session with
+nothing that time can make due, whose conversation is still, is reviewed every five minutes, and so is the search for
+unshown results while it finds none (a delivery still settles for ten minutes before it is announced). Laboratory, same
+method: 23.0 % before this pass, 10.1 % after.
+
+The second pass did not show on the installed watchers: eight of them, 90 s window ten minutes after the install, load above
+20, 20 to 48 % of a core each, mean 32 % (24 to 30 % at the earlier looks). The target of 8 % is not met there, and why
+they differ from the laboratory is not established. A steady laboratory run over two other projects gave 8 % and 16 %, the
+second dominated by the walk of the project's files for unshown results.

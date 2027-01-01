@@ -4,6 +4,7 @@ import glob
 import json
 import os
 import re
+import time
 from datetime import datetime
 
 from . import appindex, projects, settings, subprojects, transcripts, usage_role, util
@@ -135,6 +136,9 @@ def title_in_head(path, sig):
 # of what a watcher at rest costs: one `scandir` per folder, and inside a pass of the watcher (`begin_pass`) one listing
 # for every reader of that pass.
 _PASS = None
+_FOLDERS = {}           # (folder, name) -> (its mtime, when it was listed, its files): kept by a watcher between passes
+LISTING_KEPT_S = 60     # a file rewritten in place does not move the mtime of its folder: it is seen this late at most
+LISTING_KEPT_MIN = 500  # listing a smaller folder costs nothing
 
 
 def begin_pass():
@@ -153,21 +157,31 @@ def _signature(st):
 
 
 def _scan_folders(pattern):
-    """[(path, signature)] in path order of the files matching `pattern`, whose last part is a wildcard."""
+    """[(path, signature)] in path order of the files matching `pattern`, whose last part is a wildcard. Within a pass a
+    large folder whose own mtime did not move is not listed again (see LISTING_KEPT_S)."""
     folders, name = os.path.split(pattern)
     match = re.compile(fnmatch.translate(name)).match
     found = []
     for folder in glob.glob(folders or '.'):
         try:
+            moved = os.stat(folder).st_mtime_ns     # before the listing: what lands meanwhile moves it again
+            kept = _FOLDERS.get((folder, name)) if _PASS is not None else None
+            if kept and kept[0] == moved and time.monotonic() - kept[1] < LISTING_KEPT_S:
+                found += kept[2]
+                continue
+            mine = []
             with os.scandir(folder) as entries:
                 for entry in entries:
                     if match(entry.name) and (name.startswith('.') or not entry.name.startswith('.')):
                         try:
-                            found.append((entry.path, _signature(entry.stat())))
+                            mine.append((entry.path, _signature(entry.stat())))
                         except OSError:
                             continue
         except OSError:
             continue
+        if _PASS is not None and len(mine) >= LISTING_KEPT_MIN:
+            _FOLDERS[(folder, name)] = moved, time.monotonic(), mine
+        found += mine
     found.sort()
     return found
 
