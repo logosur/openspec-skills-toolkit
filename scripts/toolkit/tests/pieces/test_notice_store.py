@@ -204,7 +204,7 @@ class Settings(unittest.TestCase):
             shipped = json.load(fh)
         self.assertEqual(set(shipped), set(settings.DEFAULTS))
         self.assertEqual(set(shipped['texts']), set(settings.TEXTS))
-        self.assertEqual(settings.inhibitions(shipped), [('account:usage', ['supervision:*', 'resume:*'])])
+        self.assertEqual(settings.inhibitions(shipped), [('account:usage', ['supervision:*', 'resume:*', 'routines:paused'])])
 
     def test_a_misspelled_placeholder_stays(self):
         cfg = {'texts': {'line': '{titel} {title}'}}

@@ -146,6 +146,7 @@ def cmd_tick(args, cfg, now):
         N.announce('provider-down', now, decision['episode'], service=has_service(cfg))
     elif change == 'up':
         S.log_flip(now, 'provider-up', decision['episode'], 'the provider answers again')
+        N.over(N.DOWN)
     if C.active(cfg) and decision['mode'] == 'anthropic' and not S.forced_in_force(decision, now):
         try:
             for run_id in runs.cancel_ordinary_pending(now):

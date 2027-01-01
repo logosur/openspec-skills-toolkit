@@ -75,8 +75,17 @@ class WithTheModule(Base):
 
     def test_it_has_a_limit(self):
         slow = self.program('slow', 'exec sleep 20')
-        with mock.patch.object(notice_client, 'NOTICE', slow), mock.patch.object(notice_client, 'LIMIT_S', 0.2):
+        with mock.patch.object(notice_client, 'NOTICE', slow), mock.patch.object(notice_client, 'LIMIT_S', 0.2), \
+                mock.patch.dict(os.environ, {'PATH': '/nonexistent'}):
             self.assertFalse(notice_client.post('k', 'T', 'x'))
+
+    def test_a_broken_center_never_swallows_a_notice(self):
+        self.program('notify-send', f'echo "$*" > {self.tmp}/plain')
+        with mock.patch.object(notice_client, 'NOTICE', self.program('broken', 'exit 1')), \
+                mock.patch.dict(os.environ, {'PATH': self.tmp + ':' + os.environ['PATH']}):
+            self.assertTrue(notice_client.post('k', 'T', 'x'))
+        with open(f'{self.tmp}/plain', encoding='utf-8') as got:
+            self.assertEqual(got.read().strip(), '-a Claude -u normal -- T x')
 
     def test_a_notifier_of_the_caller_gets_it_instead(self):
         own = self.program('own', f'echo "$#:$1:$2:$3" > {self.tmp}/own-got')

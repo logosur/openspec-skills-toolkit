@@ -79,7 +79,7 @@ def load_module(config=CONFIG, raw_config=None):
 
 
 R = load_module()
-REAL_NOTIFY = R.notify   # RoutinesTestCase replaces R.notify with a mock
+REAL_NOTIFY, REAL_ALERT = R.notify, R.alert_auth   # RoutinesTestCase replaces them with mocks
 SCHEDULED = '2026-11-04T10:00:00+01:00'
 
 # The script works in the machine's local time, and the times these tests expect are written in UTC+1. While this
@@ -123,6 +123,7 @@ class RoutinesTestCase(unittest.TestCase):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.notify = self.patch('notify')
+        self.over = self.patch('notice_over')
         self.alert = self.patch('alert_auth')
         self.claude_calls = []
         self.started = []
@@ -482,7 +483,8 @@ class UsageLimitTest(ClockTestCase):
         self.assertNotIn('waiting_network', st)
         self.assertNotIn('failure_notified_at', st)
         self.assertEqual(self.titles(), ['Rutinas en pausa por el límite de uso'])
-        self.assertNotIn('critical', self.notify.call_args.args)
+        self.assertEqual(self.notify.call_args.args[2:], ('routines:paused',))
+        self.assertEqual(self.notify.call_args.kwargs, {'until': R.parse_iso('2026-11-05T06:30:00+01:00').timestamp()})
         self.assertIn('vuelve a las 06:30', self.notify.call_args.args[1])
         self.alert.assert_not_called()
         pause = R.load_usage_pause()
@@ -773,15 +775,73 @@ class FailureAlertOnceTest(ClockTestCase):
         self.mark_started()
         return self.run_routine()
 
-    def test_first_failure_alerts_critical(self):
+    def test_first_failure_is_told_as_news_that_last_until_it_works(self):
         self.assertEqual(self.run_routine(), 1)
         self.assertEqual(self.titles(), ['Rutina demo falló'])
-        self.assertIn('critical', self.notify.call_args.args)
+        self.assertEqual(self.notify.call_args.args[2], 'routine:failed:demo')
+        fields = self.notify.call_args.kwargs
+        self.assertEqual((fields['needs'], fields['state'], fields['until_resolved']), ('', 'failed', True))
+        self.assertEqual(fields['check'], [R.SELF, 'failing', 'demo'])
+        self.assertIn('boom', fields['detail'])
         self.assertEqual(self.state()['failure_notified_at'], '2026-11-04T10:02:00+01:00')
+
+    def test_the_third_failure_in_a_row_needs_the_developer_at_that_moment(self):
+        self.run_routine()
+        self.again(15)
+        self.again(15)
+        self.assertEqual(self.titles(), ['Rutina demo falló', 'La rutina demo falla una y otra vez'])
+        self.assertEqual(self.notify.call_args.args[2], 'routine:failed:demo')
+        fields = self.notify.call_args.kwargs
+        self.assertTrue(fields['needs'].startswith('hand:'))
+        self.assertEqual(fields['state'], 'streak')
+        self.again(15)
+        self.assertEqual(len(self.titles()), 2)
+
+    def test_a_notice_that_did_not_go_out_is_not_recorded_as_told(self):
+        self.notify.return_value = False
+        self.run_routine()
+        self.assertNotIn('failure_notified_at', self.state())
+        self.notify.return_value = True
+        self.again(15)
+        self.assertEqual(len(self.titles()), 2)
+        self.assertIn('failure_notified_at', self.state())
+
+    def failing(self):
+        return R.cmd_failing(Namespace(id='demo')) == 0
+
+    def test_every_way_a_run_of_failures_ends_takes_the_notice_away(self):
+        def works():
+            self.claude_result = (0, 'all done', '')
+            self.again(15)
+
+        def nothing_to_do():
+            self.routine(precheck='exit 1')
+            self.again(15)
+
+        def signs_in():
+            with mock.patch.object(R, 'login_token', return_value=0), mock.patch.object(R, 'cmd_tick'):
+                R.cmd_login(Namespace(cli=False, pause=False, window=False))
+
+        for end in (works, nothing_to_do, signs_in, lambda: R.cmd_set_enabled(Namespace(id='demo'), False)):
+            self.claude_result = (1, 'boom', '')
+            self.routine()
+            self.again(15)
+            self.assertTrue(self.failing())
+            self.over.reset_mock()
+            end()
+            self.over.assert_called_once_with('routine:failed:demo')
+            self.assertFalse(self.failing())
+            self.assertNotIn('failures', self.state())
+
+    def test_a_routine_that_was_removed_or_never_failed_is_not_failing(self):
+        self.assertFalse(self.failing())
+        self.run_routine()
+        self.assertTrue(self.failing())
+        R.save_registry({'routines': []})
+        self.assertFalse(self.failing())
 
     def test_repeated_failure_is_written_in_the_report_not_alerted(self):
         self.run_routine()
-        self.again(15)
         self.again(15)
         self.assertEqual(len(self.titles()), 1)
         self.assertIn('Aviso no repetido: ya se avisó de un fallo de esta rutina el 04-11 a las 10:02', self.latest_report())
@@ -1139,22 +1199,35 @@ class CommandsTest(RoutinesTestCase):
         self.assertEqual(found['other']['profiles'], [])
 
     def test_notify_logs_and_sends_a_desktop_notification(self):
-        with mock.patch.object(R.shutil, 'which', return_value='/usr/bin/notify-send'):
-            REAL_NOTIFY('Title', 'Text one line')
-        sent = [c for c in self.fake_calls if c and c[0] == 'notify-send']
-        self.assertEqual(sent, [['notify-send', '-u', 'normal', '-a', 'routines', 'Title', 'Text one line']])
+        with mock.patch.object(R.shutil, 'which', return_value='/usr/bin/notify-send'), \
+                mock.patch.object(R.notice_client, 'NOTICE', '/nonexistent'):
+            self.assertTrue(REAL_NOTIFY('Title', 'Text one line'))
+        sent = [c for c in self.fake_calls if c and c[0] == '/usr/bin/notify-send']
+        self.assertEqual(sent, [['/usr/bin/notify-send', '-a', 'routines', '-u', 'normal', '--', 'Title', 'Text one line']])
         with open(R.NOTIFY_LOG) as fh:
             self.assertTrue(fh.read().rstrip().endswith('\tTitle\tText one line'))
 
     def test_notify_without_notify_send_only_logs(self):
-        with mock.patch.object(R.shutil, 'which', return_value=None):
-            REAL_NOTIFY('Title', 'Text')
-        self.assertEqual([c for c in self.fake_calls if c and c[0] == 'notify-send'], [])
+        with mock.patch.object(R.shutil, 'which', return_value=None), mock.patch.object(R.notice_client, 'NOTICE', '/nonexistent'):
+            self.assertFalse(REAL_NOTIFY('Title', 'Text'))
+        self.assertEqual(self.fake_calls, [])
         self.assertTrue(os.path.exists(R.NOTIFY_LOG))
 
     def test_the_notify_subcommand_is_wired_to_notify(self):
         self.assertEqual(self.main('notify', 'T', 'X'), 0)
-        self.notify.assert_called_once_with('T', 'X')
+        plain = {'needs': '', 'severity': 'normal', 'state': '', 'detail': '', 'project': ''}
+        self.notify.assert_called_once_with('T', 'X', **plain, ttl=43200)
+        self.notify.return_value = False
+        self.assertEqual(self.main('notify', 'T', 'X', '--needs', 'hand:tried', '--severity', 'high', '--until', '9'), 1)
+        self.notify.assert_called_with('T', 'X', **{**plain, 'needs': 'hand:tried', 'severity': 'high'}, until=9)
+
+    def test_notify_takes_no_command(self):
+        # A restricted routine may run `routines notify`: it must not be a way to have something else run.
+        for option in ('--check', '--action', '--option', '--until-resolved'):
+            with mock.patch('sys.stderr'), self.assertRaises(SystemExit) as raised:
+                self.main('notify', 'T', 'X', option, '["x"]')
+            self.assertEqual(raised.exception.code, 2)
+        self.notify.assert_not_called()
 
     def test_tick_with_no_routines_does_nothing_and_does_not_touch_the_network(self):
         with mock.patch.object(R, 'api_reachable', side_effect=AssertionError('network')):
@@ -1173,6 +1246,58 @@ class CommandsTest(RoutinesTestCase):
         patcher = mock.patch.object(R.subprocess, 'run', side_effect=spy)
         patcher.start()
         self.addCleanup(patcher.stop)
+
+
+class SignInNoticeTest(ClockTestCase):
+    def setUp(self):
+        super().setUp()
+        self.notify.return_value = True
+
+    def test_told_once_with_the_button_that_signs_in(self):
+        REAL_ALERT('logout', 'No session', 'text')
+        REAL_ALERT('logout', 'No session', 'other text')
+        self.assertEqual(self.notify.call_count, 1)
+        self.assertEqual(self.notify.call_args.args, ('No session', 'text', 'routines:auth:logout'))
+        fields = self.notify.call_args.kwargs
+        self.assertEqual((fields['severity'], fields['until_resolved']), ('high', True))
+        self.assertEqual(fields['action']['argv'], [R.SELF, 'login', '--window'])
+        self.assertTrue(fields['needs'].startswith('hand:'))
+
+    def test_another_problem_of_the_same_kind_is_told_and_stops_nothing(self):
+        REAL_ALERT('token', 'It expires soon', 'text')
+        REAL_ALERT('token', 'It was refused', 'text')
+        self.assertEqual(self.titles(), ['It expires soon', 'It was refused'])
+        self.assertEqual(self.notify.call_args.kwargs['severity'], 'normal')
+
+    def test_not_delivered_is_tried_again(self):
+        self.notify.return_value = False
+        REAL_ALERT('logout', 'No session', 'text')
+        REAL_ALERT('logout', 'No session', 'text')
+        self.assertEqual(self.notify.call_count, 2)
+
+    def test_signed_in_takes_only_its_own_notice_away(self):
+        REAL_ALERT('logout', 'No session', 'text')
+        R.clear_auth_alert('token')
+        self.over.assert_not_called()
+        R.clear_auth_alert('logout')
+        R.clear_auth_alert('logout')
+        self.over.assert_called_once_with('routines:auth:logout')
+
+    def test_the_button_opens_a_terminal_or_says_how_to_do_it(self):
+        ran = []
+        with mock.patch.object(R.subprocess, 'run', side_effect=lambda cmd, **k: ran.append(cmd) or subprocess.CompletedProcess(cmd, 0)):
+            with mock.patch.object(R.shutil, 'which', return_value='/usr/bin/gnome-terminal'):
+                self.assertEqual(R.cmd_login(Namespace(window=True)), 0)
+            self.assertEqual(ran[0][-3:], [R.SELF, 'login', '--pause'])
+            with mock.patch.object(R.shutil, 'which', return_value=None), mock.patch('sys.stderr'):
+                self.assertEqual(R.cmd_login(Namespace(window=True)), 1)
+        self.assertEqual(len(ran), 1)
+
+    def test_the_pause_notice_goes_with_the_pause(self):
+        R.pause_for_usage(None, 'line', R.now_local())
+        R.clear_usage_pause()
+        R.clear_usage_pause()
+        self.over.assert_called_once_with('routines:paused')
 
 
 class MachineRoleTickTest(ClockTestCase):

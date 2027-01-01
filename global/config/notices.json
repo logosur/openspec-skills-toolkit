@@ -29,7 +29,7 @@
     "~/.claude/scripts/routines failing"
   ],
   "inhibit": [
-    "account:usage => supervision:* resume:*"
+    "account:usage => supervision:* resume:* routines:paused"
   ],
   "mute": [],
   "texts": {

@@ -9,6 +9,8 @@ A key names a situation: posting it again updates the same notice, and `resolve`
 decision (`notice --help` says what it takes). With the module `notices` the matter goes to its store, and its service
 decides if and when it comes out; without that module it is an ordinary notice, which nobody takes away.
 
+`$NOTICE_BIN` names another program in place of `scripts/notice` (tests).
+
 Nothing here raises or takes more than LIMIT_S. `post` is True only when the matter was stored or delivered, so that
 "already said" can be written down honestly.
 """
@@ -21,12 +23,13 @@ import shutil
 import subprocess
 
 LIMIT_S = 15
-NOTICE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'notice')
+NOTICE = os.environ.get('NOTICE_BIN') or os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), 'notice')
 
 
 def _run(argv) -> bool:
+    env = {'DBUS_SESSION_BUS_ADDRESS': f'unix:path=/run/user/{os.getuid()}/bus', **os.environ}     # a timer may not have it
     try:
-        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=LIMIT_S).returncode == 0
+        return subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=LIMIT_S, env=env).returncode == 0
     except (OSError, ValueError, subprocess.SubprocessError):
         return False
 
@@ -46,8 +49,9 @@ def post(key, title, text, *, needs='', severity='normal', state='', ttl=None, u
         except ValueError:
             return False
         return bool(argv) and _run([*argv, title, text])
+    plain = (title, text, app, needs and severity == 'high', action)
     if not os.access(NOTICE, os.X_OK):
-        return _plain(title, text, app, needs and severity == 'high', action)
+        return _plain(*plain)
     argv = [NOTICE, 'post', '--severity', severity]
     for name, value in (('needs', needs), ('state', state), ('ttl', ttl), ('until', until), ('detail', detail), ('project', project),
                         ('app', app)):
@@ -57,7 +61,7 @@ def post(key, title, text, *, needs='', severity='normal', state='', ttl=None, u
     argv += [f'--option={json.dumps(o, ensure_ascii=False)}' for o in options]
     argv += [f'--action={json.dumps(action, ensure_ascii=False)}'] if action else []
     argv += [f'--check={json.dumps(check, ensure_ascii=False)}'] if check else []
-    return _run([*argv, '--', key, title, text])
+    return _run([*argv, '--', key, title, text]) or _plain(*plain)     # a broken center never swallows a notice
 
 
 def resolve(*keys) -> bool:
