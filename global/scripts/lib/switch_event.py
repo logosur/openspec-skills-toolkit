@@ -9,12 +9,17 @@ live here so that they cannot drift apart:
 - `counted_from`: since when a delivery or a turn settles a session. It is the switch, or the later moment at which the usage
   limit cut that session again: what it received before that cut did not leave it working.
 
-Pure: nothing here reads configuration, writes or raises on a damaged event.
+- `read`: the event as it was last written well. One that is damaged, lost or has another shape is not "no switch".
+
+Nothing here reads configuration or raises on a damaged event.
 """
 import calendar
 import json
+import os
 import re
 import time
+
+import safe_state
 
 MAX_OPEN_S = 7 * 86400
 WAITS = ("cupo", "memoria", "aprobación")   # `resume_why` of a row that still has to be woken; "denegada" is settled
@@ -24,6 +29,32 @@ LIMIT_TEXT = re.compile(r"hit your (weekly|session|usage|daily)? ?limit|usage li
 
 def _number(value):
     return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else 0.0
+
+
+def valid(event):
+    """The least that makes a record one of a switch."""
+    return isinstance(event, dict) and _number(event.get("at")) > 0 and isinstance(event.get("sessions", []), list)
+
+
+def path():
+    return os.path.join(os.path.expanduser(os.environ.get("ACCOUNT_SWITCH_STATE") or "~/.claude/state/account-switch"),
+                        "event.json")
+
+
+def read(where=None, on_damage=None):
+    """The record of the switch, its last good copy when it is damaged or lost, or None."""
+    return safe_state.read(where or path(), None, kind=valid, on_damage=on_damage)
+
+
+def unknown_since(where=None):
+    """When the record was damaged with no good copy left: some switch may have happened up to then. None otherwise."""
+    where = where or path()
+    if read(where) is not None or not safe_state.damaged(where, valid):
+        return None
+    try:
+        return os.path.getmtime(where)
+    except OSError:
+        return None
 
 
 def waiting(event):

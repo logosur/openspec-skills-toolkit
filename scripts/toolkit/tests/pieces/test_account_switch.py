@@ -9,6 +9,7 @@ the API and may open a terminal.
 """
 import datetime
 import email.message
+import glob
 import importlib.machinery
 import io
 import importlib.util
@@ -2473,7 +2474,8 @@ class AccountSwitchTest(unittest.TestCase):
         self.assertEqual({c['check'] for c in json.loads(out)['checks'] if c['status'] == 'unknown'},
                          {'app_init', 'remote_control'})
         self.assertEqual(code, 2)
-        os.unlink(os.path.join(self.state, 'event.json'))   # no switch at all
+        for path in glob.glob(os.path.join(self.state, 'event.json*')):   # no switch at all: no copy of one either
+            os.unlink(path)
         code, out, _ = self.audit(items)
         self.assertEqual(code, 2)
         self.assertIn('no hay ningún cambio de cuenta registrado', out)

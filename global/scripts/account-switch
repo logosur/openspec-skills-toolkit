@@ -289,10 +289,11 @@ def hhmm(ts):
 
 def load(path, default):
     if path == EVENT:      # a damaged one is not "no switch": its last good copy is read
-        return safe_state.read(path, default, on_damage=lambda kept: notify(
+        event = switch_event.read(path, on_damage=lambda kept: notify(
             "Claude: el registro del cambio de cuenta estaba dañado",
             "Se sigue con la última copia buena." if kept else "No hay copia buena: revisa qué sesiones siguen paradas.",
             "critical"))
+        return default if event is None else event
     try:
         with open(path) as fh:
             return json.load(fh)
@@ -328,7 +329,7 @@ class locked:
         os.makedirs(STATE_DIR, exist_ok=True)
         self.fh = open(LOCK, "w")
         fcntl.flock(self.fh, fcntl.LOCK_EX)
-        if safe_state.damaged(EVENT):      # the hooks read the file themselves: put the good copy back for them
+        if safe_state.damaged(EVENT, switch_event.valid):      # the hooks read the file themselves: put the good copy back for them
             event = load(EVENT, None)
             if event:
                 save(EVENT, event)
