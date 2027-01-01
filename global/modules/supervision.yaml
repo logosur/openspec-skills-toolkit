@@ -167,6 +167,7 @@ files:
   - {src: global/skills/supervisa-sesiones/reference/subsupervision-consumo.md, dest: skills/supervisa-sesiones/reference/subsupervision-consumo.md}
   - {src: global/skills/supervisa-sesiones/reference/registro-y-cierre.md, dest: skills/supervisa-sesiones/reference/registro-y-cierre.md}
   - {src: global/skills/supervisa-sesiones/reference/vigilancia.md, dest: skills/supervisa-sesiones/reference/vigilancia.md}
+  - {src: global/skills/supervisa-sesiones/reference/tareas-en-segundo-plano.md, dest: skills/supervisa-sesiones/reference/tareas-en-segundo-plano.md}
   - {src: global/commands/supervisa-sesiones.md, dest: commands/supervisa-sesiones.md}
   - {src: global/rules/despliegue-y-limites-duros.md, dest: rules/despliegue-y-limites-duros.md}
   - {src: global/rules/desatencion-sin-preguntas.md, dest: rules/desatencion-sin-preguntas.md}

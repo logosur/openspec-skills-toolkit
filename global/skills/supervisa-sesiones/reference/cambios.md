@@ -18,7 +18,7 @@ Al recargar, se aplican las entradas desde la última anotada en tu historial y 
 
 ## 2027-01-01: el trabajo en segundo plano tiene un límite y da cuenta de sí
 
-1. Relee en `vigilancia.md` las filas `TASKREVIEW`, `REVIEWLATE` y `TASKOVERDUE` y «Revisión de tareas en segundo plano».
+1. Relee en `vigilancia.md` las filas `TASKREVIEW`, `REVIEWLATE` y `TASKOVERDUE`, y lee `tareas-en-segundo-plano.md`.
    Motivo: registrar una revisión bastaba para que algo atascado siguiera horas sin que lo supieras. Ahora el reloj es del
    trabajo; desde su límite (30 min) quien lo lanzó dice qué ha producido, en qué se le va el tiempo y a qué hora acaba; y a ti
    te llega cuando no lo dice, cuando su hora pasa o cuando pasa de 120 min, hasta que decidas con `--decide`.
