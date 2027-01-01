@@ -485,6 +485,18 @@ without secrets; of an environment, only the identifier of the session.
 - **WHEN** one pass runs
 - **THEN** neither the file nor the listing contains the token
 
+### Requirement: A watcher at rest is cheap
+
+A watcher SHALL list each folder of app records at most once per pass, whatever reads it, SHALL read again only a record whose
+file changed (inode, size, time), and SHALL NOT read every record to find one whose identifier names its file. Its target at
+rest is 5 % of one core or less, without announcing any line later than its source already allows.
+
+#### Scenario: Passes over an unchanged state
+
+- **GIVEN** app records, questions in the queue and nothing that changes
+- **WHEN** more passes run
+- **THEN** no record is read again and each folder is listed once more per added pass, with one question or with eight
+
 ### Requirement: It starts in shadow and by project
 
 `mode` SHALL be `off`, as shipped, `shadow` or `on`, and a list SHALL name the projects that are `on` while the rest are in

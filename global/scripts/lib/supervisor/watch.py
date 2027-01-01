@@ -76,6 +76,7 @@ def cmd_wait(args):
                 emit(line)
         return code
     finally:
+        census.end_pass()
         cloud.drop_round()
         if args.owner and (finished or PRINTED):
             journal_wake(args, started)
@@ -654,6 +655,7 @@ def wait_events(args):
                 for e in candidates if e['id'] not in excluded}
 
     deadline = time.monotonic() + args.timeout  # counts the first snapshot, which resolves every cwd once
+    census.begin_pass()
     first = everyone()
     due = closable_cache(first) if args.owner else {}
     before = visible(first)
@@ -895,11 +897,13 @@ def wait_events(args):
     while hold and os.path.exists(hold) and time.monotonic() < deadline:
         time.sleep(0.02)  # tests: several changes made after the first snapshot are seen in one poll, not half of them
     while True:
+        census.end_pass()       # a listing never outlives its pass
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             emit(f'TIMEOUT {tick(args.timeout)}s')
             return 0
         time.sleep(min(args.interval, remaining))
+        census.begin_pass()
         if hold_while_fallback(project, args.interval, args.owner):
             return 0
         if args.owner and time.monotonic() - last_beat >= args.beat_every:

@@ -283,3 +283,21 @@ Decided while building:
 5. `together` lives in the memory (`together`, by kind), so the listing and `--hung`, which look afresh, show each row. "Those
    alive" are the rows of the kind not at rest, or in alarm. The supervisor reads only its own ids, with the count of all.
 6. There is no way to answer an alarm (D12): it stops when the thing advances or ends.
+
+## D16. What a watcher at rest costs
+
+Measured on a real machine (29,162 app records, 4 GB, 12 threads), one wait over a copy of the state, steady passes only
+(the first two left out), profiler on both runs, 15 s between passes:
+
+| | CPU of one core | CPU per pass |
+|---|---|---|
+| Before | 51.3 % | 18 to 26 s |
+| After | 17.1 % | 1.2 to 11 s |
+
+Cause: for each question of the queue, each pass read every app record to translate one session id (2 s each), and listed
+the folders again for each reader; the search for an archived questions session parsed all records. Now an id is translated
+from the files it names, a folder is listed once per pass and that search reads only the head of each record.
+
+The target of 5 % is not reached. Left, by weight: the conversation of a session where a question was asked is read again
+whole while it grows (`late_answers._scan`, about a third); the review of background work and the search for results
+nobody has seen, each minute; the one listing of the app folders per pass.
