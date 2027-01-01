@@ -178,7 +178,7 @@ class SubprojectBacklogCliTest(BacklogBase):
                               'local_app-web', '--unpark', 'marketing-launch')
         self.assertEqual(unpark.returncode, 5, unpark.stderr)   # a session owns only its own lock
 
-    def test_guard_refusal_lists_only_the_own_scope(self):
+    def test_a_scope_is_refused_guard_whatever_its_backlog_says(self):
         """A scope never goes on guard (H10), whatever its backlog says: it hands over, and no work of another scope is named."""
         for park in (False, True):
             if park:

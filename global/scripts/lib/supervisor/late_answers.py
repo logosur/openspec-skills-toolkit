@@ -1,13 +1,13 @@
 """Where an answer of his comes from: the result of the dialog about an item, or one message that he typed, named by its id
 (supervision-hierarchy, I16 and I21). Nothing here compares what an agent wrote with what he said.
 
-  read(item, since, folder, sessions)  for who records: {dialog, typed, here, unmarked, skipped}; raises when it cannot be read
-  look(item, since, folder)            for who only asks: ('answered', a source, epoch), ('later', '', epoch) when he put it off or
+  read(item, since, folder, sessions)  for who records: {dialog, ended, typed, here, unmarked, skipped}; raises when it cannot be read
+  look(item, since, folder, others)    for who only asks: ('answered', a source, epoch), ('later', '', epoch) when he put it off or
                                        dismissed it, ('cut', '', epoch) when the dialog ended with its session and not by him,
                                        ('none', '', None) or ('unknown', why, None)
   chosen(item, text, since, sessions, folder)  True when it is an option that he chose in a dialog about this item
 
-A source is {id, at, text, session, later}: `later` are the messages he typed in that conversation afterwards. Only a result of the
+A source is {id, at, text, session, later}: `later` are the messages he typed afterwards, there or where the item came from (`others`). Only a result of the
 question tool counts as a dialog: one that carries his answers, whose call is in the same conversation and did not bring them. One
 he dismissed, one that ended by itself and one of a subagent are no answer. What cannot be read, and an answered dialog that names
 the item without saying which of its questions is the one, is unknown: it is told, never guessed.
@@ -26,7 +26,7 @@ HIS = {'questions', 'answers', 'annotations'}      # a result with any other fie
 _read = {}
 
 
-def look(item, since, folder):
+def look(item, since, folder, others=()):
     """In the session where it was asked. Raises nothing: what fails is unknown."""
     try:
         paths = _conversations(item.get('asked_to'))
@@ -35,6 +35,8 @@ def look(item, since, folder):
         held = [_held(path, since, folder, BUDGET_S) for path in paths]
         state, source, at = _of_item(item, [one for h in held for one in h['dialogs'] if one['at'] >= since])
         if state == 'answered':
+            held += [_held(path, since, folder, BUDGET_S) for path in
+                     dict.fromkeys(path for one in others if one for path in _conversations(one)) if path not in paths]
             source['later'] = [one for one in _typed(held, since) if one['at'] > at]
         return state, source, at
     except Exception as err:    # pylint: disable=broad-except
@@ -44,12 +46,13 @@ def look(item, since, folder):
 
 def read(item, since, folder, sessions):
     """What he said since then in these sessions: the newest answer of a dialog about the item, or None, and every message he typed.
+    `ended`: a dialog about it ended, also when he put it off, dismissed it or nobody can tell what he answered.
     `here` has the names of the conversation of each session that is on this machine; `unmarked`: none says which records he typed."""
     paths = {one: _conversations(one) for one in sessions if one}
     held = [_held(path, since, folder) for path in dict.fromkeys(path for found in paths.values() for path in found)]
     state, source, _ = _of_item(item, [one for h in held for one in h['dialogs'] if one['at'] >= since])
     typed = _typed(held, since)
-    return {'dialog': source if state == 'answered' else None, 'typed': typed,
+    return {'dialog': source if state == 'answered' else None, 'ended': state != 'none', 'typed': typed,
             'here': {one: [_name(path) for path in found] for one, found in paths.items() if found},
             'unmarked': not typed and any(h['unmarked'] for h in held), 'skipped': sum(h['skipped'] for h in held)}
 

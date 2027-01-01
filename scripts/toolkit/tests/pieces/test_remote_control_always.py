@@ -1202,6 +1202,7 @@ class MinorFixesTest(Base):
         self.assertIn('heavy-job memory --need', row)
         self.assertIn('rc_wakes_per_pass', row)
         self.assertIn('No despiertes las aplazadas', row)
+        self.assertNotIn('despiértala antes', row)
         self.off('local_child', 20)
         self.assertEqual(self.rc('--declined', 'local_child').returncode, 0)
         self.assertNotIn('RCOFF', self.wait())                         # not in RCOFF while declined

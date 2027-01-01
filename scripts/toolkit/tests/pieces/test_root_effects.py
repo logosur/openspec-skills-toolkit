@@ -272,7 +272,7 @@ class EffectTest(EffectBase):
         self.assertEqual((self.end(event), self.told()), ('', []))
         self.assertEqual({tuple(one['there'])[:1] for one in self.found()}, {(rec['id'],)})
         self.assertIn(f'while the root ran: ./tools/long (there too: {rec["id"]}', self.effects.report_text(self.key, 0))
-        self.assertIn('sin culpar a nadie: MAIN moved to ', root_gate.round_line(self.key, settings, time.time() - 60, cwd=self.repo))
+        self.assertIn('sin culpar a nadie, 2: MAIN moved to ', root_gate.round_line(self.key, settings, time.time() - 60, cwd=self.repo))
 
     def test_the_root_joins_the_work_of_a_mission(self):
         """The commits are of a mission and nobody else is there: it was the root."""
@@ -293,12 +293,19 @@ class EffectTest(EffectBase):
                 self.assertEqual(bool(self.does('git commit -q --allow-empty -m x')), accused)
 
     def test_its_command_says_it(self):
+        """In `count`, where the gate lets all of them go ahead. Ruling of the coordinator: it is read where a command is run."""
+        os.unlink(os.path.join(self.repo, '.claude/toolkit-override/supervision.json'))
         self.carried()
         self.subagent('a1')
-        for hidden, accused in (('./tools/push.sh', True), ("echo 'git push -q origin x' | bash", True), ('python3 tools/tag', True),
-                                ('git push origin fix/y', False), ('cat push; ./tools/x', False)):
+        for hidden, accused in (("bash -c 'git tag v1'", True), ('env A=1 timeout 60 git tag -a v1 -m x', True), ('make release', True), ('composer deploy', True),
+                                ('npm run merge', True), ('git merge fix/y', True), ('gh release create v1', True), ('npm run lint:merge', False),
+                                ('git tag -l "v*"; ./tools/x', False), ('make -n release; ./tools/x', False), ('make deploy-check', False),
+                                ('./tools/push.sh', False), ('python3 tools/tag', False), ('docker push app:1', False),
+                                ('git push origin fix/y', False), ('git commit -m "merge"', False)):
             with self.subTest(hidden):
-                self.assertEqual(bool(self.does('git commit -q --allow-empty -m x', hidden=hidden)), accused)
+                before = len(self.found())
+                self.does('git commit -q --allow-empty -m x', hidden=hidden)
+                self.assertEqual([bool(one.get('there')) for one in self.found()[before:]], [not accused])
 
     def test_a_carrier_is_not_watched(self):
         self.carried()
@@ -398,6 +405,20 @@ class LookTest(EffectBase):
                 self.assertRegex(line, r'^MAIN moved without a mission: [0-9a-f]{12} x$')
                 self.assertEqual(self.told(), [])
                 self.assertEqual(self.git('for-each-ref'), refs)
+
+    def test_the_round_and_the_report_show_it(self):
+        """It no longer holds the end of the turn of the root, so these two places are where it is seen."""
+        commit = 'git commit -q --allow-empty -m "{0}" && git push -q origin main'
+        for after, name, does, shown, kept in (
+                (61, 'her own call', self.does, 'hechas por ella: se movió la rama principal', 'ROOT executed main refs/remotes/origin/main'),
+                (200, 'nobody knows who', self.run_it, 'que ninguna misión explica, el último {} «{}»', 'MAIN moved without a mission: {} {}')):
+            with self.subTest(name):
+                since = time.time()
+                does(commit.format(name))
+                sha = self.git('rev-parse', 'main').strip()[:12]
+                line = root_gate.round_line(self.key, settings, since, now=time.time() + after, cwd=self.repo)
+                self.assertIn(shown.format(sha, name), line)
+                self.assertIn(kept.format(sha, name), self.effects.report_text(self.key, since))       # what `root-gate --report` prints
 
     def test_what_a_mission_explains(self):
         self.carried()

@@ -60,7 +60,7 @@ class RoleTextTest(unittest.TestCase):
         self.has(reference('arranque.md'), MARKER)
         self.has(reference('piezas-opcionales.md'), 'session_roles', 'feature_branch_globs', 'session_role_free_paths')
 
-    def test_a_supervisor_that_reloads_gives_each_session_its_role(self):
+    def test_a_supervisor_that_reloads_gives_each_session_its_mission(self):
         body = reference('cambios.md')
         entry = body[body.index('## 2027-01-01: la raíz ya no ejecuta'):].split(' ## ', 1)[0]
         self.has(entry, '$L mission audit', '$L mission open', '$L release --session <id> --handover', '--reason',

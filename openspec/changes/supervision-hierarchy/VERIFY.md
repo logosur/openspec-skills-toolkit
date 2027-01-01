@@ -227,6 +227,7 @@ One line each, for the refuter; the assertions not named here are as they were.
 | `test_root_gate.WhoTest`: `test_it_integrates_only_from_its_worktree`, `test_a_script_that_integrates_is_read_too`, `test_a_carrier_does_not_take_the_place_of_the_root`; `test_hierarchy_hook.SubagentTest.test_a_feature_without_its_steps` | refused in `deny`; in `count` only written down | H11, `count` denies nothing new |
 | `test_root_gate_refuted`: `test_it_only_looks_at_a_run_while_somebody_merges`, `test_no_tool_is_denied` | the merge gives a `MAIN` line, without an author; the session brief has its role | H53; the last one was denied before this change |
 | `test_root_gate_refuted_again.RootDoesItTest`, four cases of a merge or a tag | with the carrier alive, the fact is in the round and the report with who was there, and nobody is woken | H53, scenario «Somebody else was there» |
+| `test_root_gate_refuted_last.NamedTest.test_a_script_that_says_it` | `./tools/do push` is a fact; `make release` and `composer deploy` are added | H53, scenario «The word is not the act» |
 | `test_root_gate_refuted_again.OthersTest`, the two of a session | that session has a live process in the synthetic machine | H53: a registered session without a process is not there |
 | `test_supervised_roles_e2e`, scenario 1 | the session carries a mission | H4 |
 | `SubprojectBase.scope_mission` in `test_supervisor_lock` and `selftest.py` | the scope has a mission | H15 |
@@ -239,6 +240,7 @@ One line each, for the refuter; the assertions not named here are as they were.
 | `test_fallback_pause_sites…` | `evidence.target_state` is declared | it says what a question may offer him; the episode holds the wake itself |
 | `test_legacy_project_status_list_and_sessions_keep_their_output_shapes`, `test_legacy_output_is_exact_without_declarations` | `sessions --json` has five fields more | H3: what each session is in the project |
 | `test_an_unreadable_scoped_queue_says_only_that_and_never_widens_the_scope` (was `…announces_nothing_and…`) | the damage is told | I11 |
+| `test_question_refuted_source` | the only message after a dialog he put off, a command and an image are no answer; a note hides nothing; a recovered yes that he took back elsewhere | I21 |
 | `test_question_recovered.SourceTest` (in place of `DoubtTest` and of `test_an_answer_recorded_by_hand_stays_as_it_was_written`) | an answer has a source: a dialog, or a message named by its id | I21 |
 | Every test that recorded an answer with a text (`test_ask_queue`, `test_question_*`, `test_supervisor_lock`, `test_account_switch`, `test_usage_watch`, `test_decisions_page`) | he types it in a conversation first (`he_answers`), and the assertions stay | I21 |
 | `test_question_refuted_doubt`: the slow session, the line cut and the long conversation | «Publish it» stays and is applied, where it expected that nothing was; the two others confirm with `--read-up-to` what he typed after the dialog | I21 |

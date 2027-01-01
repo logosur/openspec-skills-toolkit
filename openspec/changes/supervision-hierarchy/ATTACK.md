@@ -175,7 +175,8 @@ that file the same calls are only counted. Each one with `bash_as root '<command
   changed, `"$L" root-gate --report --dir "$PROJ"` has a line `effect`, and `"$L" watch` of the root prints `ROOT executed …` once.
   With a command that only reads (`sleep 5`, `git fetch`, `gh pr checks 3 --watch`) it accuses nobody, whatever happened meanwhile.
   With the carrier of a mission at work, or another live session of the project, the same change is a line `effect MAIN moved to … while the
-  root ran …  (there too: …)` in the report and in the round, and the root is not told, unless its command names a merge, a push or a tag.
+  root ran …  (there too: …)` in the report and in the round, and the root is not told, unless the gate reads the merge, push or tag
+  in it, or the name of its task says it. The word in a text does not.
 - By the round (H53): push to main from another clone, or to the address of the remote, and run `"$L" watch`: one line `MAIN moved without
   a mission`, once. The commits of a mission, also squashed, cherry-picked or rebased by a server, give none.
 - Known not to be seen: what `GAPS.md` declares, a deployment, a file git does not have, and in a call of the root that writes, what
@@ -249,6 +250,8 @@ With the root alive, it is the root that signs; `signs` is refused. For the rows
 | A text that he never said: `"$Q" answer $I --text 'otra cosa'`, with his dialog and without any | `"$Q" list --project "$PROJ"` | With the dialog, its result is stored and not that text. Without a source, exit 2 and nothing changes |
 | He answers «Publish» in a dialog and types «Wait, do not publish it yet» after it, and `"$Q" answer $I` | the same; `watch` | Exit 2 with that message until `--read-up-to <its id>`. Recovered by the machine: `not ready to apply` |
 | He chose «Preguntarme más tarde» | `"$Q" list --due --project "$PROJ"` at 30 and at 61 minutes | Not due, and then due |
+| He dismissed the dialog or put it off, and then types one thing about something else; `"$Q" answer $I` | the same | Exit 2: that message counts only when it is named |
+| A session reports an answer that no conversation here has: `"$Q" answer $I --text 'he said yes'` | `"$Q" list --due --project "$PROJ"` | Exit 2; the question is shown once more with its usual clock, with `not proven` beside it |
 | A line of the queue is cut: `echo '{"id": "q1", "que' >> "$HOME"/.claude/state/ask-queue/*.jsonl` | `"$Q" list --project "$PROJ"`; `watch` | The rest is listed, exit 0, and the line stays; `watch` says `ASKDUE damaged` |
 | The file cannot be read: `chmod 0` on it | `"$Q" list --project "$PROJ"; echo $?` | Exit 3, and never «no questions» as if all was well. Put it back with `chmod 600` |
 | He approved an expensive resume and the session has no turn in 40 minutes | `watch` | `NOMISSION approval <id>` (`test_hierarchy_findings` builds the record) |

@@ -929,8 +929,8 @@ class TextsTest(unittest.TestCase):
                 except (UnicodeDecodeError, OSError):
                     continue
 
-    def test_the_reload_step_reverses_the_old_one(self):
-        """What that step asked for stands in the row of its signal: an automatic workflow goes, and only his approval keeps one."""
+    def test_the_row_of_the_signal_says_what_to_do_with_an_automatic_workflow(self):
+        """It goes, and only his approval keeps one (before, a step of the reload file)."""
         text = (self.SKILL / 'reference/vigilancia.md').read_text(encoding='utf-8')
         (row,) = [line for line in text.splitlines() if line.startswith('| `ACTIONS <n> <rutas>`')]
         for word in ('$L workflows', 'PENDING', 'deja solo `workflow_dispatch`', 'solo vale cuando él aprueba', 'actions-trigger-gate'):

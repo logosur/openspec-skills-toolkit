@@ -66,7 +66,7 @@ class SubprojectSkillLintTest(sl.Base):
         for link in reference_names(text):
             self.assertTrue((SKILL_DIR / 'reference' / link).is_file(), link)
 
-    def test_the_reference_says_who_opens_the_missing_supervisors(self):
+    def test_a_scope_needs_no_supervisor_and_one_opened_for_it_has_a_mission_and_an_end(self):
         """Nobody has to: a scope needs none, and one that is opened for it has a mission and an end."""
         text = ' '.join(REFERENCE.read_text(encoding='utf-8').split(SECTION, 1)[1].split('\n## ', 1)[0].split())
         self.assertIn('**No necesita supervisora**', text)
@@ -74,7 +74,7 @@ class SubprojectSkillLintTest(sl.Base):
         self.assertRegex(text, r'Cuando acaba, entrega .{0,40} y se archiva')
         self.assertNotIn('Supervisoras que faltan', text)
 
-    def test_the_subprojects_reload_entry_tells_a_running_supervisor_what_to_do(self):
+    def test_the_supervisor_of_a_scope_is_told_to_hand_over_when_it_reloads(self):
         text = (SKILL_DIR / 'reference/cambios.md').read_text(encoding='utf-8')
         entry = ' '.join(text[text.index('**Si supervisas un ámbito'):].split('**La raíz', 1)[0].split())
         for needle in ('no rearmes el vigilante', '$L release --session <id> --handover', 'la raíz lo recoge y te archiva'):

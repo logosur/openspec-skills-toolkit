@@ -106,7 +106,7 @@ Without the flag a read returns every item with its field.
 The same question text in two scopes is two items.
 
 A question whose session is gone. An `asked` item whose session (`asked_to`) was archived, no longer exists or was replaced as
-questions session is `open` again in every read, with its reason, its order and where it was asked; `asked_lost_ts` is when.
+questions session, or that waited a whole clock (24 h), is `open` again in every read, with its reason, its order and where it was asked; `asked_lost_ts` is when.
 That showing was lost: it does not close the window of the partial batch. Whether a session is gone is said by
 lib/supervisor/kinds.py (`gone`); when that cannot be read, or the library is not there, the item stays `asked`. It is a view:
 the file changes with the next change of that item. An answer from the former session is still accepted.
@@ -310,15 +310,17 @@ SETTLES_H = 48          # how long an answer may still be corrected by the dialo
 
 
 def reopened(item, named=False):
-    """`item`, or a copy that is open again when it was asked in a session that is gone, its dialog never opened or he put it off;
-    answered, when he did answer there and nobody recorded it. While nobody can tell, it stays asked (`unread` says why). `named`:
-    a dialog is about to show this very item. A copy that has to be written has `_was`, for `keep_recovered`."""
+    """`item`, or a copy that is open again when it was asked in a session that is gone, its dialog never opened, he put it
+    off, or a whole clock passed and he said nothing; answered, when he did answer there and nobody recorded it. While nobody
+    can tell, it stays asked (`unread` says why). `named`: a dialog is about to show this very item. A copy that has to be
+    written has `_was`, for `keep_recovered`."""
     if item.get('status') == 'answered':
         return corrected(item)
     lost = item.get('status') == 'open' and item.get('asked_lost_ts')
     if item.get('status') != 'asked' and not lost:
         return item
-    shut = item.get(NOT_OPENED) is not None and age_hours(item.get('asked_ts')) > max(reask_hours(), due_hours('ask_due_after_h'))
+    old = not lost and age_hours(item.get('asked_ts')) > max(reask_hours(), due_hours('ask_due_after_h'))
+    shut = old and item.get(NOT_OPENED) is not None
     gone = not lost and session_gone(item.get('asked_to'), item.get('project')) is True
     if not (lost or shut or gone or named or age_hours(item.get('asked_ts')) > LATER_H):
         return item
@@ -336,11 +338,24 @@ def reopened(item, named=False):
         gone = not lost         # its session ended, not he: it can be shown again at once
     elif shut:
         return not_asked(item)
-    if not gone or state == 'unknown':
+    if not (gone or old) or state == 'unknown':
         return item
-    item = dict(item, status='open', asked_lost_ts=item.get('asked_ts') or '')
-    item.pop('asked_ts', None)
-    return item
+    return asked_in_vain(item)
+
+
+def asked_in_vain(item):
+    """A copy that is open again: nobody can say that he was asked."""
+    return {**{k: v for k, v in item.items() if k != 'asked_ts'}, 'status': 'open', 'asked_lost_ts': item.get('asked_ts') or ''}
+
+
+def why_again(item):
+    return 'which is gone' if session_gone(item['asked_to'], item.get('project')) else 'and nobody has his answer'
+
+
+def not_proven(item):
+    """What sessions say that he answered and no conversation shows. It is no answer: it only goes beside the question."""
+    return [f'not proven: {one["by"] or "a session"} says that he already answered «{one["text"]}» ({one["ts"][:16]}), and it was not '
+            'found: tell him so beside the question' for one in item.get('reported') or []]
 
 
 def local_iso(epoch):
@@ -404,7 +419,7 @@ def his_answer(item):
     if key in _looked and time.monotonic() - _looked[key][0] < GONE_FOR_S:
         return _looked[key][1]
     try:
-        found = supervisor_part('late_answers').look(item, since.timestamp(), queue_dir())
+        found = supervisor_part('late_answers').look(item, since.timestamp(), queue_dir(), (item.get('session'), item.get('host_session')))
     except Exception as err:    # no library here
         found = 'unknown', f'{type(err).__name__}: {err}', None
     _looked[key] = time.monotonic(), found
@@ -420,7 +435,7 @@ def where_he_spoke(item):
 
 def unread(item):
     """Why nobody can tell whether he answered an item whose session is gone; '' for any other."""
-    if item.get('status') != 'asked' or item.get('reported') or session_gone(item.get('asked_to'), item.get('project')) is not True:
+    if item.get('status') != 'asked' or session_gone(item.get('asked_to'), item.get('project')) is not True:
         return ''
     state, why, _ = his_answer(item)
     return why if state == 'unknown' else ''
@@ -621,9 +636,8 @@ def to_decide_again(items):
 def due_reason(item, now=None):
     """'order' or 'blocks' when `item` is blocking-due, else ''. Due: admitted, open (never presented), not radical, not a resume
     approval (those are presentable at once, outside the partial batch), and with an order, or blocking real work for at least
-    `ask_due_after_h` hours (an unreadable `ts` counts as old), signed or not. One that a session says he answered where nobody can
-    read it waits for the final batch."""
-    if item.get('status') != 'open' or item.get('radical') or item.get('resume') or item.get('reported') or not is_shown(item):
+    `ask_due_after_h` hours (an unreadable `ts` counts as old), signed or not."""
+    if item.get('status') != 'open' or item.get('radical') or item.get('resume') or not is_shown(item):
         return ''
     if str(item.get('order') or '').strip():
         return 'order'
@@ -1085,7 +1099,7 @@ def cmd_list(args):
     for i in items:
         asked = f' (to {i["asked_to"]})' if i.get('status') == 'asked' and i.get('asked_to') else \
             f' (again: he put it off {i["put_off_ts"][:16]})' if i.get('status') == 'open' and i.get('put_off_ts') else \
-            f' (again: it was asked in {i["asked_to"]}, which is gone)' if i.get('status') == 'open' and i.get('asked_lost_ts') else ''
+            f' (again: it was asked in {i["asked_to"]}, {why_again(i)})' if i.get('status') == 'open' and i.get('asked_lost_ts') else ''
         mark = '[RADICAL] ' if i.get('radical') else '[RESUME] ' if i.get('resume') else ''
         print(f'{i["id"]}  {i.get("status")}{asked}  {os.path.basename(i.get("project", ""))}  {mark}{i.get("question")}')
         print(f'    default: {i.get("default")}  |  why: {i.get("why")}  |  blocks: {i.get("blocks")}')
@@ -1103,8 +1117,8 @@ def cmd_list(args):
             print(f'    answer: {i["answer"]}{f" ({LATER_UNREAD})" if i.get("later_unread") else ""}')
         for one in i.get('later') or []:
             print(f'    he typed afterwards ({one["ts"][:16]}): {one["text"]}')
-        for one in i.get('reported') or []:
-            print(f'    not proven: according to {one["by"] or "a session"} he already answered «{one["text"]}» ({one["ts"][:16]})')
+        for line in not_proven(i):
+            print(f'    {line}')
     return 0
 
 
@@ -1136,7 +1150,8 @@ def list_due(paths, as_json, subproject=None):
             print(f'    options: {" / ".join(i["options"])}')
         if i.get('order'):
             print(f'    order: {i["order"]}')
-        print(f'    {who_read(i)}')
+        for line in [who_read(i), *not_proven(i)]:
+            print(f'    {line}')
         if proof_to_check(i):
             print(f'    its proof is old: check it, then ask-queue recheck {i["id"]} --tried … (without it no dialog opens)')
     for root, state in states:
@@ -1343,14 +1358,16 @@ def his_source(item, args):
     sources = [one for one in (found['dialog'], *named) if one]
     if not sources and is_his(item):
         return None, [], '', None
-    if not sources and item.get('asked_to'):
+    if not sources and item.get('asked_to') and not found['ended']:        # the only thing he said since he was shown it
         shown = parse_ts(item.get('asked_ts') or item.get('asked_lost_ts'))
-        after = [one for one in typed if shown and one['at'] >= shown.timestamp() and one['session'] in found['here'].get(item['asked_to'], [])]
+        after = [one for one in typed if shown and one['at'] >= shown.timestamp() and one['session'] in found['here'].get(item['asked_to'], [])
+                 and not one['text'].startswith(('/', '<command-'))]
         sources = after if len(after) == 1 else []
-    sources = [one for one in sources if not (interruptions.is_later(one['text']) or interruptions.is_no_answer(item, one['text']))]
+    sources = [one for one in sources if one['text'] and not (interruptions.is_later(one['text']) or interruptions.is_no_answer(item, one['text']))]
     if sources:
         sources.sort(key=lambda one: one['at'])
-        return {**sources[-1], 'later': [one for one in typed if one['at'] > sources[-1]['at']]}, sources[:-1], '', None
+        return {**sources[-1], 'later': [one for one in typed if one['at'] > sources[-1]['at']], 'skipped': found['skipped']}, \
+            sources[:-1], '', None
     why = 'nothing in his conversations answers it, so nothing was recorded'
     if found['skipped']:
         why += f' ({found["skipped"]} damaged lines were skipped)'
@@ -1458,16 +1475,23 @@ def cmd_answer(args):
         why = (f'he typed this after «{source["text"]}». Read it, and repeat the command with --read-up-to {later[-1]["id"]}, or with '
                f'--message <id> when one of these is his answer:{told_messages(later, whole=True)}')
     if note and item['status'] in UNANSWERED:
-        modify_item(args.id, lambda one: not one.update(reported=[
-            *(old for old in one.get('reported') or [] if old['text'] != note['text']), note]))
+        def keep(one):
+            noted = one.get('reported') or []
+            one.update(asked_in_vain(one) if one['status'] == 'asked' and not noted else {},      # the second time it stays asked
+                       reported=[*(old for old in noted if old['text'] != note['text']), note])
+            return True
+        modify_item(args.id, keep)
         why += ('. His conversation is not on this machine, or does not say what he typed: what you report is kept as a note, not proven, '
-                'and the question waits for the final batch with it')
+                'and it goes beside the question, which is shown again when it is due')
     if why:
         print(f'ask-queue: {args.id}: {why}', file=sys.stderr)
         return 2
     if source is None:
         print(f'{args.id} already answered: left unchanged', file=sys.stderr)
         return 0
+    if source['skipped']:
+        print(f'ask-queue: {source["skipped"]} damaged lines of his conversation were skipped: a newer answer may be in one of them',
+              file=sys.stderr)
     return finish(args.id, 'answered', args.subproject, source=source, older=older, answered_by=by)
 
 

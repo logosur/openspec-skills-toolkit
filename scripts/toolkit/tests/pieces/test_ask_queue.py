@@ -1039,7 +1039,7 @@ class BlockingDueTest(AdmittedBase):
         self.assertEqual(r.returncode, 0, r.stderr)
         return {i['id']: i for i in json.loads(r.stdout)}
 
-    def test_items_without_the_new_field_follow_the_age_rule_and_keep_working(self):
+    def test_an_old_item_is_due_by_its_age_only_once_it_has_a_reason(self):
         proj = self.mkdir('p')
         self.add(proj, 'nueva')
         old = {'id': 'q-old', 'ts': '2000-01-01T10:00:00+01:00', 'project': os.path.realpath(proj), 'session': '',

@@ -166,7 +166,7 @@ def build_context(root, items, session, kind='own'):
                      f'Por qué le toca al desarrollador: {item.get("why")} | Bloquea: {item.get("blocks")}'
                      + (f' | Opciones: {" / ".join(item["options"])}' if item.get('options') else '')
                      + (' | Sin un segundo lector' if item.get('sign_told') and not item.get('signed') else '')
-                     + ''.join(f' | Sin probar: según la sesión {one["by"] or "que la apuntó"}, ya contestó «{one["text"]}» ({one["ts"][:16]})'
+                     + ''.join(f' | Sin probar, díselo junto a la pregunta: «una sesión dice que ya contestaste "{one["text"]}", y no lo he encontrado»'
                                for one in item.get('reported') or []))
     if kind == 'own':
         lines.append('Primero lanza en segundo plano, o termina, lo que pide en su mensaje: estas preguntas no lo paran. '
@@ -454,7 +454,7 @@ def decide_admitted(items, payload, root, role, lock, queue, lock_module):
         kind, chosen = 'questions', items
     else:
         alone = [i for i in items if not item_origin(i) & mine and unread_and_due(i, queue)]
-        kind, chosen = 'own', [i for i in items if (item_origin(i) & mine or i in alone) and not i.get('reported')]
+        kind, chosen = 'own', [i for i in items if (item_origin(i) & mine or i in alone)]
     if not chosen:
         return f'skip-foreign:{len(items)}', ''
     ids = [i['id'] for i in chosen]
