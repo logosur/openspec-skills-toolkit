@@ -19,7 +19,7 @@ One implementer, in this order, one commit for each task. Each check is `python3
 - [x] 8. The six cases end to end, with the real command and hook, in `test_effort_cases.py`, one test for each. Check:
   `test_effort_cases`
 
-- [ ] 9. Join the main branch again, resolve the clash in the list of guard events, integrate, install and read the six cases on what is
+- [x] 9. Join the main branch again, resolve the clash in the list of guard events, integrate, install and read the six cases on what is
   installed (R2, R7). Check: the four checks of the catalogue and `cmp` of what is installed
 
 The new modules are part of what `install.sh install` copies; task 6 includes the budget in `mission show`.
@@ -39,7 +39,5 @@ Noted, and they hold nothing:
 - learning the values of `helper` and of the root;
 - a page or a chart of spending;
 - other machines and cloud sessions;
-- OPEN, before this is installed: the watcher of a root drops the `BUDGET` lines. It always watches as a guard and `BUDGET`
-  is not in `watch.GUARD_EVENTS`; `watch.py` was out of bounds. The fix is that one word, then the sentence of `vigilancia.md`
-  goes into its signal table, and the expected failure of `test_effort_cases` loses its mark;
+- one synthetic process printed the C3 line twice, under two task ids; not looked into;
 - telling the carrier of a parent mission about its children (it may decide their exits, but the lines reach only the root).
