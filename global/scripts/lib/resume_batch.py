@@ -31,6 +31,7 @@ import sys
 
 import resume_calibration as calibration
 import resume_cost as cost
+import resume_desk as desk
 import resume_ledger as ledger
 
 KEY_PREFIX = 'resume-approval:'
@@ -41,7 +42,8 @@ NOTIFY_TITLE = 'Reanudaciones esperando tu visto bueno'
 
 # ---------------------------------------------------------------- the ask-queue
 
-CALLER_ENV = ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CLAUDE_CODE_HOST_SESSION_ID')
+CALLER_ENV = desk.CALLER_ENV
+DESK = 'desk'                     # stands for every batch the calling session asks about (`resume_desk`)
 
 
 def _ask_queue(*args):
@@ -92,10 +94,63 @@ def questions_sessions(project, cfg):
             continue
         found = [{'local': sid, 'cli': rec.get('cliSessionId'), 'title': rec.get('title')}
                  for sid, rec in sorted(records.items())
-                 if revival.is_questions_title(rec.get('title')) and roles.title_names_project(rec.get('title'), name)]
+                 if revival.is_questions_title(rec.get('title')) and roles.title_names_project(rec.get('title'), name)
+                 and not _replaced(sid, rec.get('cliSessionId'))]
         if found:
-            return found
+            return sorted(found, key=cannot_be_told)     # one that can be told goes first
     return []
+
+
+def _replaced(*ids):
+    handoff = cost.supervisor_module('handoff')
+    return handoff.redirected(handoff.read(), [i for i in ids if i])
+
+
+def cannot_be_told(session):
+    """True for a questions session no automatic message reaches: it is stopped, and its thread is over the limit of the piece
+    (`fresh_context_tokens`) or was already relayed. The gate refuses it; whoever plans or reports must know it first."""
+    ids = [i for i in (session.get('local'), session.get('cli')) if i]
+    return bool(ids) and cost.supervisor_module('handoff').protected(ids) \
+        and cost.supervisor_module('stopped').stopped(ids[0])[0]
+
+
+LONG_WHY = 'su sesión de preguntas tiene un hilo largo y ningún aviso la reabre'
+LONG_WHO = ('La hará una sesión de preguntas nueva, que abre su supervisora (`supervisor-lock handoff --questions`), o la '
+            'primera sesión en la que escribas')
+
+
+def blocked(batch):
+    """Why the question of a batch cannot reach him through its questions session, or '' when it can or already has."""
+    sessions = batch.get('questions_sessions') or []
+    return LONG_WHY if sessions and not _delivered(batch) and all(cannot_be_told(s) for s in sessions) else ''
+
+
+def blocked_for(ids):
+    """{batch id: why} of the open batches that wait for a relay of the questions session `ids` (a lock's `mailbox`)."""
+    found = {bid: blocked(b) for bid, b in open_batches().items()
+             if set(ids) & _askers(b) and set(b.get('targets') or []) - _askers(b)}
+    return {bid: why for bid, why in found.items() if why}
+
+
+def not_reached(ids):
+    """Why the question about the session `ids` has not reached him, or ''."""
+    return next((blocked(b) for b in open_batches().values() if set(ids) & set(b.get('targets') or [])), '')
+
+
+def new_asker(old, session, now=None):
+    """The questions session `old` (its ids) was relayed: `session` {local, cli, title} asks from now on about every open batch
+    it had, and it is being told now. Returns those batches."""
+    now, moved = cost.now_of(now), []
+    with ledger._lock():
+        stored = _batches()
+        for bid, batch in sorted(open_batches(stored).items()):
+            if set(old) & _askers(batch):
+                batch.update(questions_sessions=[session], updated=now)
+                batch['wake'] = dict(_wake(batch.get('project'), batch, now), delivered_at=now)
+                moved.append(bid)
+        if moved:
+            ledger._write_json('batches.json', stored)
+    return moved
 
 
 def notify(title, text):
@@ -192,21 +247,28 @@ def _delivered(batch):
     return (batch.get('wake') or {}).get('delivered_at')
 
 
+def show_command(batch_id):
+    """What a questions session runs to present a batch."""
+    return f"`~/.claude/scripts/resume-approval show {batch_id} --dialog`"
+
+
 def _wake(project, batch, now):
     """The wake owed to the questions session of a batch, or None when it has none."""
     if not batch.get('questions_sessions'):
         return None
     return {'session': batch['questions_sessions'][0]['local'],
             'text': f"{WAKE_PREFIX} hay una tanda de reanudaciones de {project} que decidir: "
-                    f"`~/.claude/scripts/resume-approval show {batch['id']} --dialog`.",
+                    f"{show_command(batch['id'])}.",
             'requested_at': now, 'delivered_at': None}
 
 
 def _readdress(project, batch, sessions, now):
-    """Owe the wake to a questions session that still exists: the one a batch was opened for may have been archived and
-    replaced since, and a batch opened without any may have one now. Without a readable answer nothing changes."""
+    """Owe the wake to a questions session that still exists and can be told: the one a batch was opened for may have been
+    archived, replaced or grown too long since, and a batch opened without any may have one now. Without a readable answer
+    nothing changes."""
     current = {s['local'] for s in sessions}
-    if not sessions or (batch.get('wake') or {}).get('session') in current:
+    better = blocked(batch) and sessions and not cannot_be_told(sessions[0])
+    if not sessions or (batch.get('wake') or {}).get('session') in current and not better:
         return
     batch['questions_sessions'] = sessions
     batch['wake'] = _wake(project, batch, now)
@@ -302,6 +364,11 @@ def sync(now=None, cfg=None):
     now = cost.now_of(now)
     complete_entries()
     pending = {t: e for t, e in ledger.pending().items() if isinstance(e, dict)}
+    asleep = cost.supervisor_module('asleep')
+    quiet = [t for t, e in pending.items() if asleep.holds(t, e.get('cwd'))]     # ordered after it had asked
+    if quiet:
+        ledger.forget_pending(quiet)
+        pending = {t: e for t, e in pending.items() if t not in quiet}
     unresolved = []
     by_project = {}
     for target, entry in sorted(pending.items()):
@@ -361,8 +428,11 @@ def sync(now=None, cfg=None):
         _readdress(project, batch, sessions, now)
         _merge(batches, mine, item_id, now)
         batch.update(targets=targets, updated=now)
-        if grown:
-            notices.append((project, item_id, view, bool(batch.get('questions_sessions'))))
+        why = blocked(batch)
+        if grown or why and not batch.get('blocked_told'):
+            notices.append((project, item_id, view, bool(batch.get('questions_sessions')), why))
+        if not why:
+            batch.pop('blocked_told', None)
         report.append({'id': item_id, 'project': project, 'targets': targets, 'status': 'open', 'new': grown,
                        'queued': True})
     with ledger._lock():
@@ -375,22 +445,34 @@ def sync(now=None, cfg=None):
         stored.update(batches)
         ledger._write_json('batches.json', stored)
     _note_unresolved(unresolved, now, cfg)
-    for project, item_id, view, has_session in notices:
+    if len(notices) > 1 and cfg.get('notify', True):      # an account switch stops every project at once: one notice
+        rows = sum(len(view['rows']) for _, _, view, *_ in notices)
+        text = (f"{_sessions(rows)} de {', '.join(sorted(p for p, *_ in notices))}. Se te pregunta en sus sesiones de "
+                'preguntas o, si no pueden, en la primera sesión en la que escribas.')
+        long = sorted(p for p, *_, why in notices if why)
+        if long:
+            text += f" La pregunta aún no te ha llegado en {', '.join(long)}: {LONG_WHY}."
+        if notify(NOTIFY_TITLE, text):
+            for _, item_id, _, _, why in notices:
+                _stamp_notified(item_id, now, blocked=bool(why))
+        notices = []
+    for project, item_id, view, has_session, why in notices:
         if cfg.get('notify', True):
-            where = f'en «{cost.supervisor_module("settings").questions_title(project)}»' if has_session \
+            where = f'La pregunta aún no te ha llegado: {why}. {LONG_WHO}' if why \
+                else f'en «{cost.supervisor_module("settings").questions_title(project)}»' if has_session \
                 else 'sin sesión de preguntas del proyecto: `resume-approval list` las muestra'
             percent = f", ≈ {cost.fmt_pct(view['pct'])} del límite" if view['pct'] is not None else ''
             amount = ('relevo con resumen' if view.get('fresh') else _total_words(view['total']) + percent)
             if notify(NOTIFY_TITLE + f': {project}', f"{_sessions(len(view['rows']))}, {amount}. {where}."):
-                _stamp_notified(item_id, now)
+                _stamp_notified(item_id, now, blocked=bool(why))
     return {'enabled': True, 'batches': report}
 
 
-def _stamp_notified(item_id, now):
+def _stamp_notified(item_id, now, blocked=False):
     with ledger._lock():
         stored = _batches()
         if isinstance(stored.get(item_id), dict):
-            stored[item_id]['notified_at'] = now
+            stored[item_id].update({'notified_at': now}, **({'blocked_told': now} if blocked else {}))
             ledger._write_json('batches.json', stored)
 
 
@@ -409,16 +491,17 @@ def tick_lines(now=None, cfg=None):
     result = sync_quiet(now=now, cfg=cfg)
     if not result or not result['enabled']:
         return []
-    return [f"RESUME-WAKE {w['batch']} {w['session']} | {w['text']}" for w in pending_wakes()]
+    return [f"RESUME-WAKE {w['batch']} {w['session']} | {w['text']}" for w in pending_wakes() if not w['blocked']]
 
 
 def pending_wakes(delivered=False):
-    """The wakes owed: [{session, text, requested_at, delivered_at, batch, project, cwd}]. A batch whose only stopped
+    """The wakes owed: [{session, text, requested_at, delivered_at, batch, project, cwd, blocked}]. A batch whose only stopped
     session is the one that would ask has nothing to decide, and owes none. With `delivered`, also those already
     delivered whose batch is still open: `revive` looks whether their dialog was lost with its process."""
-    return [dict(b['wake'], batch=bid, project=b.get('project'), cwd=b.get('cwd'))
+    elsewhere = desk.held_elsewhere()   # one session is already asking him about these
+    return [dict(b['wake'], batch=bid, project=b.get('project'), cwd=b.get('cwd'), blocked=blocked(b))
             for bid, b in sorted(open_batches().items())
-            if isinstance(b.get('wake'), dict) and (delivered or not _delivered(b)) and set(b.get('targets') or []) - _askers(b)]
+            if bid not in elsewhere and isinstance(b.get('wake'), dict) and (delivered or not _delivered(b)) and set(b.get('targets') or []) - _askers(b)]
 
 
 def refreshed_wakes(batch_ids, now=None, cfg=None, delivered=False):
@@ -511,23 +594,27 @@ def dialog(batch_id, now=None, cfg=None):
     question; `groups` the sessions of «Elegir cuáles», at most four per question, most expensive first."""
     cfg = cfg if cfg is not None else cost.load()
     now = cost.now_of(now)
-    batch_id = current_id(batch_id)
-    batch = find_batch(batch_id)
-    if batch is None:
+    batch_id = batch_id if batch_id == DESK else current_id(batch_id)
+    batch_ids = desk.held_by(desk.caller(), now) if batch_id == DESK else [batch_id]
+    found = [find_batch(b) for b in batch_ids]
+    if None in found:
         raise KeyError(batch_id)
-    targets = _leave_awake(batch.get('targets') or [], now)
+    project_of = {t: b['project'] for b in found for t in b.get('targets') or []}
+    several = len(set(project_of.values())) > 1
+    project = '», «'.join(sorted(set(project_of.values()))) or (found[0]['project'] if found else 'ningún proyecto')
+    targets = _leave_awake(list(project_of), now)
     if not targets:
-        return {'batch': batch_id, 'project': batch['project'], 'text': NOTHING_LEFT.format(project=batch['project']),
+        return {'batch': batch_id, 'project': project, 'text': NOTHING_LEFT.format(project=project),
                 'choices': [], 'groups': [], 'sonnet': None, 'required_model': None, 'sessions': []}
     pending = ledger.pending()
-    titles = {t: (pending[t] or {}).get('title') for t in targets}
+    titles = {t: (f'{project_of[t]}: ' if several else '') + ((pending[t] or {}).get('title') or t) for t in targets}
     view = figures(targets, now, cfg)
     for row in view['rows']:
         row['title'] = titles.get(row['session'])
     fresh = [r['session'] for r in view['rows'] if cost.needs_fresh(r['first_call']['tokens'], cfg)
              or cost.needs_fresh(((pending.get(r['session']) or {}).get('estimate') or {}).get('tokens'), cfg)]
     n = len(view['rows'])
-    lines = [f"Hay {_sessions(n)} de «{batch['project']}» parada{'s' if n != 1 else ''} que se "
+    lines = [f"Hay {_sessions(n)} de «{project}» parada{'s' if n != 1 else ''} que se "
              f"reanudar{'ían' if n != 1 else 'ía'} sola{'s' if n != 1 else ''}. "
              'Reanudar una sesión parada hace que vuelva a leer toda su conversación, y eso gasta tokens del plan: por '
              'eso no sale sin tu visto bueno. Las reanudaciones baratas ya salen solas y no están aquí.', '']
@@ -563,7 +650,7 @@ def dialog(batch_id, now=None, cfg=None):
                         'description': f"Cada sesión se reanuda con Sonnet: {_total_words(sview['total'])}."})
     rows = view['rows']
     groups = [[r['session'] for r in rows[i:i + GROUP_SIZE]] for i in range(0, len(rows), GROUP_SIZE)]
-    return {'batch': batch_id, 'project': batch['project'], 'text': '\n'.join(lines), 'choices': choices,
+    return {'batch': batch_id, 'project': project, 'text': '\n'.join(lines), 'choices': choices,
             'groups': groups, 'sonnet': sonnet, 'fresh': fresh, 'required_model': view.get('required_model'),
             'sessions': [{'session': r['session'], 'title': r.get('title'), 'model': r['model'], 'cache': r['cache'],
                           'tokens': r['first_call']['tokens'], 'price': r['sum']['price'], 'pct': r['pct']}
@@ -576,6 +663,46 @@ class AnswerError(Exception):
     pass
 
 
+def _may_approve(batch_id, batch, targets, now, cfg):
+    """An approval is his. A session records one only where he was asked: the questions session of the batch, or the
+    session that holds the place (`resume_desk`) with his message in it; and never its own. A terminal has no session."""
+    ids = desk.caller()
+    if not ids:
+        return batch
+    if ids & set(targets):
+        raise AnswerError('a session cannot approve its own resume')
+    if batch_id in desk.held_by(ids, now):
+        from developer_presence import ordered_here
+        readers = cost.supervisor_module('transcripts'), cost.supervisor_module('human_turns')
+        reader = type('Reader', (), {'session_files': staticmethod(readers[0].session_files),
+                                     'last_human_input': staticmethod(readers[1].last_human_input)})
+        cli = next((i for i in ids if not i.startswith('local_')), '')
+        ok, why = ordered_here(reader, cfg.get('presence_min') or 20, session_id=cli, now=now)
+        if not ok:
+            raise AnswerError(f'{why}: an approval needs his answer in this session')
+        return dict(batch, desk=next((i for i in ids if i.startswith('local_')), None))
+    asks = _askers(batch) | _askers({'questions_sessions': questions_sessions(batch.get('project'), cfg)})
+    if not ids & asks:
+        raise AnswerError('this session does not ask about this batch: he answers in its questions session, or types his '
+                          'order here (`resume-approval approve --order`)')
+    return batch
+
+
+def _answer_desk(approve, deny, sonnet, now, cfg):
+    """His one answer about several batches, given to each of them. Everything is checked before the first is recorded."""
+    held = {b: set(find_batch(b).get('targets') or []) for b in desk.held_by(desk.caller(), now)}
+    unknown = [t for t in (*approve, *deny, *sonnet) if not any(t in targets for targets in held.values())]
+    if unknown or not held:
+        raise AnswerError('this session is not asking about: ' + (', '.join(unknown) or 'anything'))
+    total = {'approved': [], 'denied': [], 'sonnet': [], 'left': [], 'handoffs': []}
+    for bid, targets in held.items():
+        mine = [[t for t in chosen if t in targets] for chosen in (approve, deny, sonnet)]
+        done = answer(bid, *mine, now=now, cfg=cfg) if any(mine) else {'left': sorted(targets)}
+        for key, rows in done.items():
+            total[key] += rows
+    return total
+
+
 def answer(batch_id, approve=(), deny=(), sonnet=(), now=None, cfg=None):
     """Record his choice for the sessions of one batch: each `approve`d one gets a one-shot approval of the figure the
     batch showed, each `deny`ed one a denial, each `sonnet` one an approval priced on Sonnet (only while the piece's
@@ -583,6 +710,8 @@ def answer(batch_id, approve=(), deny=(), sonnet=(), now=None, cfg=None):
     left. Returns {'approved', 'denied', 'sonnet', 'left'}."""
     cfg = cfg if cfg is not None else cost.load()
     now = cost.now_of(now)
+    if batch_id == DESK:
+        return _answer_desk(approve, deny, sonnet, now, cfg)
     batch_id = current_id(batch_id)
     batch = find_batch(batch_id)
     if batch is None or batch.get('status') != 'open':
@@ -595,6 +724,8 @@ def answer(batch_id, approve=(), deny=(), sonnet=(), now=None, cfg=None):
     unknown = [t for t in wanted if t not in (batch.get('targets') or [])]
     if unknown:
         raise AnswerError('not in this batch: ' + ', '.join(unknown))
+    if approve or sonnet:
+        batch = _may_approve(batch_id, batch, [*approve, *sonnet], now, cfg)
     pending = ledger.pending()
     estimator = cost.Estimator(now=now, cfg=cfg)
     required = estimator.required_sonnet

@@ -229,6 +229,14 @@ class ExemptTest(SkillsBase):
     def tearDown(self):
         self.assertEqual(self.errors(), '')
 
+    def test_a_relayed_session_may_accept_before_it_loads_anything_and_nothing_else(self):
+        accept = f'~/.claude/scripts/supervisor-lock handoff --accept {"a1" * 16} --session local_new'
+        self.assertIsNone(self.tool(tool_input={'command': accept}))
+        for other in (accept + ' && rm -rf x', accept + '; ls', accept + '\nls', 'X=1 ' + accept, accept + ' $(ls)',
+                      accept.replace('--accept', '--accept x --accept')):
+            with self.subTest(command=other):
+                self.assertIsNotNone(self.tool(tool_input={'command': other}))
+
     def free(self, session='cli-a', cwd=None, **kw):
         self.assertIsNone(self.tool(session=session, cwd=cwd, **kw))
 

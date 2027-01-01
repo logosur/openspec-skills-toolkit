@@ -367,6 +367,9 @@ def decide(payload, queue, lock_module):
         return 'skip-supervised', ''
     root = queue.project_root(cwd)
     items = [i for i in queue.read_items(queue.queue_path(root)) if queue.is_unasked(i)]
+    if any(i.get('resume') for i in items):
+        elsewhere = held_elsewhere(session)
+        items = [i for i in items if not (i.get('resume') and i['id'] in elsewhere)]
     mailbox_only = role == 'mailbox' and lock is not None   # a live lock: only resume approvals go to the mailbox
     if mailbox_only:
         items = [i for i in items if i.get('resume')]
@@ -395,6 +398,40 @@ def decide(payload, queue, lock_module):
         return f'skip-seen:{len(chosen)}', ''
     remember(queue, session, ids)
     return f'inject-{kind}:{len(chosen)}', build_context(root, chosen, session or 'this-session', kind)
+
+
+def desk_context(payload, lock_module, items_shown):
+    """(decision, context) of the approvals no questions session can ask about: the first session he types in asks for all
+    of them, whatever its role (`resume_desk`). Only his own prompt gets here."""
+    store = os.environ.get('RESUME_APPROVAL_STATE') or os.path.expanduser('~/.claude/state/resume-approval')
+    session = payload.get('session_id') or ''
+    try:
+        with open(os.path.join(store, 'batches.json')) as fh:
+            if '"open"' not in fh.read():
+                return '', ''
+        import resume_desk
+        import resume_cost
+        if payload.get('agent_id') or not session or not resume_cost.load()['enabled']:
+            return '', ''
+        held = resume_desk.take(session)
+    except Exception:
+        return '', ''
+    if not held:
+        return '', ''
+    marks = ['desk:' + b for b in held]
+    if already_told(items_shown, session + '.desk', marks):
+        return '', ''
+    remember(items_shown, session + '.desk', marks)
+    return f'inject-desk:{len(held)}', resume_desk.instructions(len(held))
+
+
+def held_elsewhere(session):
+    """The approvals another session is already asking him about."""
+    try:
+        import resume_desk
+        return resume_desk.held_elsewhere([session] if session else [])
+    except Exception:
+        return set()
 
 
 def run_pause_hook(payload):
@@ -431,6 +468,16 @@ def main():
             context = supervisor._module('handoff').prompt(payload)
             if context:
                 decision = 'long-context'
+        if not not_human(payload, supervisor):
+            asked, question = desk_context(payload, supervisor, queue)
+            decision = '+'.join(part for part in (decision, asked) if part)
+            context = '\n\n'.join(part for part in (context, question) if part)
+        if supervisor:
+            try:
+                refused = supervisor._module('handoff').refused_notice(payload, time.time())
+            except Exception:       # a damaged record of relays takes nothing else from this prompt
+                refused = ''
+            context = '\n\n'.join(part for part in (context, refused) if part)
         if context:
             print(json.dumps({'hookSpecificOutput': {'hookEventName': 'UserPromptSubmit',
                                                      'additionalContext': context}}, ensure_ascii=False))

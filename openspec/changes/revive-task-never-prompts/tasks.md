@@ -80,7 +80,7 @@ worktree; each undone fix and its failing test in `evidence/fixes-undone.txt`).
       `test_account_switch.py` `test_the_scheduled_brief_names_no_tool_that_asks_for_approval`.
 - [x] 7.7 What `account-switch-resume` no longer does, written as a decision (design «Decisions taken while
       implementing», task steps 4 and 5): connectors as «Necesita decisión» in the summary; Remote Control of a
-      supervision's sessions by its supervisor, without grace (7.1); sessions outside any supervision: known limit.
+      supervision's sessions by its supervisor, without grace (7.1); sessions outside any supervision: known limit, lifted by `account-switch-wakes`.
       Check: `test_account_switch.py` `test_the_scheduled_task_says_what_it_no_longer_does`.
 - [x] 7.8 Minor fixes (design D3, D4): a deferred wake shown while the session has no process and no `on` report (no
       expiry); `rc_wakes_per_pass` clamped to what `heavy-job` can grant with its reserve, said in a `rc` `NOTE`, and

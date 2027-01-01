@@ -20,8 +20,11 @@ def add_session_commands(add):
     mode.add_argument('--read', metavar='ID', help='read delivery status and any answer')
     p.add_argument('--session', help='expected supervisor local ID, required to reply')
     p.add_argument('--text', help='plain text reply')
-    p = add('handoff', handoff.cmd_accept, session=True, directory=False)
-    p.add_argument('--accept', required=True, help='one-use ticket for a fresh Desktop Sonnet session')
+    p = add('handoff', handoff.cmd_handoff, session=True, directory=False)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--accept', metavar='TICKET', help='one-use ticket for a fresh Desktop Sonnet session')
+    mode.add_argument('--questions', action='store_true', help='for a supervisor: the ticket and the order to open now a fresh '
+                      'questions session in place of its registered one, stopped with a thread no notice may reopen')
     p = add('project', projects.cmd_project, json_out=True, scoped=True)
     p.add_argument('--session', help='resolve the subproject this session belongs to (D3) when none is named')
     p = add('brief', brief.cmd_brief, scoped=True)
@@ -259,7 +262,11 @@ def build_parser():
     p.add_argument('--session', required=True)
     p = add('revive', revival.cmd_revive, json_out=True, directory=False)
     p.add_argument('--plan', action='store_true',
-                   help='(default) list the supervisors, and the sessions an API error cut, to wake now')
+                   help='(default) for the task that sends, and nobody else: writes the plan and spends an attempt of each '
+                        'supervisor, and of each session an API error cut, that it names')
+    p.add_argument('--look', action='store_true',
+                   help='list what the next pass would name, for anyone who only wants to see it: changes nothing, asks for '
+                        'no admission and lets no message through')
     p.add_argument('--sent', metavar='LOCAL_ID', help='record the delivery of a revive message')
     p.add_argument('--delivery', help='delivered | queued | error, with --sent')
     p.add_argument('--text', metavar='LOCAL_ID',
