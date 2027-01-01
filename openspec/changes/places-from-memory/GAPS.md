@@ -71,6 +71,7 @@ Left for another change, one line each:
 - A third of the jobs that wait for these places run for less than a minute: the short lane is for them, and nobody tells who launches them.
 - A script named without its folder (`bash suite.sh`) is never read, so what it runs is taken for light: `classify_argv` forgets that a shell runs it. To settle it means refusing commands that go through today.
 - A target or an argument that only mentions the analysis (`make phpstan-docs`, `./notify.sh phpstan failed`, `psalm --language-server`) is taken for one and has to be launched with `heavy-job run`.
+- Nothing puts `quiet_extra_slots` back to 0 by itself: what closes the extra place is the CPU rule (`admission_cpu_some_max_pct`, with its escape) and the free memory asked of each job. The first is enough for the processor. The second is weak: by default 2.5 GiB at the start, so a suite that grows afterwards is not foreseen unless it declares `--need-memory`. It is the same for every other place.
 
 Added by whoever integrates: the number of places is judged by when the work ends, not by how long it waits (PM1, D2, 5.1, 5.2, 5.4).
 
