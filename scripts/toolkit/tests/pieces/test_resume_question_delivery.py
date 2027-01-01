@@ -620,3 +620,38 @@ class DeliveryEndToEnd(Base):
         (planned,) = json.loads(self.revive('--json'))['targets']
         self.assertEqual((target, 'approved'), (planned['session_id'], planned['reason']), 'the refusal used nothing up')
         self.assertEqual('allow', self.send(target, planned['message']))
+
+    def test_two_questions_in_every_pass_never_use_up_nor_hold_back_the_wake_he_approved(self):
+        """A supervisor he approved goes idle before the next pass, its lock already has a plan that waits, and two questions
+        are owed in the same pass with a cap of two."""
+        with open(os.path.join(self.dirs['config'], 'supervision.json'), 'w') as fh:
+            json.dump({'message_exceptions': ['supervisor_revive'], 'revive_max_per_pass': 2}, fh)
+        target = self.seed_stopped('cli-sup', 300000, model='claude-opus-5-5', at=NOW - 50 * 60, host='local_sup',
+                                   cwd=self.project('proj-s'))
+        with open(os.path.join(self.dirs['acct'], 'event.json'), 'w') as fh:
+            json.dump({'at': NOW - 40 * 60, 'from': ['a', 'b'], 'to': ['c', 'd'], 'sessions': [], 'done': True}, fh)
+        os.makedirs(os.path.join(self.dirs['locks'], 'locks'), exist_ok=True)
+        with open(os.path.join(self.dirs['locks'], 'locks', 'proj-s.json'), 'w') as fh:
+            json.dump({'key': 'proj-s', 'project': 'proj-s', 'checkout': self.project('proj-s'), 'session_id': 'local_sup',
+                       'state': 'running', 'heartbeat': '2026-12-01T00:00:00+00:00', 'started': '2026-12-01T00:00:00+00:00'}, fh)
+        self.env['RESUME_APPROVAL_NOW'] = str(NOW)
+        ledger.record_decision(target, 'approve', at=NOW, text='sigue', estimate={'tokens': 300000})
+        for project in ('proj-a', 'proj-b'):
+            self.questions_session('local_q' + project[-1], project)
+            self.waiting(project, 'cli-' + project[-1] + '1')
+        batches.sync(now=NOW)
+        first = json.loads(self.revive('--json'))
+        self.assertIn(target, [t['session_id'] for t in first['targets']])
+        self.assertEqual(2, len(first['targets']))
+        # the task planned it and sent nothing; past the spacing, now idle as well, it is still owed
+        path = self.env['CROSS_PROJECT_GATE_REVIVE']
+        with open(path) as fh:
+            plans = {k: dict(v, planned_at=(v.get('planned_at') or 0) - 3600) for k, v in json.load(fh).items()}
+        with open(path, 'w') as fh:
+            json.dump(plans, fh)
+        self.env['RESUME_APPROVAL_NOW'] = os.environ['RESUME_APPROVAL_NOW'] = str(NOW + 16 * 60)
+        self.addCleanup(os.environ.pop, 'RESUME_APPROVAL_NOW', None)
+        again = json.loads(self.revive('--json'))
+        (plan,) = [t for t in again['targets'] if t['session_id'] == target]
+        self.env['CROSS_PROJECT_GATE_LOCKS'] = os.path.join(self.dirs['locks'], 'locks')
+        self.assertEqual('allow', self.send(target, plan['message']))

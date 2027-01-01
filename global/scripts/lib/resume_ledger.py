@@ -33,6 +33,7 @@ BELOW = 'GRANT below threshold'
 WAIT = 'WAIT approval'
 DENIED = 'DENIED'
 GRANTED = (GRANT, BELOW)
+RETURN_S = 600      # a wake let out that reached nobody in this time was not sent: the approval is his again
 KEEP_DAYS = 30          # approvals older than this are pruned on write
 
 DECISIONS = ('approve', 'deny', 'sonnet')
@@ -216,6 +217,21 @@ def _last_run(info):
     return max((ts for ts in stamps if ts), default=None)
 
 
+def _ran_since(info, at):
+    """True when a message reached the session after `at`: it is in a turn, it answered, or the limit cut it. Nothing else says
+    so: that it became idle, or that the account changed again, dates a stop and is no turn."""
+    return info['busy'] or switch_pass.delivered(info, {'at': at}) or (_last_run(info) or 0) > at
+
+
+def _spent(entry, info, now):
+    """Whether the wake of this approval went out. One that the gate let pass and that reached nobody in `RETURN_S` was refused
+    by another control or never delivered, so his yes still stands, until it expires."""
+    at = entry.get('spent_at')
+    if at is None:
+        return False
+    return bool(entry.get('settled')) or now - at < RETURN_S or _ran_since(info, at)
+
+
 def _app_closure(target, info, now, cfg, decision_rows):
     """When the app closed (epoch), if that is what stopped this session and `app_close_grace_min` lets it resume without
     asking: it was in use within that many minutes before the app closed, it has not run since the app came back, and no
@@ -297,8 +313,8 @@ def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
                     sonnet = _newest_entry(approvals, target, 'sonnet')
                     if sonnet is not None and (approval is None or (sonnet.get('at') or 0) > (approval.get('at') or 0)):
                         approval = sonnet
-                    usable = approval if approval and approval.get('spent_at') is None \
-                        and (approval.get('expires') or 0) > now else None
+                    usable = approval if approval and (approval.get('expires') or 0) > now \
+                        and not _spent(approval, info, now) else None
                     approved_tokens = ((usable or {}).get('estimate') or {}).get('tokens') \
                         if isinstance((usable or {}).get('estimate'), dict) else None
                     required = getattr(estimator, 'required_sonnet', None)
@@ -397,9 +413,10 @@ def forget_pending(targets):
 
 def approved_unspent(now=None, cfg=None, settle=True):
     """The approvals he gave that no wake has used yet and that still hold, newest per session: [{target, decision,
-    text, batch, at, expires, project, cwd}] (D6: whoever goes first delivers it, the gate spends it). One whose session no
-    longer sleeps (gone, or woken since his yes) is closed as settled and not listed (`settle` off: not listed, and nothing
-    is written). Nothing with the piece off."""
+    text, batch, at, expires, project, cwd}] (D6: whoever goes first delivers it, the gate spends it). One whose session is
+    gone, or ran after his yes, is closed as settled and not listed (`settle` off: not listed, and nothing is written); any
+    other keeps it, whatever has dated its stop since. A project he paused after his yes is not listed and nothing is written.
+    Nothing with the piece off."""
     now = cost.now_of(now)
     cfg = cfg if cfg is not None else cost.load()
     if not cfg['enabled']:
@@ -411,8 +428,7 @@ def approved_unspent(now=None, cfg=None, settle=True):
         approvals = _read_approvals()
         newest = {}
         for entry in approvals:
-            if entry.get('decision') in ('approve', 'sonnet') and entry.get('spent_at') is None \
-                    and (entry.get('expires') or 0) > now:
+            if entry.get('decision') in ('approve', 'sonnet') and not entry.get('settled') and (entry.get('expires') or 0) > now:
                 if entry['target'] not in newest or (entry.get('at') or 0) > (newest[entry['target']].get('at') or 0):
                     newest[entry['target']] = entry
         changed = False
@@ -423,8 +439,11 @@ def approved_unspent(now=None, cfg=None, settle=True):
             if handoff.redirected(transfers, info.get('ids') or [target]) or cost.needs_fresh(
                     (entry.get('estimate') or {}).get('tokens'), cfg):
                 continue
-            if not info['stopped'] or (info.get('event') or 0) > (entry.get('at') or 0) + 1:
-                entry['spent_at'] = now      # closed: nothing left to wake, or he woke it himself after saying yes
+            if _spent(entry, info, now) or (info.get('paused_at') or 0) > (entry.get('at') or 0):
+                continue
+            gone = not info['stopped'] and not info['busy'] and info['last_activity'] is None
+            if gone or _ran_since(info, entry.get('at') or 0):
+                entry['spent_at'] = entry.get('spent_at') or now      # nothing left to wake, or he woke it himself
                 entry['settled'] = True
                 changed = True
                 continue

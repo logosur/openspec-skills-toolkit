@@ -158,7 +158,8 @@ def stopped_info(session, rows=None, now=None):
     rows = cold_wake.matching(cold_wake.registry_rows() if rows is None else rows, [session])
     ids, cwd, title = identity(session, rows)
     info = {'session': session, 'ids': ids, 'busy': _busy(rows), 'cwd': cwd, 'title': title,
-            'stopped': False, 'reasons': [], 'event': None, 'last_activity': None, 'limit_cut': None, 'last_turn': None}
+            'stopped': False, 'reasons': [], 'event': None, 'last_activity': None, 'limit_cut': None, 'last_turn': None,
+            'paused_at': None}
     if info['busy']:
         return info   # in a turn: a message is read at its next tool round and starts nothing
 
@@ -190,7 +191,7 @@ def stopped_info(session, rows=None, now=None):
     marker = _paused_marker(cwd)
     if marker is not None:
         reasons.append('paused')
-        at = util.parse_ts(marker.get('paused_at')) if marker else None
+        info['paused_at'] = at = util.parse_ts(marker.get('paused_at')) if marker else None
         if at is not None:
             events.append(at)
     info['reasons'] = [r for r in REASONS if r in reasons]
