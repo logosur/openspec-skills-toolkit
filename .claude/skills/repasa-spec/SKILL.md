@@ -30,7 +30,7 @@ Apply this skill when the user message matches **any** of:
 |------|--------|
 | Parse | First kebab-case token after `repasa-spec` (optional `/`, whitespace only — no `:` before slug) |
 | Verify | `openspec/changes/<slug>/` exists **or** will be created in Phase 1 (Mode A only — slug required upfront) |
-| Missing | Ask once: *"Indica el change-id (slug kebab-case bajo openspec/changes/)"* — stop |
+| Missing | Use the change this conversation works on or, with none, the unfinished one worked on most recently (`openspec list --json`); say which and go on. With none at all, stop and say so |
 
 Record `slug` for all four phases.
 
@@ -205,7 +205,7 @@ each round closed and what the next one had to pick up.
 
 | Condition | Action |
 |-----------|--------|
-| Missing slug | Ask once — stop |
+| No slug and no change to resume | Stop and say so |
 | Phase 1 blocked (no change folder) | Stop — no Phase 2 |
 | Phase 2 blocked (no tasks.md, validate fails) | Stop before Phase 3 — report |
 | Phase 3 blocked mid-apply | Complete Phase 4 — report partial |

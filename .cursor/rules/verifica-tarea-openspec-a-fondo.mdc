@@ -22,7 +22,7 @@ alwaysApply: false
 
 - **Optional** command token — resolve from prompt or conversation when omitted (see skill Phase 0).
 - Record **`slug_source`** in matrix header.
-- Ambiguous → ask once with folder list; do not guess.
+- Several candidates → the one worked on most recently; say which and name the others. None → stop and say so.
 
 ## Matrix requirement (REQ-VT-MATRIX-01, COVER-01)
 

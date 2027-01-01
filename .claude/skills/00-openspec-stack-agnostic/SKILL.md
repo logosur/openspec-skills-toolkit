@@ -11,7 +11,7 @@ This repository is a **portable OpenSpec + Claude Code toolkit**. It MUST NOT as
 
 1. **The project's toolkit override** — an optional file the project keeps **in its own repository**: `.claude/toolkit-override/openspec.md`. See "Toolkit override" below.
 2. **The project's own docs** — project `CLAUDE.md`, `README.md`, `Makefile`, `package.json` scripts, compose files and the like.
-3. **Neither says it** — mark the row or step **BLOCKED (environment)** or ask once. Never invent the value, never fall back to an example from a toolkit skill, and never copy a value from another project.
+3. **Neither says it** — mark the row or step **BLOCKED (environment)**, say what is missing and go on with the rest. Never invent the value, never fall back to an example from a toolkit skill, and never copy a value from another project.
 
 ## Toolkit override (`.claude/toolkit-override/openspec.md`)
 
