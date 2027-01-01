@@ -4,6 +4,7 @@ import importlib.util
 import json
 import os
 import re
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -219,9 +220,32 @@ class OnlyTheMachineWrites(Machine):
 
 
 class ATestRun(Machine):
+    CHILD = 'import switch_event; print(switch_event._child_of_tests())'
+
     def test_the_real_home_and_no_variable(self):
         """This process is a unittest run: what it starts is seen as part of it, with no help."""
         self.untouched(self.look(tests='real'), 'it runs inside a test')
+
+    def test_a_part_of_the_suite_as_the_runner_starts_it(self):
+        """The suite in parts runs the modules by name inside a script. It is detached here, so that this run is not above it."""
+        part = os.path.join(self.tmp, 'part')
+        os.makedirs(part)
+        said = os.path.join(self.tmp, 'said')
+        with open(os.path.join(part, 'test_child.py'), 'w') as fh:
+            fh.write('import subprocess, sys, unittest\n\n\nclass Child(unittest.TestCase):\n    def test_it(self):\n'
+                     f"        out = subprocess.run([sys.executable, '-c', {self.CHILD!r}], capture_output=True, text=True).stdout\n"
+                     f"        open({said + '.tmp'!r}, 'w').write(out)\n")
+        runner = [sys.executable, os.path.join(ROOT, 'scripts', 'cloud', 'suite_shards.py'), 'shard', '--record',
+                  os.path.join(self.tmp, 'record.json'), 'part.test_child']
+        done = f'{shlex.join(runner)}; mv {shlex.quote(said)}.tmp {shlex.quote(said)}'
+        clean = {k: v for k, v in os.environ.items() if not k.startswith(OWN)}
+        subprocess.run(['setsid', '--fork', 'sh', '-c', done], env={**clean, 'PYTHONPATH': os.pathsep.join([self.tmp, ROOT, LIB])},
+                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=60, check=True)
+        end = time.monotonic() + 60
+        while not os.path.exists(said) and time.monotonic() < end:
+            time.sleep(0.05)
+        with open(said) as fh:
+            self.assertEqual('True\n', fh.read())
 
     def test_the_test_itself(self):
         with mock.patch.dict(sys.modules), mock.patch.object(sys, 'path', [LIB, *sys.path]):
