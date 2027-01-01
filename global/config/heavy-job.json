@@ -1,5 +1,7 @@
 {
   "default_slots": "auto",
+  "quiet_extra_slots": 0,
+  "quiet_job_max_cores": 0.5,
   "series_max_files": 10,
   "series_window_min": 60,
   "reap_grace_s": 10,

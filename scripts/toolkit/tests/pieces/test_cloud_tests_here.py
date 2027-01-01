@@ -934,6 +934,14 @@ class ReadersTest(HereBase):
         self.assertNotIn('where', e)
         self.assertNotIn('token', e)
 
+    def test_a_job_in_a_slot_that_a_lowered_setting_closed_is_still_listed(self):
+        self.set_slots(2)
+        for n in (1, 2):
+            self.take_slot()
+            self.until(lambda: self.slots_held() == n, f'{n} slots to be held')
+        self.set_slots(1)
+        mod = self.module()
+        self.assertEqual(len([job for job in mod.local_jobs(mod.heavy_job_module()) if job['state'] == 'running']), 2)
 
     def test_a_cloud_result_that_arrives_late_stops_the_job_here(self):
         self.busy_runner()

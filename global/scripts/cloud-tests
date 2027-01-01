@@ -1270,9 +1270,7 @@ def local_jobs(hj):
     """heavy-job's cpu jobs: running ones (a held slot) and queued ones (a live ticket), as heavy-job describes them."""
     d = hj.state_dir()
     jobs, seen = [], set()
-    for i in range(hj.slot_count()):
-        if not hj.slot_is_held(d, i):
-            continue
+    for i in hj.held_slots(d, hj.slot_count()):    # also the places a lowered setting has closed
         info = hj.read_info(d, i)
         if not info or info.get('mode') != 'run':
             continue

@@ -120,8 +120,8 @@ class WithoutWaitingTest(EscapeCase):
         self.assertFalse(os.path.exists(os.path.join(self.state, HJ.IO_WAIT_FILE)))
 
 
-class MeasureTest(IoCase):
-    """`jobs_cpu_pct` over a made-up /proc, with the clock in the hands of the test: exact shares of the machine."""
+class MeasureCase(IoCase):
+    """A made-up /proc, with the clock in the hands of the test: exact shares of the machine."""
 
     def setUp(self):
         super().setUp()
@@ -133,17 +133,24 @@ class MeasureTest(IoCase):
         HJ._CPU_USE.clear()
         self.addCleanup(HJ._CPU_USE.clear)
 
-    def process(self, pid, seconds, ended=0, parent=1, argv=('sh',)):
-        """A process that has used `seconds` of CPU itself, and `ended` through children that are gone."""
-        os.makedirs(os.path.join(self.proc, str(pid)), exist_ok=True)
+    def process(self, pid, seconds, ended=0, parent=1, argv=('sh',), waited=0):
+        """A process that has used `seconds` of CPU itself, and `ended` through children that are gone, and whose only thread has
+        `waited` for a processor."""
+        thread = os.path.join(self.proc, str(pid), 'task', str(pid))
+        os.makedirs(thread, exist_ok=True)
         fields = ['S', str(parent)] + ['0'] * 9 + [str(int(seconds * TICKS)), '0', str(int(ended * TICKS)), '0'] + ['0'] * 9
-        with open(os.path.join(self.proc, str(pid), 'stat'), 'w') as handle:
-            handle.write(f'{pid} (a name) {" ".join(fields)}\n')
-        with open(os.path.join(self.proc, str(pid), 'cmdline'), 'w') as handle:
-            handle.write('\0'.join(argv) + '\0')
+        for path, text in ((os.path.join(self.proc, str(pid), 'stat'), f'{pid} (a name) {" ".join(fields)}\n'),
+                           (os.path.join(self.proc, str(pid), 'cmdline'), '\0'.join(argv) + '\0'),
+                           (os.path.join(thread, 'schedstat'), f'{int(seconds * 1e9)} {int(waited * 1e9)} 7\n')):
+            with open(path, 'w') as handle:
+                handle.write(text)
 
     def job(self, pid):
         return {'pid': pid, 'started_ts': 1.0, 'mode': 'run'}
+
+
+class MeasureTest(MeasureCase):
+    """`jobs_cpu_pct`, the measure of the CPU escape."""
 
     def test_the_share_of_the_whole_machine(self):
         self.process(50, 0)
@@ -161,6 +168,17 @@ class MeasureTest(IoCase):
         self.now += 10
         self.process(50, 0, ended=60)
         self.assertAlmostEqual(HJ.jobs_cpu_pct([self.job(50)]), 60.0, places=3)
+
+    def test_a_process_whose_parent_died_hangs_from_the_wrapper(self):
+        """`run` is a child subreaper: what its command leaves behind becomes a child of the wrapper, beside the command."""
+        job = dict(self.job(50), wrapper_pid=40)
+        self.process(40, 0)
+        self.process(50, 0, parent=40)
+        self.process(51, 0, parent=40)
+        HJ.jobs_cpu_pct([job])
+        self.now += 10
+        self.process(51, 60, parent=40)
+        self.assertAlmostEqual(HJ.jobs_cpu_pct([job]), 60.0, places=3)
 
     def test_two_jobs_that_started_apart_are_added(self):
         """Polls every five seconds: the second job's window starts five seconds after the first one's."""

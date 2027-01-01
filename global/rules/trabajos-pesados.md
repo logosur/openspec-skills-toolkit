@@ -44,6 +44,13 @@ que el equipo se queda sin memoria.
   («resto», 3 por defecto), que no esperan detrás de una suite. Decide el comando, no `--kind`. Un script va al resto
   solo con `--kind install|typecheck|lint|light`, y usarlo para un script que compila o corre tests es esquivar el
   semáforo.
+- **Un trabajo que casi no usa el procesador deja su sitio (apagado por defecto):** con `quiet_extra_slots` por encima de
+  0, compilar y tests tienen esos sitios de más, y no cuenta el trabajo que en el último minuto usó y pidió (lo que usó
+  más lo que esperó turno de procesador) menos de `quiet_job_max_cores` (0,5) hilos. El que no se puede medir cuenta
+  (sin cgroup propio, ninguno se puede); lo que no se ve desde fuera es lo que hace por él un servicio que ya estaba en
+  marcha o un contenedor lanzado por la API, sin cliente, y con varios procesos cortos a la vez la espera leída puede
+  quedarse corta. Lo demás (memoria, disco, E/S, CPU y turno) sigue igual, y si vuelve a trabajar, o se baja el ajuste, no se
+  para a nadie: espera el siguiente.
 - `tsc`, eslint, ruff y similares son ligeros: no hace falta envolverlos. phpstan y psalm no, porque usan todos los
   núcleos.
 - Si hay que esperar, se lanza en segundo plano y mientras se hace trabajo ligero. Existen `--max-wait N`, `--no-wait`
@@ -134,9 +141,11 @@ que el equipo se queda sin memoria.
   o al pararlo (`run`, también `--detach`), `heavy-job` para los que queden vivos. Cuentan también los que pierden la
   marca (un navegador de Playwright arranca con su propio entorno): los que cuelgan del trabajo y, con `--detach`, los
   de su unidad de systemd. Un daemon que un build deja «para el siguiente» muere con él.
-- `heavy-job status` dice quién ocupa cada hueco, la cola, la memoria y los HUÉRFANOS: workers de un runner muerto y
-  procesos de un trabajo ya terminado, con el `kill <PID>` que los para. Un huérfano que gasta memoria o CPU ocupa
-  hueco hasta que se para. Quien mata un runner comprueba con `heavy-job scan` que no deja nada suyo vivo.
+- `heavy-job status` dice quién ocupa cada hueco, la cola, qué regla frena al primero (con su medida y su límite),
+  cuántos hilos usa y pide cada trabajo que cuenta cuando no hay sitio para él, la memoria y los HUÉRFANOS: workers de
+  un runner muerto y procesos de un trabajo ya terminado, con el `kill <PID>` que los para. Un huérfano que gasta
+  memoria o CPU ocupa hueco hasta que se para. Quien mata un runner comprueba con `heavy-job scan` que no deja nada suyo
+  vivo.
 - **Antes de un paso local que necesita memoria:** `heavy-job memory --need <% de la RAM>`; con WAIT, el procedimiento
   de espera y auditoría de `heavy-job memory --help` (encargo: `--brief --need <%>`).
 - **Tests en la nube:** en un proyecto con `.claude/cloud-tests.json`, las suites que declara se piden con
