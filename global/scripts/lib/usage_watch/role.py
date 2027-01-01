@@ -37,7 +37,8 @@ def missing_message() -> str:
 
 
 def run(name: str, *args: str) -> subprocess.CompletedProcess:
-    return subprocess.run([sys.executable, script(name), *args], capture_output=True, text=True, timeout=TIMEOUT_S)
+    return subprocess.run([sys.executable, script(name), *args], capture_output=True, text=True, timeout=TIMEOUT_S,
+                          env={**os.environ, 'ASK_QUEUE_PROGRAM': 'usage-watch'})
 
 
 # ------------------------------------------------------------------------------------------------ the usage role

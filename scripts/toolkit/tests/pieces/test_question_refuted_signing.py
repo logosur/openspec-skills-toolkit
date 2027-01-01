@@ -190,6 +190,31 @@ class SignerTest(ToldBase):
         self.assertNotIn('ningún control vio', done.stderr)
 
 
+class ProgramTest(ToldBase):
+    FLAGS = ('--question', 'May it start alone?', '--default', 'Leave the gap', '--default-kind', 'gap', '--why', 'w', '--blocks', 'the page',
+             '--reason', 'datum', '--tried', 'looked in the notes')
+
+    def adds(self, **env):
+        done = subprocess.run([sys.executable, str(signing.REPO_ROOT / 'global/scripts/ask-queue'), 'add', '--project', self.project,
+                               *self.FLAGS, '--looked', self.rule], env={**self.env, **env}, capture_output=True, text=True, timeout=60)
+        return done.stdout.strip()
+
+    def test_what_a_program_asks_can_be_signed_by_whoever_reads_it(self):
+        item_id = self.adds(ASK_QUEUE_PROGRAM='the-watcher')
+        self.assertEqual(self.item()['asked_by'][0]['agent'], 'program the-watcher')
+        self.assertEqual(self.sign(item_id, agent='reader').returncode, 0)
+
+    def test_an_agent_is_no_program(self):
+        self.seen('add', '--question', 'May it start alone?', agent='worker')
+        item_id = self.adds(ASK_QUEUE_PROGRAM='the-watcher')
+        self.refused(self.sign(item_id, agent='worker'), 'este mismo agente')
+
+    def test_another_session_in_the_command_hides_nobody(self):
+        self.seen('add', '--question', 'May it start alone?', agent='worker')
+        self.FLAGS = (*self.FLAGS, '--session', 'somebody-else')
+        self.refused(self.sign(self.adds(), agent='worker'), 'este mismo agente')
+
+
 class OptionsTest(refuted.RefuteBase):
     def test_the_signed_options_the_default_and_later_open(self):
         question = 'What do I do with the advertising of the page?'

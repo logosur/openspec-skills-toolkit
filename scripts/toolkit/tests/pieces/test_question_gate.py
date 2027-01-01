@@ -39,6 +39,8 @@ class CaseSetTest(QuestionBase):
                 found += ['--rule', self.rule, '--says', value['says']]
             elif name == 'votes':
                 found += [part for vote in value for part in ('--vote', vote)]
+            elif name == 'options':
+                found += [part for one in value for part in ('--option', one)]
             elif name == 'looked':
                 found += ['--looked', self.rule]
             elif name == 'default_kind':
@@ -108,7 +110,8 @@ class CaseSetTest(QuestionBase):
             self.assertIn('--' + case['first_missing'], done.stderr, case['id'])
         done = self.put(*self.flags(fields), question=case['text'], default=fields['default'])
         if done.returncode == 0 and 'nobody signed it' in done.stderr and case['id'] not in cases.NOT_SIGNED:
-            self.assertEqual(self.sign(done.stdout.strip()).returncode, 0, case['id'])
+            more = ('--not-enough', 'only he knows whether it is the good one') if case.get('recommended') else ()
+            self.assertEqual(self.sign(done.stdout.strip(), *more).returncode, 0, case['id'])
         return done.stdout.strip() if done.returncode == 0 else None
 
     def test_every_case_through_the_command_and_the_hook(self):
@@ -155,7 +158,8 @@ class KindsTest(DialogPresenceBase):
         if tool == WRAP_UP:
             return {'recap': 'r', 'ask': text + (f' [{item_id}]' if item_id else ''), **more}
         source = {'metadata': {'source': f'ask-queue:{item_id}' if item_id else 'x'}}
-        return {'questions': [{'question': text + MEANWHILE, 'options': [{'label': 'a'}, {'label': 'b'}]}], **source, **more}
+        return {'questions': [{'question': text + MEANWHILE, 'options': [{'label': 'd'}, {'label': 'Preguntarme más tarde'}]}],
+                **source, **more}
 
     def put(self, kind, tool=ASK, item_id=None, minutes=1, **more):
         out = self.ask([self.typed(minutes)] + self.busy(), session=self.session(kind), tool=tool,
@@ -199,7 +203,8 @@ class KindsTest(DialogPresenceBase):
             for kind in self.KINDS:
                 with self.subTest(reason=reason, present=present, kind=kind):
                     item_id = self.stored(f'Which phone goes on the page {kind} {reason} {present}?', reason)
-                    told = self.put(kind, item_id=item_id, minutes=1 if present else 200)
+                    told = self.put(kind, item_id=item_id, minutes=1 if present else 200,
+                                    text=f'Which phone goes on the page {kind} {reason} {present}?')
                     self.assertEqual(not told, kind in places, told)
                     if not (told and kind == 'owner'):      # the line of a denied supervisor is of the hook itself
                         self.assertIn(f'{reason} {item_id}', self.last_decision()[4])

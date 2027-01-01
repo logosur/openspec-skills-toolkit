@@ -57,15 +57,17 @@ def _words(text):
 
 
 def askers(session, *texts):
-    """[{session, agent}] of who may be adding this question from this session: those whose command has its texts. With no such
-    command seen, somebody of the session and it is not known who (agent None), and then nobody signs it."""
+    """[{session, agent}] of who may be adding this question from this session: those whose command has its texts,
+    whatever session the command says. With no such command seen, the program that asks by itself and says its name
+    (ASK_QUEUE_PROGRAM), or else somebody of the session and it is not known who (agent None), and then nobody of it signs."""
     try:
-        seen = [t for t in _change(list) if t.get('session') == session and {'add', 'reword'} & set(t.get('verbs') or [])]
+        seen = [t for t in _change(list) if {'add', 'reword'} & set(t.get('verbs') or [])]
     except OSError:
         seen = []
     own = [t for t in seen if all(_words(one) in (t.get('said') or '') for one in texts)]
-    return [{'session': session, 'agent': one} for one in sorted({t.get('agent') or '' for t in own})] \
-        or [{'session': session, 'agent': None}]
+    program = os.environ.get('ASK_QUEUE_PROGRAM')
+    return [{'session': one, 'agent': agent} for one, agent in sorted({(t.get('session') or '', t.get('agent') or '') for t in own})] \
+        or [{'session': session, 'agent': f'program {program}' if program else None}]
 
 
 def taken(session, item_id, *said):

@@ -877,8 +877,8 @@ def sign_help(item):
         root = supervisor_part('signing').root_of(item.get('project'), item_subproject(item))[0]
     except Exception:       # the state of the locks cannot be read
         root = None
-    if {'agent': None} in [{'agent': one.get('agent')} for one in item.get('asked_by') or [] if isinstance(one, dict)]:
-        return ('And nobody can sign it: no control saw who added it. Run that `ask-queue add` again in a command of its own, with the '
+    if root is None and None in [one.get('agent') for one in item.get('asked_by') or [] if isinstance(one, dict)]:
+        return ('And nobody of this session can sign it: no control saw who added it. Run that `ask-queue add` again in a command of its own, with the '
                 'text of the question written in it, not in a variable or a file')
     return (f'The root of the project («{root.get("title") or root.get("session_id")}») sees it in its next round, and signs it or '
             'decides it' if root else f'Launch a subagent that reads it and signs it or decides it: ask-queue sign {item["id"]}')
