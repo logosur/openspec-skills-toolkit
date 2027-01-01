@@ -4,7 +4,8 @@
 file commands, the commits it makes, the OpenSpec changes it creates and the `supervisor-lock` calls it holds. It
 follows `cd`, assignments, wrappers, nested shells, substitutions and heredocs a shell reads. It never runs anything
 but read-only git, never raises on odd input, and a target it cannot resolve is left out: the caller denies on what is
-found, so a doubt must not become a finding. A commit is the exception: when the files it takes cannot be known from the
+found, so a doubt must not become a finding. That something could not be read is said apart (`unread`): «writes nothing» and
+«could not read» are two answers. A commit is the exception: when the files it takes cannot be known from the
 text, it stands for every changed file it could take (`vague`). What a program writes by itself (`python3 build.py`) is not
 seen here.
 
@@ -16,6 +17,7 @@ import glob
 import itertools
 import os
 import re
+import shlex
 import subprocess
 from collections import namedtuple
 
@@ -31,6 +33,9 @@ Commit = namedtuple('Commit', 'folder all amend paths include added vague', defa
 # folder: None when not known; paths: as in Commit, () for the whole checkout; tracked: only files git already has; forced:
 # ignored ones too; vague: as in Commit
 Added = namedtuple('Added', 'folder paths tracked forced vague', defaults=(False,))
+# prog: the base name of what runs, without its wrappers; args: its words, None for one that is not known; path: the program as
+# written; text: what it is given to read in the command itself. git comes without its global options, in the folder they name
+Run = namedtuple('Run', 'prog args folder path text', defaults=('', ''))
 OPERATORS = ('&>>', '<<<', '<<-', ';;&', '&>', '>>', '>|', '>&', '<&', '<>', '<<', '&&', '||', '|&', ';;', ';&', '>', '<',
              '|', '&', ';', '(', ')', '\n')
 WRITING = {'>', '>>', '>|', '&>', '&>>', '<>', '>&'}
@@ -38,6 +43,7 @@ KEYWORDS = {'then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', '{', '}',
 SHELLS = {'bash', 'sh', 'zsh', 'dash', 'ash', 'ksh'}
 ASSIGN = re.compile(r'([A-Za-z_]\w*)\+?=')
 NAME = re.compile(r'[A-Za-z_]\w*')
+INLINE = re.compile(r'-[A-Za-z]*[ceE]|--eval|--print|-p')
 SPECIAL = set(' \t\n;&|()<>')
 _CHANGE = re.compile(r'(.*?)/openspec/changes/([^/]+)(?:/.*)?')
 
@@ -46,6 +52,8 @@ WRAPPERS = {
     'env': ({'-u', '--unset', '-S', '--split-string'}, 0), 'nice': ({'-n', '--adjustment'}, 0),
     'ionice': ({'-c', '--class', '-n', '--classdata', '-p', '-P', '-u'}, 0), 'timeout': ({'-s', '--signal', '-k',
                                                                                      '--kill-after'}, 1),
+    'coproc': (set(), 0), 'doas': ({'-u', '-C'}, 0),
+    'systemd-run': ({'-u', '--unit', '-p', '--property', '-E', '--setenv', '-t', '--slice', '--description', '--uid', '--gid'}, 0),
     'nohup': (set(), 0), 'setsid': (set(), 0), 'stdbuf': ({'-i', '-o', '-e'}, 0), 'command': (set(), 0),
     'builtin': (set(), 0), 'exec': ({'-a'}, 0), 'time': ({'-f', '--format', '-o', '--output'}, 0),
     'sudo': ({'-u', '-g', '-h', '-p', '-C', '-D', '-R', '-T', '-U', '--user', '--group', '--host', '--chdir'}, 0),
@@ -53,15 +61,23 @@ WRAPPERS = {
     'xvfb-run': ({'-e', '-f', '-n', '-p', '-s', '-w'}, 0)}
 
 
+LAUNCHERS = {'heavy-job': ('run', 'hold'), 'port-lease': ('exec',), 'test-account': ('exec',)}      # theirs comes after `--`
 XARGS_TAKES = {'--max-args', '--max-procs', '--delimiter', '--max-chars', '--arg-file'}
 
 
 class Found:
     """What a command does: `paths` changed (absolute), `commits`, `created` (folder and name of each OpenSpec change it
-    makes), `lock_calls` (the arguments of each `supervisor-lock`) and `folders` it works in."""
+    makes), `lock_calls` (the arguments of each `supervisor-lock`) and `folders` it works in. Apart, and not counted as
+    something found: `runs`, each command it runs; `scripts`, the (path, folder) of each file a shell reads; `unread`, what
+    could not be read: a `target`, a `program`, the `syntax`, or a text too deep (`depth`) or too `long`."""
 
     def __init__(self):
         self.paths, self.commits, self.created, self.lock_calls, self.folders = [], [], [], [], []
+        self.runs, self.scripts, self.unread = [], [], []
+
+    def missed(self, what):
+        if what not in self.unread:
+            self.unread.append(what)
 
     def __bool__(self):
         return bool(self.paths or self.commits or self.created or self.lock_calls)
@@ -288,6 +304,7 @@ class _Walk:
     def text(self, text):
         """Read a shell text. A nested one keeps its own folder and variables."""
         if self.depth >= MAX_DEPTH:
+            self.found.missed('depth')
             return
         saved, self.depth = (self.cwd, dict(self.vars)), self.depth + 1
         try:
@@ -381,6 +398,8 @@ class _Walk:
     def changed(self, *words):
         for word in words:
             path = self.path(word)
+            if path is None and word != '':
+                self.found.missed('target')
             if path and path not in self.found.paths:
                 self.found.paths.append(path)
 
@@ -433,6 +452,7 @@ class _Walk:
                         out.append(part[1])
                     continue
             except _Bad:
+                self.found.missed('syntax')
                 return out
             i += 1
         return out
@@ -440,15 +460,26 @@ class _Walk:
     def argv(self, argv, inputs=()):
         for _ in range(20):
             if not argv or argv[0] is None:
+                if argv:
+                    self.found.missed('program')
                 return
             prog, args = os.path.basename(argv[0]), argv[1:]
             if prog == 'env':
                 while args and args[0] and (ASSIGN.match(args[0]) or args[0] in ('-i', '-', '--ignore-environment')):
                     args = args[1:]
-            if prog == 'heavy-job':
-                if '--' not in args or not args or args[0] not in ('run', 'hold'):
+                split = re.match(r'(?:-S|--split-string=)(.*)', args[0] or '', re.S) if args else None
+                if split or args[:1] == ['--split-string']:
+                    given = args[1:] if not split or not split.group(1) else [split.group(1), *args[1:]]
+                    self._text_of(given[:1], ' '.join(filter(None, given)))
+                    return
+            if prog in LAUNCHERS:
+                if '--' not in args or not args or args[0] not in LAUNCHERS[prog]:
+                    self._ran(argv[0], args, inputs)
                     return
                 argv = args[args.index('--') + 1:]
+                continue
+            if prog == 'function' and '{' in args:
+                argv = args[args.index('{') + 1:]
                 continue
             if prog == 'xargs':
                 argv = _xargs(args)
@@ -463,16 +494,42 @@ class _Walk:
                 i += 2 if args[i] in takes else 1
             i += args[i:i + 1] == ['--']
             argv = args[i + operands:]
+            if prog == 'flock' and argv[:1] in (['-c'], ['--command']):
+                self._text_of(argv[1:2], argv[1] if argv[1:] else None)
+                return
             while prog in ('env', 'sudo') and argv and argv[0] and ASSIGN.match(argv[0]):
                 argv = argv[1:]
         if self.cwd and self.cwd not in self.found.folders:
             self.found.folders.append(self.cwd)
+        if prog != 'git':
+            self._ran(argv[0], args, inputs)
         if prog in SHELLS:
             self._shell(args, inputs)
         else:
-            handler = getattr(self, 'do_' + prog.replace('-', '_'), None)
+            handler = getattr(self, 'do_' + ('source' if prog == '.' else prog.replace('-', '_')), None)
             if handler:
                 handler(args if prog == 'git' else self.matched(args), inputs)
+
+    def _ran(self, path, args, inputs=()):
+        """Note a command, with the text it is given here: a heredoc, a `<<<` word or its `-c` or `-e` program."""
+        given = [entry[1] if entry[0] == '<<' else _plain(entry[1]) for entry in inputs if entry[0] in ('<<', '<<<')]
+        given += [args[i + 1] for i, arg in enumerate(args[:-1]) if arg and INLINE.fullmatch(arg)]
+        self.found.runs.append(Run(os.path.basename(path), [None if a is None or '\0' in a else str(a) for a in args], self.cwd,
+                                   str(path), '\n'.join(filter(None, given))))
+
+    def _text_of(self, known, text):
+        """Read a shell text that is an argument, when its words are known."""
+        if None in known or text is None:
+            self.found.missed('program')
+        else:
+            self.text(text)
+
+    def _script(self, word):
+        path = self.path(word)
+        if path is None or path.startswith(('/dev/', '/proc/')):
+            self.found.missed('program')
+        elif (path, self.cwd) not in self.found.scripts:
+            self.found.scripts.append((path, self.cwd))
 
     def _shell(self, args, inputs):
         i = 0
@@ -481,21 +538,31 @@ class _Walk:
                 script = next((a for a in args[i + 1:] if a is None or not a.startswith('-')), None)
                 if script:
                     self.text(script)
+                elif script is None:
+                    self.found.missed('program')
                 return
             i += 2 if args[i] in ('-o', '-O', '--rcfile', '--init-file') else 1
-        if i >= len(args) or '-s' in args[:i]:
-            for entry in inputs:
-                if entry[0] == '<<':
-                    self.text(entry[1])
-                elif entry[0] == '<<<':
-                    for text in self.expand(entry[1]):
-                        if text:
-                            self.text(text)
+        if i < len(args) and '-s' not in args[:i]:
+            self._script(args[i])
+            return
+        for entry in inputs:
+            if entry[0] == '<<':
+                self.text(entry[1])
+            elif entry[0] == '<<<':
+                for text in self.expand(entry[1]):
+                    self._text_of([text], text)
+            elif entry[0] == '<':
+                for word in self.expand(entry[1]):
+                    self._script(word)
+        if not inputs and '--version' not in args:
+            self.found.missed('program')        # what comes through the pipe
 
     # ------------------------------------------------------------------------------------------------- the commands
 
     def do_eval(self, args, _):
-        if None not in args:
+        if None in args:
+            self.found.missed('program')
+        else:
             saved = self.depth
             self.depth += 1
             if self.depth < MAX_DEPTH:
@@ -507,6 +574,14 @@ class _Walk:
         self.cwd = os.path.expanduser('~') if not where else None if where[0] in (None, '-') else self.path(where[0])
 
     do_pushd = do_cd
+
+    def do_source(self, args, _):
+        if args:
+            self._script(args[0])
+
+    def do_trap(self, args, _):
+        if len(args) > 1 and args[0] not in ('-', '', '-p', '-l'):
+            self._text_of(args[:1], args[0])
 
     def do_popd(self, args, _):
         self.cwd = None
@@ -565,11 +640,14 @@ class _Walk:
             sources, into = sources[:-1], sources[-1]
             path = self.path(into)
             if path is None:
+                self.found.missed('target')
                 return sources
             if '-T' in args or not (into.endswith('/') or os.path.isdir(path)):
                 self.changed(into)
                 return sources
         for source in sources:
+            if source is None or into is None:
+                self.found.missed('target')
             if source and into:
                 self.changed(os.path.join(into, os.path.basename(source.rstrip('/')) or '.'))
         return sources
@@ -717,21 +795,34 @@ class _Walk:
     do_python = do_python3
 
     def do_git(self, args, inputs):
-        saved = self.cwd
+        saved, aliases = self.cwd, {}
         try:
             while args and args[0] and args[0].startswith('-'):
                 if args[0] == '-C' and len(args) > 1:
                     self.cwd = self.path(args[1])
                 elif args[0].startswith('--work-tree='):
                     self.cwd = self.path(args[0].partition('=')[2])
+                elif args[0] == '-c' and len(args) > 1 and (args[1] or '').startswith('alias.') and '=' in args[1]:
+                    aliases.update([args[1][len('alias.'):].split('=', 1)])
                 args = args[2 if args[0] in ('-C', '-c', '--git-dir', '--work-tree', '--namespace') else 1:]
             if self.cwd and self.cwd not in self.found.folders:
                 self.found.folders.append(self.cwd)
+            if args and args[0] in aliases:
+                self.alias(aliases[args[0]], args[1:], inputs)
+                return
+            self._ran('git', args, inputs)
             handler = getattr(self, 'git_' + (args[0] or '').replace('-', '_'), None) if args else None
             if handler:
                 handler(self.matched(args[1:]), inputs)
         finally:
             self.cwd = saved
+
+    def alias(self, value, args, inputs=()):
+        """What a git alias runs: a shell text after `!`, else a git command."""
+        if value.startswith('!'):
+            self.text(value[1:] + ' ' + ' '.join(shlex.quote(a) if a else '"$?"' for a in args))
+        else:
+            self.do_git([*value.split(), *args], inputs)
 
     def git_rm(self, args, _):
         if not {'--cached', '-n', '--dry-run'} & set(args):
@@ -970,9 +1061,31 @@ _EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 def changes(command, cwd):
     """The `Found` of a shell command started in `cwd`."""
     walk = _Walk(os.path.abspath(cwd) if cwd else None)
-    if isinstance(command, str) and command.strip() and len(command) <= MAX_TEXT:
+    if isinstance(command, str) and len(command) > MAX_TEXT:
+        walk.found.missed('long')
+    elif isinstance(command, str) and command.strip():
         try:
             walk.text(command)
         except (_Bad, RecursionError):
-            pass            # the shell would refuse it too, or nobody writes it by hand; what was read so far counts
+            walk.found.missed('syntax')     # the shell would refuse it too, or nobody writes it by hand; what was read counts
     return walk.found
+
+
+def of_script(path, cwd, given=True):
+    """The `Found` of a shell file run in `cwd`, or None when it cannot be read or is not a shell text. `given`: a shell was
+    given it, so it is one; otherwise its first line or its name has to say so."""
+    try:
+        with open(path, 'rb') as fh:
+            data = fh.read(MAX_TEXT + 1)
+    except (OSError, ValueError, TypeError):
+        return None
+    if len(data) > MAX_TEXT or b'\0' in data:
+        return None
+    text = data.decode('utf-8', 'replace')
+    first = text.split('\n', 1)[0]
+    if first.startswith('#!'):
+        words = [os.path.basename(word) for word in first[2:].split() if not word.startswith('-')]
+        shell = bool(SHELLS & set(words[:2]))
+    else:
+        shell = str(path).endswith(('.sh', '.bash'))
+    return changes(text, cwd) if given or shell else None
