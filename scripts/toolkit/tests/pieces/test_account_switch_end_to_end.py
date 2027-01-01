@@ -34,7 +34,7 @@ class SwitchEndToEnd(BatchHarness):
         loader = importlib.machinery.SourceFileLoader('account_switch_e2e', SWITCH)
         self.mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('account_switch_e2e', loader))
         loader.exec_module(self.mod)
-        for name, value in (('now', lambda: self.now), ('cli_profile', lambda *a, **k: ({'organization_type': 'claude_pro'}, 'x')),
+        for name, value in (('now', lambda: self.now), ('cli_profile', lambda *a, **k: ({'uuid': 'o2', 'organization_type': 'claude_pro'}, 'x')),
                             ('usage', lambda *a, **k: {'five_hour': {'utilization': self.pct}}),
                             ('wake_budget', lambda ids: None),
                             ('settled', lambda s, since: s['sessionId'] in self.sent)):

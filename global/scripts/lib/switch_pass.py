@@ -68,9 +68,13 @@ def bills_extra(windows, extra, cfg):
 
 
 def full(windows, event):
-    """True when no wave may go now: the 5-hour window reached the stop of the admission, or its use cannot be read."""
+    """True when no wave may go now: the 5-hour window reached the stop of the admission, or its use cannot be read. A large plan
+    without that window (the admission says so) has room while the rest of its use can be read."""
+    admission = event.get('admission') or {}
+    if 'five_hour' not in (windows or {}) and any(k.startswith('seven_day') for k in windows or {}) and admission.get('no_five_hour') is True:
+        return False
     used = ((windows or {}).get('five_hour') or {}).get('utilization')
-    stop = (event.get('admission') or {}).get('stop_at')
+    stop = admission.get('stop_at')
     stop = stop if isinstance(stop, (int, float)) and not isinstance(stop, bool) else STOP_PCT
     return not isinstance(used, (int, float)) or isinstance(used, bool) or used >= stop
 

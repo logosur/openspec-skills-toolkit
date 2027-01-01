@@ -143,6 +143,7 @@ What happens on a switch (claude-sessions-sync calls `detect` on every pass; it 
 """
 import argparse
 import calendar
+import collections
 import datetime
 import fcntl
 import glob
@@ -1504,22 +1505,53 @@ def is_low_cap_plan(org_type):
     return False
 
 
-def destination_quota():
-    """Read the destination account's plan and 5-hour usage from the same sources as usage-watch/fallback-mode
-    (`cli_profile` and `usage`). Returns (low_cap, org_type, five_hour_pct). Without a usage reading, treats the
-    account as low-cap so a cold resume never floods an unknown quota."""
-    org, _email = cli_profile()
-    org_type = (org or {}).get("organization_type") or ""
-    data = usage()
-    five_hour_pct = None
-    if isinstance(data, dict):
-        window = data.get("five_hour") or {}
-        val = window.get("utilization")
-        if isinstance(val, (int, float)) and not isinstance(val, bool):
-            five_hour_pct = float(val)
-    if five_hour_pct is None or not org_type:
-        return True, org_type, five_hour_pct
-    return is_low_cap_plan(org_type), org_type, five_hour_pct
+ACCOUNT_WAIT = 45          # how long one command waits for the CLI to reach the new account; under a Bash call's 2 min
+ACCOUNT_SETTLE = 5 * 60    # after the switch: later than this the CLI is simply in another account, and nobody waits for it
+Quota = collections.namedtuple("Quota", "low_cap plan five_hour_pct known no_five_hour")
+
+
+def destination_quota(event):
+    """The plan and the 5-hour usage of the account the switch went to. `low_cap` is also True while they are not known, so a
+    cold resume never floods an unknown quota. The app changes account before the CLI's credentials do, and the profile and the
+    usage are those of the CLI's login: nothing they say is believed (`known` False) until the organization is the destination's
+    and the credentials did not change between the two questions. A large plan may have no 5-hour window at all
+    (`no_five_hour`): a readable answer without it is not an unreadable one."""
+    target = (event.get("to") or [None, None])[1]
+    for _ in range(3):
+        token = cli_token()
+        org = cli_profile()[0] or {}
+        known = bool(org) and (not target or org.get("uuid") == target)
+        data = usage() if known else None
+        if cli_token() == token:
+            break
+    else:
+        known = False
+    plan = (org.get("organization_type") or "") if known else ""
+    if not plan or not isinstance(data, dict):
+        return Quota(True, plan, None, known, False)
+
+    def used(name):
+        value = data[name].get("utilization") if isinstance(data.get(name), dict) else None
+        return float(value) if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+    low_cap, pct = is_low_cap_plan(plan), used("five_hour")
+    if pct is None:
+        windowless = not low_cap and data.get("five_hour") is None and any(used(k) is not None for k in data if k.startswith("seven_day"))
+        return Quota(not windowless, plan, None, True, windowless)
+    return Quota(low_cap, plan, pct, True, False)
+
+
+def await_destination(event, seconds=ACCOUNT_WAIT):
+    """Wait a little while the CLI is still logged into another account than the switch's. Never under the event lock, and only in
+    the first minutes of the switch."""
+    target = ((event or {}).get("to") or [None, None])[1]
+    until, asked = min(now() + seconds, ((event or {}).get("at") or 0) + ACCOUNT_SETTLE), ""
+    while target and now() < until:
+        token = cli_token()
+        if token != asked:      # asked once for each login
+            asked = token
+            if cli_org() in (None, target):
+                return
+        pause(max(1, min(5, until - now())))
 
 
 def wake_order():
@@ -1748,7 +1780,8 @@ def admit_resume_plan(event, approvals=None):
                               "admitted_cli": [s.get("cliSessionId") for s in rows if s.get("cliSessionId")],
                               "checked_at": now()}
         return json.dumps({"rows": rows, "admission": event.get("admission")}, sort_keys=True) != before
-    low_cap, org_type, five_hour_pct = destination_quota()
+    quota = destination_quota(event)      # asked again on every pass: what was stored is never the answer
+    low_cap, org_type, five_hour_pct = quota[:3]
     unsettled = {s["sessionId"]: s for s in rows if not settled(s, event["at"])}
     cut = set()   # woken by an earlier wave and cut again since the last pass: they queue again
     for i, s in unsettled.items():
@@ -1765,8 +1798,8 @@ def admit_resume_plan(event, approvals=None):
         for s in rows:
             s.pop("resume_deferred", None)
             s.pop("resume_why", None)
-        event["admission"] = {"enabled": True, "low_cap": False, "plan": org_type or None,
-                              "five_hour_pct": five_hour_pct, "checked_at": now(),
+        event["admission"] = {"enabled": True, "low_cap": False, "plan": org_type or None, "account_known": quota.known,
+                              "five_hour_pct": five_hour_pct, "no_five_hour": quota.no_five_hour, "checked_at": now(),
                               "admitted": [s["sessionId"] for s in rows],
                               "admitted_cli": [s.get("cliSessionId") for s in rows if s.get("cliSessionId")]}
         return json.dumps({"rows": rows, "admission": event.get("admission")}, sort_keys=True) != before
@@ -1789,7 +1822,7 @@ def admit_resume_plan(event, approvals=None):
     approvals.ask([unsettled[i] for i in admitted if i in unsettled])
     admitted = [i for i in admitted if i not in approvals.held or i not in unsettled]
     placed = [i for i in placed if i in admitted or i in used]
-    pct_blocked = five_hour_pct >= stop_pct if five_hour_pct is not None else supervisors_pass()
+    pct_blocked = five_hour_pct >= stop_pct if five_hour_pct is not None else not quota.no_five_hour and supervisors_pass()
     can_open_wave = (not pct_blocked) and (wave == 0 or (t - wave_at) >= wave_every)
     tries = dict(adm.get("tries") or {})     # places a row had and nobody used
     if pct_blocked or can_open_wave:
@@ -1826,7 +1859,8 @@ def admit_resume_plan(event, approvals=None):
             s["resume_deferred"] = True
             s["resume_why"] = "cupo"
     event["admission"] = {"enabled": True, "low_cap": low_cap or not through, "plan": org_type or None,
-                          "five_hour_pct": five_hour_pct, "checked_at": t, "wave": wave, "wave_at": wave_at,
+                          "five_hour_pct": five_hour_pct, "no_five_hour": quota.no_five_hour,
+                          "account_known": quota.known, "checked_at": t, "wave": wave, "wave_at": wave_at,
                           "pct_blocked": pct_blocked, "stop_at": stop_pct, "tries": tries, "admitted": admitted, "admitted_cli": admitted_cli,
                           "wave_admitted": placed, "let_through": through,
                           "quota_deferred": [i for s in rows if s["sessionId"] not in admitted_set
@@ -1846,7 +1880,7 @@ def revive_admission_cap(now_ts=None):
     age = t - float(event["at"])
     if age < 0 or age > REVIVE_SWITCH_WINDOW_S:
         return None, None
-    low_cap, org_type, five_hour_pct = destination_quota()
+    low_cap, org_type, five_hour_pct = destination_quota(event)[:3]
     if not low_cap:
         return None, None
     stop_pct = float(RESUME_ADMISSION["stop_at_five_hour_pct"])
@@ -2055,10 +2089,11 @@ def cmd_on_switch(args):
             late = load(EVENT, {})
             if late.get("id") == event["id"]:
                 late["small_plan"] = bool(warning)   # remote_blocked(): no cold wakes on a plan that gives little
-                low_cap, org_type, _pct = destination_quota()
-                late["low_cap_plan"] = low_cap
-                if org_type:
-                    late["plan"] = org_type
+                quota = destination_quota(late)
+                if quota.known:      # never the plan of the account he left
+                    late["low_cap_plan"] = quota.low_cap
+                    if quota.plan:
+                        late["plan"] = quota.plan
                 if missing is not None:
                     late["connectors_missing"] = missing
                 save(EVENT, late)
@@ -2726,7 +2761,7 @@ def send_blocks(sessions):
 
 REMOTE_LOOP = ("ejecuta `~/.claude/scripts/account-switch remote-check` y haz lo que diga hasta que no liste ninguna que "
                "activar (también las que acabas de reanudar). Después ejecuta `~/.claude/scripts/account-switch remote-next` hasta que empiece por NONE: con SEND, envía con "
-               "mcp__ccd_session_mgmt__send_message a cada sesión que liste exactamente su texto; con WAIT, vuelve a "
+               "mcp__ccd_session_mgmt__send_message a cada sesión que liste exactamente su texto; con MINE, haz antes lo que dice; con WAIT, vuelve a "
                "ejecutarlo (espera dentro, unos minutos como mucho).")
 
 
@@ -2912,6 +2947,7 @@ def cmd_brief(args):
                 late = load(EVENT, {})
                 late["connectors_missing"] = event["connectors_missing"] = missing
                 save(EVENT, late)
+    await_destination(event, min(ACCOUNT_WAIT, max(0, deadline - now())))
     claimed = claim("scheduled-task:" + caller, "bypassPermissions", force=True)
     if claimed:
         print(steps(claimed, args.scheduled))
@@ -2951,6 +2987,8 @@ def cmd_mine(args):
     cold-wake budget again until a row is admitted or S passes."""
     caller = caller_id(args)
     until = now() + min(max(0, getattr(args, "wait", 0) or 0), REMOTE_WAIT)
+    if not claim_problem(load(EVENT, None), caller):
+        await_destination(load(EVENT, None))
     while True:
         event = load(EVENT, None)
         problem = claim_problem(event, caller)
@@ -3088,16 +3126,28 @@ def pause(seconds):
 
 
 def _remote_look(caller, own):
-    """One look under the event lock: ("no", why) | ("none", deferred) | ("wait", next_at) | ("take", rows), the rows
-    being as many as the pass still admits. It writes what changed (refresh, admission, rows back on their own, the end
-    of the loop)."""
+    """One look under the event lock: ("no", why) | ("none", deferred) | ("wait", next_at) | ("mine", None) | ("take", rows),
+    the rows being as many as the pass still admits. It writes what changed (refresh, admission, rows back on their own, the
+    end of the loop). The stopped sessions go first: their quota is worked out again on every look, "mine" says that one can go
+    now, and while a supervisor waits for its wave no Remote Control notice is sent."""
     with locked():
         event = load(EVENT, None)
         if not event or event_expired(event):
             return "no", "no hay ningún cambio de cuenta en curso", None
         if not holds_claim(event, caller):
             return "no", "este cambio de cuenta lo lleva otra sesión", None
-        changed = refresh_remote(event, own)
+        changed, held = False, False
+        left = [s for s in event["sessions"] if s.get("kind") != "remote" and not settled(s, event["at"])]
+        if left and "admission" in event:
+            could = {s["sessionId"] for s in left if not s.get("resume_deferred")}
+            changed = admit_resume(event)
+            if any(not s.get("resume_deferred") and s["sessionId"] not in could for s in left):
+                save(EVENT, event)
+                return "mine", None, event
+            owners = lock_owners()
+            held = any(s.get("resume_deferred") and s.get("resume_why") in ("cupo", "memoria")
+                       and (s["sessionId"] in owners or s.get("kind") == "watcher") for s in left)
+        changed = refresh_remote(event, own) or changed
         for row in remote_queue(event):
             if settled(row, event["at"]):
                 row["wake"] = "back"   # it got Remote Control back, or ran a turn, without the notice
@@ -3108,6 +3158,13 @@ def _remote_look(caller, own):
         queue = remote_queue(event)
         # bounded by its own time and by the claim: past the claim window the message gate refuses the texts
         deadline = min(event["remote_loop_at"] + REMOTE["loop_min"] * 60, (event.get("claimed_at") or 0) + CLAIM_WINDOW)
+        if queue and held:
+            if now() >= deadline:      # the loop ends, and these notices wait for the next claim, after the supervisors
+                event.pop("remote_loop_at", None)
+                save(EVENT, event)
+                return "none", remote_counts(event), event
+            save(EVENT, event)
+            return "wait", now() + REMOTE["pass_min"] * 60, event
         if queue and now() >= deadline:
             for row in queue:
                 if row.get("why") not in QUEUED_DEFERRALS:
@@ -3156,6 +3213,9 @@ def cmd_remote_next(args):
     caller = caller_id(args)
     own = cli_of(caller.removeprefix("scheduled-task:"))
     until = now() + max(0, args.wait)
+    event = load(EVENT, None)
+    if event and holds_claim(event, caller):
+        await_destination(event, min(ACCOUNT_WAIT, max(0, args.wait)))
     while True:
         status, data, event = _remote_look(caller, own)
         if status == "take":
@@ -3189,6 +3249,8 @@ def cmd_remote_next(args):
             status, data = "wait", now() + REMOTE["pass_min"] * 60
         if status == "no":
             return remote_print(args, "no", why=data)
+        if status == "mine":
+            return remote_print(args, "mine")
         if status == "none":
             return remote_print(args, "none", counts=data)
         if now() >= until:
@@ -3207,6 +3269,10 @@ def remote_print(args, status, rows=(), counts=None, why="", next_at=None):
         print("SEND: envía ahora con mcp__ccd_session_mgmt__send_message, a cada una, exactamente su texto; después vuelve "
               "a ejecutar `~/.claude/scripts/account-switch remote-next`.")
         print("\n".join(send_blocks(rows)))
+    elif status == "mine":
+        print("MINE: ya pueden salir sesiones paradas que esperaban su turno, y van antes que estos avisos: ejecuta "
+              "`~/.claude/scripts/account-switch mine`, envía lo que liste y después vuelve a ejecutar "
+              "`~/.claude/scripts/account-switch remote-next`.")
     elif status == "wait":
         print("WAIT: todavía no toca otro aviso (cupo de avisos o memoria); vuelve a ejecutar "
               "`~/.claude/scripts/account-switch remote-next`.")
@@ -3574,11 +3640,14 @@ def supervisors_stopped(event):
         if s.get("kind") == "remote" or s.get("sessionId") not in owners or settled(s, event["at"]):
             continue
         why = s.get("resume_why") or ("cupo" if s.get("resume_deferred") else None)
+        adm = event.get("admission") or {}
         words = {"aprobación": "espera tu visto bueno por lo que cuesta",
                  "denegada": "la rechazó él",
                  "memoria": "espera a que haya memoria libre",
-                 "cupo": "no se puede leer el uso de la cuenta y no se abre ninguna ola sin saberlo"
-                 if (event.get("admission") or {}).get("pct_blocked") and event["admission"].get("five_hour_pct") is None else
+                 "cupo": "el CLI sigue en la cuenta anterior y no se sabe el uso de la nueva"
+                 if adm.get("account_known") is False else
+                 "no se puede leer el uso de la cuenta y no se abre ninguna ola sin saberlo"
+                 if adm.get("pct_blocked") and adm.get("five_hour_pct") is None else
                  f"espera su turno: cada ola lleva {RESUME_ADMISSION['first_wave_max']:g} y no se abre otra con el "
                          f"uso de 5 horas en el {RESUME_ADMISSION['stop_at_five_hour_pct']:g} % o más"}.get(why)
         if (event.get("not_before") or 0) > now():

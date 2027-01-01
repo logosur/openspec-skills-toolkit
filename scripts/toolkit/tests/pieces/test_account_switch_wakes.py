@@ -26,8 +26,8 @@ from scripts.toolkit.tests.pieces._fake_approval import FakeApproval
 
 SCRIPT = str(REPO_ROOT / 'global' / 'scripts' / 'account-switch')
 HOUR = 3600
-LOW_CAP = ({'organization_type': 'claude_pro'}, 'someone')
-LARGE = ({'organization_type': 'claude_max'}, 'someone')
+LOW_CAP = ({'uuid': 'o2', 'organization_type': 'claude_pro'}, 'someone')
+LARGE = ({'uuid': 'o2', 'organization_type': 'claude_max'}, 'someone')
 
 
 def iso(epoch):

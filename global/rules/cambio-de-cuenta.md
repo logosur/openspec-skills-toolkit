@@ -45,6 +45,8 @@ tener que reanudarlas una a una.
   proyectos en pausa y las sesiones auxiliares desactivadas quedan fuera, y se dice cuántas son: nunca «todas» si falta
   alguna. Una tarea programada no usa el interruptor (la app le pediría
   permiso a él): se le encarga a cada sesión en Bypass permissions que arranca mientras falte alguna.
+- **El cupo es el de la cuenta nueva:** el CLI tarda un poco en llegar a ella. Hasta entonces no se cree su plan ni su uso, y cada
+  `mine`, `remote-next` o rescate lo calcula otra vez. Con MINE, `remote-next` avisa de que ya sale una parada: va primero.
 - **Supervisoras que siguen paradas:** a los 20 min del cambio (`supervisors_late_min`), `status`, `audit` y el watchdog
   nombran cada una con lo que la retiene, y a él se le avisa una vez.
 - **Admisión por cupo** (2026-12-13, orden «Sí, cámbiala»): antes de listar o reanudar sesiones, `account-switch`

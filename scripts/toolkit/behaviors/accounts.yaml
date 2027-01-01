@@ -548,6 +548,11 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::PassTests::test_an_ordinary_cut_days_later_is_not_the_switch
   - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::WaveTests::test_claimants_that_die_do_not_pile_up_waves
   - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::WaveTests::test_the_stop_applies_at_the_moment_of_sending
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::StaleAccountTests::test_the_previous_account_is_never_stored_as_the_new_one
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::StaleAccountTests::test_the_credentials_arrive_while_the_list_is_being_read
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::StaleAccountTests::test_a_stored_stop_is_worked_out_again_by_every_step
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::StaleAccountTests::test_a_remote_notice_never_goes_before_a_supervisor_that_waits_for_its_wave
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::StaleAccountTests::test_a_large_plan_without_a_five_hour_window_is_a_large_plan
 - id: AS-SUPERVISORS-STOPPED
   statement: Supervisors still stopped some minutes after a switch are named with their reason by status, audit and the watchdog, and the owner is told once.
   since: 02b76040 2026-12-31

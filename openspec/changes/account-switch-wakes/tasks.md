@@ -17,3 +17,8 @@ Independent review, each one with the case that broke it as a test:
 - [x] L. The switch stays open for Remote Control; a report is confirmed by the app; an unreadable record stays listed.
 - [x] M. Lost decisions wake nobody; a switch record of another shape is damage, and never makes a wake cheap.
 - [x] N. No relay while a lock cannot be read.
+
+Found in a real switch:
+
+- [x] O. The previous account's quota is never taken for the new one's, and a stored stop is worked out again, with tests.
+- [x] P. A large plan without a 5-hour window is a large plan, with tests.

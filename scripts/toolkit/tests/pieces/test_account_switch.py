@@ -3518,7 +3518,7 @@ class ResumeAdmissionTest(unittest.TestCase):
     def test_pro_zero_pct_admits_only_two_supervisors_first_and_defers_rest(self):
         mod = self.module()
         ev = self._make_event(self._sessions())
-        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_pro'}, 'p@e')), \
+        with mock.patch.object(mod, 'cli_profile', return_value=({'uuid': 'o2', 'organization_type': 'claude_pro'}, 'p@e')), \
              mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 0}}), \
              mock.patch.object(mod, 'settled', return_value=False), \
              mock.patch.object(mod, 'lock_roles', return_value={}):
@@ -3534,7 +3534,7 @@ class ResumeAdmissionTest(unittest.TestCase):
     def test_pro_at_70_pct_admits_none_and_defers_all_with_reason(self):
         mod = self.module()
         ev = self._make_event(self._sessions())
-        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_pro'}, 'p@e')), \
+        with mock.patch.object(mod, 'cli_profile', return_value=({'uuid': 'o2', 'organization_type': 'claude_pro'}, 'p@e')), \
              mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 70}}), \
              mock.patch.object(mod, 'settled', return_value=False), \
              mock.patch.object(mod, 'lock_roles', return_value={}):
@@ -3546,7 +3546,7 @@ class ResumeAdmissionTest(unittest.TestCase):
     def test_max_plan_admits_all_as_before(self):
         mod = self.module()
         ev = self._make_event(self._sessions())
-        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_max'}, 'm@e')), \
+        with mock.patch.object(mod, 'cli_profile', return_value=({'uuid': 'o2', 'organization_type': 'claude_max'}, 'm@e')), \
              mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 70}}), \
              mock.patch.object(mod, 'settled', return_value=False), \
              mock.patch.object(mod, 'lock_roles', return_value={}):
@@ -3578,21 +3578,21 @@ class ResumeAdmissionTest(unittest.TestCase):
     def test_revive_admission_cap_respects_plan_and_30_min_window(self):
         mod = self.module()
         self._make_event(self._sessions(), at=time.time() - 300)
-        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_pro'}, 'p@e')), \
+        with mock.patch.object(mod, 'cli_profile', return_value=({'uuid': 'o2', 'organization_type': 'claude_pro'}, 'p@e')), \
              mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 10}}):
             cap, note = mod.revive_admission_cap()
             self.assertEqual(cap, 2)
             self.assertIsNotNone(note)
-        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_pro'}, 'p@e')), \
+        with mock.patch.object(mod, 'cli_profile', return_value=({'uuid': 'o2', 'organization_type': 'claude_pro'}, 'p@e')), \
              mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 70}}):
             cap, _note = mod.revive_admission_cap()
             self.assertEqual(cap, 0)
-        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_max'}, 'm@e')), \
+        with mock.patch.object(mod, 'cli_profile', return_value=({'uuid': 'o2', 'organization_type': 'claude_max'}, 'm@e')), \
              mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 70}}):
             cap, _note = mod.revive_admission_cap()
             self.assertIsNone(cap)
         self._make_event(self._sessions(), at=time.time() - 31 * 60)
-        with mock.patch.object(mod, 'cli_profile', return_value=({'organization_type': 'claude_pro'}, 'p@e')), \
+        with mock.patch.object(mod, 'cli_profile', return_value=({'uuid': 'o2', 'organization_type': 'claude_pro'}, 'p@e')), \
              mock.patch.object(mod, 'usage', return_value={'five_hour': {'utilization': 10}}):
             cap, _note = mod.revive_admission_cap()
             self.assertIsNone(cap)

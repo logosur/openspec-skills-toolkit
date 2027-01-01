@@ -25,6 +25,8 @@ DAMAGES = ('{"half', '', 'null', '[]', '"x"', None)     # None: the file is gone
 class World(BatchHarness):
     """Only the plan, the usage, the clock and the notices are stand-ins."""
 
+    ACCOUNT = True      # False: the plan and the usage come from the credentials file, see StaleAccountTests
+
     def setUp(self):
         super().setUp()
         self.now, self.pct, self.notes, self.rows = NOW, 0, [], []
@@ -39,8 +41,8 @@ class World(BatchHarness):
         loader.exec_module(self.mod)
         for where, name, value in (
                 (self.mod, 'now', lambda: self.now),
-                (self.mod, 'cli_profile', lambda *a, **k: ({'organization_type': 'claude_pro'}, 'x')),
-                (self.mod, 'usage', lambda *a, **k: self.windows() or None),
+                *(((self.mod, 'cli_profile', lambda *a, **k: ({'uuid': 'o2', 'organization_type': 'claude_pro'}, 'x')),
+                   (self.mod, 'usage', lambda *a, **k: self.windows() or None)) if self.ACCOUNT else ()),
                 (self.mod, 'wake_budget', lambda ids, source='': None),
                 (self.mod, 'notify', lambda *a, **k: self.notes.append(a)),
                 (self.mod, 'schedule_late_audit', lambda *a: None),
@@ -273,6 +275,170 @@ class WaveTests(World):
                     self.say(sid.removeprefix('local_'), self.now + 1)
         self.assertEqual({'local_sup0', 'local_sup1'}, {r['sessionId'] for r in self.event()['sessions']
                                                         if not self.mod.settled(r, NOW - 60)})
+
+
+class StaleAccountTests(World):
+    """The app changes account before the CLI's credentials do: what they answer until then is the previous account's."""
+
+    ACCOUNT = False
+    OLD = ({'uuid': 'o1', 'organization_type': 'claude_pro'}, {'five_hour': {'utilization': 100}, 'seven_day': {'utilization': 40}})
+    LARGE = ({'uuid': 'o2', 'organization_type': 'claude_max'}, {'five_hour': None, 'seven_day': {'utilization': 20}})
+
+    def setUp(self):
+        super().setUp()
+        self.credentials = self.mod.CLI_CREDENTIALS = os.path.join(self.tmp, 'credentials.json')
+        self.accounts, self.asked, self.arrive_at = {'old': self.OLD, 'new': self.LARGE}, [], None
+        self.login('old')
+        for name, value in (('http_json', self.answer), ('pause', self.pause)):
+            patch = mock.patch.object(self.mod, name, side_effect=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def login(self, token):
+        with open(self.credentials, 'w') as fh:
+            json.dump({'claudeAiOauth': {'accessToken': token}}, fh)
+
+    def answer(self, url, token, *_args, **_kw):
+        org, use = self.accounts[token]
+        self.asked.append((token, url.rsplit('/', 1)[1]))
+        if url.endswith('/profile'):
+            return {}, {'organization': org, 'account': {'email_address': 'x'}}
+        return {}, use
+
+    def pause(self, seconds):
+        self.clock(self.now + max(1, seconds))
+        if self.arrive_at and self.now >= self.arrive_at:
+            self.login('new')
+
+    def windows(self):
+        """What the ledger reads at the send: nothing while the CLI is in another organization, as `current_account`."""
+        if self.mod.cli_org() != 'o2':
+            return {}
+        return {k: v for k, v in (self.mod.usage() or {}).items() if v}
+
+    def remote(self, *names):
+        event = self.event()
+        event['sessions'] += [{'sessionId': 'local_' + n, 'cliSessionId': n, 'title': n, 'kind': 'remote', 'wake': 'queued',
+                               'cwd': self.project('p-' + n), 'active_at': NOW - 700} for n in names]
+        event['remote_had'] = ['local_' + n for n in names]
+        self.mod.save(self.mod.EVENT, event)
+
+    def next_remote(self, sid='caller', wait=0):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out), mock.patch.object(self.mod, 'refresh_remote', lambda *a: False), \
+                mock.patch.object(self.mod, 'remote_memory', lambda *a: 'GO'), \
+                mock.patch.object(self.mod, 'remote_approval', lambda rows: (rows, False)):
+            self.mod.cmd_remote_next(argparse.Namespace(session=sid, json=True, wait=wait))
+        return json.loads(out.getvalue())
+
+    def test_the_previous_account_is_never_stored_as_the_new_one(self):
+        self.start(supervisors=3)
+        self.claim()
+        admission = self.event()['admission']
+        self.assertIsNone(admission['five_hour_pct'])
+        self.assertIsNone(admission['plan'])
+        self.assertIn('cuenta anterior', self.mod.supervisors_stopped(self.event())[0]['why'])
+
+    def test_the_credentials_arrive_while_the_list_is_being_read(self):
+        self.start(supervisors=3, workers=1)
+        self.assertEqual([], [s for s in self.claim() if 'sup' in s])
+        self.arrive_at = NOW + 34
+        sent = self.mine()
+        self.assertEqual(2, len([s for s in sent if 'sup' in s]), sent)
+        self.assertLess(self.now, NOW + 60)
+        self.assertEqual('claude_max', self.event()['admission']['plan'])
+        self.wake([s for s in sent if 'sup' in s])
+
+    def test_the_credentials_change_between_the_plan_and_the_usage(self):
+        self.start(supervisors=2)
+        real = self.answer
+
+        def change(url, token, *args, **kw):
+            found = real(url, token, *args, **kw)
+            if url.endswith('/profile') and token == 'old':
+                self.login('new')
+            return found
+        self.accounts['old'] = (dict(self.OLD[0], uuid='o2'), self.OLD[1])     # the same organization: only the token tells
+        self.mod.http_json.side_effect = change
+        quota = self.mod.destination_quota(self.event())
+        self.assertEqual(('claude_max', None, True), (quota.plan, quota.five_hour_pct, quota.known))
+
+    def test_it_waits_a_little_and_not_for_ever(self):
+        self.start(supervisors=2)
+        self.claim()
+        self.mine()
+        self.assertLessEqual(self.now, NOW + 60)
+        self.clock(NOW + 3600)
+        self.asked.clear()
+        self.mine('caller')
+        self.assertEqual(NOW + 3600, self.now, 'an hour later the CLI is simply in another account')
+
+    def test_a_stored_stop_is_worked_out_again_by_every_step(self):
+        for step in ('mine', 'remote', 'rescue'):
+            with self.subTest(step=step):
+                self.rows = []
+                self.clock(NOW)
+                self.start(supervisors=3)
+                self.remote('r1')
+                event = self.event()
+                event['claimed_by'], event['claimed_at'] = 'caller', NOW
+                event['admission'] = {'enabled': True, 'low_cap': True, 'plan': 'claude_pro', 'five_hour_pct': 100.0,
+                                      'pct_blocked': True, 'wave': 0, 'wave_at': 0, 'admitted': [], 'wave_admitted': []}
+                for s in event['sessions'][:3]:
+                    s.update(resume_deferred=True, resume_why='cupo')
+                self.mod.save(self.mod.EVENT, event)
+                self.login('new')
+                if step == 'mine':
+                    self.assertEqual(2, len([s for s in self.mine() if 'sup' in s]))
+                elif step == 'remote':
+                    self.assertEqual('mine', self.next_remote()['status'])
+                    self.assertEqual(2, len([s for s in self.sendable() if 'sup' in s]))
+                    self.assertEqual('wait', self.next_remote()['status'], 'said once, and one still waits for its wave')
+                else:
+                    self.clock(NOW + 1900)
+                    self.assertTrue(self.mod.rescue_due())
+                    self.assertEqual(2, len([s for s in self.claim('scheduled-task:other') if 'sup' in s]))
+
+    def test_a_remote_notice_never_goes_before_a_supervisor_that_waits_for_its_wave(self):
+        self.start(supervisors=2)
+        self.remote('r1')
+        self.accounts['new'] = (self.LARGE[0], {'five_hour': {'utilization': 100}})
+        self.login('new')
+        self.claim()
+        self.assertEqual('wait', self.next_remote()['status'])
+        self.clock(NOW + 1000)
+        self.assertEqual('none', self.next_remote()['status'], 'the loop of the task has an end')
+        self.assertEqual('queued', self.event()['sessions'][-1]['wake'], 'and the notice is not lost')
+        self.accounts['new'] = self.LARGE
+        self.clock(NOW + 2000)
+        self.assertEqual(2, len([s for s in self.claim('later') if 'sup' in s]))
+        self.assertEqual('send', self.next_remote('later')['status'])
+
+    def test_a_large_plan_without_a_five_hour_window_is_a_large_plan(self):
+        self.login('new')
+        self.start(supervisors=3, workers=2)
+        sent = self.claim()
+        self.assertEqual(['local_sup0', 'local_sup1'], sent)
+        why = {s['sessionId']: s.get('resume_why') for s in self.event()['sessions']}
+        self.assertEqual({'aprobación'}, {why['local_work0'], why['local_work1']}, 'no wave for them: only what they cost')
+        self.wake([s for s in sent if 'sup' in s])
+        self.assertEqual((None, None), self.mod.revive_admission_cap(NOW))
+        self.clock(NOW + 700)
+        self.wake([s for s in self.mine() if 'sup' in s])
+        self.assertEqual([], self.mod.supervisors_stopped(self.event()))
+
+    def test_only_an_answer_that_can_be_read_says_that_there_is_no_window(self):
+        self.login('new')
+        self.start(supervisors=2)
+        for use in (None, [], {}, {'five_hour': None}, {'error': 'x'}, {'five_hour': None, 'extra_usage': {'utilization': 0}}, {'five_hour': {'utilization': 'x'}, 'seven_day': {'utilization': 1}}):
+            with self.subTest(use=use):
+                self.accounts['new'] = (self.LARGE[0], use)
+                for path in glob.glob(self.mod.USAGE_CACHE):
+                    os.remove(path)
+                self.assertTrue(self.mod.destination_quota(self.event()).low_cap)
+        self.accounts['new'] = (dict(self.LARGE[0], organization_type='claude_pro'), self.LARGE[1])
+        os.remove(self.mod.USAGE_CACHE)
+        self.assertTrue(self.mod.destination_quota(self.event()).low_cap, 'a small plan stays small')
 
 
 class DamagedTests(World):

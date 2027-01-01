@@ -31,6 +31,33 @@ what could be sent at once never exceeds one wave. No wave SHALL open while the 
 - **WHEN** the owner approves one
 - **THEN** it takes a place of that same wave
 
+### Requirement: The quota is the one of the destination account, and is worked out again
+The app changes account before the credentials of the CLI do. The plan and the usage SHALL be believed only when the
+organization of the CLI's login is the destination of the switch and the credentials did not change between the two questions.
+Until then they are not known: the command SHALL wait up to 45 seconds and read again, only in the first 5 minutes of the
+switch and never under the lock of the record, and SHALL NOT store the previous account's plan or usage as the destination's.
+Every step (`mine`, `remote-next`, a claim and a rescue) SHALL work the quota out again, whatever was stored.
+
+While a supervisor waits for its wave or for memory, `remote-next` SHALL send no Remote Control notice, and SHALL say when a
+stopped session can go. Its loop SHALL still end, and the notices that wait SHALL stay queued for the next claim.
+
+A large plan whose usage can be read and has no 5-hour window SHALL be treated as a large plan, also at the moment of sending.
+An answer that cannot be read, or one without any known window, SHALL stay conservative.
+
+#### Scenario: The credentials arrive 34 seconds later
+- **GIVEN** a switch from a small plan at 100 % to a large one, and the CLI still in the previous account
+- **WHEN** the claimant asks for its list and the credentials change meanwhile
+- **THEN** the list has the first wave of supervisors, and the stored plan is the new one
+
+#### Scenario: The CLI never reaches the new account
+- **WHEN** it is still in the previous one
+- **THEN** each supervisor is reported as stopped with that reason
+
+#### Scenario: Only weekly windows
+- **GIVEN** a large plan whose usage answer has `five_hour` null and a weekly window
+- **WHEN** the switch is claimed
+- **THEN** no session waits for quota, except the supervisors of the pass, which go two per wave
+
 ### Requirement: The switch does not end while a session waits
 While a listed session waits for quota, memory or the owner's approval, the switch SHALL NOT expire, in any of its readers
 (account-switch, the sender gate, the pause and the fallback hold), and a claimant SHALL NOT close it. After the last wait there
