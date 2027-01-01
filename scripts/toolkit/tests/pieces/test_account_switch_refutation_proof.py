@@ -83,9 +83,8 @@ class LateOnes(Late):
         self.app = recent.REFUSED[0]
         real, self.land = self.land, lambda s: (setattr(self, 'app', recent.TAKEN), setattr(self, 'land', real))
 
-    @unittest.expectedFailure      # G-11
-    def test_a_late_supervisor_whose_first_send_is_refused(self):
-        """Found two hours late: the hour is over, and the app refuses its only notice. He is told at least."""
+    def late_and_refused(self):
+        """A supervisor found two hours late: the hour is over, and the app refuses its only notice."""
         self.use()
         self.make(0, True, [result(NOW - 20), call(NOW - 3)])
         arrive = self.hidden(0)
@@ -95,12 +94,22 @@ class LateOnes(Late):
         arrive()
         self.refused_once()
         self.passes(4 * HOUR)
+
+    def he_is_told_of_the_refused(self):
         self.assertEqual(sid(0), self.sends[0])
         self.assertIn(sid(0), str(self.lines) + str(self.notes))
-        self.assertEqual([sid(0)] * 2, self.sends, (self.trace, self.lines))
+
+    def test_he_is_told_of_a_late_supervisor_whose_first_send_is_refused(self):
+        self.late_and_refused()
+        self.he_is_told_of_the_refused()
 
     @unittest.expectedFailure      # G-11
-    def test_his_yes_after_the_hour_and_the_first_send_is_refused(self):
+    def test_a_late_supervisor_whose_first_send_is_refused(self):
+        self.late_and_refused()
+        self.assertEqual([sid(0)] * 2, self.sends, (self.trace, self.lines))
+
+    def yes_and_refused(self):
+        """His yes comes when the hour is over, and the app refuses the only notice."""
         self.use()
         self.make(0, False, [result(NOW - 20), call(NOW - 3)])
         for name in ('approvals.json', 'approvals.json.last-good'):      # he has not said yes yet
@@ -117,8 +126,14 @@ class LateOnes(Late):
         self.take('later', True)
         self.work('later', 3 * HOUR)
         self.passes(4 * HOUR)
-        self.assertEqual(sid(0), self.sends[0])
-        self.assertIn(sid(0), str(self.lines) + str(self.notes))
+
+    def test_he_is_told_of_his_late_yes_whose_first_send_is_refused(self):
+        self.yes_and_refused()
+        self.he_is_told_of_the_refused()
+
+    @unittest.expectedFailure      # G-11
+    def test_his_yes_after_the_hour_and_the_first_send_is_refused(self):
+        self.yes_and_refused()
         self.assertEqual([sid(0)] * 2, self.sends, (self.trace, self.mod.audit_resumed(self.event())))
 
     def test_a_process_that_is_told_things_and_never_answers_has_an_end(self):

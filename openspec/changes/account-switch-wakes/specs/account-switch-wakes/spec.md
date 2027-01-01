@@ -78,6 +78,11 @@ expensive resume, the admission by memory and the text of a paused project stay 
 - **GIVEN** one found too late in a project without a supervisor
 - **THEN** the audit says that something differs, and the owner is told its name once
 
+#### Scenario: Many of them, or one after another
+- **GIVEN** more than five of those sessions, or some that are found one by one
+- **THEN** the notice names the five most recent, and says how many more there are and where the whole list is
+- **AND** they are news at most once an hour: one found before that joins the notice that is there, and is told when the hour is over
+
 #### Scenario: It had a turn since
 - **WHEN** it ran any turn after the switch, whoever started it
 - **THEN** the switch did not leave it stopped, and it is sent nothing
@@ -96,7 +101,8 @@ expensive resume, the admission by memory and the text of a paused project stay 
 - **GIVEN** the same session, and a log that cannot be read or that shows no process closed at the switch
 - **THEN** nothing proves that it was stopped before: the audit says that something differs, and when nobody supervises its project the
   owner is told once, by its name
-- **AND** a log that was read once counts for the whole life of the switch, also after it rotates
+- **AND** what a log said once counts for the whole life of the switch, also after it rotates: the sessions that it named stay named,
+  and one whose record arrives afterwards is a cut of the switch
 
 #### Scenario: The owner, or the pause of its project, had stopped it
 - **GIVEN** a turn that ends in «interrupted by user», or whose last entry is older than the pause of its project
@@ -460,3 +466,39 @@ approval, so a forged record is not defended against. It can only ever wake a se
 #### Scenario: The record of the switch is not a record
 - **WHEN** `event.json` is `null`, `[]`, `"x"`, half a file or gone
 - **THEN** the good copy is used, he is told once, and no reader fails
+
+### Requirement: Only the machine writes its own switch
+One function SHALL say where the state of the switch is, for whoever reads or writes it. A process SHALL write nothing in the folder
+of the machine, by whatever name it reaches it, when the home that it uses or any place where it finds its data (locks,
+conversations, the app's sessions, log and settings, the login, the approvals) is not the machine's, or when it runs inside a
+test. A variable that says where such data is SHALL be in the list of those places. `account-switch status` SHALL still read the
+record there, say that it is a rehearsal, and check nothing. It SHALL say so once on its error output, with the reason and how to name a folder of its own, and it
+SHALL NOT mark a damaged record either, because the notice to the owner goes with that mark. A process that names its own folder
+SHALL write there. What the gates read SHALL NOT depend on any of this, so nothing passes them that did not pass before.
+When the library that reads the switch is missing, damaged or of another version, each control SHALL answer as strictly as it does
+with no switch on record, and the gate that holds stopped tasks SHALL go on holding them.
+
+Accepted limit: a process that a test starts and detaches is not seen as part of it. The gate that holds stopped tasks keeps the
+usual place for when the library is missing, because without it it would hold less.
+
+#### Scenario: A rehearsal with its own locks
+- **GIVEN** a switch on record and a process with `SUPERVISOR_LOCK_HOME` in another folder and no `ACCOUNT_SWITCH_STATE`
+- **WHEN** it runs the watchdog with `--notify`
+- **THEN** no file of the machine's switch changes, the owner is told nothing, and the process says why
+
+#### Scenario: The status of a rehearsal
+- **WHEN** `account-switch status` runs with other locks and no `ACCOUNT_SWITCH_STATE`
+- **THEN** it ends with 0, shows the switch on record and says that it is a rehearsal, and it neither writes nor asks the account
+
+#### Scenario: Another home that is a link to the real one
+- **WHEN** a process with another `HOME` whose `.claude` is a link to the machine's would write
+- **THEN** it writes nothing and says that its home is not the one of this user
+
+#### Scenario: A test with the real home
+- **WHEN** a test run, or a process it started, would write with no variable set
+- **THEN** it writes nothing and says that it runs inside a test
+
+#### Scenario: The library of another version
+- **GIVEN** a library that lacks a function the gate of messages asks for
+- **WHEN** a session writes to another project, with the marker of the switch or without it
+- **THEN** the message is denied, as it is without the library
