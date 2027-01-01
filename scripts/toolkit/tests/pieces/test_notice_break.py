@@ -214,7 +214,7 @@ class Together(CliBase):
         fcntl.flock(lock, fcntl.LOCK_EX)
         threading.Timer(0.6, lock.close).start()
         done = subprocess.run([sys.executable, SCRIPT, 'serve'], env=self.env, capture_output=True, text=True, timeout=30)
-        self.assertNotEqual(done.returncode, 78, done.stderr)
+        self.assertNotIn('another one is serving', done.stderr)     # the only other 78 is a machine without Gio
 
 
 class Killed(Case):

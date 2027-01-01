@@ -349,6 +349,18 @@ class Accounts(Store, unittest.TestCase):
         self.assertIn('berta', audit('remote_control')['text'])
         self.assertIsNone(audit('supervisors'), 'nothing is left')
 
+    def test_two_news_in_the_same_second_are_both_news(self):
+        second = int(time.time())
+        for n, who in enumerate(('ana', 'berta')):
+            rows = [{'id': f'local_{w}', 'name': w, 'why': '', 'stop': 5.0} for w in ('ana', 'berta')[:n + 1]]
+            with mock.patch.object(self.mod, 'now', lambda: second + 0.1 + n * 0.4):
+                self.mod.audit_notify(self.saved_event(), [{'check': 'supervisors', 'title': 's', 'wrong': 's', 'status': 'difference',
+                                                            'details': [], 'rows': rows}])
+            item = self.matters()['account:differences']
+            self.assertIn(who, item['text'])
+            self.assertIsNone(item['seen_at'], who)
+            notice_store.Store(os.environ['NOTICES_HOME']).mark(['account:differences'], shown_at=2.0, seen_at=2.0)
+
     def test_the_session_of_an_explanation_is_nobody_s_work_to_resume(self):
         folder = os.path.join(os.environ['NOTICES_HOME'], 'explanations')
         self.assertTrue(self.mod.is_scheduled_run({'sessionId': 'local_x', 'cwd': folder}))

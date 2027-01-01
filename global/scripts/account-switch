@@ -4531,7 +4531,8 @@ def audit_notify(event, checks):
             continue
         due.append(c)
     said = {check: lines for check, lines in said.items() if lines} if due or before else {}
-    state = str(int(now())) if due else event.get("audit_state") or ""      # the same one: what is over is not news
+    # a state of its own for each news, also for two in one second; the same one while nothing is new
+    state = f"{now():.6f}" if due else event.get("audit_state") or ""
     fields = {"state": state, "detail": "\n".join(line for lines in said.values() for line in lines),
               "severity": "high" if "supervisors" in said else "normal",      # nothing of its project moves
               "needs": "hand:the audit after the switch found them and nothing that runs by itself corrects them",
