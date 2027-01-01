@@ -205,6 +205,12 @@ def inherit(table, old, new, session, by, now):
     close(lost, 'replaced', session, now, by=by)
 
 
+def has_case(data):
+    """True when the ledger file read as `data` keeps an open case."""
+    table = data.get('goals') if isinstance(data, dict) else None
+    return any(isinstance(e, dict) and e.get('case') for e in (table if isinstance(table, dict) else {}).values())
+
+
 def prune(table, now):
     """Drop what has had no news for `goal_memory_min`: never an open case, and the durations only after 30 days."""
     for goal, found in list(table.items()):

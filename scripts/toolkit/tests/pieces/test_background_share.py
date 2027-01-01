@@ -633,6 +633,32 @@ class RealCasesTest(ShareBase):
         self.assertEqual((own[0], other[0]), (2, 0))
         self.assertIn('intentos cortados', own[1])
 
+    def test_an_error_does_not_end_the_watcher_in_silence(self):
+        """Neither one of the cleaning nor one of a look: the next look goes on. One that lasts ends it, and says so."""
+        def scenario(w, broken, times):
+            w.command('index', 'python3 index.py', ['python3', 'index.py']).run()
+            w.child_awake = False
+            w.run(16)
+            real, calls = getattr(w.reviews, broken), []
+
+            def failing(*args, **kw):
+                calls.append(1)
+                if len(calls) <= times:
+                    raise OSError('the disk does not answer')
+                return real(*args, **kw)
+            setattr(w.reviews, broken, failing)
+            w.watcher(False)
+            try:
+                return 'orden index' in w.reviews.watch('cli-a', w.case.repo_dir, 0), len(calls)
+            except OSError:
+                return 'raised', len(calls)
+        for speaks in (True, False):
+            self.assertEqual(simulate(self, scenario, 'sweep', 1, speaks=speaks), (True, 1))
+            self.assertEqual(simulate(self, scenario, 'due_now', 2, speaks=speaks), (True, 3))
+        raised, looks = self.replay(scenario, 'due_now', 10 ** 6)
+        self.assertEqual(raised, 'raised')
+        self.assertLessEqual(looks, 60)
+
     def test_what_cannot_be_parked(self):
         """What executes, and what waits in a queue while its session does nothing else."""
         def scenario(w):

@@ -30,6 +30,7 @@ POLL_S = 60
 SAMPLE_GAP_S = 600              # two looks that saw the same test further apart than this say nothing about the middle
 ARMED_S = 120                   # how long the mark of a watcher that is starting counts
 KEEP_S = 48 * 3600
+LOOKS_FAILED = 30                # looks in a row that may fail before the watcher of a session ends
 LOCK_WAIT_S = 2
 LOOP_SAME, LOOP_ERRORS = 4, 3
 QUIET_S = 5 * 60
@@ -371,11 +372,16 @@ def supervises(session):
 
 
 def sweep(now):
-    """Drop the files of sessions that have had no background work for two days."""
+    """Drop the files of sessions that have had no background work for two days. A folder keeps its own order, and the
+    ledger of a project lasts what its entries do: never less than an open case."""
+    from .bounded import goals
     folder = os.path.join(util.home(), 'reviews')
     for name in os.listdir(folder):
-        path = os.path.join(folder, name)
-        if now - util.file_mtime(path) > KEEP_S:
+        path, quiet = os.path.join(folder, name), now - util.file_mtime(os.path.join(folder, name))
+        if quiet <= KEEP_S or os.path.isdir(path) or name.startswith('goals-') and (
+                quiet <= goals.DURATIONS_S or goals.has_case(util.read_json(path, {}))):
+            continue
+        with contextlib.suppress(FileNotFoundError):
             os.unlink(path)
 
 
@@ -434,14 +440,24 @@ def watch(session, cwd, interval=POLL_S):
             fcntl.flock(fh, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             return ''
-        sweep(time.time())
-        empty = 0
+        try:
+            sweep(time.time())
+        except Exception:                       # the look does not depend on it
+            util.hook_log('hook-errors.log', 'sweep\n' + traceback.format_exc().rstrip())
+        empty = failed = 0
         while empty < 2:
             if kept_still(cwd):
                 return ''
             try:
                 tasks, text = due_now(session, cwd, True)
+                failed = 0
             except TimeoutError:
+                tasks, text = True, ''
+            except Exception:                   # the watcher of its supervisor tells of a look that fails (R13)
+                failed += 1
+                if failed >= LOOKS_FAILED:
+                    raise
+                util.hook_log('hook-errors.log', 'watch\n' + traceback.format_exc().rstrip())
                 tasks, text = True, ''
             if text:
                 return text

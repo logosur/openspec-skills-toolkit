@@ -274,6 +274,23 @@ class HookTest(ReviewBase):
         self.assertEqual(got.returncode, 2, got.stderr)
         self.assertIn('ayudante waits', got.stderr)
 
+    def test_cleaning_keeps_folders_and_open_cases(self):
+        """What has been quiet for two days goes: neither a folder nor the ledger of a project, which has its own rule."""
+        self.agent('waits', self.life(16))
+        self.running(101, POLL, age=60)
+        folder = os.path.join(self.env['SUPERVISOR_LOCK_HOME'], 'reviews')
+        os.makedirs(os.path.join(folder, 'limits'))
+        case = {'goals': {'x': {'case': {'id': 'x', 'session': 'cli-x', 'at': 1}, 'cuts': [], 'ends': [], 'durations': []}}}
+        for name, data in (('goals-open.json', case), ('goals-old.json', {'goals': {}}), ('cli-x.json', {'tasks': {}})):
+            self.write(os.path.join(folder, name), json.dumps(data))
+        for name, days in (('limits', 3), ('goals-open.json', 40), ('goals-old.json', 40), ('cli-x.json', 3)):
+            os.utime(os.path.join(folder, name), (self.now - days * 86400,) * 2)
+        got = self.hook('watch', background_tasks=self.FLYING)
+        self.assertEqual(got.returncode, 2, got.stderr)
+        self.assertIn('ayudante waits', got.stderr)
+        self.assertEqual([os.path.exists(os.path.join(folder, name)) for name in
+                          ('limits', 'goals-open.json', 'goals-old.json', 'cli-x.json')], [True, True, False, False])
+
     def test_an_error_never_wakes_the_session(self):
         stub = os.path.join(self.tmp, 'stub')
         self.write(stub, 'import sys\nsys.exit(2)\n')
