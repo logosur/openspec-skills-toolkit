@@ -355,6 +355,11 @@ Every piece of the toolkit that notifies SHALL do it through the client with a s
 - **WHEN** the watchdog finds it stopped in a question to the developer
 - **THEN** it is posted as a decision in that pass, also if an earlier version had told it and left nothing in the list
 
+#### Scenario: The session of a resume was archived
+- **GIVEN** a batch of resumes waiting for a yes
+- **WHEN** its only session is archived in the app
+- **THEN** the batch closes at the next pass and its notice leaves the screen, and it is not asked again while the session stays archived
+
 #### Scenario: A batch of resumes is answered
 - **WHEN** the batch closes, wherever it was answered
 - **THEN** its matter is resolved

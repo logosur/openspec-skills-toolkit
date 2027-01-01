@@ -38,6 +38,7 @@ behaviors:
   statement: What is over is not shown, and leaves the screen if it was there; without a clear answer it stays.
   since: d687c079 2027-01-01
   tests:
+  - scripts/toolkit/tests/pieces/test_resume_approval_batch.py::BatchTests::test_a_session_that_was_archived_is_not_asked_about
   - scripts/toolkit/tests/pieces/test_notice_center.py::Checks::test_over_before_showing_sends_nothing
   - scripts/toolkit/tests/pieces/test_notice_center.py::Checks::test_over_while_on_screen_goes_within_the_recheck_time
   - scripts/toolkit/tests/pieces/test_notice_center.py::Checks::test_no_clear_answer_keeps_it

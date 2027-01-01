@@ -116,6 +116,7 @@ Independent reviewer, read-only, who did not write the change; the author confir
 | G-97 | high | A decision of a routine or of a script of somebody else ran out without having been seen | `store.end_of`, `routines`, `notify-send-gate` | HYDRATED | D3, D11; `test_notice_store.Merge`, `test_routines`, `test_notice_client.StandIn` |
 | G-98 | medium | A draft stayed a day while any decision was open, also of another project | `listing` | HYDRATED | D8; `test_notice_explain.Session`, `test_notice_cli.Sessions` |
 | G-99 | low | A session deleted in the app was offered to archive for ever, and what was left as it is was counted in every later notice | `listing`, `policy` | HYDRATED | D8; `test_notice_explain.Session` |
+| G-100 | high | The yes to an expensive resume went on being asked for sessions that were already archived: three of the three open ones, seen in use | `resume_batch.sync` | HYDRATED | D12; `test_resume_approval_batch.BatchTests` |
 
 ## Confirmation
 
@@ -129,14 +130,14 @@ G-45, G-46 and G-48 to G-51 and G-53; G-47 came from the self-test of the superv
 A third reading, only of those corrections, found G-54 to G-58. A fourth one, of the union with the wakes of an account switch,
 found G-59 to G-62, and the reading of those corrections G-63 to G-65. The cloud suite found G-66, and three more readings G-67
 to G-74 and G-76. G-75 came from the trial on the real desktop, and G-77 to G-99 from
-comparing what is installed with the order of the developer.
+comparing what is installed with the order of the developer. G-100 came from the first hour in use.
 
 ## Pending count
 
 | Count | N |
 |---|---|
 | Pending (FACT / PENDING) | 0 |
-| HYDRATED | 99 |
+| HYDRATED | 100 |
 | Non-blocking | 0 |
 
 Gaps pending (mejora + apply): 0
