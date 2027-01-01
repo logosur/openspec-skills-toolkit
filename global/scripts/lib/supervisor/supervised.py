@@ -4,7 +4,7 @@ import os
 import re
 import traceback
 
-from . import ask_gate, deny, language, session_roles, transcripts, util
+from . import deny, language, session_roles, transcripts, util
 
 
 _CLOSERS = '*_`»"\')\u201d\u2019 \t'
@@ -65,17 +65,14 @@ def stop_supervised_question(payload):
             text = transcripts.last_assistant_text(path) if path else ''
         if not ends_with_question(text):
             return ''
-        if ask_gate.developer_present(payload, session) is not None:
-            # the developer is driving this session in person, so a question to them waits on nobody
-            util.hook_log('hook.log', f'{session[:8]} stop-supervised-question allow-present')
-            return ''
         lock = lock or {}
         who = lock.get('title') or lock.get('session_id') or 'la supervisora'
         project = lock.get('project') or 'este proyecto'
         util.hook_log('hook.log', f'{session[:8]} stop-supervised-question block')
         reason = (f'Tu mensaje final termina en una pregunta, y esta sesión la supervisa «{who}» ({project}): el '
-                  f'desarrollador no contesta preguntas hasta la tanda final y nadie debe quedarse esperándole. Si es '
-                  f'una duda para decidir, decídela con lo documentado o con el panel ({deny.PANEL_SKILL}), o pásala a '
+                  f'desarrollador no contesta preguntas hasta la tanda final y nadie debe quedarse esperándole, aunque '
+                  f'esté escribiendo aquí: dile la lectura que tomas y sigue. Si es una duda para decidir, '
+                  f'decídela con lo documentado o con el panel ({deny.PANEL_SKILL}), o pásala a '
                   f'decisiones_abiertas de tu informe para la supervisora, y sigue con lo que no dependa de ella. Si no '
                   f'es una pregunta para el desarrollador (una pregunta retórica, una cita), termina igual.')
         return json.dumps({'decision': 'block', 'reason': reason})

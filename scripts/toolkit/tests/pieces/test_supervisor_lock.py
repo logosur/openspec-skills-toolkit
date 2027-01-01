@@ -20,6 +20,7 @@ import tempfile
 import threading
 import time
 import unittest
+import uuid
 from datetime import datetime, timedelta, timezone
 
 from scripts.toolkit.paths import REPO_ROOT
@@ -148,11 +149,11 @@ roles.mailbox_alive = lambda mailbox: True
 alive = json.loads(deny.deny_question(owner, 'local_me'))['hookSpecificOutput']['permissionDecisionReason']
 roles.mailbox_alive = lambda mailbox: False
 dead = json.loads(deny.deny_question(owner, 'local_me'))['hookSpecificOutput']['permissionDecisionReason']
-turns.last_human_input = lambda path, since, with_text=False: 4242.0
-seen = gate.developer_present({'transcript_path': sys.argv[1]}, 'cli-x')
-print(json.dumps([('local_box (SendMessage)' in alive), ('ya no existe' in dead), seen]))
+turns.last_human_input = lambda path, since, with_text=False: (4242.0, 'sigue')
+seen = gate.presence({'transcript_path': sys.argv[1]}, 'cli-x', 4300.0, 20)
+print(json.dumps([('local_box (SendMessage)' in alive), ('ya no existe' in dead), seen[0]]))
 ''')
-        self.assertEqual(json.loads(out), [True, True, 4242.0])
+        self.assertEqual(json.loads(out), [True, True, 'present'])
 
     def test_runtime_entry_is_the_realpath_of_the_entry_point(self):
         link = os.path.join(self.tmp, 'linked-lock')
@@ -420,6 +421,19 @@ print(json.dumps([[roles.hangs_from(c) for c in cases],
         self.assertEqual((bad, none, empty, nothing), (None, None, None, None))
 
 
+def admitted_question(test, question, reason='datum', **more):
+    """The id of an item of the queue of `test` as `ask-queue add` leaves it once its reason is admitted (change
+    supervision-hierarchy, I2: no session opens a dialog about anything else)."""
+    test.env.setdefault('ASK_QUEUE_DIR', os.path.join(test.tmp, 'ask-queue'))
+    test.env['ASK_QUEUE_BIN'] = ASK_QUEUE
+    os.makedirs(test.env['ASK_QUEUE_DIR'], exist_ok=True)
+    item = {'id': f'q20270101000000-{uuid.uuid4().hex[:6]}', 'ts': '2027-01-01T00:00:00+00:00', 'project': '/p',
+            'question': question, 'default': 'd', 'blocks': 'b', 'status': 'open', 'admitted': reason, **more}
+    with open(os.path.join(test.env['ASK_QUEUE_DIR'], 'p-x.jsonl'), 'a') as fh:
+        fh.write(json.dumps(item) + '\n')
+    return item['id']
+
+
 class TitlesBase(Base):
     """A project with a lock, app records in a folder of their own and the real cloud-tests script on a fake API."""
 
@@ -457,6 +471,9 @@ class TitlesBase(Base):
     def api_state(self):
         with open(self.api_file) as fh:
             return json.load(fh)
+
+    def admitted_question(self, question, reason='datum', **more):
+        return admitted_question(self, question, reason, **more)
 
     def take_lock(self, *extra):
         r = self.run_cli('acquire', '--dir', self.repo_dir, '--session', 'local_sup', *extra)
@@ -802,7 +819,9 @@ class AskGateDetachOnceTest(TitlesBase):
 
     def ask(self, session='cli-box', question='¿Qué opción prefieres?'):
         payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': session,
-                   'cwd': self.repo_dir, 'tool_input': {'questions': [{'question': question, 'options': []}]}}
+                   'cwd': self.repo_dir, 'tool_input': {
+                       'questions': [{'question': question, 'options': []}],
+                       'metadata': {'source': 'ask-queue:' + self.admitted_question(question)}}}
         r = self.run_cli('hook', stdin=json.dumps(payload))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertNotIn('Traceback', r.stderr)
@@ -4994,7 +5013,8 @@ print(json.dumps([key_of(lk.lock_containing(cwd, locks, session)) for session, c
 
     def ask(self, cli, cwd):
         payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': cli, 'cwd': cwd,
-                   'tool_input': {'questions': []}}
+                   'tool_input': {'questions': [],
+                                  'metadata': {'source': 'ask-queue:' + admitted_question(self, 'Which one?')}}}
         out = self.python(LOADER + f"""
 lock = load('supervisor_lock')
 print(lock._module('hook').hook_decide({json.dumps(payload)!r}))

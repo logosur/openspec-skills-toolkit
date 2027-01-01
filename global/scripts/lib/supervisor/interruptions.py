@@ -214,6 +214,13 @@ def uncovered(questions, items):
     return left
 
 
+def unlike(event, items):
+    """The ids of the items that share hardly a word with any question of the event. Only told: nobody can say by words alone
+    that two texts ask the same, and a dialog explains more than its item."""
+    texts = asked_texts(event)
+    return [i.get('id') for i in items if max((_likeness(t, i) for t in texts), default=0) < 0.05]
+
+
 def _marked(event):
     args = event.get('tool_input') if isinstance(event.get('tool_input'), dict) else {}
     return [q.get('question') for q in args.get('questions') or [] if isinstance(q, dict)

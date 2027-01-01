@@ -45,7 +45,9 @@ class AppIndexBase(sl.TitlesBase):
 
     def ask(self, session):
         payload = {'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': session,
-                   'cwd': self.repo_dir, 'tool_input': {'questions': [{'question': '¿Qué opción prefieres?', 'options': []}]}}
+                   'cwd': self.repo_dir, 'tool_input': {
+                       'questions': [{'question': '¿Qué opción prefieres?', 'options': []}],
+                       'metadata': {'source': 'ask-queue:' + self.admitted_question('¿Qué opción prefieres?')}}}
         # CPU seconds of the hook process (user + system), not wall time: the suite also runs on a busy machine
         before = resource.getrusage(resource.RUSAGE_CHILDREN)
         r = self.run_cli('hook', stdin=json.dumps(payload))
