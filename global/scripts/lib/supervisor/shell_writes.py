@@ -13,6 +13,7 @@ It stands alone (standard library, no other module of the package) and is import
 supervised machine, so it stays small. `heavy_job_classifier` reads shell too, but it drops the redirections and costs
 several times more to import.
 """
+import fnmatch
 import glob
 import itertools
 import os
@@ -24,6 +25,7 @@ from collections import namedtuple
 MAX_TEXT = 1 << 18
 MAX_DEPTH = 8
 MAX_ALTERNATIVES = 60
+MAX_CALLS = 300             # of the functions of a script
 MAX_MATCHES = 2000          # files read for one pattern before the first ones are taken
 MAX_PATCH = 1 << 21
 
@@ -40,6 +42,7 @@ OPERATORS = ('&>>', '<<<', '<<-', ';;&', '&>', '>>', '>|', '>&', '<&', '<>', '<<
              '|', '&', ';', '(', ')', '\n')
 WRITING = {'>', '>>', '>|', '&>', '&>>', '<>', '>&'}
 KEYWORDS = {'then', 'do', 'else', 'elif', 'if', 'while', 'until', '!', '{', '}', 'fi', 'done', 'esac', 'time'}
+SCRIPTS = os.path.expanduser('~/.claude/scripts')          # the commands of the machine, which are not read
 SHELLS = {'bash', 'sh', 'zsh', 'dash', 'ash', 'ksh'}
 ASSIGN = re.compile(r'([A-Za-z_]\w*)\+?=')
 NAME = re.compile(r'[A-Za-z_]\w*')
@@ -68,12 +71,13 @@ XARGS_TAKES = {'--max-args', '--max-procs', '--delimiter', '--max-chars', '--arg
 class Found:
     """What a command does: `paths` changed (absolute), `commits`, `created` (folder and name of each OpenSpec change it
     makes), `lock_calls` (the arguments of each `supervisor-lock`) and `folders` it works in. Apart, and not counted as
-    something found: `runs`, each command it runs; `scripts`, the (path, folder) of each file a shell reads; `unread`, what
+    something found: `runs`, each command it runs; `written`, {path: text} of what it puts in a file here; `scripts`, the (path, folder) of each file a shell reads; `unread`, what
     could not be read: a `target`, a `program`, the `syntax`, or a text too deep (`depth`) or too `long`."""
 
     def __init__(self):
         self.paths, self.commits, self.created, self.lock_calls, self.folders = [], [], [], [], []
         self.runs, self.scripts, self.unread = [], [], []
+        self.written = {}
 
     def missed(self, what):
         if what not in self.unread:
@@ -127,12 +131,16 @@ def _dollar(text, i, quoted):
         return ('run', text[i + 2:end - 1]), end
     if after == '{':
         end = _closing(text, i + 2, '{', '}')
-        inside = re.fullmatch(r'([A-Za-z_]\w*)(?::?[-=](.*))?', text[i + 2:end - 1], re.S)
+        inside = re.fullmatch(r'([A-Za-z_]\w*|[1-9])(?::?[-=](.*))?', text[i + 2:end - 1], re.S)
         return (('var', inside.group(1), inside.group(2), quoted) if inside else ('unknown',)), end
     name = NAME.match(text, i + 1)
     if name:
         return ('var', name.group(), None, quoted), name.end()
-    if after and after in '0123456789?#$!@*-':
+    if after and after in '123456789':
+        return ('var', after, None, quoted), i + 2
+    if after and after in '@*':
+        return ('args',), i + 2
+    if after and after in '0?#$!-':
         return ('unknown',), i + 2
     if after == "'" and not quoted:
         end = i + 2
@@ -144,7 +152,7 @@ def _dollar(text, i, quoted):
 
 def _word(text, i):
     """(parts, next index) of the word at `i`. A part is ('text', value, quoted), ('var', name, default, quoted),
-    ('run', command) or ('unknown',)."""
+    ('run', command), ('args',) for `$@`, or ('unknown',)."""
     parts = []
     while i < len(text):
         c = text[i]
@@ -406,11 +414,13 @@ class _Walk:
     # -------------------------------------------------------------------------------------------------- one command
 
     def _command(self, words, targets, inputs):
+        into = []
         for op, parts in targets:
             for word in self.expand(parts):
                 if op == '>&' and (word is None or re.fullmatch(r'\d*-?', word)):
                     continue
                 self.changed(word)
+                into.append(self.path(word))
         for entry in inputs:
             if entry[0] == '<<' and entry[2]:
                 for part in self._doc_parts(entry[1]):
@@ -436,7 +446,21 @@ class _Walk:
             words = words[1:]
         argv = [_option(parts) if value is None else value for parts in words for value in self.expand(parts, later=True)]
         if argv:
+            self._wrote(argv, into, inputs)
             self.argv(argv, inputs)
+
+    def _wrote(self, argv, into, inputs):
+        """Keep the text that `cat`, `tee`, `echo` or `printf` puts into a file here, in case a later command runs it."""
+        if argv[0] == 'tee':
+            into = into + [self.path(word) for word in _operands(argv[1:])]
+        if argv[0] in ('cat', 'tee'):
+            text = '\n'.join(entry[1] if entry[0] == '<<' else _plain(entry[1]) or '' for entry in inputs if entry[0] != '<')
+        elif argv[0] in ('echo', 'printf'):
+            text = ' '.join(word or '' for word in argv[1:]).replace('\\n', '\n')
+        else:
+            return
+        for path in filter(None, into):
+            self.found.written[path] = self.found.written.get(path, '') + text + '\n'
 
     def _doc_parts(self, body):
         """The commands a heredoc with a plain mark runs while it is read."""
@@ -541,6 +565,8 @@ class _Walk:
                 elif script is None:
                     self.found.missed('program')
                 return
+            if re.fullmatch(r'-[a-z]*n[a-z]*', args[i]):
+                return                                          # it only reads the text, to check it
             i += 2 if args[i] in ('-o', '-O', '--rcfile', '--init-file') else 1
         if i < len(args) and '-s' not in args[:i]:
             self._script(args[i])
@@ -1058,9 +1084,186 @@ def committed(commit):
 _EMPTY_TREE = '4b825dc642cb6eb9a060e54bf8d69288fbee4904'
 
 
+class _ScriptWalk(_Walk):
+    """A file with its arguments: of a `case` only the branch they choose, and a function only when it is called. Many scripts
+    hold in one file several commands that have nothing to do with each other. What is not known is read whole."""
+    DIR = r'dirname\s+(?:--\s+)?"?(?:\$0|\$\{(?:BASH_SOURCE(?:\[0\])?(?::-\$0)?|0)\})"?'
+    HERE = re.compile(rf'{DIR}|cd\s+(?:-P\s+|--\s+)?"?\$\({DIR}\)(?P<more>/[\w./-]*)?"?[^&;|]*(?:&&|;)\s*pwd(?:\s+-P)?')
+
+    def __init__(self, cwd, path, args):
+        super().__init__(cwd)
+        self.file, self.functions, self.calls, self.sourced = path, {}, 0, {path}
+        self.place(args)
+
+    def place(self, args):
+        """Its positional arguments; None when they are not known."""
+        self.args = args
+        for n in range(1, 10):
+            if args is None:
+                self.vars.pop(str(n), None)
+            else:
+                self.vars[str(n)] = [args[n - 1] if n <= len(args) else '']
+
+    def _commands(self, tokens):
+        words, targets, inputs, stack, i = [], [], [], [], 0
+        while i < len(tokens):
+            token = tokens[i]
+            if token[0] == 'word' and all(_plain(word) in KEYWORDS for word in words):
+                plain = _plain(token[1])
+                if plain in ('while', 'until') and self.args:       # it goes through them: each may be the first
+                    for n in range(1, 10):
+                        self.vars[str(n)] = _few([*self.args, ''])
+                end = self._function(tokens, i, plain) or plain == 'case' and self._case(tokens, i)
+                if end:
+                    i = end
+                    continue
+            i += 1
+            if token[0] == 'word':
+                words.append(token[1])
+            elif token[0] == 'to':
+                (targets if token[1] in WRITING else inputs).append(token[1:] if token[1] != '<<' else ('<<', *token[2]))
+            else:
+                self._command(words, targets, inputs)
+                words, targets, inputs = [], [], []
+                if token[1] == '(':
+                    stack.append((self.cwd, dict(self.vars)))
+                elif token[1] == ')' and stack:
+                    self.cwd, self.vars = stack.pop()
+        self._command(words, targets, inputs)
+
+    @staticmethod
+    def _skip(tokens, i, *ops):
+        while i < len(tokens) and tokens[i][0] == 'op' and tokens[i][1] in ops:
+            i += 1
+        return i
+
+    @staticmethod
+    def _closes(tokens, i, opened, closed, ends=()):
+        """Where the block that begins at `i` ends: its closing word, or one of the operators `ends` outside a nested one."""
+        depth, start = 0, True
+        while i < len(tokens):
+            token = tokens[i]
+            word = _plain(token[1]) if token[0] == 'word' else None
+            if start and word == opened:
+                depth += 1
+            elif start and word == closed:
+                if not depth:
+                    return i
+                depth -= 1
+            elif token[0] == 'op' and token[1] in ends and not depth:
+                return i
+            start = token[0] == 'op' or token[0] == 'word' and start and word in KEYWORDS
+            i += 1
+        return None
+
+    def _function(self, tokens, i, plain):
+        """Keep the body of the function that begins here, and where it ends; None when none does."""
+        ops = [token[1] if token[0] == 'op' else None for token in tokens[i + 1:i + 4]]
+        if plain == 'function' and tokens[i + 1:] and tokens[i + 1][0] == 'word':
+            name, at = _plain(tokens[i + 1][1]), i + 4 if ops[1:3] == ['(', ')'] else i + 2
+        elif plain and ops[:2] == ['(', ')']:
+            name, at = plain, i + 3
+        else:
+            return None
+        at = self._skip(tokens, at, '\n')
+        if not name or at >= len(tokens) or tokens[at][0] != 'word' or _plain(tokens[at][1]) != '{':
+            return None
+        end = self._closes(tokens, at + 1, '{', '}')
+        if end is None:
+            return None
+        self.functions[name] = tokens[at + 1:end]
+        return end + 1
+
+    def _case(self, tokens, i):
+        """Read the branches of a `case` that its word can take, and where it ends; None when it is not one."""
+        at = self._skip(tokens, i + 2, '\n')
+        if at >= len(tokens) or tokens[i + 1][0] != 'word' or tokens[at][0] != 'word' or _plain(tokens[at][1]) != 'in':
+            return None
+        values, left = self.expand(tokens[i + 1][1], later=True), {}
+        at, through = at + 1, False
+        while True:
+            at = self._skip(tokens, at, '\n', '(')
+            if at >= len(tokens):
+                return at
+            if tokens[at][0] == 'word' and _plain(tokens[at][1]) == 'esac':
+                return at + 1
+            patterns = []
+            while at < len(tokens) and tokens[at] != ('op', ')'):
+                patterns += [_plain(tokens[at][1])] if tokens[at][0] == 'word' else []
+                at += 1
+            end = self._closes(tokens, at + 1, 'case', 'esac', (';;', ';&', ';;&'))
+            end = len(tokens) if end is None else end
+            taken = [n for n, value in enumerate(values) if n not in left and (
+                value is None or any(one is None or fnmatch.fnmatchcase(value, one) for one in patterns))]
+            if taken or through:
+                saved = self.cwd, dict(self.vars)
+                self._commands(tokens[at + 1:end])
+                if len(values) > 1 or values[0] is None:
+                    self.cwd, self.vars = saved         # another branch may be the one
+            ends = tokens[end][1] if end < len(tokens) and tokens[end][0] == 'op' else ''
+            through = ends == ';&' and bool(taken or through)
+            # a value takes one branch: not when it is unknown, nor after a pattern that is not
+            left.update({n: True for n in taken if values[n] is not None and None not in patterns and ends != ';;&'})
+            at = end + 1 if ends else end
+
+    def expand(self, parts, later=False):
+        solid = [part for part in parts if part != ('text', '', True)]
+        if solid == [('args',)] and self.args is not None:
+            return list(self.args)
+        if len(solid) == 1 and solid[0][0] == 'var' and solid[0][2] and solid[0][1].isdigit() and self.vars.get(solid[0][1]) == ['']:
+            return [None if '$' in solid[0][2] else solid[0][2]]
+        return super().expand(parts, later)
+
+    def _folder_of(self, part):
+        here = self.HERE.fullmatch(part[1].strip()) if part[0] == 'run' and self.file else None
+        return [os.path.normpath(os.path.dirname(self.file) + (here.group('more') or ''))] if here else super()._folder_of(part)
+
+    def argv(self, argv, inputs=()):
+        if argv and argv[0] in self.functions:
+            self.calls += 1
+            if self.depth >= MAX_DEPTH or self.calls > MAX_CALLS:
+                self.found.missed('depth')
+                return
+            kept, self.depth = (self.args, {str(n): self.vars.get(str(n)) for n in range(1, 10)}), self.depth + 1
+            try:
+                self.place(argv[1:])
+                self._commands(self.functions[argv[0]])
+            finally:
+                self.depth -= 1
+                self.args = kept[0]
+                self.vars.update(kept[1])
+            return
+        if argv and argv[0] == 'shift' and self.args is not None:
+            count = int(argv[1]) if argv[1:] and (argv[1] or '').isdigit() else 1
+            if len(self.vars.get('1') or []) < 2:                   # not inside a loop
+                self.place(self.args[count:])
+            return
+        if argv and argv[0] == 'set' and '--' in argv:
+            self.place(argv[argv.index('--') + 1:])
+            return
+        super().argv(argv, inputs)
+
+    def do_source(self, args, inputs):
+        """What it defines is used here, so it is read here."""
+        path = self.path(args[0]) if args else None
+        text = text_of(path) if path and path not in self.sourced and os.path.dirname(path) != SCRIPTS else None
+        if text is None:
+            super().do_source(args, inputs)
+            return
+        self.sourced.add(path)
+        file, self.file = self.file, path
+        try:
+            self.text(text)
+        finally:
+            self.file = file
+
+
 def changes(command, cwd):
     """The `Found` of a shell command started in `cwd`."""
-    walk = _Walk(os.path.abspath(cwd) if cwd else None)
+    return _read(_Walk(os.path.abspath(cwd) if cwd else None), command)
+
+
+def _read(walk, command):
     if isinstance(command, str) and len(command) > MAX_TEXT:
         walk.found.missed('long')
     elif isinstance(command, str) and command.strip():
@@ -1071,21 +1274,28 @@ def changes(command, cwd):
     return walk.found
 
 
-def of_script(path, cwd, given=True):
+def of_script(path, cwd, given=True, text=None, args=None):
     """The `Found` of a shell file run in `cwd`, or None when it cannot be read or is not a shell text. `given`: a shell was
-    given it, so it is one; otherwise its first line or its name has to say so."""
-    try:
-        with open(path, 'rb') as fh:
-            data = fh.read(MAX_TEXT + 1)
-    except (OSError, ValueError, TypeError):
+    given it, so it is one; otherwise its first line or its name has to say so. `text`: what it holds, when it is known.
+    `args`: what it is given, None when that is not known."""
+    if text is None:
+        text = text_of(path)
+    if text is None:
         return None
-    if len(data) > MAX_TEXT or b'\0' in data:
-        return None
-    text = data.decode('utf-8', 'replace')
     first = text.split('\n', 1)[0]
     if first.startswith('#!'):
         words = [os.path.basename(word) for word in first[2:].split() if not word.startswith('-')]
         shell = bool(SHELLS & set(words[:2]))
     else:
         shell = str(path).endswith(('.sh', '.bash'))
-    return changes(text, cwd) if given or shell else None
+    return _read(_ScriptWalk(os.path.abspath(cwd) if cwd else None, path, args), text) if given or shell else None
+
+
+def text_of(path):
+    """The text of a program, or None when it cannot be read, is too long or is not text."""
+    try:
+        with open(path, 'rb') as fh:
+            data = fh.read(MAX_TEXT + 1)
+    except (OSError, ValueError, TypeError):
+        return None
+    return None if len(data) > MAX_TEXT or b'\0' in data else data.decode('utf-8', 'replace')
