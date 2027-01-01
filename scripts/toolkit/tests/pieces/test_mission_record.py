@@ -180,16 +180,22 @@ class CarrierTest(RecordBase):
         # the workplace is the mission's, whoever carries it
         self.assertEqual((made['worktree'], made['branch']), ('/w', 'feature/x'))
 
-    def test_a_launch_is_pending_until_it_is_promoted_or_a_minute_passes(self):
+    def test_a_launch_is_pending_until_it_is_promoted_or_a_minute_passes_without_metadata(self):
         made = self.open()
         made = self.launch(made, 'toolu_1', host='local_root', now=1000.0)
         self.assertEqual(missions.pending_of(made)['id'], 'toolu_1')
         self.assertIsNone(missions.carrier_of(made))
         self.assertEqual(missions.for_launch(KEY, 'toolu_1')['id'], made['id'])    # its first call comes before promotion
         self.assertFalse(missions.pending_expired(made, now=1059.0))
-        self.assertIn('toolu_1', self.refused(3, self.launch, made, 'toolu_2', now=1059.0))
+        self.assertIn('toolu_1', self.refused(3, self.launch, made, 'toolu_2', started=False, now=1059.0))
         self.assertTrue(missions.pending_expired(made, now=1061.0))
-        made = self.launch(made, 'toolu_2', now=1061.0)
+        # age alone frees nothing: a subagent that only reads has made no call, and may well be working
+        before = self.bytes_of(made)
+        for started in (True, None):
+            with self.subTest(started=started):
+                self.refused(3, self.launch, made, 'toolu_2', started=started, now=1061.0)
+        self.assertEqual(self.bytes_of(made), before)
+        made = self.launch(made, 'toolu_2', started=False, now=1061.0)
         self.assertIsNone(missions.for_launch(KEY, 'toolu_1'))
         made = self.carry(made, 'subagent', 'toolu_2')
         self.assertEqual((made['pending'], made['carrier']['id']), (None, 'toolu_2'))
@@ -197,7 +203,7 @@ class CarrierTest(RecordBase):
     def test_a_launch_over_a_carrier_needs_proof_that_it_is_gone(self):
         made = self.carry(self.open(), 'session', 'local_b')
         before = self.bytes_of(made)
-        self.assertIn('already', self.refused(3, self.launch, made, 'toolu_1', alive=True))
+        self.assertIn('alive', self.refused(3, self.launch, made, 'toolu_1', alive=True))
         self.assertIn('cannot be told', self.refused(3, self.launch, made, 'toolu_1', alive=None))
         self.refused(3, self.launch, made, 'toolu_1')     # saying nothing is not saying that it is gone
         self.assertEqual(self.bytes_of(made), before)
@@ -208,7 +214,7 @@ class CarrierTest(RecordBase):
     def test_a_clock_that_goes_back_does_not_keep_a_launch_pending_for_ever(self):
         made = self.launch(self.open(), 'toolu_1', now=100000.0)
         self.assertTrue(missions.pending_expired(made, now=50000.0))
-        self.assertEqual(self.launch(made, 'toolu_2', now=50000.0)['pending']['id'], 'toolu_2')
+        self.assertEqual(self.launch(made, 'toolu_2', started=False, now=50000.0)['pending']['id'], 'toolu_2')
 
     def test_a_mission_that_is_not_open_takes_no_carrier(self):
         made = self.open()
