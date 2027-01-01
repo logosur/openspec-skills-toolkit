@@ -209,6 +209,8 @@ version that was explained, `choose` says so, with what it says now, and runs no
   (`reanimar-supervisoras`) asks `notice sessions --finished`, archives those that are not running and says it with `notice sessions --archived ID`, as the
   session does before archiving itself. Only the app can archive, and the service never writes in the files of the app: it
   reads there which sessions of `session_dir` are archived, and so finds the drafts that were sent. `notice doctor` names the ones left.
+  The app keeps thousands of records, with a copy for each account: only the newest copy of each is looked at, only those of
+  `session_dir` are read whole, and a press reads them only when it may open again a session it had already prepared.
 - `session_dir` defaults to a folder of its own in the state directory, outside any repository: project supervision does not
   count it. An account change and the revival task leave alone what runs in that folder. No transcript is deleted.
 - The app asks once whether `session_dir` is trusted (seen in 1.1). Only the developer answers that; installation tells them.
@@ -292,7 +294,7 @@ of the watchdog never visits those, so it could not resolve them. `alert_due` al
 
 What a switch left stopped is told by the watchdog and by the audit. Only one of them looks at a time, from reading the event to
 keeping what he was told (`telling`): the audit waits, and the watchdog leaves it for its next tick, unless the
-other look has been on for 15 minutes. The record of the last resort, which a claim also writes, is read and changed under the
+other look has been on for 15 minutes; an audit that took longer than that tells nothing. The record of the last resort, which a claim also writes, is read and changed under the
 lock of the event.
 
 Whoever records "notified" does it from the exit code: `routines notify` returns the one of the client instead of always 0.
@@ -319,7 +321,8 @@ Two senders at the same instant (lock); a damaged matter file (set aside, the re
 moment that is now in the future counts as long past, and a life that cannot be measured is over); full disk (the client falls to direct delivery, and a service that
 cannot write one single byte leaves its notice on screen when it ends, so each start adds one until there is room); a session without a project that is
 too long to be reopened, only with `fresh_context_tokens` on (off by default): the yes to all of them is refused and says why; more than 200 open matters (the
-oldest informative ones go first, a decision is never dropped); a press just as the matter is resolved; the desktop session
+oldest informative ones go first, a decision is never dropped); the last resort speaking, or another switch recorded, in the
+instant between an audit reading the record and telling (told twice, or of the switch before, until the next look); a press just as the matter is resolved; the desktop session
 closed and opened again; two services started by mistake (the second one exits 78); markup characters in the text (escaped).
 The notice carries no `desktop-entry` hint: with one, GNOME destroys it when the service stops.
 

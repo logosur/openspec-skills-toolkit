@@ -90,6 +90,9 @@ Independent reviewer, read-only, who did not write the change; the author confir
 | G-71 | low | The reason of one that "has just written" was still said hours later | `supervisors_stopped` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
 | G-72 | medium | A claim, or the last resort, while the watchdog looked was written over with its older copy: a stop told hours late, or twice | `audit_notify`, `mark_told` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
 | G-73 | low | A frozen audit kept the watchdog quiet | `telling` | HYDRATED | D12, 15 minutes; `test_notice_senders.SwitchNotice` |
+| G-74 | low | An audit that froze took a true notice away, or posted an old one, when it went on | `audit_and_tell` | HYDRATED | D12: after 15 minutes it tells nothing; `test_notice_senders.SwitchNotice` |
+| G-75 | high | On the real machine a press took 37 seconds: every record of the app, 4 GB, was read before writing | `Explanations._ready`, `_of_the_app` | HYDRATED | D8; `test_notice_explain.Session` |
+| G-76 | low | The last resort speaking, or another switch recorded, in the instant between an audit reading the record and telling: told twice, or told of the switch before | `audit_notify` | HYDRATED | «Edge cases», a known limit of well under a second; the next look puts it right |
 
 ## Confirmation
 
@@ -102,14 +105,14 @@ correction and a test; those tests stay in the suite. In a second reading, the s
 G-45, G-46 and G-48 to G-51 and G-53; G-47 came from the self-test of the supervision, and G-52 from reading the code of G-46.
 A third reading, only of those corrections, found G-54 to G-58. A fourth one, of the union with the wakes of an account switch,
 found G-59 to G-62, and the reading of those corrections G-63 to G-65. The cloud suite found G-66, and three more readings G-67
-to G-73.
+to G-74 and G-76. G-75 came from the trial on the real desktop.
 
 ## Pending count
 
 | Count | N |
 |---|---|
 | Pending (FACT / PENDING) | 0 |
-| HYDRATED | 73 |
+| HYDRATED | 76 |
 | Non-blocking | 0 |
 
 Gaps pending (mejora + apply): 0

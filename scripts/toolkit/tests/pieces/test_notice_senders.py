@@ -567,6 +567,19 @@ class SwitchNotice(hard.World):
             self.assertIsNone(self.tick(0.6))
             self.assertIn('local_sup0', self.tick(0.8)['text'])
 
+    def test_an_audit_that_froze_tells_and_withdraws_nothing_when_it_goes_on(self):
+        self.start(supervisors=1)
+        for late, told in ((60, {}), (self.mod.TELLING_MAX + 60, {'account:differences'})):
+            self.clock(hard.NOW + 3600)
+            self.mod.notify('Differences', 'Told by the watchdog meanwhile', self.mod.DIFFERENCES, until_resolved=True, needs='hand:x')
+
+            def run_audit(event):
+                self.clock(hard.NOW + 3600 + late)
+                return [], None
+            with mock.patch.object(self.mod, 'run_audit', run_audit), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.mod.cmd_audit(argparse.Namespace(json=True, notify=True, event=None)), 0)
+            self.assertEqual(set(self.open()), set(told))
+
     def test_an_audit_of_the_switch_before_says_nothing(self):
         self.start(supervisors=1)
         self.clock(hard.NOW + 3600)

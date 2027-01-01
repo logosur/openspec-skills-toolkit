@@ -4490,7 +4490,7 @@ def cmd_audit(args):
 
 
 def audit_and_tell(args):
-    event = load(EVENT, None)
+    began, event = now(), load(EVENT, None)
     if getattr(args, "event", None) and (event or {}).get("id") != args.event:
         return 0   # a late timer of an earlier switch
     if not event or not event.get("to") or not event.get("from"):
@@ -4524,8 +4524,8 @@ def audit_and_tell(args):
             print(f"  {words[c['status']]:13} {c['title']}")
             for detail in c["details"]:
                 print(f"                - {detail}")
-    if not same:      # another switch came meanwhile: nothing is told about the one before
-        return code
+    if not same or now() - began > TELLING_MAX:
+        return code   # another switch came meanwhile, or this froze and the watchdog already tells: what it saw is old
     audit_notify(event, checks if getattr(args, "notify", False) else [c for c in checks if c["status"] == "ok"])
     if not code:
         notices_over(DIFFERENCES)      # also one that nobody kept a record of: who told him died before writing it

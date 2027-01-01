@@ -4,6 +4,7 @@ import os
 import re
 import unittest
 import urllib.parse
+from unittest import mock
 
 from scripts.toolkit.tests.pieces.notice_fakes import CenterCase
 from notices import explain
@@ -132,6 +133,34 @@ class Session(Base):
         self.explain.archived(self.explain.recorded()[-1]['id'])
         self.explain.open(items)
         self.assertEqual(self.prepared(), 3)
+
+    def app_record(self, account, name, at, **fields):
+        folder = os.path.join(self.root, 'app', account)
+        os.makedirs(folder, exist_ok=True)
+        path = os.path.join(folder, f'local_{name}.json')
+        with open(path, 'w') as fh:
+            json.dump({'sessionId': f'local_{name}', 'cliSessionId': name, 'cwd': self.cfg['session_dir'], 'createdAt': at * 1000, **fields}, fh)
+        os.utime(path, (at, at))
+        return path
+
+    def test_a_first_press_reads_no_record_of_the_app(self):
+        self.cfg['app_sessions'] = os.path.join(self.root, 'app', '*', 'local_*.json')
+        with mock.patch.object(Explanations, '_of_the_app', side_effect=AssertionError('read')):
+            self.assertTrue(self.explain.open(self.matters('a')))
+
+    def test_of_the_records_of_the_app_only_the_newest_copy_of_its_own_sessions_is_read(self):
+        self.cfg['app_sessions'] = os.path.join(self.root, 'app', '*', 'local_*.json')
+        self.app_record('one', 'mine', self.now - 60, isArchived=True)
+        self.app_record('two', 'mine', self.now - 90)
+        self.app_record('one', 'kept', self.now - 90, isArchived=True)
+        self.app_record('two', 'kept', self.now - 60, filler='x' * 9000)
+        broken = self.app_record('one', 'other', self.now, cwd='/elsewhere')
+        with open(broken, 'a') as fh:
+            fh.write('not JSON')        # never parsed: its folder is another
+        loads, seen = json.loads, []
+        with mock.patch.object(explain.json, 'loads', lambda raw: seen.append(raw) or loads(raw)):
+            self.assertEqual([r['app'] for r in self.explain.listing()], ['local_kept'])
+        self.assertEqual(len(seen), 2)
 
     def test_when_it_cannot_be_prepared_or_opened_there_is_a_draft(self):
         for number, codes in enumerate(({'prepare': 1, 'open': 0}, {'prepare': 0, 'open': 1}), 1):

@@ -21,6 +21,7 @@ from notices.store import clean, is_open
 FILE = 'sessions.json'
 OPEN_S = 20
 DRAFT_MAX = 4000
+HEAD = 4096     # the app writes the folder of a session at the start of its record
 MARK = 'notice-data'
 KEEP = 50
 NOTICE = '~/.claude/scripts/notice'
@@ -120,11 +121,9 @@ class Explanations:
 
     def _ready(self, items):
         """A session already prepared for the same matters in the same state, if it has not finished."""
-        done = {s['id'] for s in self.finished()}
-        for s in reversed(self.recorded()):
-            if s['matters'] == signature(items) and not s.get('archived_at') and s['id'] not in done:
-                return s['id']
-        return None
+        same = [s['id'] for s in reversed(self.recorded()) if s['matters'] == signature(items) and not s.get('archived_at')]
+        done = {s['id'] for s in self.finished()} if same else ()
+        return next((ident for ident in same if ident not in done), None)
 
     def _claude(self):
         path = os.pathsep.join([os.environ.get('PATH', ''), os.path.expanduser('~/.local/bin'), '/usr/local/bin', '/usr/bin'])
@@ -173,12 +172,25 @@ class Explanations:
         return [s for s in self.store.read(FILE, {}).get('sessions', []) if isinstance(s, dict) and s.get('id')]
 
     def _of_the_app(self) -> list[dict]:
-        """The records that the app keeps of the sessions of this folder, drafts sent by the developer included."""
-        found = []
+        """The records that the app keeps of the sessions of this folder, drafts sent by the developer included. There are
+        thousands, of hundreds of kB, with a copy for each account: only the newest copy counts, and only one of this folder is
+        read whole."""
+        newest, found = {}, []
         for path in glob.glob(os.path.expanduser(self.cfg['app_sessions'])):
             try:
-                with open(path, encoding='utf-8') as fh:
-                    record = json.load(fh)
+                at = os.stat(path).st_mtime
+            except OSError:
+                continue
+            if at > newest.get(os.path.basename(path), (-1, ''))[0]:
+                newest[os.path.basename(path)] = at, path
+        folder = json.dumps(self.cfg['session_dir'], ensure_ascii=False).encode()
+        for _, path in newest.values():
+            try:
+                with open(path, 'rb') as fh:
+                    head = fh.read(HEAD)
+                    if b'"cwd"' in head and folder not in head:
+                        continue
+                    record = json.loads(head + fh.read())
             except (OSError, ValueError):
                 continue
             if isinstance(record, dict) and record.get('cwd') == self.cfg['session_dir'] and isinstance(record.get('sessionId'), str):
