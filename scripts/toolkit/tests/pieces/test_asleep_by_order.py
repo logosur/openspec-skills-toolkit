@@ -178,6 +178,37 @@ class ReviveTests(look.ReviveWorld):
         self.assertNotIn('sup-2', told)
         self.assertNotIn('sup-3', told)
 
+    def test_no_reload_notice_is_planned_for_a_subproject_left_asleep(self):
+        """After a change of the skill: not named, not asked about, not counted and not even written down as planned."""
+        awake, _ = self.supervisor(1)
+        quiet, cwd = self.supervisor(2)
+        for path in self.locks():
+            with open(path) as fh:
+                lock = json.load(fh)
+            if lock['session_id'] == quiet:
+                with open(path, 'w') as fh:
+                    json.dump(dict(lock, subproject='puzzles'), fh)
+        skill = os.path.join(self.mkdir('skill'), 'SKILL.md')
+        with open(skill, 'w') as fh:
+            fh.write('changed')
+        os.utime(skill, (1, 1))
+        env = {'SUPERVISOR_SKILL_FILE': skill}
+
+        def named(*args):
+            out = self.run_cli('revive', '--skill-after', '0', '--json', *args, env=env)
+            self.assertEqual(0, out.returncode, out.stderr)
+            return {t['session_id'] for t in json.loads(out.stdout)['targets'] if t['reason'] == 'skill'}, out.stdout
+        self.assertEqual({awake, quiet}, named('--look')[0], 'the control: the change reaches both')
+        declare(cwd, ['puzzles'])
+        found, text = named()
+        self.assertEqual({awake}, found)
+        self.assertNotIn(quiet, text)
+        self.assertNotIn(quiet, json.dumps(self.fake.calls()))
+        for base, _, names in os.walk(os.path.join(self.home, '.claude', 'supervisor')):
+            if 'revive.log' in names:
+                with open(os.path.join(base, 'revive.log')) as fh:
+                    self.assertNotIn(quiet, fh.read())
+
     def locks(self):
         folder = os.path.join(self.home, '.claude', 'supervisor', 'locks')
         return [os.path.join(folder, name) for name in os.listdir(folder) if name.endswith('.json')]

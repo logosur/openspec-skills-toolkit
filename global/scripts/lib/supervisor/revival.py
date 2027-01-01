@@ -337,7 +337,7 @@ def skill_supervisors(after_s=None, now=None):
     for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
         key = os.path.basename(path)[:-5]
         owner = store.read(key)
-        if not owner or not owner.get('session_id'):
+        if not owner or not owner.get('session_id') or asleep.lock(owner):
             continue
         paused = bool(providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout')))
         changed = lint.skill_newer(owner, include_scripts=lint.broad_reload(owner.get('checkout')))
