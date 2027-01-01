@@ -280,6 +280,12 @@ esac
         self.assertEqual(self.judge(f'bash {path} exec true; bash {path} out')[:2], (DENY, 'push'))
         self.assertEqual(self.judge(f'bash {path} < /dev/null')[0], COUNT)
 
+    def test_a_command_that_looks_at_a_deploy(self):
+        for command in ('npm run deploy:smoke', 'make deploy-check', 'yarn release:status'):
+            self.assertEqual(self.judge(command)[:2], (COUNT, 'deploy'), command)
+        for command in ('npm run deploy:preview', 'make deploy-check deploy', 'npm run deploy:test'):
+            self.assertEqual(self.judge(command)[:2], (DENY, 'deploy'), command)
+
     def test_its_arguments(self):
         for text, args, denied in (
                 ('git push origin "$1"', 'main', True), ('git push origin "$1"', 'x', False), ('git push origin "${1:-main}"', '', True),
@@ -470,6 +476,18 @@ class WhoTest(GateBase):
             self.assertIn(self.tree, self.gate(command, agent_id='a1', cwd=cwd), command)
         missions.update(self.key, self.rec['id'], lambda one: one.update(worktree=None))
         self.assertIn('--worktree', self.gate(f'{run} -- make merge', agent_id='a1', cwd=self.tree))
+
+    def test_a_script_that_integrates_is_read_too(self):
+        self.declare()
+        join = os.path.join(self.tmp, 'join.sh')
+        self.write(join, '#!/bin/bash\n[ "$1" = go ] && supervisor-lock integrate -- make merge\n')
+        outer = os.path.join(self.tmp, 'outer.sh')
+        self.write(outer, f'#!/bin/bash\nbash {join} go\n')
+        os.chmod(join, 0o755)
+        for command in (f'bash {join} go', f'{join} go', f'bash {outer}'):
+            self.assertIn(self.tree, self.gate(command, agent_id='a1', cwd=self.repo), command)
+            self.assertEqual(self.gate(command, agent_id='a1', cwd=self.tree), '', command)
+        self.assertEqual(self.gate(f'bash {self.tmp}/none.sh', agent_id='a1', cwd=self.repo), '')
 
     def test_but_not_the_files_of_another_tree(self):
         for top in (self.repo, self.other):

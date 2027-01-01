@@ -99,6 +99,24 @@ class LaunchTest(GateBase):
         self.assertIn('no están', self.refused(self.other, prompt='Order: abre todas las sesiones de other-app'))
         self.assertIn('no están', self.refused(self.other, prompt='Order: other-app'))           # too short to be an order
 
+    def test_he_ordered_it_in_a_dialog(self):
+        asked = '¿Qué hago con el pie de other-app?'
+        answers = lambda question, answer, *labels: {
+            'type': 'user', 'timestamp': '2026-12-31T10:00:00.000Z',
+            'message': {'role': 'user', 'content': [{'type': 'tool_result', 'tool_use_id': 't1', 'content': 'answered'}]},
+            'toolUseResult': {'questions': [{'question': question, 'options': [{'label': one} for one in labels]}],
+                              'answers': {question: answer}}}
+        self.says('hola', more=[answers(asked, 'Abrir una sesión allí', 'Abrir una sesión allí', 'Dejarlo')])
+        self.assertEqual(self.opens(self.other, prompt='Order: Abrir una sesión allí'), '')
+        self.assertIn('no están', self.refused(self.other, prompt='Order: Dejarlo'))            # offered, not chosen
+        self.assertIn('no están', self.refused(self.other, prompt=f'Order: {asked}'))            # the question is not his
+        self.before = []
+        self.says('hola', more=[answers('¿Algo más?', 'arregla también el pie de other-app', 'No')])
+        self.assertEqual(self.opens(self.other, prompt='Order: arregla también el pie'), '')
+        self.before = []
+        self.says('hola', more=[answers('¿Algo más?', 'arregla también el pie', 'No')])
+        self.assertIn('no nombra', self.refused(self.other, prompt='Order: arregla también el pie'))
+
     def test_an_order_older_than_the_last_compaction(self):
         old = {'type': 'user', 'isCompactSummary': True, 'message': {'role': 'user', 'content': 'He said: abre otra en other-app ya'},
                'timestamp': '2026-01-01T00:00:00.000Z', 'origin': {'kind': 'human'}}

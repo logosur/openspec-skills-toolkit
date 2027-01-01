@@ -62,7 +62,8 @@ source of a mission. Reading, messages, supervision commands, its registry, the 
 ### Requirement: H51 A root opens sessions only in its own project
 A root SHALL NOT open a session in a folder or repository of another project (a certain case, class `launch`), and the text
 SHALL name that project and its root. It SHALL pass when the brief has a line `Order: <words>` that the developer typed in that
-same session, at any time, in a message that names the other project.
+same session, at any time, in a message that names the other project, or with which the developer answered a dialog whose
+question or answer names it.
 
 #### Scenario: Another project
 - **GIVEN** the root of project A, and project B with its own root
@@ -81,6 +82,11 @@ same session, at any time, in a message that names the other project.
 - **GIVEN** he typed it five days ago and the conversation was compacted since
 - **WHEN** the brief quotes it
 - **THEN** it passes; words that are only in the summary of the compaction do not
+
+#### Scenario: An answer of his in a dialog
+- **GIVEN** the developer answered a dialog that names B by choosing or writing what to do there
+- **WHEN** the brief quotes that answer
+- **THEN** it passes; the question and the options not chosen are not the words of the developer
 
 #### Scenario: A place that says nothing of its project
 - **WHEN** it opens one in a saved environment, on another machine, or in a folder with no repository and no root

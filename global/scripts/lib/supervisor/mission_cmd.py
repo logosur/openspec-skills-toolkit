@@ -958,11 +958,12 @@ def run(args):
         return exc.code
 
 
-def main(argv=None):
+def main(argv):
     parser = argparse.ArgumentParser(prog='supervisor-lock')
     register(parser.add_subparsers(dest='cmd', required=True))
-    return run(parser.parse_args(['mission', *(sys.argv[1:] if argv is None else argv)]))
+    return run(parser.parse_args(['mission', *argv]))
 
 
-if __name__ == '__main__':
-    sys.exit(main())
+if __name__ == '__main__':      # the gate of the root judges the command, not this module
+    print('Esto se usa con `~/.claude/scripts/supervisor-lock mission …`.', file=sys.stderr)
+    sys.exit(2)

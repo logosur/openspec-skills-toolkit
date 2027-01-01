@@ -48,6 +48,7 @@ TAKES_VALUE = {'-W', '-X', '-r', '--require', '--import', '-I', '-d', '-M', '--l
 SHELLS = ('bash', 'sh', 'zsh', 'dash', 'ash', 'ksh')
 DEPLOYS = re.compile(r'(?:.+-)?deploy(?:\.sh)?')
 TARGETS = re.compile(r'(?:deploy|release|publish|prod-)')
+LOOKS = re.compile(r'(?:deploy|release|publish)[:_-](?:smoke|check|verify|status|dry-?run|logs?|plan|diff)')   # it looks at one
 SUITES = {'pytest', 'py.test', 'phpunit', 'jest', 'vitest', 'playwright', 'maestro', 'paratest', 'pest', 'tox', 'nox', 'ctest',
           'unittest'}
 BROWSERS = {'playwright', 'maestro'}
@@ -302,13 +303,9 @@ class _Call:
         said = self._git(args, run.folder, depth) if name == 'git' else self._named(name, args, path or run.path)
         if said and said.cls == 'suite' and name != 'cloud-tests':
             said = self._suite(name, args, run, said)
-        if said or path is None and '/' not in run.path:
+        whole, shell = (None, None) if said else _file_of(run, path)
+        if not whole:
             return said
-        whole = path or run.path
-        whole = os.path.normpath(os.path.join(run.folder or '/', os.path.expanduser(whole)))
-        if _installed(whole) or path is None and _of_system(whole):
-            return None
-        shell = path is not None and (run.prog in SHELLS or run.prog in ('source', '.'))
         if shell:
             read.add(whole)
         return self._script(whole, run.folder, found, depth, seen, shell, args)
@@ -346,7 +343,9 @@ class _Call:
         if name in ('make', 'gmake', 'just'):
             targets = _targets(args)
             if any(TARGETS.match(one) for one in targets):
-                return Verdict(COUNT if {'-n', '--dry-run', '--just-print'} & set(args) else DENY, 'deploy', 'target')
+                looks = {'-n', '--dry-run', '--just-print'} & set(args) or not any(TARGETS.match(one) and not LOOKS.fullmatch(one)
+                                                                               for one in targets)
+                return Verdict(COUNT if looks else DENY, 'deploy', 'target')
             return Verdict(COUNT, 'suite', name) if any(SUITE_TARGET.match(one) for one in targets) else None
         if name in MANAGERS:
             return _manager(name, args, words)
@@ -577,6 +576,16 @@ def _program(run):
     return os.path.basename(file), args[i + 1:], file, None
 
 
+def _file_of(run, path):
+    """(file, whether a shell reads it) that a command runs, or (None, False). `path`: what an interpreter was given."""
+    if path is None and '/' not in run.path:
+        return None, False
+    whole = os.path.normpath(os.path.join(run.folder or '/', os.path.expanduser(path or run.path)))
+    if _installed(whole) or path is None and _of_system(whole):
+        return None, False
+    return whole, path is not None and (run.prog in SHELLS or run.prog in ('source', '.'))
+
+
 def _manager(name, args, words):
     """A package manager: its publication, its scripts, and what it installs in the machine."""
     first, second = (words + ['', ''])[:2]
@@ -587,7 +596,7 @@ def _manager(name, args, words):
         return Verdict(DENY, 'install', name)
     script = second if first in ('run', 'run-script', 'rum') else first
     if TARGETS.match(script):
-        return Verdict(DENY, 'deploy', 'script')
+        return Verdict(COUNT if LOOKS.fullmatch(script) else DENY, 'deploy', 'script')
     return Verdict(COUNT, 'suite', name) if first and re.match(r'(?:t$|tst$|test|e2e)', script) else None
 
 
@@ -642,7 +651,28 @@ def _gh(args):
 # ------------------------------------------------------------------------------------------------- who may run each command
 
 def _lock_calls(call):
-    return [] if call.found is None else call.found.lock_calls
+    """(arguments, folder or None) of each `supervisor-lock` of a call, and of the shell files it runs."""
+    from . import shell_writes
+    todo, seen = [(call.found, 0)] if call.found is not None else [], set()
+    for found, depth in todo:
+        runs = [(run, *_program(run)) for run in found.runs]
+        folders = [([one or '' for one in args], run.folder) for run, name, args, _path, _inline in runs if name == 'supervisor-lock']
+        for args in found.lock_calls:
+            yield args, next((folder for known, folder in folders if known == args), None if depth else call.cwd)
+        files = [(path, folder, True, None) for path, folder in found.scripts]
+        for run, _name, args, path, inline in runs:
+            whole, shell = (None, False) if inline is not None else _file_of(run, path)
+            if whole:
+                files.append((whole, run.folder, shell, args))
+        for path, folder, given, args in files if depth < MAX_SCRIPT_DEPTH else ():
+            this = (path, folder, None if args is None else tuple(args))
+            if this in seen or len(seen) >= MAX_SCRIPTS or _installed(path):
+                continue
+            seen.add(this)
+            inside = shell_writes.of_script(path, folder, given, found.written.get(path), args)
+            if inside is not None:
+                inside.written = {**found.written, **inside.written}
+                todo.append((inside, depth + 1))
 
 
 def _asked(args):
@@ -665,7 +695,7 @@ def _asked(args):
 def _may(call, caller, key):
     """(Verdict, text) when the caller may not run a command of `supervisor-lock`, whatever the mode is; else None."""
     mine, agent = caller['id'] if isinstance(caller, dict) else None, call.event.get('agent_id')
-    for args in _lock_calls(call):
+    for args, _folder in _lock_calls(call):
         words = [one for one in args if one and not one.startswith('-')]
         verb = words[0] if words else ''
         if verb == 'mission' and caller != carriers.UNKNOWN and not {'-h', '--help'} & set(args):
@@ -687,14 +717,12 @@ def _integrates_elsewhere(call, mission, key):
     from . import missions
     if not call.event.get('agent_id') and call.session.owns(*call.session.ids):
         return None                         # the supervisor of a scope integrates it from its worktrees
-    for args in _lock_calls(call):
+    for args, folder in _lock_calls(call):
         if args[:1] != ['integrate']:
             continue
         own = args[:args.index('--')] if '--' in args else args
         given = next((own[i + 1] for i, one in enumerate(own[:-1]) if one == '--dir'), None) \
             or next((one[len('--dir='):] for one in own if one.startswith('--dir=')), '')
-        folder = next((run.folder for run in call.found.runs if run.prog == 'supervisor-lock'
-                       and [one or '' for one in run.args] == args), call.cwd)
         if folder is None and not os.path.isabs(given) or '' in own:
             continue                        # not known: the command looks at it
         folder = os.path.realpath(os.path.join(folder or '/', os.path.expanduser(given)))
@@ -803,7 +831,7 @@ def _judge(call, caller, key):
         return [], None
     found = call.verdicts()
     if caller == carriers.UNKNOWN:
-        mission = [args for args in _lock_calls(call) if args[:1] == ['mission']]
+        mission = [args for args, _folder in _lock_calls(call) if args[:1] == ['mission']]
         return [Verdict(COUNT, carriers.UNKNOWN, found[0].cls if found else 'mission')] if found or mission else [], None
     return found, None
 
