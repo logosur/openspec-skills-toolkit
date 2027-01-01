@@ -410,7 +410,7 @@ class TestOptionalPieces(Base):
         tree = self.git('rev-parse', 'HEAD^{tree}', cwd=repo)
         full = os.path.join(self.tmp, 'full-heavy-job')
         with open(full, 'w') as handle:     # no room for the first command; the second one runs and fails
-            handle.write('#!/bin/sh\necho "$*" >> "$0.args"\ncase "$*" in *first) exit 75 ;; esac\nexit 7\n')
+            handle.write('#!/bin/sh\necho "$*" >> "$0.args"\ncase "$*" in *first*) exit 75 ;; esac\nexit 7\n')
         os.chmod(full, 0o755)
         m = self.module(HEAVY_JOB_BIN=full)
         with mock.patch('sys.stdout', new_callable=__import__('io').StringIO) as out, self.assertRaises(SystemExit) as end:

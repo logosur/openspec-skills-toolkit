@@ -480,12 +480,12 @@ def _wrapper_step(prog, args):
             return ('hit', ('e2e', 'ddev e2e (suite e2e del proyecto)'))
         if pos and pos[0] == 'exec':
             return ('argv', _skip_opts(args[args.index('exec') + 1:], {'-s', '--service', '-d', '--dir'}))
-        if pos and pos[0] in ('composer', 'php') + STATIC_TOOLS:
+        if _ANALYSES and pos and pos[0] in ('composer', 'php') + STATIC_TOOLS:
             return _static_inside(args[args.index(pos[0]):])
         if _FIND_STACK and pos and pos[0] in ('start', 'restart'):
             return ('hit', (STACK, f'ddev {pos[0]} (arranca los contenedores del proyecto)'))
         return ('light',)
-    if prog == 'symfony' and args[:1] in (['php'], ['composer']):
+    if _ANALYSES and prog == 'symfony' and args[:1] in (['php'], ['composer']):
         step = _static_inside(args)
         return step if step[0] == 'argv' else None
     if prog in ('docker', 'docker-compose', 'podman'):
@@ -505,6 +505,8 @@ def _docker_step(prog, args):
             return ('hit', ('e2e', 'docker run con Playwright (suite e2e)'))
         if _FIND_STACK and '--rm' not in tail:    # a one-shot container (`--rm`) is short-lived: not a stack
             return ('hit', (STACK, f'{prog} run sin --rm (arranca un contenedor que sigue vivo)'))
+        if not _ANALYSES:
+            return ('light',)
         operands = _skip_opts(tail, DOCKER_RUN_VALUE_OPTS)
         image = _base(operands[0]).split(':')[0] if operands else ''
         return _static_inside(([image] if image in STATIC_TOOLS else []) + operands[1:])    # its entrypoint, or the command
@@ -520,15 +522,15 @@ def _docker_step(prog, args):
 
 def _static_inside(argv):
     """What `docker run` or `ddev composer` runs is judged only when it runs a static analysis, and then with all that goes
-    with it; whatever else it does stays light."""
-    global _COLLECT
-    if _FIND_APP or _FIND_STACK:
-        return ('light',)
-    saved, _COLLECT = _COLLECT, None
+    with it; whatever else it does stays light. What a container starts inside it is judged with it, once."""
+    global _INSIDE
+    if _INSIDE:
+        return ('argv', argv)
+    _INSIDE = True
     try:
-        return ('argv', argv) if uses_every_core(argv) else ('light',)
+        return ('argv', argv) if ('heavy', STATIC) in argv_leaves(argv) else ('light',)
     finally:
-        _COLLECT = saved
+        _INSIDE = False
 
 
 def _gradle_tasks(args):
@@ -546,6 +548,8 @@ _FIND_APP = False  # True while `find_app_build` runs: only an app-build verdict
 _FIND_STACK = False  # True while `find_stack_start` runs: only a stack verdict stops the walk, and container starts are seen
 _FIND_TIMED = False  # True while `find_timed_run` runs: only a `timeout` around `heavy-job run|hold` is looked for
 _TIMED = None     # the duration of the `timeout` around the text being walked by `find_timed_run`
+_ANALYSES = False  # True in the second look at a command (`_look_for_analyses`), the only one that knows of static analyses
+_INSIDE = False    # True while that look decides whether a container runs one
 _RESOLVE = 0      # depth of the package.json / Makefile resolutions in progress
 _RECIPE_FORMS = {}     # id of a recipe's list -> (the list, its comparable forms)
 _RECIPES = {}     # directory -> its cloud recipe's local commands (argv lists), cached for one process
@@ -1141,7 +1145,12 @@ def _make_target_build(target, makefile_args):
 
 
 def _check(argv):
-    """Apply the heavy rules to a fully unwrapped argv. Returns (kind, reason) or None."""
+    """Apply the heavy rules to a fully unwrapped argv. Returns (kind, reason) or None. The static analyses come last, and
+    only in the look for them."""
+    return _heavy_rules(argv) or (_check_analysis(argv) if _ANALYSES else None)
+
+
+def _heavy_rules(argv):
     prog = _base(argv[0])
     args = argv[1:]
     joined = ' '.join(argv)
@@ -1192,6 +1201,24 @@ def _check(argv):
 
     if prog in ('make', 'gmake'):
         return _check_make(args)
+    return None
+
+
+def _look_for_analyses(look, *args):
+    """`look(*args)` again, now seeing the static analyses. Whoever decides looks first without them, as if they did not exist,
+    and keeps whatever it finds: beside an analysis nothing can lose its kind, its group or its places."""
+    global _ANALYSES, _COLLECT
+    saved = (_ANALYSES, _COLLECT)
+    _ANALYSES, _COLLECT = True, None
+    try:
+        return look(*args)
+    finally:
+        _ANALYSES, _COLLECT = saved
+
+
+def _check_analysis(argv):
+    """phpstan or psalm, by their name or as a composer script; a make target is told in `_check_make`."""
+    prog, args = _base(argv[0]), argv[1:]
     if prog == 'composer':
         pos = _positionals(args, {'-d', '--working-dir'})
         if pos[:1] == ['exec'] and len(pos) > 1:
@@ -1428,14 +1455,18 @@ def _check_make(args):
             return ('render', f'make {t} (render de vídeo: todos los núcleos durante minutos)')
         if MAKE_HEAVY_RE.match(t):
             return ('gate', f'make {t} (puerta de calidad o suite)')
-    static = [t for t in targets if _static_name(t)]
-    return _static_hit(f'make {static[0]}') if static else None     # last: with a suite beside it, the suite decides
+    static = [t for t in targets if _static_name(t)] if _ANALYSES else []
+    return _static_hit(f'make {static[0]}') if static else None
 
 
-def classify_argv(argv, _depth=0, _outside=False):
-    """Classify ONE simple command given as an argv list. Returns (kind, reason) or None (light).
+def classify_argv(argv):
+    """Classify ONE simple command given as an argv list. Returns (kind, reason) or None (light)."""
+    return _classify_one(argv) or _look_for_analyses(_classify_one, argv)
 
-    With `_outside` a `heavy-job run|hold ...` is not looked into: whatever it wraps already holds a slot."""
+
+def _classify_one(argv, _depth=0, _outside=False):
+    """One look at a simple command. With `_outside` a `heavy-job run|hold ...` is not looked into: whatever it wraps already
+    holds a slot."""
     argv = [str(a) for a in argv]
     if _depth > MAX_DEPTH:
         return None
@@ -1473,8 +1504,8 @@ def classify_argv(argv, _depth=0, _outside=False):
 def _judge(argv, batched, via_shell, depth, outside, stages=None):
     """The verdict on a fully unwrapped argv: the heavy rules, then a test runner run in a loop or by a batcher,
     then a script judged by its content, then the project's own declared heavy commands."""
-    static = hit = _check(argv)
-    if hit and hit[0] != STATIC:
+    hit = _check(argv)
+    if hit:
         return hit
     runner = _test_runner(argv)
     if runner and (batched or _LOOP > 0):
@@ -1487,7 +1518,7 @@ def _judge(argv, batched, via_shell, depth, outside, stages=None):
         hit = _script_check(argv[0], via_shell, depth, outside)
         if hit:
             return hit
-    return _declared_heavy(argv, stages) or static or _static_script(argv)
+    return _declared_heavy(argv, stages) or (_static_script(argv) if _ANALYSES else None)
 
 
 def classify_process(argv, cwd=None):
@@ -1504,10 +1535,18 @@ def classify_process(argv, cwd=None):
 
 def classify_command(command, _depth=0, _outside=False, cwd=None):
     """Classify a shell command line. Returns (kind, reason) for the first heavy simple command, else None. A static analysis
-    gives its kind only when nothing else there is heavy: the suite, the browsers or the model beside it keep their limits.
+    is looked for only when nothing else there is heavy (`_look_for_analyses`).
 
     `cwd` is the directory the line starts in (default: the process cwd); `cd X` inside the line moves it, so
     relative test directories are counted where the command would really run."""
+    found = _classify_line(command, _depth, _outside, cwd)
+    if found or _depth or _ANALYSES or _FIND_APP or _FIND_STACK or _FIND_TIMED:
+        return found
+    return _look_for_analyses(_classify_line, command, _depth, _outside, cwd)
+
+
+def _classify_line(command, _depth, _outside, cwd):
+    """One look at a line. In the look for analyses, a suite that a container runs beside one of them gives its kind first."""
     global _CWD, _LOOP
     if _depth > MAX_DEPTH:
         return None
@@ -1539,7 +1578,7 @@ def classify_command(command, _depth=0, _outside=False, cwd=None):
                     if expanded is not None and not name.endswith('+') and '[' not in name:
                         _VARS[name] = expanded
                 continue
-            result = _timed_run(argv, _depth) if _FIND_TIMED else classify_argv(argv, _depth, _outside)
+            result = _timed_run(argv, _depth) if _FIND_TIMED else _classify_one(argv, _depth, _outside)
             if result and ((not _FIND_APP and not _FIND_STACK) or (_FIND_APP and result[0] == APP_BUILD)
                            or (_FIND_STACK and result[0] == STACK)):
                 if result[0] != STATIC:
@@ -1671,7 +1710,7 @@ def argv_leaves(argv, depth=0):
             tool = _light_tool(prog, argv[1:])
             if tool:
                 return [('tool', tool)]
-            if _static_script(argv):
+            if _ANALYSES and _static_script(argv):
                 return [('heavy', STATIC), ('opaque',)]
             return [('trivial',)] if prog in TRIVIAL_PROGS else [('opaque',)]
         if step[0] == 'argv':
@@ -1695,13 +1734,14 @@ def pool_for(argv, declared_kind=None):
       - a command made only of installs, known light tools and trivial commands -> light;
       - a static analysis that uses every core (`uses_every_core`) the same, unless --kind names a kind that is not light;
       - an opaque command (a script) -> light only when --kind is a light kind, else cpu (the safe default)."""
-    leaves = argv_leaves(argv)
-    for leaf in leaves:
+    leaves, seen = argv_leaves(argv), _look_for_analyses(argv_leaves, argv)
+    for leaf in leaves + seen:
         if leaf[0] == 'heavy' and leaf[1] not in LIGHT_KINDS:
             return CPU_POOL, f'el comando lleva un trabajo de tipo {leaf[1]}'
+    if ('heavy', STATIC) in seen and (declared_kind is None or declared_kind in LIGHT_KINDS):
+        leaves = seen
     known = [leaf for leaf in leaves if leaf[0] in ('heavy', 'tool')]
-    own = ('heavy', STATIC) not in leaves or declared_kind is None or declared_kind in LIGHT_KINDS
-    if known and own and all(leaf[0] != 'opaque' for leaf in leaves):
+    if known and all(leaf[0] != 'opaque' for leaf in leaves):
         names = [leaf[1] if leaf[0] == 'tool' else 'análisis estático' if leaf[1] == STATIC else 'instalar dependencias'
                  for leaf in known]
         return LIGHT_POOL, f'solo {", ".join(dict.fromkeys(names))}: ni compila apps ni corre tests'
@@ -1713,18 +1753,18 @@ def pool_for(argv, declared_kind=None):
 def uses_every_core(argv):
     """Does this command run a static analysis with a worker per core (phpstan, psalm)? In the rest group it is the only one
     the processor rule holds back."""
-    return ('heavy', STATIC) in argv_leaves(argv)
+    return ('heavy', STATIC) in _look_for_analyses(argv_leaves, argv)
 
 
 def light_kind_of(argv):
     """The kind a light-only command gets when no --kind is given: typecheck, lint or install."""
     leaves = argv_leaves(argv)
     tools = [leaf[1] for leaf in leaves if leaf[0] == 'tool']
-    if any(leaf[0] == 'heavy' and leaf[1] != STATIC for leaf in leaves):
+    if any(leaf[0] == 'heavy' for leaf in leaves):
         return 'install'
     if any(t.split()[-1] in TYPECHECK_TOOLS or 'type' in t or t.endswith(' tsc') for t in tools):
         return 'typecheck'
-    return 'lint' if tools or ('heavy', STATIC) in leaves else None
+    return 'lint' if tools or uses_every_core(argv) else None
 
 
 # Worker processes of test runners: (runner, regex over ONE argv element, names that identify a live runner when

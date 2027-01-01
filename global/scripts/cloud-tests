@@ -2619,27 +2619,29 @@ def run_preflight(proj, recipe, name, suite, tree, skip):
         run_preflight_command(proj, name, cmd)
 
 
+def preflight_argv(name, cmd):
+    """The command that asks heavy-job for a check of the recipe. It runs in a subshell and its own 75 comes out as 1, so 75
+    only ever means that heavy-job had no room and the check did not start."""
+    script = f"(\n{cmd}\n)\ncode=$?\n[ $code -ne 75 ] || {{ echo '(it ended with 75)'; code=1; }}\nexit $code"
+    return [HEAVY_JOB_BIN, 'run', '--kind', 'typecheck', '--label', f'cloud-tests preflight {name}',
+            '--max-wait', str(PREFLIGHT_MAX_WAIT_S), '--', 'bash', '-c', script]
+
+
 def run_preflight_command(proj, name, cmd):
-    """One check of the recipe. Without room here it is skipped; one that ran and failed ends the request, also when its own
-    code is the 75 that heavy-job gives for «no room»: the command leaves a file as it starts, and that tells them apart."""
-    with tempfile.TemporaryDirectory(prefix='cloud-tests-preflight-') as folder:
-        started = os.path.join(folder, 'started')
-        argv = [HEAVY_JOB_BIN, 'run', '--kind', 'typecheck', '--label', f'cloud-tests preflight {name}',
-                '--max-wait', str(PREFLIGHT_MAX_WAIT_S), '--', 'bash', '-c', f': > {shlex.quote(started)}\n{cmd}']
-        proc = subprocess.Popen(argv, cwd=proj.top, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
-                                start_new_session=True)
+    """One check of the recipe. Without room here it is skipped; one that ran and failed ends the request."""
+    proc = subprocess.Popen(preflight_argv(name, cmd), cwd=proj.top, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+                            start_new_session=True)
+    try:
+        out = proc.communicate(timeout=PREFLIGHT_TIMEOUT_S)[0]
+        code = proc.returncode
+    except subprocess.TimeoutExpired:
         try:
-            out = proc.communicate(timeout=PREFLIGHT_TIMEOUT_S)[0]
-            code = proc.returncode
-        except subprocess.TimeoutExpired:
-            try:
-                os.killpg(proc.pid, signal.SIGTERM)
-            except OSError:
-                pass
-            out = (proc.communicate()[0] or '') + f'\n(preflight timed out after {PREFLIGHT_TIMEOUT_S // 60} min)'
-            code = 124
-        ran = os.path.exists(started)
-    if code == 75 and not ran:
+            os.killpg(proc.pid, signal.SIGTERM)
+        except OSError:
+            pass
+        out = (proc.communicate()[0] or '') + f'\n(preflight timed out after {PREFLIGHT_TIMEOUT_S // 60} min)'
+        code = 124
+    if code == 75:
         print(f'PREFLIGHT_SKIPPED {name} (no room here in {PREFLIGHT_MAX_WAIT_S // 60} min) command={cmd}')
     elif code != 0:
         print(f'PREFLIGHT_FAILED {name} exit={code} command={cmd}')

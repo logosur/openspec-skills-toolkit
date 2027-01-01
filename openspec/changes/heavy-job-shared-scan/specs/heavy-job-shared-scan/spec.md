@@ -45,16 +45,22 @@ files or nothing to analyse they SHALL stay light. The rest group SHALL have its
 - **THEN** the suite starts, however many analyses went in by their own escape
 
 ### Requirement: R1.5 — What goes with a static analysis decides
-Anything heavier in the same command, also inside a container, SHALL decide its kind, its group and its places.
+A command SHALL be judged first as if static analyses did not exist, and keep that verdict when it is not light. Only a light
+one SHALL be searched for an analysis, together with what runs beside it in the same container.
 
 #### Scenario: A suite beside the analysis
 - **GIVEN** the command `vendor/bin/phpstan analyse && vendor/bin/phpunit`, also inside `docker run --rm`
 - **WHEN** it is launched with `--kind lint` or with no kind
 - **THEN** it takes the compile-and-test group as `tests`
 
+#### Scenario: Something heavier after the container
+- **GIVEN** the command `docker compose run --rm api sh -c "phpstan analyse && phpunit" && npx playwright test`
+- **WHEN** it is classified
+- **THEN** it is `e2e`, as it was without the analysis
+
 ### Requirement: R1.6 — A cloud preflight without room is not a failure
-A check of the recipe that never started for lack of room SHALL be skipped, saying so. One that ran and failed SHALL stop the
-request, whatever its code.
+A check of the recipe that never started for lack of room SHALL be skipped, saying so, and keep its turn for the next request.
+One that ran and failed SHALL stop the request, whatever its code.
 
 #### Scenario: The check itself ends with 75
 - **GIVEN** a preflight command that starts and exits 75
