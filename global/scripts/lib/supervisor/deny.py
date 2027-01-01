@@ -96,11 +96,15 @@ def deny_reason(code, wrong, card=False, lock=None):
                  f'regístrala con {add} y repítela {where}.')
 
 
+REPEAT = ('Si su último mensaje aquí pide que se le pregunte, repítela. Si no es una pregunta para él (retórica, una cita), '
+          'termina igual.')
+
+
 def prose_reason():
     """Why the turn of a session without a supervisor does not end on a question."""
     return (f'Tu mensaje final termina en una pregunta que no consta que le toque al desarrollador ({UNATTENDED_RULE}): dile la '
             f'lectura que tomas y sigue con el trabajo. Si es una duda, {_decide()}. Si solo la puede contestar él, regístrala con '
-            '`~/.claude/scripts/ask-queue add` y dilo. Si no es una pregunta para él (retórica, una cita), termina igual.')
+            f'`~/.claude/scripts/ask-queue add` y dilo. {REPEAT}')
 
 
 def supervised_prose_reason(lock):
@@ -111,8 +115,7 @@ def supervised_prose_reason(lock):
             f'desarrollador no contesta preguntas hasta la tanda final y nadie debe quedarse esperándole, aunque '
             f'esté escribiendo aquí: dile la lectura que tomas y sigue. Si es una duda para decidir, '
             f'decídela con lo documentado o con el panel ({PANEL_SKILL}), o pásala a '
-            f'decisiones_abiertas de tu informe para la supervisora, y sigue con lo que no dependa de ella. Si no '
-            f'es una pregunta para el desarrollador (una pregunta retórica, una cita), termina igual.')
+            f'decisiones_abiertas de tu informe para la supervisora, y sigue con lo que no dependa de ella. {REPEAT}')
 
 
 def deny_parked_tool(kind, lock=None):

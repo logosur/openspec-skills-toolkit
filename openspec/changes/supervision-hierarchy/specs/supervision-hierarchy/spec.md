@@ -632,12 +632,19 @@ root, and its session archived in that round. A session SHALL NOT be archived wi
 unanswered question, a message of the developer without an outcome, something he has not been shown, or while he drives
 it. Where archiving is not authorized in writing, it SHALL be queued once and stop being a finding. A question SHALL hold the
 session where it was shown while its dialog is before him, and without a dialog that can be seen until its clock passes; once
-the dialog or the process is gone it SHALL NOT hold it, and the question goes on by its own clock.
+the dialog or the process is gone it SHALL NOT hold it, and the question goes on by its own clock. A dialog without a result
+after which the session went on working is gone once that clock passed. A session whose conversation cannot be read SHALL be
+left out and named, and SHALL NOT stop what is said of the others.
 
 #### Scenario: The dialog of a question is no longer there
 - **GIVEN** an idle session where a question was shown, its dialog dismissed or its process dead, and no answer
 - **WHEN** the watcher of the root looks
 - **THEN** the session is a candidate to archive, and with the dialog still open it is not, even after the clock of the question
+
+#### Scenario: A dialog that a change of account cut
+- **GIVEN** an idle session whose dialog, of three days ago, never got a result, and that worked after it
+- **WHEN** the watcher of the root looks
+- **THEN** the session is a candidate to archive
 
 #### Scenario: Done and proved
 - **GIVEN** a mission done

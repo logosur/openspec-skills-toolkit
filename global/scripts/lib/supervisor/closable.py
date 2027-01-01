@@ -88,22 +88,26 @@ def queue_items(project):
 
 
 def asked_in(items, r, ids):
-    """The ids of the questions shown to him in that session that still hold it: one that was asked, until its clock passes or its
-    dialog is gone; one that came back, only while its dialog is there. Without it, the question goes on by its own clock."""
+    """The ids of the questions shown to him in that session that still hold it: until its clock passes, unless its dialog is
+    gone; after it, only with its dialog there and nothing done since. Without it, the question goes on by its own clock."""
+    def holds(i):
+        if i.get('status') == 'asked' and not providers.ask_queue_module().clock_passed(i):
+            return on_screen(r, i.get('asked_ts')) is not False
+        since = i.get({'asked': 'asked_ts', 'open': 'asked_lost_ts'}.get(i.get('status')))
+        return bool(since and on_screen(r, since, True))
     return [str(i.get('id')) for i in items or ()
-            if (i.get('asked_to') in ids or not i.get('asked_to') and {i.get('session'), i.get('host_session')} & ids)
-            and (i.get('status') == 'asked' and on_screen(r, i.get('asked_ts')) is not False
-                 or i.get('status') == 'open' and 'asked_lost_ts' in i and on_screen(r, i['asked_lost_ts']))]
+            if (i.get('asked_to') in ids or not i.get('asked_to') and {i.get('session'), i.get('host_session')} & ids) and holds(i)]
 
 
-def on_screen(r, since):
-    """Whether a dialog opened in a session from `since` on is still before him; None when it opened none that can be seen."""
+def on_screen(r, since, idle=False):
+    """Whether a dialog opened in a session from `since` on is still before him; None when it opened none that can be seen. With
+    `idle`, one without a result counts only if the session did nothing after it: a switch of account leaves it like that."""
     from . import recycle
     if not r['live']:
         return False
     path = transcripts.session_files(r.get('cli'), r.get('cwd'))[0] if r.get('cli') else None
     found = recycle.dialogs(path, (util.parse_ts(since) or 0) - 1)
-    return any(found.values()) if found else None
+    return any(found.values()) and not (idle and recycle.went_on(path)) if found else None
 
 
 def driven(r, now):
@@ -115,6 +119,8 @@ def driven(r, now):
         seen = human_turns.human_seen_since(path, now - settings.PRESENCE_MIN * 60)
     except TimeoutError:
         return 'not known: its conversation could not be read in time'
+    except (OSError, ValueError) as err:       # the rest of the project goes on
+        return f'not known: its conversation cannot be read ({type(err).__name__})'
     return f'he typed in it less than {settings.PRESENCE_MIN} min ago' if seen else ''
 
 

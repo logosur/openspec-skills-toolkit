@@ -393,6 +393,19 @@ def dialogs(path, since=0):
     return found
 
 
+def went_on(path):
+    """True when the session said or did something after its last dialog, beyond the message that opened it."""
+    opened, after = None, False
+    for rec in transcripts.conv_records(path) if path else ():
+        if rec.get('type') != 'assistant':
+            continue
+        if any(item.get('type') == 'tool_use' and item.get('name') == 'AskUserQuestion' for item in transcripts.content_items(rec)):
+            opened, after = (rec.get('message') or {}).get('id') or '-', False
+        elif opened and (rec.get('message') or {}).get('id') != opened:
+            after = True
+    return after
+
+
 def open_dialog(path):
     return any(dialogs(path).values())
 

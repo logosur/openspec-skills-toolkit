@@ -191,9 +191,9 @@ right, or whether he wants something else. Without an admitted question there SH
 A question or buttons at the end of a turn SHALL pass the test of I2, and the same item SHALL be shown that way once. An
 offered session SHALL be denied unless he asked for it, and a plan to approve SHALL be denied unless he put that session
 in plan mode. He reads the summary of the closing card too: a question in it SHALL count as one. The end of a turn with a
-question in prose SHALL be held once in every session, also when he is present, unless his own last words there, inside the
-presence window, ask to be asked. In a session without a supervisor it SHALL end too when the question is that of an admitted
-open item.
+question in prose SHALL be held once in every session, also when he is present and whatever his last words there are: no list of
+phrases opens it. The text SHALL say to repeat it if his last message there asks to be asked, and the next end of the turn
+passes. In a session without a supervisor it SHALL end too when the question is that of an admitted open item.
 
 #### Scenario: Buttons at the end of a turn
 - **WHEN** a session without a supervisor ends with buttons to choose what follows
@@ -206,7 +206,8 @@ open item.
 #### Scenario: A question in prose, with a supervisor
 - **GIVEN** a supervised session where the last thing that he wrote, five minutes ago, is «ask me before you go on»
 - **WHEN** its turn ends with «shall I go on with the second part?»
-- **THEN** the turn ends; it is held when he has written something else since, or when another agent wrote those words
+- **THEN** it is held once, the text says to repeat it if that is what he wants, and the repeated question reaches him; after
+  «I do not want to choose, you decide» it is held in the same way
 
 #### Scenario: The same request in the next turn
 - **GIVEN** a turn that ended asking him to sign in to a service, with its `authorization` item
@@ -456,9 +457,9 @@ kind SHALL NOT be admitted, and the refusal SHALL name the four. The exact names
 An answer SHALL be recorded by where he gave it, and never by its words. There are two sources, both read by the machine: the result
 of the dialog that carried the item, and one message he typed, named by its id and stored whole with its hour. The text that an agent
 passes is a note: it is never compared nor stored as his. Without a name, the dialog counts; if there is none, the only message he typed
-in that conversation after the question was shown, when no dialog about it ended, also by being put off or dismissed, and the message is
-words and no command; if he typed several, the command SHALL refuse and list them, and nothing is
-presented to him again. What he said without a dialog is always named. Without a source the record SHALL be refused and change nothing.
+in that conversation after the question was shown, when no dialog about it ended, also by being put off or dismissed, no message of his
+brought the question back, and the message is words and no command; if he typed several, or one brought it back, the command SHALL
+refuse and list them, and nothing is presented to him again. What he said without a dialog is always named. Without a source the record SHALL be refused and change nothing.
 
 What he typed in that conversation after the source SHALL be printed whole, and nothing is recorded until the session names the last of
 those messages with `--read-up-to`; they stay with the answer. An answer that the machine recovers by itself keeps them as not read, with those
@@ -482,6 +483,11 @@ words SHALL count as his answer until another agent, who signs the item after re
 - **GIVEN** an item closed with its default
 - **WHEN** his answer is recorded
 - **THEN** the item is `answered` with it, the former end is kept with its hour, and the next round of the root says so
+
+#### Scenario: The order that brings it back
+- **GIVEN** a question that came back because he typed «print the leaflet today», and then «make the footer smaller»
+- **WHEN** the session records an answer without naming a message
+- **THEN** it is refused with both messages, and nothing is recorded; with the name of one, or from a dialog, it is
 
 #### Scenario: Recorded late
 - **GIVEN** his yes in a dialog an hour ago, and his no typed twenty minutes ago and recorded

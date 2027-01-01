@@ -181,7 +181,7 @@ class WorkSessionTest(SkillsBase):
             hooks = json.load(fh)
         ours = {event: [e.get('matcher') for e in entries for h in e['hooks'] if 'supervised-skills-gate' in h['command']]
                 for event, entries in hooks.items()}
-        self.assertEqual({event for event, found in ours.items() if found}, 
+        self.assertEqual({event for event, found in ours.items() if found},
                          {'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit'})
         matcher, others = ours['PreToolUse']        # `others`: the tools that merge or launch without a command (H2)
         for name in WORK + ('Skill',):

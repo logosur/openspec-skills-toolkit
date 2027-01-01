@@ -1403,18 +1403,19 @@ def his_source(item, args):
     sources = [one for one in (found['dialog'], *named) if one]
     if not sources and is_his(item):
         return None, [], '', None
-    # the only thing he said since he was shown it, without the orders that brought it back: those have to be named
-    if not sources and item.get('asked_to') and not found['ended']:
+    # the only thing he said since he was shown it; when a message of his brought it back, what he typed is always named
+    if not sources and item.get('asked_to') and not found['ended'] and not item.get('returned_for'):
         shown = parse_ts(item.get('asked_ts') or item.get('asked_lost_ts'))
         after = [one for one in typed if shown and one['at'] >= shown.timestamp() and one['session'] in found['here'].get(item['asked_to'], [])
-                 and not one['text'].startswith(('/', '<command-')) and one['id'] not in (item.get('returned_for') or [])]
+                 and not one['text'].startswith(('/', '<command-'))]
         sources = after if len(after) == 1 else []
     sources = [one for one in sources if one['text'] and not (interruptions.is_later(one['text']) or interruptions.is_no_answer(item, one['text']))]
     if sources:
         sources.sort(key=lambda one: one['at'])
         return {**sources[-1], 'later': [one for one in typed if one['at'] > sources[-1]['at']], 'skipped': found['skipped']}, \
             sources[:-1], '', None
-    why = 'nothing in his conversations answers it, so nothing was recorded'
+    why = ('a message of his brought it back, so none counts as its answer by itself and nothing was recorded' if item.get('returned_for')
+           else 'nothing in his conversations answers it, so nothing was recorded')
     if found['skipped']:
         why += f' ({found["skipped"]} damaged lines were skipped)'
     if typed:

@@ -33,9 +33,12 @@ class TurnEndTest(refuted.RefuteBase):
         self.assertEqual(self.ends(f'The page is ready. {text}'), '')
         self.assertTrue(self.ends(f'The page is ready. {text}\n\nShall I go on with the second part?'))
 
-    def test_he_asked_to_be_asked(self):
-        self.path = self.talk(self.typed('antes de seguir, pregúntame qué color prefiero', 1))
-        self.assertEqual(self.ends('Hay dos.\n\n¿Azul o verde?'), '')
+    def test_when_he_asked_to_be_asked_it_is_held_once_and_told_to_repeat_it(self):
+        """No words of his open it: «pregúntame» and «no me preguntes» were told apart wrongly."""
+        for said in ('antes de seguir, pregúntame qué color prefiero', 'no quiero elegir, decide tú'):
+            self.path = self.talk(self.typed(said, 1))
+            self.assertIn('pide que se le pregunte, repítela', self.ends('Hay dos.\n\n¿Azul o verde?'), said)
+        self.assertEqual(self.ends('Hay dos.\n\n¿Azul o verde?', stop_hook_active=True), '')
 
     def test_the_switch_frees_it(self):
         open(os.path.join(self.gate, 'disabled'), 'w').close()

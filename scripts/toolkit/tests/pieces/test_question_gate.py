@@ -271,21 +271,6 @@ class KindsTest(DialogPresenceBase):
             done = self.run_cli('hook', stdin=json.dumps(payload))
             self.assertEqual('la lectura que tomas' in done.stdout, not active, done.stdout)
 
-    def test_a_question_in_prose_of_a_supervised_session_ends_only_on_his_last_words_asking_to_be_asked(self):
-        said = 'Hecho.\n\n¿Sigo con la segunda parte?'
-        self.stored('¿Sigo con la segunda parte?', 'datum')
-        his, other = self.typed(5, 'pregúntame antes de seguir'), self.typed(1, 'mira también el pie')
-        agent = {**self.typed(1, 'pregúntame antes de seguir'), 'origin': {'kind': 'peer'}}
-        for name, records, held in (('his last words', [his], False), ('an agent wrote after him', [his, {**other, 'origin': {'kind': 'peer'}}], False),
-                                    ('nothing asked, an admitted item', [other], True), ('he said something else since', [his, other], True),
-                                    ('another agent asks for it', [self.typed(5, 'sigue'), agent], True),
-                                    ('he left', [self.typed(200, 'pregúntame antes de seguir')], True)):
-            with self.subTest(name):
-                done = self.run_cli('hook', stdin=json.dumps({
-                    'hook_event_name': 'Stop', 'session_id': self.session('supervised'), 'cwd': self.repo_dir, 'stop_hook_active': False,
-                    'last_assistant_message': said, 'transcript_path': self.transcript(records)}))
-                self.assertEqual('la lectura que tomas' in done.stdout, held, done.stdout)
-
     def test_the_questions_session_is_told_to_detach_once_and_still_needs_a_reason(self):
         self.session('questions', spawnedFrom={'sessionId': 'local_sup'})
         good = self.stored('Which phone goes on the page?', 'datum')
