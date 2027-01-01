@@ -153,6 +153,7 @@ empiezo la escalera.
 | `SKILL_CHANGED` | Cambió en disco texto que cargas (la skill `supervisa-sesiones`, sus referencias, una regla global o la configuración `supervision`); con `skill_quiet_min`, sale cuando el texto lleva esos minutos sin otro cambio | Volver a invocarla, releer las referencias que uses, `$L beat --session <id> --skill-seen` y seguir |
 | `WATCHER_REARM` | Solo cambiaron los scripts (`supervisor-lock` y sus librerías) mientras tu vigilante corría; ni la skill ni las reglas cambiaron | Rearmar solo el vigilante en una llamada (`$L wait --owner <id> …`) y terminar el turno; no vuelvas a invocar la skill ni ejecutes `--skill-seen` |
 | Un mensaje «[reanimar supervisora]» que dice que la skill cambió y no la has recargado (reason `skill` de `revive`; también llega a una supervisora de un proyecto en pausa) | Pasaron más de `skill_reload_after_min` (15 min) desde el último cambio de una skill, una regla global o `supervisor-lock` y tu cerrojo no lo ha recargado: tu vigilante no te lo dijo (durante una pausa duerme) o no tienes | Recargar y nada más: invocar la skill, aplicar lo nuevo de `cambios.md` y `$L beat --session <id> --skill-seen`. Se manda una vez por versión de la skill y cerrojo. En una pausa NO es una reanudación: no retomes trabajo, no lances ni escribas a sesiones, no toques rutinas |
+| `BUDGET <id\|root\|watchers> …` | Algo se apartó de su presupuesto | `mission budget <id>` y una salida (`tareas-en-segundo-plano.md`) |
 | `RESUMED` | El proyecto salió de una pausa (si hay pieza de pausa) | Ronda entera |
 | `TIMEOUT` | Pasó el `--timeout` sin eventos | Ronda entera y rearmar |
 
@@ -198,15 +199,10 @@ Nada de esto se le pregunta a él. Cada paso va a **Trabajo en vuelo** con su nu
 
 Revisión a los 15 min. Desde los 30, cada respuesta dice qué ha producido y hasta qué hora. Desde los 120 (240 un servicio)
 sigue solo con una hora firmada, y a las 6 h (28) se corta guardando lo hecho. Ante la primera `TASKREVIEW`, `REVIEWLATE` o
-`TASKOVERDUE` se lee `tareas-en-segundo-plano.md`: qué cuenta, límites, respuestas y cómo se cierra.
+`TASKOVERDUE` se lee `tareas-en-segundo-plano.md`.
 
-**Lo que tarda se justifica o se corta**, sea ayudante, sesión, orden, cola, prueba o compilación. Se contesta con datos del
-disco (producto, en qué se va el tiempo, hora de fin) y, si no se justifica, en ese mismo turno se recorta, se releva o se
-para: criterio en ese mismo fichero.
-
-- La supervisora raíz repasa en cada ronda todo su proyecto, también lo suyo, y apunta una línea por sesión o tarea:
-  minutos, producto, justificado o no, qué hizo y hasta qué hora.
-- Un encargo del desarrollador que se aparta o se retrasa se le dice en ese momento, con el motivo y cuándo se retoma.
+Lo que pasa de su presupuesto, sea cometido, ayudante, cola o prueba, se justifica o se corta: la página está al final de
+ese fichero. Un encargo del desarrollador que se aparta se le dice en ese momento, con el motivo y cuándo se retoma.
 
 ### Plazos por defecto
 

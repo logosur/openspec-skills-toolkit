@@ -18,7 +18,7 @@
   sigue pendiente. `--expect-min <min en total>` da más tiempo a lo que avanza (lo que no se puede medir o un segundo plazo
   de servicio, solo quien supervisa), y nunca más allá de los 120 min, o 240 de un servicio: desde ahí, hora firmada.
   `--exit park` aparca lo que espera en cola, una vez y mientras haya otro trabajo de verdad. Lo cortado se cierra con `--exit replaced --by <id>` o `--exit not-needed --reason …`.
-- **Lo que tarda da cuenta de sí.** Desde su límite, `correcto` lleva además `--produced "<qué ha producido desde la revisión
+- **Desde su límite**, `correcto` lleva además `--produced "<qué ha producido desde la revisión
   anterior>" --time-in "<en qué se le va el tiempo y a quién espera>" --until HH:MM` (30 min como mucho; en una cola que avanza
   vale `--position N`; a un servicio le basta la hora). Esa hora es su límite desde entonces. Es una pregunta, no una
   acusación: lo sano contesta y sigue. Leer o escribir líneas no es producto: lo es un commit, una tarea hecha, un test que
@@ -55,16 +55,16 @@
 
 ## Lo que tarda se justifica o se corta
 
-Vale para ayudantes, sesiones, órdenes, colas y pruebas en la nube, también el test o la compilación que no vence como
-revisión. Se contesta con datos del disco:
+Cada cometido, ayudante y comprobación tiene presupuesto (minutos, tokens, nivel) según tamaño y daño; `$L mission budget <id>`
+lo muestra. Lo audita quien no lo gasta. Pasarlo (`BUDGET …`) se contesta con cuatro datos:
+**si el objetivo lo necesita** (`--needed`), **si ya está hecho en otro sitio** (`--elsewhere`), **si hay una vía más barata**
+(`--cheaper`) y **qué se pierde si se para** (`--if-stopped`). `$L mission budget <id> --decide` cierra con una salida:
 
-- **Producto** desde el repaso anterior: un commit, una tarea marcada, una prueba que ya pasa o el resultado pedido. Un
-  mensaje, un fichero sin guardar o «casi está» no cuentan.
-- **Tiempo:** en qué se va (trabajar, probar o esperar) y a quién espera. **Fin:** la hora, escrita; sin hora no está
-  justificado.
-- **Justificado:** produce, o espera algo que avanza y tiene fin. Sigue, con su hora.
-- **No justificado:** no ha producido nada, repite, espera algo que ya terminó, que nadie va a hacer o que tarda más que
-  el propio trabajo, ha crecido más allá de lo pedido o trabaja sobre una versión ya sustituida. En ese mismo turno se
-  quita la espera, se recorta, se parte, se releva o se para, guardando antes lo hecho.
-- Dos repasos seguidos sin producto: se releva o se para. «Correcto» no se repite sin algo nuevo que lo pruebe.
-- Apartar o retrasar un encargo del desarrollador sin decírselo en ese momento es un fallo.
+- `cut`: se recorta y vuelve a contar con lo que queda (`--drops`, `--minutes`).
+- `replace`: otro lo lleva, sin orden previa.
+- `enough`: el final está probado; lo que queda es una nota (`--noted`).
+- `justified`: una vez, con un dato que exista (`--datum commit:|file:|cloud:|job:`); sin avanzar, o con vía más barata, no vale.
+
+**Basta** cuando se cumple el final: otra revisión o un caso raro son nota. **Nunca se recorta** la copia previa, la prueba de
+lo tocado ni, con daño alto, la suite completa. Lo que llevas lo bajas con `--lower --why`; subirlo es de la raíz (`--raise`).
+**Producto** es un commit, una tarea marcada o una prueba que ya pasa; un mensaje o «casi está» no.

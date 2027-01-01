@@ -13,7 +13,7 @@ import shlex
 import sys
 import time
 
-from . import (asleep, carriers, census, lock as lock_mod, mission_progress, missions, order_rows, projects, providers,
+from . import (asleep, carriers, census, effort, effort_cmd, lock as lock_mod, mission_progress, missions, order_rows, projects, providers,
                settings, signing, util, work_role, work_steps)
 
 FEATURE_FINISH = ('steps', 'tasks', 'integration', 'deployment', 'proofs')
@@ -218,15 +218,25 @@ def _vote(given):
     return {'votes': votes, 'result': max(VOTES, key=votes.count)}
 
 
+def _decided(args):
+    """R9: the process he decided himself counts instead of the vote."""
+    if not args.his_words or not _typed_by_him(args, args.his_words):
+        _fail(missions.EXIT_REFUSED, f'the vote is missing: `--process` counts only with `--his-words`, and '
+              f'«{args.his_words or ""}» is not, letter by letter, in a message he typed here or in the `--session` named. '
+              'Without his words: --votes (the panel-de-decision skill)')
+    return {'votes': [], 'result': args.process, 'by': 'developer', 'words': order_rows.words_of(args.his_words)}
+
+
 def cmd_open(args):
     project, key = _project(args)
     kind = args.kind or (missions.FEATURE if args.slug else missions.SUPPORT)
     kind_of_source, _, ref = args.source.partition(':')
     finish = [one for given in args.finish or () for one in given.split(',')]
-    vote = _vote(args.votes) if kind == missions.FEATURE else None
+    vote = (_decided(args) if args.process else _vote(args.votes)) if kind == missions.FEATURE else None
     if not finish and vote:
         finish = _default_finish(project, vote['result'])
     place, brief = _workplace(args), _brief(args)
+    place['budget'] = effort.new(key, kind, args.size, args.damage, args.check, args.why)
     if vote:
         place['vote'] = vote
     _not_before_he_saw_it(key, {'id': None, 'slug': args.slug})
@@ -251,6 +261,7 @@ def cmd_open(args):
     made = missions.update(key, made['id'], lambda rec: rec['progress'].update(print=seen))
     print(f'OPENED {made["id"]} {kind} owner={owner} finish={",".join(made["finish"]) or "-"}')
     print(f'Line for the brief of whoever carries it: Mission: {made["id"]}')
+    print(effort.line(made['budget']))
     return 0
 
 
@@ -291,6 +302,7 @@ def cmd_show(args):
         left = mission_progress.missing(rec)
         print('missing: ' + ('; '.join(left) if left else 'nothing'))
         print('waiting: ' + ('yes' if mission_progress.waiting(rec) else 'no'))
+        print(effort.line(effort.budget_now(key, rec, effort.load(key), time.time())))     # the one that holds
     return 0
 
 
@@ -739,6 +751,9 @@ def cmd_done(args):
     left = mission_progress.missing(proved)
     if _unproved(dict(proved, remaining=rest), left):
         _fail(missions.EXIT_UNPROVED, '\n'.join([f'NOT DONE {rec["id"]}, not proved on disk:', *(f' - {one}' for one in left)]))
+    row = effort.ended(key, rec)
+    if row:
+        extra['budget'] = row
 
     def change(one):
         one.update(state=missions.DONE, remaining=rest, wait=None, order=dict(NO_ORDER), **extra)
@@ -809,7 +824,11 @@ def cmd_close(args):
         _fail(missions.EXIT_USAGE, 'it is an order of his and it is not done: closing it takes --his-words "<what he wrote>" '
                                    'or --limit ask:<id>. To pause it: `mission park` with --until')
 
+    row = effort.ended(key, rec)
+
     def change(one):
+        if row:
+            one['budget'] = row
         one.update(state=missions.CLOSED, wait=None, order=dict(NO_ORDER))
         _note({'what': 'why closed', 'why': why, 'unproved': left, **(held or {})} if left else
               {'what': 'closed with its finish proved'}, one)
@@ -1043,6 +1062,7 @@ def register(sub):
         one.add_argument('--paths', nargs='+', metavar='PATH', help='the files and folders it will change')
         one.add_argument('--brief', metavar='FILE', help='the brief of its carrier; a copy is kept with the record')
 
+    effort_cmd.register(add)
     p = add('open', cmd_open, mission=False, text='record a piece of work')
     p.add_argument('--goal', required=True, help='what has to be achieved, in one line')
     p.add_argument('--source', required=True, metavar='KIND:REF', help=f'{"|".join(missions.SOURCE_KINDS)}:<reference>')
@@ -1051,9 +1071,17 @@ def register(sub):
     p.add_argument('--kind', choices=missions.KINDS, help='default: feature with --slug, support without')
     p.add_argument('--slug', help='the OpenSpec change')
     p.add_argument('--votes', nargs='+', metavar='VOTE', help='a feature: steps or direct, from three or five agents')
+    p.add_argument('--process', choices=VOTES, help='the process he decided, with --his-words, in place of --votes')
+    p.add_argument('--his-words', help='--process: what he wrote, letter by letter')
+    p.add_argument('--session', help='--process: the session he wrote it in (default: this one)')
     p.add_argument('--only-documents', action='store_true', help='a feature that is only documents')
     p.add_argument('--owner', help='root, or the mission it hangs from (default: that of this session, else root)')
     p.add_argument('--scope', default='main', help='the subproject')
+    p.add_argument('--size', choices=effort.CLASSES, help='the class of its budget (default: by kind)')
+    p.add_argument('--damage', choices=effort.DAMAGE, help='what a failure would do: high for data, security, '
+                   'shared or irreversible things (default: low)')
+    p.add_argument('--check', choices=effort.LEVELS, help='default: touched, full with damage high')
+    p.add_argument('--why', help='the reason of a budget or a level above the default')
     workplace(p)
     p = add('list', cmd_list, mission=False, text='the missions of the repository')
     p.add_argument('--all', action='store_true', help='the closed ones too')

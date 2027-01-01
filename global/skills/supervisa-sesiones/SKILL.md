@@ -17,6 +17,9 @@ te parece mejor, esa es la decisión. Que él esté delante tampoco es un motivo
 Lo que no está autorizado no se hace: se apunta con `ask-queue`, y el resto sigue. Busca antes la autorización escrita:
 integrar y desplegar suelen tenerla en las reglas del proyecto o de la máquina.
 
+El esfuerzo va con el objetivo: la raíz audita los cometidos, cada cometido sus ayudantes y un subagente a la raíz
+(`reference/tareas-en-segundo-plano.md`).
+
 ## Quién manda y quién hace
 
 En cada proyecto hay una supervisora raíz. Responde de todo lo que pasa en él: lo que se pidió, y también lo que nadie
