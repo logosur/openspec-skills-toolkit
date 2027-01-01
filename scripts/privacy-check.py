@@ -40,12 +40,20 @@ from pathlib import Path
 
 import yaml
 
+try:
+    from re import _constants as sre, _parser as sre_parser
+except ImportError:  # Python < 3.11
+    import sre_constants as sre
+    import sre_parse as sre_parser
+
 PATTERNS_FILE = 'scripts/privacy-patterns.yaml'
 ALLOW_FILE = 'scripts/privacy-allow.yaml'
 MAX_BYTES = 2 * 1024 * 1024
 QUOTE_RE = re.compile(r'«([^«»\n]{12,400})»')
 QUOTE_MIN_WORDS = 5
 TEXT_SUFFIXES = {'', '.md', '.mdc', '.txt', '.yaml', '.yml', '.json', '.py', '.sh', '.html', '.toml'}
+# The only non-ASCII characters that re.IGNORECASE matches with an ASCII letter.
+ASCII_FOLDS = (('\u0130', 'i'), ('\u0131', 'i'), ('\u017f', 's'), ('\u212a', 'k'))
 
 
 @dataclass(frozen=True)
@@ -108,7 +116,64 @@ def is_text(data: bytes) -> bool:
 
 
 def normalize(text: str) -> str:
-    return re.sub(r'\s+', ' ', text).strip().lower()
+    return ' '.join(text.split()).lower()  # str.split() cuts on exactly what \s matches
+
+
+def fold(text: str) -> str:
+    """Lower-cased text in which `in` finds every ASCII string that re.IGNORECASE would.
+
+    No character turns into or out of a line break, so its lines pair up with those of `text`.
+    """
+    if not text.isascii():
+        for char, ascii_char in ASCII_FOLDS:
+            text = text.replace(char, ascii_char)
+    return text.lower()
+
+
+def required_literals(nodes) -> set[str] | None:
+    """Lower-case ASCII strings of which every match contains at least one, or None if unknown.
+
+    Only what must be consumed counts: literals, groups, repeats of one or more and
+    alternations whose every branch has one. Anything else is skipped, which can only
+    widen the search.
+    """
+    choices: list[set[str]] = []
+    run = ''
+    for op, arg in [*nodes, (None, None)]:
+        if op is sre.LITERAL and arg < 128:
+            run += chr(arg).lower()
+            continue
+        if run:
+            choices.append({run})
+            run = ''
+        found = None
+        if op is sre.SUBPATTERN:
+            found = required_literals(arg[3])
+        elif op in (sre.MAX_REPEAT, sre.MIN_REPEAT) and arg[0] >= 1:
+            found = required_literals(arg[2])
+        elif op is sre.BRANCH:
+            branches = [required_literals(branch) for branch in arg[1]]
+            if all(branches):
+                found = set().union(*branches)
+        if found:
+            choices.append(found)
+    return max(choices, key=lambda c: min(map(len, c)), default=None)
+
+
+def literals_of(regex: re.Pattern) -> tuple[str, ...] | None:
+    found = required_literals(sre_parser.parse(regex.pattern, regex.flags))
+    return tuple(sorted(found)) if found else None
+
+
+def quote_key(quote: str) -> str | None:
+    """A word that a text must hold to hold the quote: the inner words of a match are whole words."""
+    return max(quote.split(' ')[1:-1], key=len, default=None)
+
+
+def quotes_in(keyed: list[tuple[str, str | None]], flat: str) -> list[str]:
+    """The quotes that occur in a normalized text."""
+    words = set(flat.split(' '))
+    return [q for q, key in keyed if (key is None or key in words) and q in flat]
 
 
 def load_private(denylist: Path | None, override: Path) -> tuple[list[tuple[int, re.Pattern]], list[str]]:
@@ -142,18 +207,20 @@ def load_private(denylist: Path | None, override: Path) -> tuple[list[tuple[int,
     return terms, sorted(quotes)
 
 
-def published_text(root: Path, rev: str) -> str:
-    """Normalized text of every file at REV (the already-published baseline), or '' if REV is unknown."""
+def published_blobs(root: Path, rev: str) -> set[bytes]:
+    """The text files at REV (the already-published baseline); empty if REV is unknown."""
     try:
         names = git(root, 'ls-tree', '-r', '-z', '--name-only', rev).split('\0')
     except subprocess.CalledProcessError:
-        return ''
-    chunks = []
-    for name in filter(None, names):
-        blob = subprocess.run(['git', '-C', str(root), 'show', f'{rev}:{name}'], capture_output=True).stdout
+        return set()
+    found = set()
+    specs = [f'{rev}:{name}' for name in names if name]
+    for spec, blob in zip(specs, read_blobs(root, specs)):
+        if blob is None:
+            blob = subprocess.run(['git', '-C', str(root), 'show', spec], capture_output=True).stdout
         if len(blob) <= MAX_BYTES and is_text(blob):
-            chunks.append(normalize(blob.decode('utf-8', 'replace')))
-    return '\n'.join(chunks)
+            found.add(blob)
+    return found
 
 
 def allowed(entries: list[dict], where: str, rule: str, text: str) -> bool:
@@ -178,6 +245,10 @@ class Checker:
         self.allow_entries = allow_entries
         self.terms = terms
         self.quotes = quotes
+        # In report order: the generic patterns, then the private terms (number, None, term).
+        self.rules = [(literals_of(p.regex), p, None) for p in patterns]
+        self.rules += [(literals_of(term), n, term) for n, term in terms]
+        self.keyed_quotes = [(q, quote_key(q)) for q in quotes]
         self.findings: list[Finding] = []
 
     def check_path(self, where: str, path_text: str) -> None:
@@ -190,9 +261,14 @@ class Checker:
 
     def check_text(self, where: str, text: str, line_offsets: list[int] | None = None) -> None:
         lines = text.splitlines()
-        for i, line in enumerate(lines, 1):
-            lineno = line_offsets[i - 1] if line_offsets else i
-            for p in self.patterns:
+        for i, rules in sorted(self.candidates(text).items()):
+            line = lines[i]
+            lineno = line_offsets[i] if line_offsets else i + 1
+            for _, p, term in rules:
+                if term is not None:  # the private layer is never allowlisted
+                    if term.search(line):
+                        self.findings.append(Finding(where, lineno, 'private', f'matches private denylist entry #{p}'))
+                    continue
                 for m in p.regex.finditer(line):
                     value = m.group(0)
                     if any(a.search(value) for a in p.allow):
@@ -202,19 +278,63 @@ class Checker:
                     if allowed(self.allow_entries, where, p.id, value):
                         continue
                     self.findings.append(Finding(where, lineno, p.id, f'matches {value!r}'))
-            for n, term in self.terms:  # the private layer is never allowlisted
-                if term.search(line):
-                    self.findings.append(Finding(where, lineno, 'private', f'matches private denylist entry #{n}'))
         if self.quotes:
-            flat = normalize(text)
-            for q in self.quotes:
-                if q in flat:
-                    self.findings.append(Finding(where, 0, 'private-quote',
-                                                 f'contains a quote kept in the private override ({len(q.split())} words)'))
+            for q in quotes_in(self.keyed_quotes, normalize(text)):
+                self.findings.append(Finding(where, 0, 'private-quote',
+                                             f'contains a quote kept in the private override ({len(q.split())} words)'))
+
+    def candidates(self, text: str) -> dict[int, list[tuple]]:
+        """Line index -> the rules that can match it, in report order.
+
+        A rule only skips a line that lacks a string every match of it contains; the regex
+        itself always runs on the single line.
+        """
+        folded = fold(text)
+        folded_lines = None
+        holding: dict[str, list[int]] = {}  # literal -> lines that contain it
+        out: dict[int, list[tuple]] = {}
+        for rule in self.rules:
+            literals = rule[0]
+            if literals:
+                present = [literal for literal in literals if literal in folded]
+                if not present:
+                    continue
+            if folded_lines is None:
+                folded_lines = folded.splitlines()
+            if not literals:
+                numbers = range(len(folded_lines))
+            else:
+                for literal in present:
+                    if literal not in holding:
+                        holding[literal] = [i for i, line in enumerate(folded_lines) if literal in line]
+                numbers = holding[present[0]] if len(present) == 1 else set().union(*(holding[x] for x in present))
+            for i in numbers:
+                out.setdefault(i, []).append(rule)
+        return out
 
 
 def git(root: Path, *args: str) -> str:
     return subprocess.run(['git', '-C', str(root), *args], check=True, capture_output=True, text=True).stdout
+
+
+def read_blobs(root: Path, specs: list[str]) -> list[bytes | None]:
+    """The bytes of many blobs from one `git cat-file --batch`; None where only `git show` can answer."""
+    asked = [spec for spec in specs if '\n' not in spec]
+    out = subprocess.run(['git', '-C', str(root), 'cat-file', '--batch'], capture_output=True,
+                         input=b''.join(os.fsencode(spec) + b'\n' for spec in asked)).stdout
+    found, pos = {}, 0
+    for spec in asked:
+        end = out.find(b'\n', pos)
+        if end < 0:
+            break
+        header, pos = out[pos:end], end + 1
+        if header.endswith((b' missing', b' ambiguous')):
+            continue
+        _, kind, size = header.split()
+        if kind == b'blob' and pos + int(size) < len(out):
+            found[spec] = out[pos:pos + int(size)]
+        pos += int(size) + 1
+    return [found.get(spec) for spec in specs]
 
 
 def scan_tree(root: Path, checker: Checker, staged: bool) -> None:
@@ -222,14 +342,17 @@ def scan_tree(root: Path, checker: Checker, staged: bool) -> None:
         names = git(root, 'diff', '--cached', '--name-only', '--diff-filter=ACMR', '-z').split('\0')
     else:
         names = git(root, 'ls-files', '-co', '--exclude-standard', '-z').split('\0')
-    for name in filter(None, names):
+    names = [name for name in names if name]
+    blobs = read_blobs(root, [f':{name}' for name in names]) if staged else [None] * len(names)
+    for name, data in zip(names, blobs):
         checker.check_path(name, name)
         if staged:
-            try:
-                data = subprocess.run(['git', '-C', str(root), 'show', f':{name}'], check=True,
-                                      capture_output=True).stdout
-            except subprocess.CalledProcessError:
-                continue
+            if data is None:
+                try:
+                    data = subprocess.run(['git', '-C', str(root), 'show', f':{name}'], check=True,
+                                          capture_output=True).stdout
+                except subprocess.CalledProcessError:
+                    continue
         else:
             path = root / name
             if path.is_symlink():
@@ -296,8 +419,12 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     terms, quotes = load_private(denylist, override)
     if quotes and args.quotes_baseline:
-        baseline = '\n'.join(published_text(root, rev) for rev in args.quotes_baseline.split(',') if rev)
-        quotes = [q for q in quotes if q not in baseline]
+        blobs = set().union(*(published_blobs(root, rev) for rev in args.quotes_baseline.split(',') if rev))
+        keyed = [(q, quote_key(q)) for q in quotes]
+        published = set()
+        for blob in blobs:
+            published.update(quotes_in(keyed, normalize(blob.decode('utf-8', 'replace'))))
+        quotes = [q for q in quotes if q not in published]
     checker = Checker(load_patterns(root), load_allowlist(root), terms, quotes)
 
     if args.message:
