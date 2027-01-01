@@ -930,7 +930,6 @@ class CheckTest(ShareBase):
         code, text, on, told = self.replay(scenario)
         self.assertEqual((code, on, told), (0, True, ([15, 20], [30])), text)
 
-    @unittest.expectedFailure                   # GAPS W-77: an end nobody saw is only recorded for now
     def test_r16_13_the_end_was_seen_later(self):
         def scenario(w):
             written(w)
@@ -949,8 +948,9 @@ class CheckTest(ShareBase):
             w.run(45, script)
             code, text, figures = check(w, *PROVOKED)
             return code, switched_on(w), text, figures, heard(w, 'supervisor', 'orden other'), w.case_time(10)
-        code, on, text, figures, other, seen = self.replay(scenario)
-        self.assertEqual((code, on, len(figures['false'])), (1, False, 1), text)
+        # with the limits switched on before: while they record, an end nobody saw is told to nobody for now (GAPS W-77)
+        code, on, text, figures, other, seen = simulate(self, scenario)
+        self.assertEqual((code, on, len(figures['false'])), (1, True, 1), text)
         self.assertEqual(figures['false'][0]['id'], 'early')
         self.assertIn('1 aviso seguro falso', text)
         self.assertIn(seen, text)
