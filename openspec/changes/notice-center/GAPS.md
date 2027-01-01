@@ -79,6 +79,9 @@ Independent reviewer, read-only, who did not write the change; the author confir
 | G-60 | medium | A notice came back with what an audit had already found right | `account-switch audit` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
 | G-61 | medium | The notice of a supervisor that no wake reaches went away with the switch, and she was still missing | `supervisors_stopped` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
 | G-62 | low | Without the module each notice repeated the stops already told, and as an ordinary one | `audit_notify` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
+| G-63 | low | A stop that the last resort had told of was told again while its notice was open | `supervisors_notice` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
+| G-64 | low | The notice of the last resort stayed when who took the switch found everybody back | `account-switch`, `claim` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
+| G-65 | low | An audit withdrew a stop that the watchdog told of while it looked | `account-switch audit` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
 
 ## Confirmation
 
@@ -90,14 +93,14 @@ A second reviewer, who had not written it, tried to break the finished code and 
 correction and a test; those tests stay in the suite. In a second reading, the same reviewer closed ten of the twelve and found
 G-45, G-46 and G-48 to G-51 and G-53; G-47 came from the self-test of the supervision, and G-52 from reading the code of G-46.
 A third reading, only of those corrections, found G-54 to G-58. A fourth one, of the union with the wakes of an account switch,
-found G-59 to G-62.
+found G-59 to G-62, and the reading of those corrections G-63 to G-65.
 
 ## Pending count
 
 | Count | N |
 |---|---|
 | Pending (FACT / PENDING) | 0 |
-| HYDRATED | 62 |
+| HYDRATED | 65 |
 | Non-blocking | 0 |
 
 Gaps pending (mejora + apply): 0

@@ -3180,18 +3180,18 @@ def claim(sid, mode=None, force=False, rescue=False):
                  if x.get("kind") != "remote" and x["sessionId"] not in kept}
         event["woken"] = list(known.values())   # not stopped now; the limit may cut them again before the switch ends
         event["sessions"] = left + remote
-        if not [x for x in event["sessions"] if x.get("kind") != "remote"] and not remote_queue(event):
+        nobody = not [x for x in event["sessions"] if x.get("kind") != "remote"] and not remote_queue(event)
+        if nobody:
             # Remote Control still missing keeps it open until its time is over: the caller gets that errand (`rc_errand`)
             event["done"] = rc_overdue(event) or not rc_view(event)["owed"]
-            save(EVENT, event)
-            return None
-        admit_resume(event)
-        event.update(claimed_by=sid, claimed_at=now())
-        event.setdefault("first_claimed_at", event["claimed_at"])   # for the audit: no later claim moves it
-        event.pop("claim_renewed_at", None)
+        else:
+            admit_resume(event)
+            event.update(claimed_by=sid, claimed_at=now())
+            event.setdefault("first_claimed_at", event["claimed_at"])   # for the audit: no later claim moves it
+            event.pop("claim_renewed_at", None)
         save(EVENT, event)
-    incomplete_over()      # a session has it now
-    return event
+    incomplete_over()      # a session has it now, or nobody needs one
+    return None if nobody else event
 
 
 def connectors_step(missing, scheduled=False):
@@ -4437,6 +4437,8 @@ def cmd_audit(args):
         if late and late.get("id") == event.get("id"):
             late["audit"] = stored
             save(EVENT, late)
+            # the watchdog may have told him of one while this looked: the notice follows what is true now
+            event, checks = late, [audit_supervisors(late) if c["check"] == "supervisors" else c for c in checks]
     if args.json:
         print(json.dumps({"event": event.get("id"), "exit": code, "result": result, "checks": checks,
                           "notice": pass_off_words(), "asleep": asleep_words(), "sidebar_plan": plan}, ensure_ascii=False, indent=1))
@@ -4450,8 +4452,6 @@ def cmd_audit(args):
             for detail in c["details"]:
                 print(f"                - {detail}")
     audit_notify(event, checks if getattr(args, "notify", False) else [c for c in checks if c["status"] == "ok"])
-    if not code:
-        notices_over(DIFFERENCES)
     return code
 
 
@@ -4487,7 +4487,7 @@ def audit_notify(event, checks):
     told, due = audit_told(event), []
     before = event.get("audit_said") or {}
     said = dict(before)
-    stopped = {r["sessionId"] for r in supervisors_stopped(event)} if any(c["check"] == "remote_control" for c in checks) else set()
+    stopped = {r["sessionId"] for r in supervisors_stopped(event)}
     grouped, (covered, alone) = notice_client.grouped(), told_by_last_resort(event)
     fresh, gone, news = {}, [], {}
     if not event.get("remote_audit") and any(c["check"] == "remote_control" and c["status"] == "unknown" for c in checks):

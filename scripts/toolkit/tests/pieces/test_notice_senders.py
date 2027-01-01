@@ -436,6 +436,38 @@ class SwitchNotice(hard.World):
         self.last_resort(0.45)
         self.assertEqual(self.told_at(1, 5.9, 6.1, 7, 100), [6.1])
 
+    def test_one_cut_later_than_the_others_is_not_told_twice(self):
+        self.start(supervisors=2)
+        self.say('sup0', hard.NOW + 0.2 * 3600, limit=True)
+        self.last_resort(0.25)
+        self.assertEqual(self.told_at(0.55, 0.6, 0.75, 0.9, 1.5), [], 'the last resort named both')
+        self.assertEqual(self.told_at(6.1, 7), [6.1])
+
+    def test_the_last_resort_ends_when_who_takes_the_switch_finds_everybody_back(self):
+        self.start(supervisors=1)
+        self.last_resort()
+        self.say('sup0', self.now + 30)
+        self.clock(hard.NOW + 0.7 * 3600)
+        self.assertFalse(self.claim('c1'))
+        self.assertTrue(self.event()['done'])
+        self.assertEqual(self.open(), {})
+
+    def test_one_told_while_an_audit_looks_stays_told(self):
+        for notify in (False, True):
+            with self.subTest(notify=notify):
+                self.rows = []
+                self.store.resolve('*')
+                self.start(supervisors=1)
+                self.say('sup0', hard.NOW + 0.7 * 3600, limit=True)
+                self.clock(hard.NOW + 1.3 * 3600)
+
+                def run_audit(event):
+                    self.tick(1.3)      # the watchdog, in the seconds that the audit takes
+                    return [self.mod._check('supervisors', 's', 'ok', rows=[])], None
+                with mock.patch.object(self.mod, 'run_audit', run_audit), contextlib.redirect_stdout(io.StringIO()):
+                    self.mod.cmd_audit(argparse.Namespace(json=True, notify=notify, event=None))
+                self.assertIn('local_sup0', self.open()[self.KEY]['text'])
+
     def all_well_again(self, notify):
         self.start(supervisors=1)
         self.clock(hard.NOW + 0.6 * 3600)
