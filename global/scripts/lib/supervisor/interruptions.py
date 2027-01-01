@@ -32,8 +32,8 @@ KINDS = ('not-done', 'gap', 'as-is-without-publishing', 'provisional')
 PREFERENCE = ('datum', 'asked')     # only a preference takes a provisional value
 # the exact defaults that the rules and the commands in force write, letter by letter
 NAMES = {'not-done': ('No hacerlo', 'Not done'), 'gap': ('Dejar el hueco', 'Leave the gap')}
-SIGNED = ('datum', 'asked')         # no file, figure or vote proves them
-SEALED = ('question', 'default', 'default_kind', 'reason', 'words', 'looked', 'options')     # what a signature covers
+# what a signature covers
+SEALED = ('question', 'default', 'default_kind', 'reason', 'words', 'looked', 'options', 'rule', 'denied', 'cost', 'sources')
 LATER = 'Preguntarme más tarde'     # the option that is no answer
 # which job of a queue goes first: three signs, the last one in a sentence that asks
 QUEUE = re.compile(r'\b(?:colas?|queue\w*|huecos?|slots?)\b')
@@ -84,13 +84,17 @@ def seal(item):
 
 
 def unsigned(item):
-    """True for an item that another agent has to sign before he sees it, and has not: nothing proves its reason, or its text
-    was written again after it was proved. One that blocks an order of his waits one round of the root and no more (I19)."""
-    if (item.get('admitted') or item.get('reason')) not in SIGNED and not item.get('former_texts'):
+    """True for an item that another agent has to sign before he sees it, and has not. One that blocks an order of his waits one
+    round and no more (I19)."""
+    return one_reader(item) and not (item.get('order_proved') and item.get('sign_told'))
+
+
+def one_reader(item):
+    """True when nobody but who added an item read it as it is now. The batch of resumes that a program wrote, by his order, needs
+    no reader."""
+    if item.get('resume') and not item.get('batch'):
         return False
-    if (item.get('signed') or {}).get('seal') == seal(item):
-        return False
-    return not (item.get('order_proved') and item.get('sign_told'))
+    return (item.get('signed') or {}).get('seal') != seal(item)
 
 
 def is_no_answer(item, text):
@@ -343,6 +347,35 @@ def _marked(event):
             and any(RECOMMENDED.search(str(o.get(part) or '')) for part in ('label', 'description'))]
 
 
+def other_options(event, items):
+    """What the options of a dialog have that nobody signed, or lack, '' when they are those of its items: the signed ones, all
+    of them, and besides only the default and «ask me later». A card has none."""
+    def plain(text):
+        return ' '.join(str(text or '').split()).casefold()
+    args = event.get('tool_input') if isinstance(event.get('tool_input'), dict) else {}
+    wrong = []
+    for one in args.get('questions') or [] if event.get('tool_name') == 'AskUserQuestion' else []:
+        given = [o for o in one.get('options') or [] if isinstance(o, dict)] if isinstance(one, dict) else []
+        item = next((i for i in items if same_text(one.get('question'), i.get('question'))), None) if given else None
+        if item is None or item.get('resume'):
+            continue
+        signed, shown, other = {plain(o): o for o in item.get('options') or []}, set(), []
+        for option in given:
+            label, more = plain(option.get('label')), plain(option.get('description'))
+            whole = [label] if more in ('', label) else [f'{label}{mark}{more}' for mark in (': ', ' — ', ' - ', '. ')]
+            found = next((text for text in whole if text in signed), None)
+            if found:
+                shown.add(found)
+            elif plain(item.get('default')) not in whole and not is_later(option.get('label')):
+                other.append(f'{option.get("label")}{": " + str(option["description"]) if more else ""}')
+        lacks = [text for key, text in signed.items() if key not in shown]
+        if other or lacks:
+            wrong.append('; '.join(filter(None, (
+                f'las opciones firmadas de {item["id"]} son {quoted(item.get("options") or [item.get("default")])}',
+                other and f'no está firmado {quoted(other)}', lacks and f'falta {quoted(lacks)}'))))
+    return '; '.join(wrong)
+
+
 def judge(event, queue, now=None):
     """(code, what is wrong in Spanish) of a question that may not be opened, or None. Raises what `queue` raises."""
     ids, questions = named_ids(event), asked_texts(event)
@@ -367,6 +400,8 @@ def judge(event, queue, now=None):
             since = 'de antes de este mes' if proof_to_check(item, now) == 'period' else f'de hace más de {PROOF_H} horas'
             wrong.append(f'la prueba de {one} es {since}: compruébala otra vez y, si sigue valiendo, '
                          f'`~/.claude/scripts/ask-queue recheck {one} --tried …`')
+        elif item.get('put_off'):
+            wrong.append(f'él dejó {one} para más tarde: no se le enseña antes de las {item["put_off"][11:16]}')
         elif card and item.get('card_shown'):
             return 'card-repeated', f'{one} ya se le enseñó así al final de un turno y no la ha contestado; sigue abierta en la cola'
         else:
@@ -378,6 +413,10 @@ def judge(event, queue, now=None):
                                    'el trabajo acabaría antes que su respuesta')
     if unsigned_ids and not wrong:
         return 'unsigned', ', '.join(unsigned_ids)
+    if not wrong and not unsigned_ids:
+        other = other_options(event, items)
+        if other:
+            return 'options', other
     left = uncovered(questions, items)
     if wrong or left:
         if left and items and len(left) == len(questions):

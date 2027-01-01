@@ -163,12 +163,14 @@ def build_context(root, items, session, kind='own'):
                  'sesión que las registró o la sesión de preguntas del proyecto):']
     for item in items:
         lines.append(f'- [{item["id"]}] {item.get("question")} | Por defecto: {item.get("default")} | '
-                     f'Por qué le toca al desarrollador: {item.get("why")} | Bloquea: {item.get("blocks")}')
+                     f'Por qué le toca al desarrollador: {item.get("why")} | Bloquea: {item.get("blocks")}'
+                     + (f' | Opciones: {" / ".join(item["options"])}' if item.get('options') else '')
+                     + (' | Sin un segundo lector' if item.get('sign_told') and not item.get('signed') else ''))
     if kind == 'own':
         lines.append('Primero lanza en segundo plano, o termina, lo que pide en su mensaje: estas preguntas no lo paran. '
                      'La pregunta lleva una línea «Mientras tanto: …» que diga qué sigue en marcha.')
     lines.append(f'{"Después" if kind == "own" else "Antes de seguir con su petición"}, preséntaselas en UN solo AskUserQuestion, cada una con su texto '
-                 f'tal cual, su línea «Mientras tanto: …» y la opción «Preguntarme más tarde» (`{RULE}`). Una que no se entienda sola se '
+                 f'tal cual, su línea «Mientras tanto: …», sus opciones tal cual, su valor por defecto y «Preguntarme más tarde», sin descripciones nuevas (`{RULE}`). Una que no se entienda sola se '
                  'escribe antes de nuevo con `~/.claude/scripts/ask-queue reword <id> --question …`, y la firma otro agente. '
                  + instructions(root, ids, session))
     return '\n'.join(lines)
@@ -395,15 +397,27 @@ def again_context(items, session, queue, lock_module):
 
 
 def sign_context(items, session, queue, lock_module):
-    """What the session that queued items nobody has signed is told, once: without a signature he never sees them."""
+    """What the session that queued items nobody has signed is told, once: without a signature he never sees them. Nothing where
+    a live root signs them: it sees them in its round. What blocks an order of his has waited enough then (I19)."""
     mine = identify(session, lock_module)[0] if items else set()
-    ids, seen = [i['id'] for i in items if item_origin(i) & mine], f'{session}-sign'
+    items, seen = [i for i in items if item_origin(i) & mine and not root_signs(i, queue)], f'{session}-sign'
+    ids = [i['id'] for i in items]
     if not ids or already_told(queue, seen, ids, forever=True):
         return ''
     remember(queue, seen, ids)
+    for item in items:
+        if item.get('order_proved'):
+            queue.modify_item(item['id'], lambda one: not one.update(sign_told=queue.now_iso()))
     return (f'Registraste en la cola {len(ids)} pregunta(s) que nadie ha firmado: {", ".join(ids)}. Sin firma no se le presentan. Lanza un '
             'subagente, que no sea quien las registró, para que lea cada una con `~/.claude/scripts/ask-queue sign <id>` y la firme o '
             'te diga cómo decidirla.')
+
+
+def root_signs(item, queue):
+    try:
+        return bool(queue.supervisor_part('signing').root_of(item.get('project'), queue.item_subproject(item))[0])
+    except BaseException:
+        return False
 
 
 def decide_admitted(items, payload, root, role, lock, queue, lock_module):

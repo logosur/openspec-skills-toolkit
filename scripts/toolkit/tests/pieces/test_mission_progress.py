@@ -77,8 +77,13 @@ class Base(unittest.TestCase):
                 slug='export-invoices', **fields):
         made = missions.open_(KEY, goal='export the invoices', source={'kind': 'order', 'ref': 'r'}, kind=kind,
                               owner='root', finish=list(finish), slug=slug)
-        given = dict({'repo': self.repo, 'worktree': self.tree, 'branch': 'feature/export'}, **fields)
-        return missions.update(KEY, made['id'], lambda rec: rec.update(given))
+        # what `mission open` keeps, and the signature of whoever checked it (`mission sign` has its own tests)
+        signed = {part: {'session': 'cli-check', 'agent': ''} for part in ('proofs', 'deployment')}
+        given = dict({'repo': self.repo, 'worktree': self.tree, 'branch': 'feature/export', 'signed': signed,
+                      'base': progress.main_at_open(self.repo, 'feature/export')}, **fields)
+        made = missions.update(KEY, made['id'], lambda rec: rec.update(given))
+        files = progress.files_at_open(made)
+        return missions.update(KEY, made['id'], lambda rec: rec.update(files=files))
 
     def printed(self, mission):
         """The mission with the print of now recorded, as the watcher keeps it."""
@@ -86,7 +91,8 @@ class Base(unittest.TestCase):
         return missions.update(KEY, mission['id'], lambda rec: rec['progress'].update(print=seen))
 
     def flow(self, top, ticked=True, states=('proved', 'proved'), said='DEPLOYED (pre-production)'):
-        """The folder of the change with the files of its three steps."""
+        """The folder of the change with the files of its three steps, and the code a feature has to have outside it."""
+        self.write(top, 'export.py', 'def export():\n    return 1\n')
         base = os.path.join(top, CHANGE)
         self.write(base, 'proposal.md', '# P\n\ntext\n')
         self.write(base, 'specs/x/spec.md', 'text\n')
@@ -132,7 +138,7 @@ class MissingTest(Base):
         self.assertIn('no commit of its own', progress.missing(made)[0])
         self.write(self.repo, 'other.txt', 'x\n')
         self.commit(self.repo, 'somebody else')
-        self.git(self.tree, 'merge', '-q', '--ff-only', 'main')      # bringing the main branch is not work
+        self.git(self.tree, 'merge', '-q', '--no-ff', '-m', 'sync', 'main')      # bringing the main branch is not work
         self.assertIn('no commit of its own', progress.missing(made)[0])
 
     def test_unsaved_work_in_the_worktree_and_a_branch_that_is_gone(self):
@@ -229,7 +235,7 @@ class MissingTest(Base):
         self.write(self.tree, 'docs/audit.md', 'found: nothing\n')
         self.assertEqual(self.parts(made), ['file:docs/old.md', 'commit'])
         os.utime(path, (100, 100))
-        self.assertIn('file:docs/audit.md', self.parts(made))
+        self.assertNotIn('file:docs/audit.md', self.parts(made))       # never its date
         self.commit(self.tree, 'audit')
         self.write(self.tree, 'docs/old.md', 'rewritten\n')
         self.assertEqual(progress.missing(made), [])
@@ -467,7 +473,7 @@ class ContentTest(Base):
         self.commit(self.repo, 'later')
         self.assertEqual(progress.missing(made), [])
 
-    def test_a_rebase_with_a_conflict_solved_keeps_its_work_integrated(self):
+    def test_a_rebase_with_a_conflict_solved_is_done_with_one_line_for_what_it_left(self):
         made = self.made()
         self.work('mine')
         self.write(self.repo, 'a.py', 'theirs\n')
@@ -479,7 +485,10 @@ class ContentTest(Base):
         self.git(self.tree, 'add', 'a.py')
         subprocess.run(['git', '-C', self.tree, 'rebase', '--continue'], env=env, check=True, capture_output=True, timeout=30)
         self.merge()
-        self.assertEqual(progress.missing(made), [])
+        self.assertIn('--discarded', progress.missing(made)[0])
+        left = progress.left_out(made)                          # the commit as it was before the rebase
+        self.assertEqual([title for _sha, title in left], ['work'])
+        self.assertEqual(progress.missing(dict(made, discarded={'why': 'rebased', 'commits': left})), [])
 
     def test_a_commit_that_changes_no_file_is_not_work(self):
         made = self.made(('integration', 'commit'))

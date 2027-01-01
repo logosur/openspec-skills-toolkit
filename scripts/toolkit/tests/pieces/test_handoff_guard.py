@@ -515,8 +515,11 @@ class DialogTests(Sandbox):
                 return mod.hook_decide(json.dumps({
                     'hook_event_name': 'PreToolUse', 'tool_name': 'AskUserQuestion', 'session_id': 'sess-q-test',
                     'tool_input': {'questions': self.PHOTO, 'metadata': {'source': f'ask-queue:{item_id}'}}}))
-        self.assertEqual(ask(admitted='authorization'), '')
-        for wrong in ({}, {'admitted': 'authorization', 'status': 'answered'}):
+        sys.path.insert(0, str(REPO_ROOT / 'global/scripts/lib'))
+        from supervisor import interruptions
+        signed = {'admitted': 'authorization', 'signed': {'seal': interruptions.seal({**item, 'admitted': 'authorization'})}}
+        self.assertEqual(ask(**signed), '')
+        for wrong in ({}, {'admitted': 'authorization'}, {**signed, 'status': 'answered'}):
             self.assertTrue(self.denied(ask(**wrong)), wrong)
         self.assertTrue(self.denied(ask('q20270101000000-bbbbbb', admitted='authorization')))
 

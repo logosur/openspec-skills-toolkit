@@ -92,8 +92,11 @@ def decision_html(row):
 
 
 def question_html(item):
+    signed = item.get('signed') or {}
+    reader = f'Sí ({signed.get("agent") or signed.get("session")}): {signed["why"]}' if signed.get('why') else 'No, solo quien pregunta'
     return (f'<li><h3>{text(item.get("question"))}</h3>'
-            + pairs((('Mientras tanto', text(item.get('default'))), ('Por qué te toca', text(item.get('why'))))) + '</li>')
+            + pairs((('Mientras tanto', text(item.get('default'))), ('Por qué te toca', text(item.get('why'))),
+                     ('La ha leído otro agente', text(reader)))) + '</li>')
 
 
 def render(project, rows, questions, made):

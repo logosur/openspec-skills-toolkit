@@ -25,6 +25,10 @@ the author of the code does not prove 8.4 nor 8.6.
 | I11 An error never opens a dialog | The real wrapper with an unreadable queue, a module that raises and one that hangs; the switch | 1.3, 1.4 | pending |
 | I13 One open question for each expensive resume | The same target from two sessions; a target asleep; a wake that fails | 1.2, 7.5 | pending |
 | I16 A question whose session is gone is open again | The real command over a queue with items asked in a session replaced, archived, alive and unreadable; a late answer | 1.6, 6.1, 6.3 | pending |
+| I17 and I18 A question with no item, and the text of its item | The real hook with prose, a card and a dialog whose text differs in one word | 1.2, 1.3 | `test_question_refuted_again`, `test_question_wrapper` |
+| I19 Every question is signed by another | The real hook and the real command: who asks, another agent, two at once, a call nobody saw, only read, other options, no root | 1.2, 1.3 | `test_question_signing`, `test_question_refuted_signing` (`SignerTest`, `DialogTest`, `OptionsTest`, `RestDialogTest`) |
+| I20 The default is one of four kinds | The real command with each kind and with one that confirms | 1.2 | `test_question_refuted_again` |
+| I21 His answer is never lost | Conversations with typed words, a dialog, a dismissal and «later», and a text he never said | 1.2, 6.3 | `test_question_recovered`, `test_question_refuted_signing` (`HisAnswerTest`, `LaterTest`, `ApartTest`) |
 | H1 One root per project, and only the root is permanent | `beat --phase guardia` from each role | 7.2 | pending |
 | H2 The root executes nothing | The real hook with each case of D7, root, subagent with a mission and without | 3.2, 3.4 | pending |
 | H37 What is doubtful is counted, not denied | The report over recorded events; no whole command stored | 3.1, 3.2, 7.1 | pending |
@@ -233,6 +237,18 @@ One line each, for the refuter; the assertions not named here are as they were.
 | `test_fallback_pause_sites…` | `evidence.target_state` is declared | it says what a question may offer him; the episode holds the wake itself |
 | `test_legacy_project_status_list_and_sessions_keep_their_output_shapes`, `test_legacy_output_is_exact_without_declarations` | `sessions --json` has five fields more | H3: what each session is in the project |
 | `test_an_unreadable_scoped_queue_says_only_that_and_never_widens_the_scope` (was `…announces_nothing_and…`) | the damage is told | I11 |
+| `test_question_recovered`: `test_what_he_typed_afterwards_is_his_answer` (was `test_an_answer_recorded_by_hand_stays_as_it_was_written`) | a text written by hand is his only if a conversation has it | I21 |
+| `test_interruptions.test_a_signature_falls_when_what_it_covers_changes`, `test_handoff_guard.test_a_dialog_whose_item_is_admitted_passes_at_once` | an `authorization` needs a signature too | I19 |
+| `test_question_refuted`: three cases that open an `authorization`, a rule or a batch written by hand | they sign the item first | I19 |
+| `test_question_refuted_again`: five steps, and the event of its `reword` | the changes agreed with who wrote it; the hook sees the call | I18, I19 |
+| `test_question_signing.test_two_agents_at_once_are_nobody` | both write the same words | I19: a signature is tied to its text |
+| `test_session_recycling_detector`, `add` of `test_supervisor_lock`, self-test | the item is signed | I19 |
+| `test_account_switch_end_to_end`, `test_sonnet_handoff`, `test_asleep_by_order` | his message is proved as his | the approval grants |
+| `test_interruptions` and `test_question_gate`, the set of cases | the item of each case has the options of its dialog | I19 |
+| `test_decisions_page.test_admitted_questions_that_are_not_due_are_there_with_their_default` | says the kind of its default; the page shows who signed | I20, I19 |
+| `test_question_gate.KindsTest.test_presence_decides_only_the_place` | the dialog carries the text of its item | I18 |
+| `test_mission_cmd`: the three items `q-1` | they are signed | I19: a mission waits only behind a question that will be shown |
+| `test_mission_cmd.RejectedTest` | one minute for the whole test | it failed when the minute changed |
 
 ## Not proved by any test
 
@@ -242,3 +258,5 @@ One line each, for the refuter; the assertions not named here are as they were.
 - That a command of the root with an unusual name is a deployment: the built-in list and the one of the project are lists.
 - That an agent obeys the text in a real project: three trials with invented ones, then 8.6 and 8.7.
 - That the app archives the supervisor of another scope, or a session in another permission mode, without a card (0.3).
+- That a signature means that somebody judged: two agents can sign for each other (GAPS Q1). The final batch says who signed.
+- That nobody writes the record of signers by hand: it is a file of the same user (GAPS Q5).

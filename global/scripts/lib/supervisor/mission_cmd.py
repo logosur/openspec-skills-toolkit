@@ -13,8 +13,8 @@ import shlex
 import sys
 import time
 
-from . import (asleep, carriers, census, mission_progress, missions, order_rows, projects, providers, settings, util, work_role,
-               work_steps, lock as lock_mod)
+from . import (asleep, carriers, census, lock as lock_mod, mission_progress, missions, order_rows, projects, providers,
+               settings, signing, util, work_role, work_steps)
 
 FEATURE_FINISH = ('steps', 'tasks', 'integration', 'deployment', 'proofs')
 THIRD_PARTY_PARTS = ('deployment', 'proofs')    # what may still wait on somebody else when the work of the mission is done
@@ -109,7 +109,8 @@ def cmd_reject(args):
             missions.drop_carrier(one)
         one['rejected'] = [*(one.get('rejected') or ()),
                            {'at': util.now_iso(), 'said': at, 'words': order_rows.words_of(args.his_words)}]
-        one.update(state=missions.OPEN, wait=None, order=dict(NO_ORDER), remaining=None, park=None)
+        one.update(state=missions.OPEN, wait=None, order=dict(NO_ORDER), remaining=None, park=None, signed=None,
+                   discarded=None)
         one['progress']['at'] = LONG_AGO
         _note({'what': 'rejected by him', 'words': args.his_words}, one)
     missions.update(key, rec['id'], change)
@@ -238,9 +239,14 @@ def cmd_open(args):
     made = missions.open_(key, goal=args.goal, source={'kind': kind_of_source, 'ref': ref}, finish=finish, kind=kind,
                           owner=owner, slug=args.slug, scope=args.scope)
     place['repo'] = project['checkout']
+    place['base'] = mission_progress.main_at_open(project['checkout'], place.get('branch'))
+    if args.only_documents:
+        place['documents'] = True
     if brief is not None:
         place['brief'] = _store_brief(key, made['id'], brief)
     made = missions.update(key, made['id'], lambda rec: rec.update(place))
+    files = mission_progress.files_at_open(made)
+    made = missions.update(key, made['id'], lambda rec: rec.update(files=files))
     seen = mission_progress.fingerprint(made)
     made = missions.update(key, made['id'], lambda rec: rec['progress'].update(print=seen))
     print(f'OPENED {made["id"]} {kind} owner={owner} finish={",".join(made["finish"]) or "-"}')
@@ -638,6 +644,72 @@ def _rest(project, key, args, rec):
     return rest
 
 
+def _given(project, args, rec):
+    """`--commit`: a commit of the main branch that holds the work of a branch merged and deleted before anybody looked."""
+    repo = rec.get('repo') or project['checkout']
+    sha = (work_steps.git(repo, 'rev-parse', '--verify', '-q', args.commit + '^{commit}') or '').strip()
+    inside = [one for one in work_steps.INTEGRATION
+              if sha and work_steps.git(repo, 'merge-base', '--is-ancestor', sha, one) is not None]
+    before = [one for one in rec.get('base') or ()
+              if sha and work_steps.git(repo, 'merge-base', '--is-ancestor', sha, one) is not None]
+    if not inside or before:
+        _fail(missions.EXIT_UNPROVED, f'--commit: {args.commit} has to be a commit of the main branch that it did not have '
+                                      'when the mission was opened')
+    return sha
+
+
+def _discard(args, rec):
+    """The one line that says why own commits are not in the main branch, with what they are."""
+    why = ' '.join(args.discarded.split())
+    if not why:
+        _fail(missions.EXIT_USAGE, '--discarded: why were they left out?')
+    try:
+        commits = mission_progress.left_out(rec)
+    except mission_progress.Unreadable as exc:
+        _fail(missions.EXIT_UNPROVED, f'what was left out could not be read: {exc}')
+    return {'why': why, 'at': util.now_iso(), 'commits': commits}
+
+
+def _said_discarded(rec):
+    dropped = rec.get('discarded') or {}
+    if not dropped.get('commits'):
+        return ''
+    titles = ', '.join(util.clip(str(title), 50) for _sha, title in dropped['commits'])
+    return f'; left out {len(dropped["commits"])} ({titles}): «{dropped["why"]}»'
+
+
+def cmd_sign(args):
+    """Whoever checked the proofs or the deployment says so; who it is comes from the hook, as for a question (I19)."""
+    _, key = _project(args)
+    rec = _existing(key, args.id)
+    session = os.environ.get('CLAUDE_CODE_SESSION_ID')
+    agent = signing.taken(session, rec['id']) if session else None
+    if agent is None:
+        _fail(missions.EXIT_REFUSED, 'no control saw who runs this: run `supervisor-lock mission sign` in its own command, '
+                                     'from the session or the subagent that checked it')
+    own = set(census.session_aliases(session)) | {session}
+    cli = session if not session.startswith('local_') else None
+    for one in [missions.carrier_of(rec), *(rec.get('past_carriers') or []), missions.pending_of(rec)]:
+        if not one:
+            continue
+        if one.get('kind') == 'session':
+            carries = not agent and one.get('id') in own
+        else:               # a subagent is recorded by the call that launched it
+            found = agent and carriers.launched_by(one.get('id'), cli)
+            carries = bool(agent) and (agent == one.get('id') or bool(found) and found[0] == agent)
+        if carries:
+            _fail(missions.EXIT_REFUSED, 'whoever carries a mission does not sign it: another one checks it')
+
+    def change(one):
+        signed = dict(one.get('signed') or {})
+        signed.update({part: {'session': session, 'agent': agent, 'at': util.now_iso()} for part in args.parts})
+        one['signed'] = signed
+        _note({'what': 'signed', 'parts': args.parts, 'by': agent or session}, one)
+    missions.update(key, rec['id'], change)
+    print(f'SIGNED {rec["id"]} {" ".join(args.parts)}')
+    return 0
+
+
 def _unproved(rec, left):
     """The parts still missing that nobody else can be holding."""
     if not rec.get('remaining'):
@@ -652,16 +724,22 @@ def cmd_done(args):
         rec = missions.update(key, rec['id'], lambda one: one.update(slug=args.slug))
     _not_before_he_saw_it(key, rec, missions.EXIT_UNPROVED)
     rest = _rest(project, key, args, rec) if args.remaining else None
-    left = mission_progress.missing(rec)
-    if _unproved(dict(rec, remaining=rest), left):
+    extra = {}
+    if args.commit:
+        extra['given'] = _given(project, args, rec)
+    if args.discarded is not None:
+        extra['discarded'] = _discard(args, dict(rec, **extra))
+    proved = dict(rec, **extra)
+    left = mission_progress.missing(proved)
+    if _unproved(dict(proved, remaining=rest), left):
         _fail(missions.EXIT_UNPROVED, '\n'.join([f'NOT DONE {rec["id"]}, not proved on disk:', *(f' - {one}' for one in left)]))
 
     def change(one):
-        one.update(state=missions.DONE, remaining=rest, wait=None, order=dict(NO_ORDER))
+        one.update(state=missions.DONE, remaining=rest, wait=None, order=dict(NO_ORDER), **extra)
         if rest:
             _note({'what': 'left to the root', 'who': rest['who'], 'where': rest.get('where')}, one)
     missions.update(key, rec['id'], change)
-    print(f'DONE {rec["id"]}' + (f'; the root keeps «{rest["what"]}» ({rest["who"]}) until {rest["next"]}' if rest else ''))
+    print(f'DONE {rec["id"]}' + _said_discarded(proved) + (f'; the root keeps «{rest["what"]}» ({rest["who"]}) until {rest["next"]}' if rest else ''))
     return 0
 
 
@@ -745,7 +823,8 @@ def cmd_reopen(args):
     def change(one):
         if taken:
             missions.drop_carrier(one)
-        one.update(state=missions.OPEN, wait=None, order=dict(NO_ORDER), remaining=None, park=None)
+        one.update(state=missions.OPEN, wait=None, order=dict(NO_ORDER), remaining=None, park=None, signed=None,
+                   discarded=None)
         one['progress']['at'] = LONG_AGO                # due at once: the next step is an order
         _note({'what': 'reopened', 'why': args.why}, one)
     missions.update(key, rec['id'], change)
@@ -765,6 +844,8 @@ def cmd_park(args):
         if util.parse_ts(until) > time.time() + PARK_MAX_S + 60:
             _fail(missions.EXIT_USAGE, 'the hour at which it is taken up again is at most a day away')
         held = {'by': 'hour', 'until': until}
+    if not held and not _of_his(rec):
+        _fail(missions.EXIT_USAGE, 'a pause has an hour: --until or --minutes, at most a day away')
     if not held and _of_his(rec):
         _fail(missions.EXIT_USAGE, 'it is an order of his: a reason of your own does not set it aside. Give --his-words "<what '
                                    'he wrote>", --limit ask:<id> (a hard limit already in the question queue), or the hour at '
@@ -964,6 +1045,7 @@ def register(sub):
     p.add_argument('--kind', choices=missions.KINDS, help='default: feature with --slug, support without')
     p.add_argument('--slug', help='the OpenSpec change')
     p.add_argument('--votes', nargs='+', metavar='VOTE', help='a feature: steps or direct, from three or five agents')
+    p.add_argument('--only-documents', action='store_true', help='a feature that is only documents')
     p.add_argument('--owner', help='root, or the mission it hangs from (default: that of this session, else root)')
     p.add_argument('--scope', default='main', help='the subproject')
     workplace(p)
@@ -992,6 +1074,8 @@ def register(sub):
     p.add_argument('--slug', help='name the change of a mission opened without one')
     p.add_argument('--remaining', nargs=2, metavar=('WHAT', 'WHO'),
                    help='what is left is not its own. WHO: a third party, ask:<queue item>, or root with --by')
+    p.add_argument('--commit', metavar='SHA', help='the commit of main that holds a branch deleted before any look')
+    p.add_argument('--discarded', metavar='WHY', help='why own commits are not in the main branch, once for all of them')
     p.add_argument('--where', help='needed with a third party: where it was looked up that it depends on them')
     p.add_argument('--by', metavar='ID', help='the open mission that will do what is left to the root')
     p.add_argument('--day', metavar='YYYY-MM-DD', help='when the root looks at it again (default: tomorrow)')
@@ -1003,6 +1087,8 @@ def register(sub):
     p = add('close', cmd_close, text='close it after looking at the disk')
     p.add_argument('--why', help='needed when something of its finish is not proved')
     his(p)
+    p = add('sign', cmd_sign, text='say that you checked its proofs or its deployment; never its carrier')
+    p.add_argument('parts', nargs='+', choices=('proofs', 'deployment'))
     add('reopen', cmd_reopen, text='it is not done after all').add_argument('--why', required=True, help='what fails')
     p = add('park', cmd_park, text='set it aside; an order of his takes his words, a queued limit or an hour')
     p.add_argument('--why', required=True)

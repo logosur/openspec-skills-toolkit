@@ -215,11 +215,15 @@ def _changed_lines(project, now):
         queue = providers.ask_queue_module()
         scope = subprojects.queue_scope(project)
         items = [i for i in queue.read_items(queue.queue_path(queue.project_root(project['checkout']))) if queue.in_scope(i, scope)
-                 and i.get('status') == 'answered' and i.get('changed_ts') and i.get('formerly')
-                 and util.age_seconds(i['changed_ts']) < RECOVERED_FOR_S]
+                 and i.get('status') == 'answered']
+        apart = [(i, one) for i in items for one in i.get('reported_apart') or [] if util.age_seconds(one.get('ts')) < RECOVERED_FOR_S]
+        items = [i for i in items if i.get('changed_ts') and i.get('formerly') and util.age_seconds(i['changed_ts']) < RECOVERED_FOR_S]
     except (Exception, SystemExit):
         return []
-    return cloud.announce_once(project['key'], 'askchanged', [(f'{i["id"]}@{i["changed_ts"]}', (
+    return cloud.announce_once(project['key'], 'askapart', [(f'{i["id"]}@{one["ts"]}', (
+        f'ASKDUE reported {i["id"]} (su respuesta es «{util.clip(i.get("answer"))}», del {i["answered_ts"][:16].replace("T", " ")}. Alguien '
+        f'apuntó después «{util.clip(one.get("answer"))}», que es anterior o no consta como suya en ninguna conversación. Vale la suya: '
+        'mira si se aplicó la otra y deshazlo)')) for i, one in apart], float('inf'), now) + cloud.announce_once(project['key'], 'askchanged', [(f'{i["id"]}@{i["changed_ts"]}', (
         f'ASKDUE changed {i["id"]} (él la ha contestado ahora: «{util.clip(i.get("answer"))}». Antes '
         + (f'constaba «{util.clip(i["formerly"][-1].get("answer"))}»' if i['formerly'][-1].get('answer')
            else f'se cerró sin él, con «{util.clip(i.get("default"))}» por defecto')

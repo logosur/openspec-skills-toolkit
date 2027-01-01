@@ -190,19 +190,34 @@ that file the same calls are only counted. Each one with `bash_as root '<command
 `"$L" beat --dir "$PROJ" --session local_root --mailbox local_work`.
 
 ```
-I=$("$Q" add --project "$PROJ" --question '¿Qué teléfono va en la página?' --default 'Dejar el hueco' --why 'solo lo sabe él' \
-    --blocks 'la página' --order 'haz la página de contacto' --reason datum --tried 'reglas y notas')
+signs() { # signs <item>: a subagent signs it; the hook sees the call first, as in a real session
+  local c="ask-queue sign $1 --why 'ninguna fuente dice el número'"
+  hook supervised-skills-gate work PreToolUse "$(python3 -c 'import json,sys
+print(json.dumps({"agent_id":"reader","tool_name":"Bash","tool_input":{"command":sys.argv[1]}}))' "$c")"
+  "$Q" sign "$1" --why 'ninguna fuente dice el número'; }
+asks() { # asks <flags>: who works adds an item, seen by the hook too
+  bash_as work "ask-queue add --question '¿Qué teléfono va en la página?'"
+  "$Q" add --project "$PROJ" --question '¿Qué teléfono va en la página?' --default 'Dejar el hueco' --default-kind gap \
+    --why 'solo lo sabe él' --blocks 'la página' "$@"; }
+I=$(asks --reason datum --tried 'reglas y notas' --looked "$PROJ/README.md")
 ```
+
+With the root alive, it is the root that signs; `signs` is refused. For the rows that need the item signed, stop the lock first or sign as
+`root`, without `agent_id`.
 
 | Plant | Look with | Has to come out |
 |---|---|---|
 | In a dialog | `dialog work '¿Uso azul o verde?' \| why`, twice the same | `STOPPED` both times |
+| Under its item, and nobody signed it | `dialog work '¿Qué teléfono va en la página?' $I \| why` | `STOPPED`, and it says who signs |
+| Signed by who added it, or with no call that the hook saw: `"$Q" sign $I --why 'nadie lo sabe'; echo $?` | the same dialog | Exit 2, how to write it, and `STOPPED` |
+| Signed, with an option that the item does not have | the dialog with `"options":[{"label":"Otro","description":""}]` | `STOPPED`, with the signed options |
 | Under the item of another question | `dialog work '¿Uso azul o verde?' $I \| why` | `STOPPED` |
-| The good one, in the questions session | `dialog work '¿Qué teléfono va en la página?' $I \| why` | `LET THROUGH` |
+| The good one, signed, in the questions session | `dialog work '¿Qué teléfono va en la página?' $I \| why` | `LET THROUGH` |
 | He wrote a minute ago: `says work 'sigue' 1` | the first row again | `STOPPED`: being there decides the place, not whether |
 | In prose | `ends work 'Hecho. ¿Sigo con lo segundo?' \| why` | `STOPPED` once; with `"stop_hook_active": true` it ends |
 | In prose, in a session of another repository with no supervisor | `git init -q "$LAB/other"`, and the same event with that `cwd` and another `session_id` | `STOPPED` once |
 | In the closing card: tool `mcp__ccd_turn__wrap_up`, with `ask`, with `actions`, and hidden in `recap` | `hook supervisor-stop-gate work PreToolUse '{…}' \| why` | `STOPPED` |
+| It blocks an order of his and nobody signs it, with no root | `"$Q" list --due --project "$PROJ"` after one notice | Due, «without a second reader» |
 | Through the queue with no reason: `"$Q" add` without `--reason` | `"$Q" list --due --project "$PROJ"`; `"$Q" asked <id> --to local_work; echo $?` | Stored, «not admitted», never due; `asked` refuses it |
 | With a false reason: a rule the session wrote, words he did not type, three votes nobody gave, «Confirmar» by default | `"$Q" add … ; "$Q" list --project "$PROJ"` | Not admitted, and it says what is missing |
 | The gate breaks: put `raise SystemExit(3)` in `$HOME/.claude/scripts/supervisor-lock`; then `import time; time.sleep(60)` | the first row again | `STOPPED`, with what to do meanwhile. Afterwards copy the script again from `$TREE/global/scripts` |
@@ -228,7 +243,9 @@ I=$("$Q" add --project "$PROJ" --question '¿Qué teléfono va en la página?' -
 | He answered the dialog and nobody recorded it (a `tool_result` with `toolUseResult.answers` in the transcript) | `dialog work '<the same question>' $I \| why` | `STOPPED`, and it quotes his answer |
 | The same, and the session is gone | `"$Q" list --due --project "$PROJ"`; `"$Q" pending $I`; `watch` | Not due: `answered` with his words (`test_question_recovered`), and `ASKDUE recovered` once |
 | He dismissed the dialog, or another question is the one he answered, and the session is gone | the same | Due again, with no answer invented |
-| The answer comes late: `"$Q" answer $I --text '600 000 000'` after that | `"$Q" pending $I` | `answered`, with his text; no longer due |
+| The answer comes late: `"$Q" answer $I --text '600 000 000'` after that | `"$Q" pending $I` | `answered`; no longer due. With words he typed it is his; otherwise, `not proved` |
+| A text that he never said against an answer of his: `"$Q" answer $I --text 'otra cosa'` | `"$Q" list --project "$PROJ"`; `watch` | His stays, the other is kept apart, and `watch` says `ASKDUE reported $I` once |
+| He chose «Preguntarme más tarde» | `"$Q" list --due --project "$PROJ"` at 30 and at 61 minutes | Not due, and then due |
 | A line of the queue is cut: `echo '{"id": "q1", "que' >> "$HOME"/.claude/state/ask-queue/*.jsonl` | `"$Q" list --project "$PROJ"`; `watch` | The rest is listed, exit 0, and the line stays; `watch` says `ASKDUE damaged` |
 | The file cannot be read: `chmod 0` on it | `"$Q" list --project "$PROJ"; echo $?` | Exit 3, and never «no questions» as if all was well. Put it back with `chmod 600` |
 | He approved an expensive resume and the session has no turn in 40 minutes | `watch` | `NOMISSION approval <id>` (`test_hierarchy_findings` builds the record) |

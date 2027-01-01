@@ -28,10 +28,15 @@ TRIED = 'read the rules of the project and the notes'
 NOW = datetime.now(timezone.utc).isoformat()
 
 
+def labels(case):
+    """The options of a case: its item has the same ones as its dialog (I19)."""
+    return [(case.get('recommended') or 'yes') + (' (Recommended)' if case.get('recommended') else ''), 'another']
+
+
 def proof(case, lacking=None):
     """The fields that prove a case, without the one named by `lacking`."""
     reason, told = case['reason'], str(case.get('proof') or '')
-    fields = {'reason': reason, 'tried': TRIED, 'default': case.get('default') or 'Do nothing',
+    fields = {'reason': reason, 'tried': TRIED, 'options': labels(case), 'default': case.get('default') or 'Do nothing',
               **({} if case.get('default') else {'default_kind': 'not-done'})}
     if told == 'nothing tried':
         fields['tried'] = 'nothing'
@@ -74,8 +79,7 @@ def question(case, item_id):
         ask = case['text'] + (f' [{item_id}]' if item_id else '')
         return {'tool_name': 'mcp__ccd_turn__wrap_up', 'tool_input': {'recap': 'r', 'ask': ask}}
     texts = [case['text']] + (['In which order do I do the rest?'] if case['kind'] == 'mixed' else [])
-    options = [{'label': (case.get('recommended') or 'yes') + (' (Recommended)' if case.get('recommended') else '')},
-               {'label': 'another'}]
+    options = [{'label': one} for one in labels(case)]
     args = {'questions': [{'question': t, 'header': 'h', 'options': options} for t in texts]}
     if item_id:
         args['metadata'] = {'source': f'ask-queue:{item_id}'}
@@ -201,8 +205,11 @@ class JudgeTest(unittest.TestCase):
         for changes in ({'question': 'Which colour?'}, {'default': 'Blue'}, {'options': ['a']}):
             self.assertTrue(interruptions.unsigned({**signed, **changes}), changes)
         self.assertFalse(interruptions.unsigned(signed))
-        self.assertFalse(interruptions.unsigned({'admitted': 'authorization', 'question': 'May I spend it?'}))
-        self.assertTrue(interruptions.unsigned({'admitted': 'authorization', 'former_texts': [{'question': 'x'}]}))
+        for reason in interruptions.REASONS:            # no kind opens alone
+            self.assertTrue(interruptions.unsigned({'admitted': reason, 'question': 'May I spend it?'}), reason)
+        resumes = {'admitted': 'cost', 'question': 'Wake them?', 'resume': True}
+        self.assertFalse(interruptions.unsigned(resumes))                       # a program wrote it, by his order
+        self.assertTrue(interruptions.unsigned({**resumes, 'batch': 'q1'}))     # an agent wrote this one
 
     def test_a_missing_answered_or_unadmitted_item_names_itself(self):
         for item, told in ((None, 'no está en la cola'), (self.item(status='answered'), 'ya está contestada'),

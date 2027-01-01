@@ -167,7 +167,7 @@ def register_pending(project, pending):
                  question, '--default', ASK_DEFAULT, '--default-kind', 'not-done', '--why', why, '--blocks',
                  'nada: el workflow se queda manual mientras tanto', '--key', f'actions-exception:{row["workflow"]}:{mark}',
                  '--reason', 'authorization', '--tried', ASK_TRIED, '--rule', ASK_RULE, '--says', ASK_RULE_SAYS],
-                capture_output=True, text=True, timeout=ASK_TIMEOUT_S)
+                capture_output=True, text=True, timeout=ASK_TIMEOUT_S, env={**os.environ, 'ASK_QUEUE_PROGRAM': 'supervisor-lock'})
             if done.returncode != 0:
                 util.hook_log('wait-errors.log', f'actions.register_pending: ask-queue exited {done.returncode}: '
                               + (done.stderr or '')[-300:])

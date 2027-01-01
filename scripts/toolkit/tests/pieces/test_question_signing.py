@@ -63,8 +63,8 @@ class WhoSignsTest(SigningBase):
 
     def test_two_agents_at_once_are_nobody(self):
         item_id = self.asks(agent='worker')
-        self.seen('sign', item_id, '--why', 'x', agent='another')
-        self.refused(self.sign(item_id, agent='worker'), 'a la vez')
+        self.seen('sign', item_id, '--why', 'nobody here can determine it', agent='another')
+        self.refused(self.sign(item_id, agent='worker'), 'ningún control vio')
 
     def test_an_item_added_out_of_sight_says_so(self):
         done = self.run_cli('add', '--project', self.project, '--question', 'Which phone?', '--default', 'Not done', '--why', 'w',

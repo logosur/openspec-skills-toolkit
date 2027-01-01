@@ -228,6 +228,11 @@ def scan(path, found, deadline):
     found['denials'] += [text for tid, text in denied.items() if tid not in asking]
 
 
+def denied_by_control(result):
+    """True for the failed result of a call that a control stopped: he saw nothing of it."""
+    return bool(CONTROL.match(_text(result.get('content'))))
+
+
 def _text(content):
     if isinstance(content, list):
         content = ' '.join(str(c.get('text') or '') for c in content if isinstance(c, dict))
