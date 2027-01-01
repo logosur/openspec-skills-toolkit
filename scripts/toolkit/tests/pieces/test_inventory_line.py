@@ -25,7 +25,7 @@ class InventoryLineTest(unittest.TestCase):
     def ask(self, mode='on', ended_s_ago=None, may_pass=True, broken=False):
         calls, now = [], NOW
 
-        def notice(supervisor):
+        def notice(supervisor, now=None, said=None):
             if broken:
                 raise OSError('broken')
             calls.append(('notice', supervisor))
@@ -71,6 +71,32 @@ class RealInventoryTest(world.PassBase):
         self.hang()
         out = self.cli_run('wait', '--dir', self.repo_dir, '--owner', 'local_sup', '--timeout', '20', '--interval', '0.2').stdout
         self.assertIn('UNACCOUNTED 1 not advancing: session:local_a', out)
+
+    def line(self, minutes, events=()):
+        return self.py(textwrap.dedent("""
+            from supervisor import accounting
+            result = accounting.line('local_sup', now=NOW + %d * 60, events=%r)
+            """ % (minutes, list(events))))
+
+    def test_what_another_signal_says_in_the_same_poll_is_not_said_twice(self):
+        self.hang()
+        self.assertIsNone(self.line(0, ['HUNG local_a idle_s=900']))
+        self.assertIsNone(self.line(5))
+        self.assertTrue(self.line(130))                      # still hung when its time to repeat comes
+
+    def test_what_the_watcher_said_before_is_not_said_twice(self):
+        self.hang()
+        self.assertIsNone(self.py(textwrap.dedent("""
+            from supervisor import accounting, lock, wakes
+            key, = [o['key'] for o in lock.all_lock_files() if o['session_id'] == 'local_sup']
+            wakes.record(key, 'local_sup', NOW - 900, NOW - 600, ['TASKOVERDUE local_a 1 tarea(s)'])
+            result = accounting.line('local_sup', now=NOW)
+            """)))
+
+    def test_a_signal_about_something_else_silences_nothing(self):
+        self.hang()
+        line = self.line(0, ['TURN local_a 1->2', 'HUNG local_other idle_s=900'])
+        self.assertIn('session:local_a', line)
 
     def test_the_end_of_a_turn_makes_no_pass_of_its_own(self):
         self.hang()

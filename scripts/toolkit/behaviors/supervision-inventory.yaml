@@ -4,6 +4,7 @@ summary: What is not advancing is found on the thing itself, said once to who ca
 paths:
 - global/scripts/lib/supervisor/inventory/**
 - global/config/supervision.json
+- global/scripts/lib/supervisor/accounting.py
 behaviors:
 - id: SI-ONLY-LOOKS
   statement: A look and a pass change nothing but the files of the inventory
@@ -53,3 +54,19 @@ behaviors:
   statement: What looks like a secret in a command is never shown
   since: '2027-01-01'
   tests: ["scripts/toolkit/tests/pieces/test_inventory_sources.py::RowsTest::test_a_secret_in_a_command_is_not_shown"]
+- id: SI-WATCHER
+  statement: The watcher of a supervisor and the end of its turn print the alarms of its own rows
+  since: '2027-01-01'
+  tests: ["scripts/toolkit/tests/pieces/test_inventory_line.py::RealInventoryTest::test_the_armed_watcher_prints_it", "scripts/toolkit/tests/pieces/test_inventory_line.py::RealInventoryTest::test_the_watcher_line_makes_its_pass_and_is_given_once"]
+- id: SI-ONCE
+  statement: A row is said once, again when its reason changes, and not when another signal already named its session
+  since: '2027-01-01'
+  tests: ["scripts/toolkit/tests/pieces/test_inventory_pass.py::ToldTest::test_a_row_is_said_once_and_again_when_its_reason_changes", "scripts/toolkit/tests/pieces/test_inventory_line.py::RealInventoryTest::test_what_another_signal_says_in_the_same_poll_is_not_said_twice", "scripts/toolkit/tests/pieces/test_inventory_line.py::RealInventoryTest::test_what_the_watcher_said_before_is_not_said_twice", "scripts/toolkit/tests/pieces/test_inventory_line.py::RealInventoryTest::test_a_signal_about_something_else_silences_nothing"]
+- id: SI-WAITS-FOR-HIM
+  statement: The open dialog of a questions session is no alarm, and a session asleep by order is no row
+  since: '2027-01-01'
+  tests: ["scripts/toolkit/tests/pieces/test_inventory_pass.py::WaitsForHimTest::test_the_questions_session_at_its_dialog_waits_for_him", "scripts/toolkit/tests/pieces/test_inventory_pass.py::WaitsForHimTest::test_a_session_asleep_by_his_order_is_no_row"]
+- id: SI-TOGETHER
+  statement: Many rows of a kind that stop at once are one alarm with its first age, and a few are not
+  since: '2027-01-01'
+  tests: ["scripts/toolkit/tests/pieces/test_inventory_together.py::TogetherTest::test_many_at_once_are_one_alarm_that_keeps_its_first_age", "scripts/toolkit/tests/pieces/test_inventory_together.py::TogetherTest::test_two_of_six_are_two_alarms", "scripts/toolkit/tests/pieces/test_inventory_together.py::TogetherTest::test_three_that_are_not_most_or_far_apart_are_not_together"]

@@ -117,6 +117,8 @@ def _one(thing, now, table):
     marks = thing.marks
     if thing.state == 'turn':
         return _turn(thing, now, quiet, total)
+    if thing.state == 'dialog' and marks.get('questions'):
+        return Verdict(excused='his answer')       # the questions session waits for the owner by design
     if thing.state in ('approval', 'dialog'):
         since = marks.get('pending_since') or thing.step_at
         return _late('approval', since + quiet * MIN, now) if since else Verdict('undated', now)

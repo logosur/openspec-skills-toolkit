@@ -46,9 +46,9 @@ THEN; each test names its row.
 | V-36 | A wait comes from a closed list and has an end: waiting for something that ended | rules, sources | passed: `test_waiting_for_another_row`; rules only |
 | V-37 | A wait comes from a closed list and has an end: the usage limit | rules, sources | passed: `test_the_usage_limit`, `test_the_usage_limit_and_when_it_is_renewed` |
 | V-38 | A wait comes from a closed list and has an end: A question to the owner | rules, sources | passed: `test_a_dialog_has_an_hour` |
-| V-39 | Many at once are one alarm: the provider does not answer | rules, pass | not built: `together` |
-| V-40 | Many at once are one alarm: two of six | rules, pass | not built: `together` |
-| V-41 | An alarm climbs until somebody can act: A hung session of a supervised project | wiring, pass | partial, passed: `test_the_supervisor_hears_once_and_again_after_the_repeat`; needs the calls of `watch.py`, `hook.py` and `watchdog.py` |
+| V-39 | Many at once are one alarm: the provider does not answer | rules, pass | passed: `test_many_at_once_are_one_alarm_that_keeps_its_first_age` |
+| V-40 | Many at once are one alarm: two of six | rules, pass | passed: `test_two_of_six_are_two_alarms` |
+| V-41 | An alarm climbs until somebody can act: A hung session of a supervised project | wiring, pass | passed: `test_the_armed_watcher_prints_it`, `test_a_row_is_said_once_and_again_when_its_reason_changes`, `test_what_the_watcher_said_before_is_not_said_twice`, `test_the_questions_session_at_its_dialog_waits_for_him`, `test_a_session_asleep_by_his_order_is_no_row` |
 | V-42 | An alarm climbs until somebody can act: many rows | wiring, pass | the notice is grouped (`run._line`); no test with many rows |
 | V-43 | An alarm climbs until somebody can act: the supervisor is in the middle of a turn | wiring, pass | not built: needs the calls of `watch.py`, `hook.py` and `watchdog.py` |
 | V-44 | An alarm climbs until somebody can act: nobody solves it, or nobody is there | wiring, pass | passed: `test_the_owner_hears_after_half_an_hour_and_not_again_for_hours` |
@@ -92,4 +92,4 @@ Beyond the scenarios:
 Run on 2027-01-01, focused files only, on this machine under load; the full suite is the cloud run (V-73).
 
 No test executes: V-02, V-42, V-43, V-51, V-54, V-55, V-66, V-70, V-71, V-73, what is behind the border (V-03 to V-10, V-17,
-V-19, V-29, V-46 to V-48) and what is not built (V-39, V-40, V-59).
+V-19, V-29, V-46 to V-48) and what is not built (V-59).

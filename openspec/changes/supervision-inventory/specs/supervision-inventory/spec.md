@@ -273,7 +273,8 @@ in alarm with the reason `vacant`.
 ### Requirement: A wait comes from a closed list and has an end
 
 Only these waits SHALL excuse a row: another row that is in time, which also stops the total limit; the queue of heavy work, while
-whoever holds the slot has a row in time; a dialog, until its limit; the usage limit, until 15 minutes after its known renewal.
+whoever holds the slot has a row in time; a dialog, until its limit; the open dialog of a questions session, without limit,
+because it waits for the owner by design; the usage limit, until 15 minutes after its known renewal.
 Any other reason SHALL excuse nothing. When the awaited row is in alarm there SHALL be one alarm, on it. Things that wait for each
 other SHALL be in alarm, `wait-cycle`.
 
@@ -301,6 +302,18 @@ other SHALL be in alarm, `wait-cycle`.
 - **WHEN** 20 minutes pass
 - **THEN** the first is in time, and the second in alarm
 
+#### Scenario: The questions session waits for the owner
+
+- **GIVEN** a questions session with a dialog open for 90 minutes, and another session with the same dialog
+- **WHEN** one pass runs
+- **THEN** the first is in time and nobody is told of it, and the second is in alarm
+
+#### Scenario: Ordered asleep
+
+- **GIVEN** a hung session that the project declares asleep
+- **WHEN** one pass runs
+- **THEN** it has no row
+
 #### Scenario: A question to the owner
 
 - **GIVEN** a hung session that registers a question for the owner
@@ -309,7 +322,8 @@ other SHALL be in alarm, `wait-cycle`.
 
 ### Requirement: Many at once are one alarm
 
-When at least `together_min` rows of a kind, and more than half of those alive, die or pass their limit within
+When at least `together_min` rows of a kind, and more than half of those alive (not at rest, or in alarm), die or pass their limit
+within
 `together_window_min` minutes, there SHALL be one alarm, `together`, that names them and asks for the common cause. It SHALL stay
 open, with its first age, until each of them gave a new step or ended.
 
@@ -329,13 +343,21 @@ open, with its first age, until each of them gave a new step or ended.
 
 An alarm SHALL be told with the single signal `UNACCOUNTED` to the supervisor of the project, and from `owner_after_min` minutes of
 age to the owner of the machine, in one grouped notice repeated every `owner_repeat_min` minutes while it is open, with no maximum.
-Its age SHALL count from the deadline that passed. No answer SHALL stop or delay it.
+Its age SHALL count from the deadline that passed. No answer SHALL stop or delay it. The supervisor SHALL be told of a row once,
+again when its reason changes and again every `repeat_min`. A row whose session another signal of its watcher named within
+`repeat_min` SHALL count as told.
 
 #### Scenario: A hung session of a supervised project
 
 - **GIVEN** a session in alarm, and a supervisor with its watcher alive
 - **WHEN** the watcher polls
 - **THEN** it gives one signal that says what is hung, whose it is and since when
+
+#### Scenario: Another signal said it
+
+- **GIVEN** a hung session that the watcher has just named with another signal
+- **WHEN** the watcher polls
+- **THEN** it gives no `UNACCOUNTED` for it until `repeat_min` passes
 
 #### Scenario: Many rows
 

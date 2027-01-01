@@ -5,12 +5,16 @@ The selector runs in-process on throwaway repositories with a local bare `origin
 `claude` of the request tests (nothing reaches the network); the local gate runs `local-guard` and `heavy-job` as
 subprocesses. Every environment is the sandbox of test_cloud_tests.Base.
 """
+import importlib.machinery
+import importlib.util
 import json
 import os
 import subprocess
+import sys
 import time
 import unittest
 
+from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces.test_cloud_tests import HEAVY_JOB, Base, BuildBase
 
 RECIPE = {
@@ -413,6 +417,34 @@ class TestLocalGate(AffectedRepo):
         self.assertEqual(r.returncode, 79, r.stdout + r.stderr)
         self.assertIn('[AFFECTED_ONLY]', r.stdout + r.stderr)
         self.assertFalse(os.path.exists(marker))
+
+
+class RepositoryMapTest(unittest.TestCase):
+    """The map of this repository (LR29): no module of the supervision package is left without an entry, and a
+    subpackage brings the tests that cross the package with its own."""
+
+    def test_supervision_modules_and_module_manifests_are_mapped(self):
+        recipe = json.loads((REPO_ROOT / '.claude/cloud-tests.json').read_text(encoding='utf-8'))
+        aff = recipe['affected']
+        load = importlib.machinery.SourceFileLoader('cloud_tests_map', str(REPO_ROOT / 'global/scripts/cloud-tests'))
+        spec = importlib.util.spec_from_loader('cloud_tests_map', load)
+        tool = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, str(REPO_ROOT / 'global/scripts/lib'))
+        self.addCleanup(sys.path.remove, str(REPO_ROOT / 'global/scripts/lib'))
+        load.exec_module(tool)
+        package = REPO_ROOT / 'global/scripts/lib/supervisor'
+        for module in sorted(package.rglob('*.py')):
+            path = module.relative_to(REPO_ROOT).as_posix()
+            entries = [e for e in aff['map'] if tool.glob_match(e['paths'], path)]
+            self.assertTrue(entries, path)
+            self.assertIsNone(tool.glob_match(aff['full_on'], path), path)
+            if module.parent != package:
+                named = [t for e in entries for t in e.get('tests', [])]
+                self.assertIn('scripts/toolkit/tests/pieces/test_supervisor_lock.py', named, path)
+        manifest = 'global/modules/supervision.yaml'
+        self.assertIsNone(tool.glob_match(aff['full_on'], manifest))
+        self.assertTrue([e for e in aff['map'] if tool.glob_match(e['paths'], manifest)])
+        self.assertTrue(tool.glob_match(aff['full_on'], 'scripts/toolkit/tests/pieces/background_world.py'))
 
 
 if __name__ == '__main__':

@@ -10,7 +10,7 @@ import io
 import os
 import re
 
-from ... import appindex, backlog, census, human_turns, lock as lock_mod, projects, providers, settings, stalls, transcripts, util, waits
+from ... import appindex, backlog, census, human_turns, lock as lock_mod, projects, providers, revival, settings, stalls, transcripts, util, waits
 from .. import steps
 from . import Thing
 
@@ -69,7 +69,10 @@ def find(ctx, supervisors_only=False):
         if held not in apps and held not in clis and other.get(held) in ids:
             locks[other[held]] = locks.pop(held)
             ids.discard(held)
-    return [ref for ref in (_ref(ctx, sid, apps.get(sid), clis.get(sid), locks.get(sid)) for sid in sorted(ids))
+    mailboxes = {o.get('mailbox') for o in lock_mod.all_lock_files()} - {None}
+    return [dict(ref, questions=ref['id'] in mailboxes or ref['cli'] in mailboxes
+                 or revival.is_questions_title(ref['title']))
+            for ref in (_ref(ctx, sid, apps.get(sid), clis.get(sid), locks.get(sid)) for sid in sorted(ids))
             if ref is not None]
 
 
@@ -86,14 +89,15 @@ def _ref(ctx, sid, app, cli, owner):
     app, cli = app or {}, cli or {}
     live = bool(cli.get('_live'))
     cwd = (cli.get('cwd') if live else None) or app.get('cwd') or cli.get('cwd') or (owner or {}).get('checkout') or ''
-    if owner and _asleep(owner, sid, cwd):
+    conversation = (cli.get('sessionId') if live else None) or app.get('cliSessionId') or cli.get('sessionId')
+    if _asleep(owner, sid, cwd, conversation):
         return None                 # the developer ordered it left asleep: never a row
     project = (owner or {}).get('checkout')
     if not project:
         project = _checkout(ctx, cwd if os.path.isdir(cwd) else app.get('originCwd') or cwd)
     return {'id': sid, 'cwd': cwd, 'project': project, 'lock': owner, 'live': live,
             'pid': cli.get('pid') if live else None,
-            'cli': (cli.get('sessionId') if live else None) or app.get('cliSessionId') or cli.get('sessionId'),
+            'cli': conversation,
             'title': app.get('title') or cli.get('name') or (owner or {}).get('title') or '',
             'gone': bool(owner) and not live and not app}
 
@@ -108,12 +112,14 @@ def _checkout(ctx, cwd):
     return ctx.commons[cwd]
 
 
-def _asleep(owner, sid, cwd):
+def _asleep(owner, sid, cwd, conversation):
     try:
         from ... import asleep      # another change: without it nothing is asleep
     except ImportError:
         return False
-    return bool(asleep.lock(owner) or (hasattr(asleep, 'holds') and asleep.holds(sid, cwd)))
+    if owner and asleep.lock(owner):
+        return True
+    return bool(hasattr(asleep, 'holds') and asleep.holds(sid, cwd, ids=[conversation] if conversation else []))
 
 
 # ---------------------------------------------------------------- one session
@@ -132,7 +138,7 @@ def measure(ref, ctx):
     owner, pid, project = ref['lock'], ref['pid'], ref['project']
     watcher = _watcher(ctx, ref) if owner else None
     marks = {'alive': ref['live'], 'watcher': watcher, 'paused': bool(providers.pause_of(project)),
-             'standby': providers.machine_standby()}
+             'standby': providers.machine_standby(), 'questions': ref.get('questions', False)}
     if owner:
         marks.update(scope=owner.get('subproject'), on_guard=backlog.on_guard(owner),
                      heartbeat=util.parse_ts(owner.get('heartbeat')))
