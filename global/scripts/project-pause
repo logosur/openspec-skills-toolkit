@@ -742,20 +742,23 @@ def reload_notice(payload, session):
 
 
 def switch_event_path():
-    return os.path.join(os.environ.get('ACCOUNT_SWITCH_STATE') or os.path.expanduser('~/.claude/state/account-switch'),
-                        'event.json')
-
-
-def read_switch_event():
-    """The record of the switch, or its last good copy when it is damaged (lib/switch_event.py)."""
+    """Where the record of the switch is, as lib/switch_event.py says it. ImportError without that library."""
     lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
     if lib not in sys.path:
         sys.path.insert(0, lib)
+    import switch_event
+    return switch_event.path()
+
+
+def read_switch_event():
+    """The record of the switch, or its last good copy when it is damaged (lib/switch_event.py). None without the library:
+    no notice of a switch passes the pause then."""
     try:
-        import switch_event
+        path = switch_event_path()
     except ImportError:
-        return read_json(switch_event_path())
-    return switch_event.read(switch_event_path())
+        return None
+    import switch_event
+    return switch_event.read(path)
 
 
 def switch_module():
@@ -807,18 +810,9 @@ def switch_notice(payload, ids):
     event = read_switch_event()
     if not isinstance(event, dict):
         return False
-    at = event.get('at') if isinstance(event.get('at'), (int, float)) else 0
-    start = max(at, event.get('not_before') if isinstance(event.get('not_before'), (int, float)) else 0)
     ttl = CONFIG['account_switch_ttl_s'] if isinstance(CONFIG.get('account_switch_ttl_s'), (int, float)) else 21600
-    lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
-    try:
-        if lib not in sys.path:
-            sys.path.insert(0, lib)
-        import switch_event
-        over = switch_event.expired(event, time.time(), ttl)
-    except ImportError:
-        over = not at or not at <= time.time() or time.time() - start >= ttl
-    if over:
+    import switch_event      # it was there to read the event
+    if switch_event.expired(event, time.time(), ttl):
         return False
     wanted = {i for i in ids if isinstance(i, str) and i}
     return any(isinstance(s, dict) and wanted & {s.get('sessionId'), s.get('cliSessionId')} and switch_text_ok(prompt, s)

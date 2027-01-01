@@ -460,3 +460,22 @@ approval, so a forged record is not defended against. It can only ever wake a se
 #### Scenario: The record of the switch is not a record
 - **WHEN** `event.json` is `null`, `[]`, `"x"`, half a file or gone
 - **THEN** the good copy is used, he is told once, and no reader fails
+
+### Requirement: Only the machine writes its own switch
+One function SHALL say where the state of the switch is, for whoever reads or writes it. A process SHALL write nothing in the folder
+of the machine when the supervisor locks, the conversations, the app's sessions or the home that it uses are not the machine's, or
+when it runs inside a test. It SHALL say so once on its error output, with the reason and how to name a folder of its own, and it
+SHALL NOT mark a damaged record either, because the notice to the owner goes with that mark. A process that names its own folder
+SHALL write there. What the gates read SHALL NOT depend on any of this, so nothing passes them that did not pass before.
+
+Accepted limit: a process that a test starts and detaches is not seen as part of it. The gate that holds stopped tasks keeps the
+usual place for when the library is missing, because without it it would hold less.
+
+#### Scenario: A rehearsal with its own locks
+- **GIVEN** a switch on record and a process with `SUPERVISOR_LOCK_HOME` in another folder and no `ACCOUNT_SWITCH_STATE`
+- **WHEN** it runs the watchdog with `--notify`
+- **THEN** no file of the machine's switch changes, the owner is told nothing, and the process says why
+
+#### Scenario: A test with the real home
+- **WHEN** a test run, or a process it started, would write with no variable set
+- **THEN** it writes nothing and says that it runs inside a test

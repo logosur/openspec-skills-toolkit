@@ -232,8 +232,11 @@ ARM_DELAY = 15   # seconds after a switch before writing the old account's file:
 # after a switch the missing ones are offered with Connect buttons.
 BUILTIN_CONNECTORS = ("https://api.anthropic.com/", "https://sandbox.claudemcpcontent.com/")
 WATCHDOG = 4 * 60   # after this, an event nobody took is reported to the developer
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+import switch_event  # noqa: E402  what its hooks share with it: where the event lives, when it is over, what settles a row
+
 PROJECTS = os.environ.get("ACCOUNT_SWITCH_PROJECTS") or os.path.join(HOME, ".claude", "projects")
-STATE_DIR = os.environ.get("ACCOUNT_SWITCH_STATE") or os.path.join(HOME, ".claude", "state", "account-switch")
+STATE_DIR = os.path.dirname(switch_event.path())
 STATE = os.path.join(STATE_DIR, "state.json")
 EVENT = os.path.join(STATE_DIR, "event.json")
 LOCK = os.path.join(STATE_DIR, ".lock")
@@ -280,10 +283,8 @@ RESCUE_MAX_WAIT = 100          # `brief --rescue` waits at most this for the res
 RESCUE_DEADLINE = 35 * 60      # only after this (two runs of the revive task, with the app's jitter) is he told
 TORN_DOWN = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\S* .*?\bSession (local_[0-9A-Za-z_-]+) torn down with "
                        r"(\d+) live task")
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
 import notice_client  # noqa: E402  the desktop notices
 import safe_state  # noqa: E402  a damaged record of the switch is not "no switch"
-import switch_event  # noqa: E402  the rules its hooks share with it: when the event is over, since when a row is settled
 import switch_pass
 import unread_use  # noqa: E402  when an account answers nobody, as the approval reads it at the send
 
@@ -298,19 +299,25 @@ def hhmm(ts):
     return time.strftime("%H:%M", time.localtime(ts))
 
 
+def ours(path, tell):
+    """`tell` for a process that may write beside `path`; None for one that may not: the first who sees a damage marks it, and
+    the notice to him goes with the mark."""
+    return None if switch_event.refusal(os.path.dirname(path)) else tell
+
+
 def load(path, default):
     if path == EVENT:      # a damaged one is not "no switch": its last good copy is read
-        event = switch_event.read(path, on_damage=lambda kept: notify(
+        event = switch_event.read(path, on_damage=ours(path, lambda kept: notify(
             "Claude: el registro del cambio de cuenta estaba dañado",
             "Se sigue con la última copia buena." if kept else "No hay copia buena: revisa qué sesiones siguen paradas.",
             "account:damaged", state="event", until=now() + EVENT_TTL,
-            needs="" if kept else "hand:the record of the switch and its copy are damaged, so nobody knows which sessions wait"))
+            needs="" if kept else "hand:the record of the switch and its copy are damaged, so nobody knows which sessions wait")))
         return default if event is None else event
     if path == STATE:      # without it nobody could tell that the account changed
-        return safe_state.read(path, default, kind=valid_state, on_damage=lambda kept: notify(
+        return safe_state.read(path, default, kind=valid_state, on_damage=ours(path, lambda kept: notify(
             "Claude: el registro de la cuenta en uso estaba dañado",
             "Se sigue con la última copia buena." if kept else "No hay copia buena: la cuenta anterior se toma del último cambio.",
-            "account:damaged", state="account"))
+            "account:damaged", state="account")))
     try:
         with open(path) as fh:
             return json.load(fh)
@@ -361,6 +368,7 @@ def event_damage():
 
 
 def save(path, data):
+    switch_event.may_write(os.path.dirname(path))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w") as fh:
@@ -372,6 +380,7 @@ def save(path, data):
 
 class locked:
     def __enter__(self):
+        switch_event.may_write(STATE_DIR)
         os.makedirs(STATE_DIR, exist_ok=True)
         self.fh = open(LOCK, "w")
         fcntl.flock(self.fh, fcntl.LOCK_EX)
@@ -394,6 +403,7 @@ def telling(wait):
     """One look at a time tells him what a switch left undone, from reading the event to keeping what he was told: of two at
     once, one repeats or takes away what the other said. Without `wait`, False at once when another look is on, unless it has
     been on for so long (TELLING_MAX) that it must be frozen: it cannot keep everybody quiet."""
+    switch_event.may_write(STATE_DIR)
     os.makedirs(STATE_DIR, exist_ok=True)
     with open(os.path.join(STATE_DIR, ".telling"), "a") as fh:
         try:
@@ -1709,6 +1719,7 @@ def _save_shared_cache(path, cache):
     """Atomic and never fatal: a cache that cannot be written only means the next caller asks the endpoint."""
     tmp = f"{path}.{os.getpid()}.tmp"
     try:
+        switch_event.may_write(STATE_DIR)
         os.makedirs(STATE_DIR, exist_ok=True)
         with open(tmp, "w") as fh:
             json.dump(cache, fh)
@@ -4710,6 +4721,10 @@ def supervisors_notice():
     """For the watchdog, at every tick: the lines of the supervisors a switch left stopped too long. He is told once, by
     name, through the same record as `audit --notify`, so the two never repeat each other. The Remote Control still missing
     when its time is over goes the same way, for a switch nobody audited. With an audit on, the next tick looks."""
+    try:
+        switch_event.may_write(STATE_DIR)
+    except switch_event.NotOurs:      # it said why: supervisors that are not the machine's say nothing about its switch
+        return []
     catch_up()
     with telling(wait=False) as alone:
         return tell_stopped() if alone else []
@@ -5250,4 +5265,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except switch_event.NotOurs:      # it said why
+        sys.exit(1)
