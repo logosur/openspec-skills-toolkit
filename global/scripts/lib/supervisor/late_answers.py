@@ -113,20 +113,33 @@ def _which(item, dialog):
 
 
 def _held(path, since, folder, budget=None):
-    """What a conversation holds since then (see `_scan`). Raises when it cannot be read."""
+    """What a conversation holds since then (see `_scan`). A conversation that only grew is read from where the last look
+    ended. Raises when it cannot be read."""
     info = os.stat(path)
     sig, store = [info.st_mtime_ns, info.st_size], os.path.join(folder, CACHE)
     if not _read:
         known = util.read_json(store, {})
         _read.update(known if isinstance(known, dict) else {})
     kept = _read.get(path)
-    if isinstance(kept, dict) and kept.get('sig') == sig and 'typed' in kept and kept.get('since', since + 1) <= since:
+    if not (isinstance(kept, dict) and 'typed' in kept and kept.get('since', since + 1) <= since):
+        kept = None
+    elif kept.get('sig') == sig:
         return kept
-    found = {'sig': sig, 'since': since, **_scan(path, since, budget)}
+    if kept and kept.get('ino') == info.st_ino and 0 < kept.get('end', 0) <= info.st_size and kept['sig'][1] < info.st_size:
+        new = _scan(path, kept['since'], budget, kept['end'])
+        found = {**new, 'since': kept['since'], 'skipped': kept['skipped'] + new['skipped'],
+                 'unmarked': kept['unmarked'] or new['unmarked']}
+        for key in ('dialogs', 'typed'):
+            found[key] = list({one['id']: one for one in kept[key] + new[key]}.values())
+    else:
+        found = {'since': since, **_scan(path, since, budget)}
+    found.update(sig=sig, ino=info.st_ino)
     _read.pop(path, None)
     _read[path] = found
     for old in list(_read)[:-KEEP]:
         del _read[old]
+    if kept and all(found[key] == kept.get(key) for key in ('dialogs', 'typed', 'unmarked', 'skipped')):
+        return found    # nothing new to keep: another process reads the same few lines again
     try:
         util.write_json_atomic(store, _read)
         os.chmod(store, 0o600)
@@ -135,20 +148,53 @@ def _held(path, since, folder, budget=None):
     return found
 
 
-def _scan(path, since, budget):
+def _complete(path):
+    """The size of the file up to its last whole line: where the next look starts."""
+    with open(path, 'rb') as fh:
+        end = fh.seek(0, 2)
+        while end > 0:
+            step = min(1 << 16, end)
+            fh.seek(end - step)
+            cut = fh.read(step).rfind(b'\n')
+            if cut >= 0:
+                return end - step + cut + 1
+            end -= step
+    return 0
+
+
+def _backwards(path, floor):
+    """(line, seen before) from the end: the lines past `floor` first, then the ones that the last look already read."""
+    if floor:
+        with open(path, 'rb') as fh:
+            fh.seek(floor)
+            new = fh.read()
+        for line in reversed(new.split(b'\n')):
+            if line:
+                yield line, False
+    for line in human_turns.iter_lines_reverse(path, end=floor or None):
+        yield line, bool(floor)
+
+
+def _scan(path, since, budget, floor=0):
     """{dialogs: the ones that he answered or dismissed, or that ended with their session; typed: his messages; unmarked: some record
-    may be his and does not say it; skipped: lines that could not be read}. Line by line from the end, until what is older."""
+    may be his and does not say it; skipped: lines that could not be read; end: where the next look starts}. Line by line from the
+    end, until what is older. With `floor`, only what is past it, and before it only the calls of the results found there."""
     deadline, given, session = budget and time.monotonic() + budget, {}, _name(path)
     dialogs, typed, unmarked, skipped, horizon = [], [], False, 0, human_turns.Horizon(since - BEFORE_S)
-    for line in human_turns.iter_lines_reverse(path):
+    end = _complete(path)
+    for line, seen in _backwards(path, floor):
+        if seen and not given:
+            break
         if deadline and time.monotonic() > deadline:
             raise TimeoutError('over budget')
         if horizon.reads(line, transcripts._line_ts(line)) == 'stop':
             break
-        result = b'"toolUseResult"' in line and b'"answers"' in line
-        failed = b'"is_error"' in line and b'"tool_result"' in line
-        asks = given and b'AskUserQuestion' in line and b'"tool_use"' in line
-        if not (result or failed or asks or b'"tool_result"' not in line and (b'"user"' in line or b'queued_command' in line)):
+        result = not seen and b'"toolUseResult"' in line and b'"answers"' in line
+        failed = not seen and b'"is_error"' in line and b'"tool_result"' in line
+        asks = given and b'"tool_use"' in line and (b'AskUserQuestion' in line
+                                                    or floor and any(str(one).encode() in line for one in given))
+        said = not seen and b'"tool_result"' not in line and (b'"user"' in line or b'queued_command' in line)
+        if not (result or failed or asks or said):
             continue
         try:
             rec = json.loads(line)
@@ -158,7 +204,7 @@ def _scan(path, since, budget):
         if not isinstance(rec, dict) or rec.get('isSidechain'):
             continue
         at = util.parse_ts(rec.get('timestamp'))
-        if at and at >= since and human_turns.human_input(rec):
+        if not seen and at and at >= since and human_turns.human_input(rec):
             if human_turns._typed(rec) and human_turns.proven_human_input(rec):
                 typed.append({'id': rec.get('uuid') or rec['timestamp'], 'at': at, 'text': human_turns.human_text(rec),
                               'session': session})
@@ -180,4 +226,6 @@ def _scan(path, since, budget):
                         'shut': said is None and not short, 'cut': short,
                         'answers': [' — '.join(words for asked, words, _ in said or [] if asked == text) for text in texts],
                         'chosen': [[by_hand for asked, _, by_hand in said or [] if asked == text] == [False] for text in texts]})
-    return {'dialogs': dialogs, 'typed': typed, 'unmarked': unmarked, 'skipped': skipped}
+            elif part.get('type') == 'tool_use' and floor:
+                given.pop(part.get('id'), None)    # the call of a failed result of another tool: nothing more to look for
+    return {'dialogs': dialogs, 'typed': typed, 'unmarked': unmarked, 'skipped': skipped, 'end': end}

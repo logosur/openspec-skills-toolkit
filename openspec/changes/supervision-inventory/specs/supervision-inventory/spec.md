@@ -490,6 +490,15 @@ without secrets; of an environment, only the identifier of the session.
 A watcher SHALL list each folder of app records at most once per pass, whatever reads it, SHALL read again only a record whose
 file changed (inode, size, time), and SHALL NOT read every record to find one whose identifier names its file. Its target at
 rest is 5 % of one core or less, without announcing any line later than its source already allows.
+It SHALL read a conversation that only grew from where its last look ended, and MAY look less often for what it found
+nothing of, as long as no signal of a new fact comes more than one minute later for it.
+
+#### Scenario: Nothing found and nothing changed
+
+- **GIVEN** a session with nothing live or recorded that time alone can make due, and no result that nobody has shown
+- **WHEN** its conversation does not change
+- **THEN** its background work and the project's results are looked at every five minutes instead of every minute, and at
+  once the minute after something changes or is found
 
 #### Scenario: Passes over an unchanged state
 

@@ -148,10 +148,10 @@ _RE_TS = re.compile(rb'"timestamp"\s*:\s*"(\d{4}-\d\d-\d\dT[\d:.]+Z)"')
 _RE_RESULT_ID = re.compile(rb'"tool_use_id"\s*:\s*"([^"]+)"')
 
 
-def iter_lines_reverse(path, chunk=1 << 20):
+def iter_lines_reverse(path, chunk=1 << 20, end=None):
     with open(path, 'rb') as fh:
         fh.seek(0, 2)
-        pos, carry = fh.tell(), b''
+        pos, carry = fh.tell() if end is None else end, b''
         while pos > 0:
             step = min(chunk, pos)
             pos -= step
