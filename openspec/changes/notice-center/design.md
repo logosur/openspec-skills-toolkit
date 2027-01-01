@@ -290,6 +290,9 @@ account switch, an app or a sign-in of the routines in `hand`.
 of the watchdog never visits those, so it could not resolve them. `alert_due` also has to fire when an informative stop becomes
 `hand`, since today it alerts once per stop.
 
+What a switch left stopped is told by the watchdog and by the audit. Only one of them looks at a time, from reading the event to
+keeping what he was told (`telling`): the audit waits, and the watchdog leaves it for its next tick.
+
 Whoever records "notified" does it from the exit code: `routines notify` returns the one of the client instead of always 0.
 
 `$SUPERVISOR_NOTIFY` and the equivalent variables keep working: when set, they receive title and text as before.

@@ -146,6 +146,7 @@ What happens on a switch (claude-sessions-sync calls `detect` on every pass; it 
 import argparse
 import calendar
 import collections
+import contextlib
 import datetime
 import fcntl
 import glob
@@ -383,6 +384,20 @@ class locked:
     def __exit__(self, *exc):
         fcntl.flock(self.fh, fcntl.LOCK_UN)
         self.fh.close()
+
+
+@contextlib.contextmanager
+def telling(wait):
+    """One look at a time tells him what a switch left undone, from reading the event to keeping what he was told: of two at
+    once, one repeats or takes away what the other said. Without `wait`, False at once when another look is on."""
+    os.makedirs(STATE_DIR, exist_ok=True)
+    with open(os.path.join(STATE_DIR, ".telling"), "a") as fh:
+        try:
+            fcntl.flock(fh, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            yield False
+        else:
+            yield True
 
 
 def desktop_env():
@@ -4288,7 +4303,8 @@ def supervisors_stopped(event):
         words = {"aprobación": approval_words(s),
                  "denegada": "la rechazó él",
                  "memoria": "espera a que haya memoria libre",
-                 "reciente": "acaba de escribir y puede que siga trabajando: se vuelve a mirar en dos minutos",
+                 "reciente": "acaba de escribir y puede que siga trabajando: se vuelve a mirar en dos minutos"
+                 if why == "reciente" and maybe_working(s, event["at"]) else None,
                  "cupo": unread_words(event) or
                  f"espera su turno: cada ola lleva {RESUME_ADMISSION['first_wave_max']:g} y no se abre otra con el "
                          f"uso de 5 horas en el {RESUME_ADMISSION['stop_at_five_hour_pct']:g} % o más"}.get(why)
@@ -4340,8 +4356,13 @@ def audit_supervisors(event):
 def supervisors_notice():
     """For the watchdog, at every tick: the lines of the supervisors a switch left stopped too long. He is told once, by
     name, through the same record as `audit --notify`, so the two never repeat each other. The Remote Control still missing
-    when its time is over goes the same way, for a switch nobody audited."""
+    when its time is over goes the same way, for a switch nobody audited. With an audit on, the next tick looks."""
     catch_up()
+    with telling(wait=False) as alone:
+        return tell_stopped() if alone else []
+
+
+def tell_stopped():
     with locked():
         event = load(EVENT, None)
     if not event or not event.get("to"):
@@ -4459,6 +4480,11 @@ def audit_summary(stored):
 def cmd_audit(args):
     """Read-only comparison of what the last switch should have kept. Exit 0: equal; 1: differences; 2: could not check.
     It writes only its own result into the event (`audit`), so `status` shows it."""
+    with telling(wait=True):
+        return audit_and_tell(args)
+
+
+def audit_and_tell(args):
     event = load(EVENT, None)
     if getattr(args, "event", None) and (event or {}).get("id") != args.event:
         return 0   # a late timer of an earlier switch
@@ -4473,7 +4499,7 @@ def cmd_audit(args):
         late = load(EVENT, None)
         same = late and late.get("id") == event.get("id")
         if same:
-            # the watchdog may have told him of one while this looked: all that follows is about what is true now
+            # one may have stopped or come back while this looked: all that follows is about what is true now
             event, checks = late, [audit_supervisors(late) if c["check"] == "supervisors" else c for c in checks]
         code, differences, unknown = audit_verdict(checks)
         result = "diferencias" if differences else "sin comprobar" if unknown else "igual"
@@ -4493,6 +4519,8 @@ def cmd_audit(args):
             print(f"  {words[c['status']]:13} {c['title']}")
             for detail in c["details"]:
                 print(f"                - {detail}")
+    if not same:      # another switch came meanwhile: nothing is told about the one before
+        return code
     audit_notify(event, checks if getattr(args, "notify", False) else [c for c in checks if c["status"] == "ok"])
     if not code:
         notices_over(DIFFERENCES)      # also one that nobody kept a record of: who told him died before writing it
@@ -4528,10 +4556,6 @@ def audit_notify(event, checks):
     that, a supervisor may still apply the plan, and a timer audits again.
     One notice has everything that still holds, also what an audit of other checks found (`audit_said`), because each one takes
     the place of the one before. What is over leaves it without being news, and with the last one the notice goes away."""
-    with locked():
-        late = load(EVENT, None)
-    if late and late.get("id") == event.get("id"):      # another look may have told him something since the caller read its copy
-        event = dict(event, **{k: late.get(k) for k in ("audit_notified", "audit_said", "audit_state", "last_resort")})
     told, due = audit_told(event), []
     before = event.get("audit_said") or {}
     said = dict(before)

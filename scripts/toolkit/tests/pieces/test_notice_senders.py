@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -473,40 +474,87 @@ class SwitchNotice(hard.World):
         self.assertTrue(self.event()['done'])
         self.assertEqual(self.open(), {})
 
+    def stops_while_an_audit_looks(self, notify):
+        self.start(supervisors=1)
+        self.say('sup0', hard.NOW + 0.7 * 3600, limit=True)
+        self.clock(hard.NOW + 1.3 * 3600)
+
+        def run_audit(event):
+            self.assertIsNone(self.tick(1.3), 'the watchdog leaves it for its next tick')
+            return [self.mod._check('supervisors', 's', 'ok', rows=[])], None
+        with mock.patch.object(self.mod, 'run_audit', run_audit), contextlib.redirect_stdout(io.StringIO()) as out:
+            code = self.mod.cmd_audit(argparse.Namespace(json=True, notify=notify, event=None))
+        said = json.loads(out.getvalue())
+        self.assertEqual((code, said['exit'], said['result'], said['checks'][0]['status'], self.event()['audit']['result']),
+                         (1, 1, 'diferencias', 'difference', 'diferencias'), 'one verdict, of what it ends up saying')
+        self.assertEqual(self.KEY in self.open(), notify)
+        self.assertIn('local_sup0', self.tick(1.4)['text'])
+        self.assertEqual(len(self.news), 1, 'told once')
+
     def test_one_told_while_an_audit_looks_stays_told(self):
-        for notify in (False, True):
-            with self.subTest(notify=notify):
-                self.rows = []
-                self.store.resolve('*')
-                self.start(supervisors=1)
-                self.say('sup0', hard.NOW + 0.7 * 3600, limit=True)
-                self.clock(hard.NOW + 1.3 * 3600)
+        self.stops_while_an_audit_looks(notify=False)
 
-                def run_audit(event):
-                    self.tick(1.3)      # the watchdog, in the seconds that the audit takes
-                    return [self.mod._check('supervisors', 's', 'ok', rows=[])], None
-                with mock.patch.object(self.mod, 'run_audit', run_audit), contextlib.redirect_stdout(io.StringIO()) as out:
-                    code = self.mod.cmd_audit(argparse.Namespace(json=True, notify=notify, event=None))
-                self.assertIn('local_sup0', self.open()[self.KEY]['text'])
-                said = json.loads(out.getvalue())
-                self.assertEqual((code, said['exit'], said['result'], said['checks'][0]['status'], self.event()['audit']['result']),
-                                 (1, 1, 'diferencias', 'difference', 'diferencias'), 'one verdict, of what it ends up saying')
+    def test_one_that_stops_while_an_audit_that_tells_looks_is_told_once(self):
+        self.stops_while_an_audit_looks(notify=True)
 
-    def test_what_an_audit_finds_while_the_watchdog_looks_stays_in_the_notice(self):
+    def test_the_watchdog_tells_nothing_between_the_verdict_of_an_audit_and_its_notice(self):
+        self.start(supervisors=1)
+        self.clock(hard.NOW + 0.3 * 3600)
+        over, look, seen = self.mod.notices_over, self.mod.audit_supervisors, []
+
+        def slow_over(*keys):
+            with mock.patch.object(self.mod, 'audit_supervisors', look):
+                seen.append(self.tick(0.6))      # late by now, and the audit found all well
+            over(*keys)
+        with mock.patch.object(self.mod, 'notices_over', slow_over), \
+                mock.patch.object(self.mod, 'audit_supervisors', lambda event: self.mod._check('supervisors', 's', 'ok', rows=[])):
+            self.assertEqual(self.audit(), 0)
+        self.assertEqual(seen, [None], 'the watchdog leaves it for its next tick')
+        for hours in (0.7, 3, 50):
+            self.assertIn('local_sup0', self.tick(hours)['text'], 'still stopped, so still said')
+
+    def test_an_audit_waits_for_the_watchdog_that_is_looking(self):
         self.start(supervisors=2)
         self.say('sup0', hard.NOW + 0.3 * 3600, limit=True)
         self.tick(0.6)
-        look = self.mod.audit_supervisors
+        look, codes = self.mod.audit_supervisors, []
+        audit = threading.Thread(target=lambda: codes.append(self.audit(self.RECORDS)), daemon=True)
 
         def slow_look(event):
             found = look(event)
-            with mock.patch.object(self.mod, 'audit_supervisors', look):
-                self.audit(self.RECORDS)        # a whole audit, in the seconds that the watchdog takes
+            if threading.current_thread() is not audit and not audit.ident:
+                audit.start()
+                audit.join(0.5)
+                self.assertTrue(audit.is_alive(), 'it waits')
             return found
         with mock.patch.object(self.mod, 'audit_supervisors', slow_look):
             self.tick(0.9)
+            audit.join(20)
+        self.assertEqual(codes, [1])
         for part in ('local_sup0', 'local_sup1', 'falta uno'):
             self.assertIn(part, self.open()[self.KEY]['text'])
+
+    def test_an_audit_of_the_switch_before_says_nothing(self):
+        self.start(supervisors=1)
+        self.clock(hard.NOW + 3600)
+
+        def run_audit(event):
+            self.mod.save(self.mod.EVENT, dict(event, id='another'))
+            return [self.RECORDS], None
+        with mock.patch.object(self.mod, 'run_audit', run_audit), contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(self.mod.cmd_audit(argparse.Namespace(json=True, notify=True, event=None)), 1)
+        self.assertEqual(self.open(), {})
+
+    def test_that_it_may_be_working_is_said_only_while_it_may(self):
+        self.start(supervisors=1)
+        event = self.event()
+        for s in event['sessions']:
+            s.update(resume_deferred=True, resume_why='reciente')
+        self.mod.save(self.mod.EVENT, event)
+        for hours in (0.6, 30):
+            text = self.tick(hours)['text']
+            self.assertIn('local_sup0', text)
+            self.assertNotIn('acaba de escribir', text)
 
     def test_a_notice_without_its_record_goes_with_an_audit_that_finds_all_well(self):
         self.start(supervisors=1)
