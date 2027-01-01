@@ -196,7 +196,8 @@ def judged(rec, found, view_clock, code, thread):
     return 'result' if told or seen.get('advanced') or programs.only_way_out(rec['command']) else 'neither'
 
 
-SURE = ('lost', 'environment', 'failed', 'unhealed')
+# 'lost' waits here until every end that was written is read: until then it is recorded and wakes nobody
+SURE = ('environment', 'failed', 'unhealed')
 WHAT = {'lost': 'su proceso ya no está y nadie ha visto cómo acabó', 'cut': 'cortada', 'environment': 'cortada con su sesión o por '
         'el proveedor', 'failed': 'acabó sin resultado', 'unhealed': 'acabó por un error que repetirla no arregla',
         'left': 'acabó y dejó algo en marcha', 'neither': 'acabó sin decir nada'}
