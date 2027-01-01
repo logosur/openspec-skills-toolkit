@@ -1232,7 +1232,7 @@ class OwnerTest(ShareBase):
 
             def script(minute):
                 if minute == 200 and how == 'decided':
-                    w.case_exit('crawl', '--decide', 'justified', '--until', w.case_time(400), *self.WHY, by='cli-sup')
+                    w.case_exit('crawl', '--decide', 'justified', '--until', w.case_time(350), *self.WHY, by='cli-sup')
                 if minute == 200 and how == 'gone':
                     works[0].end()
                 if minute == 200 and how == 'blind':
@@ -1262,7 +1262,7 @@ class OwnerTest(ShareBase):
 
             def script(minute):
                 if minute == 200:
-                    w.case_exit('crawl', '--decide', 'justified', '--until', w.case_time(400), *self.WHY, by='cli-sup')
+                    w.case_exit('crawl', '--decide', 'justified', '--until', w.case_time(350), *self.WHY, by='cli-sup')
                 if minute >= 170:
                     self.dog(w, minute)
                     seen[minute] = opened()

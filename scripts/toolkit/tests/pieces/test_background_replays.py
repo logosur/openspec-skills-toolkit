@@ -689,9 +689,11 @@ class AnswerTest(ReplayBase):
             def gives(lines):
                 if w.minute == 130:
                     given.append(answer(w, 'docs', '--expect-min', '150', by='cli-sup')[0])
+                    given.append(w.case_exit('docs', '--decide', 'justified', '--until', w.case_time(150), '--reason',
+                                             'avanza y le falta la última página', by='cli-sup')[0])
             LimitTest.helper_that_advances(self, w, 160, gives)
             return given, w.told('session'), w.told('supervisor')
-        self.assertEqual(self.replay(scenario), ([0], [*range(15, 121, 15), 150], [60, 90, 120, 130, 160]))
+        self.assertEqual(self.replay(scenario), ([2, 0], [*range(15, 151, 15)], [60, 90, 120, 130, 150]))
 
     def test_r6_6_nobody_above(self):
         def scenario(w):

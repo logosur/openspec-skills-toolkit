@@ -118,6 +118,9 @@ notice to the owner; two of them because the section of the report did not exist
 
 One expected value changed in a test already written: `OwnerTest`, R16.27, the minutes at which the owner is told, `[180, 1620]` before and `[180]` now. R16e, one
 notice for each piece of work.
+Two starting data, and no expected value, in R16.34 (`OwnerTest`): the hour that the supervisor gives at 200, 400 before and 350 now, because R16f refuses it past 360.
+`test_r6_5_a_helper_of_150_minutes` changed with its scenario: at 130 its supervisor gave until 150 with `--expect-min`, and now that is refused (R6) and it signs
+that hour with a reason. So the session is asked at 135 too, and the supervisor hears at 150 and not at 160, as with every signed hour (R16d).
 
 ## What no test reaches
 

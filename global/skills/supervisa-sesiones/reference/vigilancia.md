@@ -211,14 +211,20 @@ trabajo en segundo plano, y tú solo del tuyo y de que las demás atiendan el su
 - **Respuestas** (`$L review --task <id> --doing … --as-ordered yes|no --verdict correcto|bucle|zombi|atascada --did …`).
   Antes se pregunta al ayudante con SendMessage o se lee la salida de la orden. Se comparan con la máquina: `correcto` se
   niega sin avance nuevo, repitiéndose, sin proceso o pasados los 120 min; los otros veredictos se anotan y la revisión sigue
-  pendiente. `--expect-min <min en total>` da más tiempo a lo que avanza (lo que no se puede medir, lo que pasó de 120 min
-  o un segundo plazo de servicio, solo quien supervisa). `--exit park` aparca lo que espera en cola, una vez y mientras
+  pendiente. `--expect-min <min en total>` da más tiempo a lo que avanza (lo que no se puede medir o un segundo plazo
+  de servicio, solo quien supervisa), y nunca más allá de los 120 min, o 240 de un servicio: desde ahí, hora firmada. `--exit park` aparca lo que espera en cola, una vez y mientras
   haya otro trabajo de verdad. Lo cortado se cierra con `--exit replaced --by <id>` o `--exit not-needed --reason …`.
 - **Lo que tarda da cuenta de sí.** Desde su límite, `correcto` lleva además `--produced "<qué ha producido desde la revisión
   anterior>" --time-in "<en qué se le va el tiempo y a quién espera>" --until HH:MM` (30 min como mucho; en una cola que avanza
   vale `--position N`; a un servicio le basta la hora). Esa hora es su límite desde entonces. Es una pregunta, no una
   acusación: lo sano contesta y sigue. Leer o escribir líneas no es producto: lo es un commit, una tarea hecha, un test que
   ahora pasa o lo que se pidió.
+- **Pasado su máximo, una hora firmada, y con tope.** `$L review --task <id> --decide justified --until HH:MM --reason "…"`, de
+  quien supervisa. Entre todas las firmas suman 4 h (24 h un servicio o un proceso suelto): acaba a las 6 h, o a las 28.
+- **Al gastarlo se corta; no se pregunta.** Ese mismo turno: se guarda lo hecho (commits, lista de lo que falta y el error
+  exacto), se para, y lo que queda se parte o se da a otro nuevo. Relanzar lo mismo no da más tiempo. Una hora después, al
+  desarrollador le llega un solo aviso de que la supervisión ha fallado. Un merge, un rebase o un despliegue en curso no se corta.
+  Solo un mensaje suyo posterior, que hable de ese trabajo, lo alarga, y una vez: `--order <id del mensaje>`.
 - **Primero registra, después habla.** Hasta que `$L limits-check` pasa, lo que pasa de 30 min sin dar señales solo se anota, y
   rigen `TASKREVIEW` y `REVIEWLATE` como siempre. Lo cierto y la cuenta de lo que tarda se dicen desde el primer día.
 - **Antes de parar nada:** que no sea un límite de uso, un diálogo, una herramienta larga, un merge o un despliegue en

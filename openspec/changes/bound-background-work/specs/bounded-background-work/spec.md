@@ -585,9 +585,8 @@ it reach beyond that most: there only an hour signed with a reason counts (R16d,
 ### Requirement: R6b What only another party can give
 
 Past what the session itself can approve, only the supervisor of that session SHALL give time, `task_hard_limit_min` more each time, or
-`service_max_min` to a service: to work that advanced in the last `task_review_min` minutes, to work that could never be measured, or, once for each
-try, to a case of R15. Where no other session supervises it, the session itself SHALL be able to do it once for each goal, and never past the most of
-its kind (R16e).
+`service_max_min` to a service, and with this never past the most of its kind: to work that advanced in the last `task_review_min` minutes, to work that could never be measured, or, once for each
+try, to a case of R15. Where no other session supervises it, the session itself SHALL be able to do it once for each goal (R16e).
 
 #### Scenario: R6.3 Output nobody can read
 
@@ -598,8 +597,8 @@ its kind (R16e).
 #### Scenario: R6.5 A helper of 150 minutes
 
 - **GIVEN** a helper that advances and reaches 130
-- **WHEN** its supervisor gives it until 150
-- **THEN** its session is told at 150 and its supervisor at 160
+- **WHEN** its supervisor gives it until 150 with `--expect-min`, and then with an hour and its reason
+- **THEN** the first is refused and the second recorded; its session goes on being asked every 15 minutes, and its supervisor is told at 150, when that hour ends
 
 #### Scenario: R6.6 Nobody above
 
