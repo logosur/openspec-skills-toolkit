@@ -14,7 +14,7 @@ admitted only after a scan that started in that poll. Without the shared file or
 With `admission_cpu_some_max_pct` above 0, a job of the compile-and-test queue SHALL wait with reason `cpu-pressure` while
 `some` avg60 of `/proc/pressure/cpu` is above it. After `admission_cpu_escape_after_min` minutes above it, with no gated
 `run` job holding a slot, one job SHALL be admitted. Without a reading it SHALL never block. Short and rest jobs SHALL
-never wait for it.
+never wait for it, but for what R1.4 says.
 
 #### Scenario: Saturated CPU
 - **GIVEN** the limit 50 and `some avg60=80`
@@ -28,3 +28,41 @@ accepts. `--list`, `--help` and `--version` SHALL stay light.
 #### Scenario: One spec
 - **WHEN** `npx playwright test e2e/a.spec.ts` is classified
 - **THEN** its kind is `browser`
+
+### Requirement: R1.4 — A static analysis that uses every core is heavy and waits for the CPU
+phpstan and psalm over a project SHALL classify as `lint`, however they are launched, and keep the rest group. While the rule
+of R1.2 holds, they SHALL wait there, and the rest jobs behind them SHALL start. With one process, up to five named `.php`
+files or nothing to analyse they SHALL stay light. The rest group SHALL have its own escape clock.
+
+#### Scenario: Static analysis in the rest group
+- **GIVEN** the limit 50 and `some avg60=80`, and `vendor/bin/phpstan analyse` waiting in the rest group with `cpu-pressure`
+- **WHEN** `heavy-job run --kind lint -- npx eslint src` arrives
+- **THEN** it starts at once, and the analysis starts when the reading goes below the limit
+
+#### Scenario: The analyses do not delay the suites
+- **GIVEN** the reading above the limit, and a suite waiting before three analyses arrive
+- **WHEN** the escape time of the suite is over
+- **THEN** the suite starts, however many analyses went in by their own escape
+
+### Requirement: R1.5 — What goes with a static analysis decides
+A command SHALL be judged first as if static analyses did not exist, and keep that verdict when it is not light. Only a light
+one SHALL be searched for an analysis, together with what runs beside it in the same container.
+
+#### Scenario: A suite beside the analysis
+- **GIVEN** the command `vendor/bin/phpstan analyse && vendor/bin/phpunit`, also inside `docker run --rm`
+- **WHEN** it is launched with `--kind lint` or with no kind
+- **THEN** it takes the compile-and-test group as `tests`
+
+#### Scenario: Something heavier after the container
+- **GIVEN** the command `docker compose run --rm api sh -c "phpstan analyse && phpunit" && npx playwright test`
+- **WHEN** it is classified
+- **THEN** it is `e2e`, as it was without the analysis
+
+### Requirement: R1.6 — A cloud preflight without room is not a failure
+A check of the recipe that never started for lack of room SHALL be skipped, saying so, and keep its turn for the next request.
+One that ran and failed SHALL stop the request, whatever its code.
+
+#### Scenario: The check itself ends with 75
+- **GIVEN** a preflight command that starts and exits 75
+- **WHEN** the suite is requested
+- **THEN** the request stops with `PREFLIGHT_FAILED`

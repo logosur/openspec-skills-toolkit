@@ -34,7 +34,7 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R3 | R3.2, R3.6 | passed |
 | R3b | R3.1, R3.3 | passed |
 | R3c | R3.4, R3.5 | passed |
-| R4 | R4.2, R4.4, R4.5, R4.7, R4.13, R4.14, R4.17, R4.18: `ProgressTest` and, by another agent, `test_background_refuted_first` and `test_background_refuted_counters` | passed |
+| R4 | R4.2, R4.4, R4.5, R4.7, R4.13, R4.14, R4.17, R4.18: `ProgressTest` and, by another agent, `test_background_refuted_first`, `test_background_refuted_counters` and `test_background_refuted_clock` | passed |
 | R4b | R4.1, R4.8 | passed |
 | R4c | R4.9, R4.10 | passed |
 | R4d | R4.3, R4.6, R4.11, R4.15, R4.16, R4.12 | passed |
@@ -64,7 +64,7 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R16c | R16.13, R16.14 | passed |
 | R16d | R16.15 to R16.19, R16.21, R16.22 | passed |
 | R16e | R16.26 to R16.36: `OwnerTest`, `NobodyIsToldTest`, `HealthyWorkTest`, `RefutedSigningTest` | passed, in the simulated machine |
-| R16f | R16.37 to R16.43: `test_background_total`, and the cases of another agent against it, `test_background_refuted_total` and `test_background_refuted_joined`; R16.48: `AssignmentTest` | passed, in the simulated machine; the table is below |
+| R16f | R16.37 to R16.43: `test_background_total`, and the cases of another agent against it, `test_background_refuted_total` and `test_background_refuted_joined`; R16.48: `AssignmentTest` and, by another agent, `test_background_refuted_clock` | passed, in the simulated machine; the table is below |
 | R16g | R16.45 to R16.47: `test_background_total.FirstRoundTest`; R16.44: `OwnerTest` | passed, in the simulated machine; and three rounds on a copy of the state of a real one |
 | fairness | the scenarios of its delta, `test_supervisor_fairness` | passed |
 
@@ -351,6 +351,11 @@ of 0.51 s in `main`. Its limit is 4 s by the clock, and it was passed once with 
 
 The simulated session gives a new hour only when the one that it gave has passed (design D2); before, it gave a later one in each answer.
 
-One expected value of `ProgressTest.test_r4_18_a_counter_that_begins_again` changed: a counter that goes round from 1 to 5 stopped being progress by minute 25, and now
-it is at every minute but the one in which it begins again (R4.18 as amended: a counter cannot tell a batch from a loop). `AssignmentTest` was run against the library
-without its change: the helper that finished and got another piece was told to be cut at 360 and not at 660, and the one of 25 hours was told to the owner.
+Three expected values of `ProgressTest` changed with R4.18 as amended, where a counter is progress when its label shows another number: one that goes round from 1 to 5
+stopped by minute 25, and is progress at each minute; and the minute in which a pass begins again (30), and the one after a strange `950/1000` (21), are progress too.
+Two starting data: the watchers of `HiddenWorkTest.test_r0_3` and of the cases of the other agent now really execute, because their processes say what they are and not the
+text (R0b); and in `HelperEndTest.test_one_woken_again_counts_from_then` the message that wakes the helper is in its record, as the CLI writes it (R16f).
+
+The new cases were run against the library without the change. The helper that finished and got another piece was told at 360 and not at 660; the one that its own
+command or helper wakes for ever was told to nobody in 24 hours; the three damaged records gave 660 and not 400; and the watcher with its limit in front was told to its
+session, its supervisor and the owner. The case of work that only names a watcher passes in both.

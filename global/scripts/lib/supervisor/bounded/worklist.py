@@ -139,10 +139,20 @@ def helper_end(path, agent, now, noticed=False):
     return ('result' if text.strip() else 'failed'), at
 
 
-def given(mine, path):
-    """When the last order that a helper got after it had finished was given, in what its record gained since the last look,
-    or None. A message in the middle of a turn, one after a cut, or the notice of a command of its own is not one (R16f)."""
-    found = None
+def launcher_s(record, parent):
+    """True for a message that whoever launched a helper wrote to it: its session, or the helper `parent` that did."""
+    origin = record.get('origin') if isinstance(record.get('origin'), dict) else {}
+    return origin.get('kind') == 'coordinator' or origin.get('kind') == 'peer' and bool(parent) \
+        and parent in (origin.get('from'), origin.get('senderTaskId'))
+
+
+def given(mine, path, now):
+    """Bring `mine['start']` up to what the record of a helper says: the last message that whoever launched it wrote after it had
+    finished, or its launch (R16f). A message in the middle of a turn or after a cut, and what anything else sends, move nothing; nor
+    does a line that cannot be read. Of a record that lost what was read, only what is left counts."""
+    parent = stalls.meta_of(path)[0].get('parentAgentId')
+    if os.path.getsize(path) < mine.get('read', 0):
+        mine.update(read=0, done=False, start=mine['born'])
     with open(path, 'rb') as fh:
         fh.seek(mine.setdefault('read', 0))
         for line in fh:
@@ -156,17 +166,16 @@ def given(mine, path):
                 continue
             try:
                 record = json.loads(line)
-                said, whence = record.get('message') or {}, (record.get('origin') or {}).get('kind')
+                kind, reason = record.get('type'), (record.get('message') or {}).get('stop_reason')
             except (ValueError, AttributeError):
+                mine['done'] = False
                 continue
-            if record.get('type') == 'assistant':
-                mine['done'] = not record.get('isApiErrorMessage') and (
-                    b'"SubagentHandback"' in line or said.get('stop_reason') in ('end_turn', 'stop_sequence'))
-            elif record.get('type') == 'user' and mine.get('done') and not record.get('isCompactSummary') \
-                    and whence != 'task-notification' and (whence or not record.get('isMeta')) \
-                    and not progress.text_of(said.get('content')).startswith('<task-notification'):
-                found, mine['done'] = util.parse_ts(record.get('timestamp')) or found, False
-    return found
+            if kind == 'assistant':
+                mine['done'] = not record.get('isApiErrorMessage') and (b'"SubagentHandback"' in line or reason in ('end_turn', 'stop_sequence'))
+            elif kind == 'user' and mine.get('done') and launcher_s(record, parent):
+                at = util.parse_ts(record.get('timestamp'))
+                if at and mine['born'] <= at <= now:
+                    mine.update(start=at, done=False)
 
 
 def helpers(session, cwd, now, known, alive_since, notices):
@@ -183,8 +192,8 @@ def helpers(session, cwd, now, known, alive_since, notices):
                 start = first_record(path)[0]
                 if start is None or written < alive_since:
                     continue                    # it was over before this process of its session began
-                mine = known[path] = {'start': start, 'born': start, 'id': agent, 'title': util.clip(stalls.meta_of(path)[0].get('description'), 50),
-                                      'order': goals.alike(first_record(path)[1])}
+                mine = known[path] = {'start': start, 'born': start, 'id': agent, 'order': goals.alike(first_record(path)[1]),
+                                      'title': util.clip(stalls.meta_of(path)[0].get('description'), 50)}
             mine['written'] = written
             how = helper_end(path, agent, now, agent in notices)
         except OSError:
@@ -193,19 +202,18 @@ def helpers(session, cwd, now, known, alive_since, notices):
                 if seen < alive_since:
                     continue
                 # never read: it is in the list as one that cannot be looked at, and read again at the next look (R13)
-                mine = {'start': seen, 'id': agent, 'title': util.clip(stalls.meta_of(path)[0].get('description'), 50),
+                mine = {'start': min(seen, stalls.meta_of(path)[1] or seen), 'id': agent, 'title': util.clip(stalls.meta_of(path)[0].get('description'), 50),
                         'order': agent, 'written': seen}
+            else:
+                mine.update(start=mine.get('born', mine['start']), read=0, done=False)      # never fresh: read whole when it can be
         if how is None and mine.get('written', now) < alive_since and not broken:
             how = 'environment', mine['written']        # it died with the process of its session
         if how:
-            mine['over'] = how[1]
             ended[agent] = how
             continue
-        since = None
-        with contextlib.suppress(OSError):
-            since = given(mine, path)
-        if mine.pop('over', None) or since:
-            mine['start'] = since or mine['written']    # it was woken again after it answered
+        if 'born' in mine:
+            with contextlib.suppress(OSError):
+                given(mine, path, now)
         found.append({'id': agent, 'type': 'agent', 'title': mine['title'], 'cwd': cwd, 'command': '', 'start': mine['start'],
                       'commands': [], 'path': path, 'output': '', 'parent': '', 'broken': broken, 'order': mine['order'],
                       'born': mine.get('born')})
@@ -280,7 +288,7 @@ def commands(session, cwd, snap, cli, main, paths, origins):
     """The commands below the process of a session, those that only wait for a job apart: (tasks, waits)."""
     out, waiting, marks = [], [], set()
     for pid, command in waits.commands_under(snap, cli):
-        if programs.only_watcher(command, pid, snap):
+        if programs.only_watcher(session, pid, snap):
             continue
         start, mark = snap.procs[pid]['start'], process_id(snap, pid)
         marks.add(mark)
@@ -314,7 +322,7 @@ def loose(session, cwd, snap, covered):
             continue
         shell = len(argv) > 2 and programs.name_of(argv[0]) in programs.SHELLS and argv[1] == '-c'
         command = waits.bash_tool_command(argv) or (argv[2] if shell else ' '.join(argv))
-        if programs.only_watcher(command, pid, snap):
+        if programs.only_watcher(session, pid, snap):
             continue
         out.append(dict(command_task(snap, pid, command, cwd), id=process_id(snap, pid), loose=True))
     return out

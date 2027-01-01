@@ -7,7 +7,7 @@ import time
 
 from scripts.toolkit.tests.pieces.background_world import simulate
 from scripts.toolkit.tests.pieces.test_background_attacks import AttackBase
-from scripts.toolkit.tests.pieces.test_background_replays import answer, killed, refused, writes
+from scripts.toolkit.tests.pieces.test_background_replays import answer, answering, killed, refused, writes
 
 STEP = 5
 WHY = ('--reason', 'avanza en cada paso y falta la última parte')
@@ -198,6 +198,13 @@ class FirstRoundTest(TotalBase):
         self.assertEqual(simulate(self, scenario), ([], [370]))
 
 
+def given(w, helper, origin='coordinator'):
+    """A helper answers, and something wakes it."""
+    text = [{'type': 'text', 'text': 'Entregado.'}]
+    w.record(helper, 'assistant', text, message={'role': 'assistant', 'content': text, 'stop_reason': 'end_turn'})
+    w.record(helper, 'user', 'Otra pieza: la cabecera.', isMeta=True, origin={'kind': origin})
+
+
 class AssignmentTest(TotalBase):
     """The time of a helper is that of its last order: the message that woke it after it had finished (R16f)."""
 
@@ -237,6 +244,49 @@ class AssignmentTest(TotalBase):
         for how, expected in (('finished', [1670]), ('message', [1500 + 10])):
             with self.subTest(how=how):
                 self.assertEqual(simulate(self, self.ordered, how, 1490, range(1500, 1691, 10), speaks=False)[1], expected)
+
+
+    def test_r16_48_a_record_that_is_cut_short_or_damaged(self):
+        """It was given another piece at 300. Once the record does not say it any more, its time is that from its launch."""
+        def scenario(w, how):
+            w.timer = True
+            helper = w.helper('crawl', 'implementar la pantalla')
+            path = w.transcript(helper)
+
+            def script(minute):
+                if minute == 300:
+                    given(w, helper)
+                if minute == 400 and how != 'whole':
+                    with open(path) as fh:
+                        lines = fh.read().splitlines()
+                    if how == 'short':
+                        lines = lines[-3:]
+                    else:       # edited: its last order has no hour, or one that is still to come
+                        at = next(n for n, line in enumerate(lines) if 'coordinator' in line)
+                        lines = [line for n, line in enumerate(lines) if n % 2 or n >= at]
+                        at = next(n for n, line in enumerate(lines) if 'coordinator' in line)
+                        lines[at] = json.dumps(dict(json.loads(lines[at]), timestamp='mañana' if how == 'no hour' else '2099-01-01T00:00:00Z'))
+                    w.case.write(path, '\n'.join(lines) + '\n')
+                writes(w, helper, minute)
+            w.run(0, script, range(0, 681, 20))
+            return [m for m, who, text in w.log if who == 'supervisor' and SPENT in text][:1]
+        for how, expected in (('whole', [660]), ('short', [400]), ('no hour', [400]), ('to come', [400])):
+            with self.subTest(how=how):
+                self.assertEqual(simulate(self, scenario, how, speaks=False), expected)
+
+    def test_r16_48_one_that_waits_for_its_own_commands_is_asked_as_any_other(self):
+        """It ends its turn while its own command works, and goes on: the same questions as one that never stops, and no more."""
+        def scenario(w, stops):
+            helper = w.helper('crawl', 'implementar la pantalla')
+            answering(w, 'crawl')
+
+            def script(minute):
+                if minute % 20 == 5 and stops:
+                    given(w, helper, 'task-notification')
+                writes(w, helper, minute)
+            w.run(100, script)
+            return len([1 for _, who, text in w.log if who == 'session']), [m for m, who, _ in w.log if who != 'session']
+        self.assertEqual(simulate(self, scenario, True), simulate(self, scenario, False))
 
 
 class CutTest(TotalBase):

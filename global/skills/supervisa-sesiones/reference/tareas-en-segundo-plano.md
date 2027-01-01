@@ -30,8 +30,9 @@
   suyo, tú tampoco: lo paras, lo relevas o un ayudante que no lo lanzó lo mira y firma él mismo esa orden. Lo relevado o
   parado que sigue a los 15 min se vuelve a decir. Lo que nadie decide en 60 min se le avisa al desarrollador, una sola
   vez por trabajo, y el aviso se retira cuando se decide o acaba.
-- **El reloj de un ayudante es el de su último encargo:** el mensaje que lo despertó después de haber acabado. Uno enviado
-  mientras trabaja no lo reinicia. Lo que lleva abierto es un dato, no un fallo.
+- **El reloj de un ayudante es el de su último encargo:** el mensaje que le escribió quien lo lanzó después
+  de haber acabado. Uno enviado mientras trabaja, o un aviso de sus propias órdenes, no lo reinicia. Lo que lleva abierto
+  es un dato, no un fallo.
 - **Al gastarlo se corta; no se pregunta.** Ese mismo turno: se guarda lo hecho (commits, lista de lo que falta y el error
   exacto), se para, y lo que queda se parte o se da a otro nuevo. Relanzar lo mismo no da más tiempo. Una hora después, al
   desarrollador le llega un solo aviso de que la supervisión ha fallado. Un merge, un rebase o un despliegue en curso no se corta. Si

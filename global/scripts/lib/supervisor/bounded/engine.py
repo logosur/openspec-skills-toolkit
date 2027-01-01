@@ -227,8 +227,9 @@ def end(session, cwd, state, rec, table, machine, ended, main, now):
     share.ended(session, rec, found, how, code, at, now)
     if how in ('result', 'owner'):
         seconds = (rec.get('tested') or at - rec['start']) if code == 0 and how == 'result' and rec['type'] != 'agent' else None
+        kept = {'kept': {k: found[k] for k in ('clock', 'shadow')}} if rec['type'] == 'agent' else {}
         goals.finished(found, seconds, session, now, 'owner' if how == 'owner' else 'result')
-        state.setdefault('results', {})[rec['id']] = {'goal': rec['goal'], 'start': rec['start'], 'end': at}
+        state.setdefault('results', {})[rec['id']] = {'goal': rec['goal'], 'start': rec['start'], 'end': at, **kept}
         state['results'] = dict(list(state['results'].items())[-RESULTS_KEPT:])
         return True
     goals.cut(found, rec, at, how)
@@ -391,7 +392,11 @@ def look(session, cwd, state, table, now, machine):
         if rec and rec['type'] == 'agent' and rec['start'] < task['start'] - 1:
             goals.finished(goals.entry(table, rec['goal']), None, session, now, 'result')    # between two looks (R16f)
         if rec is None or rec.get('gone') or rec['type'] == 'agent' and rec['start'] < task['start'] - 1:
-            rec = new_record(session, state, task, table, machine, now)
+            rec, past = new_record(session, state, task, table, machine, now), state.get('results', {}).get(task['id']) or {}
+            if past.get('kept') and past['start'] == task['start']:     # it goes on with the order that it had answered (R16f)
+                goals.entry(table, rec['goal']).update(past['kept'])
+        if rec['type'] == 'agent':
+            rec['start'] = task['start']
         rec.update(output=task['output'], command=task['command'], parent=task.get('parent', ''), path=task.get('path', ''),
                    pid=task['commands'][0][0] if task['commands'] else 0)
         live[task['id']] = task['rec'] = rec

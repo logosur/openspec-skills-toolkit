@@ -591,20 +591,20 @@ class ProgressTest(ReplayBase):
         return self.replay(scenario)
 
     def test_r4_18_a_counter_that_begins_again(self):
-        """Each pass counts from its second number, however many there are: a batch and a loop say the same here. What never ends is
+        """Each pass counts from its first number, however many there are: a batch and a loop say the same here. What never ends is
         for the total of its time (R16f)."""
         two = self.moved(lambda m: f'processed {m % 30 + 1}/1000', 59)
-        self.assertEqual(two, [m for m in range(59) if m != 30])
+        self.assertEqual(two, list(range(59)))
         phase = self.moved(lambda m: f'copied {m + 1}/40' if m < 20 else f'checked {m - 19}/90', 40)
         self.assertEqual(phase, list(range(40)))
         for before in ('', 'processed 900/1000\n'):
-            self.assertEqual(self.moved(lambda m: f'processed {m % 5 + 1}/1000', 70, before), [m for m in range(70) if m % 5 or not m])
+            self.assertEqual(self.moved(lambda m: f'processed {m % 5 + 1}/1000', 70, before), list(range(70)))
 
     def test_r4_18_written_by_something_else_once(self):
         """It may count once, and it does not hide what the work does later."""
         def work(minute):
             return f'processed {minute + 1}/1000' + ('\nprocessed 950/1000' if minute == 20 else '')
-        self.assertEqual(self.moved(work, 60), [m for m in range(60) if m != 21])
+        self.assertEqual(self.moved(work, 60), list(range(60)))
         self.assertEqual(self.moved(lambda m: 'processed 950/1000' if m == 20 else '', 60, 'processed 900/1000\n'), [20])
         self.assertEqual(self.moved(lambda m: 'a note' if m == 20 else '', 60, 'processed 900/1000\n'), [])
 

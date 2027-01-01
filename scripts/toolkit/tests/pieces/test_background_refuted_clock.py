@@ -45,7 +45,7 @@ class StuckTest(total.TotalBase):
         self.assertTrue(simulate(self, self.rounds, '', 15))
 
     def test_r16_48_one_that_its_own_command_wakes_for_ever_is_told(self):
-        """W-73."""
+        """The notice of its own command is not an order of whoever launched it."""
         self.assertTrue(simulate(self, self.rounds, 'task-notification', 15))
 
     def test_r16_48_one_that_the_report_of_its_own_helper_wakes_for_ever_is_told(self):
@@ -56,7 +56,7 @@ class WatcherTest(total.TotalBase):
     def waiting(self, w, before):
         """Who hears of a supervisor's own watcher of three hours, launched with `before` in front."""
         w.timer = True
-        w.command('watch', before + '~/.claude/scripts/supervisor-lock wait --owner local_sup', 'plain').run()
+        w.own_watcher(before + '~/.claude/scripts/supervisor-lock wait --owner local_a')
         w.run(0, None, range(0, 181, 10))
         return sorted({who for _, who, _ in w.log})
 
@@ -66,6 +66,16 @@ class WatcherTest(total.TotalBase):
     def test_r16_a_watcher_with_its_limit_in_front_is_not_work_either(self):
         """Every wait in the background has to carry its limit, and `timeout` is one of the forms."""
         self.assertEqual(simulate(self, self.waiting, 'timeout 22000 '), [])
+
+
+    def test_r16_work_that_names_a_watcher_is_work(self):
+        """With the same limit in front, and with the words of a watcher in its text."""
+        def scenario(w):
+            w.timer = True
+            w.command('crawl', 'timeout 22000 python3 crawl.py --note "supervisor-lock wait --owner local_a"', 'plain').run()
+            w.run(0, None, range(0, 181, 10))
+            return 'supervisor' in {who for _, who, text in w.log if ' crawl ' in text}
+        self.assertTrue(simulate(self, scenario))
 
 
 class TwoCountersTest(unittest.TestCase):
