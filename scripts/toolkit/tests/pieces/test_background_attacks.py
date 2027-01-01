@@ -56,15 +56,21 @@ class HiddenWorkTest(AttackBase):
                   'and': f'{watcher} && node collect.js', 'or': f'{watcher} || node collect.js',
                   'pipe': f'{watcher} | node collect.js', 'line': f'{watcher}\nnode collect.js',
                   'inside': f'{watcher} --note $(node collect.js)', 'ticks': f'{watcher} --note `node collect.js`'}
-        alone = {'bare': watcher, 'moved': f'cd /tmp && {watcher}', 'vars': f'L=1 {watcher} > /tmp/x 2>&1'}
+        alone = {'bare': watcher, 'moved': f'cd /tmp && {watcher}', 'vars': f'L=1 {watcher} > /tmp/x 2>&1',
+                 'limit': f'timeout 22000 {watcher}', 'after': f'cd /tmp; exec env A=1 nohup {watcher}'}
 
         def scenario(w):
-            for name, command in {**joined, **alone}.items():
+            for name, command in joined.items():
                 w.command(name, command).run()
+            for name, command in alone.items():
+                w.own_watcher(command, name=name)
+            beside = w.own_watcher(f'{watcher} & node collect.js', name='beside')
+            w.case.add_proc(w.pid(), beside.shell, ['node', 'collect.js'], age=0, cwd=w.case.repo_dir)
+            w.own_watcher(watcher, owner='local_sup', name='other')
             w.say('cli-a', 'espero')
             w.run(15)
-            return {name for name in {**joined, **alone} if heard(w, 'session', f'orden {name} ')}
-        self.assertEqual(self.replay(scenario), set(joined))
+            return {name for name in [*joined, *alone, 'beside', 'other'] if heard(w, 'session', f'orden {name} ')}
+        self.assertEqual(self.replay(scenario), {*joined, 'beside', 'other'})
 
     def test_r0_4_a_helper_of_a_workflow(self):
         def scenario(w):

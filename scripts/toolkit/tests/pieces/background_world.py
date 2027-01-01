@@ -30,6 +30,7 @@ from scripts.toolkit.tests.pieces.test_supervisor_waits import LIB, RUN_ID, bash
 
 HOOK = str(REPO_ROOT / 'global/hooks/task-review')
 ENTRY = str(REPO_ROOT / 'global/scripts/supervisor-lock')
+SUPERVISOR_LOCK = os.path.join(os.path.abspath(__file__).split('/scripts/toolkit/')[0], 'global', 'scripts', 'supervisor-lock')
 WATCHER = '~/.claude/scripts/supervisor-lock wait --owner local_sup --timeout 600'
 SUITE = ['python3', '-m', 'pytest', 'tests']
 COMPILER = ['gradle', 'assembleDebug']
@@ -418,6 +419,10 @@ class World:
                     cwd)
         self.works.append(work)
         return work
+
+    def own_watcher(self, command, session='cli-a', owner='local_a', name='watch'):
+        """A watcher of the supervision that really executes, under an order of `session`."""
+        return self.command(name, command, ['python3', SUPERVISOR_LOCK, 'wait', '--owner', owner], session).run()
 
     def loose(self, argv, exe='/usr/bin/bash', parent=1, session='cli-a', project=False, child=True):
         """A process that no longer hangs from the session that started it. Its environment says which one it was."""

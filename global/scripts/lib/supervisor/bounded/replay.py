@@ -113,7 +113,7 @@ def commands_in(path, session, days):
     for name, task in tasks.items():
         task['end'] = ends.get(name)
     return [t for t in tasks.values() if not programs.waited_job(t['command']) and programs.toolkit_order(
-        programs.simple(t['command']) or [])[0] != 'supervisor-lock']
+        programs.unwrapped(programs.simple(t['command'])))[0] != 'supervisor-lock']
 
 
 def helper_in(path, session, now, days):

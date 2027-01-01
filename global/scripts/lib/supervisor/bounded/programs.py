@@ -5,7 +5,7 @@ import os
 import re
 import shlex
 
-from .. import settings, stalls, waits
+from .. import census, settings, stalls, waits
 
 SHELLS = {'bash', 'sh', 'zsh', 'dash', 'ksh', 'fish'}
 INTERPRETERS = SHELLS | {'python', 'node', 'nodejs', 'php', 'ruby', 'perl', 'java', 'bun', 'deno'}
@@ -22,6 +22,8 @@ STAYS_UP = {'--watch', '-w', 'serve', 'dev'}
 VERSION = re.compile(r'(?<=[a-z])[\d.]+$')
 EXTENSION = re.compile(r'\.(?:py|js|mjs|cjs|ts|php|phar|rb|pl|sh|jar|exe)$')
 TOOLKIT = ('cloud-tests', 'heavy-job', 'supervisor-lock')
+WATCHERS = {'wait': '--owner', 'wait-closer': '--session'}         # and the option that says whose it is
+WRAPPERS = {'timeout', 'env', 'nohup', 'exec', 'setsid', 'nice', 'ionice', 'stdbuf', 'time'}
 GIT_LEFT = ('fsmonitor--daemon', 'credential-cache--daemon', 'maintenance')
 APPLICATION = ('claude-desktop', 'Claude.app')
 CLOCKS = {'sleep', 'wait', 'inotifywait', 'watch'}
@@ -140,27 +142,44 @@ def toolkit_order(words):
     return (name, words[1] if len(words) > 1 else '', words[2:]) if name in TOOLKIT else ('', '', [])
 
 
-def only_watcher(command, pid, snap):
-    """True for a command that is, whole, one watcher of the supervision. The processes tell it when the command names the
-    script through a variable."""
-    words = simple(command)
-    if not words:
-        return False
-    watchers = ('wait', 'wait-closer', 'review')
-    if toolkit_order(words)[:2] in [('supervisor-lock', w) for w in watchers]:
-        return True
-    return words[0].startswith('$') and any(
-        toolkit_order(snap.procs[child]['argv'])[:2] in [('supervisor-lock', w) for w in watchers]
-        for child in snap.subtree(pid))
+def this_machine_s(script, cwd):
+    """True for the file of the `supervisor-lock` that runs this, or of the one installed for this user."""
+    here = os.path.join(os.path.dirname(os.path.abspath(__file__)), *['..'] * 3, 'supervisor-lock')
+    path = os.path.realpath(os.path.join(cwd or '/', script))
+    return os.path.isfile(path) and path in {os.path.realpath(p) for p in (here, os.path.expanduser('~/.claude/scripts/supervisor-lock'))}
+
+
+def only_watcher(session, pid, snap):
+    """True when all that runs under an order of the session is a watcher of the supervision of its own, and the shells and the
+    wrappers that started it. The processes say it, never the text of the order."""
+    tree = snap.subtree(pid)
+    for child in tree:
+        argv = list(snap.procs[child]['argv'])
+        tool, order, rest = toolkit_order(argv)
+        if tool != 'supervisor-lock' or order not in WATCHERS:
+            continue
+        whose = {b for a, b in zip(rest, rest[1:]) if a == WATCHERS[order]} | {
+            r.split('=', 1)[1] for r in rest if r.startswith(WATCHERS[order] + '=')}
+        above = tree & snap.ancestors(child)
+        if this_machine_s(argv[argv.index(order) - 1], snap.cwd(child)) and not tree - above - snap.subtree(child) \
+                and all(name_of((snap.procs[p]['argv'] or [''])[0]) in SHELLS | WRAPPERS for p in above) \
+                and whose and whose <= set(census.session_aliases(session)):
+            return True
+    return False
+
+
+def unwrapped(words):
+    """The words of an order without the programs in front that only start it."""
+    while words and os.path.basename(words[0]) in WRAPPERS:
+        words = words[1:]
+        while words and (words[0].startswith('-') or re.fullmatch(r'\d+[smhd]?|\w+=.*', words[0])):
+            words = words[1:]
+    return words
 
 
 def waited_job(command):
     """('job' | 'run', id) of a command that only waits for a job of the queue or a cloud run (R2e), or None."""
-    words = simple(command)
-    while words and os.path.basename(words[0]) == 'timeout':
-        words = words[1:]
-        while words and (words[0].startswith('-') or re.fullmatch(r'\d+[smhd]?', words[0])):
-            words = words[1:]
+    words = unwrapped(simple(command))
     tool, order, rest = toolkit_order(words)
     target = next((w for w in rest if re.match(r'\d{8}-\d{4,6}', w)), '')
     if target and tool == 'heavy-job' and order == 'wait':

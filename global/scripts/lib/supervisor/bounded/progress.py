@@ -14,6 +14,7 @@ TRANSCRIPT_BYTES = 8 << 20
 BEFORE_S = 60                   # the start of a task is known to the minute
 KEPT = 4000                     # lines remembered of each thread
 ORDERS = 200
+LABELS = 200                    # counters remembered of each file
 SAME = 3                        # from the third time, the same result or the same error is a repetition
 BACK_S = 15 * 60                # an error that does not come back in this time is over
 COUNTER = re.compile(r'(?<![\d/.])(\d{1,7})\s*(?:/|of|de)\s*(\d{1,7})(?![\d/])|(?<![\d.])(\d{1,3}(?:\.\d+)?)\s?%')
@@ -134,7 +135,8 @@ def output(seen, paths, now, test=False, start=0, own=None):
 
 
 def read_lines(text, test):
-    """({total: its counters, in order}, [the lines with the result of a test]) of what a file says."""
+    """({label: its counters, in order}, [the lines with the result of a test]) of what a file says. The label of a counter is what
+    the line says around it, and its total."""
     counters, results = {}, []
     for line in re.split(r'[\r\n]+', text):
         line = line.strip()
@@ -142,31 +144,45 @@ def read_lines(text, test):
             continue
         counted = COUNTER.search(line)
         if counted:
-            counters.setdefault(counted[2] or '%', []).append(float(counted[1] or counted[3]))
+            label = mark_of(f'{clean(line[:counted.start()])} {counted[2] or "%"} {clean(line[counted.end():])}')
+            counters.setdefault(str(label), []).append([float(counted[1] or counted[3]), counted[2] or '%'])
         elif test and RESULT.search(line):
             results.append(line)
     return counters, results
 
 
+def remember(seen, path, counters):
+    """The last counter of each label of a file, and those that the last look read."""
+    known = seen.setdefault('counts', {}).setdefault(path, {})
+    for label, values in counters.items():
+        known.pop(label, None)
+        known[label] = values[-1]
+    seen['counts'][path] = dict(list(known.items())[-LABELS:])
+    if counters:
+        seen.setdefault('latest', {})[path] = [values[-1] for values in counters.values()][-LABELS:]
+
+
 def held(seen, text, at, test, path, written):
     """The first look at a file that was there before. Its results are not remembered: the task may write the same ones."""
     counters, results = read_lines(text, test)
-    seen.setdefault('counts', {})[path] = {total: values[-1] for total, values in counters.items()}
+    remember(seen, path, counters)
     if written and (counters or results):
         advance(seen, at)
 
 
 def said(seen, text, at, test=False, path='', again=False):
-    """What a file gained since the last look: a counter above the one before it, or the result of a test while one executes. A
-    lower counter begins another count and is not progress alone; the next one is. Of a file that was written `again` from its
-    beginning only the last counter says something."""
+    """What a file gained since the last look: a counter with another number than the last one of its label, or the result of a test
+    while one executes. A label that is new says something only with a number that the last look did not read: the same counter
+    with other words is not progress. Of a file that was written `again` from its beginning only the last numbers count."""
     counters, results = read_lines(text, test)
-    counts = seen.setdefault('counts', {}).setdefault(path, {})
-    for total, values in counters.items():
-        steps = [counts.get(total, 0)] + (values[-1:] if again else values)
-        if any(b > a for a, b in zip(steps, steps[1:])):
+    known, latest = (seen.get('counts') or {}).get(path) or {}, (seen.get('latest') or {}).get(path) or []
+    for label, values in counters.items():
+        values = values[-1:] if again else values
+        if values[0] != known[label] if label in known else values[0] not in latest:
             advance(seen, at)
-        counts[total] = steps[-1]
+        elif any(a != b for a, b in zip(values, values[1:])):
+            advance(seen, at)
+    remember(seen, path, counters)
     known = seen.get('results', [])
     fresh_ones = list(dict.fromkeys(m for m in map(mark_of, results) if m not in known))
     if fresh_ones:

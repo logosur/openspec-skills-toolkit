@@ -80,13 +80,15 @@ class HelperEndTest(AttackBase):
             helper = w.helper('docs', 'escribir la guía')
 
             def script(minute):
+                if minute == 60:
+                    w.meta(helper, finished=False)
+                    w.record(helper, 'user', 'Ahora la portada.', isMeta=True, origin={'kind': 'coordinator'})
                 if minute < 10 or minute >= 60:
                     writes(w, helper, minute)
                 elif minute == 10:
-                    w.say(helper, 'La guía está escrita.')
+                    done = [{'type': 'text', 'text': 'La guía está escrita.'}]
+                    w.record(helper, 'assistant', done, message={'role': 'assistant', 'content': done, 'stop_reason': 'end_turn'})
                     w.meta(helper, finished=True)
-                if minute == 60:
-                    w.meta(helper, finished=False)
             w.run(80, script)
             return both(w, 'ayudante docs')
         self.assertEqual(self.replay(scenario), ([75], []))

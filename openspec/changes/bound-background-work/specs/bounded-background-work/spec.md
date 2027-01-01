@@ -19,14 +19,15 @@ its loose processes (R0d); and the detached jobs and cloud runs whose record nam
 
 ### Requirement: R0b What is left out
 
-Only a command that is, whole, one watcher of the supervision SHALL be left out, after a `cd` or variables of its own at most. Any other program
-in it, however it is joined (`&`, `;`, `&&`, `||`, `|`, a new line, a substitution), SHALL make it a task.
+Only an order under which all that runs is one watcher of the supervision SHALL be left out: a real `supervisor-lock wait` or `wait-closer` of this machine whose
+owner is the session itself, below nothing but shells and the programs that only start others (`timeout`, `env`, `nohup`…). Its processes SHALL say it and never the
+text of the order: one that names a watcher and runs something else, one with another program beside it, and the watcher of another session are tasks.
 
 #### Scenario: R0.3 A watcher with company
 
 - **GIVEN** a command that runs `supervisor-lock wait` and another program, once for each way of joining them
 - **WHEN** the watchers look
-- **THEN** every one is a task, and the watcher alone is not
+- **THEN** every one is a task, and so is the watcher of another session; the watcher alone is not, whatever goes in front: `timeout 22000`, `cd …; exec env … nohup`
 
 ### Requirement: R0c The commands of a helper
 
@@ -386,14 +387,16 @@ to save what only exists in the task.
 
 ### Requirement: R4 Progress is what the program measured
 
-Progress SHALL be only: a counter of finished work above the last one of the same file, in the output or in a file the processes hold open for writing; the
+Progress SHALL be only: a counter of finished work that changes, in the output or in a file the processes hold open for writing; the
 result of another test, while a runner executes; and, for a helper or a session, a line written or read that is new for its thread once cleaned as
 in R4c, or an order that brought news. What never gave any of them SHALL be said to be unmeasured.
 
 The counters SHALL be kept for each file, and each look compared with the one before. What a file that is not the output of the task said at the first look SHALL
-only be where its counters begin. A counter that goes down SHALL be another pass: it is no progress itself, and what goes above it always is, however many passes there are.
-A counter cannot tell a batch, which counts each item from zero, from a loop, and SHALL NOT try: a loop that never ends is for the total of its time (R16f), which reads
-no text. Of a file that was written again from its beginning only its last counter SHALL be compared.
+only be where its counters begin. A counter SHALL be its label and its number: what its line says around it, with its total, and the number. It SHALL be progress when the
+same label shows another number than at the last look, or two different ones in the new text; a label that is new, when its number is not one that the last look read,
+since the same counter with other words is not progress (R4b). So each pass of a batch, which counts each item from zero, is progress, however many there are; a loop or a
+figure that only trembles is too, and it is for the total of its time (R16f), which reads no text. Of a file that was written again from its beginning only its last
+counters SHALL be compared.
 
 #### Scenario: R4.2 A counter
 
@@ -443,8 +446,8 @@ no text. Of a file that was written again from its beginning only its last count
   another phase with another total; one that goes round from 1 to 5 for ever; a log in which something else writes `950/1000` once; and a log written again with the
   same counter
 - **WHEN** it is looked at each minute
-- **THEN** the first two have the same answers and notices; the second pass and the other phase are progress from their second and first number; the round one is
-  progress at each turn, as a batch of many files is, and its total ends it; what something else wrote counts once at most and hides nothing that the work writes later; and the same counter again is never progress
+- **THEN** the first two have the same answers and notices; the second pass and the other phase are progress from their first number; the round one is
+  progress at each turn, as a batch of many files is, and its total ends it; `cpu 12%` and `memory 45%` repeated are never progress after the first time; what something else wrote counts once at most and hides nothing that the work writes later; and the same counter again is never progress
 
 ### Requirement: R4b Activity is not progress
 
@@ -1179,9 +1182,10 @@ The time SHALL be of the work and not of the process. The same work started agai
 before spent, and SHALL be told at once when that is all of it; this also holds when its case was closed as not needed, and for a loose process that begins when one
 of the same goal that had spent its time is gone. It SHALL begin anew only when a try ends by itself, or after `goal_memory_min` without news.
 
-The time of a helper SHALL count from its last order: from its launch, or from the message that woke it again after it gave its answer. An order sent in the middle
-of a turn SHALL NOT start it again. Both facts are read in its record, its answer and then the message, also when no look was between them; the notice of a
-command of its own and what follows a cut are not orders. The age of the helper since its launch SHALL be said as a datum and never as a fault. The commands that it launches have a clock of their own.
+The time of a helper SHALL count from the last message that whoever launched it wrote to it after it had finished, read in its record, and from its launch when there is
+none. Nothing else SHALL move it: a message in the middle of a turn, what follows a cut, the notice of a command of its own, a message of its own helpers or of another
+session, or what a look saw in between. A record that cannot be read, that lost its lines or whose message has no hour that can be true SHALL give its launch and never a
+fresh time. The age of the helper since its launch SHALL be said as a datum and never as a fault. The commands that it launches have a clock of their own.
 
 After that minute only an order of the owner of the machine SHALL give more: `--order` names one message of his by its id, typed by him in the session that signs or
 in that of the work, and later than that minute. What it means SHALL NOT be judged by the program. It SHALL be kept whole with its hour and shown in the periodic
@@ -1277,11 +1281,13 @@ work from the first round. When the mark cannot be read or written, or is missin
 
 #### Scenario: R16.48 A helper that is given one piece after another
 
-- **GIVEN** a helper of 300 minutes that gives its answer and then gets another message; one that gets it without having finished; one that is woken by the notice of its
-  own command, and one that goes on after a cut; and one of 25 hours that finished and got its last order ten minutes before the first look of all
+- **GIVEN** a helper of 300 minutes that gives its answer and then gets another message of whoever launched it; one that gets it without having finished; one that is woken by
+  the notice of its own command, and one that goes on after a cut; one of 25 hours that finished and got its last order ten minutes before the first look of all; one that
+  answers «still waiting» each hour and that its own command, or the message of its own helper, wakes each time; and the first one with its record cut short or edited at 400
 - **WHEN** nobody decides about them
-- **THEN** the first is told to be cut at 660, which is the whole total of its last piece, and its age is said; the other three at 360; and the last one is not told to the
-  owner in the first hour, while one of the same age that never finished is
+- **THEN** the first is told to be cut at 660, which is the whole total of its last piece, and its age is said; the other three at 360; the one of 25 hours is not told to the
+  owner in the first hour, while one of the same age that never finished is; the one that goes round is told as one that never stops; and the damaged one is told at 400
+- **AND** one that ends its turn while its own commands work, and goes on, is asked as often as one that never stops
 
 ### Requirement: R16b The records switch it on
 
