@@ -146,5 +146,22 @@ class Project(Base):
         self.assertEqual(table['hierarchy']['shape'], 'text')
 
 
+class ReloadTest(Base):
+    """A watcher that is running hears of a change in any of the code it runs, also in a folder of its own."""
+
+    def test_every_folder_of_the_code_is_looked_at(self):
+        base = REPO_ROOT / 'global/scripts/lib/supervisor'
+        folders = {path.parent.relative_to(base).as_posix() for path in base.rglob('*.py')}
+        want = {'~/.claude/scripts/lib/supervisor/' + ('' if name == '.' else name + '/') + '*.py' for name in folders}
+        probe = 'import json; from supervisor import settings as s; print(json.dumps(s.DEFAULTS))'
+        coded = json.loads(subprocess.run([sys.executable, '-c', probe], capture_output=True, text=True, check=True, timeout=30,
+                                          env={**os.environ, 'HOME': self.home, 'PYTHONPATH': LIB}).stdout)
+        shipped = json.loads((REPO_ROOT / 'global/config/supervision.json').read_text(encoding='utf-8'))
+        for key in ('reload_globs', 'script_reload_globs'):
+            for where, lists in (('coded', coded), ('shipped', shipped)):
+                with self.subTest(key=key, where=where):
+                    self.assertEqual(want - set(lists[key]), set())
+
+
 if __name__ == '__main__':
     unittest.main()
