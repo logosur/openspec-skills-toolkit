@@ -308,14 +308,14 @@ def rc_deferred_word(kind):
     return rc.DEFERRED_KINDS.get(kind, kind)
 
 
-def session_line(r, with_scope=False):
+def session_line(r, with_scope=False, in_project=None):
     return ' | '.join(([r['id'], f'subproject={r.get("subproject") or "main"}'] if with_scope else [r['id']]) + [
         f'live={"yes" if r["live"] else "no"}', f'status={r["status"] or "-"}',
         f'model={r.get("model") or "-"}', f'effort={r.get("effort") or "-"}', f'mode={r.get("mode") or "-"}',
         f'idle_s={"-" if r["idle_s"] is None else r["idle_s"]}', f'awaiting={"yes" if r["awaiting"] else "no"}',
         f'crashes={r["crashes"]}', f'turns={"-" if r["turns"] is None else r["turns"]}']
         + ([f'rc={r["rc"]}' + (f'({rc_deferred_word(r["rc_deferred"])})' if r.get('rc_deferred') else '')]
-           if r.get('rc') else []) + [r['cwd'], r['title'] or '-'])
+           if r.get('rc') else []) + ([in_project] if in_project else []) + [r['cwd'], r['title'] or '-'])
 
 
 def cmd_sessions(args):
@@ -334,7 +334,7 @@ def cmd_sessions(args):
         return 0
     unloaded, roles = child_skills.unloaded(project, rows), work_role_cmd.columns(rows)
     for r in rows:
-        print(session_line(r, with_scope=named and 'subproject' in r) + f' | {work_role_cmd.in_project_text(found[r["id"]])}'
+        print(session_line(r, named and 'subproject' in r, work_role_cmd.in_project_text(found[r['id']]))
               + (f' | {roles[r["id"]]}' if r['id'] in roles else '')
               + (f' | {child_skills.MARK}' if r['id'] in unloaded else ''))
     child_skills.warn_unloadable(project)
