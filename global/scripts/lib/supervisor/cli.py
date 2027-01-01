@@ -4,7 +4,7 @@ import sys
 
 from . import (
     actions, backlog, baton, brief, census, closable, closing, cloud, coordination, fairness, helper_switch, hook as hook_mod, integration,
-    lint, lock as lock_mod, projects, rc, recycle, reports, reviews, revival, settings, subprojects, titles, unshown, usage_role,
+    lint, lock as lock_mod, mission_cmd, projects, rc, recycle, reports, reviews, revival, root_gate, settings, subprojects, titles, unshown, usage_role,
     wake_next, watch, waits, watchdog, work_role_cmd, workmode,
 )
 
@@ -168,6 +168,10 @@ def build_parser():
     p.add_argument('--session', metavar='ID', help="another session's role: only for the supervisor of its project")
     p.add_argument('--order', help="the developer's words, quoted, that name the role (apoyo, soporte or support); refused, "
                    'exit 3, unless he typed them in the calling session within `presence_min` minutes')
+    mission_cmd.register(sub)
+    p = add('root-gate', root_gate.cmd_root_gate)
+    p.add_argument('--report', action='store_true', help='by class, what the root did itself: counted, denied or about to be')
+    p.add_argument('--hours', type=float, default=24, help='the period of the report, back from now')
     p = add('steps', work_role_cmd.cmd_steps, json_out=True, directory=False)
     p.add_argument('--session', metavar='ID', help='the session to look at (default: this one). Exit 0 for support, or for '
                    'a feature with every step; 1 otherwise')
@@ -302,8 +306,7 @@ def build_parser():
 
 
 def main():
-    args = build_parser().parse_args()
-    sys.exit(args.func(args))
+    sys.exit(mission_cmd.run(build_parser().parse_args()))      # it also says what a mission record refuses
 
 
 def run_self_test(args):

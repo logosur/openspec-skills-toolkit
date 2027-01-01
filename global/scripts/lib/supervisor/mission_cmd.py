@@ -13,7 +13,7 @@ import shlex
 import sys
 import time
 
-from . import (carriers, census, mission_progress, missions, order_rows, projects, providers, settings, util, work_role,
+from . import (asleep, carriers, census, mission_progress, missions, order_rows, projects, providers, settings, util, work_role,
                work_steps, lock as lock_mod)
 
 FEATURE_FINISH = ('steps', 'tasks', 'integration', 'deployment', 'proofs')
@@ -768,11 +768,11 @@ def cmd_audit(args):
     helpers = {one.get(field) for one in locks for field in ('mailbox', 'closer', 'reports')}
     replaced, mine = _replaced(locks), set(_caller_ids())
     rows = census.collect_sessions(project, False, {}, all_scopes=True)
-    paused = providers.pause_of(project['checkout'])
+    paused, left_out = providers.pause_of(project['checkout']), asleep.entries(project['checkout'])
     found = 0
     for row in rows:
         ids = [one for one in dict.fromkeys((row['id'], row.get('cli'))) if one]
-        if set(ids) & ((root | helpers | mine) - {None}):
+        if set(ids) & ((root | helpers | mine) - {None}) or left_out and asleep.holds(row['id'], row.get('cwd'), ids):
             continue
         try:
             covered = _covered(key, ids, row.get('cwd'), project['checkout'])
@@ -792,7 +792,7 @@ def cmd_audit(args):
         found += 1
     seen = {one for row in rows for one in (row['id'], row.get('cli'))}
     for one in locks:
-        if one.get('subproject') and one.get('session_id') not in seen:
+        if one.get('subproject') and one.get('session_id') not in seen and not asleep.lock(one):
             print(f'LOCK {one["subproject"]}: its session {one.get("session_id")} is not open; release it or give it a '
                   f'mission')
             found += 1
@@ -802,7 +802,8 @@ def cmd_audit(args):
             print(f'CONFIRM {rec["id"]}: «{rest["what"]}» is left to «{rest["who"]}», looked up at «{rest.get("where")}»; '
                   f'once checked: mission wait {rec["id"]} --confirm')
     _tell_set_aside(missions.all(key))
-    print('NOT KNOWN asleep: sessions asleep by order (`asleep` in the project override) are not read here yet (track 7)')
+    if left_out:
+        print(f'LEFT OUT {", ".join(sorted(left_out))}: asleep by order')
     print(f'{found} without a mission. Nothing was written.')
     return 0
 

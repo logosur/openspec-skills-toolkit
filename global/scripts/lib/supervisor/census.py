@@ -327,13 +327,14 @@ def cmd_sessions(args):
     named = everything or isinstance(rows, ProjectRows)
     if everything:
         rows = one_row_per_session(rows)
-    if args.json:
-        print(json.dumps(rows, indent=2))
-        return 0
     from . import child_skills, work_role_cmd   # lazily: only this listing needs them
+    found = work_role_cmd.in_project(rows, project.get('base_key', project['key']))
+    if args.json:
+        print(json.dumps([{**row, **found[row['id']]} for row in rows], indent=2))
+        return 0
     unloaded, roles = child_skills.unloaded(project, rows), work_role_cmd.columns(rows)
     for r in rows:
-        print(session_line(r, with_scope=named and 'subproject' in r)
+        print(session_line(r, with_scope=named and 'subproject' in r) + f' | {work_role_cmd.in_project_text(found[r["id"]])}'
               + (f' | {roles[r["id"]]}' if r['id'] in roles else '')
               + (f' | {child_skills.MARK}' if r['id'] in unloaded else ''))
     child_skills.warn_unloadable(project)

@@ -7,7 +7,7 @@ import sys
 import time
 import types
 
-from . import census, child_skills, human_turns, settings, transcripts, util, work_role, work_steps
+from . import census, child_skills, human_turns, kinds, lock as lock_mod, projects, settings, transcripts, util, work_role, work_steps
 from developer_presence import ordered_here   # scripts/lib: settings puts it on the path
 
 EXIT_REFUSED = 3
@@ -179,8 +179,25 @@ def cmd_role(args):
         print(f'REFUSED: {exc}. No se ha cambiado nada.', file=sys.stderr)
         return EXIT_REFUSED
     data = _describe(session, place, rec)
-    print(json.dumps(data, indent=2, ensure_ascii=False) if args.json else _role_line(data))
+    data['in_project'] = _in_project(session, os.getcwd() if session is caller else folder)
+    print(json.dumps(data, indent=2, ensure_ascii=False) if args.json else
+          f'{_role_line(data)}\nen el proyecto: {in_project_text(data["in_project"]).partition("=")[2]}')
     return 0
+
+
+def _in_project(session, cwd):
+    """What the session is in its project: that of the lock it holds, else that of its folder."""
+    row = {'id': session.app or session.cli, 'cli': session.cli, 'cwd': cwd, 'title': _title(session)}
+    held = next((one for one in lock_mod.all_lock_files() if one.get('session_id') in kinds.ids_of(row)), None)
+    try:
+        key = lock_mod.base_key_of(held) if held else projects.resolve(cwd)['key']
+    except SystemExit:          # the folder is gone, or is in no repository
+        key = None
+    return in_project([row], key)[row['id']]
+
+
+def _title(session):
+    return next((rec.get('title') for rec in kinds._app_records(set(session.ids))[0]), None)
 
 
 def cmd_steps(args):
@@ -210,6 +227,24 @@ def cmd_steps(args):
 
 
 # ----------------------------------------------------------------------------------------------------- the listings
+
+def in_project(rows, key):
+    """{row id: {role, owner, mission, finish, deadline}}: what each session is in the project (H3). A row whose records
+    cannot be read is `unknown`; it never costs the listing."""
+    def one(row):
+        try:
+            found = kinds.role(row, key)
+        except Exception as exc:
+            util.hook_log('hook-errors.log', f'role of {row.get("id")}: {exc}')
+            found = kinds.Role(kinds.UNKNOWN)
+        return {'role': found.name, **{name: getattr(found, name) for name in kinds.Role._fields[1:]}}
+    return {row['id']: one(row) for row in rows}
+
+
+def in_project_text(found):
+    values = {name: ','.join(value) if isinstance(value, (list, tuple)) else value for name, value in found.items()}
+    return ' '.join(f'{name}={value or "-"}' for name, value in values.items())
+
 
 def column(ids, cwd, known):
     """What `sessions` says of the role of a session, or '' without a record."""

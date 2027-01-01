@@ -169,6 +169,20 @@ def round_line(key, settings, since, now=None, cwd=None):
     return line
 
 
+def cmd_root_gate(args):
+    """The mode, and with --report what was counted and denied by class in a period (H37)."""
+    from . import projects, settings
+    project = projects.resolve(args.dir)
+    print(f'root_executes: {mode(settings, cwd=project["checkout"])}')
+    if args.report:
+        try:
+            print(report_text(project['key'], time.time() - args.hours * 3600))
+        except (OSError, ValueError) as exc:
+            print(f'The count cannot be read: {exc}')
+            return 5
+    return 0
+
+
 # ------------------------------------------------------------------------------------------------------- one call, judged
 
 class _Call:
