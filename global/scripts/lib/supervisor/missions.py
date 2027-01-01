@@ -6,8 +6,11 @@ who does it (`carrier`, or `pending` while its launch has not been seen to start
 and deadlines are computed elsewhere: this module only keeps the record true.
 
 On disk, <supervisor home>/missions/<project key>/<id>.json, written under a file lock and replaced atomically. `key` is
-always the repository's key, never the scoped one of a subproject. A damaged record is never overwritten and a record of a
-newer version is read but not written. Errors are raised as MissionError (exit code, text): hooks fail open and log them.
+always the repository's key, never the scoped one of a subproject. Errors are raised as MissionError (exit code, text):
+hooks fail open and log them.
+
+A record that cannot be used, damaged or of a newer version, is never «none»: asking for it, or for something it may hold,
+raises; it is never overwritten; `all` gives the others and `damaged` names it.
 """
 import copy
 import fcntl
@@ -105,27 +108,60 @@ def _log_damaged(key, mission_id):
         pass
 
 
-def _records(key):
-    found = []
+def _scan(key):
+    """(the usable records oldest first, {id of a record that cannot be used: what could be parsed of it or None})."""
+    good, bad = [], {}
     for mission_id in _names(key):
         rec, problem = _read(key, mission_id)
-        if problem == 'damaged':
+        if not problem:
+            good.append(rec)
+        elif problem != 'missing':
             _log_damaged(key, mission_id)
-        elif rec is not None:
-            found.append(rec)
-    return sorted(found, key=lambda rec: (str(rec.get('opened')), rec['id']))
+            bad[mission_id] = rec if problem == 'newer' else _parsed(key, mission_id)
+    return sorted(good, key=lambda rec: (str(rec.get('opened')), rec['id'])), bad
+
+
+def _parsed(key, mission_id):
+    try:
+        with open(path_of(key, mission_id), encoding='utf-8') as fh:
+            found = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return found if isinstance(found, dict) else None
+
+
+def _records(key):
+    return _scan(key)[0]
 
 
 def damaged(key):
-    """The ids of the records that cannot be read as missions."""
-    return sorted(one for one in _names(key) if _read(key, one)[1] == 'damaged')
+    """The ids of the records that cannot be used: damaged, or written by a newer version."""
+    return sorted(_scan(key)[1])
+
+
+def _unusable(key, mission_id, why):
+    return MissionError(EXIT_STORE, f'it cannot be told: {path_of(key, mission_id)} {why}. It is left as it is: repair '
+                                    f'it, or update the toolkit, or move it out of the folder')
+
+
+def _doubt(key, bad, fields, holds):
+    """Raise when a record that cannot be used could be the one looked for: nothing in it shows that it is another."""
+    for mission_id in sorted(bad):
+        raw = bad[mission_id]
+        if raw is None or any(field not in raw for field in fields) or holds(raw):
+            raise _unusable(key, mission_id, 'cannot be read as a mission and may be the one')
 
 
 def get(key, mission_id):
+    """The record, or None when there is no such file."""
     rec, problem = _read(key, mission_id)
-    if problem == 'damaged':
-        _log_damaged(key, mission_id)
-    return rec
+    if not problem:
+        return rec
+    if problem == 'missing':
+        return None
+    _log_damaged(key, mission_id)
+    raise _unusable(key, mission_id, f'was written by a newer version ({rec["version"]})' if problem == 'newer'
+                    else 'is damaged')
 
 
 class _Locked:
@@ -163,11 +199,14 @@ def _write(key, rec):
 
 
 def _only_one_open(key, slug, but=None):
-    other = next((rec for rec in _records(key)
+    good, bad = _scan(key)
+    other = next((rec for rec in good
                   if rec.get('slug') == slug and rec.get('state') == OPEN and rec['id'] != but), None)
     if other:
         raise MissionError(EXIT_REFUSED, f'the change «{slug}» already has the open mission {other["id"]} '
                                          f'({other.get("goal")})')
+    bad.pop(but, None)
+    _doubt(key, bad, ('slug', 'state'), lambda raw: raw['slug'] == slug and raw['state'] not in (DONE, CLOSED, PARKED))
 
 
 # ------------------------------------------------------------------------------------------------- open and change
@@ -350,17 +389,25 @@ def drop_carrier(rec):
 
 # ------------------------------------------------------------------------------------------------------------- lookups
 
-def _first(records):
-    """The one that counts among several: open before the rest, then the newest."""
-    return max(records, key=lambda rec: (rec.get('state') == OPEN, str(rec.get('opened'))), default=None)
+def _find(key, fields, holds):
+    """The record that `holds`: open before the rest, then the newest; None only when it is certain that there is none."""
+    good, bad = _scan(key)
+    found = max((rec for rec in good if holds(rec)),
+                key=lambda rec: (rec.get('state') == OPEN, str(rec.get('opened'))), default=None)
+    if found is None or found.get('state') != OPEN:
+        _doubt(key, bad, fields, holds)
+    return found
 
 
 def for_session(key, session_id):
     """The mission a session carries, by the id it was recorded with, or None."""
     if not session_id:
         return None
-    return _first([rec for rec in _records(key)
-                   if (carrier_of(rec) or {}).get('kind') == 'session' and rec['carrier']['id'] == session_id])
+
+    def holds(rec):
+        carrier = carrier_of(rec) or {}
+        return carrier.get('kind') == 'session' and carrier.get('id') == session_id
+    return _find(key, ('carrier',), holds)
 
 
 def for_launch(key, tool_use_id):
@@ -372,7 +419,7 @@ def for_launch(key, tool_use_id):
         carrier = carrier_of(rec) or {}
         return (carrier.get('kind') == 'subagent' and carrier.get('id') == tool_use_id
                 or (pending_of(rec) or {}).get('id') == tool_use_id)
-    return _first([rec for rec in _records(key) if holds(rec)])
+    return _find(key, ('carrier', 'pending'), holds)
 
 
 def for_worktree(key, path):
@@ -388,6 +435,6 @@ def for_worktree(key, path):
         if not tree or not isinstance(tree, str):
             return False
         tree = os.path.realpath(tree)
-        inside = real == tree or real.startswith(tree.rstrip(os.sep) + os.sep)
-        return inside and (top is None or top == tree or not top.startswith(tree.rstrip(os.sep) + os.sep))
-    return _first([rec for rec in _records(key) if holds(rec)])
+        below = tree.rstrip(os.sep) + os.sep
+        return (real == tree or real.startswith(below)) and (top is None or top == tree or not top.startswith(below))
+    return _find(key, ('worktree',), holds)
