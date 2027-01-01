@@ -376,7 +376,7 @@ Every piece of the toolkit that notifies SHALL do it through the client with a s
 - **THEN** the next look of the watchdog, or any audit, leaves only the other in the text, without a banner; with none left the matter is resolved
 
 #### Scenario: What an account change left and nobody has to do anything about
-- **WHEN** the differences have neither a stopped supervision nor a sidebar that nobody put back
+- **WHEN** the differences have neither a stopped session that only the developer can open nor a sidebar that nobody put back
 - **THEN** they are told once as news, and wait for nobody
 
 #### Scenario: A batch of resumes is answered

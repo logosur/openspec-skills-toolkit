@@ -488,7 +488,8 @@ class Accounts(Store, unittest.TestCase):
 
     def test_it_waits_for_him_only_while_there_is_a_step_for_him(self):
         row = {'id': 'local_a', 'name': 'ana', 'why': '', 'stop': 5.0}
-        for check, rows, his in (('remote_control', [row], False), ('records', None, False), ('sidebar', None, True), ('supervisors', [row], True)):
+        for check, rows, his in (('remote_control', [row], False), ('records', None, False), ('sidebar', None, True),
+                                 ('unanswered', [row], True), ('found_late', [row], True), ('supervisors', [row], True)):
             found = {'check': check, 'title': check, 'wrong': check, 'status': 'difference', 'details': ['falta una']}
             with mock.patch.object(self.mod, 'sidebar_due', lambda event: True):
                 self.mod.audit_notify(self.saved_event(), [{**found, 'rows': rows} if rows else found])
@@ -791,6 +792,24 @@ class SwitchNotice(hard.World):
             text = self.tick(hours)['text']
             self.assertIn('local_sup0', text)
             self.assertNotIn('acaba de escribir', text)
+
+    def test_sessions_that_answered_no_notice_are_named_until_they_are_back(self):
+        """Not supervisors: `audit_unanswered` names them, all of them, and the one that came back leaves."""
+        self.start(supervisors=0, workers=5)
+        event = self.event()
+        for s in event['sessions']:
+            s['sent'] = [hard.NOW + 60, hard.NOW + 700]
+        self.mod.save(self.mod.EVENT, event)
+        ids = [s['sessionId'] for s in event['sessions'] if s['kind'] != 'remote']
+        text = self.tick(0.6)['text']
+        for sid in ids:
+            self.assertIn(sid, text)
+        for sid in ids[1:]:
+            self.say(sid.removeprefix('local_'), self.now + 5)
+        self.assertEqual(ids[:1], [sid for sid in ids if sid in self.tick(0.7)['text']])
+        self.say(ids[0].removeprefix('local_'), self.now + 5)
+        self.tick(0.8)
+        self.assertEqual({}, self.open())
 
     def test_a_notice_without_its_record_goes_with_an_audit_that_finds_all_well(self):
         self.start(supervisors=1)
