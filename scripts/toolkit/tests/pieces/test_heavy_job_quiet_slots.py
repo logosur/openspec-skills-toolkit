@@ -588,7 +588,7 @@ class PartialEntryTest(PoolCase):
     def test_status_says_how_long_is_left(self):
         self.machine()
         ticket, texts = self.queued(2, 50), []
-        self.wait(ticket, {240: lambda: texts.append(self.status_text())})
+        self.wait(ticket, {230: lambda: texts.append(self.status_text())})      # 370 s, give or take the rounding to a second
         self.assertIn('los que cuentan ocupan 2 de 3 y necesita 2; si sigue habiendo alguno libre, entra con los que haya dentro de 6 min',
                       texts[0])
 
