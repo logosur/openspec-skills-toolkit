@@ -218,12 +218,21 @@ def _vote(given):
     return {'votes': votes, 'result': max(VOTES, key=votes.count)}
 
 
+def _decided(args):
+    """R9: the process he decided himself counts instead of the vote."""
+    if not args.his_words or not _typed_by_him(args, args.his_words):
+        _fail(missions.EXIT_REFUSED, f'the vote is missing: `--process` counts only with `--his-words`, and '
+              f'«{args.his_words or ""}» is not, letter by letter, in a message he typed here or in the `--session` named. '
+              'Without his words: --votes (the panel-de-decision skill)')
+    return {'votes': [], 'result': args.process, 'by': 'developer', 'words': order_rows.words_of(args.his_words)}
+
+
 def cmd_open(args):
     project, key = _project(args)
     kind = args.kind or (missions.FEATURE if args.slug else missions.SUPPORT)
     kind_of_source, _, ref = args.source.partition(':')
     finish = [one for given in args.finish or () for one in given.split(',')]
-    vote = _vote(args.votes) if kind == missions.FEATURE else None
+    vote = (_decided(args) if args.process else _vote(args.votes)) if kind == missions.FEATURE else None
     if not finish and vote:
         finish = _default_finish(project, vote['result'])
     place, brief = _workplace(args), _brief(args)
@@ -1047,6 +1056,9 @@ def register(sub):
     p.add_argument('--kind', choices=missions.KINDS, help='default: feature with --slug, support without')
     p.add_argument('--slug', help='the OpenSpec change')
     p.add_argument('--votes', nargs='+', metavar='VOTE', help='a feature: steps or direct, from three or five agents')
+    p.add_argument('--process', choices=VOTES, help='the process he decided, with --his-words, in place of --votes')
+    p.add_argument('--his-words', help='--process: what he wrote, letter by letter')
+    p.add_argument('--session', help='--process: the session he wrote it in (default: this one)')
     p.add_argument('--only-documents', action='store_true', help='a feature that is only documents')
     p.add_argument('--owner', help='root, or the mission it hangs from (default: that of this session, else root)')
     p.add_argument('--scope', default='main', help='the subproject')

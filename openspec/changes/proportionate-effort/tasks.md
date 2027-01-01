@@ -5,7 +5,7 @@ One implementer, in this order, one commit for each task. Each check is `python3
 
 - [x] 1. Budget by class, learning and its clamp in `effort.py`; the block `effort` in the configuration and `settings.py`; the options and
   the `Budget:` line of `mission open` (R1, R8). Check: `test_effort_budget`
-- [ ] 2. `--process` with `--his-words` in place of `--votes` (R9). Check: `test_effort_process test_mission_cmd`
+- [x] 2. `--process` with `--his-words` in place of `--votes` (R9). Check: `test_effort_process test_mission_cmd`
 - [ ] 3. Spending of a mission, of its helpers and of the root, by offset; the stored file; no second read (R2, R7). Check:
   `test_effort_measure`
 - [ ] 4. Findings: over, advancing, enough, asked again, review rounds, root and standing watchers, joined in `mission_watch.findings`;
