@@ -271,7 +271,7 @@ def approved(timeout=None):
     except ValueError:
         timeout = TIMEOUT_S
     try:
-        out = subprocess.run(argv + ['approved', '--json'], capture_output=True, text=True, timeout=timeout,
+        out = subprocess.run(argv + ['approved', '--json'] + (['--look'] if util.looking() else []), capture_output=True, text=True, timeout=timeout,
                              stdin=subprocess.DEVNULL)
         data = json.loads(out.stdout)
     except (OSError, ValueError, subprocess.SubprocessError):

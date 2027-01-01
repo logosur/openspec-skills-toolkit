@@ -395,10 +395,11 @@ def forget_pending(targets):
     return removed
 
 
-def approved_unspent(now=None, cfg=None):
+def approved_unspent(now=None, cfg=None, settle=True):
     """The approvals he gave that no wake has used yet and that still hold, newest per session: [{target, decision,
     text, batch, at, expires, project, cwd}] (D6: whoever goes first delivers it, the gate spends it). One whose session no
-    longer sleeps (gone, or woken since his yes) is closed as settled and not listed. Nothing with the piece off."""
+    longer sleeps (gone, or woken since his yes) is closed as settled and not listed (`settle` off: not listed, and nothing
+    is written). Nothing with the piece off."""
     now = cost.now_of(now)
     cfg = cfg if cfg is not None else cost.load()
     if not cfg['enabled']:
@@ -431,7 +432,7 @@ def approved_unspent(now=None, cfg=None):
                         'batch': entry.get('batch'), 'at': entry.get('at'), 'expires': entry.get('expires'),
                         'project': info.get('project') or (entry.get('estimate') or {}).get('project'),
                         'cwd': info.get('cwd')})
-        if changed:
+        if changed and settle:
             _write_json('approvals.json', approvals)
     return out
 

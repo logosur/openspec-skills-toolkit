@@ -44,6 +44,9 @@ def revive_path():
 
 @contextlib.contextmanager
 def revive_locked():
+    if util.looking():
+        yield   # a look reads the last plan whole (it is replaced, never rewritten) and leaves no file, not even the lock
+        return
     os.makedirs(util.home(), exist_ok=True)
     with open(revive_path() + '.lock', 'a') as fh:
         fcntl.flock(fh, fcntl.LOCK_EX)
@@ -63,6 +66,8 @@ def revive_load():
 
 
 def revive_save(data):
+    if util.looking():
+        return
     tmp = revive_path() + f'.{os.getpid()}.tmp'
     with open(tmp, 'w') as fh:
         json.dump(data, fh, indent=1, ensure_ascii=False)
@@ -827,6 +832,10 @@ def approval_gate(targets, data, before, lines):
     at the send, so this only looks. The skill-reload notices ask as `skill-reload`, so that the batch and the log say a
     rule change is what would wake a stopped supervisor; every other reason asks as `revive`. With the piece off, or not
     installed, it is a no-op."""
+    if util.looking():   # asking stores the text and opens the batch of his question
+        if targets and resume_admit.command() is not None:
+            lines.append('LOOK the approval and the budget of wakes are not asked: a target named here may still have to wait')
+        return targets
     kept = list(targets)
     for source in ('skill-reload', 'revive'):
         group = [t for t in targets if (t.get('reason') == 'skill') == (source == 'skill-reload')]
@@ -1001,7 +1010,8 @@ def plan_resume_questions(data, now, live, targets, lines):
         del data[key]   # answered or closed: the next question is a new incident
     if not due:
         return targets
-    fresh = approval_wakes(refresh=sorted(set().union(*due.values())))
+    # to judge the sessions of a batch again writes in it: a look takes the batch as it stands
+    fresh = rows if util.looking() else approval_wakes(refresh=sorted(set().union(*due.values())))
     if fresh is None:
         lines.append('HOLD-QUESTION the approval did not answer: its questions wait for the next run')
         return targets
@@ -1081,7 +1091,31 @@ def plan_approved(data, now, targets, lines):
             del data[key]   # spent, settled or expired: nothing is owed
 
 
+def approved_first(targets, before):
+    """`targets` with the supervisors he approved in front, whatever reason names them: his yes is given, and after the
+    task that claimed an account switch has finished this task is the only one that can deliver it. Those nobody has tried
+    go before one whose send failed, then the oldest yes first, so that with a cap of P targets per pass N of them are all
+    sent in ceil(N / P) passes."""
+    said = {row['target']: util.num(row.get('at')) or 0 for row in resume_admit.approved() or []} if targets else {}
+    owners = lock_owners_by_session() if said else {}
+    first = [t for t in targets if t['session_id'] in said and t['session_id'] in owners]
+    first.sort(key=lambda t: (util.num((before.get(t['key']) or {}).get('attempts')) or 0, said[t['session_id']]))
+    return first + [t for t in targets if t not in first]
+
+
 def cmd_revive(args):
+    """`--look` answers what the next pass would name and changes nothing. Without it (`--plan`) the pass is real: the plan
+    is what the sender gate lets through, and each name on it has one attempt less."""
+    if not getattr(args, 'look', False):
+        return _revive(args)
+    if args.plan or args.sent or args.text:
+        print('revive: --look only looks; it goes alone (or with --json)', file=sys.stderr)
+        return 2
+    with util.look_only():
+        return _revive(args)
+
+
+def _revive(args):
     now = time.time()
     if getattr(args, 'text', None):
         return cmd_revive_text(args)
@@ -1310,6 +1344,7 @@ def cmd_revive(args):
             targets = approval_gate(targets, data, before, lines)
             targets = plan_resume_questions(data, now, live, targets, lines)   # after it: the batches of this pass count
             plan_approved(data, now, targets, lines)
+            targets = approved_first(targets, before)   # the caps below cut from the end
             targets = memory_gate.trim(targets, data, before, lines, memory_held[1])   # at most revive_max_per_pass, the rest kept
             switch_cap, switch_note = account_switch_admission_cap(now)
             if switch_note:
@@ -1322,7 +1357,8 @@ def cmd_revive(args):
             # it does not grant is put back exactly like a trimmed one, so a deferral never spends an attempt
             # only a cold start spends the budget: a notice to a session that has a process asks for nothing
             cold = set(cold_wake.cold_only([t['session_id'] for t in targets]))
-            granted = wake_budget.admit('revive', [t['session_id'] for t in targets if t['session_id'] in cold])
+            granted = None if util.looking() else wake_budget.admit(
+                'revive', [t['session_id'] for t in targets if t['session_id'] in cold])
             if granted is not None:
                 for target in [t for t in targets if granted.get(t['session_id'])]:
                     memory_gate._restore(target, data, before, lines,
@@ -1348,7 +1384,7 @@ def cmd_revive(args):
                         entry['clis'] = clis
                         entry.setdefault('cli', clis[0])
             for t in targets:   # only now is a report attempt spent: a wake any hold above took back cost nothing
-                if t['reason'] == 'report':
+                if t['reason'] == 'report' and not util.looking():
                     reports.count_attempt(t['lock_key'], t['slot'], reports.clock())
             revive_save(data)
     if args.json:

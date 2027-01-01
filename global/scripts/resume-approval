@@ -201,7 +201,7 @@ def cmd_admit(args):
 
 def cmd_approved(args):
     cfg = cost.load()
-    rows = ledger.approved_unspent(now=args.now, cfg=cfg)
+    rows = ledger.approved_unspent(now=args.now, cfg=cfg, settle=not args.look)
     if args.json:
         print(json.dumps({'enabled': bool(cfg['enabled']), 'approved': rows}, ensure_ascii=False, indent=1))
         return 0
@@ -425,6 +425,7 @@ def build_parser():
     p.set_defaults(func=cmd_admit)
     p = sub.add_parser('approved', parents=[common], help='the approvals he gave that no wake has used yet')
     p.add_argument('--json', action='store_true')
+    p.add_argument('--look', action='store_true', help='only look: an approval nobody needs any more is not closed')
     p.set_defaults(func=cmd_approved)
 
     p = sub.add_parser('approve', parents=[common], help='his yes for sessions, typed in this session (project resume)')

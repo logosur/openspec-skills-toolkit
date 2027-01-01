@@ -259,7 +259,11 @@ def build_parser():
     p.add_argument('--session', required=True)
     p = add('revive', revival.cmd_revive, json_out=True, directory=False)
     p.add_argument('--plan', action='store_true',
-                   help='(default) list the supervisors, and the sessions an API error cut, to wake now')
+                   help='(default) for the task that sends, and nobody else: writes the plan and spends an attempt of each '
+                        'supervisor, and of each session an API error cut, that it names')
+    p.add_argument('--look', action='store_true',
+                   help='list what the next pass would name, for anyone who only wants to see it: changes nothing, asks for '
+                        'no admission and lets no message through')
     p.add_argument('--sent', metavar='LOCAL_ID', help='record the delivery of a revive message')
     p.add_argument('--delivery', help='delivered | queued | error, with --sent')
     p.add_argument('--text', metavar='LOCAL_ID',
