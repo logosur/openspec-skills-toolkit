@@ -150,4 +150,6 @@ def words(acc, seen):
         bits.append(f'último resultado a las {clock_time(seen["result"])}')
     elif seen.get('advanced') and seen.get('lines'):
         bits.append('lee y escribe, sin resultado todavía')
+    elif not seen.get('measured'):
+        bits.append('no se puede ver si avanza')
     return '; '.join(bits)

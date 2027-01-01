@@ -126,7 +126,9 @@ def helper_in(path, session, now, days):
         row = parsed(line, session, at, days)
         if row.get('type') not in ('assistant', 'user') or row.get('isMeta'):
             continue
-        if closed and row['type'] == 'user' and rows:
+        said = (row.get('message') or {}).get('id')
+        # what woke it may not be kept: another answer after the one that closed is also another time
+        if closed and rows and (row['type'] == 'user' or said != (rows[-1][1].get('message') or {}).get('id')):
             runs.append(rows)
             rows = []
         rows.append((at, row))

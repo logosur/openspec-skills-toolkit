@@ -110,6 +110,7 @@ def figures(rows, days):
     good = {k: r for k, r in ends.items() if well(r)}
     notices = [r for r in rows if r['e'] == 'notice']
     hung = {key(r) for r in notices if r['fact'] in ('limit', 'old', 'case')} & set(good)
+    blind = sum(not good[k].get('measured') for k in hung)
     lines, about = defaultdict(set), defaultdict(set)
     for row in notices:
         if key(row) in good:
@@ -121,7 +122,8 @@ def figures(rows, days):
     for (day, project), found in lines.items():
         table[project][day] = len(found)
     return {'rule': record.RULE, 'days': sorted(days), 'tasks': len(ends), 'well': len(good),
-            'hung': {'told': len(hung), 'of': len(good), 'unmeasured': sum(not good[k].get('measured') for k in hung),
+            # `unmeasured`: past their limit and nobody can say whether they advanced; they count against the rule (R16b)
+            'hung': {'told': len(hung), 'of': len(good), 'unmeasured': blind, 'known': len(hung) - blind, 'known_of': len(good) - blind,
                      'ids': sorted(k[1] for k in hung)},
             'lines': {p: dict(sorted(d.items())) for p, d in table.items()},
             'about': {f'{day} {project}': sorted(ids) for (day, project), ids in about.items()},
@@ -163,7 +165,8 @@ def problems(seen):
     if seen['tasks'] < settings.LIMITS_TASKS_MIN:
         out.append(f'faltan tareas terminadas: {seen["tasks"]} de {settings.LIMITS_TASKS_MIN}')
     if hung['told'] > HUNG_MAX * hung['of']:
-        blind = f', {hung["unmeasured"]} de ellas sin medir' if hung['unmeasured'] else ''
+        blind = (f', {hung["unmeasured"]} de ellas sin medir: no se sabe si avanzaban. De las que sí se sabe, {hung["known"]} de '
+                 f'{hung["known_of"]} ({percent(hung["known"], hung["known_of"])})') if hung['unmeasured'] else ''
         out.append(f'avisadas como colgadas y acabaron bien: {hung["told"]} de {hung["of"]} ({percent(hung["told"], hung["of"])}; '
                    f'máximo 5 %){blind}: {listed(hung["ids"])}')
     for project, days in seen['lines'].items():

@@ -194,7 +194,9 @@ def build_parser():
     p.add_argument('--hook', choices=('watch', 'gate'), help='for hooks/task-review: the payload comes on stdin')
     p = add('limits-check', bounded_check.cmd_limits_check, json_out=True)
     p.add_argument('--provoked', action='append', metavar='TASK', help='a hang provoked on purpose, which has to have its notice')
-    p.add_argument('--replay', action='store_true', help='rebuild the records from the transcripts, the queue and the cloud ledger')
+    p.add_argument('--replay', action='store_true', 
+                   help='rebuild the records of the last days from the transcripts, the queue and the cloud ledger. By hand only, with a slot '
+                        'of its own (`heavy-job run --kind other --need-memory 10`): with 20 GB of transcripts, 9 min of processor and 4 GB of memory')
     p = add('mode', workmode.cmd_mode)
     p.add_argument('--set', choices=workmode.WORK_MODES, help="switch the project work mode (only on the developer's order)")
     p.add_argument('--order', help="the developer's words, quoted, that ask for the mode (required with --set)")

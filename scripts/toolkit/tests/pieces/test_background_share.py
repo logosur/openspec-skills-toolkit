@@ -166,6 +166,7 @@ class AccountTest(ShareBase):
         out, supervisor, text = self.replay(scenario)
         self.assertEqual((out, supervisor), ([0, 0, 0], [30, 60]))
         self.assertIn('tres pantallas nuevas', text)
+        self.assertIn('no se puede ver si avanza', text)
         self.assertNotIn('colgad', text)
 
     def test_r16_18_no_account(self):
@@ -691,7 +692,82 @@ class CheckTest(ShareBase):
         self.assertEqual((code, on), (1, False), text)
         self.assertEqual((figures['tasks'], len(figures['days']), figures['hung']['told'], figures['hung']['unmeasured']),
                          (1050, 7, 60, 60), text)
+        # nobody knows of those 60: of the rest, none was told, and the check still fails (R16b)
+        self.assertEqual((figures['hung']['known'], figures['hung']['known_of']), (0, 990))
+        self.assertIn('60 de ellas sin medir: no se sabe si avanzaban', text)
         self.assertRegex(text, r'60 de 1050 .*60 de ellas sin medir')
+
+    def rebuilt(self, build):
+        """(the rows of each task, the days that count, the notes) of a replay of what `build(w, noon)` left, a day before."""
+        def scenario(w):
+            from supervisor.bounded import replay
+            build(w, time.mktime(time.localtime(w.now)[:3] + (12, 0, 0, 0, 0, -1)) - DAY)
+            rows, days, notes = replay.rebuilt(w.now, 7)
+            return [{k: r.get(k) for k in ('id', 'e', 'why', 't', 'start', 'queued', 'line', 'mode', 'how', 'code', 'measured')}
+                    for r in rows], days, notes
+        return self.replay(scenario)
+
+    def test_r16b_a_helper_woken_the_next_day_is_another_time(self):
+        """The hours between its last answer and the next are nobody's work, also when what woke it was not kept."""
+        def build(w, noon):
+            path = w.helper('sleeper', 'implementar la pantalla')
+            os.truncate(w.transcript(path), 0)
+
+            def turn(begin, message):
+                for n in range(10):
+                    at, call = begin + 300 * n, f'{message}-{n}'
+                    w.record(path, 'assistant', [{'type': 'tool_use', 'id': call, 'name': 'Write', 'input': {
+                        'file_path': f'/x/{call}.py', 'content': f'def {WORDS[n]}_{message}(): pass'}}], at)
+                    w.record(path, 'user', [{'type': 'tool_result', 'tool_use_id': call, 'content': 'ok'}], at + 1)
+                w.record(path, 'assistant', [{'type': 'text', 'text': 'Hecho.'}], begin + 3000,
+                         message={'id': message, 'role': 'assistant', 'stop_reason': 'end_turn', 'content': [{'type': 'text', 'text': 'Hecho.'}]})
+            w.record(path, 'user', 'implementar la pantalla', noon - 20 * 3600)
+            turn(noon - 20 * 3600 + 5, 'alpha')
+            turn(noon, 'beta')
+            w.meta(path, finished=True)
+        rows, _, _ = self.rebuilt(build)
+        mine = [r for r in rows if r['id'] == 'sleeper']
+        self.assertEqual([r['how'] for r in mine if r['e'] == 'ended'], ['result', 'result'])
+        self.assertEqual({r['why'] for r in mine if r['e'] == 'answer'}, {''})
+        self.assertEqual([r for r in mine if r['e'] == 'notice'], [])
+
+    def test_r16b_it_reads_the_queue_and_the_cloud(self):
+        def build(w, noon):
+            w.record('cli-old', 'assistant', [{'type': 'tool_use', 'id': 'call-job', 'name': 'Bash', 'input': {
+                'command': QUEUED_JOB.format('shots'), 'run_in_background': True}}], noon)
+            w.record('cli-old', 'user', [{'type': 'tool_result', 'tool_use_id': 'call-job',
+                                          'content': 'Command running in background with ID: job'}], noon + 1)
+            w.record('cli-old', 'user', '<task-notification><task-id>job</task-id><status>completed</status><summary>completed '
+                                        '(exit code 0)</summary></task-notification>', noon + 3600)
+            steps = [('mine', 'queued', 5), ('mine', 'admitted', 2700), ('mine', 'ended', 3590)]
+            steps += [(f'other{n}', kind, 600 * n + 10 * k) for n in range(1, 5) for k, kind in enumerate(('queued', 'admitted', 'ended'))]
+            w.case.write(w.case.env['HEAVY_JOB_HISTORY'], 'not a record\n' + ''.join(
+                json.dumps({'job': job, 'event': kind, 't': noon + at, 'pool': 'heavy', 'label': 'shots' if job == 'mine' else 'x'}) + '\n'
+                for job, kind, at in sorted(steps, key=lambda s: s[2])))
+            w.cloud('done')
+            path = os.path.join(w.case.cloud_state_dir, f'{w.case.key}.json')
+            table = json.load(open(path))
+            table['runs'][RUN_ID].update(created=w.iso(noon), dispatched=w.iso(noon + 2400), finished=w.iso(noon + 4200),
+                                         result={'exit': 0})
+            w.case.write(path, json.dumps(table))
+        rows, _, _ = self.rebuilt(build)
+        for task, pool in (('job', 'heavy'), (RUN_ID, 'nube ')):
+            with self.subTest(task):
+                mine = [r for r in rows if r['id'] == task]
+                waited = [r for r in mine if r['e'] == 'answer' and r['queued']]
+                self.assertTrue(waited and all(r['line'].startswith(pool) for r in waited), mine)
+                self.assertEqual([(r['how'], r['code']) for r in mine if r['e'] == 'ended'], [('result', 0)])
+
+    def test_r16b_a_day_that_cannot_be_read_does_not_count(self):
+        def build(w, noon):
+            for n in range(6):
+                w.record('cli-old', 'user', 'hola', noon - n * DAY)
+            with open(w.transcript('cli-old'), 'a') as fh:
+                fh.write('{"type":"user","timestamp":"' + time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(noon)) + '","mess\n')
+        _, days, notes = self.rebuilt(build)
+        self.assertEqual(len(days), 5)
+        self.assertEqual(len(notes), 2, notes)
+        self.assertTrue(any('no se pudo leer entero' in n for n in notes) and any('no queda ningún registro' in n for n in notes), notes)
 
 
 if __name__ == '__main__':

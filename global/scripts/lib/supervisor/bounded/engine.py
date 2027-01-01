@@ -789,7 +789,7 @@ def answer(args, state, tasks, task, session, cwd, now):
         return why
     records = (rec.get('records') or [])[-9:]
     rec['records'] = records + [{'at': now, 'doing': util.clip(args.doing, 400), 'as_ordered': args.as_ordered,
-                                 'verdict': args.verdict, 'did': util.clip(args.did, 400)}]
+                                 'verdict': args.verdict, 'did': util.clip(args.did, 400), 'advanced': seen.get('advanced')}]
     mine['texts'] = ((mine.get('texts') or []) + [exits.mark(args)])[-TEXTS_KEPT:]
     rec['reviewed'] = now
     return ''
