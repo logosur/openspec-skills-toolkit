@@ -226,7 +226,8 @@ Reading, messages, supervision commands, its registry, the queue, `git fetch`, i
 | A wrapper (`heavy-job run --`, `flock`, `timeout`) | As the command behind it | It is taken off before judging |
 | Program in another language (`python3 x.py`), script that cannot be read | Counted as `script` | The sign its text shows |
 | Inline program, command that cannot be parsed | Counted | `-c`, `<<`, `eval`; `shell_writes` has to say «could not read» (F35) |
-| Commit, push of another branch, suite, copy to another machine | Counted | Their first words |
+| Heavy job on this machine | Denied | `heavy-job run` and `hold`, and a test run that `heavy_job_classifier` calls heavy. The root held the only slot for an hour while its own sessions waited 93 minutes. Asking how the queue or the cloud is, and `cloud-tests request`, pass |
+| Commit, push of another branch, light test, copy to another machine | Counted | Their first words |
 
 **Built-in list of deployments**, always on: targets of `make` or scripts of a package manager that begin with `deploy`,
 `release`, `publish` or `prod-`; an executable called `deploy` or that ends in `-deploy` or `-deploy.sh`; `npm publish`,
@@ -565,7 +566,7 @@ Nothing is left for the developer. Each choice, its source and how to undo it:
 | Choice | Source | To undo |
 |---|---|---|
 | The root is denied the certain cases and the doubtful are counted | His first point, and the decision of the supervisor after the judgement | `root_executes: count`; `hierarchy: off` |
-| Commits, work branches and suites are counted, not denied | They are not in the list of certain cases of that decision; a commit of its own register is legitimate | Move the class in `root_gate.py` |
+| Commits, work branches and light tests are counted, not denied; a heavy job is denied | They are not in the list of certain cases of that decision; a commit of its own register is legitimate | Move the class in `root_gate.py` |
 | The questions session is archived with nothing to ask | His specification: only the root is permanent | Keep it open and asleep |
 | What blocks real work for a day is shown, every 12 hours | His order, which the newer one does not replace | `ask_due_after_h` |
 | Work without an order is asked for its reason once, then stopped with everything kept | His specification, point 3, and that nothing is lost | Stop at once |

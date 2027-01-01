@@ -40,7 +40,8 @@ MAX_LOG = 2 << 20
 
 WHAT = {'write': 'escribir fuera de la carpeta de supervisión', 'merge': 'integrar', 'main': 'mover la rama principal',
         'push': 'subir a la rama principal o subir etiquetas', 'pr-merge': 'integrar un pull request',
-        'workflow': 'lanzar un workflow', 'release': 'publicar una versión', 'deploy': 'desplegar', 'install': 'instalar'}
+        'workflow': 'lanzar un workflow', 'release': 'publicar una versión', 'deploy': 'desplegar', 'install': 'instalar',
+        'heavy': 'lanzar trabajos pesados (suites, e2e, navegador) en los huecos de esta máquina'}
 
 DEVICES = re.compile(r'/dev/(?!shm/|sd|nvme|mapper/)')
 INTERPRETERS = re.compile(r'(?:python|pypy)[\d.]*|node|nodejs|perl|ruby|php[\d.]*|bun|deno|tsx|ts-node')
@@ -238,7 +239,7 @@ class _Call:
             out.append(Verdict(DENY, 'write', os.path.splitext(out_of)[1] or 'file'))
         if self.found is not None:
             out += self._of_text(self.found, 0, set())
-        return sorted(dict.fromkeys(out), key=lambda one: one.action != DENY)
+        return sorted(dict.fromkeys(out), key=lambda one: (one.action != DENY, one.cls == 'heavy'))     # what it ran says more
 
     def _of_text(self, found, depth, seen):
         out, read = [Verdict(COUNT, 'unparsed', ','.join(found.unread))] if found.unread else [], set()
@@ -285,6 +286,8 @@ class _Call:
                 return self._run(run._replace(prog=os.path.basename(rest[0]), args=rest[1:], path=rest[0], text=''), found, depth,
                                  seen, read)
         said = self._git(args, run.folder, depth) if name == 'git' else self._named(name, args, path or run.path)
+        if said and said.cls == 'suite' and name != 'cloud-tests':
+            said = self._suite(name, args, run, said)
         if said or path is None and '/' not in run.path:
             return said
         whole = path or run.path
@@ -296,12 +299,23 @@ class _Call:
             read.add(whole)
         return self._script(whole, run.folder, found, depth, seen, shell, args)
 
+    def _suite(self, name, args, run, said):
+        """A test run: a heavy job when the rule of the machine calls it one (a whole suite, a browser), counted when it is light."""
+        if {'--version', '--help', '-h', '--list', '--collect-only'} & set(args):
+            return None
+        import heavy_job_classifier         # scripts/lib: settings puts it on the path
+        found = heavy_job_classifier.classify_process([name, *(one or '' for one in args)], run.folder or self.cwd)
+        return Verdict(DENY, 'heavy', found[0]) if found else said
+
     def _named(self, name, args, path):
         """A command known by its name and its arguments, wherever it is."""
         words = [one for one in args if one and not one.startswith('-')]
         first, second = (words + ['', ''])[:2]
         if name == 'supervisor-lock':
             return Verdict(DENY, 'merge', 'integrate') if first == 'integrate' else None
+        if name == 'heavy-job':
+            own = args[:args.index('--')] if '--' in args else args
+            return Verdict(DENY, 'heavy', first) if first in ('run', 'hold') and not {'-h', '--help'} & set(own) else None
         if name == 'actions-launch':
             # `--check` names the rehearsal it runs before launching, so alone it launches nothing but with a workflow it does
             quiet = {'--dry-run', '--help', '-h'} & set(args) or first in ('doctor', 'log') and args[0] == first \
@@ -332,7 +346,7 @@ class _Call:
             return Verdict(DENY, 'release', 'store')
         if _installs(name, args, words):
             return Verdict(DENY, 'install', name)
-        if name in SUITES or name == 'cloud-tests' and first in ('request', 'build') \
+        if name in SUITES or name == 'cloud-tests' and first == 'build' \
                 or name in ('go', 'cargo', 'flutter', 'dart', 'dotnet') and first == 'test':
             return Verdict(COUNT, 'suite', name)
         if name in ('scp', 'sftp', 'ssh') or name == 'rsync' and any(re.match(r'(?:[\w.-]+@)?[\w.-]+:', one) for one in words):
@@ -650,6 +664,28 @@ def _may(call, caller, key):
     return None
 
 
+def _integrates_elsewhere(call, mission, key):
+    """The folder outside the worktree of the mission where its carrier runs `integrate`, or None (H9, H39). Its command cannot
+    tell a subagent from the session that launched it, which may own the lock."""
+    from . import missions
+    if not call.event.get('agent_id') and call.session.owns(*call.session.ids):
+        return None                         # the supervisor of a scope integrates it from its worktrees
+    for args in _lock_calls(call):
+        if args[:1] != ['integrate']:
+            continue
+        own = args[:args.index('--')] if '--' in args else args
+        given = next((own[i + 1] for i, one in enumerate(own[:-1]) if one == '--dir'), None) \
+            or next((one[len('--dir='):] for one in own if one.startswith('--dir=')), '')
+        folder = next((run.folder for run in call.found.runs if run.prog == 'supervisor-lock'
+                       and [one or '' for one in run.args] == args), call.cwd)
+        if folder is None and not os.path.isabs(given) or '' in own:
+            continue                        # not known: the command looks at it
+        folder = os.path.realpath(os.path.join(folder or '/', os.path.expanduser(given)))
+        if (missions.for_worktree(key, folder) or {}).get('id') != mission['id']:
+            return folder
+    return None
+
+
 def _mission_command(verb, named, owner, caller, mine, agent, key):
     """Who may run each command of `mission` (H39): the root what directs them, and a carrier what it says of its own and the
     direction of those that hang from it."""
@@ -729,6 +765,14 @@ def _judge(call, caller, key):
     if caller == carriers.OTHER:
         return [], None
     if isinstance(caller, dict):
+        folder = _integrates_elsewhere(call, caller, key)
+        if folder:
+            tree = caller.get('worktree')
+            return [Verdict(DENY, 'place', 'integrate')], (
+                f'La misión {caller["id"]} se integra desde su copia de trabajo'
+                + (f', {tree}, y esta orden corre en {folder}. Repítela con `--dir {tree}`.' if tree else
+                   f', y no tiene ninguna escrita: `{COMMAND} mission step {caller["id"]} --worktree <ruta> --branch <rama>` lo '
+                   'dice quien la dirige.'))
         away, inside = _elsewhere(call, caller)
         if away:
             return [Verdict(DENY, 'write', 'elsewhere')], None
@@ -860,8 +904,11 @@ def _before(payload, note):
         return ''
     certain = [one for one in found if one.action == DENY]
     denies = bool(text) or bool(certain) and mode(settings, now, call.checkout) == DENY
-    for one in found:
-        record(key, one, call.word, now, None if one.action != DENY or denies else WOULD_DENY)
+    try:
+        for one in found:
+            record(key, one, call.word, now, None if one.action != DENY or denies else WOULD_DENY)
+    except OSError as exc:                  # the next round says that it cannot be read
+        util.hook_log('hook-errors.log', f'root-gate log of {key}: {exc}')
     return (text or _denied(call, certain[0], caller)) if denies else ''
 
 

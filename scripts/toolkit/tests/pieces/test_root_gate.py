@@ -88,6 +88,26 @@ class CertainTest(GateBase):
                         'npm install -g x', 'pipx install x', 'snap install x', 'brew upgrade', 'update-claude', 'uv tool install x'],
         })
 
+    def test_a_heavy_job(self):
+        """The root does not hold the slot that its own sessions wait for."""
+        self.every(DENY, {'heavy': [
+            'heavy-job run --kind e2e -- npx playwright test', f"{self.home}/.claude/scripts/heavy-job run --label 'x' -- bash e2e/run.sh",
+            'heavy-job run --short -- pytest tests/test_a.py', 'heavy-job run --detach --kind tests -- make ci', 'heavy-job hold --kind emulator -- x',
+            'heavy-job run', 'cd src && nohup heavy-job run -- x > /dev/null 2>&1 &', 'timeout 60 heavy-job run -- x', "bash -c 'heavy-job run -- x'",
+            'pytest -q', 'python3 -m pytest', 'npx playwright test', 'make test-all', 'npm test', 'npm run e2e', 'vendor/bin/phpunit',
+            'ddev exec vendor/bin/phpunit', 'npx playwright test a.spec.ts']})
+        path = os.path.join(self.repo, 'e2e/run.sh')
+        self.write(path, '#!/bin/bash\nheavy-job run -- x\n')
+        self.assertEqual(self.judge(f'bash {path}')[:2], (DENY, 'heavy'))
+        self.assertEqual(self.judge('heavy-job run -- git push origin main').cls, 'push')
+        self.harmless('heavy-job status', 'heavy-job log 5', 'heavy-job jobs', 'heavy-job memory --need 20', 'heavy-job scan',
+                      'heavy-job wait 5 --timeout 9', "heavy-job classify -- 'npx playwright test'", 'heavy-job run --help',
+                      'cloud-tests status', 'cloud-tests result 5', 'cloud-tests wait 5 --timeout 9', 'cloud-tests request --affected',
+                      'pytest --version', 'grep -rn "heavy-job run" .')
+        self.declare()
+        self.assertEqual(self.gate('heavy-job run -- x'), '')
+        self.assertEqual(self.log()[-1], ('would-deny', 'heavy'))
+
     def test_wherever_it_is_hidden(self):
         self.every(DENY, {'push': [
             'true && git push origin main', 'git log | head; git push origin main', '(git push origin main)', '{ git push origin main; }',
@@ -174,8 +194,8 @@ class DoubtfulTest(GateBase):
             'unparsed': ['git push origin "$(cat x)"', '"$CMD" a', 'echo x > "$(cat y)"'],
             'commit': ['git commit -m x', f'git -C {self.tree} commit -am x'],
             'push': ['git push origin fix/y', 'git push -u origin feat/main', 'git push origin main:backup'],
-            'suite': ['pytest -q', 'python3 -m pytest x', 'npx playwright test', 'make test-all', 'npm test', 'vendor/bin/phpunit',
-                      'cloud-tests request --affected', 'ddev exec vendor/bin/phpunit'],
+            'suite': ['pytest tests/test_a.py', 'python3 -m pytest tests/test_a.py', 'vendor/bin/phpunit --filter x', 'cloud-tests build',
+                      'ddev exec vendor/bin/phpunit --filter x'],
             'copy': ['scp a host:b', 'rsync -a x host:y', 'ssh host ls'],
             'script': ['python3 tools/x.py', './tools/x', 'bash missing.sh'],
         })
@@ -289,6 +309,12 @@ esac
             path = self.file(name, "#!/usr/bin/env python3\nRULES = ['Bash(git push origin main)']\nrun(['git', 'push'])\n")
             self.assertEqual(self.judge(f'python3 {path} status'), (COUNT, 'script', 'push'))
             self.assertEqual(self.judge(f'{path} status'), (COUNT, 'script', 'push'))
+
+    def test_a_pipe_is_not_waited_for(self):
+        path = self.file('x.sh', '')
+        os.unlink(path)
+        os.mkfifo(path)
+        self.assertEqual(self.judge(f'bash {path}')[:2], (COUNT, 'script'))
 
     def test_an_installed_command(self):
         path = os.path.join(self.home, '.claude/scripts/routines')
@@ -426,9 +452,23 @@ class WhoTest(GateBase):
         for command in ('git merge x', 'git push origin main', 'supervisor-lock integrate -- make merge', 'make deploy', 'git push --tags',
                         './install.sh install', 'gh pr merge 7', 'gh workflow run x', f'echo 1 > {self.tree}/src/a.py',
                         f'echo 1 > {self.home}/x'):
-            self.assertEqual(self.gate(command, agent_id='a1'), '', command)
+            self.assertEqual(self.gate(command, agent_id='a1', cwd=self.tree), '', command)
         self.assertEqual(self.gate(path=os.path.join(self.tree, 'src/a.py'), agent_id='a1'), '')
         self.assertEqual(self.gate(path=os.path.join(self.repo, 'README.local.md'), agent_id='free') != '', True)
+
+    def test_it_integrates_only_from_its_worktree(self):
+        self.declare()
+        run = 'supervisor-lock integrate --session local_sup'
+        for command, cwd in ((f'{run} -- make merge', self.tree), (f'{run} --dir {self.tree} -- make merge', self.repo),
+                             (f'{run} --dir={self.tree}/src -- make merge', self.repo), (f'cd {self.tree} && {run} -- make merge', self.repo),
+                             (f'{run} --dir "$D" -- make merge', self.repo)):
+            self.assertEqual(self.gate(command, agent_id='a1', cwd=cwd), '', command)
+        for command, cwd in ((f'{run} -- make merge', self.repo), (f'{run} -- make merge', self.other), (f'{run} --dir . -- x', self.repo),
+                             (f'{run} --dir {self.other} -- make merge', self.tree), (f'cd {self.repo} && {run} -- x --dir {self.tree}', self.tree),
+                             (f'python3 x/supervisor-lock integrate -- make merge', self.repo)):
+            self.assertIn(self.tree, self.gate(command, agent_id='a1', cwd=cwd), command)
+        missions.update(self.key, self.rec['id'], lambda one: one.update(worktree=None))
+        self.assertIn('--worktree', self.gate(f'{run} -- make merge', agent_id='a1', cwd=self.tree))
 
     def test_but_not_the_files_of_another_tree(self):
         for top in (self.repo, self.other):

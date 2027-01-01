@@ -500,6 +500,8 @@ class _Walk:
                 if '--' not in args or not args or args[0] not in LAUNCHERS[prog]:
                     self._ran(argv[0], args, inputs)
                     return
+                if prog == 'heavy-job':
+                    self._ran(argv[0], args)        # it takes a slot of the machine, whatever it runs there
                 argv = args[args.index('--') + 1:]
                 continue
             if prog == 'function' and '{' in args:
@@ -1294,6 +1296,8 @@ def of_script(path, cwd, given=True, text=None, args=None):
 def text_of(path):
     """The text of a program, or None when it cannot be read, is too long or is not text."""
     try:
+        if not os.path.isfile(path):        # a pipe would be waited for
+            return None
         with open(path, 'rb') as fh:
             data = fh.read(MAX_TEXT + 1)
     except (OSError, ValueError, TypeError):
