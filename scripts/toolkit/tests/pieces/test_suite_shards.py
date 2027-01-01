@@ -267,9 +267,11 @@ class RunnerTests(Tree):
 
     @unittest.skipIf(sys.version_info < (3, 12), 'unittest lists no durations')
     def test_it_says_what_each_file_took_and_keeps_the_list_out_of_the_logs(self):
-        self.put('tests/test_slow.py', 'import time, unittest\nclass S(unittest.TestCase):\n'
-                                       '    def test_a(self): time.sleep(0.7)\n    def test_b(self): time.sleep(0.7)\n')
-        self.put('tests/test_quick.py', 'import unittest\nclass Q(unittest.TestCase):\n    def test_a(self): pass\n')
+        # the clock of each process moves only when a test says so: the seconds do not depend on how busy the machine is
+        clock = 'import time, unittest\nnow = [0.0]\ntime.perf_counter = lambda: now[0]\ndef spend(s): now[0] += s\n'
+        self.put('tests/test_slow.py', clock + 'class S(unittest.TestCase):\n'
+                                               '    def test_a(self): spend(0.7)\n    def test_b(self): spend(0.7)\n')
+        self.put('tests/test_quick.py', clock + 'class Q(unittest.TestCase):\n    def test_a(self): spend(0.3)\n')
         done = self.run_runner(timeout=60, shards_n=2)
         text = done.stdout
         self.assertEqual(done.returncode, 0, text)
