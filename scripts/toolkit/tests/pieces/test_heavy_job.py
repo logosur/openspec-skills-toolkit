@@ -483,23 +483,59 @@ class OrphanWorkerTest(unittest.TestCase):
 
 
 class SlotCountTest(unittest.TestCase):
+    def setUp(self):
+        self.home = tempfile.mkdtemp(prefix='heavy-job-slots-')
+        self.addCleanup(shutil.rmtree, self.home, True)
+        os.makedirs(os.path.join(self.home, '.config', 'heavy-job'))
+        self.config = os.path.join(self.home, 'config')
+        os.makedirs(self.config)
+        patcher = mock.patch.dict(os.environ, {'HOME': self.home, 'CLAUDE_TOOLKIT_CONFIG_DIR': self.config})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        os.environ.pop('HEAVY_JOB_SLOTS', None)
+
+    def piece(self, **values):
+        with open(os.path.join(self.config, 'heavy-job.json'), 'w') as handle:
+            json.dump(values, handle)
+
+    def machine(self, threads, gib):
+        meminfo = os.path.join(self.home, 'meminfo')
+        with open(meminfo, 'w') as handle:
+            handle.write(f'MemTotal: {int(gib * 1048576)} kB\nMemAvailable: 1024 kB\n')
+        os.environ['HEAVY_JOB_MEMINFO'] = meminfo
+        return mock.patch.object(HJ.os, 'cpu_count', return_value=threads)
+
     def test_resolution_order(self):
-        with tempfile.TemporaryDirectory() as home:
-            os.makedirs(os.path.join(home, '.config', 'heavy-job'))
-            base = {'HOME': home}
-            with mock.patch.dict(os.environ, base, clear=False):
-                os.environ.pop('HEAVY_JOB_SLOTS', None)
-                with mock.patch.dict(HJ.CONFIG, default_slots=2):
-                    self.assertEqual(HJ.slot_count(), 2)
-                with mock.patch.dict(HJ.CONFIG, default_slots=4):
-                    self.assertEqual(HJ.slot_count(), 4)
-                    with open(os.path.join(home, '.config', 'heavy-job', 'slots'), 'w') as handle:
-                        handle.write('3\nignored\n')
+        self.piece(default_slots=2)
+        self.assertEqual(HJ.slot_count(), 2)
+        self.piece(default_slots=4)
+        self.assertEqual(HJ.slot_count(), 4)
+        with open(os.path.join(self.home, '.config', 'heavy-job', 'slots'), 'w') as handle:
+            handle.write('3\nignored\n')
+        self.assertEqual(HJ.slot_count(), 3)
+        os.environ['HEAVY_JOB_SLOTS'] = '5'
+        self.assertEqual(HJ.slot_count(), 5)
+        os.environ['HEAVY_JOB_SLOTS'] = 'nonsense'
+        self.assertEqual(HJ.slot_count(), 3)
+
+    def test_auto_sizes_the_pool_from_the_threads_and_the_installed_memory(self):
+        self.piece(default_slots='auto')
+        for threads, gib, slots in ((8, 15.3, 1), (8, 31, 2), (12, 62, 3), (32, 62, 6), (64, 250, 16), (2, 62, 1),
+                                    (None, 62, 1), (32, 4, 1)):
+            with self.subTest(threads=threads, gib=gib), self.machine(threads, gib):
+                self.assertEqual(HJ.slot_count(), slots)
+
+    def test_a_missing_or_wrong_value_is_auto(self):
+        with self.machine(12, 62):
+            self.assertEqual(HJ.slot_count(), 3)                       # no config piece at all
+            for value in (0, -1, True, None, 2.5, 'many', []):
+                with self.subTest(value=value), mock.patch('sys.stderr'):
+                    self.piece(default_slots=value)
                     self.assertEqual(HJ.slot_count(), 3)
-                    os.environ['HEAVY_JOB_SLOTS'] = '5'
-                    self.assertEqual(HJ.slot_count(), 5)
-                    os.environ['HEAVY_JOB_SLOTS'] = 'nonsense'
-                    self.assertEqual(HJ.slot_count(), 3)
+
+    def test_the_shipped_piece_is_auto(self):
+        shipped = json.loads((REPO_ROOT / 'global/config/heavy-job.json').read_text())
+        self.assertEqual(shipped['default_slots'], 'auto')
 
 
 class SlotTestCase(unittest.TestCase):
@@ -1642,6 +1678,83 @@ class QueueTest(SlotTestCase):
         info = self.wait_for_json(1)
         self.assertEqual((info['label'], info['weight']), ('big-hold', 2))
         self.assertIsNone(late.poll())
+
+
+class SlotChangeTest(SlotTestCase):
+    """The number of slots changes while jobs wait: they see it, without leaving the queue."""
+
+    def setUp(self):
+        super().setUp()
+        self.env.pop('HEAVY_JOB_SLOTS')
+        self.config = os.path.join(self.dir, 'config')
+        os.makedirs(self.config)
+        self.env['CLAUDE_TOOLKIT_CONFIG_DIR'] = self.config
+        self.env['HOME'] = os.path.join(self.dir, 'home')
+        os.makedirs(os.path.join(self.env['HOME'], '.config', 'heavy-job'))
+        self.slots_are(1)
+
+    def slots_are(self, count):
+        path = os.path.join(self.config, 'heavy-job.json')
+        with open(path + '.new', 'w') as handle:
+            json.dump({'default_slots': count}, handle)
+        os.replace(path + '.new', path)
+
+    def queued(self, count, timeout=15):
+        directory = os.path.join(self.dir, 'queue')
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            if os.path.isdir(directory) and len([n for n in os.listdir(directory) if n.endswith('.ticket')]) == count:
+                return
+            time.sleep(0.05)
+        self.fail(f'the queue never had {count} waiter(s)')
+
+    def test_raised_slots_reach_the_jobs_already_waiting(self):
+        self.spawn('run', '--label', 'holder', '--', 'sleep', '60')
+        self.wait_for_json(0)
+        first = self.spawn('run', '--label', 'first', '--', 'sleep', '60')
+        self.queued(1)
+        second = self.spawn('run', '--label', 'second', '--', 'sleep', '60')
+        self.queued(2)
+        self.slots_are(3)
+        labels = {self.wait_for_json(1)['label'], self.wait_for_json(2)['label']}
+        self.assertEqual(labels, {'first', 'second'})
+        self.queued(0)
+        self.assertIsNone(first.poll())
+        self.assertIsNone(second.poll())
+
+    def test_the_slots_file_reaches_them_too(self):
+        self.spawn('run', '--label', 'holder', '--', 'sleep', '60')
+        self.wait_for_json(0)
+        self.spawn('run', '--label', 'waiter', '--', 'sleep', '60')
+        self.queued(1)
+        with open(os.path.join(self.env['HOME'], '.config', 'heavy-job', 'slots'), 'w') as handle:
+            handle.write('2\n')
+        self.assertEqual(self.wait_for_json(1)['label'], 'waiter')
+
+    def test_a_clamped_weight_grows_back_with_the_pool(self):
+        self.spawn('run', '--label', 'holder', '--', 'sleep', '60')
+        self.wait_for_json(0)
+        self.spawn('run', '--weight', '2', '--label', 'model', '--', 'sleep', '60')
+        self.queued(1)
+        self.slots_are(3)
+        info = self.wait_for_json(1)
+        self.assertEqual((info['label'], info['weight'], info['slots']), ('model', 2, [1, 2]))
+
+    def test_lowered_slots_hold_a_waiter_back(self):
+        self.slots_are(2)
+        self.spawn('run', '--label', 'holder', '--', 'sleep', '60')
+        self.wait_for_json(0)
+        other = self.spawn('run', '--label', 'other', '--', 'sleep', '60')
+        self.wait_for_json(1)
+        waiter = self.spawn('run', '--label', 'waiter', '--', 'sleep', '60')
+        self.queued(1)
+        self.slots_are(1)
+        time.sleep(1.0)                          # a few polls: it has read the new number
+        os.killpg(other.pid, signal.SIGTERM)
+        other.wait(timeout=20)
+        time.sleep(1.0)
+        self.assertIsNone(waiter.poll())
+        self.queued(1)
 
 
 class PoolRoutingTest(unittest.TestCase):

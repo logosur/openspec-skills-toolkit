@@ -97,7 +97,7 @@ def series_config(lib_dir):
         if lib_dir not in sys.path:
             sys.path.insert(0, lib_dir)
         from toolkit_config import load_checked
-        config = load_checked('heavy-job', dict(SERIES_DEFAULTS, default_slots=4))
+        config = load_checked('heavy-job', SERIES_DEFAULTS)
     except Exception:
         config = {}
     out = dict(SERIES_DEFAULTS)

@@ -11,7 +11,7 @@ requires:
   binaries: [python3, git]
 notes:
   - Opt-in. Its gate denies heavy commands that are not launched through heavy-job.
-  - Set default_slots in the heavy-job config piece to what the machine can take.
+  - default_slots in the heavy-job config piece is "auto" (sized from the machine's threads and RAM); a number fixes it.
   - Priority by the developer's order needs the supervision module; without it heavy-job refuses priority.
   - >-
     Two admission options are off by default and change nothing until the config piece turns them on:
