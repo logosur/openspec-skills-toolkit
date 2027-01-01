@@ -625,6 +625,8 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WholeWavesTests::test_with_only_a_weekly_window_the_waves_stop_when_it_is_spent_and_go_on_after_its_reset
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WholeWavesTests::test_with_a_five_hour_window_one_task_opens_a_wave_of_two_every_ten_minutes_to_the_end
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WholeWavesTests::test_the_claim_of_a_task_that_died_holds_nothing
+  - scripts/toolkit/tests/pieces/test_account_switch_unread_use.py::ReadLaterTests::test_a_use_read_at_the_send_without_a_five_hour_window_has_room
+  - scripts/toolkit/tests/pieces/test_account_switch_unread_use.py::ReadLaterTests::test_what_is_read_at_the_send_still_stops_it
   - scripts/toolkit/tests/pieces/test_account_switch_whole_waves.py::WholeWavesTests::test_the_prompts_of_both_tasks_handle_every_answer
 - id: AS-HIS-NO
   statement: His refusal of a wake stands until he says otherwise or works there, through the time, an idle session and another switch.

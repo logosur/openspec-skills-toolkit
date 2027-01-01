@@ -49,12 +49,15 @@ def _number(value):
 
 
 def _windows_of(answer):
-    """{window: {utilization, resets_at}} of a usage answer: every key whose value carries a utilization."""
+    """{window: {utilization, resets_at}} of a usage answer: every key whose value carries a utilization. A 5-hour
+    window that is there without its number stays, with None: that is not an account without that window."""
     out = {}
     if isinstance(answer, dict):
         for name, slot in answer.items():
             if isinstance(slot, dict) and _number(slot.get('utilization')) is not None:
                 out[name] = {'utilization': _number(slot.get('utilization')), 'resets_at': slot.get('resets_at')}
+        if out and answer.get('five_hour') is not None and 'five_hour' not in out:
+            out['five_hour'] = {'utilization': None, 'resets_at': None}
     return out
 
 
@@ -119,7 +122,7 @@ def record_reading(now=None):
         return 0
     lines = [json.dumps({'at': now, 'account': account, 'window': window, 'utilization': slot['utilization'],
                           'resets_at': slot.get('resets_at'), 'extra': extra}, sort_keys=True) + '\n'
-             for window, slot in sorted(windows.items())]
+             for window, slot in sorted(windows.items()) if slot['utilization'] is not None]
     try:
         with _lock():
             os.makedirs(cost.state_dir(), exist_ok=True)
@@ -276,6 +279,8 @@ def percent_lines(price, account=None, windows=None, extra=None, now=None, cfg=N
     lines = []
     for window, slot in (windows or {}).items():
         current = slot['utilization']
+        if current is None:
+            continue
         state = f'ahora {cost.fmt_pct(current)}'
         reset = _fmt_reset(slot.get('resets_at'))
         calibrated = units_per_percent(account, window, now=now, cfg=cfg)
@@ -335,7 +340,9 @@ def max_percent(price, account=None, windows=None, now=None, cfg=None):
     if not windows:
         windows = _newest_windows(account, now)
     best = None
-    for window in (windows or {}):
+    for window, slot in (windows or {}).items():
+        if slot['utilization'] is None:
+            continue
         calibrated = units_per_percent(account, window, now=now, cfg=cfg)
         if calibrated['units']:
             pct = price / calibrated['units']

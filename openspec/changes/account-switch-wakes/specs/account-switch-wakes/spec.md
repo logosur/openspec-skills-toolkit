@@ -89,6 +89,12 @@ An answer that cannot be read, or one without any known window, SHALL stay conse
 - **WHEN** the switch is claimed
 - **THEN** no session waits for quota, except the supervisors of the pass, which go two per wave
 
+#### Scenario: The use is read between the list and the send
+- **GIVEN** a place given while the use could not be read, because a session of the switch answered
+- **WHEN** the send reads an answer without a 5-hour window and with the weekly one below 100 %
+- **THEN** it goes; with the week at 100 %, a use about to be paid apart, a 5-hour window at the stop or an answer that has no
+  number for either window, it waits
+
 ### Requirement: An account that answers nobody wakes nobody
 
 While the destination account has its 5-hour or its weekly window at 100 % and no extra usage pays for more, no wake of any

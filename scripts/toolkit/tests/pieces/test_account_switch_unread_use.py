@@ -202,6 +202,57 @@ class GateTests(Unread):
         self.assertEqual(ledger.WAIT, self.gate(wave[0])['verdict'])
 
 
+class ReadLaterTests(Unread):
+    """The list could not read the use and gave places because the account answers; the gate can read it seconds later."""
+
+    def setUp(self):
+        super().setUp()
+        self.start(supervisors=4)
+        self.turns(11)      # the one that tries answers
+        self.wave = self.turns(22, work=False)[22]
+        adm = self.event()['admission']
+        self.assertEqual(('answers', False, 2), (self.mode(), adm['no_five_hour'], len(self.wave)))
+
+    def send(self, use, n=0):
+        """What the gate says to one that holds a place once another caller has stored that answer."""
+        self.mod.save(self.mod.USAGE_CACHE, {'key': self.mod.token_key('new'), 'at': self.now, 'data': use})
+        read = ledger.calibration
+        with mock.patch.object(read, 'current_account', lambda: ('acct', read._windows_of(use), read._extra_of(use))), \
+                mock.patch.object(read, '_account_switch', lambda: self.mod):
+            return self.gate(self.wave[n])
+
+    def test_a_use_read_at_the_send_without_a_five_hour_window_has_room(self):
+        for n, week in enumerate((20, 99)):
+            with self.subTest(week=week):
+                out = self.send({'five_hour': None, 'seven_day': {'utilization': week}}, n)
+                self.assertEqual((ledger.GRANT, ledger.switch_pass.REASON), (out['verdict'], out['reason']))
+
+    def test_what_is_read_at_the_send_still_stops_it(self):
+        week = {'seven_day': {'utilization': 20}}
+        for name, use in (
+                ('the week spent', {'five_hour': None, 'seven_day': {'utilization': 100}}),
+                ('neither window', {'five_hour': None, 'extra_usage': {'utilization': 0}}),
+                ('the 5-hour window at the stop', {'five_hour': {'utilization': 60}, **week}),
+                ('the 5-hour window over it', {'five_hour': {'utilization': 85}, **week}),
+                ('a 5-hour window without its number', {'five_hour': {'utilization': None}, **week}),
+                ('extra usage about to bill', {'five_hour': None, 'seven_day': {'utilization': 99}, 'extra_usage': {'is_enabled': True}})):
+            with self.subTest(name):
+                self.assertEqual(ledger.WAIT, self.send(use)['verdict'])
+
+    def test_a_place_given_with_a_reading_waits_for_the_next_list_when_the_send_cannot_read(self):
+        """The other way round. The list stays without a reading too, and gives the place again knowing it."""
+        self.broken = False
+        wave = self.turns(33, work=False)[33]
+        self.assertEqual((2, True), (len(wave), self.event()['admission']['no_five_hour']))
+        self.assertEqual(ledger.GRANT, self.gate(wave[0])['verdict'])
+        self.broken = True
+        self.clock(START + 44 * MIN)      # past the time a good answer still serves
+        self.assertEqual(ledger.WAIT, self.gate(wave[1])['verdict'])
+        again = self.turns(44.5, work=False)[44.5]
+        self.assertEqual(('answers', 2), (self.mode(), len(again)))
+        self.assertEqual([ledger.GRANT] * 2, [self.gate(sid)['verdict'] for sid in again])
+
+
 class LastReadingTests(Unread):
     def room(self, data, at=NOW - HOUR, org='o2', minute=2):
         """How many go at this minute with that last reading."""
