@@ -19,14 +19,16 @@ from scripts.toolkit.tests.pieces import test_supervisor_memory_gate as memory_t
 
 GLOBAL = os.path.join(REPO_ROOT, 'global')
 sys.path.insert(0, os.path.join(GLOBAL, 'scripts', 'lib'))
+from notices import commands as notice_commands  # noqa: E402
 from notices import store as notice_store  # noqa: E402
 from supervisor import memory_gate  # noqa: E402
 NOTICE = os.path.join(GLOBAL, 'scripts', 'notice')
 
 
-def shipped_commands():
+def shipped(argv, lines):
+    """Whether the list that the toolkit ships has this command, for a script where the installer leaves it."""
     with open(os.path.join(GLOBAL, 'config', 'notices.json')) as fh:
-        return [line.split() for line in json.load(fh)['commands']]
+        return notice_commands.allowed([f'~/.claude/scripts/{os.path.basename(argv[0])}', *argv[1:]], json.load(fh)[lines])
 
 
 class Store:
@@ -53,9 +55,21 @@ class Store:
 
     def only_shipped_commands(self, item):
         """Whatever a sender asks the center to run is in the list the toolkit ships; the store drops what is not."""
-        for argv in [item.get('check'), (item.get('action') or {}).get('argv'), *(o.get('argv') for o in item.get('options') or [])]:
+        chosen = [(item.get('action') or {}).get('argv'), *(o.get('argv') for o in item.get('options') or [])]
+        for argv, lines in [(item.get('check'), 'checks'), *((a, 'commands') for a in chosen)]:
             if argv:
-                self.assertTrue(any(argv[0].endswith(known[1:]) and argv[1:1 + len(sub)] == sub for known, *sub in shipped_commands()), argv)
+                self.assertTrue(shipped(argv, lines), argv)
+
+
+class Commands(unittest.TestCase):
+    def test_an_approval_is_neither_a_check_nor_a_command_without_his_words(self):
+        approval = '~/.claude/scripts/resume-approval'
+        for argv in (['answer', 'b', '--approve', 'x'], ['answer', 'b', '--deny', 'y', '--approve', 'x'], ['answer', 'b', '--app', 'x'],
+                     ['answer', 'b', '--deny', 'y', '--sonnet=x'], ['approve', '--target', 'x']):
+            self.assertFalse(shipped([approval, *argv], 'commands'), argv)
+        for argv in (['answer', 'b', '--deny', 'x'], ['approve', '--target', 'x', '--order={order}']):
+            self.assertTrue(shipped([approval, *argv], 'commands'), argv)
+            self.assertFalse(shipped([approval, *argv], 'checks'), argv)
 
 
 class Supervision(Store, memory_tests.MemoryGateTest):
@@ -250,6 +264,14 @@ class Resumes(Store, batch_tests.BatchHarness):
         item = self.resumes()['resume:unknown-project']
         self.assertEqual((item['seen_at'], item['options'][0]['argv'][3:5]), (None, ['cli-x1', 'cli-x2']))
         self.assertIn('cli-x1, cli-x2', item['text'])
+        notice_store.Store(os.environ['NOTICES_HOME']).mark(['resume:unknown-project'], shown_at=2.0, seen_at=2.0)
+        for _ in range(2):
+            batches._note_unresolved(['cli-x2'], batch_tests.NOW + 60, cfg)
+        left = self.resumes()['resume:unknown-project']
+        self.assertEqual((left['seen_at'], left['options'][0]['argv'][2:4]), (2.0, ['--target', 'cli-x2']), 'one that left is not approved, and it is no news')
+        self.assertEqual(left['count'], item['count'] + 1, 'written again once')
+        batches._note_unresolved(['cli-x1', 'cli-x2'], batch_tests.NOW + 120, cfg)
+        self.assertIsNone(self.resumes()['resume:unknown-project']['seen_at'], 'one that is back is news')
 
     def test_one_notice_for_several_projects_only_where_nothing_groups_them(self):
         log = self.notifier()

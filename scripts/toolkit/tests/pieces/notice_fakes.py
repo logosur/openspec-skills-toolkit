@@ -77,7 +77,7 @@ class CenterCase(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.root, True)
         self.now = T0
         self.cfg = {**settings.DEFAULTS, 'texts': dict(settings.TEXTS), 'inhibit': ['account:usage => supervision:*'],
-                    'session_dir': os.path.join(self.root, 'explanations'), 'commands': []}
+                    'session_dir': os.path.join(self.root, 'explanations'), 'checks': [], 'commands': []}
         self.store = Store(os.path.join(self.root, 'state'), self.cfg, clock=lambda: self.now)
         self.desktop, self.host, self.explanations = FakeDesktop(), FakeHost(), FakeExplanations()
         self.center, self.ticks = self.new_center(), 0

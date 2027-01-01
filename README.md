@@ -133,8 +133,8 @@ notice doctor      # what works and what is missing
 
 `./install.sh services --enable` starts the service, which needs the system package `python3-gi`. Without it a decision still
 reaches the desktop, in one notice. In the override, `config/notices.json` sets the times, the language, the texts, which
-matters hold others (`inhibit`) and which are only listed (`mute`). `commands` lists the scripts and subcommands a matter may
-run; a matter with any other is stored without it. A script of your own that calls `notify-send` goes through the same gate if
+matters hold others (`inhibit`) and which are only listed (`mute`). `checks` and `commands` list, with
+their options, what a matter may run by itself and when you choose it; a matter with any other is stored without it. A script of your own that calls `notify-send` goes through the same gate if
 `~/.local/bin/notify-send` is a link to `~/.claude/scripts/notify-send-gate`; the installer does not create that link.
 
 ### App relaunch

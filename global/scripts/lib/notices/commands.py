@@ -1,7 +1,8 @@
 """Which commands a matter may carry, and running them with a limit.
 
-A matter comes from any piece, also from a restricted routine, so its commands are stored only when script AND subcommand
-are in `commands` of the config piece. What runs is the configured script, never the path that was given.
+A matter comes from any piece, also from a restricted routine, so its commands are stored only when a line of the config piece
+has them: of `checks` what runs by itself, of `commands` what the developer presses or chooses. What runs is the configured
+script, never the path that was given.
 """
 from __future__ import annotations
 
@@ -15,15 +16,18 @@ ORDER = '{order}'       # in the command of an option: the words with which the 
 _KEEP = ('CLAUDE_CONFIG_DIR', 'CLAUDE_TOOLKIT_')     # of the machine; every other CLAUDE* belongs to a session
 
 
-def allowed(argv, cfg):
-    """`argv` with the configured script in front if it is in the list, else None."""
+def allowed(argv, lines):
+    """`argv` with the configured script in front if one of these lines has it, else None. A line has the script, its first
+    words and its options: all of them have to be there, and no other option."""
     if not isinstance(argv, list) or not argv or not all(isinstance(a, str) and '\0' not in a for a in argv):
         return None
     script = os.path.realpath(os.path.expanduser(argv[0]))
-    for line in cfg['commands']:
-        known, *sub = line.split()
+    given = {a.split('=')[0] for a in argv[1:] if a.startswith('-')}
+    for line in lines:
+        known, *words = line.split()
         known = os.path.expanduser(known)
-        if os.path.realpath(known) == script and sub and argv[1:1 + len(sub)] == sub:
+        first = [w for w in words if not w.startswith('-')]
+        if os.path.realpath(known) == script and first and argv[1:1 + len(first)] == first and given == set(words) - set(first):
             return [known, *argv[1:]]
     return None
 
@@ -47,7 +51,7 @@ def run(argv, timeout, **kwargs) -> tuple[int | None, str]:
 
 def check(item, cfg) -> str:
     """Does the matter still hold? Only an exit 1 says that it is over, and not the one of a program that broke."""
-    argv = allowed(item.get('check'), cfg)
+    argv = allowed(item.get('check'), cfg['checks'])
     if not argv:
         return UNKNOWN
     code, out = run(argv, CHECK_S)

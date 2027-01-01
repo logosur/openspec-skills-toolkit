@@ -21,13 +21,15 @@
   "language": "Spanish",
   "claude": "claude",
   "app_sessions": "~/.config/Claude/claude-code-sessions/*/*/local_*.json",
-  "commands": [
+  "checks": [
     "~/.claude/scripts/supervisor-lock watchdog --still",
-    "~/.claude/scripts/resume-approval answer",
-    "~/.claude/scripts/resume-approval approve",
     "~/.claude/scripts/resume-approval still",
-    "~/.claude/scripts/routines login",
     "~/.claude/scripts/routines failing"
+  ],
+  "commands": [
+    "~/.claude/scripts/resume-approval answer --deny",
+    "~/.claude/scripts/resume-approval approve --target --order",
+    "~/.claude/scripts/routines login --window"
   ],
   "inhibit": [
     "account:usage => supervision:* resume:* routines:paused"

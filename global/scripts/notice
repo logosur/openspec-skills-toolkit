@@ -80,11 +80,11 @@ def button(text, what, cfg):
     if not isinstance(value.get('label'), str) or not value['label'].strip():
         fail(f'{what} needs a label')
     return {'label': clean(value['label'], 200), 'effect': clean(value.get('effect', ''), 1000),
-            'argv': allowed(value['argv'], what, cfg) if value.get('argv') else None}
+            'argv': allowed(value['argv'], what, cfg['commands']) if value.get('argv') else None}
 
 
-def allowed(argv, what, cfg):
-    found = commands.allowed(argv, cfg)
+def allowed(argv, what, lines):
+    found = commands.allowed(argv, lines)
     if not found:
         warn(f'{what} left out, its command is not in the list: {json.dumps(argv)[:200]}')
     return found
@@ -111,7 +111,7 @@ def cmd_post(args, store):
               'until_resolved': args.until_resolved or until_resolved, 'project': args.project, 'app': args.app,
               'detail': sys.stdin.read(20000) if args.detail == '-' else args.detail,
               'options': [button(o, '--option', cfg) for o in args.option], 'action': action if action and action['argv'] else None,
-              'check': allowed(parse_json(args.check, '--check', list), '--check', cfg) if args.check else None}
+              'check': allowed(parse_json(args.check, '--check', list), '--check', cfg['checks']) if args.check else None}
     try:
         store.post(args.key, args.title, args.text, **fields)
     except OSError as exc:
@@ -183,14 +183,14 @@ def cmd_choose(args, store):
     if not 1 <= args.number <= len(options):
         fail(f'{args.key} has {len(options)} options')
     option = options[args.number - 1]
-    argv = commands.allowed(option['argv'], store.cfg) if option.get('argv') else None
+    argv = commands.allowed(option['argv'], store.cfg['commands']) if option.get('argv') else None
     if not argv:
         print(f"Option {args.number} ({option['label']}) has no command: it is done by hand.")
         return 1
     env = None
     if any(commands.ORDER in a for a in argv):
-        if not args.order.strip():
-            fail(f"option {args.number} ({option['label']}) needs --order with the words of the developer")
+        if not args.order.strip() or args.version is None:
+            fail(f"option {args.number} ({option['label']}) needs the VERSION that was explained and --order with the words of the developer")
         argv = [a.replace(commands.ORDER, args.order) for a in argv]
         env = dict(os.environ)      # the command looks for those words in the session that runs this
     code, out = commands.run(argv, commands.ACTION_S, env=env)

@@ -84,10 +84,11 @@ pieces ──► lib/notice_client.py (core) ──► notice post|resolve ─�
 
 Limits: key 200, title 200, text 1,000 characters; control characters are removed; longer text is cut, never refused.
 
-Every `argv` has to start with one of the lines of `commands` in the config piece (script **and** subcommand, for
-example `routines login`; a script without a folder is one of `~/.claude/scripts`), compared after resolving the path of the
-script, and what is stored is the path of the config piece. A folder is not enough:
-some scripts run whatever they are given. Any other `argv` is left out of the stored matter and named on stderr.
+Every `argv` has to match a line of the config piece: of `checks` for what runs by itself, and of `commands` for an option or an
+action, which only run when the developer chooses or presses. A line has the script, its first words and its options, for example
+`routines login --window`: all of them have to be there and no other option may be, so the line of a refusal never records an
+approval. The path of the script is compared after resolving it, and what is stored is the path of the config piece. A folder is
+not enough: some scripts run whatever they are given. Any other `argv` is left out of the stored matter and named on stderr.
 `routines notify`, which restricted routines may run, does not accept `--check`, `--action` or `--option`.
 
 Exit codes of `post`: 0 stored, or delivered directly; 1 neither; 2 wrong usage. `resolve` of something absent is 0.
@@ -196,7 +197,8 @@ what each one causes, and what happens if nothing is done. The data goes inside 
 
 The same text has the standing instructions for the conversation that follows. To apply a choice, the session runs
 `notice choose KEY N VERSION --order '<their words>'`, which runs the stored, allowed command of that option, and nothing
-copied from the data. The words go to the commands that ask for them, where `{order}` is, with the environment of that session:
+copied from the data. The words go to the commands that ask for them, where `{order}` is, with the environment of that session,
+and then VERSION is required too, so a yes never covers what joined after the explanation:
 the yes to an expensive resume needs both, and it refuses where the developer has not just written. An
 option without a command is done by the session as any order of the developer. If the matter is no longer open, or is not the
 version that was explained, `choose` says so, with what it says now, and runs nothing (exit 3). When nothing is left, the session archives itself if it can.
@@ -263,7 +265,7 @@ goes to the real program too.
 | watchdog, reports not seen | `supervision:reports`, state = turn | informative until resolved | no report left unseen |
 | turn ended without a watcher | `supervision:stopped:<lock>`, state `no-watcher` | informative until resolved | check `--still stopped:<lock>`. Its last beat is recent, and the app still writes for a moment after the turn: neither is a sign of life (60 s). In a stop found by the watchdog, quiet for long, anything written is |
 | resumes waiting | `resume:<batch>`, state = times it has grown | `resume:<batch>`, with options; both the yes and the refusal are options with a command that names the sessions it shows, never "all" | the batch closes or is answered; check `resume-approval still <batch>`. One that leaves rewrites it quietly; one that ran and stopped again since it was asked about counts as a new one |
-| resumes of unknown project | `resume:unknown-project`, state = the new ones | `hand`, with its option; it names them all | none left |
+| resumes of unknown project | `resume:unknown-project`, state = the last time one joined | `hand`, with its option; it names them all, and is rewritten quietly when one leaves | none left |
 | several projects with resumes waiting | `resume:several` | informative; only where nothing groups the notices | it is not posted with this module |
 | approval not readable, or its file damaged | `resume:unreadable`, `resume:damaged` | informative, 1 h and the default | life |
 | resumes of a project over their budget | `resume:spent:<title>` | informative | life |
@@ -310,7 +312,8 @@ starts `notify-send`.
 
 Two senders at the same instant (lock); a damaged matter file (set aside, the rest goes on); clock moved backwards (a
 moment that is now in the future counts as long past, and a life that cannot be measured is over); full disk (the client falls to direct delivery, and a service that
-cannot write one single byte leaves its notice on screen when it ends, so each start adds one until there is room); more than 200 open matters (the
+cannot write one single byte leaves its notice on screen when it ends, so each start adds one until there is room); a session without a project that is
+too long to be reopened, only with `fresh_context_tokens` on (off by default): the yes to all of them is refused and says why; more than 200 open matters (the
 oldest informative ones go first, a decision is never dropped); a press just as the matter is resolved; the desktop session
 closed and opened again; two services started by mistake (the second one exits 78); markup characters in the text (escaped).
 The notice carries no `desktop-entry` hint: with one, GNOME destroys it when the service stops.

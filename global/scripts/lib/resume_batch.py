@@ -357,7 +357,8 @@ def complete_entries():
 def _note_unresolved(targets, now, cfg):
     """Name, once, the sessions that wait for his yes but cannot be asked about (no project or no folder to put the
     question in): one line in the supervision's log and one desktop notice for the ones not named before. A session
-    that gets placed later leaves the list, and is named again if it falls back in."""
+    that gets placed later leaves the list, and is named again if it falls back in. Where one notice names them all, it is
+    written again when one leaves: its option must not approve a session that no longer waits."""
     util = cost.supervisor_module('util')
     with ledger._lock():
         known = ledger._read_json(UNRESOLVED_FILE, {})
@@ -376,18 +377,21 @@ def _note_unresolved(targets, now, cfg):
                                                  + ', '.join(fresh))
         except OSError:
             pass
-    if retry and cfg.get('notify', True):
-        named = sorted(known) if notice_client.grouped('SUPERVISOR_NOTIFY') else retry      # one notice: it names them all
+    grouped = notice_client.grouped('SUPERVISOR_NOTIFY')
+    named = sorted(known) if grouped else retry
+    other = grouped and any(v.get('with') != named for v in known.values())
+    if (retry or other) and cfg.get('notify', True):
+        state = f"{int(now)} {' '.join(retry)}" if retry else next((v['state'] for v in known.values() if v.get('state')), '')
         text = (f"{_sessions(len(named))} esperando aprobación de las que no se sabe el proyecto, y no se les puede "
                 f"preguntar: {', '.join(named)}. `resume-approval list` las muestra.")
         if notify(UNRESOLVED_TITLE, text, 'resume:unknown-project', needs='hand:no project could be found for these sessions',
-                  state=' '.join(retry), options=[{'label': 'Reanudarlas', 'argv': _approve(named),
+                  state=state, options=[{'label': 'Reanudarlas', 'argv': _approve(named),
                                                    'effect': 'Seguirían donde se pararon. Si no, se quedan paradas.'}]):
             with ledger._lock():
                 known = ledger._read_json(UNRESOLVED_FILE, {})
-                for target in retry:
+                for target in named:
                     if isinstance(known.get(target), dict):
-                        known[target]['notified'] = True
+                        known[target].update({'notified': True, 'state': state, 'with': named})
                 ledger._write_json(UNRESOLVED_FILE, known)
 
 

@@ -52,7 +52,7 @@ class WithTheModule(Base):
     def test_every_field_arrives(self):
         check = ['/x/tool', 'still']
         with open(os.path.join(self.tmp, 'notices.json'), 'w') as fh:
-            json.dump({'commands': ['/x/tool still']}, fh)
+            json.dump({'checks': ['/x/tool still'], 'commands': ['/x/tool still']}, fh)
         self.assertTrue(notice_client.post('k', '--title', '-text', needs='hand:tried', severity='high', state='-s', detail='-d\nmore',
                                            options=[{'label': 'Sí', 'effect': 'e'}], action={'label': 'Go', 'argv': check}, check=check,
                                            project='/p', app='App', until=time.time() + 99))

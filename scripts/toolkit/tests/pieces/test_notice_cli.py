@@ -26,7 +26,7 @@ class Base(unittest.TestCase):
                                          f'exit $(cat {self.tmp}/code 2>/dev/null || echo 0)')
         self.sender = self.program('sender', f'printf "%s\\n" "$*" >> {self.log}; echo 41')
         with open(os.path.join(self.tmp, 'config', 'notices.json'), 'w') as fh:
-            json.dump({'commands': [f'{self.tool} still', f'{self.tool} answer'],
+            json.dump({'checks': [f'{self.tool} still'], 'commands': [f'{self.tool} {words}' for words in ('answer', 'answer --no', 'answer --order')],
                        'app_sessions': os.path.join(self.tmp, 'app', 'local_*.json'), **self.config}, fh)
         self.env = {'PATH': '/usr/bin:/bin', 'HOME': self.tmp, 'NOTICES_HOME': self.state, 'NOTICES_NOTIFY_SEND': self.sender,
                     'CLAUDE_TOOLKIT_CONFIG_DIR': os.path.join(self.tmp, 'config'), 'DBUS_SESSION_BUS_ADDRESS': 'unix:path=/nonexistent'}
@@ -92,6 +92,15 @@ class Post(Base):
         self.assertEqual(r.stderr.count('left out'), 4)
         item = self.listed()['k']
         self.assertEqual((item['check'], item['action'], [o['argv'] for o in item['options']]), (None, None, [None, None]))
+
+    def test_what_records_an_answer_never_runs_by_itself_and_takes_no_other_option(self):
+        for argv, right in ((['answer', 'b', '--no', 'x'], True), (['answer', 'b', '--yes', 'x'], False), (['answer', 'b', '--no', 'x', '--yes=y'], False),
+                            (['answer', 'b', '--no', 'x', '-y'], False), (['still', 'x'], False)):
+            with self.subTest(argv):
+                text = json.dumps([self.tool, *argv])
+                self.notice('post', 'k', 'T', 'x', '--check', text, '--option', json.dumps({'label': 'One', 'argv': [self.tool, *argv]}))
+                item = self.listed()['k']
+                self.assertEqual((bool(item['check']), bool(item['options'][0]['argv'])), (argv[0] == 'still', right))
 
     def test_the_stored_command_is_the_configured_script(self):
         link = os.path.join(self.tmp, 'link')
@@ -170,21 +179,23 @@ class Choose(Base):
     def setUp(self):
         super().setUp()
         self.notice('post', 'd', 'T', '$(touch x)', '--needs', 'resume:b1', '--option',
-                    json.dumps({'label': 'Go on', 'effect': 'it goes on', 'argv': [self.tool, 'answer', 'b1', '--yes']}),
+                    json.dumps({'label': 'Go on', 'effect': 'it goes on', 'argv': [self.tool, 'answer', 'b1', '--no', 'x']}),
                     '--option', json.dumps({'label': 'By hand'}))
 
     def test_it_runs_the_stored_command(self):
         self.assertIn('applied: Go on', self.notice('choose', 'd', '1').stdout)
-        self.assertEqual(self.read('ran'), 'answer b1 --yes\n')
+        self.assertEqual(self.read('ran'), 'answer b1 --no x\n')
 
     def test_a_command_that_asks_for_his_words_gets_them_whole_and_runs_in_his_session(self):
         words = "sí, las dos; $(touch x) 'ya'"
         self.notice('post', 'w', 'T', 'x', '--needs', 'resume:b2', '--option',
                     json.dumps({'label': 'Yes', 'argv': [self.tool, 'answer', '--order={order}']}))
         self.env['CLAUDE_CODE_SESSION_ID'] = 'cli-here'
-        self.assertIn('--order', self.notice('choose', 'w', '1', code=2).stderr)
+        version = f"{self.listed()['w']['changed_at']:.3f}"
+        self.assertIn('--order', self.notice('choose', 'w', '1', version, code=2).stderr)
+        self.assertIn('VERSION', self.notice('choose', 'w', '1', '--order', words, code=2).stderr)
         self.assertEqual(self.read('ran'), '')
-        self.notice('choose', 'w', '1', '--order', words)
+        self.notice('choose', 'w', '1', version, '--order', words)
         self.assertEqual(self.read('ran'), f'answer --order={words}\n')
         self.assertEqual(self.read('session'), 'cli-here')
 
@@ -218,7 +229,7 @@ class Choose(Base):
 
     def test_a_command_taken_off_the_list_later_is_not_run(self):
         with open(os.path.join(self.tmp, 'config', 'notices.json'), 'w') as fh:
-            json.dump({'commands': []}, fh)
+            json.dump({'checks': [f'{self.tool} answer'], 'commands': []}, fh)
         self.notice('choose', 'd', '1', code=1)
         self.assertEqual(self.read('ran'), '')
 

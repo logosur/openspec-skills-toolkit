@@ -14,7 +14,7 @@ DEFAULTS = {
     'explain_model': 'sonnet', 'explain_effort': 'low', 'explain_timeout_s': 45,
     'session_dir': '', 'session_keep_h': 24, 'language': 'Spanish', 'claude': 'claude',
     'app_sessions': '~/.config/Claude/claude-code-sessions/*/*/local_*.json',
-    'commands': [], 'inhibit': [], 'mute': [], 'texts': {},
+    'checks': [], 'commands': [], 'inhibit': [], 'mute': [], 'texts': {},
 }
 TEXTS = {
     'many': '{n} matters need your decision', 'news': '{n} news', 'line': '• {title}', 'more': 'and {n} more',

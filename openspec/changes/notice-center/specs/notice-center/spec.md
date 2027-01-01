@@ -207,15 +207,11 @@ account change or by the revival task.
 - **THEN** it is not among the sessions to resume
 
 ### Requirement: The explanation handles text as data
-The preparation SHALL run without tools, settings, hooks or project files, in a folder outside any repository, and without the variables of a parent session. Matter texts SHALL travel inside a block declared as data, where they cannot close it. An option SHALL be applied only after the developer chooses it, with `notice choose`, which runs the stored command and nothing taken from the texts. A command SHALL be stored only if script and subcommand are in the configured list.
+The preparation SHALL run without tools, settings, hooks or project files, in a folder outside any repository, and without the variables of a parent session. Matter texts SHALL travel inside a block declared as data, where they cannot close it. An option SHALL be applied only after the developer chooses it, with `notice choose`, which runs the stored command and nothing taken from the texts.
 
 #### Scenario: Text with orders
 - **WHEN** a matter text contains the end mark of the block followed by instructions
 - **THEN** the mark is neutralised and the text stays inside the block
-
-#### Scenario: A command that is not in the list
-- **WHEN** a matter is posted with a check, an action or an option whose script is allowed with another subcommand
-- **THEN** it is stored without that command, which is never run
 
 #### Scenario: A restricted routine
 - **WHEN** `routines notify` receives a check, an action or an option
@@ -223,11 +219,22 @@ The preparation SHALL run without tools, settings, hooks or project files, in a 
 
 #### Scenario: A yes that needs the words of the developer
 - **WHEN** `notice choose` applies an option whose command asks for them
-- **THEN** it runs with the text of `--order` whole, in the environment of that session, and without that text it exits 2 and runs nothing
+- **THEN** it runs with the text of `--order` whole, in the environment of that session, and without that text or without the version that was explained it exits 2 and runs nothing
 
 #### Scenario: Choosing too late
 - **WHEN** `notice choose` is used on a resolved matter, or on one that changed after it was explained
 - **THEN** it exits 3 and runs nothing
+
+### Requirement: Only listed commands are stored
+A command SHALL be stored only if script, subcommand and options are in the configured list of its use: what runs by itself, or what the developer chooses. Nothing that records an answer SHALL run by itself.
+
+#### Scenario: A command that is not in the list
+- **WHEN** a matter is posted with a check, an action or an option whose script is allowed with another subcommand
+- **THEN** it is stored without that command, which is never run
+
+#### Scenario: A check that would record an answer
+- **WHEN** a matter is posted with a check that approves or refuses a resume
+- **THEN** it is stored without that check
 
 ### Requirement: No notice is lost and none needs the service
 `notice post` SHALL exit 0 only once the matter is stored or delivered. Without a live service that processes, a decision SHALL reach the desktop directly in a single replaced notice whose text gives the command that opens the explanation. A piece that notifies SHALL NOT fail or wait more than 5 seconds because of a notice.

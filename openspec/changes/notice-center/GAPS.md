@@ -70,6 +70,11 @@ Independent reviewer, read-only, who did not write the change; the author confir
 | G-51 | low | Answers of a round that the desktop cut counted when it returned | `center.on_owner` | HYDRATED | `Again` |
 | G-52 | low | The second session without a project took the first one out of their notice | `resume_batch._note_unresolved` | HYDRATED | D12; `test_those_without_a_project_are_all_named_with_their_option` |
 | G-53 | low | With no room for one byte each start leaves one more notice | `center._save` | HYDRATED | «Edge cases», a known limit |
+| G-54 | high | Closing marked as seen a matter that had got worse and had not come out yet | `center.tick`, `center._do` | HYDRATED | `Again::test_closing_does_not_see_what_got_worse_and_has_not_come_out` |
+| G-55 | high | A check could record an approval without the developer | `commands.allowed`, `notices.json` | HYDRATED | D1, `checks` and `commands`; `test_an_approval_is_neither_a_check_nor_a_command_without_his_words` |
+| G-56 | medium | The yes to the sessions without a project also approved one that had left | `resume_batch._note_unresolved` | HYDRATED | D12; `test_those_without_a_project_are_all_named_with_their_option` |
+| G-57 | medium | Without VERSION a yes covered what joined after the explanation | `notice choose` | HYDRATED | D8; `Choose` |
+| G-58 | low | One session too long to be reopened makes the yes to those without a project fail for all | `resume-approval approve` | HYDRATED | «Edge cases», a known limit, off by default |
 
 ## Confirmation
 
@@ -80,13 +85,14 @@ proved in 6.2 and 7.2, not in the text.
 A second reviewer, who had not written it, tried to break the finished code and found twelve more (G-33 to G-44). Each has its
 correction and a test; those tests stay in the suite. In a second reading, the same reviewer closed ten of the twelve and found
 G-45, G-46 and G-48 to G-51 and G-53; G-47 came from the self-test of the supervision, and G-52 from reading the code of G-46.
+A third reading, only of those corrections, found G-54 to G-58.
 
 ## Pending count
 
 | Count | N |
 |---|---|
 | Pending (FACT / PENDING) | 0 |
-| HYDRATED | 53 |
+| HYDRATED | 58 |
 | Non-blocking | 0 |
 
 Gaps pending (mejora + apply): 0

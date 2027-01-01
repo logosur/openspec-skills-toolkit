@@ -88,6 +88,7 @@ behaviors:
   since: d687c079 2027-01-01
   tests:
   - scripts/toolkit/tests/pieces/test_notice_cli.py::Post::test_a_command_that_is_not_in_the_list_is_left_out
+  - scripts/toolkit/tests/pieces/test_notice_cli.py::Post::test_what_records_an_answer_never_runs_by_itself_and_takes_no_other_option
   - scripts/toolkit/tests/pieces/test_notice_cli.py::Choose::test_a_command_taken_off_the_list_later_is_not_run
   - scripts/toolkit/tests/pieces/test_notice_cli.py::Choose::test_a_command_that_asks_for_his_words_gets_them_whole_and_runs_in_his_session
   - scripts/toolkit/tests/pieces/test_notice_explain.py::Text::test_the_options_say_their_number_and_never_their_command
@@ -108,6 +109,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_notice_client.py::WithTheModule::test_a_broken_center_never_swallows_a_notice
   - scripts/toolkit/tests/pieces/test_notice_client.py::WithoutTheModule::test_an_ordinary_notice
   - scripts/toolkit/tests/pieces/test_notice_break.py::Ends::test_nine_checks_that_time_out
+  - scripts/toolkit/tests/pieces/test_notice_break.py::Again::test_closing_does_not_see_what_got_worse_and_has_not_come_out
   - scripts/toolkit/tests/pieces/test_notice_break.py::Again::test_an_urgent_one_does_not_wait_for_the_checks_of_the_seen_ones
   - scripts/toolkit/tests/pieces/test_notice_break.py::Ends::test_clock_back_an_hour
   - scripts/toolkit/tests/pieces/test_notice_break.py::Elsewhere::test_held_while_on_screen_comes_back

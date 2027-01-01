@@ -23,7 +23,7 @@ class Case(CenterCase):
         with open(path, 'w') as fh:
             fh.write(f'#!/bin/sh\nexit {code}\n')
         os.chmod(path, 0o755)
-        self.cfg['commands'] = [f'{path} still']
+        self.cfg['checks'] = [f'{path} still']
         return [path, 'still']
 
     def worse(self, **fields):
@@ -127,6 +127,26 @@ class Again(Case):
         self.host.run()
         self.go(4000)
         self.assertEqual(self.on_screen(), [])
+
+    def test_closing_does_not_see_what_got_worse_and_has_not_come_out(self):
+        for words, severity in ((('Title a', 'Much worse'), 'normal'), (('Title a', 'Text a'), 'normal'), (('Title a', 'Text a'), 'high')):
+            for others in ((), ('b',), ('b', 'c')):
+                for first in (True, False):
+                    with self.subTest(words=words, severity=severity, others=others, first=first):
+                        self.setUp()
+                        for key in (('a', *others) if first else (*others, 'a')):
+                            self.post(key, state='quiet')
+                            self.now += 1
+                        self.go(30)
+                        self.now += 20
+                        self.store.post('a', *words, needs='hand:tried', state='limit', severity=severity)
+                        self.center.tick()
+                        told = [n for n in self.desktop.on.values() if 'Much worse' in n['body']]
+                        self.dismiss()
+                        self.assertEqual(bool(self.store.get('a')['seen_at']), bool(told), 'seen only if the notice said it')
+                        if not told:
+                            self.go(400)
+                            self.assertEqual(self.on_screen(), ['Title a'])
 
     def test_a_round_cut_by_the_desktop_does_not_count_when_it_returns(self):
         check = self.tool(0)

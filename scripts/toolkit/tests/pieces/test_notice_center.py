@@ -166,7 +166,7 @@ class Checks(CenterCase):
     def setUp(self):
         super().setUp()
         self.script = os.path.join(self.root, 'probe')
-        self.cfg['commands'] = [f'{self.script} still']
+        self.cfg['checks'] = [f'{self.script} still']
         self.answer(0)
 
     def answer(self, code):
@@ -254,7 +254,7 @@ class Press(CenterCase):
         with open(script, 'w') as fh:
             fh.write('#!/bin/sh\nexit 0\n')
         os.chmod(script, 0o755)
-        self.cfg['commands'] = [f'{script} still']
+        self.cfg['checks'] = [f'{script} still']
         self.shown('a', check=[script, 'still'])
         with open(script, 'w') as fh:
             fh.write('#!/bin/sh\nexit 1\n')

@@ -75,7 +75,7 @@ class Center:
             if not any(moved):
                 if not any(op.slot == DECISION for op in ops):  # its text is the one of now, also for what was over and is back
                     slot = self.slots[DECISION]
-                    slot.versions = versions_of([i for i in items if i['key'] in slot.keys])
+                    slot.versions = {**slot.versions, **versions_of([i for i in items if i['key'] in slot.keys and i['shown_at']])}
                 break
         self.next_at = at
         open_keys = {i['key'] for i in items}
@@ -135,7 +135,8 @@ class Center:
             ident = self.desktop.notify(op.title, op.body, urgency=urgency, transient=op.slot == NEWS, replaces=slot.id if redraw else 0,
                                         actions=self._actions(op, items))
             appeared = now if op.kind == APPEAR else slot.appeared_at
-            versions = versions_of([i for i in items if i['key'] in op.keys])
+            versions = versions_of([i for i in items if i['key'] in op.keys
+                                    and (op.kind == APPEAR or len(op.keys) == 1 or i['shown_at'])])     # a title does not say that it got worse
             self.slots[op.slot] = Slot(ident, op.keys, op.title, op.body, op.critical, appeared, versions=versions)
             self._save()        # at once: a process that dies now leaves a notice that the next one has to close
             if op.kind == APPEAR:
@@ -278,7 +279,7 @@ class Center:
 
     def _run_own(self, keys):
         item = next((i for i in self.store.open_items() if [i['key']] == keys and i.get('action')), None)
-        argv = item and commands.allowed(item['action']['argv'], self.cfg)
+        argv = item and commands.allowed(item['action']['argv'], self.cfg['commands'])
         if not argv:
             self.tick()
             return
