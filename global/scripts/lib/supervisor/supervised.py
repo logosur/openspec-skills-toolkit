@@ -57,11 +57,13 @@ def final_questions(text):
 
 
 def his_to_answer(text):
-    """True when each question at the end of a message is that of an admitted item that is open. His own words open nothing: no
-    program tells «ask me» from «do not ask me», and a question that the session repeats reaches him."""
+    """True when each question at the end of a message is that of an admitted item that is open, with its notice when
+    nobody else read it. His own words open nothing: no program tells «ask me» from «do not ask me», and a question that the
+    session repeats reaches him."""
     asked = final_questions(text)
     items = providers.ask_queue_module().admitted_open()
-    return bool(asked) and all(any(interruptions.says(item.get('question'), one) for item in items if not interruptions.unsigned(item))
+    return bool(asked) and all(any(interruptions.says(item.get('question'), one) for item in items
+                                   if not interruptions.unsigned(item) and not any(interruptions.notice_wrong([text], [item])))
                                for one in asked)
 
 

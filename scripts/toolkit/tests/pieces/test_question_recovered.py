@@ -333,9 +333,10 @@ class SourceTest(RecoveredBase):
             self.assertAlmostEqual(self.minutes_ago(self.stored()['answered_ts']), 60, delta=1)
             self.assertNotIn('He said no', self.raw())
 
-    def test_the_only_message_after_it_was_shown_is_taken_whole(self):
-        self.says(('hello', 170), ('Blue.\nAnd bigger, please', 30))
-        self.assertEqual(self.record(text='Blue').returncode, 0)
+    def test_the_only_message_after_it_was_shown_is_named_and_taken_whole(self):
+        _, message = self.says(('hello', 170), ('Blue.\nAnd bigger, please', 30))
+        self.refused(text='Blue', told=(message, f'ask-queue answer {self.item} --message <id>'))
+        self.assertEqual(self.record('--message', message, text='Blue').returncode, 0)
         self.assertEqual(self.stored()['answer'], 'Blue.\nAnd bigger, please')
 
     def test_several_messages_are_listed_and_one_is_named(self):

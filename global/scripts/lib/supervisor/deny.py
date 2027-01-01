@@ -71,6 +71,9 @@ def deny_reason(code, wrong, card=False, lock=None):
         return _deny(f'Sigue con lo que no dependa de ella: quien pregunta no decide solo que esta pregunta le toca a él, y la tiene que '
                      f'firmar otro agente ({wrong}). {"La firma la supervisora, que ya la ve en su ronda" if lock else "Lanza un subagente que lea la entrada entera y la firme o la decida"}: '
                      f'`~/.claude/scripts/ask-queue sign <id>` le enseña la entrada y el criterio. Firmada, el mismo diálogo se abre.')
+    if code == 'notice':
+        return _deny(f'Repite el mismo diálogo con esta frase junto a la pregunta, tal cual: «{interruptions.UNREAD_NOTICE}». Se le enseña '
+                     f'sin la firma de otro agente ({wrong}), y él tiene que saberlo.')
     if code == 'options':
         return _deny(f'Repite el diálogo con las opciones firmadas, tal cual, y como mucho su valor por defecto y «{interruptions.LATER}»: '
                      f'{wrong}. Deja vacía la `description` que no esté en la firma. Para cambiarlas, antes `~/.claude/scripts/ask-queue '

@@ -35,6 +35,8 @@ NAMES = {'not-done': ('No hacerlo', 'Not done'), 'gap': ('Dejar el hueco', 'Leav
 # what a signature covers
 SEALED = ('question', 'default', 'default_kind', 'reason', 'words', 'looked', 'options', 'rule', 'denied', 'cost', 'sources')
 LATER = 'Preguntarme más tarde'     # the option that is no answer
+# what a question that reaches him with one reader says beside it, letter by letter
+UNREAD_NOTICE = 'Aviso: esta pregunta no la ha leído nadie más antes de enseñártela'
 # which job of a queue goes first: three signs, the last one in a sentence that asks
 QUEUE = re.compile(r'\b(?:colas?|queue\w*|huecos?|slots?)\b')
 JOB = re.compile(r'\b(?:trabajos?|jobs?|tests?|pruebas?|suites?|builds?|compila\w*|deploy\w*|despliegues?|emulado\w*|emulators?'
@@ -95,6 +97,19 @@ def one_reader(item):
     if item.get('resume') and not item.get('batch'):
         return False
     return (item.get('signed') or {}).get('seal') != seal(item)
+
+
+def notice_wrong(questions, items):
+    """(the items that nobody else read and whose question does not say so, the read ones whose own question says it)."""
+    lacks, false = [], []
+    for item in items:
+        own = [q for q in questions if same_text(q, item.get('question'))]
+        said = any(UNREAD_NOTICE in ' '.join(str(q).split()) for q in own or questions)
+        if one_reader(item) and not said:
+            lacks.append(item['id'])
+        elif own and said and not one_reader(item):
+            false.append(item['id'])
+    return lacks, false
 
 
 def is_no_answer(item, text):
@@ -427,6 +442,11 @@ def judge(event, queue, now=None):
         elif left:
             wrong.append(f'sin una entrada admitida: {quoted(left)}')
         return 'unlike' if items and not unsigned_ids and len(items) == len(ids) else 'unadmitted', '; '.join(wrong)
+    lacks, false = notice_wrong(questions, items)
+    if lacks:
+        return 'notice', ', '.join(lacks)
+    if false:
+        return 'unlike', f'dice que nadie más ha leído {", ".join(false)}, y sí la han leído: quita ese aviso'
     if _marked(event) and any(admitted(i) == 'undetermined' for i in items):
         return 'recommended', f'recomienda una opción en {quoted(_marked(event))}: quien puede recomendar, decide'
     return None

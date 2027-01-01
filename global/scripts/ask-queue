@@ -63,8 +63,9 @@ Each item records its origin: `session` (the CLI session id, from --session or C
   ask-queue pending ID...                         prints "<id> <status>" (open|asked|answered|closed|missing) per id
   ask-queue answer ID [--message M] [--read-up-to M] [--text NOTE]
                                                   marks the item answered with what he said: the result of the dialog about it, or
-                                                  the message of his with that id, whole. Without either it refuses, and lists
-                                                  his messages. What he typed afterwards is printed, and has to be read before.
+                                                  the message of his with that id, whole. Without either it always refuses, and
+                                                  lists his messages with the command. What he typed afterwards is
+                                                  printed, and has to be read before.
                                                   The later one by his hour stands, and the former is kept (`formerly`)
   ask-queue close ID [--note N]                   marks the item closed (no longer relevant / done)
   ask-queue decide --project DIR --decision D --reason R --undo HOW --undo-cost none|low|high [--where URL] [--by WHO]
@@ -947,7 +948,8 @@ def is_shown(item):
 def who_read(item):
     """Who signed an item, and why, in a few words: every list that shows it says so."""
     if supervisor_part('interruptions').one_reader(item):
-        return 'without a second reader: nobody signed it, and it blocks work'
+        return ('without a second reader: nobody signed it, and it blocks work. Its dialog says, beside the question, '
+                f'«{supervisor_part("interruptions").UNREAD_NOTICE}»')
     signed = item.get('signed') or {}
     return f'signed by {signed.get("agent") or signed.get("session")}: {signed.get("why")}' if signed else ''
 
@@ -1403,23 +1405,19 @@ def his_source(item, args):
     sources = [one for one in (found['dialog'], *named) if one]
     if not sources and is_his(item):
         return None, [], '', None
-    # the only thing he said since he was shown it; when a message of his brought it back, what he typed is always named
-    if not sources and item.get('asked_to') and not found['ended'] and not item.get('returned_for'):
-        shown = parse_ts(item.get('asked_ts') or item.get('asked_lost_ts'))
-        after = [one for one in typed if shown and one['at'] >= shown.timestamp() and one['session'] in found['here'].get(item['asked_to'], [])
-                 and not one['text'].startswith(('/', '<command-'))]
-        sources = after if len(after) == 1 else []
     sources = [one for one in sources if one['text'] and not (interruptions.is_later(one['text']) or interruptions.is_no_answer(item, one['text']))]
     if sources:
         sources.sort(key=lambda one: one['at'])
         return {**sources[-1], 'later': [one for one in typed if one['at'] > sources[-1]['at']], 'skipped': found['skipped']}, \
             sources[:-1], '', None
-    why = ('a message of his brought it back, so none counts as its answer by itself and nothing was recorded' if item.get('returned_for')
-           else 'nothing in his conversations answers it, so nothing was recorded')
+    why = 'no result of a dialog answers it, so nothing was recorded'
     if found['skipped']:
         why += f' ({found["skipped"]} damaged lines were skipped)'
     if typed:
-        why += f'. Name the message that does with --message <id>:{told_messages(typed[-20:])}'
+        shown = typed[-20:]
+        read = f' --read-up-to {shown[-1]["id"]}' if 1 < len(typed) <= len(shown) else ''
+        why += (f'. What he typed is his answer only when it is named. If one of these is, run `ask-queue answer {item["id"]} --message <id>'
+                f'{read}`; an order or another matter is none:{told_messages(shown, whole=True)}')
     gone = found['unmarked'] or not any(one in found['here'] for one in ([item['asked_to']] if item.get('asked_to') else here))
     return None, [], why, {'by': here[0] if here else '', 'ts': now_iso(), 'text': args.text} if gone and args.text else None
 
