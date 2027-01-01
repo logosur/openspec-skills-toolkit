@@ -37,6 +37,7 @@
 ## 9. Quiet jobs
 - [x] 9.1 Use per job, budget and extra slots in the admission (LR21, LR23)
 - [x] 9.2 `status` says what the first one waits for and what each job uses (LR22)
+- [x] 9.3 A reserved first one enters with the slots there are (LR24)
 - [x] 9.4 A job that works in a container is not called stalled (LR25)
 
 ## 7. Proof and delivery

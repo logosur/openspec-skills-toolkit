@@ -487,6 +487,152 @@ class CoveredEmulatorTest(PoolCase):
                 self.assertIs(HJ.reserved_cpu_head_fits(HJ.mark_covered([dict(item) for item in items]), 0, None), room)
 
 
+class PartialEntryTest(PoolCase):
+    """LR24: what a reserved first waiter that needs more does with the slots there are. The real loop of the waiter, one look
+    after another, with its clock in the hands of the test; the two that run work."""
+
+    def setUp(self):
+        super().setUp()
+        real = time.time() - self.now
+        for patch in (mock.patch.object(HJ.time, 'time', side_effect=lambda: real + self.now),
+                      mock.patch.dict(os.environ, {'PROJECT_PAUSE_BIN': os.path.join(self.tmp, 'none')})):
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def machine(self, count=3, running=2, extra=0, **values):
+        self.pool(count, extra)
+        self.config_piece(quiet_extra_slots=extra, **values)
+        for slot in range(running):
+            self.process(50 + slot, 0)
+            self.take(slot, self.job(50 + slot))
+
+    def queued(self, weight, ago, mode='run'):
+        """A ticket that arrived `ago` minutes ago."""
+        info = {'mode': mode, 'weight': weight, 'pool': HJ.CPU_POOL, 'label': f'weight {weight}', 'cwd': self.work}
+        ticket = HJ.enqueue(self.tmp, info, int((time.time() - ago * 60) * 1e9))
+        self.addCleanup(lambda: os.path.exists(ticket['path']) and HJ.leave_queue(ticket))
+        return ticket
+
+    def wait(self, ticket, at=None, limit=3000):
+        """(seconds waited, slots) of that ticket, or None when it is still waiting after `limit`. `at` has what happens
+        meanwhile, by the seconds since the start."""
+        start, events = self.now, sorted((at or {}).items())
+
+        class Late(Exception):
+            pass
+
+        def sleep(seconds):
+            self.now += seconds
+            while events and self.now - start >= events[0][0]:
+                events.pop(0)[1]()
+            if self.now - start > limit:
+                raise Late
+        with mock.patch.object(HJ.time, 'sleep', side_effect=sleep), mock.patch.object(sys, 'stderr', io.StringIO()) as self.said:
+            try:
+                fds, slots, _dir, self.asked = HJ.wait_for_turn(self.tmp, ticket['info']['weight'], None, False, ticket, job_id='head')
+            except Late:
+                return None
+        self.addCleanup(lambda: [os.close(handle) for handle in fds])
+        return round(self.now - start), slots
+
+    def test_it_enters_with_the_slot_there_is(self):
+        """Three slots, two taken, a first one of weight 2 and four of weight 1 behind that fit."""
+        self.machine()
+        behind = [self.queued(1, ago) for ago in (40, 39, 38, 37)]
+        head = self.queued(2, 50)
+        self.assertIsNone(self.wait(behind[0], limit=300), 'nobody passes a reserved one')
+        self.assertEqual(self.wait(head), (600, [2]))
+        self.assertIn('entro con 1 de los 2 huecos que pedí', self.said.getvalue())
+        info = HJ.build_info([2], self.asked, 'tests', 50, mock.Mock(cmd=['true'], label='head', need_memory=None), 'run')
+        self.assertEqual((info['weight'], info['slots'], info['demoted_from']), (1, [2], 2))
+        self.assertIn('pidió 2 huecos y entró con los que había', HJ.holder_text({'holder': info}))
+
+    def test_its_turn_has_to_be_reserved(self):
+        self.machine()
+        self.assertEqual(self.wait(self.queued(2, 40)), (900, [2]), 'five minutes to be reserved, and ten more')
+
+    def test_all_of_its_slots_as_soon_as_they_are_free(self):
+        self.machine(running=1)
+        busy = self.take(1, self.job(60))
+        self.assertEqual(self.wait(self.queued(2, 50), {300: lambda: self.end(busy)}), (300, [1, 2]))
+
+    def test_the_count_starts_again_when_the_slot_is_taken(self):
+        self.machine()
+        taken = []
+        found = self.wait(self.queued(2, 50), {300: lambda: taken.append(self.take(2, self.job(60))), 320: lambda: self.end(taken[0])})
+        self.assertEqual(found, (920, [2]))
+
+    def test_a_lock_of_an_instant_does_not_start_it_again(self):
+        """Who reads the slots takes the lock of a free one for a moment: the time around that look is not counted, no more."""
+        self.machine()
+        taken = []
+        found = self.wait(self.queued(2, 50), {300: lambda: taken.append(self.take(2, self.job(60))), 305: lambda: self.end(taken[0])})
+        self.assertEqual(found, (610, [2]))
+
+    def test_every_other_rule_with_its_whole_weight(self):
+        self.machine()
+        ticket, denied = self.queued(2, 50), {'reason': 'memory', 'wait': None, 'text': 'memory: too little'}
+        with mock.patch.object(HJ, 'resource_block', side_effect=lambda spec, weight, *_, **__: denied if weight == 2 else None):
+            self.assertIsNone(self.wait(ticket))
+            self.assertEqual(ticket['info']['reason'], 'slots')
+            self.assertIn('necesita 2; con los que hay tampoco entra: memory: too little', self.status_text())
+
+    def test_the_time_in_which_another_rule_says_no_is_not_counted(self):
+        self.machine()
+        denied = {'reason': 'memory', 'wait': None, 'text': 'memory: too little'}
+        with mock.patch.object(HJ, 'resource_block', return_value=None) as rule:
+            found = self.wait(self.queued(2, 50), {300: lambda: setattr(rule, 'return_value', denied),
+                                                   900: lambda: setattr(rule, 'return_value', None)})
+        self.assertEqual(found, (1205, [2]), '295 s before, and the rest from the first look without it')
+
+    def test_status_says_how_long_is_left(self):
+        self.machine()
+        ticket, texts = self.queued(2, 50), []
+        self.wait(ticket, {240: lambda: texts.append(self.status_text())})
+        self.assertIn('los que cuentan ocupan 2 de 3 y necesita 2; si sigue habiendo alguno libre, entra con los que haya dentro de 6 min',
+                      texts[0])
+
+    def test_who_does_not_enter_with_less(self):
+        for name, mode, values in (('a hold', 'hold', {}), ('turned off', 'run', {'reserved_partial_after_min': 0})):
+            with self.subTest(name):
+                for handle in list(self.open):
+                    self.end(handle)
+                self.machine(**values)
+                ticket = self.queued(2, 50, mode)
+                self.assertIsNone(self.wait(ticket))
+                self.assertIsNone(ticket['info'].get('partly'))
+                HJ.leave_queue(ticket)
+
+    def test_a_try_without_waiting(self):
+        self.machine()
+        with mock.patch.object(sys, 'stderr', io.StringIO()), self.assertRaises(SystemExit) as end:
+            HJ.wait_for_turn(self.tmp, 2, None, True, None)
+        self.assertEqual(end.exception.code, 75)
+
+    def test_an_unwrapped_job_takes_its_slot(self):
+        self.machine()
+        os.environ['HEAVY_JOB_SCAN'] = '1'
+        outside = [{'pid': 7, 'kind': 'tests', 'cwd': '/', 'pool': HJ.CPU_POOL, 'argv': ['pytest']}]
+        for found, end in ((outside, None), ([], (600, [2]))):
+            with mock.patch.object(HJ, 'shared_scan', side_effect=lambda age: ([dict(item) for item in found], self.now)):
+                ticket = self.queued(2, 50)
+                self.assertEqual(self.wait(ticket), end)
+                HJ.leave_queue(ticket)
+
+    def test_the_limit_with_quiet_jobs(self):
+        """A count of 2, one that works and one quiet: it takes the slot that the quiet one leaves, and no more."""
+        self.machine(count=2, extra=1)
+        start, real = self.now, HJ.quiet_jobs
+
+        def quiet(*args, **kwargs):
+            self.process(50, self.now - start)
+            return real(*args, **kwargs)
+        with mock.patch.object(HJ, 'quiet_jobs', side_effect=quiet):
+            waited, slots = self.wait(self.queued(2, 50))
+        self.assertEqual(slots, [2])
+        self.assertAlmostEqual(waited, 660, delta=10, msg='a minute to know that it is quiet, and ten more')
+
+
 class QuietCase(IoCase):
     def setUp(self):
         """Each job in a made-up cgroup of its own, as on a machine with systemd."""
@@ -664,9 +810,11 @@ class StatusTest(QuietCase):
         self.set_io(80)
         waiter = self.spawn('run', '--kind', 'tests', '--label', 'another', '--', 'true')
         self.wait_for(lambda: waiter.pid in self.tickets(), 'the ticket')
-        text, head = 'holder desconocido', {'reason': 'slots'}
-        while head['reason'] == 'slots' or 'holder desconocido' in text:     # the waiter has the free slot in its hand while it looks
+        def seen():
+            """Both answers, asked again if the waiter had the free slot in its hand, to look, when they were given."""
             head, text = self.status()['head'], self.hj('status').stdout
+            return head['reason'] != 'slots' and 'holder desconocido' not in text and (head, text)
+        head, text = self.wait_for(seen, 'what holds the first one', 30)
         self.assertEqual((head['pid'], head['reason']), (waiter.pid, 'io-pressure'))
         self.assertIn('80 % > 30 %', head['text'])
         self.assertIn(f'El primero espera por: {head["text"]}', text)

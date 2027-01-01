@@ -64,6 +64,8 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
 - **Cancelar y volver a pedir no pierde el turno:** un trabajo que sale de la cola sin arrancar (Ctrl-C, `stop`,
   `--max-wait`) y se vuelve a pedir igual (mismo repositorio y mismo comando; la etiqueta no cuenta) en 60 min recupera
   su sitio. En compilar y tests, quien lleva 10 min esperando adelanta al que no puede arrancar, salvo al que lleva 45.
+  Ese, si pide 2 huecos o más y lleva 10 min viendo alguno libre pero no todos, entra con los que hay
+  (`reserved_partial_after_min`; un `hold`, no).
 - **Qué hizo la cola:** `heavy-job report` (esperas, duraciones, quién ocupa los huecos, cancelados, turnos y memoria;
   solo lectura).
 - **Desacoplado:** `heavy-job run --detach …` devuelve un id al momento y el trabajo espera y corre fuera de la sesión
