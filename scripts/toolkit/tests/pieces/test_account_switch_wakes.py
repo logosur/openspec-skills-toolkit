@@ -338,6 +338,12 @@ class StoppedSupervisorsTests(SwitchWorld):
             self.assertEqual([], watchdog.switch_lines())
 
 
+class RealUnitsTests(unittest.TestCase):
+    def test_no_test_can_reach_the_user_manager_of_this_machine(self):
+        for name in ('systemd-run', 'systemctl'):
+            self.assertIn('no-real-units-', shutil.which(name) or '')
+
+
 class LifetimeTests(SwitchWorld):
     """D. The switch does not expire while a listed session waits for quota, memory or approval, in none of its readers."""
 
