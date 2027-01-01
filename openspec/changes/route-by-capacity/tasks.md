@@ -67,8 +67,8 @@
 - [x] 7.4b The same for LR26, checked with a job that waits while it is installed: it loaded the new program without losing its place
 - [x] 7.5 `affected.here` in this repository's recipe and one real request on the machine: it started at once with the cloud busy, and was cut by its limit of 30 minutes with 674 of 803
   tests done, so it went back to the queue of the cloud by itself. The choice was right and the command is slow: see 7.6
-- [x] 7.6 The tests of a change run in parts, as the full suite does: today its files go one after another in one process, and ten of them take longer than the whole suite. Then the
-  `here` line is offered to the projects that wait most.
+- [x] 7.6 The tests of a change run in parts, as the full suite does: today its files go one after another in one process, and ten of them take longer than the whole suite.
   Done for the chosen files (`suite_shards.py run FILE...`) and for the contract tests that follow them
   (`behavior_check run`), three at a time. Three agents voted it a fix, 3 to 0, with one condition that has its test: a file
   that discover does not load stops the run by name
+- [ ] 7.7 The `here` line is offered to the projects that wait most, each in its own recipe
