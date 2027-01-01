@@ -198,7 +198,7 @@ Cada paso va a **Trabajo en vuelo** con su nuevo plazo.
 **Quien lanza una tarea es quien la vigila.** Vale para cualquier sesión, supervisada o no: cada una responde de sus
 ayudantes y de sus órdenes en segundo plano, y tú solo de las tuyas y de que las demás atiendan las suyas.
 
-- **Cuándo.** Pasar de 15 min solo lo justifica un test o una compilación que se esté ejecutando de verdad. La cola de
+- **Cuándo.** Sin revisión solo pasa de 15 min un test o una compilación que se esté ejecutando de verdad. La cola de
   `heavy-job` y las esperas no lo son. En lo demás la revisión se exige a los 15 min y otra vez cada 15, haya avanzado
   o no. Los vigilantes propios (`supervisor-lock wait`, `wait-closer`, `heavy-job wait`, `cloud-tests wait`) no vencen
   como tareas; un ayudante que solo los encadena, sí.
