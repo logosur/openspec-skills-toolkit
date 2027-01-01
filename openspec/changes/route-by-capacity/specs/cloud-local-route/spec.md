@@ -308,3 +308,18 @@ from the remote, or when its waits cannot be known, it SHALL stay.
 - **GIVEN** an app build that returned to the queue, with its branch gone and no `wait` on it
 - **WHEN** its turn comes
 - **THEN** it is sent, because its files are collected later
+
+### Requirement: LR28 — A result says what machine it had
+The result of a cloud run SHALL carry `machine`: the model of the processor, `busy_pct` (how much of it worked while the command ran) and
+`taken_pct` (how much the host gave to others). The `DONE` line SHALL show both figures when the result has them, and SHALL stay as it was
+for a result without them.
+
+#### Scenario: A slow run
+- **GIVEN** a run whose tests wait half of their time
+- **WHEN** its result is read
+- **THEN** the line says `cpu_busy_pct=48`, and whoever reads it knows that more tests at a time fit
+
+#### Scenario: A result of before
+- **GIVEN** a result without `machine`, or with something else in it
+- **WHEN** it is read
+- **THEN** the line is the one of before

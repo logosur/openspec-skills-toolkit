@@ -35,6 +35,7 @@
 | 3 | P3 | installed with three jobs waiting, which kept the old program: LR26 |
 | 3 | P4 | independent review of LR26: seven findings, six of them reproduced; each one has its test, seen red first |
 | 3 | P5 | a flaky test of the partial entry: it replaced the clock of the whole process, also the one of `subprocess`; it has its own now |
+| 4 | P3 | measured: the full suite used 48 % of the cloud processor and ran its contract tests twice; pool of files, LR27 and LR28 |
 
 ## Blockers
 

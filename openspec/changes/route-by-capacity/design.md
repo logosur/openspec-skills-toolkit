@@ -237,3 +237,16 @@ line, so who asks whether a detached job is alive looks twice before it says no.
 
 Discarded: a process of the machine that decides all the turns. It would know every change at once, but it is one more thing that can stop,
 and today a queue has no owner that can die.
+
+## D17 — The slots that others wait for (LR27)
+
+With two slots, a job of weight 2 filled the pool, and that was the condition to give one back after half an hour. With a third slot the
+condition never holds: the job keeps two of three for hours while others wait. What matters is that somebody waits for a slot, and the
+ticket of a waiter already says it (`reason`). A waiter that lacks memory or finds the processor full would not enter with one more, and
+the job would only look smaller than it is, so it keeps them.
+
+## D18 — The machine of a result (LR28)
+
+The same suite took from 31 to 37 minutes, and nothing in the result said why. Two figures tell the cases apart: a processor that is idle
+half of the time (the tests wait for something, so more of them fit at a time) and one that the host shares (nothing to correct here). They
+come from `/proc/stat` before and after the command, for the whole machine, which in the cloud is only for the run.

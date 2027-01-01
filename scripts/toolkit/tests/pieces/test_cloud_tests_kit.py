@@ -4,6 +4,7 @@ The pytest plugin is driven with fake reports (and with a real pytest when one i
 a fake jest bin when node exists. Everything runs in temporary folders.
 """
 import hashlib
+import importlib.machinery
 import importlib.util
 import json
 import os
@@ -224,6 +225,25 @@ class RunTest(KitCase):
         self.assertIn('cloud_tests_node.js', log)
         self.assertTrue(os.path.exists(os.path.join(tmp, 'rr.hooks', 'cloud_tests_pytest-1.dist-info',
                                                     'entry_points.txt')))
+
+    def test_the_result_says_what_machine_it_ran_on(self):
+        kit = load_kit()
+        result, _ = self.run_kit('sleep 0.3')
+        self.assertEqual(set(result['machine']), {'model', 'busy_pct', 'taken_pct'}, result)
+        self.assertEqual(kit.cpu_shares([100, 0, 50, 800, 50, 0, 0, 0, 7, 0], [400, 0, 150, 1300, 50, 0, 0, 100, 9, 0]),
+                         {'busy_pct': 40, 'taken_pct': 10})     # guest time is already in user time: not added again
+        self.assertEqual(kit.cpu_shares([1] * 10, [1] * 10), {})
+        self.assertEqual(kit.cpu_shares(None, [1] * 10), {})
+
+    def test_the_line_of_a_result_says_how_much_processor_it_used(self):
+        loader = importlib.machinery.SourceFileLoader('cloud_tests_lines', os.path.join(os.path.dirname(os.path.dirname(KIT)), 'cloud-tests'))
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+        loader.exec_module(module)
+        result = {'exit': 0, 'duration_s': 9, 'summary': 'ok', 'machine': {'model': 'A CPU', 'busy_pct': 48, 'taken_pct': 0}}
+        run = {'state': 'done', 'suite': 'full', 'sha': 'a' * 40, 'result': result}
+        self.assertTrue(module.describe('r', run, 0).endswith('summary="ok" cpu_busy_pct=48 cpu_taken_pct=0'))
+        for other in (None, 'text', {'model': 'A CPU'}):       # a result of before, or one that the runner wrote by hand
+            self.assertTrue(module.describe('r', dict(run, result=dict(result, machine=other)), 0).endswith('summary="ok"'))
 
     def test_timeout_stops_the_group_with_124(self):
         start = time.time()

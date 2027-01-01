@@ -198,6 +198,14 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionTest::test_a_hold_is_never_demoted_and_status_says_no_demote
   - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionTest::test_status_does_not_list_the_demoted_job_on_a_released_slot
   - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionTest::test_demotion_happens_once_and_is_in_the_ledger
+- id: HJ-LONG-JOB-GIVES-BACK
+  statement: A run that has held two or more slots for long gives back all but one when someone waits for a slot, in a group of
+    any size; who waits for anything else, such as memory, gets none.
+  since: e97eaa5a 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionInABiggerPoolTest::test_a_full_pool_run_gives_back_all_but_one_slot_while_someone_waits
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionInABiggerPoolTest::test_a_hold_is_never_demoted_and_status_says_no_demote
+  - scripts/toolkit/tests/pieces/test_heavy_job_fairness.py::DemotionInABiggerPoolTest::test_who_waits_for_something_else_gets_no_slot
 - id: HJ-KEEP-TURN
   statement: A job that left the queue unadmitted and is requested again within the window gets its arrival back, once per
     tombstone and never ahead of a developer-priority ticket; another repository is another job.

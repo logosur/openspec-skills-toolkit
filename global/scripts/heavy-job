@@ -214,9 +214,9 @@ piece `heavy-job`):
     empty. Every other rule is asked with its whole weight, and the time in which one of them says no is not counted, save the
     pause after another start. It runs on
     like a demoted one (`demoted` in the ledger, with `partial`).
-  - Demotion: a `run` whose weight is the whole pool (2 or more) and that has held every slot for
-    `full_pool_hold_max_min` (30) while somebody waits gives back all its slots but the first and runs on (once;
-    `demoted` in the ledger and the interventions log). A full-pool `hold` is never demoted (`no-demote` in status).
+  - Demotion: a `run` that has held two or more slots for `full_pool_hold_max_min` (30) while somebody waits for a slot
+    gives back all its slots but the first and runs on (once; `demoted` in the ledger and the interventions log). Who waits
+    for anything else (memory, pressure) gets none. A `hold` is never demoted (`no-demote` in status).
   - Kept turn: a waiter that leaves unadmitted (SIGTERM, SIGINT, SIGHUP, `stop` of a queued detached job,
     `--max-wait`, or killed and found dead) leaves a tombstone of its key (repository, pool, weight and argv after
     `--`; never the label or the options). The same job requested again within `keep_turn_window_min` (60) gets its
@@ -4285,8 +4285,8 @@ def pool_state(spec):
                  'holder': info if held else None}
         if held:
             entry['fd_holders'] = fd_holders(directory, i, (info or {}).get('job_id'))
-            if info and info.get('mode') == 'hold' and spec['n'] >= 2 and len(info.get('slots') or []) >= spec['n']:
-                info['no_demote'] = True     # a full-pool hold has no wrapper to give slots back (design D4)
+            if info and info.get('mode') == 'hold' and len(info.get('slots') or []) >= 2:
+                info['no_demote'] = True     # a hold has no wrapper to give slots back (design D4)
         elif info is not None:
             stale.append({'slot': i, 'shown': spec['offset'] + i, 'info': info})
         slots.append(entry)
@@ -6576,14 +6576,14 @@ def yield_due(state, mine, config, now, track, cache=None):
 
 
 def demotion_due(spec, directory, slots, info, fair):
-    """True when a full-pool run (weight = pool size >= 2) has held every slot for `full_pool_hold_max_min` and its pool's
-    queue has a live ticket (design D4)."""
-    if fair.full_pool_hold_max_s <= 0 or spec['n'] < 2 or len(slots) < spec['n']:
+    """True when a run has held two or more slots for `full_pool_hold_max_min` and a live ticket of its pool waits for a
+    slot (design D4). A ticket that waits for memory or for the pressure to go down would not enter with one more."""
+    if fair.full_pool_hold_max_s <= 0 or len(slots) < 2:
         return False
     started = info.get('started_ts')
     if not isinstance(started, (int, float)) or time.time() - started < fair.full_pool_hold_max_s:
         return False
-    return bool(read_queue(directory, prune=False))
+    return any(item['info'].get('reason') == 'slots' for item in read_queue(directory, prune=False))
 
 
 def demote(spec, directory, slots, fds, info):
@@ -6606,17 +6606,17 @@ def demote(spec, directory, slots, fds, info):
     del fds[1:]
     ledger('demoted', info.get('job_id'), **{'from': n, 'to': 1})
     label = info.get('label') or ' '.join(info.get('argv') or [])[:60]
-    log_intervention(f'demoted: job {info.get("job_id")} «{label}» ({info.get("project") or "?"}) held all {n} slots of '
-                     f'its pool past full_pool_hold_max_min with a job waiting; it keeps slot {spec["offset"] + keep} '
+    log_intervention(f'demoted: job {info.get("job_id")} «{label}» ({info.get("project") or "?"}) held {n} slots '
+                     f'past full_pool_hold_max_min with a job waiting for one; it keeps slot {spec["offset"] + keep} '
                      'and runs on')
-    print(f'heavy-job: este trabajo ocupaba los {n} huecos y hay trabajos esperando: sigue en marcha con un solo hueco '
+    print(f'heavy-job: este trabajo ocupaba {n} huecos y hay trabajos esperando uno: sigue en marcha con un solo hueco '
           f'({spec["offset"] + keep}) y deja los demás a la cola.', file=sys.stderr)
 
 
 def wait_for_exit(proc, args, spec, directory, slots, info, fds=None, deadline=None, on_deadline=None):
     """`proc.wait()`. A resumable detached job under an enabled yield is also looked at every YIELD_POLL_S: when
     `yield_due` says so the runner writes HEAVY_JOB_YIELD_FILE once and records when in the holder's json, so `status`
-    can say `yield-late` if the job does not stop in time. A full-pool run (with its slot `fds`) is looked at every
+    can say `yield-late` if the job does not stop in time. A run with two or more slots (its `fds`) is looked at every
     DEMOTE_POLL_S ($HEAVY_JOB_DEMOTE_POLL): once `demotion_due`, it is demoted, once. With a `deadline` (monotonic; a
     short-lane job's `short_max_s`), `on_deadline()` is called once when it passes and the wait goes on until the
     command ends. Nothing else ever kills; any error here is ignored."""
@@ -6624,7 +6624,7 @@ def wait_for_exit(proc, args, spec, directory, slots, info, fds=None, deadline=N
     yield_file = os.environ.get('HEAVY_JOB_YIELD_FILE')
     yielding = bool(getattr(args, 'resumable', False) and config['enabled'] and yield_file)
     fair = fairness_settings()
-    demoting = fds is not None and spec['n'] >= 2 and len(slots) >= spec['n'] and fair.full_pool_hold_max_s > 0
+    demoting = fds is not None and len(slots) >= 2 and fair.full_pool_hold_max_s > 0
     if not yielding and not demoting and deadline is None:
         return proc.wait()
     polls = [3600.0]

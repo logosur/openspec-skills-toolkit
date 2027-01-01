@@ -140,3 +140,19 @@ to go on. A job that runs already, and a `--no-wait` try, SHALL NOT change.
 - **GIVEN** a job that is trying the installed program
 - **WHEN** another one is put in its place before the job loads it
 - **THEN** the job does not load what it has not tried
+
+### Requirement: LR27 — A long job gives back the slots that others wait for
+A `run` that has held two or more slots for `full_pool_hold_max_min` (30; 0 turns it off) SHALL give back all but its first, once, when a
+job of its pool waits for a slot, whatever the size of the pool. It SHALL keep them while nobody waits, or while who waits lacks anything
+else. Its command SHALL get no signal. A `hold` SHALL never give any back, and `status` SHALL mark one of two or more slots `no-demote`.
+This replaces the condition of `heavy-job-queue-fairness` that the job fills its pool.
+
+#### Scenario: Two of three slots
+- **GIVEN** a pool of 3, a job of weight 2 that has run for longer than the limit, and one of weight 1 in the third slot
+- **WHEN** another job waits for a slot
+- **THEN** it enters in the one that the first job gave back, and the first job runs on with one
+
+#### Scenario: Who waits lacks memory
+- **GIVEN** the same job of weight 2, a free slot, and a job that waits for memory
+- **WHEN** the limit passes
+- **THEN** the job of weight 2 keeps its two slots

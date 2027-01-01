@@ -10,6 +10,7 @@ import time
 import unittest
 from unittest import mock
 
+from scripts.toolkit.tests.pieces._tied import tied_popen
 from scripts.toolkit.tests.pieces.test_heavy_job_io import SCRIPT, IoCase
 from scripts.toolkit.tests.pieces.test_heavy_job_quiet_slots import HJ
 
@@ -47,8 +48,8 @@ class ReloadTest(IoCase):
         self.env['PYTHONPATH'] = os.pathsep.join(filter(None, [self.bin, self.env.get('PYTHONPATH')]))
 
     def start(self, *args, env=None, cwd=None):
-        proc = subprocess.Popen([sys.executable, self.program, *args], env=env or self.env, cwd=cwd or self.work, text=True,
-                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+        proc = tied_popen([sys.executable, self.program, *args], env=env or self.env, cwd=cwd or self.work, text=True,
+                          stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         self.procs.append(proc)
         return proc
 

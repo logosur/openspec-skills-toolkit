@@ -32,6 +32,8 @@ the cloud is still to run (7.3). Tests go in
 | LR24 a reserved first one enters with fewer slots | `test_heavy_job_quiet_slots.py`: `PartialEntryTest`; with real jobs, `test_heavy_job_fairness.py`: `PartialEntryRunTest`; `test_heavy_job_policy.py`: `MayEnterPartlyTest`, `SimulatorMechanicsTest` | 9.3 | green |
 | LR25 vitals of a container job | `test_heavy_job_vitals.py`: `TreeVitalsTest` | 9.4 | green |
 | LR26 a waiter goes on with what is installed | `test_heavy_job_reload.py` (real processes over a copy that is replaced) | 9.5 | green |
+| LR27 a long job gives back slots | `test_heavy_job_fairness.py`: `DemotionTest` in a pool of 2, `DemotionInABiggerPoolTest` in one of 3, seen red first; `test_heavy_job_policy.py` | 9.6 | green |
+| LR28 the machine of a result | `test_cloud_tests_kit.py`: `RunTest` | 10.1 | green |
 
 The tests of LR13, LR17 and LR18 that describe the new behaviour fail with the `heavy-job` of before this change: the escape stays
 shut by a light job, and a try with `--no-wait` starts through the escapes.

@@ -92,5 +92,7 @@ Third pass, on LR26, found when the change was installed on a machine with a que
 | G-32 | `exec` shows the environment of a detached job in `/proc`, with the mark of the job that asked for it: the end of that one stops it | LR26, «The job that asked for a detached one ends» |
 | G-33 | A signal between the start of the new program and its handlers ends the job without a record | LR26, «A stop while it loads» |
 | G-34 | The program that is loaded is not the one that was tried, or does not take an option of the job | LR26, «A version that changes while it is tried» |
+| G-35 | With a third slot no job fills the pool, so nobody gives a slot back any more | LR27 |
+| G-36 | A slot given back to somebody who waits for memory only hides the real weight of the job | LR27, «Who waits lacks memory» |
 
 Gaps pending (mejora + apply): 0
