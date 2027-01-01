@@ -19,16 +19,17 @@ Causes, each checked in the text and the code (`design.md`, «Facts»):
 4. The supervisor works instead of supervising: it integrates, deploys, prepares changes and launches implementers.
 5. The role control asks only a work session, only when it writes, and only whether it carries a feature. It forbids that
    session the integration and the deployment of its own feature, so nobody can carry a feature to its end alone.
-6. The control of questions looks at who is present, never at why something is asked. With a recent message of the
-   developer, or in the questions session, any dialog passes, also one that already has a recommended answer. And the final
-   batch has to ask him to confirm what was already decided.
+6. He is interrupted by design. The rules order a question for each decision already taken: 139 of 233 needless questions
+   in two weeks. And no control reads why something is asked: the questions session passes always, and a denied dialog
+   passes when it is repeated. One interruption in three had nothing that needed him.
 
 ## What Changes
 
 - **Unattended first.** The first principle of the skill. A question to the developer needs one of six reasons with its
-  proof; being present is not one; whoever can recommend an option applies it, records it and goes on. The control that
-  allows or denies dialogs checks it, in every session.
-- **What was decided is told, not asked.** The final batch keeps only what he alone can answer.
+  proof and what was tried; being present is not one. The control that allows or denies dialogs checks it, in every
+  session, and so does a reader who did not write it. If the control fails, no dialog opens.
+- **What was decided is told, not asked**, on one page that starts with what is dear to undo. The final batch keeps only
+  what he alone can answer.
 - **One root per project.** It is the only permanent session. It executes nothing: it audits, directs, judges and closes.
 - **A mission supervisor per feature.** The `feature` role becomes that: one change, the whole flow, its own integration
   and deployment in a turn the root grants, then it ends and is archived.
@@ -38,6 +39,9 @@ Causes, each checked in the text and the code (`design.md`, «Facts»):
 - **Progress is what changed on disk**, never what a session says. A mission without progress goes up a ladder that the
   root cannot skip or ignore: ask, order, reassign, close and archive.
 - **What nobody specified is a finding** that the root has to settle.
+- **Every mission has a budget** of calls, time and tokens, a limit of subagents, a stop for loops, a check it cannot change
+  and an end it has to declare.
+- **The text is tried with agents**, over invented projects, before it is installed.
 - **The controls enforce it**: whole-project census, two signals, the end of the root's turn, no guard for anybody else,
   no product change, integration or deployment by the root.
 - **The skill is rewritten** around that hierarchy and gets shorter, with a size limit per delivery that a lint checks.
