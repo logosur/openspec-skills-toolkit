@@ -1,7 +1,7 @@
 # Trabajos pesados: un semáforo común a todos los proyectos (regla global)
 
-Por qué: cada proyecto puede ordenar sus trabajos pesados, pero nadie ordena los de varios proyectos a la vez. Sin un
-semáforo de máquina, las suites, los builds y los emuladores se amontonan hasta que el equipo se queda sin memoria.
+Por qué: sin un semáforo de máquina, las suites, los builds y los emuladores de varios proyectos se amontonan hasta
+que el equipo se queda sin memoria.
 
 - **Compilar apps no se hace en esta máquina:** Android, iOS o lo que sea (Gradle `assemble`/`bundle`/`install`, `expo
   run`, `flutter build`, `xcodebuild`, `fastlane gym`, `cap`/`cordova build`, y los scripts de `package.json` o los
@@ -38,9 +38,9 @@ semáforo de máquina, las suites, los builds y los emuladores se amontonan hast
   la máquina (cola por orden de llegada, con adelantos acotados, y memoria libre), lo ocupa y lo suelta al terminar,
   aunque el trabajo muera.
   Emulador que debe seguir encendido: `heavy-job hold --kind emulator --label '<avd>' -- <comando>`.
-- **Dos grupos, cada uno con su cola:** compilar apps y correr tests comparten los huecos de CPU (`default_slots` de la
-  pieza de configuración `heavy-job`; por defecto salen de los hilos y la RAM de la máquina, y si el número cambia lo ven
-  también los trabajos que ya esperan); instalar dependencias, comprobar tipos y lint tienen los suyos
+- **Dos grupos, cada uno con su cola:** compilar apps y correr tests comparten los huecos de CPU (`default_slots` de
+  `heavy-job`; sin él, según hilos y RAM; un cambio lo ven también los que ya esperan); instalar dependencias,
+  comprobar tipos y lint tienen los suyos
   («resto», 3 por defecto), que no esperan detrás de una suite. Decide el comando, no `--kind`. Un script va al resto
   solo con `--kind install|typecheck|lint|light`, y usarlo para un script que compila o corre tests es esquivar el
   semáforo.
