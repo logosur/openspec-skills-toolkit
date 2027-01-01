@@ -794,3 +794,11 @@ recorded, `mission done`, `mission close` and a new mission of that change SHALL
 - **GIVEN** two rejections
 - **WHEN** a third version is ready
 - **THEN** no new change starts until it was presented
+
+### Requirement: H50 The size of the process is voted, not chosen by the session
+A mission of kind `feature` SHALL record the vote of three or five agents that says whether it follows the three steps or
+goes direct. Without it, `mission open` SHALL exit 2.
+
+#### Scenario: A session decides alone
+- **WHEN** a feature mission is opened without a recorded vote
+- **THEN** it exits 2 and names the vote as missing

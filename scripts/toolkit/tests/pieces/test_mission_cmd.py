@@ -45,7 +45,8 @@ class CommandBase(Base):
     def open(self, *extra, slug='export-invoices', code=0, source='order:message 1', raw=False):
         argv = ['open', '--goal', 'export the invoices', '--source', source, '--dir', self.repo]
         argv += ['--slug', slug] if slug else []
-        text = self.run_(*argv, *extra, code=code)
+        votes = ['--votes', 'steps', 'steps', 'steps'] if slug else []
+        text = self.run_(*argv, *extra, *votes, code=code)
         if code or raw:
             return text
         made = next(line for line in text.splitlines() if line.startswith('OPENED'))
@@ -525,6 +526,32 @@ class RejectedTest(CommandBase):
         made = self.finished()
         self.run_('reject', made['id'], '--his-words', 'I never wrote any of this', '--dir', self.repo, code=3)
         self.assertFalse(self.get(made).get('rejected'))
+
+
+class VoteTest(CommandBase):
+    """H50: the size of the process of a feature is voted."""
+
+    def voted(self, *votes, code=0, slug='export-invoices'):
+        argv = ['open', '--goal', 'g', '--source', 'spec:s', '--kind', 'feature', '--dir', self.repo]
+        argv += ['--slug', slug] if slug else []
+        text = self.run_(*argv, *(['--votes', *votes] if votes else []), code=code)
+        return missions.get(self.key, text.split()[1]) if not code else text
+
+    def test_a_feature_without_the_vote_of_three_or_five_does_not_open(self):
+        for votes in ((), ('steps',), ('steps', 'steps'), ('steps',) * 4, ('steps', 'steps', 'perhaps')):
+            with self.subTest(votes=votes):
+                self.assertIn('vote', self.voted(*votes, code=2))
+        self.assertEqual(missions.all(self.key), [])
+
+    def test_the_vote_is_kept_and_says_how_it_ends(self):
+        made = self.voted('steps', 'direct', 'steps')
+        self.assertEqual(made['vote'], {'votes': ['steps', 'direct', 'steps'], 'result': 'steps'})
+        self.assertIn('tasks', made['finish'])
+        made = self.voted('direct', 'direct', 'steps', 'direct', 'steps', slug=None)
+        self.assertEqual((made['vote']['result'], made['finish']), ('direct', ['integration']))
+
+    def test_support_needs_none(self):
+        self.open('--finish', 'commit', slug=None)
 
 
 class AuditTest(CommandBase):

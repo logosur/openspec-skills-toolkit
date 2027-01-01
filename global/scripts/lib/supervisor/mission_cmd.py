@@ -22,6 +22,7 @@ ASKED_OF_HIM = ('developer', 'the developer', 'him', 'user', 'the user', 'owner'
 MIN_MESSAGE = 12
 LONG_AGO = '1970-01-01T00:00:00+00:00'
 NO_ORDER = {'at': None, 'until': None, 'message': None}
+VOTES = ('steps', 'direct')    # the three steps of the flow, or straight to the change
 PARK_MAX_S = 24 * 3600          # a pause nobody but the root decided: longer than a day is not a pause
 
 
@@ -189,10 +190,19 @@ def _tell_shared(key, paths, but=None):
         print(f'NOT KNOWN whether {one} changes any of these: its record cannot be read')
 
 
-def _default_finish(project):
+def _default_finish(project, vote):
     deploys = settings.DEPLOY_PREAUTHORISED and project['name'] not in settings.EXCLUDED_PROJECTS
-    return [part for part in FEATURE_FINISH if part != 'deployment' or deploys]
+    wanted = FEATURE_FINISH if vote == 'steps' else ('integration', 'deployment')     # direct: there is no change folder
+    return [part for part in wanted if part != 'deployment' or deploys]
 
+
+def _vote(given):
+    """H50: how big the process of a feature is gets voted by three or five agents, never chosen by one session."""
+    votes = list(given or ())
+    if len(votes) not in (3, 5) or not set(votes) <= set(VOTES):
+        _fail(missions.EXIT_USAGE, f'the vote is missing: --votes with one of {"|".join(VOTES)} for each of three or five '
+                                   'agents (the panel-de-decision skill)')
+    return {'votes': votes, 'result': max(VOTES, key=votes.count)}
 
 
 def cmd_open(args):
@@ -200,9 +210,12 @@ def cmd_open(args):
     kind = args.kind or (missions.FEATURE if args.slug else missions.SUPPORT)
     kind_of_source, _, ref = args.source.partition(':')
     finish = [one for given in args.finish or () for one in given.split(',')]
-    if not finish and kind == missions.FEATURE:
-        finish = _default_finish(project)
+    vote = _vote(args.votes) if kind == missions.FEATURE else None
+    if not finish and vote:
+        finish = _default_finish(project, vote['result'])
     place, brief = _workplace(args), _brief(args)
+    if vote:
+        place['vote'] = vote
     _not_before_he_saw_it(key, {'id': None, 'slug': args.slug})
     owner = args.owner or next((rec['id'] for rec in (missions.for_session(key, one) for one in _caller_ids())
                                 if rec and rec['state'] == missions.OPEN), missions.ROOT)
@@ -711,7 +724,7 @@ def _proposal(project, row, ids, scope):
     title = ' '.join(str(row.get('title') or 'no title').split())
     argv = ['mission', 'open', '--goal', title, '--source', f'spec:{slug}' if slug else f'backlog:{title}']
     if slug:
-        argv += ['--slug', slug]
+        argv += ['--slug', slug, '--votes', '<vote>', '<vote>', '<vote>']
     elif branch and role.get('role') != work_role.SUPPORT:
         argv += ['--finish', 'integration']
     else:
@@ -846,6 +859,7 @@ def register(sub):
                    'A feature without it gets its steps, tasks, integration, deployment where authorised, and proofs')
     p.add_argument('--kind', choices=missions.KINDS, help='default: feature with --slug, support without')
     p.add_argument('--slug', help='the OpenSpec change')
+    p.add_argument('--votes', nargs='+', metavar='VOTE', help='a feature: steps or direct, from three or five agents')
     p.add_argument('--owner', help='root, or the mission it hangs from (default: that of this session, else root)')
     p.add_argument('--scope', default='main', help='the subproject')
     workplace(p)

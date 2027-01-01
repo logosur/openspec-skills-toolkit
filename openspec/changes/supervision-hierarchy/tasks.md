@@ -38,6 +38,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [x] 2.6 `order_rows.py` and `mission orders`, `order-add`, `order-accept`: rows in his words, state from disk, no self-acceptance (H47)
 - [x] 2.7 `--paths` in `open` and `step`: the open missions that share one are named (H48)
 - [x] 2.8 `mission reject` and `present`: after two rejections nothing ends or starts before he saw the next delivery (H49)
+- [x] 2.9 `--votes` in `open`: a feature records the vote of three or five agents (H50)
 
 ## 3. The root does not execute — today
 - [ ] 3.1 `shell_writes`: says «could not read» instead of dropping the command, and reads the commands of a shell script; its present tests unchanged (H37, H43)
