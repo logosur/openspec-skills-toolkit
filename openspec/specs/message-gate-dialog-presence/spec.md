@@ -10,8 +10,8 @@ Let the supervision's ask gate and cross-project message gate honour what the de
 
 With the shipped config (`dialog_presence_min` 0, `prior_approval_min` 0, `free_message_projects` empty), a missing or
 corrupt config piece, or a value of the wrong type, the ask gate and the cross-project message gate SHALL decide and
-word their output exactly as before this change. The code of the three options SHALL NOT run, and no new key SHALL be
-written to the session state.
+word their output as if the three options did not exist: their code SHALL NOT run, and the only new keys in the session state
+SHALL be `called`, the name each denial printed, and `consumed`, the dialog that opened a denied send.
 
 #### Scenario: A prior dialog does not allow a send by default
 
@@ -23,7 +23,7 @@ written to the session state.
 #### Scenario: Deny, dialog after the denial, allow is unchanged
 
 - **GIVEN** the default config
-- **WHEN** a send is denied, a dialog is then opened and answered, and the send is retried
+- **WHEN** a send is denied, the option it printed is then chosen in a new dialog, and the send is retried
 - **THEN** the retry is allowed with action `allow-after-dialog`
 - **AND** the first denial text does not mention any prior approval or answered-dialog window
 
@@ -125,24 +125,17 @@ of minutes. The only values that turn the option on are a finite number of minut
 
 ### Requirement: A prior yes opens one send
 
-When `prior_approval_min` is above 0 or is the word `no-limit` and the recipient is not of the sender's project, the cross-project gate SHALL,
-before denying, allow the send (action `allow-prior-dialog`, setting `approved[to]` so the second firing of the hook
-for the same send passes inside `APPROVAL_WINDOW`) when the newest AskUserQuestion of the session that names the
-recipient: has a tool_result that is not an error less than that many minutes old (counted from the answer, not from the
-question; of any age with `no-limit`); names the recipient's project (the basename of one of its resolved roots, 3 characters at least, as a whole
-token, case and accents ignored, a hyphen or an underscore belonging to the token) or the literal recipient (the only
-binding when the recipient's roots are unknown or it is a cloud session), in its question, header or option texts;
-has an answer that is not empty and does not start with «no» for every question that names it; and has not been spent.
-Spending SHALL record the tool_use id in the session state; ids SHALL be pruned only once their yes could no longer be
-taken again: after a day, or after the window plus the time a dialog may stay open when that is longer, and never with
-`no-limit`. The values that turn the option on are those of `dialog_presence_min`, and any other value SHALL be off.
-The deny text SHALL say the yes counts without a number of minutes when the option is `no-limit`. The dialog that
-opened after a denial SHALL be spent too while the option is on, so it cannot be replayed through this path. A result
-whose answers cannot be read is no yes.
+When `prior_approval_min` is above 0 or `no-limit`, the gate SHALL, before denying, allow the send (`allow-prior-dialog`) when
+the newest dialog about it was answered inside that window, counted from the answer, with the exact option of this send, and is
+not spent. A dialog is about the send when it offers its option or a question of it names the recipient, a name of two letters
+included, unless he chose there the option of another recipient. Any answer that is not the exact option SHALL leave no yes. Every
+question of that dialog that names the folder of the recipient or its id SHALL have a yes, and at least one SHALL name it. A dialog
+opened between a denial and the yes that ended it SHALL NOT count as a prior yes later. The dialog SHALL be spent, and its id SHALL be kept while its yes could be taken again: a day, the window plus the
+slack of an open dialog, or for ever. Any other value SHALL be off.
 
 #### Scenario: A prior dialog naming the project allows
 
-- **GIVEN** `prior_approval_min` 10 and a dialog answered «Sí, envíalo» 2 minutes ago that names the recipient's project
+- **GIVEN** `prior_approval_min` 10 and a dialog in which «Sí, enviar a project-b» was chosen 2 minutes ago
 - **WHEN** the session sends to a session of that project
 - **THEN** the send is allowed, logged `allow-prior-dialog`
 - **AND** the same hook call fired a second time passes inside the approval window
@@ -162,18 +155,31 @@ whose answers cannot be read is no yes.
 #### Scenario: Too old, not naming it, or only inside a longer word
 
 - **GIVEN** the option on (10)
-- **WHEN** the dialog was answered 11 minutes ago, or names neither the project nor the recipient, or the project name appears only inside `myproject-b`, `my-project-b`, `project-bis` or `project_b`
+- **WHEN** the dialog was answered 11 minutes ago, or offers no option of this send, or its option says `my-project-b` or `Project-B`
 - **THEN** the send is denied
 
 #### Scenario: Errors, refusals and the newest dialog
 
 - **GIVEN** the option on
-- **WHEN** the result is an error, the answer starts with «No» (any case or accent), the answer is empty, the answers were not parsed, or a newer dialog about the same recipient was answered «No»
+- **WHEN** the result is an error, the answer is any other than the option, the answer is empty, the answers were not parsed, or a newer dialog about the same recipient was answered «No»
 - **THEN** the send is denied
+
+#### Scenario: A newer answer in other words
+
+- **GIVEN** the option on, and the option of this send chosen in a dialog
+- **WHEN** a later question that names the recipient without offering the option is answered «Ni hablar», or anything else
+- **THEN** the send is denied
+
+#### Scenario: The question does not name the recipient
+
+- **GIVEN** the option on
+- **WHEN** the option was chosen but no question names the folder or the id of the recipient, as with a project name of two letters
+  or a removed worktree named only by its project
+- **THEN** the send is denied, and it can still be opened by a dialog after the denial
 
 #### Scenario: Without a limit, a yes answered five hours ago allows once
 
-- **GIVEN** `prior_approval_min` `no-limit` and a dialog answered «Sí, envíalo» 5 hours ago (and, in a second run, 3 days ago) that names the recipient's project
+- **GIVEN** `prior_approval_min` `no-limit` and a dialog in which «Sí, enviar a project-b» was chosen 5 hours ago (and, in a second run, 3 days ago)
 - **WHEN** the session sends to a session of that project
 - **THEN** the send is allowed, logged `allow-prior-dialog`, and the dialog id is recorded as spent
 
@@ -199,7 +205,7 @@ whose answers cannot be read is no yes.
 
 #### Scenario: An invalid value is off
 
-- **GIVEN** `prior_approval_min` `No-Limit`, `forever`, `inf`, `10` (a string), `-5`, `true`, `null`, `[]` or a non-finite number, and a yes answered 5 hours ago that names the recipient
+- **GIVEN** `prior_approval_min` `No-Limit`, `forever`, `inf`, `10` (a string), `-5`, `true`, `null`, `[]` or a non-finite number, and the option of this send chosen 5 hours ago
 - **WHEN** the session sends to a session of that project
 - **THEN** the send is denied, no id is recorded as spent, and the deny text does not mention a prior yes
 
@@ -207,7 +213,7 @@ whose answers cannot be read is no yes.
 
 - **GIVEN** a recipient whose project cannot be known
 - **WHEN** the only dialog names the project of some other session
-- **THEN** the send is denied; a dialog naming the recipient's id allows it
+- **THEN** the send is denied; the option «Sí, enviar a la sesión <id>» allows it
 
 ### Requirement: A free project may write to any session
 
@@ -242,3 +248,35 @@ what a received message may authorise.
 - **GIVEN** an entry that is another project
 - **WHEN** the sender writes to a session of a third project
 - **THEN** the send is denied
+
+### Requirement: The retry of a denied send needs one exact option
+
+After a denied send, the retry SHALL pass only when, in a dialog opened after the denial, the developer chose the option
+labelled exactly «Sí, enviar a <name>» with the name the denial printed. The denial SHALL print that label. Nothing else is a
+yes. The newest answered dialog about the send decides, also when it names the recipient without offering the option. A dialog SHALL open one send to one recipient, whatever the options are.
+
+#### Scenario: Denial, dialog with the printed option, retry
+
+- **WHEN** a send is denied, a dialog offers the option the denial printed, he chooses it, and the send is retried
+- **THEN** the retry passes, and the second firing of the hook for that send passes too
+
+#### Scenario: A refusal in other words
+
+- **WHEN** he answers «No», «Nunca», «Prefiero que no», «Rechazar», «Enviar más tarde» or «Solo anotarlo en la cola»
+- **THEN** the retry is denied, and after an answer that is not the option the text does not send the session to ask the same again
+
+#### Scenario: A yes to something else
+
+- **WHEN** he answers «Sí» to a question about deleting a branch of that project, about cancelling the send, or about which
+  project to write to, or types the words of the option in a question that does not offer it
+- **THEN** the retry is denied
+
+#### Scenario: A session title
+
+- **WHEN** the project of a session titled «Tests» cannot be known and he answers «Sí» to «¿Lanzo los tests?»
+- **THEN** the retry is denied, and the denial names the session by its id
+
+#### Scenario: Two recipients
+
+- **WHEN** two sessions of one project wait for a yes and he chooses the option of the first
+- **THEN** only the first send passes, and the option of the second names it apart
