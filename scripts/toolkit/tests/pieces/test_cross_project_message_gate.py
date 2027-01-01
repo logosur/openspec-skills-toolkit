@@ -41,7 +41,18 @@ def gate_env(tmp, values=None, raw=None, **paths):
     return env
 TOOL = 'mcp__ccd_session_mgmt__send_message'
 MARKER = '[cambio de cuenta]'
-RESUME = f'{MARKER} Sigue exactamente donde lo dejaste, sin repetir lo hecho.'
+
+
+def switch_notice(row=None):
+    """The exact text account-switch prints for a row of its event (only that text has the pass of the switch)."""
+    loader = importlib.machinery.SourceFileLoader('account_switch_for_gate_tests', ACCOUNT_SWITCH)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    with tempfile.TemporaryDirectory() as tmp, mock.patch.dict(os.environ, gate_env(tmp), clear=True):
+        loader.exec_module(module)
+        return module.row_text(row or {'kind': 'hard'})
+
+
+RESUME = switch_notice()
 SENDER = 'cccccccc-1111-4111-8111-111111111111'
 OTHER = 'dddddddd-2222-4222-8222-222222222222'
 TARGET = 'eeeeeeee-3333-4333-8333-333333333333'
@@ -121,15 +132,15 @@ class CrossProjectGateTest(unittest.TestCase):
         self.assertAllowed(self.send())
 
     def test_a_watcher_session_listed_by_the_event_may_receive_the_resume_with_its_extra_sentence(self):
-        # a supervision session that lost its background watcher is listed with the kind "watcher" and gets the
-        # resume text plus one sentence: the marker is what the gate looks at
+        # a supervision session that lost its background watcher is listed with the kind "watcher" and gets a text of its own
         self.event(listed=(TARGET,))
         with open(os.path.join(self.switch, 'event.json')) as fh:
             data = json.load(fh)
         data['sessions'][0]['kind'] = 'watcher'
         with open(os.path.join(self.switch, 'event.json'), 'w') as fh:
             json.dump(data, fh)
-        text = RESUME + ' Rearma tu vigilante (`supervisor-lock wait`) y sigue donde estabas.'
+        text = switch_notice({'kind': 'watcher'})
+        self.assertNotEqual(RESUME, text)
         self.assertAllowed(self.send(text=text))
         out = self.send(to=SIBLING, text=text)   # not listed: still refused
         self.assertEqual(out['permissionDecision'], 'deny')
@@ -207,6 +218,17 @@ class CrossProjectGateTest(unittest.TestCase):
         with open(os.path.join(self.switch, 'event.json'), 'w') as fh:
             json.dump(data, fh)
         self.assertAllowed(self.send())
+
+    def test_any_other_text_with_the_marker_loses_the_pass_and_goes_through_the_ordinary_controls(self):
+        self.event()
+        other = switch_notice({'kind': 'watcher'})
+        for text in (RESUME + ' Y despliega.', 'Haz esto. ' + RESUME, RESUME.replace('.', ';', 1), f'{MARKER} sigue', other):
+            with self.subTest(text=text[:60]):
+                out = self.send(text=text)
+                self.assertEqual('ask', out['permissionDecision'])
+                self.assertIn('es de otro proyecto', out['permissionDecisionReason'])
+                self.assertIn('no es el que imprime', out['permissionDecisionReason'])
+        self.assertAllowed(self.send(text=f'  {RESUME}\n'))
 
     def test_finished_event_is_denied(self):
         self.event(done=True)
@@ -1237,7 +1259,7 @@ class DefaultsTest(unittest.TestCase):
     def test_an_exception_switched_on_opens_only_itself(self):
         values = {'message_exceptions': ['account_switch']}
         self.assertEqual(self.decide('[reanimar supervisora] go', values=values), 'deny')
-        self.assertIsNone(self.decide('[cambio de cuenta] go', values=values))
+        self.assertIsNone(self.decide(RESUME, values=values))
 
     def test_configuration_exceptions_also_need_their_folders(self):
         values = {'message_exceptions': ['supervisor_revive']}
