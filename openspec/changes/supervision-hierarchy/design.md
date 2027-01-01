@@ -72,7 +72,7 @@ An independent judge read the change as one piece and found it too big to solve 
 
 | Requirement | Where |
 |---|---|
-| H1, H3 to H9, H11, H13 to H20, H22 to H25, H27, H42 to H44; I1 to I3, I5 to I8, I11, I13, I16 | Here, reduced. I4 is a scenario of I3; I13 is only one item for each expensive resume |
+| H1, H3 to H9, H11, H13 to H20, H22 to H25, H27, H42 to H45; I1 to I3, I5 to I8, I11, I13, I16 | Here, reduced. I4 is a scenario of I3; I13 is only one item for each expensive resume |
 | H2 | Here: the certain cases are denied. New: H37 (the doubtful are counted), H38 (switched on first in one project), H39 (the hook knows who calls) |
 | H36, H12, I12, rest of H7, H8 and I13 (H40, H41, I15) | Second delivery |
 | H21, H26, H29 to H35, I9, I10, I14 | Third delivery. Here, as tasks: the lint of texts, the log of questions, the case set, three trials with one run each, and the idle share measured by hand |
@@ -98,6 +98,7 @@ Each has one reason to change. The names do not exist today.
 | `mission_cmd.py` | The `mission` command, with its own function that registers it in a parser |
 | `carriers.py` | Which mission a call belongs to: the line of the launch, the record by `tool_use_id`, the chain of parents |
 | `root_gate.py` | What the root may not do, and the count of what is doubtful |
+| `root_launch.py` | Where the root opens sessions: in its own project, or where he ordered it |
 | `kinds.py` | What a session is. Replaces the rules spread over `closing`, `session_roles` and `usage_role`, which call it |
 | `interruptions.py` | Whether a question has an admitted reason. `ask_gate` keeps who and where, and calls it; `ask-queue` calls it when an item is added |
 | `decisions_page.py` | The page of decisions |
@@ -227,6 +228,7 @@ Reading, messages, supervision commands, its registry, the queue, `git fetch`, i
 | Program in another language (`python3 x.py`), script that cannot be read | Counted as `script` | The sign its text shows |
 | Inline program, command that cannot be parsed | Counted | `-c`, `<<`, `eval`; `shell_writes` has to say «could not read» (F35) |
 | Heavy job on this machine | Denied | `heavy-job run` and `hold`, and a test run that `heavy_job_classifier` calls heavy. The root held the only slot for an hour while its own sessions waited 93 minutes. Asking how the queue or the cloud is, and `cloud-tests request`, pass |
+| A session in another project (`root_launch.py`, H45) | Denied | `cwd` or `repository` of `start_session`, resolved. His order is quoted in the brief as `Order: <words>` and looked for in what he typed in that session. Counted when nothing says whose the place is |
 | Commit, push of another branch, light test, copy to another machine | Counted | Their first words |
 
 **Built-in list of deployments**, always on: targets of `make` or scripts of a package manager that begin with `deploy`,

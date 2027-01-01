@@ -22,9 +22,8 @@ of any other lock SHALL be refused with exit 7 and SHALL name how it ends instea
 
 ### Requirement: H2 The root executes nothing
 In the root's session a call that certainly does one of these SHALL be denied: writing a file outside the supervision
-folder, merging, pushing to the main branch, merging a pull request, launching a workflow, releasing, deploying,
-installing, or starting a heavy job on the machine: `heavy-job run` or `hold`, or a run of tests or of a browser that the
-machine's own classifier calls heavy. The denial SHALL give the command that opens a mission. An order typed there SHALL NOT lift it: it is the
+folder, merging, pushing to the main branch, launching a workflow, releasing, deploying, installing, or starting a heavy job
+on the machine. The denial SHALL give the command that opens a mission. An order typed there SHALL NOT lift it: it is the
 source of a mission. Reading, messages, supervision commands, its registry, the queue and launches SHALL NOT be denied.
 
 #### Scenario: Each certain case
@@ -36,7 +35,8 @@ source of a mission. Reading, messages, supervision commands, its registry, the 
 
 #### Scenario: A heavy job of the root
 - **GIVEN** one local slot, and sessions of the project that wait for it
-- **WHEN** the root runs `heavy-job run -- npx playwright test`, `heavy-job hold -- x` or a complete suite without it
+- **WHEN** the root runs `heavy-job run -- npx playwright test`, `heavy-job hold -- x` or a complete suite without it,
+  which the classifier of the machine calls heavy
 - **THEN** each call is denied; `heavy-job status`, `log`, `jobs`, `memory` and `scan`, and `cloud-tests status`, `result`, `wait`
   and `request`, pass and are not counted; one light test is counted as `suite`
 
@@ -58,6 +58,37 @@ source of a mission. Reading, messages, supervision commands, its registry, the 
 - **GIVEN** the developer has just typed in it that a button must change
 - **WHEN** the root edits the file of the button
 - **THEN** the call is denied, and the same order is accepted as the source of a mission
+
+### Requirement: H45 A root opens sessions only in its own project
+A root SHALL NOT open a session in a folder or repository of another project (a certain case, class `launch`), and the text
+SHALL name that project and its root. It SHALL pass when the brief has a line `Order: <words>` that the developer typed in that
+same session, at any time, in a message that names the other project.
+
+#### Scenario: Another project
+- **GIVEN** the root of project A, and project B with its own root
+- **WHEN** it opens a session in a folder of B, or through a symbolic link to it, without an order of his
+- **THEN** the call is denied and names the root of B
+
+#### Scenario: Its own project
+- **WHEN** it opens one without `cwd`, in its checkout, or in a worktree of the same repository
+- **THEN** it passes and is not counted
+
+#### Scenario: A folder with several repositories
+- **WHEN** the folder is in no repository and holds those of other projects
+- **THEN** it is denied; when the folder is the one the root itself supervises, its repositories are its project
+
+#### Scenario: An order from before the last compaction
+- **GIVEN** he typed it five days ago and the conversation was compacted since
+- **WHEN** the brief quotes it
+- **THEN** it passes; words that are only in the summary of the compaction do not
+
+#### Scenario: A place that says nothing of its project
+- **WHEN** it opens one in a saved environment, on another machine, or in a folder with no repository and no root
+- **THEN** it passes and is counted
+
+#### Scenario: What others say that he said
+- **WHEN** the quoted words are only in a brief or in a message of another session
+- **THEN** it is denied
 
 ### Requirement: H37 What is doubtful is counted, not denied
 An inline program, a program run from a file, a command that cannot be parsed, a commit, a push of another branch, a light test

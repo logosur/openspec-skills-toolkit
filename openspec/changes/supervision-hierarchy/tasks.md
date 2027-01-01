@@ -11,7 +11,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 |---|---|---|
 | 1 Questions | `interruptions.py`, `ask_gate.py`, `deny.py`, `decisions_page.py`, `global/scripts/ask-queue`, `global/scripts/handoff-guard`, `global/hooks/supervisor-stop-gate`, `global/hooks/spawn-task-duplicate-gate` | Today |
 | 2 Missions | `missions.py`, `mission_progress.py`, `mission_cmd.py` | Today |
-| 3 The root does not execute | `root_gate.py`, `carriers.py`, `shell_writes.py`, `work_gate.py`, `work_role.py`, `integration.py`, `global/hooks/supervised-skills-gate` | Today |
+| 3 The root does not execute | `root_gate.py`, `root_launch.py`, `carriers.py`, `shell_writes.py`, `work_gate.py`, `work_role.py`, `integration.py`, `global/hooks/supervised-skills-gate` | Today |
 | 4 Watching | `watch.py`, `mission_watch.py`, `hook.py` | Today |
 | 5 Text | `SKILL.md`, the references but three, `lint.py`, rules of the repository but one, `run-spec`, `multiagente` and the other commands | Today |
 | 6 Who is who | `kinds.py`, `census.py`, `closing.py`, `closable.py`, `backlog.py`, `subprojects.py`, `session_roles.py`, `usage_role.py`, `titles.py` | Today |
@@ -40,6 +40,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [ ] 3.4 The call from `supervised-skills-gate` and `work_gate`: root, subagent with a mission and without; who may run each command; the mission in the role line of a brief (H2, H4, H11, H39, SR1, SR13, SR24)
 - [ ] 3.5 `integrate` from the worktree of an open mission whose carrier, or its host, is the session; one function checked before the ownership of the lock and of the scope, and again after the wait (H9, `subproject-work`)
 - [ ] 3.6 Time of the hook with everything connected: under 10 ms more for each call at the 95th percentile, over 1 000 recorded events
+- [x] 3.7 `root_launch.py`: a session of the root in another project is denied, unless the brief quotes his order of that same session (H45)
 ## 4. Watching — today
 - [ ] 4.1 **First of all.** In every phase the watcher of the root ends only with the events of guard, findings together, the same facts once (H25)
 - [ ] 4.2 `mission_watch.py`: findings, one finding with the open changes without a mission, also while others work, callers that could not be read, the two steps with `carriers.state`, what is left out, with a fixed clock (H7, H8, H16, H20, H39, H42, H44)

@@ -836,13 +836,22 @@ def _denied(call, verdict, caller):
             f'un permiso para hacerlo aquí.')
 
 
+def _opens_elsewhere(call, caller, key):
+    """(Verdict, text) of a session the root, or a subagent of it, opens in another project, or None (H45)."""
+    if caller != carriers.ROOT and not (call.event.get('agent_id') and call.session.owns(*call.session.ids)):
+        return None
+    from . import root_launch
+    found = root_launch.judge(call, key)
+    return found and (Verdict(found[0], 'launch', 'start_session'), found[1])
+
+
 def _opens_session(call, caller, key, now):
     """The denial of a session the root opens for work of its project without a mission, or None (H4). With one, the mission
     is pending until that session says it carries it."""
     from . import missions
     texts = [call.given[name] for name in ('prompt', 'background') if isinstance(call.given.get(name), str)]
     text = '\n'.join(texts)
-    folder = call.given.get('cwd') if isinstance(call.given.get('cwd'), str) else call.cwd
+    folder = os.path.expanduser(call.given['cwd']) if isinstance(call.given.get('cwd'), str) else call.cwd
     place = work_role.place_of(os.path.realpath(folder), call.session.locks) if folder else None
     from . import lock as lock_mod
     if caller != carriers.ROOT or not work_role.marker_in(text) or place is None or lock_mod.base_key_of(place.lock) != key:
@@ -898,12 +907,17 @@ def _before(payload, note):
     if call is None:
         return ''
     if tool.endswith(OPENER):
-        return _opens_session(call, caller, key, now) or ''
-    found, text = _judge(call, caller, key)
+        elsewhere = _opens_elsewhere(call, caller, key)
+        if elsewhere is None:
+            return _opens_session(call, caller, key, now) or ''
+        found, text, always = [elsewhere[0]], elsewhere[1], False
+    else:
+        found, text = _judge(call, caller, key)
+        always = bool(text)
     if not found:
         return ''
     certain = [one for one in found if one.action == DENY]
-    denies = bool(text) or bool(certain) and mode(settings, now, call.checkout) == DENY
+    denies = always or bool(certain) and mode(settings, now, call.checkout) == DENY
     try:
         for one in found:
             record(key, one, call.word, now, None if one.action != DENY or denies else WOULD_DENY)
