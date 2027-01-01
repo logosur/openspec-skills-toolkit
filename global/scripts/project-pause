@@ -746,6 +746,18 @@ def switch_event_path():
                         'event.json')
 
 
+def read_switch_event():
+    """The record of the switch, or its last good copy when it is damaged (lib/switch_event.py)."""
+    lib = os.path.join(os.path.dirname(os.path.realpath(__file__)), 'lib')
+    if lib not in sys.path:
+        sys.path.insert(0, lib)
+    try:
+        import switch_event
+    except ImportError:
+        return read_json(switch_event_path())
+    return switch_event.read(switch_event_path())
+
+
 def switch_module():
     """account-switch as a module (its texts are the source of what it sends), or None when it is not next to this
     script. Never raises."""
@@ -792,7 +804,7 @@ def switch_notice(payload, ids):
     prompt = payload.get('prompt')
     if not isinstance(prompt, str) or marker not in prompt:
         return False
-    event = read_json(switch_event_path())
+    event = read_switch_event()
     if not isinstance(event, dict):
         return False
     at = event.get('at') if isinstance(event.get('at'), (int, float)) else 0

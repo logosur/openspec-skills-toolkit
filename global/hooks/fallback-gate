@@ -1842,9 +1842,14 @@ def cold_start_stopped_task_decision(payload, now):
     if not enabled or cold_min <= 0:
         return False
     state_dir = os.environ.get('ACCOUNT_SWITCH_STATE') or os.path.join(paths.claude_dir(), 'state', 'account-switch')
+    where = os.path.join(state_dir, 'event.json')
     try:
-        with open(os.path.join(state_dir, 'event.json')) as fh:
-            event = json.load(fh)
+        try:
+            import switch_event      # a damaged record is read from its last good copy
+            event = switch_event.read(where)
+        except ImportError:
+            with open(where) as fh:
+                event = json.load(fh)
     except (OSError, ValueError):
         return False
     if not isinstance(event, dict) or not isinstance(event.get('at'), (int, float)):

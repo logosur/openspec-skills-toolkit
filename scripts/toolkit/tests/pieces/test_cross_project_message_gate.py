@@ -230,6 +230,16 @@ class CrossProjectGateTest(unittest.TestCase):
                 self.assertIn('no es el que imprime', out['permissionDecisionReason'])
         self.assertAllowed(self.send(text=f'  {RESUME}\n'))
 
+    def test_a_damaged_record_is_read_from_its_good_copy_and_the_log_says_so(self):
+        self.event()
+        where = os.path.join(self.switch, 'event.json')
+        os.rename(where, where + '.last-good')
+        with open(where, 'w') as fh:
+            fh.write('{"half')
+        self.assertAllowed(self.send())
+        with open(os.path.join(self.state, 'decisions.log')) as fh:
+            self.assertIn('copia buena', fh.read())
+
     def test_finished_event_is_denied(self):
         self.event(done=True)
         self.assertStale(self.send())

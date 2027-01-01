@@ -553,7 +553,8 @@ def switch_record():
         return (event if isinstance(event, dict) else None), False
     if event is not None and _switch_event.valid(event):
         return event, False
-    return None, False
+    event = _switch_event.read(SWITCH_EVENT)
+    return event, event is not None
 
 
 def switch_notice_exact(text: str, row: dict) -> bool:
