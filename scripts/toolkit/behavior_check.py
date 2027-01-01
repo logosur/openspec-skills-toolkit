@@ -62,6 +62,7 @@ from pathlib import Path
 
 import yaml
 
+from . import efficiency, proof_controls as proof
 from .paths import REPO_ROOT
 
 REGISTRY_REL = 'scripts/toolkit/behaviors'
@@ -72,7 +73,7 @@ FETCH_TIMEOUT_S = 120
 TEST_ID = re.compile(r'^(?P<path>[\w./-]+\.py)::(?P<cls>[A-Za-z_]\w*)::(?P<method>test\w*)$')
 ID_RE = re.compile(r'^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)+$')
 CONTRACT_KEYS = {'contract', 'summary', 'paths', 'behaviors'}
-BEHAVIOR_KEYS = {'id', 'statement', 'since', 'tests'}
+BEHAVIOR_KEYS = {'id', 'statement', 'since', 'tests', 'source', 'savings'}
 WAIVER_KEYS = {'id', 'contract', 'behavior', 'what', 'test', 'reason', 'order', 'statement', 'tests'}
 SUITE_KINDS = ('suite-test', 'suite-skip', 'suite-assertions')
 WAIVER_WHAT = ('behavior', 'test', 'assertions') + SUITE_KINDS
@@ -213,6 +214,7 @@ class Registry:
 
 def load_registry(tree: Tree) -> Registry:
     reg = Registry()
+    index = TestIndex(tree)
     seen_ids: dict[str, str] = {}
     for name in tree.list(REGISTRY_REL):
         if not name.endswith('.yaml') or name == WAIVERS_NAME:
@@ -260,8 +262,28 @@ def load_registry(tree: Tree) -> Registry:
             tests = item.get('tests')
             if not isinstance(tests, list) or not all(isinstance(t, str) for t in tests):
                 tests = []
-            behaviors[bid] = {'statement': (item.get('statement') or '').strip(), 'since': item.get('since'),
-                              'tests': list(dict.fromkeys(tests))}
+            record = behaviors[bid] = {'statement': str(item.get('statement') or '').strip(),
+                                       'since': item.get('since'), 'tests': list(dict.fromkeys(tests))}
+            if 'savings' in item:
+                try:
+                    record['savings'] = efficiency.evidence(item['savings'])
+                except ValueError as exc:
+                    reg.problems.append(f'{rel}: {bid}: {exc}')
+                if 'source' not in item:
+                    reg.problems.append(f'{rel}: {bid}: a savings claim needs a public source')
+            if 'source' in item:
+                section = proof.source_section(tree, item['source'], bid)
+                if not section:
+                    reg.problems.append(f'{rel}: {bid}: missing or invalid public source section')
+                    continue
+                record.update(source=item['source'], section=section, witnesses={})
+                for test in record['tests']:
+                    m = TEST_ID.fullmatch(test)
+                    mark = m and proof.witness(index.module(m['path']), m['cls'], m['method'])
+                    if not mark or not index.info(test).asserts:
+                        reg.problems.append(f'{rel}: {bid}: needs a direct witness with assertions: {test}')
+                    else:
+                        record['witnesses'][test] = mark
         if not behaviors:
             reg.problems.append(f'{rel}: a contract needs at least one behaviour')
         reg.contracts[cname] = {'file': rel, 'paths': paths, 'behaviors': behaviors}
@@ -504,10 +526,23 @@ def static_findings(reg: Registry, index: TestIndex) -> list[Finding]:
     return out
 
 
+def requirement_findings(name, old, current):
+    if current is None:
+        return []  # removed behaviours already require approval
+    removed = set(old.get('paths', ())) - set(current['paths'])
+    found = [Finding('RED', name, '', f'lost test trigger {pattern}') for pattern in sorted(removed)]
+    for bid, before in old['behaviors'].items():
+        after = current['behaviors'].get(bid)
+        if after is not None:
+            found.extend(Finding('RED', name, bid, reason) for reason in proof.drift(before, after))
+    return found
+
+
 def diff_findings(base: Registry, head: Registry, base_index: TestIndex, head_index: TestIndex) -> list[Finding]:
     out = []
     for cname, contract in sorted(base.contracts.items()):
         now = head.contracts.get(cname)
+        out += requirement_findings(cname, contract, now)
         for bid, b in contract['behaviors'].items():
             hb = (now or {}).get('behaviors', {}).get(bid)
             if hb is None:
@@ -720,9 +755,12 @@ def inventory(tree: Tree, reg: Registry | None = None, index: TestIndex | None =
     """What a later check needs of this tree: every contract, behaviour, test and assertion count. `reg` and `index`
     are the ones already built for this tree, when the caller has them."""
     reg, index = reg or load_registry(tree), index or TestIndex(tree)
-    return {name: {'behaviors': {bid: {'statement': b['statement'], 'tests': {t: index.info(t).asserts for t in b['tests']}}
-                                 for bid, b in c['behaviors'].items()}}
-            for name, c in reg.contracts.items()}
+    result = {}
+    for name, contract in reg.contracts.items():
+        rows = {bid: dict(b, tests={t: index.info(t).asserts for t in b['tests']})
+                for bid, b in contract['behaviors'].items()}
+        result[name] = {'paths': contract['paths'], 'behaviors': rows}
+    return result
 
 
 def snapshot_findings(snapshot: dict, head_tree: Tree, strict: bool = True, suite: dict | None = None,
@@ -736,6 +774,7 @@ def snapshot_findings(snapshot: dict, head_tree: Tree, strict: bool = True, suit
         base.contracts[cname] = {'behaviors': {bid: {'statement': b['statement'], 'tests': list(b['tests'])}
                                                for bid, b in c.get('behaviors', {}).items()}}
         now = head.contracts.get(cname)
+        out += requirement_findings(cname, c, now)
         for bid, b in c.get('behaviors', {}).items():
             hb = (now or {}).get('behaviors', {}).get(bid)
             if hb is None:
@@ -770,11 +809,17 @@ def install_gate(target: Path, root: Path | None = None, roots=None) -> tuple[li
     snap_file = Path(target) / SNAPSHOT_REL
     try:
         previous = json.loads(snap_file.read_text(encoding='utf-8'))
+    except FileNotFoundError:
+        if snap_file.is_symlink():
+            findings.append(Finding('RED', '', '', 'broken behaviour snapshot link'))
     except (OSError, ValueError):
-        previous = None
-    if isinstance(previous, dict) and isinstance(previous.get('contracts'), dict):
-        findings += snapshot_findings(previous['contracts'], tree, suite=previous.get('suite'), roots=roots,
-                                      head=reg, head_index=index)
+        findings.append(Finding('RED', '', '', 'unreadable behaviour snapshot; restore it before installing'))
+    else:
+        if proof.valid_snapshot(previous):
+            findings += snapshot_findings(previous['contracts'], tree, suite=previous.get('suite'), roots=roots,
+                                          head=reg, head_index=index)
+        else:
+            findings.append(Finding('RED', '', '', 'invalid behaviour snapshot; restore it before installing'))
     return findings, {'contracts': inventory(tree, reg, index),
                       'suite': suite_inventory(tree, index, roots=roots).to_dict()}
 
@@ -806,7 +851,9 @@ def contracts_touched(reg: Registry, files: list[str]) -> list[str]:
     touched = []
     for name, c in sorted(reg.contracts.items()):
         tests = {t.split('::', 1)[0] for b in c['behaviors'].values() for t in b['tests']}
-        if any(any(fnmatch.fnmatchcase(f, g) for g in c['paths']) or f in tests or f == c['file'] for f in files):
+        sources = {b['source'].partition('#')[0] for b in c['behaviors'].values() if 'source' in b}
+        if any(any(fnmatch.fnmatchcase(f, g) for g in c['paths']) or f in tests or f in sources or f == c['file']
+               for f in files):
             touched.append(name)
     return touched
 
