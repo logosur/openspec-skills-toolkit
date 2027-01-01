@@ -332,6 +332,8 @@ class World:
         providers.notices_grouped = lambda: self.groups
 
         def notify(title, text, key, **fields):
+            if key == 'supervision:reports':            # the periodic report: it comes with the hour of the day, not with the work
+                return True
             self.log.append((self.minute, 'owner', f'{title}: {text}'))
             self.screen[key] = {'title': title, 'text': text, **fields}
             return True
