@@ -19,6 +19,7 @@ import tempfile
 import time
 import unittest
 from datetime import datetime, timezone
+from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT   # noqa: E402
 
@@ -56,12 +57,9 @@ class Harness(unittest.TestCase):
         for name in ('home', 'sessions', 'projects', 'app', 'locks', 'uw-state', 'acct', 'piece', 'config', 'pause'):
             self.dirs[name] = os.path.join(self.tmp, name)
             os.makedirs(self.dirs[name])
-        self.saved = {k: os.environ.get(k) for k in (
-            'HOME', 'SUPERVISOR_SESSIONS_DIR', 'SUPERVISOR_APP_SESSIONS_GLOB', 'SUPERVISOR_PROJECTS_DIR',
-            'SUPERVISOR_LOCK_HOME', 'SUPERVISOR_ACCOUNT_SWITCH', 'ACCOUNT_SWITCH_STATE', 'PROJECT_PAUSE_BIN',
-            'FALLBACK_MODE_HOME', 'CLAUDE_TOOLKIT_CONFIG_DIR', 'RESUME_APPROVAL_STATE', 'RESUME_APPROVAL_NOW',
-            'SUPERVISOR_NUDGE', 'SUPERVISOR_NOTIFY', 'CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID',
-            'CLAUDE_CODE_HOST_SESSION_ID')}
+        env = mock.patch.dict(os.environ)     # put back after every other cleanup, so nothing of this world stays
+        env.start()
+        self.addCleanup(env.stop)
         for name in ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CLAUDE_CODE_HOST_SESSION_ID'):
             os.environ.pop(name, None)       # the session that runs the tests is nobody in this world
         os.environ['HOME'] = self.dirs['home']
@@ -85,11 +83,6 @@ class Harness(unittest.TestCase):
         self.cli_id = 0
 
     def tearDown(self):
-        for key, value in self.saved.items():
-            if value is None:
-                os.environ.pop(key, None)
-            else:
-                os.environ[key] = value
         shutil.rmtree(self.tmp, ignore_errors=True)
 
     # -- configuration ------------------------------------------------------
