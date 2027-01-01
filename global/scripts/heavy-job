@@ -211,7 +211,8 @@ piece `heavy-job`):
     lane stay strictly first come, first served.
   - Partial entry (cpu pool, `run` only): a reserved first waiter of weight 2 or more that for `reserved_partial_after_min`
     (10; 0: off) in a row has seen a slot free, but not all of its own, enters with the ones there are instead of keeping them
-    empty. Every other rule is asked with its whole weight, and the time in which one of them says no is not counted. It runs on
+    empty. Every other rule is asked with its whole weight, and the time in which one of them says no is not counted, save the
+    pause after another start. It runs on
     like a demoted one (`demoted` in the ledger, with `partial`).
   - Demotion: a `run` whose weight is the whole pool (2 or more) and that has held every slot for
     `full_pool_hold_max_min` (30) while somebody waits gives back all its slots but the first and runs on (once;
@@ -5631,12 +5632,14 @@ def short_capped(directory, n, t):
 
 def short_lane_block(directory, n, me, fair, now):
     """Why a short waiter may not start now whatever the slots say, or None (design D2): while a reserved cpu head waits
-    for memory (its threshold or its declared need), for the I/O pressure or for free disk no short job enters, so a
-    stream of them cannot starve it; and a repository holds one short slot at a time."""
+    for memory (its threshold or its declared need), for the I/O pressure, for free disk or for the pause after another start,
+    or one of them keeps it from entering with the slots there are (LR24), no short job enters, so a stream of them cannot
+    starve it; and a repository holds one short slot at a time."""
     cpu = pool_spec(CPU_POOL)
     for item in read_queue(cpu['dir'], prune=False):
         info = item['info']
-        if info.get('reason') in ('memory', 'need-memory', 'io-pressure', 'disk', 'cpu-pressure') and \
+        if (isinstance(info.get('partly'), str) or
+                info.get('reason') in ('memory', 'need-memory', 'io-pressure', 'disk', 'cpu-pressure', 'settle')) and \
                 policy.reserved(ticket_of(info, item['ts'], info.get('weight', 1), CPU_POOL), now, fair):
             return {'reason': 'reserved', 'wait': None,
                     'text': 'el primero de la cola de compilar y tests tiene el turno reservado y espera memoria: no '
@@ -5877,11 +5880,11 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                 last, partly_at = partly_at, None
                 if len(slots) < weight:
                     left = None
-                    if block is None:
+                    if block is None or block['reason'] == 'settle':    # the pause ends by itself, and every start begins another
                         partly_at = time.monotonic()
                         partly_s += partly_at - (last or partly_at)
                         left = max(0.0, fair.reserved_partial_after_s - partly_s)
-                    partly_note = block['text'] if block else round(time.time() + left)
+                    partly_note = block['text'] if block and not left else round(time.time() + left)
                     if left != 0:
                         # what holds it is still the room, whatever the other rules say of its whole weight
                         block, short_of_need = dict(no_room, wait=left), None

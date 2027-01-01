@@ -213,5 +213,6 @@ would undo the reservation; running with fewer slots is something a job already 
 same mark, the same event in the ledger (with `partial`), no second reduction. The ten minutes give the other slots a chance first.
 
 The clock belongs to the waiting loop, as the one of an unmet memory need. It adds the time between two looks in a row that would have
-let it in, so the time in which another rule says no is not in it. Two looks in a row without a free slot start it again; one does not,
+let it in, so the time in which another rule says no is not in it, save the pause after another start: it ends by itself, and a stream
+of short jobs would begin another for ever. For the same reason no short job enters while a reserved first one waits for it. Two looks in a row without a free slot start it again; one does not,
 because whoever reads the slots takes the lock of a free one for an instant. The simulator of the policy has it too.

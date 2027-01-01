@@ -585,6 +585,40 @@ class PartialEntryTest(PoolCase):
                                                    900: lambda: setattr(rule, 'return_value', None)})
         self.assertEqual(found, (1205, [2]), '295 s before, and the rest from the first look without it')
 
+    def lane(self):
+        """Why no short job may enter now, or None."""
+        return HJ.short_lane_block(self.tmp, 1, None, HJ.fairness_settings(), HJ.time.time())
+
+    def test_short_jobs_one_after_another_do_not_keep_it_waiting(self):
+        """One starts in its own lane every 40 s, when the lane lets it, and each one begins a pause of 45 s."""
+        self.machine()
+        started, lanes = [-1000], []
+
+        def short():
+            lanes.append(self.lane())
+            if lanes[-1] is None:
+                started.append(self.now)
+
+        def rule(*_, **__):
+            left = started[-1] + 45 - self.now
+            return {'reason': 'settle', 'wait': left, 'text': 'a pause'} if left > 0 else None
+        with mock.patch.object(HJ, 'resource_block', side_effect=rule):
+            waited, slots = self.wait(self.queued(2, 50), {when: short for when in range(40, 3000, 40)})
+        self.assertEqual(slots, [2])
+        self.assertTrue(600 <= waited <= 650, waited)
+        self.assertEqual([lane['reason'] for lane in lanes if lane], ['reserved'], 'only while the last pause ends')
+
+    def test_no_short_job_enters_while_another_rule_says_no(self):
+        for denied, lane in (({'reason': 'memory', 'wait': None, 'text': 'memory: too little'}, 'reserved'), (None, None)):
+            with self.subTest(denied=denied), mock.patch.object(HJ, 'resource_block', return_value=denied):
+                for handle in list(self.open):
+                    self.end(handle)
+                self.machine()
+                ticket = self.queued(2, 50)
+                self.wait(ticket, limit=60)
+                self.assertEqual((self.lane() or {}).get('reason'), lane)
+                HJ.leave_queue(ticket)
+
     def test_status_says_how_long_is_left(self):
         self.machine()
         ticket, texts = self.queued(2, 50), []

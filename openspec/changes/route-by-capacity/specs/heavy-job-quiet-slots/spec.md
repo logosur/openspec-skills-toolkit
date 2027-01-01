@@ -66,15 +66,15 @@ for it, which running jobs count and how much each one uses and wants. An empty 
 - **THEN** it says the three that count, with the threads each one uses
 
 ### Requirement: LR24 — A reserved first one does not keep a slot empty
-A `run` of weight 2 or more that is the first of the compile-and-test queue with its turn reserved SHALL enter with the slots there are once
-it has seen, for `reserved_partial_after_min` (10; 0 turns it off) in a row, at least one free but fewer than it needs. The other rules
-SHALL be asked with its whole weight, and the time in which one says no SHALL NOT count. A `hold`, a `--no-wait` try and the other queues
-SHALL stay as before. The job SHALL be marked as one that gave slots back.
+A `run` of weight 2 or more, first of the compile-and-test queue with its turn reserved, SHALL enter with the slots there are once it has
+seen some free, but not all of its own, for `reserved_partial_after_min` (10; 0 turns it off) in a row. The other rules SHALL be asked with
+its whole weight, and the time in which one says no SHALL NOT count, save the pause after another start. While one says no, no short job
+SHALL enter. A `hold` and a `--no-wait` try SHALL stay as before.
 
 #### Scenario: Three slots, two long jobs
 - **GIVEN** a count of 3, two running jobs, a reserved first one of weight 2, and four of weight 1 behind it
 - **WHEN** ten minutes pass with one slot free
-- **THEN** the first one enters with one slot and says so, and none of the four entered before it
+- **THEN** the first one enters with one slot, marked as one that gave slots back, and none of the four entered before it
 
 #### Scenario: The slot is taken meanwhile
 - **GIVEN** the same queue after five minutes
@@ -85,6 +85,11 @@ SHALL stay as before. The job SHALL be marked as one that gave slots back.
 - **GIVEN** the same queue and too little memory for weight 2
 - **WHEN** ten minutes pass
 - **THEN** it does not enter, and `status` names that rule
+
+#### Scenario: Short jobs one after another
+- **GIVEN** the same queue and a short job that starts every 40 seconds in its own lane
+- **WHEN** ten minutes pass
+- **THEN** the lane closes until the first one has entered, which it does after one pause
 
 ### Requirement: LR25 — A job that works in a container is not called stalled
 When the tree of a running job has a live container client, its `vitals` in `status` SHALL carry `container: true`, and its `verdict` SHALL be
