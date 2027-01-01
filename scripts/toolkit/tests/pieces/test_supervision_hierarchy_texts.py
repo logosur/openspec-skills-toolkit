@@ -199,3 +199,24 @@ class ShippedTextTest(sl.Base):
         for needle in ('dinero', 'credenciales', 'reescribir historia', 'push --force', 'que no se puedan recuperar',
                        'Por defecto no se despliega nunca', 'el voto de un panel'):
             self.assertIn(needle, rule)
+
+
+class BackgroundLimitsTest(sl.Base):
+    """The mission of a session and the work it leaves in the background have a clock each: the texts say which one decides what."""
+
+    def test_the_reload_page_gives_the_hierarchy_first(self):
+        text = reference('cambios.md')
+        entries = re.findall(r'^## (2\d{3}-.*)$', text, re.M)
+        self.assertIn('la raíz ya no ejecuta', entries[0])   # a scope hands over before it arms or reviews anything
+        self.assertIn('Sustituye a todas las entradas anteriores a esa fecha', flat(text))
+        self.assertIn('Las de esa misma fecha siguen debajo y sí se aplican', flat(text))
+
+    def test_the_page_of_a_session_names_the_account_it_gives(self):
+        text = flat(reference('cometido.md'))
+        for piece in ('`tareas-en-segundo-plano.md`', 'desde los 30 minutos', 'a qué hora acaba', 'no para el reloj de una tarea'):
+            self.assertIn(piece, text)
+
+    def test_the_page_of_the_root_separates_the_two_clocks(self):
+        text = flat(reference('raiz.md'))
+        for piece in ('`TASKOVERDUE`', '`--decide`', 'no mueve el reloj del cometido', 'ni es una espera anotada', 'la firma otro agente'):
+            self.assertIn(piece, text)

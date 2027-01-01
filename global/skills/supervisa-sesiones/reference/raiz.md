@@ -102,6 +102,10 @@ Avance es lo que se ve en disco: un commit, una tarea marcada, un paso, una prue
 mensaje o un subagente nuevo no lo son. El reloj se para solo con una espera anotada (`$L mission wait`): una ejecución en
 la nube, un trabajo en cola, otro cometido o un tercero, con su identificador y su hora de fin.
 
+Las tareas en segundo plano de una sesión tienen su propio reloj. `TASKOVERDUE` se decide con `--decide` (`vigilancia.md`);
+esa hora firmada no mueve el reloj del cometido ni es una espera anotada, y por esa línea sola no se releva a la sesión. De
+lo que has lanzado tú, pasado su máximo, la firma otro agente.
+
 1. **La orden.** Un mensaje con **una** acción concreta, la prueba que dejará y una hora, `order_max_min` minutos como
    mucho: «Integra la rama X con `make merge`; a las 11:40 miro si su commit está en la principal». Lo anotas con
    `$L mission step <id>`. No preguntas cómo va: miras tú y mandas.

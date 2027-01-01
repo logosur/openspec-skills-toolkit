@@ -51,10 +51,11 @@ escribas esos ficheros a mano para que pase.
   avance y se pierde si tu proceso muere. Marcas su casilla en `tasks.md` en tu misma rama.
 - Solo escribes en el worktree y la rama de tu cometido. Lo que lleve otro no se toca: se lo dices a la raíz en una línea.
 - Con `multiagente` (si eres una sesión): un responsable por pieza, subagentes con su modelo y cada paso comprobado por ti en
-  disco. Respondes tú de los ayudantes y las órdenes en segundo plano que lances: a los 15 minutos, y cada 15, lees su salida
-  y lo registras con `supervisor-lock review`.
+  disco. Respondes tú de los ayudantes y las órdenes en segundo plano que lances: a los 15 minutos lees su salida y lo
+  registras con `supervisor-lock review`; desde los 30 minutos dices además qué ha producido, en qué se le va el tiempo y a
+  qué hora acaba. Cómo se contesta y cómo se cierra: `tareas-en-segundo-plano.md`.
 - **Una espera se anota**: `supervisor-lock mission wait` con qué esperas (una ejecución en la nube, un trabajo en cola, otro
-  cometido, un tercero), su identificador y cuándo acaba. Sin anotar, el reloj sigue corriendo. Mientras, haces lo que no
+  cometido, un tercero), su identificador y cuándo acaba. Sin anotar, el reloj sigue corriendo; y anotarla no para el reloj de una tarea. Mientras, haces lo que no
   dependa de ella. Las suites declaradas van por `cloud-tests` y lo pesado, con `heavy-job`. Si contesta
   `HERE`, corre en tu checkout: no lo cambias hasta que acabe.
 - **Lo que él escribe en tu sesión es una orden:** su primer paso, en ese turno.
