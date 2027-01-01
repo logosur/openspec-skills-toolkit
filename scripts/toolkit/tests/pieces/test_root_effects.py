@@ -12,6 +12,7 @@ import subprocess
 import sys
 import time
 import unittest
+from unittest import mock
 
 from scripts.toolkit.tests.pieces.test_carriers import carriers, missions
 from scripts.toolkit.tests.pieces.test_hierarchy_hook import HookBase
@@ -261,15 +262,42 @@ class EffectTest(EffectBase):
         self.assertEqual({one['what'] for one in self.found()}, {'moved'})
 
     def test_a_carrier_that_works_at_the_same_time(self):
-        """Decision of the coordinator: the commits of its mission say that it is not the root's (before: the time did, and it was kept as shared)."""
+        """Decision of the coordinator: a fact that names who was there, in the round and the report, and the root is not woken."""
         rec = self.carried()
         self.subagent('a1')
         self.run_it('date > src/y && git add src/y && git commit -qm y', cwd=self.tree)
         event = self.begin('./tools/long')
-        self.run_it('git merge -q --no-ff -m join fix/y && git push -q origin main')
-        self.assertEqual(self.end(event), '')
-        self.assertEqual((self.told(), self.found()), ([], []))
+        self.run_it('git merge -q --no-ff -m join fix/y && git commit -q --allow-empty -m version && git push -q origin main')
+        self.assertEqual((self.end(event), self.told()), ('', []))
+        self.assertEqual({tuple(one['there'])[:1] for one in self.found()}, {(rec['id'],)})
+        self.assertIn(f'while the root ran: ./tools/long (there too: {rec["id"]}', self.effects.report_text(self.key, 0))
+        self.assertIn('sin culpar a nadie: MAIN moved to ', root_gate.round_line(self.key, settings, time.time() - 60, cwd=self.repo))
+
+    def test_the_root_joins_the_work_of_a_mission(self):
+        """The commits are of a mission and nobody else is there: it was the root."""
+        rec = self.carried()
+        self.subagent('a1', ended=True, finished=True, ago_s=5000)
+        self.run_it('date > src/y && git add src/y && git commit -qm y', cwd=self.tree)
+        self.assertIn('rama principal', self.does('git merge -q --no-ff -m join fix/y'))
+        self.assertTrue([line for line in self.told() if line.startswith('ROOT executed main ')])
         self.assertEqual(self.get(rec)['state'], 'open')
+
+    def test_who_was_there(self):
+        for name, comes, accused in (('a session', lambda: self.session(
+                'cli-b', 'local_b', self.tree, pid=os.getpid()), False), ('dead', lambda: self.session(
+                    'cli-b', 'local_b', self.tree, pid=2 ** 30), True), ('elsewhere', lambda: self.session(
+                        'cli-b', 'local_b', self.elsewhere, pid=os.getpid()), True), ('helper', lambda: self.subagent('h', 'toolu_h'), False)):
+            with self.subTest(name):
+                comes()
+                self.assertEqual(bool(self.does('git commit -q --allow-empty -m x')), accused)
+
+    def test_its_command_says_it(self):
+        self.carried()
+        self.subagent('a1')
+        for hidden, accused in (('./tools/push.sh', True), ("echo 'git push -q origin x' | bash", True), ('python3 tools/tag', True),
+                                ('git push origin fix/y', False), ('cat push; ./tools/x', False)):
+            with self.subTest(hidden):
+                self.assertEqual(bool(self.does('git commit -q --allow-empty -m x', hidden=hidden)), accused)
 
     def test_a_carrier_is_not_watched(self):
         self.carried()
@@ -380,6 +408,32 @@ class LookTest(EffectBase):
                 self.run_it(f'{join} && git push -q origin main')
                 self.assertEqual([line for line in self.told() if not line.endswith(' mine')], [])
                 self.git('reset', '-q', '--hard', 'main', cwd=self.tree)
+
+    def test_a_version_on_top_of_the_work(self):
+        """What a carrier commits in its own integration is said in the round, and wakes nobody."""
+        self.carried()
+        self.work()
+        self.run_it('git merge -q --no-ff -m join fix/y && git commit -q --allow-empty -m version && git push -q origin main')
+        self.assertEqual(self.told(), [])
+        self.assertIn(' version (there too: the integration of a mission)', self.effects.report_text(self.key, 0))
+
+    def test_a_look_that_fails_is_said(self):
+        with mock.patch.object(self.effects, '_remote', side_effect=ValueError('broken')):
+            self.assertEqual(self.told(), [])
+        self.assertIn('No se ha podido mirar', self.effects.round_text(self.key, 0))
+        self.assertIn('broken', self.errors())
+        os.unlink(os.path.join(self.sup, 'hook-errors.log'))
+        self.told()
+        self.assertNotIn('No se ha podido mirar', self.effects.round_text(self.key, 0))
+
+    def test_the_marks_of_calls_that_never_ended_do_not_pile_up(self):
+        folder = os.path.join(self.sup, 'root-gate', 'open')
+        for n in range(200):
+            self.write(os.path.join(folder, f'toolu_old{n}'), '{}')
+            os.utime(os.path.join(folder, f'toolu_old{n}'), (time.time() - 60,) * 2)
+        event = self.begin('./tools/x')
+        self.assertEqual(len(os.listdir(folder)), self.effects.MAX_OPEN)
+        self.assertIn(event['tool_use_id'], os.listdir(folder))
 
     def test_a_rebase_by_the_server(self):
         self.carried()

@@ -175,10 +175,10 @@ main branch SHALL be a certain case; on another branch, or a pull from its own u
 - **THEN** it passes and is counted
 
 ### Requirement: H53 What the root did is known by its effect
-After a call of the root that can write and does not only read, the hook SHALL compare the main branch and the tracked files with
-what they were, and write a finding for what that call left changed. Once in each round it SHALL match every commit that reached the
-main branch, here or in the remote itself, and every new tag, with the missions, and give what none explains, once and without an
-author. It SHALL deny nothing and deduce nobody from the time.
+The hook SHALL write down what moved the main branch, put a tag or changed a tracked file during a call of the root that can write, also when a
+mission explains it. It SHALL count against the root only when nobody else was at work there or the command names the merge, push
+or tag; otherwise it names who was there. Each round SHALL give, once and without an author, every commit that reached the main
+branch, here or in the remote, and every new tag, that no mission explains. It SHALL deny nothing.
 
 #### Scenario: A route nobody thought of
 - **GIVEN** `root_executes: deny`
@@ -193,10 +193,21 @@ author. It SHALL deny nothing and deduce nobody from the time.
 
 #### Scenario: What a mission explains
 - **WHEN** the commits of its branch arrive by a merge, a squash, a cherry-pick or a rebase that keeps its author
-- **THEN** nothing is said
+- **THEN** the round gives no line of them
+
+#### Scenario: The root joins the work of a mission
+- **GIVEN** nobody else at work in the project
+- **WHEN** the main branch moves during a call of the root to commits that a mission has
+- **THEN** it is `ROOT executed`, like any other move
+
+#### Scenario: Somebody else was there
+- **GIVEN** a carrier that is not gone, a subagent of the root at work, or another live session of the project
+- **WHEN** the main branch moves then, also with a version or a change log that the carrier commits while it integrates
+- **THEN** the round and the report say what moved, what the root was running and who was there, and neither the root nor its
+  watcher is told at that moment
 
 #### Scenario: Nothing of the root
-- **WHEN** a carrier integrates while a call of the root is running, the root waits, reads or brings what was published, or it
+- **WHEN** the root waits, reads or brings what was published, or it
   changes branch with no other change
 - **THEN** the root is accused of none of them
 

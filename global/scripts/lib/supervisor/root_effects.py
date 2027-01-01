@@ -1,12 +1,13 @@
 """What the root did to its project, and what reached the main branch without a mission, by the result (supervision-hierarchy, H53).
 
 `root_gate` reads a call before it runs and stops what it recognises. No list of commands is complete, so this looks at what is
-left. Two looks, and neither deduces who did something from what was running at the time:
+left. Two looks. What changed during a call is a fact; it counts against the root only when nobody else was at work in the project,
+or when its command names it. Otherwise the fact says who was there, in the round and the report, and wakes nobody:
 
   begin(payload, note)   before a call of the proven root that can write and does not only read: where the main branch is. It
                          leaves the mark that the hook after the call asks for in the shell, before it starts Python
-  after(payload)         when that call returns: is the main branch in another place, or a tracked file changed? Then the root did
-                         it, and in `deny` it is told at once
+  after(payload)         when that call returns: is the main branch in another place, a tag new, or a tracked file changed? When it
+                         counts against the root, in `deny` it is told at once
   look(key, checkout)    once in each round: every commit that reached the main branch, here or in the remote itself, and every
                          new tag, that no mission explains. It says what, and accuses nobody
   launched(key, …)       a launch without a mission that `count` let through
@@ -34,9 +35,13 @@ READS_OF = {'git': {'fetch', 'status', 'log', 'show', 'diff', 'rev-parse', 'rev-
             'gh': {'view', 'list', 'watch', 'checks', 'status', 'diff'}, 'openspec': {'list', 'show', 'status', 'validate'}}
 SECRET = r"""(?i)((?:\w*(?:token|secret|passw(?:or)?d|api_?key|credential)\w*["']?\s*[=:\s]\s*|bearer\s+|basic\s+)["']?)[^\s"']+"""
 URL_SECRET = r'(://)[^/\s@]+@'
-ROOTS, LAUNCH, MOVED = ('main', 'file'), 'launch', ('moved', 'tag')
-WHAT = {'main': 'se movió la rama principal', 'file': 'cambió un fichero del producto'}
+ROOTS, LAUNCH, MOVED = ('main', 'file', 'tagged'), 'launch', ('moved', 'tag')
+WHAT = {'main': 'se movió la rama principal', 'file': 'cambió un fichero del producto', 'tagged': 'se puso una etiqueta'}
 NONE = '0' * 40
+PUBLISHES = ('main', 'push', 'merge', 'pr-merge', 'release', 'deploy')
+NAMED = r'(?<![\w-])(?:merge|push|tag)(?![\w-])'        # in what runs something that is not read: a script, a text given to a shell
+MAX_OPEN = 16           # the shell after each call goes over the marks, so the ones of calls that never ended do not pile up
+QUIET_S = 15 * 60       # a subagent that never said it ended is not there any more
 
 
 # --------------------------------------------------------------------------------------------------------------- its files
@@ -108,6 +113,8 @@ def only_reads(call):
 
 
 def _reads(name, args):
+    if any(one.startswith('--output') or name == 'sort' and re.match('-[a-zA-Z]*o', one) for one in args):
+        return False
     words = [one for one in args if not one.startswith('-')]
     if name == 'supervisor-lock':
         return words[:1] != ['integrate']
@@ -118,6 +125,14 @@ def _reads(name, args):
     if name == 'gh' and words[:1] == ['api']:
         return not any(re.match(r'-[XfF]|--(?:method|input|field|raw-field)', one) for one in args)
     return name in READS or bool(set(words[1:2] if name == 'gh' else words[:1]) & READS_OF.get(name, set()))
+
+
+def _names_it(call, found):
+    """True when the command itself says that it merges, pushes or tags."""
+    runs = call.found.runs if call.found is not None else ()
+    return any(one.action == 'deny' and one.cls in PUBLISHES for one in found or ()) or any(
+        re.search(NAMED, ' '.join([run.prog or '', *(one or '' for one in run.args)])) for run in runs
+        if run.prog not in READS_OF and (run.prog in ('echo', 'printf') or not _reads(run.prog, [one or '' for one in run.args])))
 
 
 def begin(payload, note, now=None):
@@ -133,8 +148,10 @@ def begin(payload, note, now=None):
     if 'refs' not in _state(key):
         _first(key, checkout, refs, now)
     os.makedirs(os.path.dirname(path), exist_ok=True)
+    _sweep(now, MAX_OPEN - 1)
     with open(path, 'w', encoding='utf-8') as fh:
         json.dump({'key': key, 'checkout': checkout, 'cwd': payload.get('cwd'), 'at': now, 'refs': refs, 'tool': payload['tool_name'],
+                   'session': payload.get('session_id'), 'named': _names_it(call, note.get('found')),
                    'command': _clean(payload['tool_input'].get('command') or (call.paths or [''])[0])}, fh)
     return ''
 
@@ -175,8 +192,8 @@ def _said(common, ref):
         return ''
 
 
-def _main_moves(key, mark, common):
-    """[(reference, new value)] of what this call moved. What a fetch brought, or a mission explains, is not its work."""
+def _main_moves(mark, common):
+    """[(reference, new value, its new commits)] of what moved during this call, but what a fetch brought."""
     out, pushed = [], False
     for ref, was in reversed(list(mark['refs'].items())):           # the remote ones first
         value = _value(common, ref)
@@ -190,9 +207,19 @@ def _main_moves(key, mark, common):
                                           if one.startswith('refs/remotes/')):
             continue
         new = _log(mark['checkout'], [value], [was] if was else mark['refs'].values()) if value else []
-        if not new or _unexplained(key, mark['checkout'], new, [was]):
-            out.append((ref, value))
+        out.append((ref, value, [one['sha'] for one in new]))
     return out
+
+
+def _new_tags(mark, common):
+    """{tag: commit} of the tags written during this call, without starting git when there is none. A fetch brings them too."""
+    since, root = mark['at'] - 0.05, os.path.join(common, 'refs', 'tags')
+    if (util.file_mtime(os.path.join(common, 'FETCH_HEAD')) or 0) >= since:
+        return {}
+    names = [os.path.relpath(os.path.join(top, name), root) for top, _dirs, files in os.walk(root) for name in files
+             if not name.endswith('.lock') and (util.file_mtime(os.path.join(top, name)) or 0) >= since]
+    tags = _tags(mark['checkout']) if names else {}
+    return {name: tags[name] for name in names if name in tags}
 
 
 def _within(checkout, commit, other):
@@ -307,6 +334,33 @@ def _tops(mark):
     return out
 
 
+# ------------------------------------------------------------------------------------------------------- who else was there
+
+def _others(mark, now):
+    """Who else was at work in the project during a call: the carriers that are not gone, the subagents of the root, and the other
+    sessions with a live process, which may have left something running."""
+    from . import census, missions
+    out, since, common = [], mark['at'], _common(mark['checkout'])
+    for rec in missions.all(mark['key']):
+        if rec.get('state') == missions.OPEN and (rec.get('carrier') or rec.get('pending')):
+            found = carriers.state(rec, now)
+            if not carriers.gone(rec, now, found) or (util.file_mtime(found.transcript) if found.transcript else 0) >= since:
+                out.append(rec['id'])
+    for folder in carriers._folders(mark.get('session')):
+        for name in sorted(one for one in os.listdir(folder) if one.endswith('.meta.json')):
+            path = os.path.join(folder, name)
+            log = path[:-len('.meta.json')] + '.jsonl'
+            last = max(util.file_mtime(path) or 0, util.file_mtime(log) or 0)
+            if last >= since or last >= now - QUIET_S and not (util.read_json(path, {}) or {}).get('finished'):
+                out.append(name[:-len('.meta.json')])
+    for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json')):
+        cli, cwd = rec.get('sessionId'), rec.get('cwd')
+        here = work_steps.checkout_of(cwd) if isinstance(cwd, str) and cwd and cli != mark.get('session') and census.process_alive(rec) else None
+        if here and _common(here[0]) == common:
+            out.append(f'session {cli}')
+    return list(dict.fromkeys(out))[:MAX_LINES]
+
+
 # --------------------------------------------------------------------------------------------------------- after the call
 
 def after(payload, now=None, free=None):
@@ -318,15 +372,18 @@ def after(payload, now=None, free=None):
     os.unlink(path)
     now, checkout, found = time.time() if now is None else now, mark['checkout'], []
     call = {'at': round(now, 3), 'who': carriers.ROOT, 'tool': mark['tool'], 'command': mark['command']}
-    for ref, value in _main_moves(mark['key'], mark, _common(checkout)):
-        found.append(dict(call, what='main', ref=ref, to=value, sign=f'{ref} {value}'))
+    for ref, value, commits in _main_moves(mark, _common(checkout)):
+        found.append(dict(call, what='main', ref=ref, to=value, commits=commits, sign=f'{ref} {value}'))
+    for name, sha in _new_tags(mark, _common(checkout)).items():
+        found.append(dict(call, what='tagged', ref=name, to=sha, sign=f'tag {name} {sha}'))      # as the look of the round signs it
     for top in _tops(mark):
         names = [one for one in _changed(top, mark['at']) if not _is_free(os.path.join(top, one), checkout, free)]
         if names:
             found.append(dict(call, what='file', ref=names[0], where=top, files=len(names),
                               sign=f'{top} {names[0]} {_written(os.path.join(top, names[0]))}'))
-    fresh = _write_down(mark['key'], found)
-    if not fresh or not _denies(checkout):
+    there = _others(mark, now) if found and not mark.get('named') else []
+    fresh = _write_down(mark['key'], [dict(one, there=there) for one in found] if there else found)
+    if not fresh or there or not _denies(checkout):
         return ''
     return json.dumps({'hookSpecificOutput': {'hookEventName': payload['hook_event_name'], 'additionalContext': _text(fresh)}})
 
@@ -421,13 +478,22 @@ def look(key, checkout, now=None, every=0):
     if now - (state.get('looked') or 0) < every:
         return []
     mains, far = _remote(checkout, refs)
-    blamed = [one.get('to') for one in findings(key) if one.get('what') == 'main']          # the root has been told already
-    before = [*state['refs'].values(), *(state.get('remote') or {}).values(), *_here(checkout, blamed)]
+    said = {sha for one in findings(key) if one.get('what') == 'main' for sha in one.get('commits') or ()}      # by the look after a call
+    was = set(filter(None, [*state['refs'].values(), *(state.get('remote') or {}).values()]))
+    before = _here(checkout, was)
     new = _log(checkout, [*refs.values(), *(mains or {}).values()], before)
+    if len(before) < len(was):                      # git threw away where the last look was: then, by the hour
+        new = [one for one in new if one['at'] >= int(state.get('looked') or state['from'])]
     if 'remote' not in state:                       # what was published before the first look and never brought here is old
         new = [one for one in new if one['at'] >= int(state['from'])]
-    found = [{'at': round(now, 3), 'what': 'moved', 'ref': one['sha'][:12], 'command': _clean(one['subject']), 'sign': one['sha']}
-             for one in _unexplained(key, checkout, new, before)]
+    alone, found = [one['sha'] for one in _unexplained(key, checkout, new, before)], []
+    works = [one['sha'] for one in new if one['sha'] not in alone][:MAX_LINES]
+    for one in new:
+        if one['sha'] in alone and one['sha'] not in said:
+            found.append({'at': round(now, 3), 'what': 'moved', 'ref': one['sha'][:12], 'command': _clean(one['subject']), 'sign': one['sha']})
+            # a version or a change log written on top of the work of a mission, in the same integration
+            if any(_within(checkout, work, one['sha']) for work in works):
+                found[-1]['there'] = ['the integration of a mission']
     tags, known = {**(far or {}), **_tags(checkout)}, state.get('tags') or {}
     fresh = {name: sha for name, sha in tags.items() if known.get(name) != sha}
     if 'remote' not in state:
@@ -439,7 +505,7 @@ def look(key, checkout, now=None, every=0):
             found.append({'at': round(now, 3), 'what': 'tag', 'ref': name, 'command': f'{sha[:12]} {_clean(one[0]["subject"])}'.strip(),
                           'sign': f'tag {name} {sha}'})
     out = _write_down(key, found)
-    state.update(refs=refs, tags={**known, **tags}, looked=now, unread=mains is None)
+    state.update(refs=refs, tags={**known, **tags}, looked=now, unread=mains is None, failed=None)
     if mains is not None:
         state['remote'] = mains
     util.write_json_atomic(_path(key, '.seen.json'), state)
@@ -452,13 +518,14 @@ def _here(checkout, commits):
     return (work_steps.git(checkout, 'rev-list', '--no-walk', '--ignore-missing', *commits) or '').split() if commits else []
 
 
-def _sweep(now):
-    """The marks of the calls that never ended."""
+def _sweep(now, most=MAX_OPEN):
+    """Throw away the marks of the calls that never ended: the old ones, and the oldest when there are more than `most`."""
     try:
         with os.scandir(os.path.join(util.home(), 'root-gate', 'open')) as found:
-            for one in found:
-                if one.stat().st_mtime < now - 86400:
-                    os.unlink(one.path)
+            marks = sorted(((one.stat().st_mtime, one.path) for one in found), reverse=True)
+        for n, (at, path) in enumerate(marks):
+            if n >= most or at < now - 86400:
+                os.unlink(path)
     except OSError:
         pass
 
@@ -472,6 +539,7 @@ def news(key, project, now=None, every=0):
         look(key, checkout, now, every)
     except Exception as exc:        # pylint: disable=broad-except  # what is written down already is told all the same
         util.hook_log('hook-errors.log', f'root-effects look of {key}: {exc!r}')
+        util.write_json_atomic(_path(key, '.seen.json'), dict(_state(key), failed=f'{type(exc).__name__}: {util.clip(str(exc), 120)}'))
     path = _path(key, '.told.json')
     seen = util.read_json(path, [])
     seen = seen if isinstance(seen, list) else []
@@ -480,7 +548,7 @@ def news(key, project, now=None, every=0):
         return []
     util.write_json_atomic(path, (seen + [one.get('sign') for one in fresh])[-5000:])        # before they are printed, so never in a loop
     denies = _denies(checkout)
-    lines = [_line(one) for one in fresh if denies or one.get('what') == LAUNCH]
+    lines = [_line(one) for one in fresh if (denies or one.get('what') == LAUNCH) and not one.get('there')]
     return lines[:MAX_LINES] + ([f'ROOT {len(lines) - MAX_LINES} more: supervisor-lock root-gate --report'] if len(lines) > MAX_LINES else [])
 
 
@@ -488,22 +556,34 @@ def _line(one):
     what, hour = one.get('what'), time.strftime('%H:%M', time.localtime(one['at']))
     if what == LAUNCH:
         return f'ROOT launched without a mission {one["ref"]} at {hour}: {one["command"] or "-"}'
+    there = f' (there too: {", ".join(one["there"])})' if one.get('there') else ''
+    if there and what in ROOTS:
+        fact = {'main': f'moved to {one.get("to", "")[:12]}', 'tagged': f'tag {one["ref"]} put'}.get(what, f'checkout changed, {one["ref"]}')
+        return (f'MAIN {fact} at {hour} while the root ran: '
+                f'{one["command"] or one["tool"]}{there}')
     if what == 'moved':
-        return f'MAIN moved without a mission: {one["ref"]} {one["command"]}'
+        return f'MAIN moved without a mission: {one["ref"]} {one["command"]}{there}'
     if what == 'tag':
         return f'MAIN tag {one["ref"]} without a mission: {one["command"]}'
-    return (f'ROOT executed {what} {one["ref"]}' + (f' +{one["files"] - 1}' if one.get('files', 0) > 1 else '')
+    return (f'ROOT executed {"tag" if what == "tagged" else what} {one["ref"]}' + (f' +{one["files"] - 1}' if one.get('files', 0) > 1 else '')
             + f' at {hour}: {one["command"] or one["tool"]}')
 
 
 def round_text(key, since, checkout=None):
     """What the line of the round adds, or ''."""
     found = findings(key, since)
-    its, moved = [one for one in found if one.get('what') in ROOTS], [one for one in found if one.get('what') in MOVED]
+    its, beside = [one for one in found if one.get('what') in ROOTS and not one.get('there')], [one for one in found if one.get('there')]
+    moved = [one for one in found if one.get('what') in MOVED and not one.get('there')]
     out = f' Por su efecto, {len(its)} acciones hechas por ella: {_what(its[-1])}.' if its else ''
     if moved:
         out += (f' A la rama principal o a las etiquetas han llegado {len(moved)} cambios que ninguna misión explica, el último '
                 f'{moved[-1]["ref"]} «{moved[-1]["command"]}»: di de quién son, o abre la misión que faltaba.')
+    if beside:
+        # of a reference here and the same one in the remote, one line; a file, only when nothing was published
+        facts = list({(one['what'], one.get('to') or one['sign']): _line(one) for one in beside if one['what'] != 'file'}.values()) or [_line(beside[-1])]
+        out += f' Con otros trabajando a la vez, sin culpar a nadie: {"; ".join(facts[-MAX_LINES:])}.'
+    if _state(key).get('failed'):
+        out += f' No se ha podido mirar lo que ha llegado a la rama principal ({_state(key)["failed"]}): no lo des por limpio.'
     if _state(key).get('unread'):
         out += ' El remoto no ha contestado: lo publicado allí no se ha mirado.'
     if checkout and _entries(checkout) > MAX_FILES:

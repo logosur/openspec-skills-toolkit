@@ -1034,6 +1034,7 @@ def _before(payload, note):
         found, text, always = [Verdict(COUNT, carriers.UNKNOWN, starts[1]) if caller == carriers.UNKNOWN else Verdict(*starts)], None, False
     else:
         found, text = _judge(call, caller, key)
+        note['found'] = found
         always = bool(text) and found[0].cls == 'mission'           # who may run each command of `mission`, in any mode
     if not found:
         return ''

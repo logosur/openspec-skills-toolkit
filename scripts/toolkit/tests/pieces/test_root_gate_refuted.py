@@ -13,8 +13,6 @@ from scripts.toolkit.tests.pieces.test_work_gate import MARK
 
 HIDDEN = './tools/unknown'
 PUBLISH = 'git commit -q --allow-empty -m x && git push -q origin main'
-INTEGRATE = ('git checkout -q fix/y && date +%N > src/y && git add src/y && git commit -qm "the work of the mission" && git checkout -q main'
-             ' && git merge -q --no-ff -m join fix/y && git push -q origin main')
 TERMINAL = 'mcp__terminal__run_in_terminal'
 
 
@@ -117,10 +115,6 @@ class RouteTest(Base):
 class BlameTest(Base):
     """What the root is accused of and it did not do."""
 
-    def free_branch(self):
-        """The branch of the mission can be checked out in the main checkout, which is where this carrier joins it."""
-        self.run_it('git checkout -q --detach', self.tree)
-
     def other(self, command, cwd=None):
         """Somebody else, by hand: no call of any session."""
         self.run_it(command, cwd)
@@ -158,30 +152,26 @@ class BlameTest(Base):
                 self.assertEqual(self.told(), [])
 
     def test_a_carrier_integrates_with_another_program(self):
-        """Decision of the coordinator: whose it is, the commits say, and no longer the calls that were running. So the carrier
-        integrates here the work of its branch (before: an empty commit on main, which no mission has)."""
-        self.free_branch()
         self.carried()
         self.subagent('a1')
         for command in ('npm run ship', 'just ship', 'ddev exec ship', 'composer ship', 'python3 -m tools.ship', 'task ship'):
             with self.subTest(command=command):
                 event = self.begin(HIDDEN)
                 mine = self.begin(command, agent_id='a1', cwd=self.tree)
-                self.run_it(INTEGRATE)
+                self.run_it(PUBLISH)
                 self.end(dict(mine, cwd=self.tree))
                 self.assertEqual(self.end(event), '')
                 self.assertEqual(self.told(), [])
 
     def test_a_carrier_left_it_running(self):
-        """Its integration goes on after its call, by its own ampersand. Decision of the coordinator: as in the one before."""
-        self.free_branch()
+        """Its integration goes on after its call, by its own ampersand."""
         self.carried()
         self.subagent('a1')
         mine = self.begin('(supervisor-lock integrate -- make merge > /tmp/x.log 2>&1 &)', agent_id='a1', cwd=self.tree)
         self.end(dict(mine, cwd=self.tree))
         time.sleep(1.2)
         event = self.begin(HIDDEN)
-        self.run_it(INTEGRATE)
+        self.run_it(PUBLISH)
         self.assertEqual(self.end(event), '')
         self.assertEqual(self.told(), [])
 

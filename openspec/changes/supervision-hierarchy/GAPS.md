@@ -15,9 +15,12 @@ everything has to be closed or declared before `deny` (8.4).
 | R8 | Editing the state files of the supervisor by hand, or the log of the gate | declared: whoever does it is not mistaken, and no control of this kind holds it |
 | R9 | A hard link, or an edit in the worktree of a mission, changes a file where the look does not go (H53) | declared: what it leads to is matched when it reaches the main branch |
 | R10 | `rsync`, `scp` or `docker compose up` on a server that the project did not declare in `deploy_commands` | declared: counted as `copy` or `stack`; the project declares its command |
-| R11 | A commit without a mission that a carrier brought into its own branch before the look, and a rebase that changed the author or the date (H53) | declared: the first is taken as explained, and the second comes as a `MAIN` line although it has a mission; it accuses nobody |
-| R12 | A merge made by the owner by hand (H53) | declared: nothing tells it from another one, so it is a `MAIN` line once, and the root says whose it is |
+| R11 | A commit without a mission that a carrier brought into its own branch before the look; a rebase that changed the author or the date; a squash of a file that the main branch had changed too, or whose branch was deleted between two looks (H53) | declared: the first is taken as explained, and the others come as a `MAIN` line although they have a mission; it accuses nobody |
+| R12 | A merge made by the owner by hand, or with the button of the server (H53) | declared: nothing tells it from another one, so without a mission it is a `MAIN` line once, and the root says whose it is; the work of a mission is not said again |
 | R13 | Somebody born by a route that the gate does not see: a program that launches an agent, a tool of a browser | declared: a session without a mission still comes as `NOMISSION session`; a reserve run, only by the commits that it leaves |
+| R14 | The root merges by a route that the gate does not read while a carrier, a subagent or another session of the project is alive (H53) | declared: it is a fact of the round and the report, with who was there, and it accuses nobody |
+| R15 | A subagent without a mission that writes nothing for 15 minutes is not taken as somebody there (H53) | declared: the text to the root asks who did it when it was not that call |
+| R16 | More than 16 calls of the root open at once, or a call that never ended (H53) | declared: only the 16 newest marks are kept, because the shell after each call goes over them; the round still looks at what reached the main branch |
 
 ## The proof of a mission (group 2)
 
