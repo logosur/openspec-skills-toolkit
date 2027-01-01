@@ -31,3 +31,17 @@ Registry of behaviours:
 Second round of the independent review, each one with its case as a test:
 
 - [x] R. Nothing is sent while the account answers nobody, whatever its plan.
+- [x] S. Whole waves: the claimant opens one every ten minutes until none is left, two supervisors in each on every plan.
+- [x] T. His refusal stands until he says otherwise, and his yes is used only by a wake that reached the session.
+- [x] U. A supervisor quiet for days is one more; a damaged relay, decision or account record is damage.
+- [x] V. The switch does not close over a supervisor that was not sent its wake.
+
+Found in real use:
+
+- [x] W. `revive --look` changes nothing, and what he approved goes first in a pass.
+- [x] X. A session left asleep by order (`asleep`) is out of everything automatic.
+- [x] Y. A questions session with a long thread never holds its question back.
+- [x] Z. The questions sessions that owe a question return right after the supervisors.
+
+The shape of a machine in real use (`max` in the small plans, no 5-hour window, approval on, long threads) is a fixture, and the
+tests of the waves, the pass and the refusals run under it.

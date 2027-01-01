@@ -3,12 +3,43 @@
 ### Requirement: Supervisors wake first, by the lock they own
 After an account switch the stopped sessions SHALL be woken in this order: the owners of a supervisor lock and the idle
 watchers, then the questions sessions that owe a dialog, then the rest. The owner of a lock SHALL count as a supervisor however
-old its heartbeat is. In each class, the sessions of a paused project SHALL go last.
+old its heartbeat is. In each class, the sessions of a paused project SHALL go last. On a large plan the supervisors go in
+waves and the rest is let through at once.
 
 #### Scenario: The limit kept the supervisors from beating
 - **GIVEN** sixteen stopped sessions, a plan with little quota and supervisors whose heartbeats are seventeen hours old
 - **WHEN** the first wave opens
 - **THEN** it takes two supervisors, although the titles of other sessions sort first
+
+### Requirement: Every project with a supervision has its supervisor back
+After a switch every supervisor lock that was not released SHALL be checked, in every project and subproject, and its owner
+SHALL be working again or be named with what holds it. That includes a supervisor that was already stopped before the switch,
+whatever the age of its heartbeat. The only one left out SHALL be the one its owner ordered to leave asleep.
+
+#### Scenario: A supervisor that was dead before the switch
+- **GIVEN** a lock whose owner last beat three days before the switch
+- **WHEN** the switch is claimed
+- **THEN** it is listed with the others and takes its place in a wave
+
+### Requirement: Which rule wins for a supervisor after a switch
+Two limits apply to every stopped session: one that would cost `ask_from_tokens` or more waits for the owner's approval, and,
+with `fresh_context_tokens` above 0 (0 by default, which is off), one whose thread is that long is not reopened by any automatic
+message and its work goes to a fresh session by the verified relay. With `after_switch_supervisors` on, neither applies to a
+supervisor of the live switch: it SHALL return in its own conversation, without a question. Every other long or expensive session
+SHALL keep both limits, also after a switch. Above the pass SHALL stand an order to leave the session asleep, the
+owner's refusal, and an account that answers nobody. While the key is off and the approval is on, `status` and `audit` SHALL say
+in one line that the supervisors do not return by themselves.
+
+His refusal of a session SHALL stand until he says otherwise or works there: neither the time that passes, nor a session that
+becomes idle, nor another switch SHALL end it.
+
+#### Scenario: Conversations of real size with both limits on
+- **GIVEN** supervisors of 200000 tokens and more in several projects, both limits on and the key on
+- **WHEN** one claimant follows its instructions to the end
+- **THEN** each was sent its wake and nobody was asked about one of them
+
+#### Scenario: A worker as long as them
+- **THEN** it is not reopened, and it waits for the owner or for its relay
 
 ### Requirement: A place in a wave is for a row that can go
 A row that waits for the approval, or that the owner refused, SHALL NOT take a place in a wave, and SHALL give back the one it
@@ -87,6 +118,10 @@ SHALL NOT be due while no waiting session could go.
 - **WHEN** the claimant sends it the resume in its wave
 - **THEN** the sender gate and the pause let it through
 
+#### Scenario: A supervisor that was not sent its wake
+- **WHEN** the claimant asks to close the switch and a supervisor was neither sent its wake nor refused by the owner
+- **THEN** it is refused, with its name and its reason, and only the owner can close it by force
+
 ### Requirement: A session cut again goes on in the next waves
 A session whose last answer is a usage-limit error dated after the switch SHALL count as stopped again, whatever it received or
 ran before that error, also when an earlier claim dropped it from the list. It SHALL queue again, in waves of the configured
@@ -153,6 +188,11 @@ without opening a question.
 A row deferred for quota SHALL be held from the notices of its stopped tasks for as long as it is deferred, as the rows
 deferred for memory or approval are.
 
+#### Scenario: A monitor of a deferred session ends
+- **GIVEN** a session deferred for quota
+- **WHEN** the notice of its stopped task arrives
+- **THEN** the notice is held until the session has its wave
+
 ### Requirement: A refused relay leaves one owner and tells it
 No relay SHALL be issued or accepted for a stopped session that is awake again. A relay refused to the session it was meant for
 SHALL be over: its ticket SHALL NOT be accepted later, the new session SHALL be told to archive itself, and the original SHALL
@@ -177,6 +217,15 @@ the total cost. While it holds the place no other session SHALL be told and no w
 SHALL pass on when its session has no process, or after an hour without a dialog on screen. Several projects stopped at once
 SHALL give one desktop notice.
 
+The session that asks SHALL never wait for the answer it has to ask for: the questions session of an open batch is not held by
+the cost of its own wake, in a wave or at the send, also when it is in that batch itself. After a switch each one that owes a
+question SHALL be woken right after the supervisors, with a text that says which batches to present, and SHALL be told once.
+
+One whose thread is above `fresh_context_tokens` SHALL NOT be reopened for it. Its supervisor SHALL be told to open a fresh one
+with `supervisor-lock handoff --questions`, which takes over the mailbox and the open batches by the verified relay. Without a live
+supervisor the question SHALL go to the first session the owner types in, and he SHALL get one notice. Meanwhile `status`,
+`audit` and the list of batches SHALL say that the question has not reached him, and no pass SHALL plan the notice.
+
 An approval SHALL be recorded only by the session that asks about the batch, and there, outside a questions session, only with
 his message in it. No session SHALL approve its own resume. His typed order for a session that needs a relay SHALL open the
 relay from the session where he typed it.
@@ -186,9 +235,53 @@ relay from the session where he typed it.
 - **WHEN** the owner types in any session
 - **THEN** that session gets one question for both, and a second session he types in gets none
 
+#### Scenario: The questions session died with the switch
+- **GIVEN** a batch of some days ago and a stopped questions session that is expensive itself
+- **WHEN** the supervisors have had their places
+- **THEN** it takes the next one and presents the batch, and the revive task does not tell it again
+
+#### Scenario: A questions session with a long thread
+- **GIVEN** `fresh_context_tokens` at 200000, a batch and its questions session of 300000
+- **WHEN** its supervisor opens a fresh one that accepts the relay
+- **THEN** the fresh one presents the batch at once and the old one is never woken
+
 #### Scenario: Nobody has answered
 - **WHEN** the session that holds the place records an approval without a recent message of his
 - **THEN** it is refused and the sessions keep waiting
+
+### Requirement: An approval is used only by a wake that reached the session
+His yes SHALL be used up only together with a send that the gate allowed, and SHALL come back when that wake never reached the
+session. Until then it SHALL stand for as long as it is valid, whatever else the pass sends, and neither a session that becomes
+idle nor another switch SHALL close it. A project he paused after his yes SHALL use up nothing.
+
+What he approved SHALL go first in a pass of the revive task, the supervisors before the rest. N supervisors approved after the
+claimant finished SHALL all be sent within ⌈N / `revive_max_per_pass`⌉ passes, as far as memory lets them start. A notice of a
+switch sent late by another session SHALL stay refused, and the refusal SHALL say who delivers the wake and when.
+
+#### Scenario: Two questions in the same pass
+- **GIVEN** an approved supervisor and two questions sessions that owe a question, with a cap of two per pass
+- **WHEN** the pass runs
+- **THEN** the supervisor goes, and its approval is used only when its message goes
+
+### Requirement: Looking at the plan changes nothing
+`supervisor-lock revive --look` SHALL show what a pass would wake without writing a plan, counting an attempt or asking for an
+admission, and its help SHALL say so. Only the run that is going to send SHALL plan and count.
+
+#### Scenario: A supervisor looks before the task runs
+- **WHEN** the scheduled task runs a minute later
+- **THEN** its plan is the same as if nobody had looked
+
+### Requirement: A session its owner ordered to leave asleep
+A project SHALL be able to declare, in `asleep` of its own `supervision.json`, sessions that nothing automatic wakes: the whole
+project, a subproject or a session. It SHALL be in force as soon as it is written. Such a session SHALL be left out of the waves
+of a switch, of the revive task, of the questions about resumes and their figures, of the Remote Control list and of the report
+of stopped supervisors, which MAY say in one line that it is asleep by order. An approval of every session SHALL NOT include it,
+and one given before SHALL NOT be delivered. What the owner types in it SHALL work as in any other.
+
+#### Scenario: He approves them all
+- **GIVEN** a subproject left asleep and a batch of its repository
+- **WHEN** he approves every session
+- **THEN** the sessions of that subproject are neither in the figures nor woken
 
 ### Requirement: Remote Control comes back in every session that had it
 After an account switch every open session that had Remote Control before it, resumed or not and whatever its project, SHALL be
@@ -239,7 +332,7 @@ and SHALL NOT cause a notice.
 ### Requirement: Damaged state never reads as nothing pending
 When the record of the switch or a store of the resume approval is damaged, its last good copy SHALL be read, the damaged file
 SHALL be kept beside it and the owner SHALL be told once. An empty file, one of another shape and one that is gone while its
-copy is there SHALL count as damaged. The copy SHALL be written before the file, so that it is never older: his refusals, the
+copy is there SHALL count as damaged. So SHALL the record of the relays, which never stops a wake by being damaged. The copy SHALL be written before the file, so that it is never older: his refusals, the
 approvals already used and the passes already used are in it.
 
 When his decisions can be read from neither, no session that was stopped by then SHALL be woken, however cheap, until he

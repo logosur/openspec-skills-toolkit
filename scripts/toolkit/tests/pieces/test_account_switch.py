@@ -973,10 +973,23 @@ class AccountSwitchTest(unittest.TestCase):
                 self.lock(session_id='local_boss', closer='local_closer', **beat)
                 self.assertEqual(self.selected(folder), {'local_boss': 'watcher'})
 
-    def test_an_archived_or_own_session_is_left_out_but_a_paused_watcher_is_not(self):
+    def test_a_lock_without_a_readable_heartbeat_selects_nothing(self):
+        """Beside its supervisor, which needs no heartbeat."""
+        self.idle('closer')
+        folder = self.record('closer')
+        self.lock(session_id='local_boss', closer='local_closer', heartbeat='yesterday')
+        self.assertEqual(self.selected(folder), {})
+        self.lock(session_id='local_boss', closer='local_closer', heartbeat=None)
+        self.assertEqual(self.selected(folder), {})
+
+    def test_a_stale_heartbeat_an_archived_or_own_session_are_left_out_but_a_paused_watcher_is_not(self):
+        self.idle('closer')
+        folder = self.record('closer')
+        self.lock(session_id='local_other', closer='local_closer', ago=7 * 3600)
+        self.assertEqual(self.selected(folder), {})   # only its supervisor comes back however stale it is
         self.idle('boss')
         folder = self.record('boss')
-        self.lock(session_id='local_boss')
+        self.lock(session_id='local_boss', ago=60)
         self.assertEqual(self.selected(folder), {'local_boss': 'watcher'})
         # 2026-12-10: a paused supervisor keeps its watcher armed (sleeping), and the switch killed it
         self.assertEqual(self.selected(folder, paused=('/work/demo',)), {'local_boss': 'watcher'})
@@ -3439,6 +3452,16 @@ class SubprojectAccountSwitchTest(unittest.TestCase):
         self.scope_item(item, 'app-web')
         self.assertEqual(self.rows(folder)['local_web_box']['asked'], [item])
         self.assertEqual(self.rows(folder)['local_web_box']['subproject'], 'app-web')
+
+    def test_a_scope_of_a_stale_lock_alone_maps_nothing(self):
+        """Nothing but its supervisor, which the test below covers."""
+        self.three_locks()
+        self.lock(key='demo--marketing', session_id='', closer='local_mkt', mailbox='local_mkt_box', subproject='marketing',
+                  ago=30 * 3600)
+        found = self.scoped_map()
+        self.assertNotIn('local_mkt', found)
+        self.assertNotIn('local_mkt_box', found)
+        self.assertEqual(found['local_web'], 'app-web')
 
     def test_a_stale_lock_maps_its_supervisor_and_nothing_else(self):
         self.three_locks()

@@ -247,13 +247,18 @@ def _delivered(batch):
     return (batch.get('wake') or {}).get('delivered_at')
 
 
+def show_command(batch_id):
+    """What a questions session runs to present a batch."""
+    return f"`~/.claude/scripts/resume-approval show {batch_id} --dialog`"
+
+
 def _wake(project, batch, now):
     """The wake owed to the questions session of a batch, or None when it has none."""
     if not batch.get('questions_sessions'):
         return None
     return {'session': batch['questions_sessions'][0]['local'],
             'text': f"{WAKE_PREFIX} hay una tanda de reanudaciones de {project} que decidir: "
-                    f"`~/.claude/scripts/resume-approval show {batch['id']} --dialog`.",
+                    f"{show_command(batch['id'])}.",
             'requested_at': now, 'delivered_at': None}
 
 

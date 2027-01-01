@@ -71,6 +71,10 @@ tener que reanudarlas una a una.
   alguna, como con la memoria. Cuando él aprueba, la fila sale en `mine` o la entrega la tarea de reanimación; el envío lo
   vuelve a comprobar `cross-project-message-gate`, que gasta la aprobación una sola vez. Si dos motivos se aplican a una
   fila, cada aviso dice el suyo.
+  Con `after_switch_supervisors` (apagada por defecto; `status` y `audit` avisan mientras lo esté) las supervisoras vuelven sin
+  esa pregunta, de dos en dos cada 10 min en cualquier plan, tengan el hilo que tengan. Por encima quedan su «no», que vale hasta
+  que él diga otra cosa, y su orden de dejar una dormida (`asleep` en `supervision.json` del proyecto). Las demás siguen preguntando.
+  Las sesiones de preguntas que deben presentarle esas reanudaciones vuelven justo detrás, sin esperar por su propio coste.
 - **Auditoría** (2026-12-11): tras reanudar, `account-switch audit --notify` comprueba sin cambiar nada que todo quedó
   como antes (registros, sesiones cargadas y reanudadas, Remote Control, barra lateral, orden de proyectos) y avisa si
   no. Las secciones de la barra lateral las aplica la supervisora que recibe el aviso (`sidebar-plan --claim`); si

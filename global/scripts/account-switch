@@ -2636,9 +2636,10 @@ def questions_row_text(row):
     """What the questions session of this event row receives: to present again the dialog it had open (`asked`), and to ask
     about the resumes that wait for his yes (`batches`); either or both."""
     scope = row["subproject"] if "subproject" in row else ANY_SCOPE
-    batches = " y ".join(f"`~/.claude/scripts/resume-approval show {b} --dialog`" for b in row.get("batches") or [])
-    if not batches:
+    if not row.get("batches"):
         return questions_text(row.get("asked") or [], scope)
+    import resume_batch      # a row has batches only where this module gave them
+    batches = " y ".join(resume_batch.show_command(b) for b in row["batches"])
     order = (f"ejecuta {batches} y presenta ahora al desarrollador, en un diálogo, lo que diga: son sesiones paradas que "
              "esperan su visto bueno para volver, y solo tú se lo preguntas.")
     if row.get("asked"):

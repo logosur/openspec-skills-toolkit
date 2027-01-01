@@ -208,5 +208,5 @@ stopped by a hook cannot be tested without the real app.
     admission (D4).
   - **Remote Control of sessions outside any supervision is not restored by the task**, which could only do it with
     `set_remote_control`: that opens an approval dialog in a scheduled session, so it never worked without his click. It was
-    a known limit of this change; `account-switch-wakes` lifted it: the first session in bypass permissions that starts
+    a known limit of this change, and they were restored by nobody after an account switch; `account-switch-wakes` lifted it: the first session in bypass permissions that starts
     after the switch gives it back to every session that `account-switch remote-check` still lists.
