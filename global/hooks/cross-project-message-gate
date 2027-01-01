@@ -1476,7 +1476,34 @@ def ask_resume_ledger(resume_admit, sid, to, text, ids, label, peek):
     return explain_resume_denial(sid, to, label, ids, row or {}, verdict)
 
 
+# A wake that waits for something that is not a decision of his: no question is open for it. `rule` of the ledger's row.
+RESUME_HELD = {
+    "switch": "la despierta el cambio de cuenta en su ola, sin preguntarle. Quien lleve ese cambio la recibe otra vez con "
+              "`~/.claude/scripts/account-switch mine` cuando le toque",
+    "spent": "la cuenta no tiene uso hasta que se restablezca su límite, y un aviso enviado ahora se perdería. Sale solo "
+             "cuando la cuenta vuelva a contestar",
+    "handoff": "su conversación es tan larga que ningún aviso automático la reabre: no se reabre ni con su visto bueno. La "
+               "sigue una sesión nueva por relevo, que se ofrece en la sesión de preguntas de su proyecto",
+}
+
+
+def explain_held(sid, to, label, rule):
+    log(sid, "deny-resume-held", to, f"{rule}: {label}")
+    json.dump({
+        "hookSpecificOutput": {
+            "hookEventName": "PreToolUse",
+            "permissionDecision": "deny",
+            "permissionDecisionReason": f"cross-project-message-gate: «{label}» está parada y {RESUME_HELD[rule]}. No repitas "
+                                        "el envío ni preguntes al desarrollador por ello; sigue con lo demás.",
+        },
+        "systemMessage": f"cross-project-message-gate: reanudación que todavía no toca ({label[:60]})",
+    }, sys.stdout)
+    return True
+
+
 def explain_resume_denial(sid, to, label, ids, row, verdict):
+    if row.get("rule") in RESUME_HELD and not verdict.startswith("DENIED"):
+        return explain_held(sid, to, label, row["rule"])
     tokens, pct = row.get("tokens"), row.get("pct")
     figures = ""
     if isinstance(tokens, (int, float)):

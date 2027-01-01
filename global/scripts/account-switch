@@ -296,6 +296,11 @@ def load(path, default):
             "Se sigue con la última copia buena." if kept else "No hay copia buena: revisa qué sesiones siguen paradas.",
             "critical"))
         return default if event is None else event
+    if path == STATE:      # without it nobody could tell that the account changed
+        return safe_state.read(path, default, kind=valid_state, on_damage=lambda kept: notify(
+            "Claude: el registro de la cuenta en uso estaba dañado",
+            "Se sigue con la última copia buena." if kept else "No hay copia buena: la cuenta anterior se toma del último cambio.",
+            "critical"))
     try:
         with open(path) as fh:
             return json.load(fh)
@@ -303,8 +308,37 @@ def load(path, default):
         return default
 
 
+def valid_state(state):
+    return isinstance(state, dict) and all(state.get(k) is None or isinstance(state[k], str) for k in ("account", "org"))
+
+
+def previous_account(state):
+    """(account, org) the app had; where its record is gone, the one the last switch led to."""
+    if state.get("account"):
+        return state["account"], state.get("org")
+    if not os.path.exists(STATE + safe_state.DAMAGED):
+        return None, None      # a first use
+    to = (load(EVENT, None) or {}).get("to")
+    return tuple(to) if isinstance(to, list) and len(to) == 2 else (None, None)
+
+
 def damage_words():
-    """The `status` line of a record of the switch that was found damaged, or ''."""
+    """The `status` lines of a record that was found damaged, or ''."""
+    return "\n".join(filter(None, (event_damage(), state_damage())))
+
+
+def state_damage():
+    """Said for a day: the record is written again at the next change, and the switch of that moment is what matters."""
+    try:
+        if now() - os.path.getmtime(STATE + safe_state.DAMAGED) >= 86400:
+            return ""
+    except OSError:
+        return ""
+    return (f"El registro de la cuenta en uso se encontró dañado ({STATE}{safe_state.DAMAGED}): si hubo un cambio de cuenta "
+            "en ese momento y no sale aquí, revisa a mano qué sesiones siguen paradas.")
+
+
+def event_damage():
     try:
         at = os.path.getmtime(EVENT + safe_state.DAMAGED)
     except OSError:
@@ -322,7 +356,7 @@ def save(path, data):
     with open(tmp, "w") as fh:
         json.dump(data, fh, ensure_ascii=False, indent=1)
     os.replace(tmp, path)
-    if path == EVENT:
+    if path in (EVENT, STATE):
         safe_state.copy(path, data)
 
 
@@ -1290,7 +1324,7 @@ def remote_words(row):
 def cmd_detect(args):
     with locked():
         state = load(STATE, {})
-        prev = state.get("account"), state.get("org")
+        prev = previous_account(state)
         org = args.org or (prev[1] if args.account == prev[0] else None)
         if org is None:
             orgs = [os.path.basename(p) for p in glob.glob(os.path.join(APP_SESSIONS, args.account, "*"))

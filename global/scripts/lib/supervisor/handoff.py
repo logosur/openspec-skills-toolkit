@@ -7,6 +7,8 @@ import sys
 import tempfile
 from pathlib import Path
 
+import safe_state
+
 from . import (census, ctxread, handoff_context, lock, projects, recycle, stopped,
                subprojects, titles, transcripts, util)
 
@@ -32,18 +34,22 @@ def state():
     return Path(cost.state_dir()) / 'handoffs.json'
 
 
+def valid(items):
+    return isinstance(items, dict) and all(
+        isinstance(t, dict) and isinstance(t.get('old'), str) and isinstance(t.get('cli'), str) for t in items.values())
+
+
 def read():
-    try:
-        with state().open() as stream:
-            return json.load(stream)
-    except FileNotFoundError:
-        return {}
+    import resume_ledger as ledger
+    return safe_state.read(str(state()), {}, kind=valid, on_damage=lambda kept: ledger._say_damaged(
+        'handoffs.json', kept, 'un relevo en curso hay que pedirlo otra vez, y una sesión ya relevada puede recibir un aviso.'))
 
 
 def save(items):
     path = state()
     with tempfile.NamedTemporaryFile('w', dir=path.parent, delete=False) as stream:
         json.dump(items, stream)
+    safe_state.copy(str(path), items)
     os.replace(stream.name, path)
 
 

@@ -19,6 +19,7 @@ from scripts.toolkit.tests.pieces.test_resume_approval import SCRIPT as APPROVAL
 from scripts.toolkit.tests.pieces.test_resume_approval_batch import BatchHarness, HOUR, NOW, ledger
 
 SWITCH = str(REPO_ROOT / 'global' / 'scripts' / 'account-switch')
+GATE = str(REPO_ROOT / 'global' / 'hooks' / 'cross-project-message-gate')
 BIG = 300000
 DAMAGES = ('{"half', '', 'null', '[]', '"x"', None)     # None: the file is gone
 
@@ -636,7 +637,7 @@ class DamagedTests(World):
                     self.clock(self.now + 660)
                     self.mine()
                     self.assertEqual(ledger.DENIED if copy else ledger.WAIT, self.gate('local_sup0')['verdict'])
-                    for path in glob.glob(self.store('*')):
+                    for path in glob.glob(self.store('*.json*')) + glob.glob(self.store('decisions.log')):
                         if os.path.isfile(path):
                             os.remove(path)
                     self.set_piece({'after_switch_supervisors': True})
@@ -695,6 +696,97 @@ class DamagedTests(World):
                     self.assertNotIn('Ningún cambio registrado', out.getvalue())
                     self.assertEqual(copy, bool(self.mod.rescue_due()))
                     self.assertEqual(1, len(self.notes), 'he is told, once')
+
+    def test_a_damaged_record_of_the_relays_neither_stops_the_wakes_nor_passes_for_none(self):
+        handoff = ledger.cost.supervisor_module('handoff')
+        self.start(supervisors=2)
+        self.claim()
+        ticket = {'n1': {'old': 'local_gone', 'cli': 'gone', 'to': 'local_new', 'expires': NOW}}
+        for copy in (True, False):
+            for how in (*DAMAGES, '{"n1": null}', '{"n1": {"to": "local_new"}}') if copy else DAMAGES[:-1]:
+                with self.subTest(copy=copy, how=how):
+                    for path in glob.glob(self.store('handoffs.json*')):
+                        os.remove(path)
+                    handoff.save(ticket)
+                    if not copy:
+                        os.remove(self.store('handoffs.json.last-good'))
+                    self.break_file(self.store('handoffs.json'), how)
+                    with mock.patch.object(ledger, '_say_damaged') as said:
+                        self.assertEqual(copy, handoff.redirected(handoff.read(), ['gone']))
+                        self.assertEqual(ledger.GRANT, ledger.admit('t', ['local_sup0'], now=NOW, peek=True, switch='sw1')['results'][0]['verdict'])
+                    self.assertEqual([('handoffs.json', copy)], [c.args[:2] for c in said.call_args_list], 'he is told, once')
+
+    def test_his_decisions_with_both_copies_damaged_are_unknown_not_none(self):
+        damages = [d for d in DAMAGES if d != '[]']      # which is what nothing decided looks like
+        for how, other in ((a, b) for a in damages for b in damages[:-1]):
+            with self.subTest(how=how, copy=other):
+                self.rows = []
+                self.clock(NOW)
+                for path in glob.glob(self.store('*.json*')) + glob.glob(self.store('decisions.log')):
+                    os.remove(path)
+                self.set_piece({'after_switch_supervisors': True})
+                self.start(supervisors=1)
+                self.claim()                             # its place in the wave is there: only his no holds it
+                ledger.record_decision('local_sup0', 'deny', at=NOW)
+                self.assertEqual(ledger.DENIED, self.gate('local_sup0')['verdict'])
+                self.break_file(self.store('approvals.json'), how)
+                self.break_file(self.store('approvals.json.last-good'), other)
+                for minutes in (1, 40, 24 * 60):         # nor does the idle mark make it known again
+                    self.clock(NOW + minutes * 60)
+                    self.assertEqual(ledger.WAIT, self.gate('local_sup0')['verdict'], minutes)
+                ledger.record_decision('local_sup0', 'approve', at=self.now, estimate={'tokens': BIG})
+                self.assertEqual(ledger.GRANT, self.gate('local_sup0')['verdict'])
+
+    def test_a_switch_is_recorded_although_the_account_before_it_cannot_be_read(self):
+        os.makedirs(os.path.join(self.dirs['app'], 'b', 'o2'), exist_ok=True)
+        state = {'account': 'a', 'org': 'o1', 'since': NOW - 9000}
+        for how in (*DAMAGES, '{"account": 3}'):
+            for before in ('copy', 'event', None):
+                with self.subTest(how=how, before=before):
+                    for path in glob.glob(self.mod.STATE + '*') + glob.glob(self.mod.EVENT + '*'):
+                        os.remove(path)
+                    self.notes.clear()
+                    self.mod.save(self.mod.STATE, state)
+                    if before == 'event':
+                        self.mod.save(self.mod.EVENT, {'id': 'old', 'at': NOW - 9000, 'from': ['b', 'o2'], 'to': ['a', 'o1'],
+                                                       'sessions': [], 'done': True})
+                    if before != 'copy':
+                        os.remove(self.mod.STATE + '.last-good')
+                        if how is None:
+                            continue        # nothing says that there ever was one: a first use
+                    self.break_file(self.mod.STATE, how)
+                    with mock.patch.object(self.mod.subprocess, 'Popen'):
+                        self.mod.cmd_detect(argparse.Namespace(account='b', org='o2'))
+                    event = self.mod.load(self.mod.EVENT, None)
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        self.mod.cmd_status(argparse.Namespace())
+                    if before:
+                        self.assertEqual((['a', 'o1'], ['b', 'o2'], False), (event['from'], event['to'], event['done']))
+                    else:
+                        self.assertIsNone(event)
+                        self.assertNotIn('Ningún cambio registrado', out.getvalue())
+                    self.assertIn('dañado', out.getvalue())
+                    self.assertEqual(1, len(self.notes), 'he is told, once')
+
+
+class GateWordsTests(World):
+    """What the message gate tells who sends: it speaks of a question of his only when there is one."""
+
+    def words(self, rule, **row):
+        loader = importlib.machinery.SourceFileLoader('message_gate_words', GATE)
+        gate = importlib.util.module_from_spec(importlib.util.spec_from_loader('message_gate_words', loader))
+        loader.exec_module(gate)
+        with contextlib.redirect_stdout(io.StringIO()) as out, mock.patch.object(gate, 'log'):
+            gate.explain_resume_denial('me', 'local_x', 'X', ['local_x'], dict(row, rule=rule, tokens=BIG), 'WAIT approval')
+        return json.loads(out.getvalue())['hookSpecificOutput']['permissionDecisionReason']
+
+    def test_it_names_what_holds_the_wake(self):
+        for rule, says in (('switch', 'account-switch mine'), ('spent', 'no tiene uso'), ('handoff', 'no se reabre')):
+            with self.subTest(rule=rule):
+                text = self.words(rule)
+                self.assertIn(says, text)
+                self.assertNotIn('esperando su decisión', text)
+        self.assertIn('esperando su decisión', self.words('tokens'))
 
 
 if __name__ == '__main__':

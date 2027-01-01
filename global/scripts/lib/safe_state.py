@@ -46,6 +46,11 @@ def damaged(path, kind=None):
     return False
 
 
+def copied(path, kind=None):
+    """True when there is a good copy to read instead of the file."""
+    return os.path.exists(path + COPY) and not damaged(path + COPY, kind)
+
+
 def _set_aside(path):
     """Keep the damaged bytes for a look at them. True the first time this damage is seen."""
     try:

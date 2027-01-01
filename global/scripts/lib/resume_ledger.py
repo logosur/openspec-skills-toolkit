@@ -57,11 +57,10 @@ def _read_json(name, default):
     return safe_state.read(_path(name), default, kind=type(default), on_damage=lambda kept: _say_damaged(name, kept))
 
 
-def _say_damaged(name, kept):
+def _say_damaged(name, kept, lost='lo que esperaba tu visto bueno se te volverá a preguntar.'):
     import resume_batch     # it imports this module
     resume_batch.notify('Claude: un registro de las reanudaciones estaba dañado',
-                        f'{name}: ' + ('se sigue con la última copia buena.' if kept else 'no había copia buena; lo que '
-                                       'esperaba tu visto bueno se te volverá a preguntar.')
+                        f'{name}: ' + ('se sigue con la última copia buena.' if kept else f'no había copia buena; {lost}')
                         + f' El dañado queda en {_path(name)}{safe_state.DAMAGED}')
 
 
@@ -85,7 +84,7 @@ def _read_approvals():
     """His decisions and the passes used. When they are gone with no copy, one `lost` mark takes their place: no stop that began
     before it is woken until he is asked again, because he may have refused it. The caller holds the lock."""
     path = _path('approvals.json')
-    bare = not os.path.exists(path + safe_state.COPY)
+    bare = not safe_state.copied(path, list)
     unreadable = bare and safe_state.damaged(path, list)
     missing = bare and not os.path.exists(path) \
         and any(r.get('reason') in ('approval', 'denied', switch_pass.REASON) for r in _read_decisions())
@@ -286,7 +285,7 @@ def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
                 verdict, reason = DENIED, 'replaced by fresh session'
             elif info['stopped']:
                 lost = _newest_entry(approvals, None, LOST)
-                unknown = lost is not None and lost['at'] > (info.get('event') or 0)
+                unknown = lost is not None and not switch_pass.delivered(info, lost)     # as `_refused`: it may have been a no
                 if _refused(approvals, target, info):
                     verdict, reason = DENIED, 'denied'
                 elif spent:
