@@ -5,6 +5,9 @@ Everything is synthetic: `systemd-run` is a fake shell script that records its a
 the command after `--` in the same pid (or exits 1 without running it, to stand for a scope that cannot be created).
 HOME, the config directory and the state directory are temporary. No real systemd unit is created.
 """
+import fcntl
+import importlib.machinery
+import importlib.util
 import json
 import os
 import shlex
@@ -471,6 +474,37 @@ class GuardTest(ScopeCase):
             self.assertEqual(guards_of(handle.read()), [])
         process.wait(timeout=30)
         self.assertEqual(process.returncode, 0)
+
+
+class GuardStartTest(unittest.TestCase):
+    """2027-01-01: a test that asked for the slot right after `hold -- true` found it locked. The guard was forked with
+    the slot's lock and let go of it when it first ran, and the command could end before that."""
+
+    @staticmethod
+    def program():
+        loader = importlib.machinery.SourceFileLoader('hj_guard_start', SCRIPT)
+        module = importlib.util.module_from_spec(importlib.util.spec_from_loader('hj_guard_start', loader))
+        loader.exec_module(module)
+        return module
+
+    def test_the_lock_is_free_as_soon_as_the_command_ends_however_late_the_guard_runs(self):
+        module = self.program()
+        with tempfile.NamedTemporaryFile(prefix='hjguard-') as lock:
+            held = module.single_digit_fd(os.open(lock.name, os.O_RDWR))
+            self.assertLessEqual(held, 9, 'sh can only name these')
+            fcntl.flock(held, fcntl.LOCK_EX)
+            late = 'sleep 5 >/dev/null 2>&1 </dev/null'   # a guard that has not come to close anything yet
+            shim = subprocess.run(['sh', '-c', f'{module.guard_start([held])}; shift; exec "$@"', 'shim', late, 'true'],
+                                  pass_fds=(held,), timeout=30)
+            os.close(held)
+            self.assertEqual(shim.returncode, 0)
+            with open(lock.name) as other:
+                fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)   # raises while anybody still holds it
+
+    def test_without_a_lock_to_close_the_guard_starts_the_same(self):
+        module = self.program()
+        self.assertEqual(module.guard_start(), '( eval "exec $1" & )')
+        self.assertEqual(module.guard_start([12, 2]), '( eval "exec $1" & )', 'sh has no word for 12, and 2 is its stderr')
 
 
 class GuardIdleTest(unittest.TestCase):
