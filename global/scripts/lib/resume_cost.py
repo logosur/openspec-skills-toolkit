@@ -70,6 +70,9 @@ DEFAULTS = {
     'app_close_grace_min': 0,
     # After an account switch, and only then, the supervisors it lists resume without the cost approval, once each
     'after_switch_supervisors': False,
+    # What he ordered to leave asleep (a checkout, or `checkout#subproject`): `account-switch doctor` fails while one of them is not
+    # declared in its own project (`asleep` of its supervision.json), which is what holds it
+    'asleep_ordered': [],
 }
 # A project name or null: where a batch goes when its project has no questions session (used by the batch, group 4).
 FALLBACK_QUESTIONS_PROJECT = None

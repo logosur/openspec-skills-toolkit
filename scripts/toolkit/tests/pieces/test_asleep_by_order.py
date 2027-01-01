@@ -80,6 +80,38 @@ class SwitchTests(hard.World):
         self.scene(('other',), 'puzzles')
         self.assertFalse(self.mod.kept_asleep('local_sup1'))
 
+    def test_a_subproject_asleep_beside_a_live_supervisor_of_the_same_repository(self):
+        """Both supervisors have the same checkout: only the one of the declared scope stays asleep."""
+        self.scene(('puzzles',), 'puzzles')
+        for name, scope in (('p-sup0', None), ('p-sup2', 'games')):
+            path = os.path.join(self.dirs['locks'], 'locks', name + '.json')
+            with open(path) as fh:
+                lock = json.load(fh)
+            with open(path, 'w') as fh:
+                json.dump(dict(lock, key=name, subproject=scope, checkout=self.quiet), fh)
+        woken = []
+        for n in range(3):
+            self.clock(NOW + n * 700)
+            sent = self.claim(f'c{n}') or self.mine(f'c{n}')
+            self.wake([s for s in sent if 'sup' in s])
+            woken += sent
+        self.assertNotIn('local_sup1', woken)
+        self.assertLessEqual({'local_sup0', 'local_sup2'}, set(woken))
+
+    def test_the_installation_check_fails_while_one_he_ordered_asleep_is_not_declared(self):
+        self.scene(('puzzles',), 'puzzles')
+        other = self.project('p-sup0')
+        self.set_piece({'asleep_ordered': [self.quiet + '#puzzles', other], 'after_switch_supervisors': True})
+        self.assertEqual([other], self.mod.asleep_undeclared())
+        self.assertIn('MAL sin declarar dormido', self.text(self.mod.cmd_doctor))
+        declare(other, ['*'])
+        self.assertEqual([], self.mod.asleep_undeclared())
+        self.assertNotIn('MAL sin declarar dormido', self.text(self.mod.cmd_doctor))
+        self.set_piece({'asleep_ordered': [self.quiet], 'after_switch_supervisors': True})
+        self.assertEqual([self.quiet], self.mod.asleep_undeclared(), 'one scope asleep is not the whole project')
+        self.set_piece({'asleep_ordered': [self.quiet], 'after_switch_supervisors': False})
+        self.assertEqual([], self.mod.asleep_undeclared(), 'no wave wakes anybody then')
+
     def test_the_remote_control_list_leaves_it_out(self):
         self.scene()
         event = dict(self.event(), remote_had=['local_sup0', 'local_sup1'])

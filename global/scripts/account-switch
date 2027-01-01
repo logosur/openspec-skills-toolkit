@@ -738,6 +738,25 @@ def asleep_words():
     return f"Dormidas por orden suya, no se despiertan ni cuentan: {', '.join(titles)}." if titles else None
 
 
+def asleep_undeclared():
+    """What the owner listed as asleep (`asleep_ordered` of the resume-approval piece: a checkout, or `checkout#subproject`) and no
+    `asleep` of that project holds: with the supervisors' pass on, a switch would wake it."""
+    cfg = _toolkit_config("resume-approval", {"enabled": False, "after_switch_supervisors": False, "asleep_ordered": []})
+    if not (cfg["enabled"] and cfg["after_switch_supervisors"]):
+        return []
+    out = []
+    for entry in cfg["asleep_ordered"]:
+        directory, _, scope = str(entry).partition("#")
+        try:
+            import resume_cost
+            held = resume_cost.supervisor_module("asleep").lock({"checkout": os.path.expanduser(directory), "subproject": scope or None})
+        except Exception:
+            held = False
+        if not held:
+            out.append(str(entry))
+    return out
+
+
 ANY_SCOPE = object()   # a session of a lock with no scope field (a repository without subprojects): nothing to filter by
 
 
@@ -4217,13 +4236,16 @@ def supervisors_notice():
         event = load(EVENT, None)
     if not event or not event.get("to"):
         return []
-    stopped = sorted(r["sessionId"] for r in supervisors_stopped(event) if not r["denied"])
+    rows = supervisors_stopped(event)
+    stopped = sorted(r["sessionId"] for r in rows if not r["denied"])
     before = event.get("stopped_seen")
     if stopped != before:
         event["stopped_seen"] = stopped
         if set(before or ()) - set(stopped):
             event["progress_at"] = now()
-        elif before is None:      # the first look: whoever is back already came in the wave that is open
+        elif before is None and {s["sessionId"] for s in (event.get("woken") or []) + event["sessions"]
+                                 if s.get("kind") != "remote"} & lock_owners() - {r["sessionId"] for r in rows}:
+            # the first look, and somebody is back already: they came in the wave that is open
             event["progress_at"] = (event.get("admission") or {}).get("wave_at") or 0
         with locked():
             late = load(EVENT, None)
@@ -4594,6 +4616,9 @@ def cmd_doctor(args):
     check("account_switch_resume(" in gate and MARKER in gate, f"excepción «{MARKER}» en cross-project-message-gate")
     check("account_switch" in _SWITCH["message_exceptions"],
           "excepción account_switch activada en la configuración de supervision (message_exceptions)")
+    loose = asleep_undeclared()
+    check(not loose, "lo que él mandó dejar dormido está declarado en su proyecto" if not loose else
+          f"sin declarar dormido en su proyecto (`asleep` de su supervision.json), y un cambio lo despertaría: {', '.join(loose)}")
     check(os.path.exists(TASK_FILE), f"prompt de la tarea: {TASK_FILE}")
     for folder in sorted(glob.glob(os.path.join(APP_SESSIONS, "*", "*"))):
         acc, org = folder.split(os.sep)[-2:]
