@@ -204,9 +204,11 @@ def _lock_command(calls, session, subagent, cwd):
             from . import settings
             from .work_role_cmd import READERS, ordered_here
             if not ordered_here(READERS, settings.PRESENCE_MIN, session_id=session.cli)[0]:
-                return ('Esta sesión lleva una feature y no toma el cerrojo de supervisión: publica su rama y la supervisora '
-                        'la integra y la despliega. Solo se releva a la supervisora si el desarrollador lo escribe en esta '
-                        'sesión.')
+                ends = ('integra y despliega su cambio con su misión y sin cerrojo, con `integrate` desde su copia de trabajo, '
+                        'donde esté autorizado por escrito' if settings.hierarchy_on(place.lock.get('checkout')) else
+                        'publica su rama y la supervisora la integra y la despliega')
+                return (f'Esta sesión lleva una feature y no toma el cerrojo de supervisión: {ends}. Solo se releva a la '
+                        'supervisora si el desarrollador lo escribe en esta sesión.')
     return ''
 
 
@@ -353,6 +355,45 @@ def _hear(rec, session, place, who, sender, body):
         work_role.new_order(rec)
 
 
+def _carry(session, place, who, sender, body):
+    """Make this session the carrier of the mission its brief, its supervisor or the developer names in a line (H4). A line for
+    the session when it cannot be, else ''."""
+    from . import carriers, lock as lock_mod, missions
+    ids = [one for one in carriers.named(body) if one != carriers.NO_MISSION] if who and place else []
+    if len(ids) != 1:
+        return ''
+    key = lock_mod.base_key_of(place.lock)
+    try:
+        mission = missions.get(key, ids[0]) if missions._ID.fullmatch(ids[0]) else None
+        if mission is None or carriers.carried_by(mission, session):
+            return '' if mission else f'El mensaje nombra la misión {util.clip(ids[0], 60)}, que no existe en este proyecto.'
+        above = missions.get(key, mission['owner']) if mission.get('owner') not in (None, missions.ROOT) else None
+        if not (who == 'developer' or who == 'brief' and sender is None
+                or work_role.speaks_for([sender], place, session.locks)
+                or sender and (missions.carrier_of(above) or {}).get('id') == sender):
+            return ''                                       # only who directs it gives a mission to somebody
+        other = next(filter(None, (missions.for_session(key, one) for one in session.ids)), None)
+        why = f'esta sesión ya lleva {other["id"]}' if other and other.get('state') == missions.OPEN else \
+            '' if mission.get('state') == missions.OPEN else f'no está abierta ({mission.get("state")})'
+        if not why and who != 'brief' and missions.pending_of(mission) and not missions.pending_expired(mission):
+            why = 'se acaba de lanzar para otro'
+        if not why:
+            mission = carriers.promote(key, mission)
+            why = 'ya tiene quien la lleva' if missions.carrier_of(mission) and not carriers.gone(mission) else ''
+        if why:
+            return f'Esta sesión no lleva la misión {ids[0]}: {why}. Díselo a la supervisora antes de empezar.'
+
+        former = missions.carrier_of(mission)
+        if former:                                          # it is gone; whoever takes the place first has it
+            missions.update(key, ids[0], lambda rec: missions.drop_carrier(rec) if missions.carrier_of(rec) == former else None)
+        missions.update(key, ids[0], lambda rec: missions.set_carrier(rec, 'session', session.app or session.cli))
+    except missions.MissionError as exc:
+        util.hook_log('hook-errors.log', f'mission {ids[0]} not given to {session.cli}: {exc.text}')
+        return f'Esta sesión no lleva la misión {util.clip(ids[0], 60)}: {exc.text}. Díselo a la supervisora antes de empezar.'
+    work_role.change(session.ids, lambda rec: rec.update(mission=ids[0], mission_key=key))
+    return ''
+
+
 def _message(payload):
     session = work_role.Session(payload.get('session_id'), payload.get('cwd'))
     if payload.get('agent_id') or not session.locks or not isinstance(payload.get('prompt'), str):
@@ -362,16 +403,18 @@ def _message(payload):
         return ''
     rec = work_role.read(*session.ids) or {}
     place = work_role.home_place(rec, session.locks, payload.get('cwd'))
+    text, said = human_turns.strip_reminders(payload['prompt']), ''
+    if place and 'mission:' in text.lower() and settings.hierarchy_on(place.lock.get('checkout')):
+        said = _carry(session, place, *_sent_by(payload, text, session, rec))
     if place and not session.concerns(place.lock):
-        return ''
-    text = human_turns.strip_reminders(payload['prompt'])
+        return said
     if place or rec or settings.SESSION_ROLE_MARKER in text:
         who, sender, body = _sent_by(payload, text, session, rec)
         if rec.get('role') or session.forked or settings.SESSION_ROLE_MARKER in body:
             rec = work_role.change(session.ids, lambda one: _hear(one, session, place, who, sender, body))
     _watch(session, [payload.get('cwd')], fresh=True)
     line = status(rec, place)
-    return f'{line} {OWES}' if line else ''
+    return '\n'.join(filter(None, (said, line and f'{line} {OWES}')))
 
 
 @_fails_open('')

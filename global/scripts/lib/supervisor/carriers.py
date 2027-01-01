@@ -140,6 +140,13 @@ def _who(event, key, session, missions):
     return next(filter(None, (missions.for_session(key, one) for one in session.ids)), None) or OTHER
 
 
+def carried_by(mission, session):
+    """True when this work_role.Session, or a subagent it hosts, is the carrier of the mission."""
+    from . import missions
+    one = missions.carrier_of(mission) or {}
+    return bool({one.get('id') if one.get('kind') == 'session' else one.get('host')} & set(session.ids))
+
+
 def promote(key, mission, seen=None, now=None):
     """The mission with its pending launch made the carrier, when its metadata exists (`seen`: the caller has read it)."""
     from . import missions
