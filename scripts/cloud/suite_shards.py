@@ -40,8 +40,10 @@ The runner (`run`):
     none, and its mark: the same mark in two runs, or in a run and a list, is the same tests;
   - ends with the lines run_step of scripts/cloud/full-suite.sh reads: `Ran <N> tests in <S>s` and, on failure,
     `FAILED (failures=<F>, errors=<E>)` (`OK` when green), with `, skipped=<K>` added when tests were skipped: a skipped
-    test counts as run for `Ran` and for discover alike, so only that number shows a shard that started skipping.
+    test counts as run for `Ran` and for discover alike, so only that number shows a shard that started skipping. The same
+    with `, expected failures=<X>`: tests that fail and are declared so. They are no failures, and they did not pass.
     A shard that timed out or died without a result counts as one error.
+Before that it names the files of the shards that ended red (`red files`).
 Exit status: 0 only when every shard passed and the guard matched; 1 otherwise; 2 for a planner or usage error.
 """
 from __future__ import annotations
@@ -307,16 +309,16 @@ def shard_env(base: Path, index: int, isolate: bool) -> dict[str, str]:
     return env
 
 
-def parse_log(text: str) -> tuple[int | None, int, int, int]:
-    """(tests ran or None when the run printed no result, failures, errors, skipped) of one unittest log."""
+def parse_log(text: str) -> tuple[int | None, int, int, int, int]:
+    """(tests ran or None when the run printed no result, failures, errors, skipped, expected failures) of one unittest log."""
     ran = RAN.findall(text)
-    counts = {'failures': 0, 'errors': 0, 'skipped': 0}
+    counts = {'failures': 0, 'errors': 0, 'skipped': 0, 'expected failures': 0}
     last = RESULT.findall(text)
     if last:   # each key read whole: «expected failures» is not «failures»
         found = {key.strip(): int(value) for key, value in re.findall(r'([^,=]+)=(\d+)', last[-1])}
         counts = {key: found.get(key, 0) for key in counts}
         counts['failures'] += found.get('unexpected successes', 0)   # unittest itself fails on these
-    return (int(ran[-1]) if ran else None), counts['failures'], counts['errors'], counts['skipped']
+    return (int(ran[-1]) if ran else None), *counts.values()
 
 
 def file_of_test(test: str, modules: dict[str, str]) -> str | None:
@@ -435,8 +437,9 @@ def _run(args, root: Path, plan, weights, work: Path, out) -> int:
     run_jobs(jobs, done, workers)
     wall, used = time.monotonic() - started, children_cpu() - used
 
-    ran_total = failures_total = errors_total = skipped_total = 0
+    ran_total = failures_total = errors_total = skipped_total = expected_total = 0
     bad: list[str] = []
+    red: list[str] = []
     seconds: dict[str, float] = {}
     ended: dict[str, str] = {}
     for job in jobs:
@@ -451,7 +454,7 @@ def _run(args, root: Path, plan, weights, work: Path, out) -> int:
                 seconds[name] = seconds.get(name, 0.0) + value
         print(f'=== {job.name}: {job.elapsed:.0f}s', file=out)
         out.write(text if text.endswith('\n') or not text else text + '\n')
-        ran, failures, errors, skipped = parse_log(text)
+        ran, failures, errors, skipped, foreseen = parse_log(text)
         if job.timed_out:
             print(f'suite-shards: {job.name} TIMED OUT after {job.timeout:.0f}s and was killed; it is reported as failed',
                   file=out)
@@ -459,9 +462,11 @@ def _run(args, root: Path, plan, weights, work: Path, out) -> int:
             errors += 1   # no result, or a failing exit with nothing counted: it must not look green
         if job.timed_out or job.code != 0 or unrecorded(job):
             bad.append(job.name + (' (timed out)' if job.timed_out else ''))
+            red += names[job]
         ran_total += ran or 0
         failures_total += failures
         skipped_total += skipped
+        expected_total += foreseen
         errors_total += errors
 
     if args.record:
@@ -495,8 +500,11 @@ def _run(args, root: Path, plan, weights, work: Path, out) -> int:
         print(f'suite-shards: guard ok: the shards ran the {ran_total} tests discover finds', file=out)
 
     print(f'suite-shards: {count} shards, {len(bad)} problem(s){": " + ", ".join(bad) if bad else ""}', file=out)
+    if red:
+        print(f'suite-shards: red files: {", ".join(red)}', file=out)
     # skipped tests are counted by `Ran` and by discover alike, so the guard can't see them: the total is on the last line
     skips = f', skipped={skipped_total}' if skipped_total else ''
+    skips += f', expected failures={expected_total}' if expected_total else ''
     print(f'\nRan {ran_total} tests in {wall:.3f}s\n', file=out)
     if bad or failures_total or errors_total:
         print(f'FAILED (failures={failures_total}, errors={errors_total}{skips})', file=out, flush=True)
