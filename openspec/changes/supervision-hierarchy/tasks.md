@@ -41,7 +41,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [ ] 3.5 `integrate` from the worktree of an open mission (H9, `subproject-work`)
 - [ ] 3.6 Time of the hook with everything connected: under 10 ms more for each call at the 95th percentile, over 1 000 recorded events
 ## 4. Watching — today
-- [ ] 4.1 **First of all.** In every phase the watcher of the root ends only with the events of guard, findings together, the same facts once (H25)
+- [x] 4.1 **First of all.** In every phase the watcher of the root ends only with the events of guard, findings together, the same facts once (H25)
 - [ ] 4.2 `mission_watch.py`: findings, the two steps, what is left out, with a fixed clock (H7, H8, H16, H20)
 - [ ] 4.3 The end of a turn: the root held once for each set printed, his line after three ignored rounds, whoever ended can rest, the free line of the round; a broken store holds nothing (H7, H16, H17, H24)
 ## 5. Text — today

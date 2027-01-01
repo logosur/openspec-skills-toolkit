@@ -9,7 +9,7 @@ import traceback
 
 from . import (
     actions, askdue, backlog, census, closable, cloud, human_turns, interrupted,
-    lint, lock as lock_mod, machine_queue, projects, providers, questions_wake,
+    lint, lock as lock_mod, machine_queue, mission_watch, projects, providers, questions_wake,
     rc, recycle, reports, resume_admit, revival, subprojects, transcripts, settings, unshown, util, verdicts, wake_budget, wakes,
 )
 
@@ -470,6 +470,8 @@ def wait_events(args):
         return 0
     if hold_while_fallback(project, args.interval, args.owner):
         return 0
+    # H25: the root is woken only for what it has to decide, so in every phase it watches as a guard does
+    guard = args.guard or mission_watch.watches_as_root(project, args.owner)
     cache = {}
     excluded = set(args.exclude or [])
     if args.owner:
@@ -545,7 +547,7 @@ def wait_events(args):
                         seen_input = now  # unknown: counted as present, so nothing fires on a guess
                     if seen_input is None:
                         out[('HANDOFF', sid)] = f'HANDOFF {sid} «{fragment}»'
-                elif args.guard and not r.get('awaiting') and (r.get('idle_s') or 0) >= args.away_after:
+                elif guard and not r.get('awaiting') and (r.get('idle_s') or 0) >= args.away_after:
                     # on guard TURN is filtered out, so a hand-back the patterns miss, or a session that simply
                     # stopped, would stay invisible until TIMEOUT. Once per idle stretch, without any pattern: idle_s
                     # counts the developer's messages too, so this is also --away-after s without their input
@@ -642,7 +644,7 @@ def wait_events(args):
             cut_now[:] = []
             verdict_now[:] = []
             return {}  # advisory for the Stop hook: never changes what wait reports
-        if not args.guard:
+        if not guard:
             return {}
         return {('CLOSABLE', e['id']): f'CLOSABLE {e["id"]} {util.hours(e["idle_s"])}'
                 for e in candidates if e['id'] not in excluded}
@@ -684,7 +686,7 @@ def wait_events(args):
                 out += cloud.cloud_events(project)
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
-        if args.guard and time.monotonic() - polled['backlog'] >= cloud.CLOUD_POLL_S:
+        if guard and time.monotonic() - polled['backlog'] >= cloud.CLOUD_POLL_S:
             # a guard with documented work left is woken for it (a park that expired, a change that appeared)
             polled['backlog'] = time.monotonic()
             try:
@@ -941,7 +943,7 @@ def wait_events(args):
                 events.extend(f'CLOSABLE {i} cierre-ok' for i in sorted(said))
             except Exception:
                 pass
-        line = None if args.guard else all_idle(after)
+        line = None if guard else all_idle(after)
         if line:
             events.append(line)
         events.extend(machine_events(rows))
@@ -950,7 +952,7 @@ def wait_events(args):
             if heads_now[name] != heads_before[name]:
                 events.append(f'REF {name} {(heads_before[name] or "-")[:8]}->{(heads_now[name] or "-")[:8]}')
         events.extend(answered_events(rows))
-        if args.guard:
+        if guard:
             events = [e for e in events if e.split(' ', 1)[0] in GUARD_EVENTS]
         if events:
             for event in events:
