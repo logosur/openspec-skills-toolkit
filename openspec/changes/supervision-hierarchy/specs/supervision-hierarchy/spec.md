@@ -739,3 +739,25 @@ root SHALL deliver it or give the mission to another carrier, and say which.
 #### Scenario: The questions session was archived after his answer
 - **WHEN** the session that showed him the question no longer exists
 - **THEN** the approval is still owed by the root
+
+### Requirement: H46 An order of the developer is never set aside in silence
+A mission or a change whose source is an order of the developer SHALL be parked only with his words, or with a hard limit
+already in the question queue. Any other pause SHALL be recorded with its reason and the hour at which it is taken up
+again, at most a day away, SHALL be named in the next message to him, and SHALL be a finding when that hour passes.
+Closing it with its finish not proved SHALL take his words or such a limit. His words SHALL be checked against a message
+he typed. An order with no progress on disk for `order_idle_min` SHALL be a finding, whatever state was written for it.
+
+#### Scenario: The supervisor puts it behind other work
+- **GIVEN** an open mission whose source is a message of his
+- **WHEN** the root runs `mission park` with only a reason of its own
+- **THEN** it is refused, and the text asks for his words or for an hour
+
+#### Scenario: Parked before this rule
+- **GIVEN** a parked mission of an order of his with no words, limit or hour in its record
+- **WHEN** the missions are listed
+- **THEN** it is shown as set aside, to be told to him
+
+#### Scenario: The written state says that it is going on
+- **GIVEN** an order recorded as open, whose branch has had no commit for longer than `order_idle_min`
+- **WHEN** the watcher of the root looks
+- **THEN** it gives `ORDER <id> idle` with the last commit and its hour
