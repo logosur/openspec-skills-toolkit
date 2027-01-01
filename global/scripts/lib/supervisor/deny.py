@@ -293,11 +293,13 @@ def deny_supervised(lock, minutes):
     lock = lock if isinstance(lock, dict) else {}
     who = lock.get('title') or lock.get('session_id') or 'la supervisora'
     project = lock.get('project') or 'este proyecto'
+    clause = ask_gate.dialog_clause()
+    window = f'. Ahora no consta: no ha escrito aquí hace poco{clause}' if clause else ''
     reason = (
         f'Esta sesión la supervisa «{who}» ({project}): la pregunta está admitida y se queda en la cola, pero aquí no se le '
         f'enseña. {REASON_TEST}En esta sesión solo va lo que pidió elegir, o su sí a algo que ordenó aquí, y solo si '
         f'consta que está aquí (ha escrito hace menos de {ask_gate.ask_gate_fresh_minutes():g} min o, en los últimos {minutes:g} min, '
-        f'ha pedido que se le pregunte). Lo demás se le pregunta todo a la vez al final, en la sesión '
+        f'ha pedido que se le pregunte){window}. Lo demás se le pregunta todo a la vez al final, en la sesión '
         f'de preguntas, cuando todo está integrado (y, donde las reglas lo autorizan, desplegado en pre-producción) y cada '
         f'sesión hija está archivada o aparcada con su decisión en ask-queue ({settings.DEPLOY_RULE}). Lo que tenga que decidir esta sesión lo decide con lo documentado '
         f'o con el panel de {PANEL_SKILL}, eligiendo {settings.DECISION_CRITERION}, y anótala con `{interruptions.RECORD}`. Si '

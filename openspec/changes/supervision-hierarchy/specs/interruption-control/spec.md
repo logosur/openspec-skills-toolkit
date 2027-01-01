@@ -342,7 +342,8 @@ watcher in the same round, to sign it or to decide it; after `sign_wait_min` (60
 at once when it blocks an order of his. When the root is dead, asleep or paused, any subagent other than who added it SHALL
 be able to sign, as in a project without a root. An unsigned item that blocks an order of his SHALL count as due once a
 round, or without a live root a notice to the session that added it, has told it, so that it never waits more than one; what
-lists it SHALL say that it has no second reader.
+lists it SHALL say that it has no second reader. Without a live root, one that blocks any work SHALL be told again every few hours until it
+is signed, and one whose session is gone SHALL be told to the next session of the project in which he writes.
 
 #### Scenario: Only read
 - **GIVEN** a subagent that printed an item and did not sign it
@@ -399,7 +400,9 @@ kind SHALL NOT be admitted, and the refusal SHALL name the four. The exact names
 - **THEN** it is refused: who can do that by himself decides it, records it and goes on
 
 ### Requirement: I21 His answer is never lost
-An answer is his only when a conversation has it as his: the result of a dialog, or a message he typed with that sentence.
+An answer is his only when a conversation has it as his: the result of a dialog, or a message he typed with that sentence. One that
+refuses counts at any length, and when it is one clause of the message. A recorded text agrees with his only when it gives his
+whole answer and nothing in the rest goes against it.
 Its hour is the hour he gave it. The newest of those SHALL be the answer of the item, whoever records it, whatever is stored,
 and also when the item was answered already while its dialog was open elsewhere. A text that is not found as his is «reported»: it
 answers an item that has no answer, never replaces one of his, and is listed as not proved; when it contradicts one of his, both

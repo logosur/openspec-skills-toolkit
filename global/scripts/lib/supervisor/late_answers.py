@@ -58,9 +58,11 @@ def chosen(item, text, since, sessions, folder):
 
 def typed(text, since, sessions):
     """A text is his when whole sentences of a message of his are that text: a piece of one may say the contrary («do not publish
-    it»), and one or two words say nothing of which question they answer."""
+    it»), and one or two words say nothing of which question they answer. One that refuses counts at any length, and when it is a
+    whole clause («no, the phone is missing»): to take it for an answer by mistake only holds something back."""
     wanted, found, deadline = interruptions.words(text), [], time.monotonic() + BUDGET_S
-    if len(wanted) < interruptions.MIN_WORDS:
+    refuses = interruptions.refuses(text)
+    if not refuses and len(wanted) < interruptions.MIN_WORDS:
         return None
     for path in _paths(sessions):
         horizon = human_turns.Horizon(since)
@@ -76,14 +78,15 @@ def typed(text, since, sessions):
                 continue
             at = util.parse_ts(rec.get('timestamp')) if isinstance(rec, dict) else None
             if at and at >= since and human_turns._typed(rec) and human_turns.proven_human_input(rec) \
-                    and _has_sentences(human_turns.human_text(rec), wanted):
+                    and _has_sentences(human_turns.human_text(rec), wanted, refuses):
                 found.append(at)
                 break
     return max(found, default=None)
 
 
-def _has_sentences(text, wanted):
-    parts = [words for words in map(interruptions.words, re.split(r'[.!?;\n]+', str(text or ''))) if words]
+def _has_sentences(text, wanted, refuses=False):
+    parts = interruptions.clauses(text) if refuses else \
+        [words for words in map(interruptions.words, re.split(r'[.!?;\n]+', str(text or ''))) if words]
     return any(sum(parts[start:end], []) == wanted for start in range(len(parts)) for end in range(start + 1, len(parts) + 1)
                if sum(map(len, parts[start:end])) == len(wanted))
 

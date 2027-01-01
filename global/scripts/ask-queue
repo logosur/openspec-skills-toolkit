@@ -1333,7 +1333,7 @@ def record_answer(item, text, by):
             if norm_text(text) not in [norm_text(one.get('answer')) for one in known]:
                 item['reported_apart'] = [*known, apart]
             told = (f'his last answer to {item["id"]}, of {local_iso(found[0])[:16]}, is «{found[1]}», and it stays. «{text}» is kept '
-                    'apart: it is older, or no conversation has it as his. Apply his')
+                    'apart: it is older, no conversation has it as his, or it is too short to tell what it answers. Apply his')
         elif ended and is_his(item) and norm_text(item.get('answer')) == norm_text(found[1]):
             return None
     changed = settled(item, **new, answered_by=by)
@@ -1343,8 +1343,8 @@ def record_answer(item, text, by):
 
 
 def agree(one, other):
-    """True when a recorded text has what he said whole. A part of it does not do: «publish it» is in «do not publish it»."""
-    return norm_text(one) == norm_text(other) or supervisor_part('interruptions').says(other, one)
+    """True when a recorded text (`other`) gives what he said (`one`) and nothing against it: see `interruptions.gives`."""
+    return norm_text(one) == norm_text(other) or supervisor_part('interruptions').gives(other, one)
 
 
 def finish(item_id, status, subproject=None, **changes):

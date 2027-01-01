@@ -397,20 +397,26 @@ def again_context(items, session, queue, lock_module):
 
 
 def sign_context(items, session, queue, lock_module):
-    """What the session that queued items nobody has signed is told, once: without a signature he never sees them. Nothing where
-    a live root signs them: it sees them in its round. What blocks an order of his has waited enough then (I19)."""
+    """What the session that queued items nobody has signed is told, once, and again after `seen_hours` while one blocks work:
+    without a signature he never sees them. Those of a session that is gone are told to whichever he writes in. Nothing where a live
+    root signs them: it sees them in its round. What blocks an order of his has waited enough then (I19)."""
     mine = identify(session, lock_module)[0] if items else set()
-    items, seen = [i for i in items if item_origin(i) & mine and not root_signs(i, queue)], f'{session}-sign'
-    ids = [i['id'] for i in items]
-    if not ids or already_told(queue, seen, ids, forever=True):
+    items = [i for i in items if (item_origin(i) & mine or origin_gone(i, queue)) and not root_signs(i, queue)]
+    ids, seen = [i['id'] for i in items], f'{session}-sign'
+    if not ids or already_told(queue, seen, ids, forever=not any(queue.blocks_work(i.get('blocks')) for i in items)):
         return ''
     remember(queue, seen, ids)
     for item in items:
         if item.get('order_proved'):
             queue.modify_item(item['id'], lambda one: not one.update(sign_told=queue.now_iso()))
-    return (f'Registraste en la cola {len(ids)} pregunta(s) que nadie ha firmado: {", ".join(ids)}. Sin firma no se le presentan. Lanza un '
+    return (f'Hay en la cola {len(ids)} pregunta(s), de esta sesión o de una que ya no está, que nadie ha firmado: {", ".join(ids)}. Sin firma no se le presentan. Lanza un '
             'subagente, que no sea quien las registró, para que lea cada una con `~/.claude/scripts/ask-queue sign <id>` y la firme o '
             'te diga cómo decidirla.')
+
+
+def origin_gone(item, queue):
+    """True when the session that queued an item can do nothing more with it."""
+    return any(queue.session_gone(one, item.get('project')) is True for one in item_origin(item))
 
 
 def root_signs(item, queue):
