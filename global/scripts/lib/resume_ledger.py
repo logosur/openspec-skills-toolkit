@@ -478,7 +478,7 @@ def approved_unspent(now=None, cfg=None, settle=True):
             if handoff.redirected(transfers, info.get('ids') or [target]) or cost.needs_fresh(
                     (entry.get('estimate') or {}).get('tokens'), cfg):
                 continue
-            quiet = asleep.holds(target, info.get('cwd'), info.get('ids') or ())
+            quiet = asleep.holds(target, info.get('cwd'), info.get('ids') or ()) or _refused(approvals, target, info)
             if quiet or _spent(entry, info, now) or (info.get('paused_at') or 0) > (entry.get('at') or 0):
                 continue
             gone = not info['stopped'] and not info['busy'] and info['last_activity'] is None

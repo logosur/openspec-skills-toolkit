@@ -89,7 +89,7 @@ class Harness(unittest.TestCase):
     # -- configuration ------------------------------------------------------
 
     def set_piece(self, values):
-        base = {'enabled': True, 'stale_after_min': 60, 'approval_valid_min': 60, 'reestimate_factor': 1.5,
+        base = {'enabled': True, 'decided_by': 'him', 'stale_after_min': 60, 'approval_valid_min': 60, 'reestimate_factor': 1.5,
                 'turn_sample': 10, 'calibration_samples': 20, 'extra_usage_from_pct': 95, 'notify': True,
                 'ask_from_tokens': 200000, 'ask_from_pct': 5, 'burst_tokens': 500000, 'burst_window_min': 15}
         base.update(values)

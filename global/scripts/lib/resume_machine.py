@@ -1,4 +1,5 @@
-"""Who decides an expensive wake: the machine (`decided_by: "machine"` of the `resume-approval` piece; `"him"`, the default, asks).
+"""Who decides an expensive wake: the machine, unless `decided_by` of the `resume-approval` piece is exactly `"him"`, who is then
+asked. Absent, empty or unknown is the machine: no damaged or old configuration turns a wake into a question.
 
 With it no wake is ever a question: not for its size, nor for an unknown cost, several in a row or a ledger that cannot be read.
 A wake goes, or it waits for something that arrives by itself:
@@ -20,7 +21,7 @@ BY_ITSELF = 'sale sola'             # in the reason of every wait that no answer
 
 
 def decides(cfg):
-    return cfg.get('decided_by') == 'machine'
+    return cfg.get('decided_by') != 'him'
 
 
 def reason(wait):

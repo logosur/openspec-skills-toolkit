@@ -996,7 +996,7 @@ def open_item_for(batch, targets):
 
 def resumes_by_machine():
     piece = _load_piece('resume-approval', {}) if _load_piece else None
-    return isinstance(piece, dict) and piece.get('enabled') is True and piece.get('decided_by') == 'machine'
+    return isinstance(piece, dict) and piece.get('enabled') is True and piece.get('decided_by') != 'him'
 
 
 def cmd_add(args):

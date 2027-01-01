@@ -2,7 +2,11 @@
 come out) in the `standing-orders` config piece, and the check of it. The list is the machine's own data: the toolkit ships none.
 
     {"signal_to": "<checkout whose supervision hears of it>",
-     "orders": [{"since": "2027-01-01", "requires": "...", "read": {...}, "expect": ...}]}
+     "orders": [{"since": "2027-01-01", "requires": "...", "read": {...}, "expect": ...}],
+     "retired": [{"read": {...}, "expect": ...,  "why": "<who lifted it and why>"}]}
+
+An order does not go away by being erased: the ones a check has seen are remembered in its state, and one that is no longer
+listed nor `retired` with its reason stays in force and counts as not met. A list that cannot be read counts as not met too.
 
 `read` is one of:
     {"config": PIECE, "key": K}         the value in force of an installed config piece, with the program's own default under it
@@ -10,6 +14,8 @@ come out) in the `standing-orders` config piece, and the check of it. The list i
     {"check": "helpers_on", "of": ROLE} the supervisions that use that helper without an order of his for it (expect [])
     {"check": "resume_questions"}       how many questions about a stopped session were opened today, or are open (expect 0)
     {"check": "asleep", "of": ENTRY}    whether a checkout, or `checkout#subproject`, sleeps by his order (expect true)
+    {"check": "held_resumable"}         sessions he refused and supervisors of paused projects that some waker has down to be
+                                        woken (expect [])
 
 What cannot be read counts as not met, and says so. An order on a helper (`reports_sessions`, `closer_sessions`) also rules over
 `auto`: the size of the machine never answers for him (`helper_policy.decide`).
@@ -19,7 +25,7 @@ import json
 import os
 import time
 
-from toolkit_config import load
+from toolkit_config import config_dir, load
 
 PIECE = 'standing-orders'
 EVERY_S = 86400
@@ -27,10 +33,49 @@ AGAIN_S = 6 * 3600
 MISSING = '(no se puede leer)'
 
 
+def _file(piece):
+    """What the file of a config piece holds, as it is. FileNotFoundError or ValueError say why not."""
+    with open(os.path.join(str(config_dir()), f'{piece}.json'), encoding='utf-8') as fh:
+        return json.load(fh)
+
+
+def _list():
+    """(the list's file, None), or ({}, what is wrong with it)."""
+    try:
+        data = _file(PIECE)
+    except FileNotFoundError:
+        return {}, 'no está'
+    except (OSError, ValueError):
+        return {}, 'no se puede leer'
+    if not isinstance(data, dict) or not isinstance(data.get('orders'), list):
+        return {}, 'no tiene lista de órdenes'
+    return data, None
+
+
+def _whole(order):
+    return isinstance(order, dict) and isinstance(order.get('read'), dict) and 'expect' in order
+
+
+def _key(order):
+    return json.dumps([order['read'], order['expect']], sort_keys=True)
+
+
+def _listed(data):
+    return [o for o in data.get('orders') or [] if _whole(o)]
+
+
+def _vanished(data):
+    """The orders a check saw that are neither listed nor retired with their reason."""
+    retired = data.get('retired') if isinstance(data.get('retired'), list) else []
+    known = {_key(o) for o in _listed(data)} | {_key(o) for o in retired if _whole(o) and str(o.get('why') or '').strip()}
+    seen = _recorded().get('seen')
+    return [o for o in (seen if isinstance(seen, list) else []) if _whole(o) and _key(o) not in known]
+
+
 def orders():
-    found = load(PIECE, {}).get('orders')
-    return [o for o in found if isinstance(o, dict) and isinstance(o.get('read'), dict) and 'expect' in o] \
-        if isinstance(found, list) else []
+    """The orders in force: the listed ones, and the ones erased without being retired."""
+    data = _list()[0]
+    return _listed(data) + _vanished(data)
 
 
 def ordered(piece, key):
@@ -47,6 +92,10 @@ def _config(read):
         under = resume_cost.DEFAULTS
     else:
         under = {}
+    try:
+        _file(read['config'])      # a damaged file reads as its defaults or its last good copy: that is not in force
+    except FileNotFoundError:
+        pass
     return load(read['config'], under)[read['key']]
 
 
@@ -87,6 +136,33 @@ def _asleep(read):
     return bool(resume_cost.supervisor_module('asleep').lock({'checkout': os.path.expanduser(directory), 'subproject': scope or None}))
 
 
+def _held_resumable():
+    """Sessions he refused, and supervisors of paused projects, that some waker has down to be woken."""
+    import resume_cost
+    import resume_ledger
+    import helper_policy
+    now, home = time.time(), helper_policy.home()
+    providers = resume_cost.supervisor_module('providers')
+    stopped = resume_cost.supervisor_module('stopped')
+    approvals = resume_ledger._read_json('approvals.json', [])
+    held = {target for target in {one.get('target') for one in approvals if isinstance(one, dict)} - {None}
+            if resume_ledger._refused(approvals, target, stopped.stopped_info(target, now=now))}
+    for name in _locks():
+        with open(os.path.join(home, 'locks', f'{name}.json'), encoding='utf-8') as fh:
+            owner = json.load(fh)
+        if providers.pause_of(owner.get('checkout')):
+            held.add(owner.get('session_id'))
+    down = {row['target'] for row in resume_ledger.approved_unspent(settle=False)} | set(resume_ledger.pending())
+    try:
+        with open(os.path.join(home, 'revive.json'), encoding='utf-8') as fh:
+            plan = json.load(fh)
+    except FileNotFoundError:
+        plan = {}
+    down |= {e.get('session') for e in plan.values() if isinstance(e, dict) and e.get('kind') not in ('skill', 'report')
+             and now - (e.get('planned_at') or 0) < 1800 and not e.get('sent_at')}
+    return sorted(held & down - {None})
+
+
 def _since(order):
     for form in ('%Y-%m-%dT%H:%M', '%Y-%m-%d'):
         try:
@@ -104,19 +180,35 @@ def value(order, now=None):
         if 'json' in read:
             return _json(read)
         return {'helpers_on': lambda: _helpers_on(read), 'asleep': lambda: _asleep(read),
+                'held_resumable': _held_resumable,
                 'resume_questions': lambda: _resume_questions(read, _since(order), now or time.time())}[read['check']]()
     except Exception as err:   # noqa: BLE001   not known is not met
         return f'{MISSING} {type(err).__name__}'
 
 
+def _row(order, found, met, expect=None):
+    return {'since': order.get('since'), 'requires': order.get('requires') or str(order.get('read')),
+            'expect': order['expect'] if expect is None else expect, 'found': found, 'met': met}
+
+
+def _list_rows(data, wrong):
+    """What is wrong with the list itself. A machine that never had one has nothing wrong with none."""
+    own = {'since': '-', 'requires': 'la lista de órdenes permanentes'}
+    if wrong:
+        return [] if wrong == 'no está' and not _recorded().get('seen') else [_row(own, wrong, False, 'legible')]
+    odd = len(data['orders']) - len(_listed(data))
+    return [_row(own, f'{odd} sin «read» o sin «expect»', False, 'legible entera')] if odd else []
+
+
 def check(now=None):
-    """[{since, requires, expect, found, met}] of every order."""
-    out = []
-    for order in orders():
+    """[{since, requires, expect, found, met}] of every order, and of what is wrong with their list."""
+    data, wrong = _list()
+    out = _list_rows(data, wrong)
+    for order in _listed(data):
         found = value(order, now)
-        met = found == order['expect'] and type(found) is type(order['expect'])
-        out.append({'since': order.get('since'), 'requires': order.get('requires') or str(order['read']),
-                    'expect': order['expect'], 'found': found, 'met': met})
+        out.append(_row(order, found, found == order['expect'] and type(found) is type(order['expect'])))
+    out += [_row(order, 'ya no está: retirarla es anotarla en «retired» con su motivo', False, 'en la lista')
+            for order in _vanished(data)]
     return out
 
 
@@ -131,11 +223,13 @@ def _state_path():
 
 
 def record(rows, now=None):
-    """What the last check found, for `events`."""
+    """What the last check found, for `events`, and the orders and who hears of them, for when the list is gone."""
+    seen, told = orders(), _told()
     os.makedirs(os.path.dirname(_state_path()), exist_ok=True)
     tmp = f'{_state_path()}.{os.getpid()}.tmp'
     with open(tmp, 'w', encoding='utf-8') as fh:
-        json.dump({'at': now or time.time(), 'unmet': [line(r) for r in rows if not r['met']]}, fh, ensure_ascii=False)
+        json.dump({'at': now or time.time(), 'unmet': [line(r) for r in rows if not r['met']], 'seen': seen,
+                   'signal_to': told}, fh, ensure_ascii=False)
     os.replace(tmp, _state_path())
 
 
@@ -151,15 +245,22 @@ def _recorded():
 def daily(now=None):
     """The lines of the watchdog: the check, once a day and on every pass while one is unmet (that is how it is seen to be met)."""
     now, last = now or time.time(), _recorded()
-    if not orders() or not last.get('unmet') and now - (last.get('at') or 0) < EVERY_S:
+    data, wrong = _list()
+    broken = _list_rows(data, wrong) or _vanished(data)
+    if not orders() and not broken or not broken and not last.get('unmet') and now - (last.get('at') or 0) < EVERY_S:
         return []
     rows = check(now)
     record(rows, now)
     return [line(r) for r in rows if not r['met']]
 
 
+def _told():
+    """The checkout of the root that hears of it, as the list says or, with none to read, as it said before."""
+    return str(_list()[0].get('signal_to') or _recorded().get('signal_to') or '')
+
+
 def signal_to():
-    return os.path.realpath(os.path.expanduser(str(load(PIECE, {}).get('signal_to') or '/')))
+    return os.path.realpath(os.path.expanduser(_told() or '/'))
 
 
 def events(project, announce, now=None):

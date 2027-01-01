@@ -59,7 +59,7 @@ MEMORY_CACHE_S = RC_POLL_S           # a verdict is reused this long (one watche
 MEMORY_TIMEOUT_S = 15                 # outside a hook, `heavy-job memory` slower than this is no verdict (UNKNOWN)
 HOOK_APPROVAL_TIMEOUT_S = 1.5         # the same hook asks the resume approval: no answer in time is a wait, never a grant
 HOOK_MEMORY_TIMEOUT_S = 1             # in the end-of-turn hook (cut at 4 s): no fresh cache and slower than this, UNKNOWN
-DEFERRED_KINDS = {'memory': 'aplazada por memoria', 'approval': 'aplazada: espera la aprobación de la reanudación',
+DEFERRED_KINDS = {'memory': 'aplazada por memoria', 'approval': 'aplazada: espera uso o turno para reanudarse',
                   'cap': 'aplazada: cupo de despertares de esta pasada',
                   'priority': 'aplazada: antes va la sesión de preguntas de otra supervisión',
                   'settle': 'aplazada: una pasada de espera a que las demás supervisiones apunten sus sesiones de preguntas'}
@@ -708,7 +708,7 @@ def stop_block(owner, local):
         if not rows:
             return ''
         lines = '\n'.join(f'- {ROLE_WORDS.get(r["role"], r["role"])}, id {r["session_id"]}'
-                          + (' (sin proceso: antes hay que despertarla; ya pasó la admisión de memoria y la aprobación de la reanudación)' if r['needs_wake']
+                          + (' (sin proceso: antes hay que despertarla; ya pasó las admisiones de memoria y de reanudación)' if r['needs_wake']
                              else '') for r in rows)
         return (f'Vigilar a las sesiones de tu proyecto es responsabilidad tuya, y estas sesiones de la supervisión de '
                 f'{owner.get("project")} siguen sin Remote Control (más de {settings.RC_OFF_GRACE_MIN:g} minutos, o lo '

@@ -13,9 +13,9 @@ probes:
     env: {SUPERVISOR_LOCK_HOME: "{dir}/supervisor"}
     exit: [1]
     contains: ORDERUNMET
-  - name: a corrupt config does not crash
+  - name: a list that cannot be read does not crash and does not pass for none
     args: [check, --json]
     corrupt_config: true
     env: {SUPERVISOR_LOCK_HOME: "{dir}/supervisor"}
-    exit: [0]
+    exit: [1]
     stdout: json

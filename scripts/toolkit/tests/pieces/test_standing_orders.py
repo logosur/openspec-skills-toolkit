@@ -110,6 +110,48 @@ class StandingOrders(unittest.TestCase):
         self.assertEqual([], standing_orders.daily(now + 3600), 'when all are met, once a day')
         self.assertEqual(1, len(standing_orders.daily(now + 90000)))
 
+    def test_a_broken_or_emptied_list_does_not_pass_for_none(self):
+        script = os.path.join(ROOT, 'global', 'scripts', 'standing-orders')
+        path = os.path.join(self.config, 'standing-orders.json')
+
+        def run():
+            return subprocess.run([sys.executable, script, 'check'], capture_output=True, text=True)
+
+        self.orders()
+        self.assertEqual(0, run().returncode, 'a machine that never had a list')
+        self.write(os.path.join(self.config, 'supervision.json'), {'reports_sessions': 'off'})
+        self.orders(REPORTS_OFF, signal_to=self.tmp)
+        self.assertEqual(0, run().returncode)
+        for broken in ('{', '[]', '{"orders": []}', None):
+            with self.subTest(broken=broken):
+                if broken is None:
+                    os.remove(path)
+                else:
+                    pathlib.Path(path).write_text(broken)
+                done = run()
+                self.assertEqual(1, done.returncode, done.stdout)
+                self.assertIn('ORDERUNMET', done.stdout)
+                self.assertTrue(standing_orders.daily(), 'the root hears of it at the next pass')
+                self.assertEqual(os.path.realpath(self.tmp), standing_orders.signal_to())
+                self.assertFalse(helper_policy.decide('k', 'reports').on, 'and the order still rules')
+        self.orders(signal_to=self.tmp, retired=[dict(REPORTS_OFF, why='he lifted it')])
+        self.assertEqual((0, 'no standing orders listed\n'), (run().returncode, run().stdout))
+
+    def test_a_damaged_config_is_not_read_as_the_default_in_force(self):
+        order = {'since': '2027-01-01', 'read': {'config': 'heavy-job', 'key': 'default_slots'}, 'expect': 'auto'}
+        pathlib.Path(self.config, 'heavy-job.json').write_text('{')
+        self.assertFalse(self.met(order))
+
+    def test_nothing_refused_or_paused_is_down_to_be_woken(self):
+        order = {'since': '2027-01-01', 'read': {'check': 'held_resumable'}, 'expect': []}
+        self.assertTrue(self.met(order))
+        self.write(os.path.join(self.state, 'approvals.json'), [{'target': 'local_no', 'decision': 'deny', 'at': time.time()}])
+        self.assertTrue(self.met(order), 'refused and left alone')
+        self.write(os.path.join(self.tmp, 'home', 'revive.json'),
+                   {'p': {'session': 'local_no', 'kind': 'project', 'planned_at': time.time()}})
+        self.orders(order)
+        self.assertEqual(['local_no'], standing_orders.check()[0]['found'])
+
     def test_the_command(self):
         script = os.path.join(ROOT, 'global', 'scripts', 'standing-orders')
         self.orders(REPORTS_OFF)

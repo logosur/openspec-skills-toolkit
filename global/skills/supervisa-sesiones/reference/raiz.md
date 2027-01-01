@@ -157,7 +157,7 @@ Una que abrió él no se para: lo que le pidió allí es su cometido, y tú le e
 
 Otros proyectos, lo que él mandó dormir, los proyectos en pausa (`vigilancia.md`) y una sesión en la que él haya escrito en
 los últimos `presence_min` minutos. Lo que queda fuera por orden suya se dice en una línea y no cuenta como pendiente.
-Despertar una sesión cara necesita su aprobación, pero el trabajo no la espera: lo relevas desde el disco.
+Una sesión cara la despierta `resume-approval`, nunca él; lo que espera se releva desde el disco.
 
 ## Fin de ciclo y guardia
 

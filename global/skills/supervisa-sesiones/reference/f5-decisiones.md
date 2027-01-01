@@ -187,6 +187,6 @@ Lo que él mandó dormir o rechazó, y lo que nadie necesita, no se despierta.
 - **El trabajo no la espera**: lo relevas desde el disco (`raiz.md`). Nadie le pregunta por ella ni dice que espera su respuesta.
 - **No la despiertas por otro camino**: ni `start_session`, ni un `revive` forzado. Lo decidido, en `resume-approval log`.
 - **Miras con `$L revive --look`**, que no cambia nada. `$L revive` a secas gasta un intento: es de la tarea que envía.
-- Solo con `decided_by: "him"` (el valor del toolkit) las caras van en un lote a la sesión de preguntas: `resume-approval
+- Solo con `decided_by: "him"`, escrito así, las caras van en un lote a la sesión de preguntas: `resume-approval
   show <lote> --dialog`, y su respuesta con `resume-approval answer`. Nunca se aprueba una que él no eligió. Una que siga sin
   turno te llega como `NOMISSION approval`.

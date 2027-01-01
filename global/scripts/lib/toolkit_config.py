@@ -43,13 +43,47 @@ def _config_folder() -> str:
     return folder if folder.startswith('/') else str(config_dir())
 
 
+# Pieces whose damaged file must not read as «off» (they hold back what he ordered to leave asleep or not to be asked):
+# piece -> the switch a whole file of it always carries.
+GUARDED = {'resume-approval': 'enabled'}
+
+
+def _guarded(path, switch, data):
+    """What a guarded piece reads (`data`: what its file holds, None with no file, False unreadable). A whole file is kept
+    beside it as its last good copy; a damaged, incomplete or lost one reads as that copy, and with no copy as the piece
+    switched on with its defaults. A piece that never had a file stays off. Never raises."""
+    try:
+        with open(path + '.last-good', encoding='utf-8') as fh:
+            kept = json.load(fh)
+    except (OSError, ValueError):
+        kept = None
+    if isinstance(data, dict) and isinstance(data.get(switch), bool):
+        if data != kept:
+            try:
+                tmp = f'{path}.last-good.{os.getpid()}.tmp'
+                with open(tmp, 'w', encoding='utf-8') as fh:
+                    json.dump(data, fh)
+                os.replace(tmp, path + '.last-good')
+            except OSError:
+                pass
+        return data
+    if isinstance(kept, dict):
+        return kept
+    return {} if data is None else {**(data if isinstance(data, dict) else {}), switch: True}
+
+
 def load(piece: str, defaults: dict | None = None) -> dict:
     values = dict(defaults or {})
+    path = os.path.join(_config_folder(), f'{piece}.json')
     try:
-        with open(os.path.join(_config_folder(), f'{piece}.json'), encoding='utf-8') as fh:
+        with open(path, encoding='utf-8') as fh:
             data = json.load(fh)
+    except FileNotFoundError:
+        data = None
     except (OSError, ValueError):
-        return values
+        data = False
+    if piece in GUARDED:
+        data = _guarded(path, GUARDED[piece], data)
     if isinstance(data, dict):
         values.update(data)
     return values

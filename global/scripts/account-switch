@@ -2050,7 +2050,7 @@ def supervisors_pass():
 
 def resumes_by_machine():
     """True where nobody asks him about a wake (`decided_by` of the resume-approval piece): a held one goes by itself."""
-    return _toolkit_config("resume-approval", {"decided_by": "him"})["decided_by"] == "machine"
+    return _toolkit_config("resume-approval", {"decided_by": "machine"})["decided_by"] != "him"
 
 
 def pass_off_words():

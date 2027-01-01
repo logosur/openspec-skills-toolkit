@@ -80,11 +80,8 @@ def account_has_usage():
 _PAUSE = []  # the project-pause module, loaded once
 
 
-def pause_of(path):
-    """The pause marker of the project `path` belongs to, from the optional project-pause script, or None (also when
-    the script is absent). A paused project keeps every session still until the developer resumes it. Never raises."""
-    if not path:
-        return None
+def pause_module():
+    """The optional project-pause script as a module, or None when it is absent or does not load."""
     try:
         if not _PAUSE:
             bin_path = os.path.expanduser(os.environ.get('PROJECT_PAUSE_BIN', '~/.claude/scripts/project-pause'))
@@ -93,7 +90,18 @@ def pause_of(path):
             module = importlib.util.module_from_spec(spec)
             loader.exec_module(module)
             _PAUSE.append(module)
-        return _PAUSE[0].paused_marker(path)
+        return _PAUSE[0]
+    except Exception:
+        return None
+
+
+def pause_of(path):
+    """The pause marker of the project `path` belongs to, from the optional project-pause script, or None (also when
+    the script is absent). A paused project keeps every session still until the developer resumes it. Never raises."""
+    if not path:
+        return None
+    try:
+        return pause_module().paused_marker(path)
     except Exception:
         return None
 

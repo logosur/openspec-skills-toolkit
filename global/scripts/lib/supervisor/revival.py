@@ -1133,6 +1133,54 @@ def plan_approved(data, now, targets, lines):
             del data[key]   # spent, settled or expired: nothing is owed
 
 
+def plan_project_resumes(data, now, targets, lines):
+    """The resumes he ordered (`project-pause resume`) that no sender got through: held for use or for its turn, or never
+    sent. One target each; the approval below holds it until it may go, so it goes out by itself."""
+    pause = providers.pause_module()
+    try:
+        owed = pause.resume_owed(now) if pause else []
+    except Exception as exc:
+        util.hook_log('revive.log', f'project resumes not read: {type(exc).__name__}')
+        return
+    wanted, planned = set(), {t['session_id'] for t in targets}
+    for row in owed:
+        sid = row['session']
+        key = f'project-resume:{sid}'
+        wanted.add(key)
+        if sid in planned or _ran_after(sid, row['resumed_at'], now) or providers.fallback_of():
+            continue
+        entry = data.get(key) or {}
+        if entry.get('incident') != row['resumed_at']:
+            entry = {'session': sid, 'kind': 'project-resume', 'incident': row['resumed_at'], 'attempts': 0}
+        if entry['attempts'] >= REVIVE_MAX_ATTEMPTS:
+            lines.append(f'GIVEUP-RESUME {sid} {key} attempts={entry["attempts"]}')
+        elif now - entry.get('planned_at', 0) < REVIVE_RETRY_S:
+            lines.append(f'WAIT-RESUME {sid} {key} last_attempt_min={int((now - entry["planned_at"]) / 60)}')
+        else:
+            entry['attempts'] += 1
+            entry['planned_at'] = now
+            entry.pop('delivery', None)
+            if not util.looking():
+                pause.resume_held(sid)     # the sender gate lets it through after its window too
+            targets.append({'session_id': sid, 'project': row['name'], 'key': key, 'reason': 'project-resume',
+                            'attempt': entry['attempts'], 'message': f'{REVIVE_MARKER} {row["text"]}'})
+        data[key] = entry
+    for key in [k for k in data if (data[k] or {}).get('kind') == 'project-resume' and k not in wanted]:
+        del data[key]   # delivered, paused again or gone: nothing is owed
+
+
+def _ran_after(sid, stamp, now):
+    """The session is at work, or something reached it after `stamp`: its resume is not owed."""
+    try:
+        import resume_cost  # scripts/lib: settings puts it on the path
+        stopped = resume_cost.supervisor_module('stopped')
+        import switch_pass
+        info = stopped.stopped_info(sid, now=now)
+        return not info['stopped'] or info['busy'] or switch_pass.delivered(info, {'at': stamp})
+    except Exception:
+        return False
+
+
 def approved_first(targets, before):
     """`targets` with the supervisors he approved in front, whatever reason names them: his yes is given, and after the
     task that claimed an account switch has finished this task is the only one that can deliver it. Those nobody has tried
@@ -1175,6 +1223,10 @@ def _revive(args):
                 revive_save(data)
                 if entry.get('kind') == 'resume-question' and entry['delivery'] in ('delivered', 'queued'):
                     questions_told(entry)
+                if entry.get('kind') == 'project-resume' and entry['delivery'] in ('delivered', 'queued'):
+                    pause = providers.pause_module()
+                    if pause:
+                        pause.mark_delivered(args.sent)
                 util.hook_log('revive.log', f'SENT {key} {args.sent} delivery={entry["delivery"]} '
                                        f'attempt={entry.get("attempts")}')
                 print(f'recorded {key} delivery={entry["delivery"]}')
@@ -1382,6 +1434,7 @@ def _revive(args):
             plan_skill(data, now, skill_supervisors(None if skill_after is None else skill_after * 60, now),
                        dead_keys | stalled_keys | paused_keys | set(recycled) | set(pending) | {t['key'] for t in targets}, lines, targets)
             plan_report(data, now, live, set(api_handled), lines, targets)
+            plan_project_resumes(data, now, targets, lines)
             # whatever reason named it, what he ordered to leave asleep is put back and asks nothing
             targets = drop_asleep(targets, data, before, lines)
             targets = drop_ended(targets, data, before, lines, {c['sid']: c['cwd'] for c in api_cands})
@@ -1477,6 +1530,9 @@ def _revive(args):
         if t.get('reason') == 'resume-question':
             print(f'QUESTION {t["session_id"]} batches={",".join(t["batches"])} attempt={t["attempt"]}/'
                   f'{REVIVE_MAX_ATTEMPTS}')
+            continue
+        if t.get('reason') == 'project-resume':
+            print(f'PROJECT-RESUME {t["session_id"]} {t["key"]} attempt={t["attempt"]}/{REVIVE_MAX_ATTEMPTS}')
             continue
         if t.get('reason') == 'approved':
             print(f'APPROVED {t["session_id"]} {t["key"]} batch={t.get("batch")} attempt={t["attempt"]}/'
