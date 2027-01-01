@@ -96,7 +96,8 @@ expensive resume, the admission by memory and the text of a paused project stay 
 - **GIVEN** the same session, and a log that cannot be read or that shows no process closed at the switch
 - **THEN** nothing proves that it was stopped before: the audit says that something differs, and when nobody supervises its project the
   owner is told once, by its name
-- **AND** a log that was read once counts for the whole life of the switch, also after it rotates
+- **AND** what a log said once counts for the whole life of the switch, also after it rotates: the sessions that it named stay named,
+  and one whose record arrives afterwards is a cut of the switch
 
 #### Scenario: The owner, or the pause of its project, had stopped it
 - **GIVEN** a turn that ends in «interrupted by user», or whose last entry is older than the pause of its project
@@ -323,6 +324,7 @@ the total cost. While it holds the place no other session SHALL be told and no w
 SHALL pass on when its session has no process, or after an hour without a dialog on screen. Several projects stopped at once
 SHALL give one desktop notice.
 
+A questions session listed for a batch that ends before it was told anything SHALL be listed again for the next one its project owes.
 The session that asks SHALL never wait for the answer it has to ask for: the questions session of an open batch is not held by
 the cost of its own wake, in a wave or at the send, also when it is in that batch itself. After a switch each one that owes a
 question SHALL be woken right after the supervisors, with a text that says which batches to present, and SHALL be told once.
@@ -460,3 +462,49 @@ approval, so a forged record is not defended against. It can only ever wake a se
 #### Scenario: The record of the switch is not a record
 - **WHEN** `event.json` is `null`, `[]`, `"x"`, half a file or gone
 - **THEN** the good copy is used, he is told once, and no reader fails
+
+#### Scenario: One entry of the record is not a session
+- **GIVEN** a record with an entry that is not an object or lacks one of its two ids, first, in the middle or last in any of its lists of sessions
+- **WHEN** `mine`, `status`, `audit`, the rescue or the message gate read it
+- **THEN** it counts as no entry: it lets nothing pass and holds nobody back, and the others are woken as without it
+- **AND** `status` says how many were left out, also after the record is written again without them
+
+#### Scenario: No entry of the record is a session
+- **WHEN** the record lists sessions and none of them is an object with its two ids
+- **THEN** the record is damaged: the good copy is used and, without one, the gate denies and `status` says that it is damaged
+
+### Requirement: Only the machine writes its own switch
+One function SHALL say where the state of the switch is, for whoever reads or writes it. A process SHALL write nothing in the folder
+of the machine, by whatever name it reaches it, when the home that it uses or any place where it finds its data (locks,
+conversations, the app's sessions, log and settings, the login, the approvals) is not the machine's, or when it runs inside a
+test. A variable that says where such data is SHALL be in the list of those places. `account-switch status` SHALL still read the
+record there, say that it is a rehearsal, and check nothing. It SHALL say so once on its error output, with the reason and how to name a folder of its own, and it
+SHALL NOT mark a damaged record either, because the notice to the owner goes with that mark. A process that names its own folder
+SHALL write there. What the gates read SHALL NOT depend on any of this, so nothing passes them that did not pass before.
+When the library that reads the switch is missing, damaged or of another version, each control SHALL answer as strictly as it does
+with no switch on record, and the gate that holds stopped tasks SHALL go on holding them.
+
+Accepted limit: a process that a test starts and detaches is not seen as part of it. The gate that holds stopped tasks keeps the
+usual place for when the library is missing, because without it it would hold less.
+
+#### Scenario: A rehearsal with its own locks
+- **GIVEN** a switch on record and a process with `SUPERVISOR_LOCK_HOME` in another folder and no `ACCOUNT_SWITCH_STATE`
+- **WHEN** it runs the watchdog with `--notify`
+- **THEN** no file of the machine's switch changes, the owner is told nothing, and the process says why
+
+#### Scenario: The status of a rehearsal
+- **WHEN** `account-switch status` runs with other locks and no `ACCOUNT_SWITCH_STATE`
+- **THEN** it ends with 0, shows the switch on record and says that it is a rehearsal, and it neither writes nor asks the account
+
+#### Scenario: Another home that is a link to the real one
+- **WHEN** a process with another `HOME` whose `.claude` is a link to the machine's would write
+- **THEN** it writes nothing and says that its home is not the one of this user
+
+#### Scenario: A test with the real home
+- **WHEN** a test run, or a process it started, would write with no variable set
+- **THEN** it writes nothing and says that it runs inside a test
+
+#### Scenario: The library of another version
+- **GIVEN** a library that lacks a function the gate of messages asks for
+- **WHEN** a session writes to another project, with the marker of the switch or without it
+- **THEN** the message is denied, as it is without the library

@@ -232,8 +232,11 @@ ARM_DELAY = 15   # seconds after a switch before writing the old account's file:
 # after a switch the missing ones are offered with Connect buttons.
 BUILTIN_CONNECTORS = ("https://api.anthropic.com/", "https://sandbox.claudemcpcontent.com/")
 WATCHDOG = 4 * 60   # after this, an event nobody took is reported to the developer
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+import switch_event  # noqa: E402  what its hooks share with it: where the event lives, when it is over, what settles a row
+
 PROJECTS = os.environ.get("ACCOUNT_SWITCH_PROJECTS") or os.path.join(HOME, ".claude", "projects")
-STATE_DIR = os.environ.get("ACCOUNT_SWITCH_STATE") or os.path.join(HOME, ".claude", "state", "account-switch")
+STATE_DIR = os.path.dirname(switch_event.path())
 STATE = os.path.join(STATE_DIR, "state.json")
 EVENT = os.path.join(STATE_DIR, "event.json")
 LOCK = os.path.join(STATE_DIR, ".lock")
@@ -280,10 +283,8 @@ RESCUE_MAX_WAIT = 100          # `brief --rescue` waits at most this for the res
 RESCUE_DEADLINE = 35 * 60      # only after this (two runs of the revive task, with the app's jitter) is he told
 TORN_DOWN = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\S* .*?\bSession (local_[0-9A-Za-z_-]+) torn down with "
                        r"(\d+) live task")
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
 import notice_client  # noqa: E402  the desktop notices
 import safe_state  # noqa: E402  a damaged record of the switch is not "no switch"
-import switch_event  # noqa: E402  the rules its hooks share with it: when the event is over, since when a row is settled
 import switch_pass
 import unread_use  # noqa: E402  when an account answers nobody, as the approval reads it at the send
 
@@ -298,19 +299,25 @@ def hhmm(ts):
     return time.strftime("%H:%M", time.localtime(ts))
 
 
+def ours(path, tell):
+    """`tell` for a process that may write beside `path`; None for one that may not: the first who sees a damage marks it, and
+    the notice to him goes with the mark."""
+    return None if switch_event.refusal(os.path.dirname(path)) else tell
+
+
 def load(path, default):
     if path == EVENT:      # a damaged one is not "no switch": its last good copy is read
-        event = switch_event.read(path, on_damage=lambda kept: notify(
+        event = switch_event.read(path, on_damage=ours(path, lambda kept: notify(
             "Claude: el registro del cambio de cuenta estaba dañado",
             "Se sigue con la última copia buena." if kept else "No hay copia buena: revisa qué sesiones siguen paradas.",
             "account:damaged", state="event", until=now() + EVENT_TTL,
-            needs="" if kept else "hand:the record of the switch and its copy are damaged, so nobody knows which sessions wait"))
+            needs="" if kept else "hand:the record of the switch and its copy are damaged, so nobody knows which sessions wait")))
         return default if event is None else event
     if path == STATE:      # without it nobody could tell that the account changed
-        return safe_state.read(path, default, kind=valid_state, on_damage=lambda kept: notify(
+        return safe_state.read(path, default, kind=valid_state, on_damage=ours(path, lambda kept: notify(
             "Claude: el registro de la cuenta en uso estaba dañado",
             "Se sigue con la última copia buena." if kept else "No hay copia buena: la cuenta anterior se toma del último cambio.",
-            "account:damaged", state="account"))
+            "account:damaged", state="account")))
     try:
         with open(path) as fh:
             return json.load(fh)
@@ -361,6 +368,7 @@ def event_damage():
 
 
 def save(path, data):
+    switch_event.may_write(os.path.dirname(path))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w") as fh:
@@ -372,6 +380,7 @@ def save(path, data):
 
 class locked:
     def __enter__(self):
+        switch_event.may_write(STATE_DIR)
         os.makedirs(STATE_DIR, exist_ok=True)
         self.fh = open(LOCK, "w")
         fcntl.flock(self.fh, fcntl.LOCK_EX)
@@ -394,6 +403,7 @@ def telling(wait):
     """One look at a time tells him what a switch left undone, from reading the event to keeping what he was told: of two at
     once, one repeats or takes away what the other said. Without `wait`, False at once when another look is on, unless it has
     been on for so long (TELLING_MAX) that it must be frozen: it cannot keep everybody quiet."""
+    switch_event.may_write(STATE_DIR)
     os.makedirs(STATE_DIR, exist_ok=True)
     with open(os.path.join(STATE_DIR, ".telling"), "a") as fh:
         try:
@@ -725,6 +735,18 @@ def app_closed(event):
     return min(gone, event["at"]), closed
 
 
+def remember_closed(event, gone, closed):
+    """(gone, closed) of `app_closed` with what earlier looks at the log found, kept in event["log_read"]: the log rotates while the
+    switch lives, and the record of a session may arrive when its line is gone. A new value, never a change inside the one there."""
+    kept = event.get("log_read")      # True in a switch of an older version: it was read, and whom it named is not known
+    if isinstance(kept, dict) and isinstance(kept.get("closed"), dict):
+        gone = min(gone, kept.get("gone") or gone)
+        closed = {sid: sorted({*closed.get(sid, ()), *kept["closed"].get(sid, ())}) for sid in {*closed, *kept["closed"]}}
+    if closed:
+        event["log_read"] = {"gone": gone, "closed": closed}
+    return gone, closed
+
+
 def cut_by_switch(rec, tail, gone, closed, when):
     """Whether the switch stopped this session inside its turn, which its last entries (`tail`) show unfinished: True when its turn
     was going on at that moment (`gone`), by its last entry or because the app closed its process then (`closed`); False when
@@ -951,13 +973,11 @@ def stopped_sessions(folder, own_session=None, only=None, event=None):
     """The rows of the sessions the switch (`event`) stopped, from the app's records in `folder` (`only`: of these sessions). What was
     written after it does not count, but for the last lines of the process it stopped (`DYING`): the switch cut what was open then.
     A row that nothing proves to have been running at the switch is marked `unproven` (`cut_by_switch`): "stopped" when the app's log
-    shows what it closed then and this is not there, "unread" when the log shows nothing of that, so nobody knows. Once it was read
-    the switch remembers it (`log_read`): the log rotates while the switch lives."""
+    shows what it closed then and this is not there, "unread" when the log shows nothing of that, so nobody knows. What the log said
+    once stays said (`remember_closed`)."""
     out = []
     when = event["at"] if event else now()
-    gone, closed = app_closed(event) if event else (when, {})
-    if closed:
-        event["log_read"] = True
+    gone, closed = remember_closed(event, *app_closed(event)) if event else (when, {})
     roles = lock_roles()
     mailboxes = mailbox_ids()
     scopes = lock_scopes()
@@ -1708,6 +1728,7 @@ def _save_shared_cache(path, cache):
     """Atomic and never fatal: a cache that cannot be written only means the next caller asks the endpoint."""
     tmp = f"{path}.{os.getpid()}.tmp"
     try:
+        switch_event.may_write(STATE_DIR)
         os.makedirs(STATE_DIR, exist_ok=True)
         with open(tmp, "w") as fh:
             json.dump(cache, fh)
@@ -1967,6 +1988,14 @@ def wake_delivered(batches):
         pass
 
 
+def owes_another(row, batches, at):
+    """True for a row that is settled only because the batch it was listed for asks nothing any more, when its session, that was
+    told nothing yet, owes other ones: that question was born later and nobody else brings it."""
+    return bool(row["kind"] == "questions" and row.get("batches")) and not set(row["batches"]) & set(batches) \
+        and delivered_at(row["cliSessionId"], at) is None and not ran_turn_since(row["cliSessionId"], at) \
+        and not leave_alone(row["sessionId"], row.get("cwd"))
+
+
 def owed_questions(event):
     """The questions sessions that have to ask him about the expensive resumes, as rows of the event: each is listed with the
     batches it owes (`batches`), whatever stopped it, so that the waves bring it back right after the supervisors and its
@@ -1983,7 +2012,7 @@ def owed_questions(event):
             wake_delivered([b for b in batches if b in row["batches"]])
             continue
         if not batches or (row and (row["kind"] == "watcher" or row.get("paused") or row.get("batches") == batches
-                                    or settled(row, event["at"]))):
+                                    or settled(row, event["at"]) and not owes_another(row, batches, event["at"]))):
             continue
         if not row:
             rec = record_elsewhere(sid)
@@ -4193,7 +4222,10 @@ def remote_print(args, status, rows=(), counts=None, why="", next_at=None):
 
 
 def cmd_status(args):
-    state, event = load(STATE, {}), refreshed_event()
+    rehearsal = switch_event.refusal(STATE_DIR)      # a process that may not write here still reads, asks nobody and says so
+    state, event = load(STATE, {}), load(EVENT, None) if rehearsal else refreshed_event()
+    if rehearsal:
+        print(f"Ensayo, no el estado de esta máquina: se lee su registro y no se anota ni se comprueba nada ({rehearsal}).")
     print(f"App: cuenta {state.get('account')} · organización {state.get('org')}")
     if damage_words():
         print(damage_words())
@@ -4204,6 +4236,8 @@ def cmd_status(args):
           f" a {'/'.join(event['to'])}")
     for line in filter(None, (pass_off_words(), asleep_words())):
         print(line)
+    if event.get("left_out"):
+        print(f"Entradas del registro que no dicen de qué sesión son, y que se dejan fuera: {event['left_out']}")
     print(f"Reclamado por: {event.get('claimed_by') or 'nadie'} · terminado: {'sí' if event.get('done') else 'no'}")
     print(audit_summary(event.get("audit") if (event.get("audit") or {}).get("event") == event.get("id") else None))
     if not event.get("done") and not event_expired(event):
@@ -4218,7 +4252,7 @@ def cmd_status(args):
                   + ("" if revive_armed(event) else "; pero esa tarea no está activa en esta cuenta: "
                      "habrá que avisarle a él"))
     if (event.get("not_before") or 0) > now():
-        outcome = recheck_limit(event["id"], force=True)
+        outcome = "unknown" if rehearsal else recheck_limit(event["id"], force=True)
         event = load(EVENT, None) or event
         if outcome == "lifted":
             print("Cuenta nueva: el límite anotado ya no rige; el uso real de la cuenta tiene margen (comprobado ahora)")
@@ -4712,6 +4746,10 @@ def supervisors_notice():
     """For the watchdog, at every tick: the lines of the supervisors a switch left stopped too long. He is told once, by
     name, through the same record as `audit --notify`, so the two never repeat each other. The Remote Control still missing
     when its time is over goes the same way, for a switch nobody audited. With an audit on, the next tick looks."""
+    try:
+        switch_event.may_write(STATE_DIR)
+    except switch_event.NotOurs:      # it said why: supervisors that are not the machine's say nothing about its switch
+        return []
     catch_up()
     with telling(wait=False) as alone:
         return tell_stopped() if alone else []
@@ -5279,4 +5317,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except switch_event.NotOurs:      # it said why
+        sys.exit(1)

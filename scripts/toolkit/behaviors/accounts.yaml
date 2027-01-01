@@ -676,6 +676,9 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_a_log_that_cannot_be_read_proves_nothing
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::RunningAtTheSwitch::test_a_log_that_was_read_and_rotates_still_counts
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_proof.py::LateOnes::test_a_long_command_without_the_log_and_without_a_supervisor_is_heard_of
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_log_state.py::LogState::test_the_log_named_it_and_was_lost_before_its_record_arrived
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_log_state.py::LogState::test_what_the_log_named_does_not_depend_on_when_it_is_lost
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_log_state.py::LogState::test_an_event_of_the_version_before
 - id: AS-TWO-NOTICES
   statement: A notice without an answer is followed by one more and never a third, and one that the app refused is not a notice; then the session is named as not recovered, and the switch is not closed before that.
   since: '2027-01-01'
@@ -688,6 +691,12 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_a_long_thought_after_the_notice_is_no_silence
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_a_later_cut_by_the_limit_counts_anew
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::Cases::test_6_a_notice_that_never_lands_is_sent_twice_at_most
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_proof.py::LateOnes::test_he_is_told_of_a_late_supervisor_whose_first_send_is_refused
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_proof.py::LateOnes::test_he_is_told_of_his_late_yes_whose_first_send_is_refused
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_by_effect.py::ByEffect::test_told_early_then_her_lock_is_gone
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_by_effect.py::ByEffect::test_told_early_then_a_pause
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_by_effect.py::ByEffect::test_told_early_then_asleep_by_order
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_by_effect.py::ByEffect::test_told_early_and_alive_somebody_hears_of_the_notices
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_recent.py::TwoNoticesAtMost::test_one_the_app_refused_is_no_notice_and_is_tried_until_the_hour_is_over
   - scripts/toolkit/tests/pieces/test_account_switch_refutation_work_sessions.py::WorkSessions::test_two_sends_that_the_app_refused_are_not_two_notices
 - id: AS-NO-DOUBT-FOR-EVER
@@ -762,6 +771,7 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_long_questions_session.py::LongQuestionsTests::test_what_is_missing_is_named_and_he_is_told_once
   - scripts/toolkit/tests/pieces/test_long_questions_session.py::LongQuestionsTests::test_he_is_asked_where_he_types_without_waiting_for_it
   - scripts/toolkit/tests/pieces/test_long_questions_session.py::StatusTests::test_status_and_audit_say_that_the_question_has_not_reached_him
+  - scripts/toolkit/tests/pieces/test_account_switch_owed_questions.py::OwedQuestionsTests::test_one_whose_batch_ended_before_its_place_presents_the_next_one
 - id: AS-DAMAGED-RECORDS
   statement: A damaged record of the relays, of his decisions or of the account before a switch is damage, and neither stops the wakes nor reads as none.
   since: '2027-01-01'
@@ -769,3 +779,41 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::DamagedTests::test_a_damaged_record_of_the_relays_neither_stops_the_wakes_nor_passes_for_none
   - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::DamagedTests::test_his_decisions_with_both_copies_damaged_are_unknown_not_none
   - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::DamagedTests::test_a_switch_is_recorded_although_the_account_before_it_cannot_be_read
+- id: AS-ONLY-THE-MACHINE-WRITES
+  statement: A process with other locks, home or stores than the machine's, or inside a test, writes nothing in the machine's switch and says why; the gates read the same record as before.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_the_machine_writes_its_own_state
+  - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_any_store_of_another_place
+  - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_every_variable_that_says_where_data_is_has_been_thought_of
+  - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_another_home_that_names_the_folder_of_the_machine
+  - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_another_home_that_links_to_the_folder_of_the_machine
+  - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_every_way_to_write
+  - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_a_damage_is_left_for_who_may_mark_it
+  - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OnlyTheMachineWrites::test_status_reads_and_says_that_it_is_a_rehearsal
+  - scripts/toolkit/tests/pieces/test_switch_state_folder.py::ATestRun::test_the_real_home_and_no_variable
+  - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OneFolder::test_everybody_reads_the_same_record_as_before
+  - scripts/toolkit/tests/pieces/test_switch_state_folder.py::OneFolder::test_no_other_file_works_it_out
+- id: AS-LIBRARY-FAILS-CLOSED
+  statement: With the library that reads the switch missing, damaged or of another version, the three controls that use it are as strict as without a switch, and the hold of a stopped task stays.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_cross_project_gate_refutation_library.py::Library::test_missing
+  - scripts/toolkit/tests/pieces/test_cross_project_gate_refutation_library.py::Library::test_of_before_it_said_where_the_record_is
+  - scripts/toolkit/tests/pieces/test_cross_project_gate_refutation_library.py::Library::test_damaged
+  - scripts/toolkit/tests/pieces/test_cross_project_gate_refutation_library.py::Library::test_the_notice_of_a_switch_with_each_part_missing
+  - scripts/toolkit/tests/pieces/test_cross_project_gate_refutation_library.py::Library::test_the_hold_of_a_stopped_task
+  - scripts/toolkit/tests/pieces/test_project_pause_switch_notice.py::SwitchNoticeBrake::test_with_a_library_that_cannot_judge_the_switch_no_notice_passes
+- id: AS-BAD-ENTRY
+  statement: An entry of the record of the switch that is not a session or does not say which one counts as none, for every command and for the message gate, and is counted; a record with no readable entry is damaged.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_mine_names_the_good_ones_wherever_the_bad_one_is
+  - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_every_command_says_the_same_as_without_them
+  - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_how_many_were_left_out_is_still_known_when_it_is_written_again
+  - scripts/toolkit/tests/pieces/test_account_switch_refutation_hers.py::BadEntries::test_an_object_without_its_ids
+  - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_with_only_bad_rows_the_record_is_damaged
+  - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_with_only_bad_rows_the_good_copy_brings_them_back
+  - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Program::test_a_record_that_is_not_an_object
+  - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Gate::test_a_listed_one_passes_wherever_the_bad_row_is_and_one_not_listed_does_not
+  - scripts/toolkit/tests/pieces/test_account_switch_bad_rows.py::Gate::test_it_denies_with_only_bad_rows_or_a_record_that_is_not_an_object
