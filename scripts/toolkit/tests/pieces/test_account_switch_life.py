@@ -109,6 +109,54 @@ class ClosedTests(World):
         self.assertFalse(self.mod.reopen_closed())
 
 
+class StopTests(World):
+    """No new wave from 60 % of the 5-hour window: for whoever asks, and until the last session of the switch is back."""
+
+    def test_the_revive_task_keeps_the_stop_until_the_waves_are_over(self):
+        self.start(supervisors=4)
+        self.wake(self.claim())
+        for minutes in (5, 45, 200):
+            self.clock(NOW + minutes * MIN)
+            for pct, cap in ((70, 0), (60, 0), (10, 2 if minutes < 30 else None)):
+                with self.subTest(minutes=minutes, pct=pct):
+                    self.pct = pct
+                    self.assertEqual(cap, self.mod.revive_admission_cap()[0])
+        self.clock(NOW + 210 * MIN)
+        self.wake(self.claim('last'))
+        self.mod.cmd_done(argparse.Namespace(session='last', force=False))
+        self.clock(NOW + 220 * MIN)
+        self.pct = 70
+        self.assertEqual((None, None), self.mod.revive_admission_cap(), 'the waves are over')
+
+    def test_it_waits_too_while_the_use_cannot_be_read(self):
+        self.pct = None
+        self.start(supervisors=4)
+        self.claim()
+        self.clock(NOW + 5 * MIN)
+        self.assertEqual(0, self.mod.revive_admission_cap()[0])
+
+    def test_a_cheap_supervisor_waits_for_its_wave_whoever_asks(self):
+        self.start(supervisors=3)
+        for n in range(3):
+            self.seed_stopped(f'sup{n}', 3000, model='claude-opus-5-5', cwd=self.project(f'p-sup{n}'))
+        self.assertEqual(['local_sup0', 'local_sup1'], self.claim())
+        self.assertEqual('switch', self.gate('local_sup2', None)['rule'])
+        self.assertEqual('switch', self.gate('local_sup0', None)['rule'], 'another sender has no place in the wave')
+        self.assertIn(self.gate('local_sup0')['verdict'], ledger.GRANTED)
+        self.assertEqual({}, ledger.pending())
+
+    def test_the_use_is_looked_at_again_when_a_cheap_work_session_is_sent(self):
+        self.start(workers=2)
+        for n in range(2):
+            self.seed_stopped(f'work{n}', 3000, model='claude-opus-5-5', cwd=self.project(f'p-work{n}'))
+        self.assertEqual(2, len(self.claim()))
+        self.assertIn(self.gate('local_work0')['verdict'], ledger.GRANTED)
+        self.pct = 85
+        self.assertEqual('switch', self.gate('local_work1')['rule'])
+        self.assertIn(self.gate('local_work1', None)['verdict'], ledger.GRANTED, 'only the sends of the switch are its waves')
+        self.assertEqual({}, ledger.pending())
+
+
 if __name__ == '__main__':
     import unittest
     unittest.main()

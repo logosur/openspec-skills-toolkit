@@ -11,7 +11,9 @@ usage still asks, and so does every session that is not a supervisor.
 - 'grant': the caller named this switch and, when it spends, the session holds a place of a wave and the 5-hour window still
   has room;
 - 'spent': it used its passes and the limit cut it every time: he is asked, and told by name;
-- 'wave': it will get the pass from the switch, in its wave; of a closed switch, once `account-switch` opens it again for it. Whoever asked waits, and no question is opened for it.
+- 'wave': it will get the pass from the switch, in its wave; of a closed switch, once `account-switch` opens it again for it.
+  Whoever asked waits, and no question is opened for it.
+`holds` says the same of a wake so cheap that the approval asks nothing: the waves are for every size.
 
 A lock that cannot be read gives None: it then waits for his approval as always. The event is read from its good copy when it is
 damaged. Whoever can write these files as this user can also write his approvals, so a forged event is out of scope.
@@ -156,6 +158,22 @@ def verdict(target, info, switch, peek, approvals, windows, extra, cfg, now):
     placed = ids & set(admission.get('admitted') or [])
     goes = not closed and switch == event['id'] and (peek or placed and not full(windows, event))
     return ('grant' if goes else 'wave'), event['id']
+
+
+def holds(target, info, switch, peek, approvals, windows, extra, cfg, now):
+    """The id of the switch in whose waves this session still has to wait though its wake is cheap, or None. What the waves and
+    their stop protect is the window of the account, so the size of one conversation changes nothing: a supervisor with the pass
+    goes when its wave does, whoever asks; any other session in waves is looked at again when it is sent, with the use of then."""
+    answer, event_id = verdict(target, info, switch, peek, approvals, windows, extra, cfg, now)
+    if answer == 'wave':
+        return event_id
+    if answer is not None or not switch or peek:
+        return None
+    event = live_event(now)
+    admission = event.get('admission') if isinstance(event.get('admission'), dict) else {}
+    used = _number(((windows or {}).get('five_hour') or {}).get('utilization'))
+    return event['id'] if event and not event.get('done') and switch == event['id'] and admission.get('low_cap') \
+        and used is not None and full(windows, event) else None
 
 
 def delivered(info, entry):

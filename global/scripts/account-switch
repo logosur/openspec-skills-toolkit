@@ -2184,8 +2184,10 @@ def follow_limit(event):
 
 
 def revive_admission_cap(now_ts=None):
-    """For `supervisor-lock revive`: when an account switch happened in the last 30 min, return (cap, note) where
-    `cap` is None (no extra cap) or an int >= 0 (max supervisors to wake in this pass). Never raises."""
+    """For `supervisor-lock revive`: (cap, note) while an account switch is recent (30 min) or its waves are not over, where
+    `cap` is None (no extra cap) or an int >= 0 (max supervisors to wake in this pass). The stop of the waves is its stop as
+    long as a session of the switch waits, on every plan where they go in waves: waking others past it would use up the very
+    window the waves wait for. Never raises."""
     if not RESUME_ADMISSION["enabled"]:
         return None, None
     event = load(EVENT, None)
@@ -2193,10 +2195,16 @@ def revive_admission_cap(now_ts=None):
         return None, None
     t = now() if now_ts is None else now_ts
     age = t - float(event["at"])
-    if age < 0 or age > REVIVE_SWITCH_WINDOW_S:
+    recent = age <= REVIVE_SWITCH_WINDOW_S
+    if age < 0 or not recent and (event_expired(event) or not switch_event.waiting(event)):
         return None, None
     quota = destination_quota(event)
     low_cap, org_type, five_hour_pct = quota[:3]
+    low_cap = low_cap or supervisors_pass()
+    look = None if five_hour_pct is not None or quota.spent else unread_look(event, quota)
+    adm = event.get("admission") or {}
+    if five_hour_pct is None and not quota.no_five_hour and look is None and 0 <= t - (adm.get("checked_at") or event["at"]) < unread_use.LENGTH["five_hour"]:
+        five_hour_pct = adm.get("five_hour_pct")       # what the last wave read in this window
     if quota.spent:
         return 0, (f"HOLD account switch {int(age // 60)} min ago on {org_type} plan with its "
                    f"{quota.spent['what']} window spent: no supervisors woken")
@@ -2206,6 +2214,10 @@ def revive_admission_cap(now_ts=None):
     if five_hour_pct is not None and five_hour_pct >= stop_pct:
         return 0, (f"HOLD account switch {int(age // 60)} min ago on {org_type or 'unknown'} plan at "
                    f"{int(round(five_hour_pct))}% 5h usage (>= {int(stop_pct)}%): no supervisors woken")
+    if look and look["mode"] not in unread_use.GO:
+        return 0, f"HOLD account switch {int(age // 60)} min ago, its usage cannot be read yet: no supervisors woken"
+    if not recent or not quota.low_cap:
+        return None, None
     cap = int(RESUME_ADMISSION["first_wave_max"])
     return cap, (f"CAP account switch {int(age // 60)} min ago on {org_type or 'unknown'} plan: "
                  f"at most {cap} supervisor(s) woken per pass")
