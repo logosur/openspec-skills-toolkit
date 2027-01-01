@@ -214,7 +214,7 @@ class Work:
         with open(path, 'w') as fh:
             fh.write(f'{head}) {" ".join(fields)}\n')
 
-    def end(self, notify=False, code=0):
+    def end(self, notify=False, code=0, said='ok'):
         self.alive = False
         for pid in (self.leaf, self.inner, self.shell):
             self.world.remove(pid)
@@ -223,7 +223,7 @@ class Work:
             self.world.holder = None
         self.world.holds = [h for h in self.world.holds if h['pid'] != self.inner]
         if self.thread != self.session:
-            self.world.answer(self.thread, self.call, f'Exit code {code}' if code else 'ok', error=bool(code))
+            self.world.answer(self.thread, self.call, f'Exit code {code}' if code else said, error=bool(code))
         elif notify:
             self.world.notify(self.session, self.call, self.name, code)
 

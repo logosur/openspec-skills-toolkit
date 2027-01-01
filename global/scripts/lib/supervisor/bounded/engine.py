@@ -44,7 +44,7 @@ def minutes(seconds):
 # ---------------------------------------------------------------- the state files
 
 def base_path(session):
-    return os.path.join(util.home(), 'reviews', re.sub(r'[^\w-]', '_', str(session)))
+    return os.path.join(util.home(), 'reviews', re.sub(r'[^\w.-]', '_', str(session)))
 
 
 def moved_back(data, seconds):
@@ -169,8 +169,9 @@ def command_outcome(rec, machine, main, cli, now):
     return 'ended', code, end
 
 
-def judged(rec, found, view_clock, code):
-    """What a command that ended by itself was: a `result`, a `cut` or `neither` (R1c, R1d)."""
+def judged(rec, found, view_clock, code, thread):
+    """What a command that ended by itself was: a `result`, a `cut` or `neither` (R1c, R1d). `thread` is the table of news of
+    what launched it. The result of a command in a turn is read again with its thread: here it is only looked at."""
     text, seen = rec.pop('text', ''), rec.get('seen') or {}
     if rec.get('tested'):
         return 'result'
@@ -179,7 +180,8 @@ def judged(rec, found, view_clock, code):
     found['error'] = error
     if code:
         return 'cut' if same else 'result'
-    told, owed = progress.news(found, text, rec['command']), view_clock.get('due')
+    table = {'lines': list(thread.get('lines') or [])} if rec.get('turn') else thread
+    told, owed = progress.news(table, text, rec['command']), view_clock.get('due')
     if owed:
         return 'result' if (seen.get('advanced') or 0) > owed or told else 'cut'
     return 'result' if told or seen.get('advanced') or programs.only_way_out(rec['command']) else 'neither'
@@ -205,10 +207,13 @@ def end(session, cwd, state, rec, table, machine, ended, main, now):
     # it was still executing its test when last seen: that stretch reaches to its end
     if spans and how != 'environment' and spans[-1][1] >= rec.get('looked', now) and 0 < at - spans[-1][1] <= SAMPLE_GAP_S:
         rec['tested'] += at - spans[-1][1]
-    if how == 'ended':
-        how = judged(rec, found, clock_now, code)
     inner = rec['type'] == 'command' and rec.get('parent') and rec.get('turn') \
         and any(h['id'] not in ended for p, h in state['helpers'].items() if p == rec['parent'])
+    if how == 'ended':
+        parent = next((r for r in state['tasks'].values() if r.get('path') and r['path'] == rec.get('parent')), None)
+        how = judged(rec, found, clock_now, code, parent.setdefault('seen', {}) if parent else state.setdefault('main', {}))
+        if inner and how == 'cut' and not code:
+            how = 'neither'                     # its helper goes on: so does what it waits for
     found['at'] = now
     share.ended(session, rec, found, how, code, at, now)
     if how in ('result', 'owner'):
@@ -218,7 +223,9 @@ def end(session, cwd, state, rec, table, machine, ended, main, now):
         state['results'] = dict(list(state['results'].items())[-RESULTS_KEPT:])
         return True
     goals.cut(found, rec, at, how)
-    goals.leave(found, rec, programs.program_of(rec['command']), programs.clock_wait(rec['command']))
+    found.pop('last', None)
+    if how == 'neither':
+        goals.leave(found, rec, programs.program_of(rec['command']), programs.clock_wait(rec['command']))
     opens = clock_now.get('due') or how in ('failed', 'unhealed', 'left', 'lost') or how == 'environment' and not rec.get('service') \
         or goals.too_many(found, clock_now)
     if opens and how != 'neither' and not inner:
@@ -245,7 +252,6 @@ def new_record(session, state, task, table, machine, now):
             return dict(before, id=task['id'])
         if task['parent'] and machine.cli_pids.get(session):
             rec['turn'] = worklist.in_turn(task['parent'], task['command'], task['start'] - 60)
-        goals.take_over(table, rec['goal'], rec, programs.program_of(task['command']), programs.clock_wait(task['command']))
     cli = machine.cli_pids.get(session)
     if cli is not None:
         rec['cli'] = machine.snap.procs[cli]['start']
@@ -360,6 +366,17 @@ def look(session, cwd, state, table, now, machine):
     speaks = share.speaks()
     tasks, ended, main = worklist.tasks_of(session, cwd, now, machine, state)
     state['cwd'], live = cwd, {}
+    # a helper that closed while what it launched goes on did not end (R7c)
+    busy = {t['parent'] for t in tasks if t['type'] == 'command' and t['parent']}
+    for path, mine in state['helpers'].items():
+        if path in busy and ended.get(mine['id'], ('',))[0] == 'result':
+            ended[mine['id']] = 'left', ended[mine['id']][1]
+    here = {t['id'] for t in tasks} | {(t['command'], t['commands'][0][0]) for t in tasks if t['type'] == 'command'}
+    for name, rec in list(state['tasks'].items()):      # first what ended: what begins now may go on with it
+        if name in here or rec['type'] == 'command' and (rec['command'], rec.get('pid')) in here:
+            continue
+        if not end(session, cwd, state, rec, table, machine, ended, main, now):
+            live[name] = rec
     for task in tasks:
         rec = state['tasks'].get(task['id'])
         if rec is None or rec.get('gone') or rec['type'] == 'agent' and rec['start'] < task['start'] - 1:
@@ -367,12 +384,8 @@ def look(session, cwd, state, table, now, machine):
         rec.update(output=task['output'], command=task['command'], parent=task.get('parent', ''), path=task.get('path', ''),
                    pid=task['commands'][0][0] if task['commands'] else 0)
         live[task['id']] = task['rec'] = rec
-    names = {(r['command'], r.get('pid')) for r in live.values() if r['type'] == 'command'}
-    for name, rec in list(state['tasks'].items()):
-        if name in live or rec['type'] == 'command' and (rec['command'], rec.get('pid')) in names:
-            continue
-        if not end(session, cwd, state, rec, table, machine, ended, main, now):
-            live[name] = rec
+        if rec['type'] == 'command' and not rec['loose']:
+            goals.take_over(table, rec['goal'], rec, programs.program_of(task['command']), programs.clock_wait(task['command']))
     newly_ended(session, cwd, state, table, machine, ended, main, now)
     state['tasks'] = live
     if main:
@@ -423,8 +436,8 @@ def settle(task, mine, view, speaks, now):
         passed = (mine.get('acc') or {}).get('until')
         if owes is not None and (not speaks or passed and passed <= now):
             since.append(owes)
-    if task.get('nothing'):
-        since.append(task['rec']['start'] + limit_s()) if now - task['rec']['start'] >= limit_s() else None
+    if task.get('nothing') and not speaks and now - task['rec']['start'] >= limit_s():
+        since.append(task['rec']['start'] + limit_s())      # what it waits for is over or never was: that is certain
     if since:
         mine.setdefault('due', min(since))
     else:
@@ -626,7 +639,7 @@ def overdue_items(row, tasks, table, machine, now):
                 acc['told'] = mine['told']
             said = account.facts(acc, view, now, not speaks)
         quiet = (mine.get('acc') or {}).get('decided', {}).get('how') == 'justified'
-        rule = (speaks or task.get('nothing')) and overdue.due(mine, dict(view, past=view['past'] or task.get('nothing')), now)
+        rule = (speaks or task.get('nothing')) and overdue.due(mine, view, now)
         if not said and (not rule or quiet and not speaks):
             continue
         words = facts(task, found, machine)
@@ -905,7 +918,7 @@ def listing(session, cwd, now, machine, as_json):
             word = 'DUE' if task['view']['due'] else 'TEST' if task['view']['mode'] == 'test' else 'OK'
             print(f'{word} {measure(task, now)}')
         for found in cases:
-            print(f'CUT {case_line(found)}')
+            print(f'CASO {case_line(found)}')
         print(f'review: {len(tasks)} tarea(s) en segundo plano' + (f' y {len(cases)} caso(s) sin cerrar' if cases else ''))
     return 0
 

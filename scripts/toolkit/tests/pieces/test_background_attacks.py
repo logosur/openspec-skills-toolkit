@@ -81,7 +81,8 @@ class HiddenWorkTest(AttackBase):
             answers(w)
             w.run(31, lambda m: writes(w, helper, m))
             return both(w, f'orden {hung.shell}:'), heard(w, 'supervisor', 'ayudante writer')
-        self.assertEqual(self.replay(scenario), (([15, 20], [30]), []))
+        # at 30 the review of its helper wakes the session, and one wake-up names everything that is owed
+        self.assertEqual(self.replay(scenario), (([15, 20, 30], [30]), []))
 
     def test_r0_6_moved_to_the_background(self):
         def scenario(w):
@@ -256,10 +257,8 @@ class LostEndTest(AttackBase):
     def test_r7_13_it_left_something_running(self):
         def scenario(w):
             helper = w.helper('leaver', 'montar el entorno')
-            left = w.command('left', 'python3 crawl.py')
-            w.call(helper, 'Bash', {'command': 'python3 crawl.py', 'run_in_background': True},
-                   'Command running in background with ID: left')
-            left.run()
+            left = w.command('left', 'python3 crawl.py', thread=helper).run()
+            w.answer(helper, left.call, 'Command running in background with ID: left')
             w.run(31, lambda m: w.say(helper, 'Entorno montado.') if m == 2 else None)
             return w.listing(), heard(w, 'supervisor', 'orden left')
         listing, told = self.replay(scenario)
@@ -293,9 +292,8 @@ class NotProgressTest(AttackBase):
             def script(minute):
                 if minute % 5 == 0:
                     if alive:
-                        alive.pop().end()
-                    word = WORDS[minute]
-                    alive.append(w.command(f'w{minute}', f'sleep 300; echo {word}', ['sleep', '300'], thread=helper,
+                        alive.pop().end(said=WORDS[minute - 5])
+                    alive.append(w.command(f'w{minute}', f'sleep 300; echo {WORDS[minute]}', ['sleep', '300'], thread=helper,
                                            visible=False).run())
             answers(w)
             w.run(31, script)
@@ -447,7 +445,7 @@ class HealthyTest(AttackBase):
             return verdicts(w), heard(w, 'supervisor')
         return self.replay(scenario)
 
-    HOUR = ([(15, True), (30, True), (45, True), (60, True)], [])
+    HOUR = ([(15, True), (30, True), (45, True), (60, True)], [60])      # at 30 it said that it ended at 60 (R16d)
 
     def test_r4_10_orders_that_work(self):
         self.assertEqual(self.helper_that(
@@ -519,7 +517,7 @@ class HealthyTest(AttackBase):
             ledger = json.load(open(path))
             for run in ledger['runs'].values():
                 begun = w.now - 86400 * 2
-                run.update(dispatched=begun, finished=begun + 2400, result='pass', common=True)
+                run.update(dispatched=begun, finished=begun + 2400, result={'exit': 0, 'duration_s': 2400})
             w.case.write(path, json.dumps(ledger))
             w.cloud('sent')
             w.command('waiter', f'~/.claude/scripts/cloud-tests wait {RUN_ID} --timeout 7200').run()

@@ -147,14 +147,14 @@ def leave(found, rec, program, clock):
 def take_over(table, goal, rec, program, clock):
     """The minutes of what ended well and gave nothing go to the next command of that thread which begins soon and is the
     same work, runs the same program, or also waits by the clock. Each minute goes once."""
-    soon = rec['start'] - settings.TASK_REVIEW_MIN * 60
     for name, found in list(table.items()):
         last, soft = found.get('last') or {}, [c for c in found.get('cuts', []) if c.get('soft')]
         if not soft or last.get('session') != rec['session'] or last.get('parent', '') != rec.get('parent', ''):
             continue
-        near = max(c['end'] for c in soft) >= soon
+        since = rec['start'] - max(c['end'] for c in soft)
+        near = -SAME_MOMENT_S <= since <= settings.TASK_REVIEW_MIN * 60
         if name == goal:
-            if not near:
+            if since > settings.TASK_REVIEW_MIN * 60:
                 found.update(cuts=[c for c in found['cuts'] if not c.get('soft')], clock={}, shadow={})
         elif near and (last['program'] and last['program'] == program or last['clock'] and clock):
             heir = entry(table, goal)
