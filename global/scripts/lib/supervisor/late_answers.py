@@ -12,6 +12,7 @@ question tool counts as a dialog: one that carries his answers, whose call is in
 he dismissed, one that ended by itself and one of a subagent are no answer. What cannot be read, and an answered dialog that names
 the item without saying which of its questions is the one, is unknown: it is told, never guessed.
 """
+import hashlib
 import json
 import os
 import time
@@ -125,7 +126,7 @@ def _held(path, since, folder, budget=None):
         kept = None
     elif kept.get('sig') == sig:
         return kept
-    if kept and kept.get('ino') == info.st_ino and 0 < kept.get('end', 0) <= info.st_size and kept['sig'][1] < info.st_size:
+    if kept and 0 < kept.get('end', 0) and kept['sig'][1] < info.st_size and kept.get('tail') == _tail(path, kept['end']):
         new = _scan(path, kept['since'], budget, kept['end'])
         found = {**new, 'since': kept['since'], 'skipped': kept['skipped'] + new['skipped'],
                  'unmarked': kept['unmarked'] or new['unmarked']}
@@ -133,7 +134,7 @@ def _held(path, since, folder, budget=None):
             found[key] = list({one['id']: one for one in kept[key] + new[key]}.values())
     else:
         found = {'since': since, **_scan(path, since, budget)}
-    found.update(sig=sig, ino=info.st_ino)
+    found.update(sig=sig, tail=_tail(path, found['end']))
     _read.pop(path, None)
     _read[path] = found
     for old in list(_read)[:-KEEP]:
@@ -146,6 +147,13 @@ def _held(path, since, folder, budget=None):
     except OSError:
         pass            # the next command reads it again
     return found
+
+
+def _tail(path, end):
+    """What the file holds just before `end`: a file that was written anew does not hold the same there."""
+    with open(path, 'rb') as fh:
+        fh.seek(max(0, end - 4096))
+        return hashlib.sha1(fh.read(min(4096, end))).hexdigest()
 
 
 def _complete(path):
