@@ -1,8 +1,10 @@
 """The processes that a command left on its own and that outlive `service_max_min` (R0d, R16a): none stays for hours without
 an hour and a reason from somebody. It is asked once for each process and each hour given, and what was said is kept by
 process in the file of its session (`left`)."""
+import time
+
 from .. import settings, util
-from . import account, exits, limits, overdue, total
+from . import account, exits, first, limits, overdue, total
 from .limits import cap
 
 ASK = ('Un proceso suelto con más de {most} h solo sigue con una hora y un motivo: regístralo con `--verdict correcto … --until HH:MM '
@@ -20,7 +22,7 @@ def began(mine, start):
 
 def last(start):
     """The latest hour that agents can give, one after the other (R16f)."""
-    return start + limits.total('service')
+    return first.since(start, time.time()) + limits.total('service')
 
 
 def over(mine, start, now):

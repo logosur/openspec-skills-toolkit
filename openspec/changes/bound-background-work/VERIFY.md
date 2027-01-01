@@ -34,7 +34,7 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R3 | R3.2, R3.6 | passed |
 | R3b | R3.1, R3.3 | passed |
 | R3c | R3.4, R3.5 | passed |
-| R4 | R4.2, R4.4, R4.5, R4.7, R4.13, R4.14 | passed |
+| R4 | R4.2, R4.4, R4.5, R4.7, R4.13, R4.14, R4.17 | passed |
 | R4b | R4.1, R4.8 | passed |
 | R4c | R4.9, R4.10 | passed |
 | R4d | R4.3, R4.6, R4.11, R4.15, R4.16, R4.12 | passed |
@@ -65,6 +65,7 @@ the records. `test_background_attacks`, `test_background_replays` and `test_back
 | R16d | R16.15 to R16.19, R16.21, R16.22 | passed |
 | R16e | R16.26 to R16.36: `OwnerTest`, `NobodyIsToldTest`, `HealthyWorkTest`, `RefutedSigningTest` | passed, in the simulated machine |
 | R16f | R16.37 to R16.43: `test_background_total`, and the cases of another agent against it, `test_background_refuted_total` and `test_background_refuted_joined` | passed, in the simulated machine; the table is below |
+| R16g | R16.45 to R16.47: `test_background_total.FirstRoundTest`; R16.44: `OwnerTest` | passed, in the simulated machine; and three rounds on a copy of the state of a real one |
 | fairness | the scenarios of its delta, `test_supervisor_fairness` | passed |
 
 Combinations, generated: kind of task × state × answers so far × below or above each limit × who it belongs to, with the rules of the

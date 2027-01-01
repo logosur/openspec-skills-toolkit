@@ -106,6 +106,76 @@ class ForeverTest(TotalBase):
                                  (total, 1, [total, total + 15, total + 30], [total + 60]))
 
 
+class FirstRoundTest(TotalBase):
+    """No work is judged by a total that did not exist when it began: what was already running counts from the first round of
+    these limits on the machine (R16g). Each look here is that of a new process."""
+
+    def told_of(self, w, kind, before, until, each=None):
+        """(the first minute, from that round, at which the supervisor hears of a work that began `before` minutes earlier;
+        the one at which it hears that it is cut; what the owner hears)."""
+        from supervisor.bounded import first
+        os.unlink(first.path())
+        first._KNOWN.clear()
+        w.timer, late, base = True, {}, abs(before)         # below 0, it begins after that round
+
+        def script(minute):
+            first._KNOWN.clear()
+            if minute == before + 10 and each is None:
+                late['mark'] = open(first.path()).read()
+            if each:
+                each(minute - before, first.path())
+            works(minute)
+        if before < 0:
+            w.run(0, None, [0])                 # the first round finds nothing
+            w.now = w.case.now = w.start + base * 60
+        task, works = self.start(w, kind)
+        w.run(0, script, range(base, base + until + 1, 10))
+        if 'mark' in late:
+            self.assertEqual(open(first.path()).read(), late['mark'])           # written once
+        zero = max(before, 0)
+        said = [(m - zero, SPENT in text) for m, who, text in w.log if who == 'supervisor' and f' {task} ' in text]
+        return [m for m, cut in said if not cut][:1], [m for m, cut in said if cut][:1], [m - zero for m in self.owner(w)][:1]
+
+    def test_r16_45_it_is_asked_and_not_cut(self):
+        for kind, total in (('helper', 360), ('other', 360), ('build', 360), ('service', 1680), ('loose', 1680)):
+            for speaks in (True, False):
+                with self.subTest(kind=kind, speaks=speaks):
+                    asked, cut, owner = simulate(self, self.told_of, kind, 30 * 60, total + 20, speaks=speaks)
+                    self.assertTrue(asked and asked[0] <= 20, asked)
+                    self.assertEqual(cut, [total])
+                    self.assertEqual(owner, [60])           # nobody decided in an hour
+
+    def test_r16_46_what_began_later_has_its_own_clock(self):
+        asked, cut, _ = simulate(self, self.told_of, 'other', -60, 400)
+        self.assertEqual(cut, [60 + 360])
+        self.assertGreaterEqual(asked[0], 60 + 30)
+
+    def test_r16_47_a_mark_that_is_gone_or_damaged(self):
+        """It does not give the whole time anew at each round."""
+        def gone(minute, path):
+            if minute and os.path.exists(path):
+                os.unlink(path)
+
+        def damaged(minute, path):
+            if minute:
+                with open(path, 'w') as fh:
+                    fh.write('{"at": ')
+        for name, each in (('gone', gone), ('damaged', damaged)):
+            with self.subTest(name):
+                _asked, cut, _owner = simulate(self, self.told_of, 'other', 22 * 60, 60, each)
+                self.assertEqual(cut, [10])
+
+    def test_r16_45_written_with_the_present(self):
+        """The replay of old records measures in the past, and may be the first to look."""
+        def scenario(w):
+            from supervisor.bounded import first
+            os.unlink(first.path())
+            first._KNOWN.clear()
+            past = first.since(w.now - 9 * 86400, w.now - 8 * 86400) == w.now - 9 * 86400
+            return past, first.at() == w.now, first.since(w.now - 86400, w.now) == w.now
+        self.assertEqual(simulate(self, scenario), (True, True, True))
+
+
 class CutTest(TotalBase):
     def signed(self, w, task, *hours):
         """Given at each of those minutes until the next one."""

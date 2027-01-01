@@ -7,7 +7,7 @@ import re
 import time
 
 from .. import appindex, census, projects, providers, reviews, settings, stalls, util
-from . import engine, goals, left, limits, programs, share
+from . import engine, first, goals, left, limits, programs, share
 from .limits import cap
 
 AFTER_S = 3600                  # without a decision, from the most of the work or from its last hour
@@ -140,7 +140,7 @@ def tell(now=None):
                     if task.get('broken'):
                         blind[name] = item(name, session, task['title'] or 'un ayudante', project_name(cwd), UNREAD)
                     seen = undecided(task, now)
-                    if seen and now - seen[0] >= AFTER_S:
+                    if seen and now - first.since(seen[0], now) >= AFTER_S:
                         busy = f', en medio de {task["under_way"]} que no se debe cortar' if task.get('under_way') else ''
                         found[name] = item(name, session, task['title'], project_name(cwd), f'lleva {util.span(seen[1])}{busy}')
                 if session not in machine.cli_pids and engine.party(session, cwd) == 'alone':

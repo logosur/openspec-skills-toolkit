@@ -318,6 +318,8 @@ class World:
         if speaks:
             self.passed(case)
         from supervisor import cli, projects, providers, reviews
+        # a machine that has had these limits for long; a scenario of their first round says otherwise
+        case.write(os.path.join(case.env['SUPERVISOR_LOCK_HOME'], 'reviews', 'first-round.json'), '{"at": 0}')
         # which repository a folder belongs to does not change in a world: one `git` for each folder, not two a minute
         projects.common_dir_of = functools.lru_cache(None)(projects.common_dir_of)
         cli.build_parser = functools.lru_cache(None)(cli.build_parser)

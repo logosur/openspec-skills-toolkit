@@ -111,7 +111,6 @@ La app conserva tras compactar los primeros 20 000 caracteres de la skill: este 
 | F5 decisiones, panel, preguntas, tanda | `reference/f5-decisiones.md` |
 | F6 ejecución · F7 integración · F8 despliegue · F9 fin de ciclo y guardia | `reference/f6-f9.md` |
 | §W vigilancia, señales, escalera, parte, guardia | `reference/vigilancia.md` |
-| Tareas en segundo plano: límites, respuestas y cortes | `reference/tareas-en-segundo-plano.md` |
 | Registro, parada, modo manual, presupuesto, informe | `reference/registro-y-cierre.md` |
 | Informes de las 3 franjas y su sesión | `reference/informes.md` |
 | Modo «publicar primero» | `reference/modo-publicar-primero.md` |

@@ -21,7 +21,7 @@ MENTIONS = (('un despliegue', re.compile(r'deploy|desplieg|desplegar', re.I)),
 
 def last(view, now):
     """The latest hour that agents can give, one after the other."""
-    return now - view['counted'] + limits.total(view['mode'])
+    return now - view['used'] + limits.total(view['mode'])
 
 
 def over(view):

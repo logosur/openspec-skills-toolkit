@@ -24,7 +24,8 @@
   acusación: lo sano contesta y sigue. Leer o escribir líneas no es producto: lo es un commit, una tarea hecha, un test que
   ahora pasa o lo que se pidió.
 - **Pasado su máximo, una hora firmada, y con tope.** `$L review --task <id> --decide justified --until HH:MM --reason "…"`, de
-  quien supervisa. Entre todas las firmas suman 4 h (24 h un servicio o un proceso suelto): acaba a las 6 h, o a las 28.
+  quien supervisa. Entre todas las firmas suman 4 h (24 h un servicio o un proceso suelto): acaba a las 6 h, o a las 28. Lo
+  que ya estaba en marcha cuando llegó este control las cuenta desde su primera mirada, no desde que empezó.
   Sale con su motivo en el informe periódico; hasta esa hora, mientras su sesión conteste, no se te repite. Nadie firma lo
   suyo, tú tampoco: lo paras, lo relevas o un ayudante que no lo lanzó lo mira y firma él mismo esa orden. Lo relevado o
   parado que sigue a los 15 min se vuelve a decir. Lo que nadie decide en 60 min se le avisa al desarrollador, una sola

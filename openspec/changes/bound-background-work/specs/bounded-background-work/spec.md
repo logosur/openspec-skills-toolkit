@@ -426,6 +426,12 @@ in R4c, or an order that brought news. What never gave any of them SHALL be said
 - **WHEN** it is approved every 15 minutes for an hour
 - **THEN** every one is accepted
 
+#### Scenario: R4.17 What a file had before
+
+- **GIVEN** a command that holds open a file written 30 days ago, in which there is a counter
+- **WHEN** it is looked at
+- **THEN** no progress is measured: what was written before the work began is not of the work
+
 ### Requirement: R4b Activity is not progress
 
 None of these SHALL be progress: words without a counter, a first line included; an exit code; lines about errors, retries, waiting, queues or
@@ -1057,7 +1063,8 @@ When live work, or a loose process past its most, has gone 60 minutes past it, o
 give the owner of the machine a desktop notice, with the project, the work and its age, through the notice center: a key for each work, which the center groups in
 one; without the center, one notice for all of them. It SHALL be withdrawn when the work is decided or gone, and SHALL NOT be while nobody could look. It SHALL say that the supervision
 failed, and that he has nothing to decide about the work. Each piece of work SHALL be told to him once: from then on it SHALL be a line of the periodic report of
-its project until it is closed. Work set aside, a paused project and a standby machine SHALL NOT be told. `relieved` or `stopped`
+its project until it is closed. Work set aside, a paused project and a standby machine SHALL NOT be told. The 60 minutes
+SHALL NOT begin before the first round of these limits on the machine (R16g): nobody could decide earlier. `relieved` or `stopped`
 SHALL put the notice off once, by `task_review_min`. In the same way the owner SHALL be told of work that could not be looked at for 60 minutes, because of any
 error of reading.
 
@@ -1075,6 +1082,12 @@ SHALL NOT be told before that hour while the session answers.
 - **GIVEN** a helper past 120, of a supervisor or of a session without one
 - **WHEN** its own session justifies it, or gives it more minutes; then the helper itself does; and then another agent of that session
 - **THEN** the first three are refused and the fourth is recorded
+
+#### Scenario: R16.44 The first hour of the rule
+
+- **GIVEN** a command of 200 minutes that nobody decided, when the rule arrives at the machine
+- **WHEN** nobody decides it, and when whoever supervises it gives an hour at 230
+- **THEN** the owner is told at 260 and not at 200, and in the second case not at all
 
 #### Scenario: R16.27 One notice and not forty-eight
 
@@ -1219,6 +1232,32 @@ The three have the same limit of hours, are told again every `task_review_min`, 
 - **WHEN** it is given for the second; and again with the goals of the project gone or damaged, after nine days of quiet, or with the table of used messages damaged
 - **THEN** it is refused each time; and with that table damaged a new message is refused too, with the reason
 - **AND** of two signers at once with two messages both are accepted, however long it takes to read what he wrote; with one message, one of them
+
+### Requirement: R16g What was running when the limits arrived
+
+No work SHALL be judged by a total that did not exist when it began. The moment in which these limits first look at a machine SHALL be written once in its state, and
+SHALL be kept over restarts, reinstallations and the cleaning of old records. For work that was already running then, the total of R16f SHALL count from that moment; what
+begins later has the clock of its own. Nothing else SHALL wait: the account at the limit (R16d), the hour that somebody else signs (R16e) and the certain notices of R16a
+work from the first round. When the mark cannot be read or written, or is missing where there are already records of these limits, every work SHALL have its own clock.
+
+#### Scenario: R16.45 Asked and not cut
+
+- **GIVEN** a helper, a command, a build, a service and a loose process that had gone on for 30 hours at the first round
+- **WHEN** nobody decides about them
+- **THEN** the supervisor is asked about each in the first 20 minutes, the owner is told at 60, and each is told to be cut 6 hours after that round, or 28 a service and a
+  loose process; and the mark is the same at each look
+
+#### Scenario: R16.46 What begins later
+
+- **GIVEN** a command that begins 60 minutes after the first round
+- **WHEN** it reaches its total
+- **THEN** it is told to be cut at 360 minutes of its own
+
+#### Scenario: R16.47 The mark is gone or damaged
+
+- **GIVEN** a command of 22 hours at the first round, and a mark that somebody deletes, or damages, at each look
+- **WHEN** the next round looks
+- **THEN** it is told to be cut: no round gives the whole time anew
 
 ### Requirement: R16b The records switch it on
 

@@ -11,6 +11,7 @@ from . import goals, programs
 
 OUTPUT_BYTES = 256 << 10
 TRANSCRIPT_BYTES = 8 << 20
+BEFORE_S = 60                   # the start of a task is known to the minute
 KEPT = 4000                     # lines remembered of each thread
 ORDERS = 200
 SAME = 3                        # from the third time, the same result or the same error is a repetition
@@ -106,23 +107,25 @@ def writing(pids, snap):
     return paths
 
 
-def output(seen, paths, now, test=False):
-    """Read what the files of a task gained: a counter higher than ever, or the result of a test while one executes."""
+def output(seen, paths, now, test=False, start=0):
+    """Read what the files of a task gained: a counter higher than ever, or the result of a test while one executes. What a file
+    already had when the task began, at `start`, is not of the task."""
     offsets = seen.setdefault('pos', {})
     for path in sorted({os.path.realpath(p) for p in paths}):
         try:
             stat = os.stat(path)
-            start = offsets.get(path, 0)
-            start = 0 if stat.st_size < start else max(start, stat.st_size - OUTPUT_BYTES)
-            if stat.st_size == start:
+            at = offsets.get(path, 0)
+            at = 0 if stat.st_size < at else max(at, stat.st_size - OUTPUT_BYTES)
+            if stat.st_size == at:
                 continue
             with open(path, 'rb') as fh:
-                fh.seek(start)
-                data = fh.read(stat.st_size - start)
+                fh.seek(at)
+                data = fh.read(stat.st_size - at)
         except OSError:
             continue
         offsets[path] = stat.st_size
-        said(seen, data.decode('utf-8', 'replace'), min(now, stat.st_mtime), test)
+        if stat.st_mtime >= start - BEFORE_S:
+            said(seen, data.decode('utf-8', 'replace'), min(now, stat.st_mtime), test)
 
 
 def said(seen, text, at, test=False):
