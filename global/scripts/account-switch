@@ -184,7 +184,8 @@ _REMOTE_DEFAULTS = {"recent_h": 72, "max_per_switch": 6, "per_pass": 2, "pass_mi
                     "skip_on_small_plan": True, "give_up_min": 60}
 _SIDEBAR_DEFAULTS = {"apply_grace_min": 30, "claim_min": 15}
 _RESUME_ADMISSION_DEFAULTS = {"enabled": True, "low_cap_plans": ["pro"], "first_wave_max": 2, "wave_every_min": 10,
-                              "stop_at_five_hour_pct": 60, "cold_start_min": 15, "supervisors_late_min": 20}
+                              "stop_at_five_hour_pct": 60, "cold_start_min": 15, "supervisors_late_min": 20,
+                              "unread_wait_min": 10, "probe_every_min": 30}
 _MACHINE = _toolkit_config("account-switch", {"task_cwd": "~", "task_name": "Reanudar las sesiones tras un cambio de cuenta",
                                               "remote": dict(_REMOTE_DEFAULTS), "sidebar": dict(_SIDEBAR_DEFAULTS),
                                               "resume_admission": dict(_RESUME_ADMISSION_DEFAULTS)})
@@ -259,6 +260,9 @@ TASKS_BEFORE = 120             # an app-log line this much before the event stil
 TASKS_AFTER = 15 * 60          # and one this long after it does not: a later app restart is not the account switch
 LOG_TAIL = 2 * 1024 * 1024     # how much of the end of the app log is read; it rotates, so the switch is always there
 LIMIT_RECHECK = 60             # recheck_limit asks the usage endpoint at most this often (unless forced)
+USAGE_LAST = os.path.join(STATE_DIR, "usage-last.json")     # {organization: {at, data}}: the last good answer, whatever its age
+PROFILE_CACHE = os.path.join(STATE_DIR, "profile-cache.json")   # whose the CLI's login is, see cli_profile()
+PROFILE_FRESH = 10 * 60        # a login never changes of account, its plan may
 USAGE_FRESH = 60               # usage() reuses an answer this young without asking the endpoint
 USAGE_STALE = 10 * 60          # while the endpoint fails (429 storms, 2026-11-26), an answer this young still serves
 USAGE_BACKOFF = 30             # after a 429 nobody asks again for max(retry-after, this) seconds
@@ -278,7 +282,8 @@ TORN_DOWN = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\S* .*?\bSession (loca
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
 import safe_state  # noqa: E402  a damaged record of the switch is not "no switch"
 import switch_event  # noqa: E402  the rules its hooks share with it: when the event is over, since when a row is settled
-import switch_pass  # noqa: E402  when an account answers nobody, as the approval reads it at the send
+import switch_pass
+import unread_use  # noqa: E402  when an account answers nobody, as the approval reads it at the send
 
 LIMIT_TEXT = switch_event.LIMIT_TEXT
 
@@ -537,12 +542,18 @@ def event_expired(event):
 
 def cut_again_at(cli_session_id, since):
     """Epoch of the usage-limit error that stopped this session after `since`, or None when its last answer is another."""
+    found = cut_again(cli_session_id, since)
+    return found and found[0]
+
+
+def cut_again(cli_session_id, since):
+    """`switch_event.limit_cut` of the error that stopped this session after `since`, or None."""
     for path in transcript_paths(cli_session_id):
         try:
-            cut = switch_event.limit_cut_at(_lines_backwards(path))
+            cut = switch_event.limit_cut(_lines_backwards(path))
         except OSError:
             continue
-        if cut is not None and cut > since:
+        if cut and cut[0] > since:
             return cut
     return None
 
@@ -1404,15 +1415,24 @@ def cli_token():
 
 def cli_profile():
     """Organization of the CLI's own login and its plan, asked to Claude (the cached profile in ~/.claude.json can
-    lie): ({uuid, organization_type, ...}, email) or (None, None)."""
+    lie): ({uuid, organization_type, ...}, email) or (None, None). Every caller shares PROFILE_CACHE, keyed by a hash of the
+    token: an answer younger than PROFILE_FRESH is not asked again, and while Claude does not answer the last one serves, because
+    a token is always of the same account."""
     token = cli_token()
     if not token:
         return None, None
+    key = token_key(token)
+    cache = _shared_cache(PROFILE_CACHE, key)
+    last = (cache["org"], cache.get("email")) if isinstance(cache.get("org"), dict) else (None, None)
+    if last[0] and 0 <= now() - (cache.get("at") or 0) < PROFILE_FRESH:
+        return last
     try:
         data = http_json(API + "/api/oauth/profile", token)[1]
-        return data["organization"], data["account"].get("email_address") or data["account"].get("email")
+        org, email = data["organization"], data["account"].get("email_address") or data["account"].get("email")
     except (urllib.error.URLError, KeyError, ValueError, OSError):
-        return None, None
+        return last
+    _save_shared_cache(PROFILE_CACHE, {"key": key, "at": now(), "org": org, "email": email})
+    return org, email
 
 
 def cli_org():
@@ -1428,7 +1448,7 @@ def usage():
     token = cli_token()
     if not token:
         return None
-    key = hashlib.sha256(token.encode()).hexdigest()[:16]
+    key = token_key(token)
     cache = _usage_cache(key)
     age = now() - (cache.get("at") or 0)
     last = cache.get("data") if isinstance(cache.get("data"), dict) and 0 <= age < USAGE_STALE else None
@@ -1453,22 +1473,45 @@ def usage():
     if not isinstance(data, dict):
         return last
     _save_usage_cache({"key": key, "at": now(), "data": data})
+    org = (_shared_cache(PROFILE_CACHE, key).get("org") or {}).get("uuid")
+    if org:
+        readings = load(USAGE_LAST, {})
+        _save_shared_cache(USAGE_LAST, {**(readings if isinstance(readings, dict) else {}), org: {"at": now(), "data": data}})
     return data
 
 
-def _usage_cache(key):
-    cache = load(USAGE_CACHE, {})
+def last_reading(org):
+    """{at, data}: the last time the use of this organization could be read, or {}."""
+    readings = load(USAGE_LAST, {})
+    found = readings.get(org) if isinstance(readings, dict) and org else None
+    return found if isinstance(found, dict) and isinstance(found.get("data"), dict) else {}
+
+
+def token_key(token):
+    return hashlib.sha256(token.encode()).hexdigest()[:16]
+
+
+def _shared_cache(path, key):
+    cache = load(path, {})
     return cache if isinstance(cache, dict) and cache.get("key") == key else {"key": key}
 
 
+def _usage_cache(key):
+    return _shared_cache(USAGE_CACHE, key)
+
+
 def _save_usage_cache(cache):
+    _save_shared_cache(USAGE_CACHE, cache)
+
+
+def _save_shared_cache(path, cache):
     """Atomic and never fatal: a cache that cannot be written only means the next caller asks the endpoint."""
-    tmp = f"{USAGE_CACHE}.{os.getpid()}.tmp"
+    tmp = f"{path}.{os.getpid()}.tmp"
     try:
         os.makedirs(STATE_DIR, exist_ok=True)
         with open(tmp, "w") as fh:
             json.dump(cache, fh)
-        os.replace(tmp, USAGE_CACHE)
+        os.replace(tmp, path)
     except (OSError, TypeError, ValueError):
         try:
             os.unlink(tmp)
@@ -1923,7 +1966,8 @@ def admit_resume_plan(event, approvals=None):
     On low-cap plans (or without a usage reading), admits up to `first_wave_max` per wave (supervisors first), spaced
     by `wave_every_min`, and lets nothing go once 5-hour usage reaches `stop_at_five_hour_pct`: a place given and not sent is
     taken back then, and when the next wave opens, so waves never pile up; its row tries again, behind the ones that have
-    tried less. With the pass of the supervisors on, a use that cannot be read stops the waves too. Deferred rows keep
+    tried less. With the pass of the supervisors on, a use that cannot be read never stops them for ever (`unread_look`): the last
+    reading, or one session alone that tries, decides. Deferred rows keep
     `resume_deferred: True` and `resume_why: "cupo"` so they stay visible in `mine`/`brief` and `audit` does not count
     them as a difference. While the account answers nobody (`quota.spent`) nothing goes on any plan. A place in a wave is for a row that can go: one that `approvals` holds takes none, gives back the
     one it had, and the next candidate is asked in the same pass. Returns True when `event` changed."""
@@ -1943,6 +1987,7 @@ def admit_resume_plan(event, approvals=None):
     quota = destination_quota(event)      # asked again on every pass: what was stored is never the answer
     low_cap, org_type, five_hour_pct = quota[:3]
     note_spent(event, quota)
+    unread = unread_look(event, quota)
     unsettled = {s["sessionId"]: s for s in rows if not settled(s, event["at"])}
     cut = set()   # woken by an earlier wave and cut again since the last pass: they queue again
     for i, s in unsettled.items():
@@ -1973,10 +2018,11 @@ def admit_resume_plan(event, approvals=None):
     wave = int(adm.get("wave") or 0)
     wave_at = float(adm.get("wave_at") or 0)
     stop_pct = float(RESUME_ADMISSION["stop_at_five_hour_pct"])
-    wave_max = int(RESUME_ADMISSION["first_wave_max"])   # with or without a 5-hour window: without it only a spent week stops them
+    most = int(RESUME_ADMISSION["first_wave_max"])   # with or without a 5-hour window: without it only a spent week stops them
     wave_every = float(RESUME_ADMISSION["wave_every_min"]) * 60
     t = now()
     admitted = [i for i in adm.get("admitted") or [] if i not in (adm.get("let_through") or [])]
+    wave_max = min(most, int(adm.get("wave_size") or most))      # the wave of one that tries stays of one
     # the places of the wave that is open; an event written before they were kept has only those of its first wave
     placed = list(adm["wave_admitted"]) if isinstance(adm.get("wave_admitted"), list) else admitted[-wave_max:]
     used = [i for i in placed if i in cut]   # a session that ran and was cut spent its place
@@ -1986,8 +2032,15 @@ def admit_resume_plan(event, approvals=None):
     admitted = [i for i in admitted if i not in approvals.held or i not in unsettled]
     placed = [i for i in placed if i in admitted or i in used]
     pct_blocked = True if quota.spent else five_hour_pct >= stop_pct if five_hour_pct is not None else \
-        not quota.no_five_hour and supervisors_pass()
+        unread is not None and unread["mode"] not in unread_use.GO
     can_open_wave = (not pct_blocked) and (wave == 0 or (t - wave_at) >= wave_every)
+    probing = unread is not None and unread["mode"] == "probe"
+    clis = {s["sessionId"]: s.get("cliSessionId") or "" for s in rows + (event.get("woken") or [])}
+    probe = live_probe(adm, unsettled, lambda i: delivered_at(clis.get(i, ""), event["at"]) is not None) if probing else None
+    if probing:
+        can_open_wave = probe is None
+    if can_open_wave:
+        wave_max = 1 if probing else most
     tries = dict(adm.get("tries") or {})     # places a row had and nobody used
     if pct_blocked or can_open_wave:
         unused = [i for i in admitted if i in unsettled]
@@ -2010,6 +2063,8 @@ def admit_resume_plan(event, approvals=None):
             picked += [s["sessionId"] for s in approvals.ask(asked)]
         if can_open_wave and (picked or wave == 0):
             wave, wave_at, placed = wave + 1, t, []
+        if probing and picked:
+            probe = {"id": picked[0], "at": t}
         admitted += picked
         placed += picked
     admitted += through
@@ -2026,10 +2081,74 @@ def admit_resume_plan(event, approvals=None):
                           "five_hour_pct": five_hour_pct, "no_five_hour": quota.no_five_hour,
                           "account_known": quota.known, "checked_at": t, "wave": wave, "wave_at": wave_at,
                           "pct_blocked": pct_blocked, "spent": quota.spent, "stop_at": stop_pct, "tries": tries, "admitted": admitted, "admitted_cli": admitted_cli,
-                          "wave_admitted": placed, "let_through": through,
+                          "wave_admitted": placed, "let_through": through, "wave_size": wave_max, "unread": unread, "probe": probe,
                           "quota_deferred": [i for s in rows if s["sessionId"] not in admitted_set
                                              for i in (s["sessionId"], s.get("cliSessionId")) if i], "held_at": adm.get("held_at")}
     return json.dumps({"rows": rows, "admission": event.get("admission")}, sort_keys=True) != before
+
+
+def last_signs(event):
+    """What the sessions of the switch say of the new account: (the last error of its limit among them, `cut_again`, or None;
+    when one that it did not cut last answered, or None)."""
+    cuts, answers = [], []
+    for s in event["sessions"] + (event.get("woken") or []):
+        cut = cut_again(s.get("cliSessionId") or "", event["at"])
+        (cuts if cut else answers).append(cut or answered_at(s.get("cliSessionId") or "", event["at"]))
+    return max(cuts, key=lambda c: c[0], default=None), max(filter(None, answers), default=None)
+
+
+def answered_since_cut(event):
+    """True when a session of the switch answered after the error that told when the use comes back: it came back before. Never
+    for an hour that came from elsewhere (`limit_cut_at` is of that error)."""
+    cut, answered = last_signs(event)
+    return bool(event.get("limit_cut_at") and answered) and answered > max(event["limit_cut_at"], cut[0] if cut else 0)
+
+
+def unread_look(event, quota):
+    """What to do while the supervisors have the pass and the use cannot be read (`unread_use.look`), or None while it can. The
+    sessions of the switch say it better than any stored reading: one of them was cut by the limit, or it answered."""
+    if quota.spent or quota.five_hour_pct is not None or quota.no_five_hour or not supervisors_pass():
+        return None
+    import resume_cost
+    cut, answered = last_signs(event)
+    told = event.get("not_before") or 0
+    if told > now() and not answered_since_cut(event):
+        cut = (cut[0] if cut else now(), max(told, cut and cut[1] or 0), event.get("limit_what") or "five_hour")
+    look = unread_use.look(now(), event["at"], last_reading((event.get("to") or [None, None])[1]), cut, answered,
+                           RESUME_ADMISSION["unread_wait_min"] * 60, RESUME_ADMISSION["probe_every_min"] * 60,
+                           float(RESUME_ADMISSION["stop_at_five_hour_pct"]), resume_cost.load()["extra_usage_from_pct"])
+    if look["mode"] == "cut" and look["told"]:
+        event["not_before"], event["limit_what"], event["limit_cut_at"] = look["until"], cut[2], cut[0]
+    elif look["mode"] == "answers" and told > now():
+        event["not_before"], event["limit_lifted_at"] = None, now()
+    return look
+
+
+def live_probe(adm, unsettled, sent):
+    """The session that tries whether the account answers, while its time to answer runs: nobody else goes. None when it never
+    answered, or cannot be sent any more."""
+    probe = adm.get("probe") if isinstance(adm.get("probe"), dict) else {}
+    if not probe.get("id"):
+        return None
+    probe["at"] = min(probe["at"], now())      # a clock that went back
+    alive = now() - probe["at"] < RESUME_ADMISSION["probe_every_min"] * 60 and (probe["id"] in unsettled or sent(probe["id"]))
+    return probe if alive else None
+
+
+def unread_words(event):
+    """Why a supervisor waits while the use cannot be read, or ""."""
+    adm = event.get("admission") or {}
+    look = adm.get("unread") or {}
+    if not look:
+        return ""
+    until = f" a {until_text(look['until'])}".replace(" a el ", " el ") if look.get("until") else ""
+    return ("no consta que el CLI esté ya en la cuenta nueva, y sin eso no se sabe su uso" if adm.get("account_known") is False
+            else "no se puede leer el uso de la cuenta") + {
+        "wait": f":{until} se despierta una sola, para ver si contesta",
+        "probe": ": primero va una sola, para ver si la cuenta contesta, y las demás después",
+        "cut": f" y el límite cortó a la última que se despertó, sin decir hasta cuándo:{until} se prueba otra vez",
+        "extra": ", y lo último que se leyó avisaba de que seguir se paga aparte" + (f": se espera{until}" if until else ""),
+    }.get(look.get("mode"), f": las olas siguen, de {RESUME_ADMISSION['first_wave_max']:g} en {RESUME_ADMISSION['first_wave_max']:g}")
 
 
 def note_spent(event, quota):
@@ -2038,6 +2157,7 @@ def note_spent(event, quota):
     until = (quota.spent or {}).get("until")
     if until:
         event["not_before"], event["limit_what"] = until, quota.spent["what"]
+        event.pop("limit_cut_at", None)
     elif quota.known and quota.plan and not quota.spent and (quota.five_hour_pct is not None or quota.no_five_hour) \
             and (event.get("not_before") or 0) > now():
         event["not_before"], event["limit_lifted_at"] = None, now()
@@ -2197,7 +2317,8 @@ def recheck_limit(event_id, force=False):
     or a renewal) long before the forecast. Returns "lifted" (not_before cleared), "limited" (not_before moved to the
     limit that holds now), "unknown" (not asked: throttled, or the CLI is logged into another organization, or the
     endpoint did not answer) or "none" (the event is another one, or has no `not_before` ahead).
-    Only the usage endpoint proves recovery, and it answers for the CLI's own account; the transcripts cannot."""
+    The usage endpoint proves recovery, and it answers for the CLI's own account; while it says nothing, so does a session of
+    the switch that answered after the last cut. Other transcripts prove nothing."""
     event = load(EVENT, None) or {}
     if event.get("id") != event_id or (event.get("not_before") or 0) <= now():
         return "none"
@@ -2210,6 +2331,8 @@ def recheck_limit(event_id, force=False):
             if data is not None:
                 limit = usage_limit(data)
                 result = "limited" if limit else "lifted"
+        if result == "unknown":
+            result = "lifted" if answered_since_cut(event) else result
     except Exception:   # the check must never break status, the hook or the timer
         result, limit = "unknown", None
     with locked():
@@ -2221,6 +2344,7 @@ def recheck_limit(event_id, force=False):
             late["not_before"], late["limit_lifted_at"] = None, now()
         elif result == "limited":
             late["not_before"], late["limit_what"] = limit["until"], limit["what"]
+            late.pop("limit_cut_at", None)
         save(EVENT, late)
     return result
 
@@ -2738,11 +2862,14 @@ def unanswered_ids(queue, row):
 def ran_turn_since(cli_session_id, since):
     """True when the transcript has an answer stamped at or after `since`: the session ran a turn. An answer that is the
     API's limit error (`isApiErrorMessage`) is a refused attempt, not a turn: the session is still stopped."""
-    for entry in transcript_tail(cli_session_id):
-        at = _iso_epoch(entry.get("timestamp") or "")
-        if entry.get("type") == "assistant" and not entry.get("isApiErrorMessage") and at is not None and at >= since:
-            return True
-    return False
+    return answered_at(cli_session_id, since) is not None
+
+
+def answered_at(cli_session_id, since):
+    """Epoch of its last answer at or after `since`, or None."""
+    return max((at for entry in transcript_tail(cli_session_id)
+                if entry.get("type") == "assistant" and not entry.get("isApiErrorMessage")
+                and (at := _iso_epoch(entry.get("timestamp") or "")) is not None and at >= since), default=None)
 
 
 def leave_alone(session_id, cwd=None):
@@ -3438,6 +3565,11 @@ def next_wave(event, left):
     """When the next of `left` can go without anything but time: the next wave, or the next look at the memory budget. None when
     nothing waits for that: not for the use of the account, which may take hours, nor for his yes. The rescue follows those."""
     adm, why = event.get("admission") or {}, {s.get("resume_why") for s in left if s.get("resume_deferred")}
+    unread = adm.get("unread") or {}
+    if "cupo" in why and unread.get("mode") == "wait":
+        return max(now() + 1, unread["until"])
+    if "cupo" in why and unread.get("mode") == "probe":      # its answer may come at any moment
+        return max(now() + REMOTE["pass_min"] * 60, (adm.get("wave_at") or 0) + RESUME_ADMISSION["wave_every_min"] * 60)
     if "cupo" in why and not adm.get("pct_blocked"):
         return max(now() + 1, (adm.get("wave_at") or 0) + RESUME_ADMISSION["wave_every_min"] * 60)
     return now() + REMOTE["pass_min"] * 60 if "memoria" in why else None
@@ -3915,10 +4047,7 @@ def supervisors_stopped(event):
         words = {"aprobación": approval_words(s),
                  "denegada": "la rechazó él",
                  "memoria": "espera a que haya memoria libre",
-                 "cupo": "no consta que el CLI esté ya en la cuenta nueva, y sin eso no se sabe su uso"
-                 if adm.get("account_known") is False else
-                 "no se puede leer el uso de la cuenta y no se abre ninguna ola sin saberlo"
-                 if adm.get("pct_blocked") and adm.get("five_hour_pct") is None else
+                 "cupo": unread_words(event) or
                  f"espera su turno: cada ola lleva {RESUME_ADMISSION['first_wave_max']:g} y no se abre otra con el "
                          f"uso de 5 horas en el {RESUME_ADMISSION['stop_at_five_hour_pct']:g} % o más"}.get(why)
         if spent_words(event) and why != "denegada":

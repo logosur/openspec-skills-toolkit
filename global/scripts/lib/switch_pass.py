@@ -22,6 +22,7 @@ import json
 import os
 
 import switch_event
+import unread_use
 
 REASON = 'after an account switch'   # of the verdict in the log
 SPENT = 'the account has no usage left until its window resets'
@@ -98,9 +99,13 @@ def spent(windows, extra, now):
 
 
 def full(windows, event):
-    """True when no wave may go now: the 5-hour window reached the stop of the admission, or its use cannot be read. A large plan
-    without that window (the admission says so) has room while the rest of its use can be read."""
+    """True when no wave may go now: the 5-hour window reached the stop of the admission. A large plan without that window (the
+    admission says so) has room while the rest of its use can be read. With a use that cannot be read there is room only for who
+    got a place knowing it (`unread_use`: the one that tries, or the waves after it)."""
     admission = event.get('admission') or {}
+    if not windows:
+        unread = admission.get('unread')
+        return not isinstance(unread, dict) or unread.get('mode') not in unread_use.GO
     if 'five_hour' not in (windows or {}) and any(k.startswith('seven_day') for k in windows or {}) and admission.get('no_five_hour') is True:
         return False
     used = ((windows or {}).get('five_hour') or {}).get('utilization')

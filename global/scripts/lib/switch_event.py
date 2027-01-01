@@ -14,6 +14,7 @@ live here so that they cannot drift apart:
 Nothing here reads configuration or raises on a damaged event.
 """
 import calendar
+import datetime
 import json
 import os
 import re
@@ -25,6 +26,10 @@ MAX_OPEN_S = 7 * 86400
 WAITS = ("cupo", "memoria", "aprobación")   # `resume_why` of a row that still has to be woken; "denegada" is settled
 LIMIT_TEXT = re.compile(r"hit your (weekly|session|usage|daily)? ?limit|usage limit|rate limit|límite de uso|"
                         r"se ha alcanzado tu límite|se alcanzó el límite|Usage limit reached", re.I)
+
+RESET = re.compile(r"resets\s+(?:(?P<mon>[A-Z][a-z]{2})\w*\s+(?P<day>\d{1,2}),\s*(?:(?P<y>\d{4}),\s*)?)?"
+                   r"(?P<h>\d{1,2})(?::(?P<m>\d{2}))?\s*(?P<ap>[ap]m)\s*\((?P<tz>[^)]+)\)")
+MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
 
 
 def _number(value):
@@ -86,9 +91,33 @@ def _epoch(stamp):
         return None
 
 
+def reset_epoch(text, stamp):
+    """The hour a limit error written at `stamp` gives in its words («resets 5pm (<IANA zone>)», with or without a date), or None."""
+    found = RESET.search(text or "")
+    try:
+        from zoneinfo import ZoneInfo
+        base = datetime.datetime.fromtimestamp(stamp, ZoneInfo(found["tz"].strip()))
+        when = base.replace(hour=int(found["h"]) % 12 + (12 if found["ap"] == "pm" else 0), minute=int(found["m"] or 0),
+                            second=0, microsecond=0)
+        if not found["mon"]:
+            return (when if when > base else when + datetime.timedelta(days=1)).timestamp()
+        when = when.replace(year=int(found["y"] or base.year), month=MONTHS.index(found["mon"]) + 1, day=int(found["day"]))
+        if not found["y"] and when < base - datetime.timedelta(days=1):
+            when = when.replace(year=base.year + 1)
+        return when.timestamp()
+    except Exception:      # no hour in the text, an unknown zone or month, no such day
+        return None
+
+
 def limit_cut_at(lines):
-    """Epoch of the usage-limit error that is the last answer of a transcript, or None. `lines`: its raw lines as bytes, last
-    first, so only the end of the file is read."""
+    """Epoch of the usage-limit error that is the last answer of a transcript, or None."""
+    found = limit_cut(lines)
+    return found and found[0]
+
+
+def limit_cut(lines):
+    """(epoch, the hour it says the use comes back or None, which window) of the usage-limit error that is the last answer of a
+    transcript, or None. `lines`: its raw lines as bytes, last first, so only the end of the file is read."""
     for raw in lines:
         if b'"type":"assistant"' not in raw:
             continue
@@ -105,7 +134,11 @@ def limit_cut_at(lines):
             c.get("text") or "" for c in content or [] if isinstance(c, dict))
         if entry.get("error") != "rate_limit" and not LIMIT_TEXT.search(text):
             return None
-        return _epoch(entry.get("timestamp"))
+        at = _epoch(entry.get("timestamp"))
+        info = (entry.get("apiErrorParams") or {}).get("rate_limit_info") if isinstance(entry.get("apiErrorParams"), dict) else None
+        resets = _number(info.get("resetsAt")) if isinstance(info, dict) else 0
+        kind = str(info.get("rateLimitType") or "") if isinstance(info, dict) else ""
+        return at and (at, resets or reset_epoch(text, at), "seven_day" if "seven" in kind or "weekly" in text else "five_hour")
     return None
 
 
