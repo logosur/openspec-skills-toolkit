@@ -38,8 +38,9 @@ URL_SECRET = r'(://)[^/\s@]+@'
 ROOTS, LAUNCH, MOVED = ('main', 'file', 'tagged'), 'launch', ('moved', 'tag')
 WHAT = {'main': 'se movió la rama principal', 'file': 'cambió un fichero del producto', 'tagged': 'se puso una etiqueta'}
 NONE = '0' * 40
-PUBLISHES = ('main', 'push', 'merge', 'pr-merge', 'release', 'deploy')
-NAMED = r'(?<![\w-])(?:merge|push|tag)(?![\w-])'        # in what runs something that is not read: a script, a text given to a shell
+PUBLISHES = ('main', 'push', 'merge', 'pr-merge')
+TASKS = r'(?:merge|push|tag|release|deploy)(?:$|[:_-])'        # the name of a task that says it
+TAG_READS = r'-[ldv]|-n\d*|--(?:list|delete|verify|(?:no-)?contains|(?:no-)?merged|points-at|sort|format)(?:=.*)?'
 MAX_OPEN = 16           # the shell after each call goes over the marks, so the ones of calls that never ended do not pile up
 QUIET_S = 15 * 60       # a subagent that never said it ended is not there any more
 
@@ -128,11 +129,27 @@ def _reads(name, args):
 
 
 def _names_it(call, found):
-    """True when the command itself says that it merges, pushes or tags."""
-    runs = call.found.runs if call.found is not None else ()
+    """True when the gate read, where a command is run, that it merges, pushes or tags, or a task whose name says it. The word in a
+    text, in the name of a file or as an argument of another program says nothing: in doubt, it is a fact."""
     return any(one.action == 'deny' and one.cls in PUBLISHES for one in found or ()) or any(
-        re.search(NAMED, ' '.join([run.prog or '', *(one or '' for one in run.args)])) for run in runs
-        if run.prog not in READS_OF and (run.prog in ('echo', 'printf') or not _reads(run.prog, [one or '' for one in run.args])))
+        _asks(run.prog, [one or '' for one in run.args]) for run in (call.found.runs if call.found is not None else ()))
+
+
+def _asks(name, args):
+    from . import root_gate
+    if name == 'gh':
+        return [one for one in args if not one.startswith('-')][:2] == ['release', 'create']
+    if name == 'git':
+        return args[:1] == ['tag'] and any(not one.startswith('-') for one in args[1:]) and not any(re.fullmatch(TAG_READS, one) for one in args[1:])
+    if name in ('make', 'gmake', 'just', 'task'):
+        tasks = root_gate._targets(args)
+    elif name in root_gate.MANAGERS:
+        words = [one for one in args if not one.startswith('-')]
+        tasks = words[1:2] if words[:1] in (['run'], ['run-script']) else [] if name == 'npm' else words[:1]
+    else:
+        return False
+    return not {'-n', '--dry-run', '--just-print'} & set(args) and any(
+        re.match(TASKS, one) and not root_gate.LOOKS.fullmatch(one) for one in tasks)
 
 
 def begin(payload, note, now=None):
@@ -584,9 +601,13 @@ def round_text(key, since, checkout=None):
         out += (f' A la rama principal o a las etiquetas han llegado {len(moved)} cambios que ninguna misión explica, el último '
                 f'{moved[-1]["ref"]} «{moved[-1]["command"]}»: di de quién son, o abre la misión que faltaba.')
     if beside:
-        # a file, only when nothing was published
-        facts = [_line(one) for one in _moves(one for one in beside if one['what'] != 'file')] or [_line(beside[-1])]
-        out += f' Con otros trabajando a la vez, sin culpar a nadie: {"; ".join(facts[-MAX_LINES:])}.'
+        # the publications first, so that a long list leaves out files before them; the newest of each
+        facts = [_line(one) for one in sorted(_moves(beside), key=lambda one: (one['what'] == 'file', -one['at']))]
+        files = [_line(one) for one in _moves(beside) if one['what'] == 'file'][-1:]
+        shown = facts if len(facts) <= MAX_LINES else facts[:MAX_LINES - len(files)] + files
+        out += f' Con otros trabajando a la vez, sin culpar a nadie, {len(facts)}: {"; ".join(shown)}.'
+        if len(facts) > len(shown):
+            out += f' Faltan aquí {len(facts) - len(shown)}: están en `supervisor-lock root-gate --report`.'
     if _state(key).get('failed'):
         out += f' No se ha podido mirar lo que ha llegado a la rama principal ({_state(key)["failed"]}): no lo des por limpio.'
     if _state(key).get('unread'):

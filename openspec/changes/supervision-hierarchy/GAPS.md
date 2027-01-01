@@ -18,9 +18,9 @@ everything has to be closed or declared before `deny` (8.4).
 | R11 | A commit without a mission that a carrier brought into its own branch before the look; a rebase that changed the author or the date; a squash of a file that the main branch had changed too, or whose branch was deleted between two looks (H53) | declared: the first is taken as explained, and the others come as a `MAIN` line although they have a mission; it accuses nobody |
 | R12 | A merge made by the owner by hand, or with the button of the server (H53) | declared: nothing tells it from another one, so without a mission it is a `MAIN` line once, and the root says whose it is; the work of a mission is not said again |
 | R13 | Somebody born by a route that the gate does not see: a program that launches an agent, a tool of a browser | declared: a session without a mission still comes as `NOMISSION session`; a reserve run, only by the commits that it leaves |
-| R14 | The root merges by a route that the gate does not read while a carrier, a subagent or another session of the project is alive (H53) | declared: it is a fact of the round and the report, with who was there, and it accuses nobody |
+| R14 | The root merges by a route that the gate does not read while a carrier, a subagent or another session of the project is alive (H53) | declared: it is a fact of the round and the report, with who was there, and it accuses nobody. A session that is only open counts as there: to be measured in real use |
 | R15 | A subagent without a mission that writes nothing for 15 minutes is not taken as somebody there (H53) | declared: the text to the root asks who did it when it was not that call |
-| R16 | More than 16 calls of the root open at once, or a call that never ended (H53) | declared: only the 16 newest marks are kept, because the shell after each call goes over them; the round still looks at what reached the main branch |
+| R16 | More than 16 calls of the root open at once, or a call that never ended (H53) | declared: only the 16 newest marks are kept, because the shell after each call goes over them, and with an answer of 300 KB they still cost some 30 ms; the round still looks at what reached the main branch |
 
 ## The proof of a mission (group 2)
 

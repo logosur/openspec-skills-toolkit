@@ -175,10 +175,10 @@ main branch SHALL be a certain case; on another branch, or a pull from its own u
 - **THEN** it passes and is counted
 
 ### Requirement: H53 What the root did is known by its effect
-The hook SHALL write down what moved the main branch, put a tag or changed a tracked file during a call of the root that can write, also when a
-mission explains it. It SHALL count against the root only when nobody else was at work there or the command names the merge, push
-or tag; otherwise it names who was there. Each round SHALL give, once and without an author, every commit that reached the main
-branch, here or in the remote, and every new tag, that no mission explains. It SHALL deny nothing.
+The hook SHALL write down what moved the main branch, put a tag or changed a tracked file during a call of the root that can write. It
+SHALL count against the root only when nobody else was at work there or the gate reads the merge, push or tag where a command is run;
+otherwise it names who was there. Each round SHALL give, once and without an author, every commit and new tag that reached the
+main branch, here or in the remote, and no mission explains. It SHALL deny nothing.
 
 #### Scenario: A route nobody thought of
 - **GIVEN** `root_executes: deny`
@@ -205,6 +205,16 @@ branch, here or in the remote, and every new tag, that no mission explains. It S
 - **WHEN** the main branch moves then, also with a version or a change log that the carrier commits while it integrates
 - **THEN** the round and the report say what moved, what the root was running and who was there, and neither the root nor its
   watcher is told at that moment
+
+#### Scenario: The word is not the act
+- **GIVEN** somebody else at work in the project
+- **WHEN** the command of the root has «merge», «push» or «tag» in a text, in the name of a file or as an argument of another program
+- **THEN** it is a fact with who was there; `git` or `gh` doing it, also under `bash -c`, `env` or `timeout`, or a task whose name
+  says it (`npm run merge`, `make release`), counts against the root
+
+#### Scenario: More facts than the line holds
+- **WHEN** there are more than five
+- **THEN** the round says how many it leaves out and that `root-gate --report` has them, and a changed file is among the ones it gives
 
 #### Scenario: Nothing of the root
 - **WHEN** the root waits, reads or brings what was published, or it
