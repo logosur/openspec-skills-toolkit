@@ -190,9 +190,9 @@ class SupervisorsTold(hard.World):
         log = self.notifier()
         self.listed(lambda path, rec: self.break_file(path, json.dumps(dict(rec, isArchived=True))))
         os.remove(os.path.join(self.dirs['sessions'], 'sup1.json'))     # archived: no process
-        said = [self.watchdog() for _ in range(2)]
-        self.assertEqual(1, len([n for n in self.notified(log) + self.shown() if 'sup1' in n]),
-                         (self.notified(log), self.shown(), said))
+        said = [self.watchdog() for _ in range(2)]      # on the real clock: the switch is long over
+        notices = [n for n in [self.told()] + self.notified(log) + self.shown() if 'sup1' in n]
+        self.assertEqual(1, len(notices), ('the look of the switch had told him already', notices, said))
 
 
 class LargePlan(hard.AccountWorld):

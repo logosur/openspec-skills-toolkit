@@ -1,5 +1,8 @@
 """What each piece of the toolkit tells through the notice center (change notice-center, D12): the real pieces against the
 real `notice` and its store, with no service and no desktop. What counts is the matter they leave and when it goes away."""
+import argparse
+import contextlib
+import io
 import json
 import os
 import re
@@ -13,6 +16,7 @@ from unittest import mock
 
 from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces import test_account_switch as switch_tests
+from scripts.toolkit.tests.pieces import test_account_switch_hard_cases as hard
 from scripts.toolkit.tests.pieces import test_resume_approval_batch as batch_tests
 from scripts.toolkit.tests.pieces import test_supervisor_lock as lock_tests
 from scripts.toolkit.tests.pieces import test_supervisor_memory_gate as memory_tests
@@ -345,25 +349,143 @@ class Accounts(Store, unittest.TestCase):
         self.assertIn('berta', audit('remote_control')['text'])
         self.assertIsNone(audit('supervisors'), 'nothing is left')
 
-    def test_a_supervisor_still_stopped_after_the_life_of_the_switch_is_told(self):
-        check = {'check': 'supervisors', 'title': 's', 'wrong': 's', 'status': 'difference', 'details': [],
-                 'rows': [{'id': 'local_ana', 'name': 'ana', 'why': '', 'stop': 0}]}
-        self.mod.mark_told(self.event, {'supervisors:local_ana': 0})     # as the last resort does, with a notice of its own
-        self.mod.audit_notify(self.saved_event(), [check])
-        self.assertNotIn('account:differences', self.matters(), 'the notice of the last resort still says it')
-        later = time.time() + self.mod.EVENT_TTL + 60
-        with mock.patch.object(self.mod, 'now', lambda: later):
-            for _ in range(2):
-                self.mod.audit_notify(self.saved_event(), [check])
-        item = self.matters()['account:differences']
-        self.assertEqual((item['count'], item['expires_at']), (1, None), 'once, and until it is back')
-
     def test_the_session_of_an_explanation_is_nobody_s_work_to_resume(self):
         folder = os.path.join(os.environ['NOTICES_HOME'], 'explanations')
         self.assertTrue(self.mod.is_scheduled_run({'sessionId': 'local_x', 'cwd': folder}))
         self.assertFalse(self.mod.is_scheduled_run({'sessionId': 'local_x', 'cwd': self.tmp}))
         from supervisor import revival
         self.assertIsNone(revival.apierr_candidate('local_x', {'cliSessionId': 'x', 'cwd': folder}, time.time(), {}))
+
+
+class SwitchNotice(hard.World):
+    """The notice of what an account switch left stopped, through the tick of the watchdog, on the clock of the store."""
+    KEY = 'account:differences'
+    RECORDS = {'check': 'records', 'title': 'Registros', 'status': 'difference', 'details': ['falta uno']}
+
+    def setUp(self):
+        super().setUp()
+        self.store = notice_store.Store(os.path.join(self.tmp, 'notices'), clock=lambda: self.now)
+        self.news = []       # (hours since the switch, key) of each time something came out as new
+
+        def post(key, title, text, instead='', **fields):
+            if self.store.post(key, title, text, **fields)['shown_at'] is None:
+                self.news.append((round((self.now - hard.NOW) / 3600, 2), key))
+            return True
+        for where, name, value in ((self.mod, 'notify', lambda title, text, key, **f: post(key, title, text, **f)),
+                                   (self.mod, 'notices_over', lambda *keys: [self.store.resolve(k) for k in keys]),
+                                   (self.mod.notice_client, 'grouped', lambda *a: True), (self.mod.notice_client, 'post', post)):
+            patch = mock.patch.object(where, name, value)
+            patch.start()
+            self.addCleanup(patch.stop)
+
+    def open(self):
+        return {i['key']: i for i in self.store.open_items()}
+
+    def tick(self, hours):
+        """One look of the watchdog at that hour; he sees what there is."""
+        self.clock(hard.NOW + hours * 3600)
+        self.mod.supervisors_notice()
+        for key in self.open():
+            self.store.mark([key], shown_at=self.now, seen_at=self.now)
+        return self.open().get(self.KEY)
+
+    def audit(self, *found, notify=True):
+        checks = [self.mod.audit_supervisors(self.event()), *found]
+        with mock.patch.object(self.mod, 'run_audit', lambda event: (checks, None)), contextlib.redirect_stdout(io.StringIO()):
+            return self.mod.cmd_audit(argparse.Namespace(json=True, notify=notify, event=None))
+
+    def told_at(self, *hours):
+        self.news.clear()
+        for h in hours:
+            self.tick(h)
+        return [h for h, key in self.news if key == self.KEY]
+
+    def last_resort(self, hours=0.6):
+        self.clock(hard.NOW + hours * 3600)
+        self.mod.last_resort(self.event())
+        self.assertIn('account:incomplete', self.open())
+
+    def test_one_the_last_resort_told_of_is_told_again_when_its_notice_is_over(self):
+        self.start(supervisors=1)
+        self.last_resort()
+        self.assertEqual(self.told_at(0.8, 3, 5.9, 6.1, 7, 200), [6.1], 'nobody took the switch: when it ends')
+        self.assertIsNone(self.open()[self.KEY]['expires_at'], 'until it is back')
+        self.say('sup0', self.now - 5)
+        self.assertIsNone(self.tick(201))
+
+    def taken_and_not_finished(self, pct):
+        self.start(supervisors=1)
+        self.last_resort()
+        self.pct = pct
+        self.clock(hard.NOW + 0.7 * 3600)
+        self.claim('c1')
+        self.assertNotIn('account:incomplete', self.open())
+        self.assertEqual(self.told_at(0.8, 1.1, 1.3, 2, 7, 100), [1.3], 'who took it has the time of any stop')
+
+    def test_one_that_the_quota_holds_after_somebody_took_the_switch_is_told_soon(self):
+        self.taken_and_not_finished(90)
+
+    def test_one_that_nobody_wakes_after_somebody_took_the_switch_is_told_soon(self):
+        self.taken_and_not_finished(0)
+
+    def test_one_held_by_the_quota_past_the_end_of_that_notice_is_told_too(self):
+        self.start(supervisors=1)
+        self.pct = 90
+        self.clock(hard.NOW + 180)
+        self.claim('c1')
+        self.last_resort(0.45)
+        self.assertEqual(self.told_at(1, 5.9, 6.1, 7, 100), [6.1])
+
+    def all_well_again(self, notify):
+        self.start(supervisors=1)
+        self.clock(hard.NOW + 0.6 * 3600)
+        self.assertEqual(self.audit(self.RECORDS), 1)
+        self.assertIn('falta uno', self.open()[self.KEY]['text'])
+        self.say('sup0', self.now + 60)
+        self.clock(hard.NOW + 3600)
+        self.assertEqual(self.audit(dict(self.RECORDS, status='ok', details=[]), notify=notify), 0)
+        self.assertEqual(self.told_at(1.05, 1.3, 2), [])
+        self.assertNotIn(self.KEY, self.open())
+        self.say('sup0', self.now - 60, limit=True)
+        self.assertNotIn('falta uno', self.tick(3)['text'])
+
+    def test_an_audit_that_finds_all_well_forgets_what_it_said(self):
+        self.all_well_again(notify=True)
+
+    def test_so_does_one_that_somebody_runs_only_to_look(self):
+        self.all_well_again(notify=False)
+
+    def test_one_part_put_right_leaves_the_notice_whoever_audits(self):
+        self.start(supervisors=1)
+        self.clock(hard.NOW + 0.6 * 3600)
+        self.audit(self.RECORDS)
+        self.assertEqual(self.audit(dict(self.RECORDS, status='ok', details=[]), notify=False), 1)
+        text = self.open()[self.KEY]['text']
+        self.assertNotIn('falta uno', text)
+        self.assertIn('sup0', text)
+
+    def test_one_that_no_wake_reaches_stays_in_the_notice_after_the_switch(self):
+        self.start(supervisors=2)
+        os.remove(os.path.join(self.dirs['app'], 'b', 'o2', 'local_sup1.json'))
+        self.mod.save(self.mod.EVENT, dict(self.event(), sessions=self.rows[:1]))
+        self.say('sup0', hard.NOW + 30)
+        for hours in (0.6, 5.9, 6.1, 100):
+            self.assertIn('local_sup1', self.tick(hours)['text'], hours)
+        self.assertEqual(self.news, [(0.6, self.KEY)], 'one stop, told once')
+        os.remove(os.path.join(self.dirs['locks'], 'locks', 'p-sup1.json'))
+        self.assertIsNone(self.tick(101), 'its supervision was closed')
+
+    def test_where_nothing_groups_the_notices_each_one_says_only_what_is_new(self):
+        said = []
+        with mock.patch.object(self.mod.notice_client, 'grouped', lambda *a: False), \
+                mock.patch.object(self.mod, 'notify', lambda title, text, key, **fields: said.append((text, fields['severity']))):
+            self.start(supervisors=2)
+            self.say('sup1', hard.NOW + 30)
+            self.tick(0.6)
+            self.say('sup1', hard.NOW + 2400, limit=True)
+            self.tick(2)
+        self.assertEqual([('sup0' in text, 'sup1' in text, severity) for text, severity in said],
+                         [(True, False, 'high'), (False, True, 'high')])
 
 
 class Fallback(Store, unittest.TestCase):

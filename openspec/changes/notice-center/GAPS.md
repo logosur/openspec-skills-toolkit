@@ -75,6 +75,10 @@ Independent reviewer, read-only, who did not write the change; the author confir
 | G-56 | medium | The yes to the sessions without a project also approved one that had left | `resume_batch._note_unresolved` | HYDRATED | D12; `test_those_without_a_project_are_all_named_with_their_option` |
 | G-57 | medium | Without VERSION a yes covered what joined after the explanation | `notice choose` | HYDRATED | D8; `Choose` |
 | G-58 | low | One session too long to be reopened makes the yes to those without a project fail for all | `resume-approval approve` | HYDRATED | «Edge cases», a known limit, off by default |
+| G-59 | high | A supervisor that only the last resort told of stayed silent once a session took the switch, or its notice ended while the quota held her | `account-switch`, `audit_notify` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
+| G-60 | medium | A notice came back with what an audit had already found right | `account-switch audit` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
+| G-61 | medium | The notice of a supervisor that no wake reaches went away with the switch, and she was still missing | `supervisors_stopped` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
+| G-62 | low | Without the module each notice repeated the stops already told, and as an ordinary one | `audit_notify` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
 
 ## Confirmation
 
@@ -85,14 +89,15 @@ proved in 6.2 and 7.2, not in the text.
 A second reviewer, who had not written it, tried to break the finished code and found twelve more (G-33 to G-44). Each has its
 correction and a test; those tests stay in the suite. In a second reading, the same reviewer closed ten of the twelve and found
 G-45, G-46 and G-48 to G-51 and G-53; G-47 came from the self-test of the supervision, and G-52 from reading the code of G-46.
-A third reading, only of those corrections, found G-54 to G-58.
+A third reading, only of those corrections, found G-54 to G-58. A fourth one, of the union with the wakes of an account switch,
+found G-59 to G-62.
 
 ## Pending count
 
 | Count | N |
 |---|---|
 | Pending (FACT / PENDING) | 0 |
-| HYDRATED | 58 |
+| HYDRATED | 62 |
 | Non-blocking | 0 |
 
 Gaps pending (mejora + apply): 0
