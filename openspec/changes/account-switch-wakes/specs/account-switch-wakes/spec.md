@@ -316,13 +316,23 @@ SHALL be issued or accepted, because nobody can tell what the original is respon
 - **WHEN** the new session accepts it
 - **THEN** it is refused and told to archive itself, and the original keeps the supervision and learns of it
 
-### Requirement: The approval question has one live place
+### Requirement: The approval question has one live place in its own project
+A session SHALL only ever ask the owner about stopped sessions of its own project, by every path: the prompt hook, the session
+that has the account switch, the commands that show and answer a batch, and the questions sessions. A worktree counts as its
+checkout. The project of a batch and the project of a session SHALL be told as the question queue tells them; a session without a
+project, or whose project cannot be told, SHALL be given none.
+
 When no questions session of a batch can ask (it does not run, it waits for approval itself, or its wake has been owed for
-more than five minutes), the question SHALL go to one live session the owner is in: the session that has the account switch, if
-he has just typed there, or the first session he types in. That session SHALL ask about every such project in one question with
-the total cost. While it holds the place no other session SHALL be told and no wake SHALL be owed for those batches; the place
-SHALL pass on when its session has no process, or after an hour without a dialog on screen. Several projects stopped at once
-SHALL give one desktop notice.
+more than five minutes), the question SHALL go to one live session of that project the owner is in: the session that has the
+account switch, if it is of that project and he has just typed there, or the first session of that project he types in. Each
+project SHALL have its own place, so two projects may ask at once, each in its own. While a session holds the place no other
+session of the project SHALL be told and no wake SHALL be owed for those batches; the place SHALL pass on when its session has
+no process, or after an hour without a dialog on screen. The record of an older version, with one place for every project, SHALL
+be read, and SHALL give its session only the batches of its project.
+
+When he types in no session of a project, nobody else SHALL ask: its batch SHALL stay open, and its desktop notice SHALL say where it
+is answered. A project that is paused or asleep by his order SHALL NOT ask. Several projects stopped at once SHALL give one
+desktop notice.
 
 A questions session listed for a batch that ends before it was told anything SHALL be listed again for the next one its project owes, unless that project is paused.
 The session that asks SHALL never wait for the answer it has to ask for: the questions session of an open batch is not held by
@@ -331,17 +341,23 @@ question SHALL be woken right after the supervisors, with a text that says which
 
 One whose thread is above `fresh_context_tokens` SHALL NOT be reopened for it. Its supervisor SHALL be told to open a fresh one
 with `supervisor-lock handoff --questions`, which takes over the mailbox and the open batches by the verified relay. Without a live
-supervisor the question SHALL go to the first session the owner types in, and he SHALL get one notice. Meanwhile `status`,
+supervisor the question SHALL go to the first session of that project the owner types in, and he SHALL get one notice. Meanwhile `status`,
 `audit` and the list of batches SHALL say that the question has not reached him, and no pass SHALL plan the notice.
 
 An approval SHALL be recorded only by the session that asks about the batch, and there, outside a questions session, only with
 his message in it. No session SHALL approve its own resume. His typed order for a session that needs a relay SHALL open the
-relay from the session where he typed it.
+relay from the session where he typed it, if it is of the same project; in another one it SHALL open nothing and say where the
+question is answered.
 
 #### Scenario: Every questions session is stopped
 - **GIVEN** two projects whose batches wait and no questions session that can ask
-- **WHEN** the owner types in any session
-- **THEN** that session gets one question for both, and a second session he types in gets none
+- **WHEN** the owner types in a session of the first one, or of one of its worktrees
+- **THEN** that session gets the question of its project and not the other, and a second session of that project gets none
+
+#### Scenario: He types in a project that has nothing waiting
+- **GIVEN** the batch of one project
+- **WHEN** the owner types in a session of another project, or orders that batch there
+- **THEN** nothing is asked there, the order is told where the question is answered, and the batch stays open with its notice
 
 #### Scenario: The questions session died with the switch
 - **GIVEN** a batch of some days ago and a stopped questions session that is expensive itself

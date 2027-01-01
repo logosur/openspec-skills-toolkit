@@ -1,17 +1,20 @@
-"""The one live session that asks for the approvals no questions session can ask about (change account-switch-wakes).
+"""The live session of each project that asks for the approvals its questions session cannot ask about (change
+account-switch-wakes).
 
 A batch is asked about in its project's questions session. After an account switch that session is usually stopped too, or is
 itself one of the sessions that wait, or nobody is left to wake it: the question never reached the developer. `take` gives
-those batches, of every project, to ONE session he is in: the caller proves that he typed there (the prompt hook, or
-`resume-approval desk`). While that session holds the place no other one is told and no wake is owed for them. The place
-passes on when its session has no process, or after HOLD_S without the question on its screen. Holding it approves nothing:
-`resume_batch.answer` asks for his message in that session.
+those batches to ONE session of that same project he is in: the caller proves that he typed there (the prompt hook, or
+`resume-approval desk`). A session is never given a batch of another project, also when he orders it there: while he types in
+no session of a project, its batch stays open and its desktop notice says where it is answered. While a session holds the place
+of its project no other one of it is told and no wake is owed for those batches. The place passes on when its session has no
+process, or after HOLD_S without the question on its screen. Holding it approves nothing: `resume_batch.answer` asks for his
+message in that session.
 """
 import os
 import resume_cost as cost
 import resume_ledger as ledger
 
-FILE = 'desk.json'
+FILE = 'desk.json'      # {'places': {project root: {session, ids, batches, at}}}; an older file is one place for every project
 HOLD_S = 3600      # how long a place lasts without a dialog on screen
 OWED_S = 300       # a wake owed to a live questions session for longer than this is not going to be delivered
 CALLER_ENV = ('CLAUDE_CODE_SESSION_ID', 'CLAUDE_SESSION_ID', 'CLAUDE_CODE_HOST_SESSION_ID')
@@ -55,54 +58,139 @@ def _held(place, rows, now):
     return cost.supervisor_module('recycle').open_dialog(path)
 
 
-def place(now=None):
-    """The place somebody holds: {session, ids, batches, at}, or {}."""
+class _Roots(dict):
+    """{folder: root of its project, as the queue names it (a worktree is its checkout), or None when it has none}. Kept for one
+    operation: each answer asks git."""
+
+    def __missing__(self, cwd):
+        self[cwd] = found = self._root(cwd)
+        return found
+
+    @staticmethod
+    def _root(cwd):
+        root = cost.project_of_cwd(cwd)[1]
+        projects = cost.supervisor_module('projects')
+        if not root or not (projects.common_dir_of(root)
+                            or not projects.is_home_or_above(root) and projects.workspace_marks(root)):
+            return None
+        try:
+            return cost.supervisor_module('providers').ask_queue_module().project_root(root)
+        except (OSError, ImportError):      # no queue installed
+            return os.path.realpath(root)
+
+
+def other_project(one, other):
+    """Whether two folders are of two projects, as far as it can be told."""
+    roots = _Roots()
+    return bool(roots[one] and roots[other]) and roots[one] != roots[other]
+
+
+def _root_of_session(ids, rows, roots):
+    cold_wake, stopped = cost.supervisor_module('cold_wake'), cost.supervisor_module('stopped')
+    ids = sorted(ids)
+    return next((roots[cwd] for cwd in (stopped.identity(i, cold_wake.matching(rows, ids))[1] for i in ids) if cwd), None)
+
+
+def _root_of_batch(batch, roots):
+    """The project of a batch, or None when it cannot be told or its sessions are of several (two with one name)."""
+    pending = ledger.pending()
+    found = {roots[cwd] for cwd in (batch.get('cwd'), *((pending.get(t) or {}).get('cwd') for t in batch.get('targets') or []))
+             if cwd} - {None}
+    return found.pop() if len(found) == 1 else None
+
+
+def _places(rows, now, roots):
+    """{project root: the place a session of it holds}."""
     found = ledger._read_json(FILE, {})
-    return found if found and _held(found, _rows(), cost.now_of(now)) else {}
+    listed = found['places'].values() if isinstance(found.get('places'), dict) else [found]
+    places = {}
+    for one in listed:
+        if isinstance(one, dict) and isinstance(one.get('ids'), list) and isinstance(one.get('batches'), list) \
+                and _held(one, rows, now):
+            root = _root_of_session(one['ids'], rows, roots)
+            if root:
+                places.setdefault(root, one)
+    return places
+
+
+def _held_batches(now, wanted):
+    """The open batches of the places that `wanted` accepts, each only in a session of its own project."""
+    import resume_batch
+    roots, opened = _Roots(), resume_batch.open_batches()
+    return [b for root, one in _places(_rows(), cost.now_of(now), roots).items() if wanted(one) and not _paused(root)
+            for b in one['batches'] if b in opened and _root_of_batch(opened[b], roots) == root]
+
+
+def _paused(root):
+    return bool(cost.supervisor_module('providers').pause_of(root))
 
 
 def held_elsewhere(ids=(), now=None):
     """The batches another session than `ids` is asking about now."""
-    found = place(now)
-    return set() if not found or set(ids) & set(found['ids']) else set(found['batches'])
+    return set(_held_batches(now, lambda one: not set(ids) & set(one['ids'])))
 
 
 def held_by(ids, now=None):
     """The open batches the session `ids` holds, oldest first."""
-    import resume_batch
-    found = place(now)
-    mine = found['batches'] if found and set(ids) & set(found['ids']) else []
-    return [b for b in mine if b in resume_batch.open_batches()]
+    return _held_batches(now, lambda one: set(ids) & set(one['ids']))
 
 
 def take(session, now=None, only=None):
-    """The open batches `session` has to ask him about now. The caller has checked that he is in it. `only` names one batch
-    he ordered about there: it is his, whatever its questions session could do."""
+    """The open batches of its own project that `session` has to ask him about now. The caller has checked that he is in it.
+    `only` names one batch he ordered about there: it is his, whatever its questions session could do, if it is of that project."""
     import resume_batch
     now = cost.now_of(now)
     opened = resume_batch.open_batches()
     if not opened or not session:
         return []
     ids = cost.supervisor_module('census').session_aliases(session)
-    rows = _rows()
+    rows, roots = _rows(), _Roots()
+    root = _root_of_session(ids, rows, roots)
+    asleep = cost.supervisor_module('asleep')
+    opened = {bid: b for bid, b in opened.items() if root and _root_of_batch(b, roots) == root
+              and not all(asleep.holds(t, b.get('cwd')) for t in b.get('targets') or [])}
+    if not opened or _paused(root):
+        return []
     with ledger._lock():
-        found = ledger._read_json(FILE, {})
+        places = _places(rows, now, roots)
+        found = places.get(root) or {}
         mine = bool(set(ids) & set(found.get('ids') or []))
-        if found and not mine and not only and _held(found, rows, now):
+        if found and not mine and not only:
             return []
         kept = set(found.get('batches') or []) if mine else set()
-        due = sorted(b for b, batch in opened.items() if batch.get('targets') and (
-            b in kept or b == only or not (set(ids) & resume_batch._askers(batch) or can_ask(batch, rows, now))))
-        if due and due != found.get('batches') or due and not mine:
-            ledger._write_json(FILE, {'session': session, 'ids': ids, 'batches': due, 'at': now})
+        due = sorted(b for b, batch in opened.items() if
+                     b in kept or b == only or not (set(ids) & resume_batch._askers(batch) or can_ask(batch, rows, now)))
+        if due and not (mine and due == found['batches']):
+            places[root] = {'session': session, 'ids': ids, 'batches': due, 'at': now}
+            ledger._write_json(FILE, {'places': places})
     return due
 
 
-def instructions(count):
-    """What the session that holds the place is told to do."""
-    return (f'Reanudaciones pendientes: {count} proyecto(s) tienen sesiones paradas que esperan el visto bueno del '
-            'desarrollador, y sus sesiones de preguntas no pueden preguntarle. Se lo preguntas tú, aquí, una sola vez y por '
-            'todos a la vez. Primero lanza en segundo plano, o termina, lo que pide en su mensaje. Después ejecuta '
+def of_another_project(session, folder):
+    """Whether `session` is of another project than `folder`, where it may be working for a moment."""
+    roots = _Roots()
+    mine = _root_of_session(cost.supervisor_module('census').session_aliases(session), _rows(), roots)
+    return bool(mine) and mine != (roots[folder] or folder)
+
+
+def answered_where(batch, now=None):
+    """Where the question of a batch is answered, for a session of another project that names it; '' in a session that may."""
+    import resume_batch
+    ids = caller()
+    if not ids or ids & resume_batch._askers(batch) or any(b == batch.get('id') for b in held_by(ids, now)):
+        return ''
+    roots = _Roots()
+    mine, its = _root_of_session(ids, _rows(), roots), _root_of_batch(batch, roots)
+    if its and mine == its:
+        return ''
+    return f"Estas sesiones paradas son de «{batch.get('project')}»: aquí no se le preguntan. {resume_batch.where(batch)}"
+
+
+def instructions():
+    """What the session that holds the place of its project is told to do."""
+    return ('Reanudaciones pendientes: este proyecto tiene sesiones paradas que esperan el visto bueno del desarrollador, y su '
+            'sesión de preguntas no puede preguntarle. Se lo preguntas tú, aquí, una sola vez. Primero lanza en segundo plano, o '
+            'termina, lo que pide en su mensaje. Después ejecuta '
             '`~/.claude/scripts/resume-approval show desk --dialog` y preséntalo en UN AskUserQuestion legible '
             '(`~/.claude/rules/dialogos-de-preguntas-legibles.md`), con su línea «Mientras tanto: …». Tras su respuesta, y '
             'solo con ella, ejecuta `~/.claude/scripts/resume-approval answer desk --approve <id> ... --deny <id> ...` y '

@@ -171,3 +171,47 @@ waivers:
     them to the notice center, like every other piece. That a notice is never lost is now proved once, in the tests of the
     client.'
   order: Put one layer in front of every notice, so that they are grouped and the old ones go away.
+- id: SUITE-TEST-142e25e3-20270101
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_resume_approval_batch.py::BatchTests::test_a_project_without_a_questions_session_uses_the_configured_fallback
+  reason: The setting that lent the questions session of one project to another is gone; the new test proves that no other
+    project asks.
+  order: A session asks him only about the stopped sessions of its own project.
+- id: SUITE-TEST-ec518923-20270101
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_resume_desk.py::DeskTests::test_every_project_is_asked_in_the_first_session_he_types_in_and_nowhere_else
+  reason: The first session he typed in asked for every project; now it asks only for its own, and the new test proves it
+    with two projects waiting.
+  order: A session asks him only about the stopped sessions of its own project.
+- id: SUITE-TEST-45c8979a-20270101
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_resume_desk.py::DeskTests::test_his_prompt_in_any_session_brings_the_question_and_a_notice_does_not
+  reason: His message in any session brought the question; now it brings only the one of that project, and the new test runs
+    the real hook with both.
+  order: A session asks him only about the stopped sessions of its own project.
+- id: SUITE-TEST-c9d60785-20270101
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_resume_desk.py::DeskTests::test_one_question_with_the_total_of_every_project_and_one_answer
+  reason: One question joined the sessions of every project; now each project has its own question and its own answer, which
+    the new test checks.
+  order: A session asks him only about the stopped sessions of its own project.
+- id: SUITE-TEST-69ead562-20270101
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_resume_desk.py::DeskTests::test_while_the_place_is_held_no_other_wake_is_owed
+  reason: While one session asked, no project was owed a notice; now that holds only for the project of that session, which
+    the new test checks.
+  order: A session asks him only about the stopped sessions of its own project.
+- id: SUITE-TEST-104c8869-20270101
+  what: suite-test
+  test: scripts/toolkit/tests/pieces/test_sonnet_handoff.py::FreshTests::test_his_typed_order_in_another_session_opens_the_relay_from_there
+  reason: His order opened the relay from a session of any project; now it does from one of the same project, and elsewhere
+    he is told where it is answered. Two new tests cover each side.
+  order: A session asks him only about the stopped sessions of its own project.
+- id: AS-QUESTION-REACHES-HIM-test-20270101
+  contract: accounts
+  behavior: AS-QUESTION-REACHES-HIM
+  what: test
+  reason: He was asked in any session he typed in; now he is asked in one of the same project, and the test with the new name
+    proves both sides.
+  order: A session asks him only about the stopped sessions of its own project.
+  test: scripts/toolkit/tests/pieces/test_long_questions_session.py::LongQuestionsTests::test_he_is_asked_where_he_types_without_waiting_for_it

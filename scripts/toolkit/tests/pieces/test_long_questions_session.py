@@ -89,7 +89,7 @@ class LongQuestionsTests(delivery.DeliveryWorld):
         self.scene()
         reason = self.reason('local_q', batches.pending_wakes()[0]['text'], cwd=self.cwd)
         self.assertIn('handoff --questions', reason)
-        self.assertIn('primera sesión en la que él escriba', reason)
+        self.assertIn('primera sesión de ese proyecto en la que él escriba', reason)
 
     def test_its_supervisor_opens_a_fresh_one_that_asks_at_once(self):
         bid = self.scene()
@@ -142,7 +142,7 @@ class LongQuestionsTests(delivery.DeliveryWorld):
             batches.sync(now=NOW + n * 900)
         (notice,) = self.notified(log)
         self.assertIn('hilo largo', notice)
-        self.assertIn('primera sesión en la que escribas', notice)
+        self.assertIn('primera sesión de ese proyecto en la que escribas', notice)
         listed = subprocess.run([sys.executable, SCRIPT, 'list'], capture_output=True, text=True, env=self.env).stdout
         self.assertIn('hilo largo', next(x for x in listed.splitlines() if bid in x))
 
@@ -157,9 +157,12 @@ class LongQuestionsTests(delivery.DeliveryWorld):
         self.assertEqual(2, len(self.notified(log)))
         self.assertIn('hilo largo', self.notified(log)[1])
 
-    def test_he_is_asked_where_he_types_without_waiting_for_it(self):
+    def test_he_is_asked_where_he_types_in_its_project_without_waiting_for_it(self):
         bid = self.scene()
-        self.registry('one', host='local_one', cwd=self.project('proj-c'))
+        subprocess.run(['git', 'init', '-q', self.project('proj-c')], check=True)
+        self.registry('other', host='local_other', cwd=self.project('proj-c'))
+        self.registry('one', host='local_one', cwd=self.cwd)
+        self.assertEqual([], desk.take('other', NOW))
         self.assertEqual([bid], desk.take('one', NOW))
 
 

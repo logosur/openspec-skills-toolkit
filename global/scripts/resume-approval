@@ -298,12 +298,12 @@ def cmd_log(args):
 
 
 def cmd_desk(args):
-    """Ask here, once, about the batches no questions session can ask about: only where he has just typed."""
+    """Ask here, once, about the batches of this project no questions session can ask about: only where he has just typed."""
     if not cost.load()['enabled'] or not _developer_ordered_here()[0]:
         return 0
     held = batches.desk.take(os.environ.get('CLAUDE_CODE_SESSION_ID', ''), now=args.now)
     if held:
-        print(batches.desk.instructions(len(held)))
+        print(batches.desk.instructions())
     return 0
 
 

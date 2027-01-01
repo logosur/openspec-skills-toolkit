@@ -148,8 +148,7 @@ figure to the supervisor. The supervisor set the figures from the machine's own 
      exempt wake (D9); its own estimate is printed at the top of the dialog.
   2. A desktop notification at the same time (`routines notify`, or `notify-send` when absent) with the project, the
      number of sessions, the total tokens and the percent of the tightest window.
-  3. **No Preguntas session:** the batch goes to the questions session named by `fallback_questions_project` (machine
-     override; the toolkit default is `null`) and, with none, waits with the notification only;
+  3. **No Preguntas session:** the batch is never given to another project; it waits with the notification only;
      `resume-approval list` shows it from any session. Nothing resumes meanwhile (his answer 3).
 - **The dialog** (written by `resume-approval show <batch> --dialog` so every questions session shows the same text):
   - context: what woke them (sources), when, what they were doing (title), and that nothing resumes without his answer;
@@ -208,7 +207,7 @@ figure to the supervisor. The supervisor set the figures from the machine's own 
 
 Piece `resume-approval` (new): `enabled` (false in the toolkit; true in this machine's override), `stale_after_min` 60,
 `approval_valid_min` 60, `reestimate_factor` 1.5, `turn_sample` 10, `calibration_samples` 20,
-`fallback_questions_project` null, `extra_usage_from_pct` 95, `notify` true, and the thresholds of D4b:
+`extra_usage_from_pct` 95, `notify` true, and the thresholds of D4b:
 `ask_from_tokens` 200000, `ask_from_pct` 5, `burst_tokens` 500000, `burst_window_min` 15 (`ask_from_tokens` 0 asks for
 every stopped target, as his first answer). The prices come from the `usage-watch` piece; nothing is copied.
 

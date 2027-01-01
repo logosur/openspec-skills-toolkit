@@ -186,8 +186,8 @@ number of sessions, the total tokens and the percent of the tightest window SHAL
 
 #### Scenario: a project with no questions session
 - **GIVEN** no session titled the questions session (title in the supervision skill)
-- **THEN** the batch goes to the questions session of `fallback_questions_project`, and with none it waits with the
-  desktop notification and is listed by `resume-approval list`
+- **THEN** the questions session of no other project is asked: the batch waits with the desktop notification, which says where
+  it is answered, and is listed by `resume-approval list`
 
 ### Requirement: The dialog shows the cost and his choices
 
