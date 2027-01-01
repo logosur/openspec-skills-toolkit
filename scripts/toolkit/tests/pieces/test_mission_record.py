@@ -296,27 +296,66 @@ class StoreTest(RecordBase):
         self.assertEqual(missions.damaged(KEY), [])
         self.assertEqual(missions.update(KEY, made['id'], lambda r: r.update(goal='next'))['goal'], 'next')
 
-    def test_a_damaged_or_empty_record_is_named_and_never_overwritten(self):
+    def broken(self, text):
+        one = {'id': 'm-bad00000'}
+        os.makedirs(os.path.dirname(self.path(one)), exist_ok=True)
+        with open(self.path(one), 'w') as fh:
+            fh.write(text)
+        return one
+
+    def test_a_damaged_or_empty_record_is_not_known_and_never_overwritten(self):
         good = self.open()
         for text in ('', '{"id": "m-', '[]', '{"id": "m-someoneelse", "state": "open"}', '{"id": "m-bad00000"}'):
             with self.subTest(text=text):
-                broken = {'id': 'm-bad00000'}
-                with open(self.path(broken), 'w') as fh:
-                    fh.write(text)
-                self.assertIsNone(missions.get(KEY, broken['id']))
-                self.assertEqual(missions.all(KEY), [good])
+                one = self.broken(text)
+                self.assertIn('m-bad00000', self.refused(5, missions.get, KEY, one['id']))
+                self.assertEqual(missions.all(KEY), [good])      # one bad file does not hide the rest
                 self.assertEqual(missions.damaged(KEY), ['m-bad00000'])
-                self.refused(5, missions.update, KEY, broken['id'], lambda rec: rec.update(state='closed'))
-                self.assertEqual(self.bytes_of(broken), text.encode())
+                self.refused(5, missions.update, KEY, one['id'], lambda rec: rec.update(state='closed'))
+                self.assertEqual(self.bytes_of(one), text.encode())
+        self.assertIsNone(missions.get(KEY, 'm-0000nofile'))
 
-    def test_a_record_of_a_newer_version_is_read_and_not_written(self):
+    def test_a_lookup_says_not_known_and_never_none_when_a_bad_record_could_be_it(self):
+        tree = os.path.join(self.home, 'tree')
+        good = self.open()
+        missions.update(KEY, good['id'], lambda rec: (rec.update(worktree=tree),
+                                                      missions.set_carrier(rec, 'session', 'local_b')))
+        good = missions.get(KEY, good['id'])
+        self.broken('{"id": "m-')
+        # what the good records answer is still answered
+        self.assertEqual(missions.for_session(KEY, 'local_b'), good)
+        self.assertEqual(missions.for_worktree(KEY, tree), good)
+        for find, what in ((missions.for_session, 'local_c'), (missions.for_launch, 'toolu_1'),
+                           (missions.for_worktree, self.home)):
+            with self.subTest(find=find.__name__):
+                self.assertIn('m-bad00000', self.refused(5, find, KEY, what))
+        # nor is a second mission opened for a change that the bad record may hold
+        self.assertIn('m-bad00000', self.refused(5, self.open, slug='other'))
+        self.assertTrue(self.open(slug=None, kind='support', finish=['commit'])['id'])
+        # a closed one is the answer only when no bad record could hold the open one
+        missions.update(KEY, good['id'], lambda rec: rec.update(state='closed'))
+        self.refused(5, missions.for_session, KEY, 'local_b')
+
+    def test_a_bad_record_that_shows_it_is_another_one_does_not_hide_anything(self):
+        self.broken(json.dumps({'id': 'm-bad00000', 'slug': 'else', 'state': 'open', 'worktree': None,
+                                'carrier': {'kind': 'session', 'id': 'local_z'}, 'pending': None}))
+        self.assertEqual(missions.damaged(KEY), ['m-bad00000'])
+        self.assertIsNone(missions.for_session(KEY, 'local_b'))
+        self.assertIsNone(missions.for_launch(KEY, 'toolu_1'))
+        self.assertIsNone(missions.for_worktree(KEY, self.home))
+        self.assertTrue(self.open()['id'])
+        self.refused(5, missions.for_session, KEY, 'local_z')
+        self.refused(5, self.open, slug='else')
+
+    def test_a_record_of_a_newer_version_is_neither_read_nor_written(self):
         made = self.open()
         with open(self.path(made), 'w') as fh:
             json.dump(dict(made, version=2, added='later'), fh)
         before = self.bytes_of(made)
-        self.assertEqual(missions.get(KEY, made['id'])['added'], 'later')
-        self.assertEqual([one['id'] for one in missions.all(KEY)], [made['id']])
+        self.assertIn('version', self.refused(5, missions.get, KEY, made['id']))
+        self.assertEqual((missions.all(KEY), missions.damaged(KEY)), ([], [made['id']]))
         self.assertIn('version', self.refused(5, missions.update, KEY, made['id'], lambda rec: rec.update(goal='x')))
+        self.assertIn(made['id'], self.refused(5, self.open))       # it holds the change, whatever else it says now
         self.assertEqual(self.bytes_of(made), before)
 
     def test_a_folder_that_cannot_be_read_is_an_error_and_not_an_empty_project(self):
