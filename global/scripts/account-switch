@@ -276,6 +276,7 @@ TORN_DOWN = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\S* .*?\bSession (loca
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
 import safe_state  # noqa: E402  a damaged record of the switch is not "no switch"
 import switch_event  # noqa: E402  the rules its hooks share with it: when the event is over, since when a row is settled
+import switch_pass  # noqa: E402  when an account answers nobody, as the approval reads it at the send
 
 LIMIT_TEXT = switch_event.LIMIT_TEXT
 
@@ -1173,7 +1174,7 @@ def _defer(row, why):
 
 def remote_blocked(event):
     """Why no "remote" session is woken at all: the new account is out of usage, or on a small plan."""
-    if (event.get("not_before") or 0) > now():
+    if spent_words(event):
         return "limit"
     if REMOTE["skip_on_small_plan"] and event.get("small_plan"):
         return "plan"
@@ -1418,22 +1419,19 @@ def _offset_epoch(ts):
         return None
 
 
+def usage_spent(data):
+    """{until, what} when a usage answer says that the account answers nobody: its 5-hour or its weekly window at 100 %, and
+    not reset yet; `until` is None while the answer does not say when it resets. None otherwise. An account with extra usage
+    on and its spend limit not reached keeps answering, and a window of one model alone does not stop the others
+    (`switch_pass.spent`, the rule the send reads too)."""
+    what = switch_pass.spent(data, data.get("extra_usage"), now())
+    return what and {"until": what[0], "what": what[1]}
+
+
 def usage_limit(data):
-    """{until, what} of the exhausted windows in a usage answer, or None. An account with extra usage on and its
-    spend limit not reached keeps answering, so it is not limited."""
-    extra = data.get("extra_usage") or {}
-    if extra.get("is_enabled") and not extra.get("spend_limit_reached"):
-        return None
-    found = []
-    for what in ("five_hour", "seven_day"):
-        window = data.get(what) or {}
-        resets = _offset_epoch(window.get("resets_at") or "")
-        if (window.get("utilization") or 0) >= 100 and resets and resets > now():
-            found.append((resets, what))
-    if not found:
-        return None
-    until, what = max(found)
-    return {"until": until, "what": what}
+    """{until, what} of the exhausted windows in a usage answer whose reset is known, or None."""
+    found = usage_spent(data)
+    return found if found and found["until"] else None
 
 
 def transcript_limit(since):
@@ -1507,7 +1505,7 @@ def is_low_cap_plan(org_type):
 
 ACCOUNT_WAIT = 45          # how long one command waits for the CLI to reach the new account; under a Bash call's 2 min
 ACCOUNT_SETTLE = 5 * 60    # after the switch: later than this the CLI is simply in another account, and nobody waits for it
-Quota = collections.namedtuple("Quota", "low_cap plan five_hour_pct known no_five_hour")
+Quota = collections.namedtuple("Quota", "low_cap plan five_hour_pct known no_five_hour spent", defaults=(None,))
 
 
 def destination_quota(event):
@@ -1515,7 +1513,7 @@ def destination_quota(event):
     cold resume never floods an unknown quota. The app changes account before the CLI's credentials do, and the profile and the
     usage are those of the CLI's login: nothing they say is believed (`known` False) until the organization is the destination's
     and the credentials did not change between the two questions. A large plan may have no 5-hour window at all
-    (`no_five_hour`): a readable answer without it is not an unreadable one."""
+    (`no_five_hour`): a readable answer without it is not an unreadable one. `spent` (`usage_spent`): it answers nobody now."""
     target = (event.get("to") or [None, None])[1]
     for _ in range(3):
         token = cli_token()
@@ -1536,8 +1534,8 @@ def destination_quota(event):
     low_cap, pct = is_low_cap_plan(plan), used("five_hour")
     if pct is None:
         windowless = not low_cap and data.get("five_hour") is None and any(used(k) is not None for k in data if k.startswith("seven_day"))
-        return Quota(not windowless, plan, None, True, windowless)
-    return Quota(low_cap, plan, pct, True, False)
+        return Quota(not windowless, plan, None, True, windowless, usage_spent(data))
+    return Quota(low_cap, plan, pct, True, False, usage_spent(data))
 
 
 def await_destination(event, seconds=ACCOUNT_WAIT):
@@ -1765,7 +1763,7 @@ def admit_resume_plan(event, approvals=None):
     taken back then, and when the next wave opens, so waves never pile up; its row tries again, behind the ones that have
     tried less. With the pass of the supervisors on, a use that cannot be read stops the waves too. Deferred rows keep
     `resume_deferred: True` and `resume_why: "cupo"` so they stay visible in `mine`/`brief` and `audit` does not count
-    them as a difference. A place in a wave is for a row that can go: one that `approvals` holds takes none, gives back the
+    them as a difference. While the account answers nobody (`quota.spent`) nothing goes on any plan. A place in a wave is for a row that can go: one that `approvals` holds takes none, gives back the
     one it had, and the next candidate is asked in the same pass. Returns True when `event` changed."""
     if not event or not isinstance(event.get("sessions"), list):
         return False
@@ -1782,6 +1780,7 @@ def admit_resume_plan(event, approvals=None):
         return json.dumps({"rows": rows, "admission": event.get("admission")}, sort_keys=True) != before
     quota = destination_quota(event)      # asked again on every pass: what was stored is never the answer
     low_cap, org_type, five_hour_pct = quota[:3]
+    note_spent(event, quota)
     unsettled = {s["sessionId"]: s for s in rows if not settled(s, event["at"])}
     cut = set()   # woken by an earlier wave and cut again since the last pass: they queue again
     for i, s in unsettled.items():
@@ -1789,10 +1788,10 @@ def admit_resume_plan(event, approvals=None):
         if at is not None and at > (s.get("cut_again_at") or 0):
             s["cut_again_at"] = at
             cut.add(i)
-    # What goes in waves: everything on a small plan, or on one whose window already filled once; on a large one, only the
-    # supervisors that resume without the cost approval.
+    # What goes in waves: everything on a small plan, or on one whose window already filled once or is full now; on a large
+    # one, only the supervisors that resume without the cost approval.
     owners = lock_owners() if supervisors_pass() else set()
-    waved = {s["sessionId"] for s in rows if low_cap or any(r.get("cut_again_at") for r in rows)
+    waved = {s["sessionId"] for s in rows if low_cap or quota.spent or any(r.get("cut_again_at") for r in rows)
              or s["sessionId"] in owners}
     if not waved:
         for s in rows:
@@ -1800,6 +1799,7 @@ def admit_resume_plan(event, approvals=None):
             s.pop("resume_why", None)
         event["admission"] = {"enabled": True, "low_cap": False, "plan": org_type or None, "account_known": quota.known,
                               "five_hour_pct": five_hour_pct, "no_five_hour": quota.no_five_hour, "checked_at": now(),
+                              "spent": quota.spent,
                               "admitted": [s["sessionId"] for s in rows],
                               "admitted_cli": [s.get("cliSessionId") for s in rows if s.get("cliSessionId")]}
         return json.dumps({"rows": rows, "admission": event.get("admission")}, sort_keys=True) != before
@@ -1819,10 +1819,12 @@ def admit_resume_plan(event, approvals=None):
     placed = list(adm["wave_admitted"]) if isinstance(adm.get("wave_admitted"), list) else admitted[-wave_max:]
     used = [i for i in placed if i in cut]   # a session that ran and was cut spent its place
     admitted = [i for i in admitted if i not in cut]
-    approvals.ask([unsettled[i] for i in admitted if i in unsettled])
+    if not quota.spent:
+        approvals.ask([unsettled[i] for i in admitted if i in unsettled])
     admitted = [i for i in admitted if i not in approvals.held or i not in unsettled]
     placed = [i for i in placed if i in admitted or i in used]
-    pct_blocked = five_hour_pct >= stop_pct if five_hour_pct is not None else not quota.no_five_hour and supervisors_pass()
+    pct_blocked = True if quota.spent else five_hour_pct >= stop_pct if five_hour_pct is not None else \
+        not quota.no_five_hour and supervisors_pass()
     can_open_wave = (not pct_blocked) and (wave == 0 or (t - wave_at) >= wave_every)
     tries = dict(adm.get("tries") or {})     # places a row had and nobody used
     if pct_blocked or can_open_wave:
@@ -1861,11 +1863,42 @@ def admit_resume_plan(event, approvals=None):
     event["admission"] = {"enabled": True, "low_cap": low_cap or not through, "plan": org_type or None,
                           "five_hour_pct": five_hour_pct, "no_five_hour": quota.no_five_hour,
                           "account_known": quota.known, "checked_at": t, "wave": wave, "wave_at": wave_at,
-                          "pct_blocked": pct_blocked, "stop_at": stop_pct, "tries": tries, "admitted": admitted, "admitted_cli": admitted_cli,
+                          "pct_blocked": pct_blocked, "spent": quota.spent, "stop_at": stop_pct, "tries": tries, "admitted": admitted, "admitted_cli": admitted_cli,
                           "wave_admitted": placed, "let_through": through,
                           "quota_deferred": [i for s in rows if s["sessionId"] not in admitted_set
                                              for i in (s["sessionId"], s.get("cliSessionId")) if i], "held_at": adm.get("held_at")}
     return json.dumps({"rows": rows, "admission": event.get("admission")}, sort_keys=True) != before
+
+
+def note_spent(event, quota):
+    """Keep in the event until when the account answers nobody, as read now, so that every reader of `not_before` waits and the
+    switch does not end before; a limit noted earlier is lifted when the use read now says so."""
+    until = (quota.spent or {}).get("until")
+    if until:
+        event["not_before"], event["limit_what"] = until, quota.spent["what"]
+    elif quota.known and quota.plan and not quota.spent and (quota.five_hour_pct is not None or quota.no_five_hour) \
+            and (event.get("not_before") or 0) > now():
+        event["not_before"], event["limit_lifted_at"] = None, now()
+
+
+def spent_words(event):
+    """Why nothing can be woken while the account answers nobody, or ""."""
+    spent = (event.get("admission") or {}).get("spent")
+    if (event.get("not_before") or 0) > now():
+        return f"la cuenta nueva no tiene uso hasta {until_text(event['not_before'])} ({limit_text(event.get('limit_what'))})"
+    return f"la cuenta nueva no tiene uso ({limit_text(spent.get('what'))})" if spent else ""
+
+
+def follow_limit(event):
+    """After an admission that found the account spent, out of the lock: the timers for its reset and one notice to him, unless
+    that reset was already followed (`note_limit`, or an earlier pass)."""
+    until = (event or {}).get("not_before") or 0
+    if until <= now() or abs(until - (event.get("limit_followed") or 0)) <= 60:
+        return
+    if note_limit(event["id"], {"until": until, "what": event.get("limit_what")}):
+        notify("Claude: la cuenta nueva no tiene uso",
+               f"Está sin uso ({limit_text(event.get('limit_what'))}) hasta {until_text(until)}: ninguna sesión puede "
+               "continuar hasta entonces. Si otra cuenta tiene uso, cambiar a ella es el camino.", "critical")
 
 
 def revive_admission_cap(now_ts=None):
@@ -1880,7 +1913,11 @@ def revive_admission_cap(now_ts=None):
     age = t - float(event["at"])
     if age < 0 or age > REVIVE_SWITCH_WINDOW_S:
         return None, None
-    low_cap, org_type, five_hour_pct = destination_quota(event)[:3]
+    quota = destination_quota(event)
+    low_cap, org_type, five_hour_pct = quota[:3]
+    if quota.spent:
+        return 0, (f"HOLD account switch {int(age // 60)} min ago on {org_type} plan with its "
+                   f"{quota.spent['what']} window spent: no supervisors woken")
     if not low_cap:
         return None, None
     stop_pct = float(RESUME_ADMISSION["stop_at_five_hour_pct"])
@@ -2034,6 +2071,7 @@ def note_limit(event_id, limit):
         if late.get("id") != event_id:
             return False
         late["not_before"], late["limit_what"] = limit["until"], limit["what"]
+        late["limit_followed"] = limit["until"]
         save(EVENT, late)
     schedule_after_reset(event_id, limit["until"])
     if limit["until"] - now() > EARLY_STOP:
@@ -2586,6 +2624,11 @@ def something_can_go(event):
     """False when every row that is left waits for quota or approval and would go on waiting if it were asked now: a rescue
     would spend a turn to send nothing. Asked on a copy, so no wave opens; any doubt gives True."""
     left = [s for s in event.get("sessions") or [] if s.get("kind") != "remote"]
+    if spent_words(event):
+        if destination_quota(event).spent:
+            return False
+        if any(r.get("kind") == "remote" and r.get("why") == "limit" for r in event["sessions"]):
+            return True      # notices that only waited for the account to answer again
     if not remote_queue(event) and all(settled(s, event["at"]) for s in left) and not rc_overdue(event):
         if rc_view(event)["owed"]:      # only Remote Control is missing, and a run of a task may not use the tool
             return False
@@ -2640,6 +2683,8 @@ def claim(sid, mode=None, force=False, rescue=False):
         event = load(EVENT, None)
         if not event or event.get("done") or event_expired(event):
             return None
+        if spent_words(event):
+            admit_resume(event)     # does the account still answer nobody? the Remote Control notices below depend on it
         if refresh_listed(event):   # the app log may have got its lines after detect ran
             save(EVENT, event)
         # A stopped session may be started only to be told about a background task, and then run no turn.
@@ -2888,6 +2933,7 @@ def cmd_hook(args):
         # here took the event for a session whose prompt the gate then held, leaving a hollow claim for CLAIM_TTL.
         return 0
     event = claim(sid, payload.get("permission_mode"))
+    follow_limit(event)
     text = steps(event) if event else rc_errand(sid, payload.get("permission_mode"))
     if text:
         json.dump({"hookSpecificOutput": {"hookEventName": "SessionStart", "additionalContext": text}},
@@ -2928,6 +2974,7 @@ def cmd_brief(args):
         if not claimed:
             print("Nada que hacer: ninguna sesión sigue parada, u otra sesión acaba de reclamarlo. Sigue con tu tarea.")
             return 0
+        follow_limit(claimed)
         print(steps(claimed, args.scheduled))
         return 0
     deadline = now() + args.wait
@@ -2950,6 +2997,7 @@ def cmd_brief(args):
     await_destination(event, min(ACCOUNT_WAIT, max(0, deadline - now())))
     claimed = claim("scheduled-task:" + caller, "bypassPermissions", force=True)
     if claimed:
+        follow_limit(claimed)
         print(steps(claimed, args.scheduled))
         return 0
     step = connectors_step(event.get("connectors_missing") or [], args.scheduled)
@@ -3017,6 +3065,7 @@ def cmd_mine(args):
         if [s for s in left if not s.get("resume_deferred")] or not by_memory or now() >= until:
             break
         pause(max(1, min(REMOTE_POLL, until - now())))
+    follow_limit(event)
     head = f"Sí: el aviso es tuyo hasta las {hhmm(claim_start(event) + CLAIM_WINDOW)}."
     admitted_left = [s for s in left if not s.get("resume_deferred")]
     deferred_left = [s for s in left if s.get("resume_deferred")]
@@ -3026,7 +3075,9 @@ def cmd_mine(args):
     deferred_block = []
     by_quota = [s for s in deferred_left if s.get("resume_why") != "memoria" and s.get("resume_why") not in APPROVAL_WHY]
     if by_quota:
-        deferred_block.append("Aplazadas por cupo (no enviar ahora, salen en la siguiente ola):")
+        spent = spent_words(event)
+        deferred_block.append(f"Aplazadas porque {spent}: no envíes nada, ninguna podría contestar. Salen solas cuando vuelva:"
+                              if spent else "Aplazadas por cupo (no enviar ahora, salen en la siguiente ola):")
         for s in by_quota:
             deferred_block.append(f"- {s.get('title') or '?'} ({s['sessionId']}) · aplazada: "
                                   f"{s.get('resume_why') or 'cupo'}")
@@ -3138,7 +3189,7 @@ def _remote_look(caller, own):
             return "no", "este cambio de cuenta lo lleva otra sesión", None
         changed, held = False, False
         left = [s for s in event["sessions"] if s.get("kind") != "remote" and not settled(s, event["at"])]
-        if left and "admission" in event:
+        if "admission" in event and (left or spent_words(event)):
             could = {s["sessionId"] for s in left if not s.get("resume_deferred")}
             changed = admit_resume(event)
             if any(not s.get("resume_deferred") and s["sessionId"] not in could for s in left):
@@ -3152,12 +3203,14 @@ def _remote_look(caller, own):
             if settled(row, event["at"]):
                 row["wake"] = "back"   # it got Remote Control back, or ran a turn, without the notice
                 changed = True
-        if "remote_loop_at" not in event:
+        if spent_words(event):      # nothing goes, and the time of the loop counts from when something can
+            changed = event.pop("remote_loop_at", None) is not None or changed
+        elif "remote_loop_at" not in event:
             event["remote_loop_at"] = now()
             changed = True
         queue = remote_queue(event)
         # bounded by its own time and by the claim: past the claim window the message gate refuses the texts
-        deadline = min(event["remote_loop_at"] + REMOTE["loop_min"] * 60, (event.get("claimed_at") or 0) + CLAIM_WINDOW)
+        deadline = min(event.get("remote_loop_at", now()) + REMOTE["loop_min"] * 60, (event.get("claimed_at") or 0) + CLAIM_WINDOW)
         if queue and held:
             if now() >= deadline:      # the loop ends, and these notices wait for the next claim, after the supervisors
                 event.pop("remote_loop_at", None)
@@ -3218,6 +3271,7 @@ def cmd_remote_next(args):
         await_destination(event, min(ACCOUNT_WAIT, max(0, args.wait)))
     while True:
         status, data, event = _remote_look(caller, own)
+        follow_limit(event)
         if status == "take":
             data, approval_wait = remote_approval(data)   # resume-approval: a ping to a stopped session is a wake too
             if not data:
@@ -3650,8 +3704,8 @@ def supervisors_stopped(event):
                  if adm.get("pct_blocked") and adm.get("five_hour_pct") is None else
                  f"espera su turno: cada ola lleva {RESUME_ADMISSION['first_wave_max']:g} y no se abre otra con el "
                          f"uso de 5 horas en el {RESUME_ADMISSION['stop_at_five_hour_pct']:g} % o más"}.get(why)
-        if (event.get("not_before") or 0) > now():
-            words = f"la cuenta nueva no tiene uso hasta {until_text(event['not_before'])}"
+        if spent_words(event):
+            words = spent_words(event)
         elif not words and cut_again_at(s.get("cliSessionId") or "", event["at"]):
             words = "la cortó otra vez el límite de uso"
         elif not words:

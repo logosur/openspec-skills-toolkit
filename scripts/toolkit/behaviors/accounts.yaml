@@ -553,6 +553,17 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::StaleAccountTests::test_a_stored_stop_is_worked_out_again_by_every_step
   - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::StaleAccountTests::test_a_remote_notice_never_goes_before_a_supervisor_that_waits_for_its_wave
   - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::StaleAccountTests::test_a_large_plan_without_a_five_hour_window_is_a_large_plan
+- id: AS-SPENT-ACCOUNT
+  statement: While the destination account has its 5-hour or its weekly window spent, no wake of a switch is sent, what waits is named with that reason, and it goes on by itself once the account answers again.
+  since: '2027-01-01'
+  tests:
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::SpentAccountTests::test_no_wake_of_any_kind_goes_while_the_week_is_spent_and_it_goes_on_when_it_resets
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::SpentAccountTests::test_the_task_that_claims_by_force_does_not_lift_a_limit_that_holds
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::SpentAccountTests::test_the_week_fills_between_the_list_and_the_send
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::SpentAccountTests::test_below_the_end_the_weekly_window_stops_nothing
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::SpentAccountTests::test_paid_extra_usage_is_not_a_spent_account_and_still_asks
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::SpentAccountTests::test_a_model_window_alone_does_not_spend_the_account
+  - scripts/toolkit/tests/pieces/test_account_switch_hard_cases.py::SpentAccountTests::test_a_remote_notice_alone_waits_and_comes_back
 - id: AS-SUPERVISORS-STOPPED
   statement: Supervisors still stopped some minutes after a switch are named with their reason by status, audit and the watchdog, and the owner is told once.
   since: 02b76040 2026-12-31

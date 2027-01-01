@@ -246,6 +246,7 @@ def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
     if estimator is None:
         estimator = cost.Estimator(now=now, cfg=cfg)
     account, windows, extra = calibration.current_account()
+    spent = bool(switch) and not peek and switch_pass.spent(windows, extra, now)
     results = []
     with _lock():
         pending = _read_json('pending.json', {})
@@ -275,6 +276,8 @@ def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
                 unknown = lost is not None and lost['at'] > (info.get('event') or 0)
                 if denial is not None and (denial.get('at') or 0) > (info.get('event') or 0):
                     verdict, reason = DENIED, 'denied'
+                elif spent:
+                    verdict, reason, rule = WAIT, switch_pass.SPENT, 'spent'
                 elif cost.needs_fresh(est['first_call']['tokens'], cfg):
                     verdict, reason, rule = WAIT, 'fresh Sonnet session required', 'handoff'
                 else:
@@ -316,7 +319,7 @@ def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
                         else:
                             verdict, reason = BELOW, 'below threshold'
             passed = event_id = None
-            if verdict == WAIT and not unknown:
+            if verdict == WAIT and not unknown and rule != 'spent':
                 passed, event_id = switch_pass.verdict(target, info, switch, peek, approvals, windows, extra, cfg, now)
             if passed == 'grant':
                 verdict, reason, rule = GRANT, switch_pass.REASON, None
@@ -339,7 +342,9 @@ def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
                 row['peek'] = True
             _log_decision(row)
             this_call.append(row)
-            if verdict == WAIT and passed is None:
+            if rule == 'spent':      # nothing for him to decide: the switch sends it again when the account answers
+                pass
+            elif verdict == WAIT and passed is None:
                 old = pending.get(target) if isinstance(pending.get(target), dict) else {}
                 title = info.get('title')
                 entry = {'target': target, 'project': est['project'], 'source': source, 'reasons': info['reasons'],

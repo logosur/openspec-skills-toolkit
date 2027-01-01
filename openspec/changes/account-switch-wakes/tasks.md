@@ -27,3 +27,7 @@ Registry of behaviours:
 
 - [x] Q. The revised requirement has its own id, `AS-REMOTE-NOTICE`, and `AS-REMOTE-CONTROL` is removed by the waiver
   `AS-REMOTE-CONTROL-behavior-20270101`, which counts only once the owner approves it.
+
+Second round of the independent review, each one with its case as a test:
+
+- [x] R. Nothing is sent while the account answers nobody, whatever its plan.

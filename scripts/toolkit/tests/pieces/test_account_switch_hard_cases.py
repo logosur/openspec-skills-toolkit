@@ -112,7 +112,7 @@ class World(BatchHarness):
 
     def sendable(self):
         event = self.event()
-        return [r['sessionId'] for r in event['sessions'] if not r.get('resume_deferred')
+        return [r['sessionId'] for r in event['sessions'] if r.get('kind') != 'remote' and not r.get('resume_deferred')
                 and not self.mod.settled(r, event['at'])]
 
     def gate(self, sid, switch='sw1'):
@@ -122,7 +122,7 @@ class World(BatchHarness):
     def wake(self, sids):
         """Send to each and let it work."""
         for sid in sids:
-            self.assertEqual(ledger.GRANT, self.gate(sid)['verdict'], sid)
+            self.assertIn(self.gate(sid)['verdict'], ledger.GRANTED, sid)
             self.say(sid.removeprefix('local_'), self.now + 1)
 
     def store(self, name):
@@ -277,7 +277,7 @@ class WaveTests(World):
                                                         if not self.mod.settled(r, NOW - 60)})
 
 
-class StaleAccountTests(World):
+class AccountWorld(World):
     """The app changes account before the CLI's credentials do: what they answer until then is the previous account's."""
 
     ACCOUNT = False
@@ -325,11 +325,15 @@ class StaleAccountTests(World):
 
     def next_remote(self, sid='caller', wait=0):
         out = io.StringIO()
-        with contextlib.redirect_stdout(out), mock.patch.object(self.mod, 'refresh_remote', lambda *a: False), \
+        with contextlib.redirect_stdout(out), mock.patch.object(self.mod, 'refresh_remote', lambda e, *a: self.mod.admit_remote(e)), \
                 mock.patch.object(self.mod, 'remote_memory', lambda *a: 'GO'), \
                 mock.patch.object(self.mod, 'remote_approval', lambda rows: (rows, False)):
             self.mod.cmd_remote_next(argparse.Namespace(session=sid, json=True, wait=wait))
         return json.loads(out.getvalue())
+
+
+class StaleAccountTests(AccountWorld):
+    """The new account's credentials arrive late, or its plan has no 5-hour window."""
 
     def test_the_previous_account_is_never_stored_as_the_new_one(self):
         self.start(supervisors=3)
@@ -402,7 +406,7 @@ class StaleAccountTests(World):
     def test_a_remote_notice_never_goes_before_a_supervisor_that_waits_for_its_wave(self):
         self.start(supervisors=2)
         self.remote('r1')
-        self.accounts['new'] = (self.LARGE[0], {'five_hour': {'utilization': 100}})
+        self.accounts['new'] = (self.LARGE[0], {'five_hour': {'utilization': 70}})
         self.login('new')
         self.claim()
         self.assertEqual('wait', self.next_remote()['status'])
@@ -439,6 +443,119 @@ class StaleAccountTests(World):
         self.accounts['new'] = (dict(self.LARGE[0], organization_type='claude_pro'), self.LARGE[1])
         os.remove(self.mod.USAGE_CACHE)
         self.assertTrue(self.mod.destination_quota(self.event()).low_cap, 'a small plan stays small')
+
+
+class SpentAccountTests(AccountWorld):
+    """An account at 100 % answers nobody: a wake sent then is lost. His 60 % is the stop of the 5-hour window alone."""
+
+    def setUp(self):
+        super().setUp()
+        self.timers = []
+        for name in ('schedule_after_reset', 'schedule_early_check'):
+            patch = mock.patch.object(self.mod, name, side_effect=lambda *a, name=name: self.timers.append((name, *a)))
+            patch.start()
+            self.addCleanup(patch.stop)
+        self.login('new')
+
+    def use(self, week, five=None, reset=None, plan='claude_max', **more):
+        def window(used):
+            return None if used is None else {'utilization': used, 'resets_at': reset and iso(reset).replace('Z', '+00:00')}
+        self.accounts['new'] = ({'uuid': 'o2', 'organization_type': plan},
+                                {'five_hour': window(five), 'seven_day': window(week), **more})
+        for path in glob.glob(self.mod.USAGE_CACHE):
+            os.remove(path)
+
+    def whys(self):
+        return [r['why'] for r in self.mod.supervisors_stopped(self.event())]
+
+    def test_no_wake_of_any_kind_goes_while_the_week_is_spent_and_it_goes_on_when_it_resets(self):
+        for reset in (NOW + 5 * HOUR, None):
+            for plan in ('claude_max', 'claude_pro'):
+                with self.subTest(reset=reset, plan=plan):
+                    self.rows, self.timers[:], self.notes[:] = [], [], []
+                    self.clock(NOW)
+                    for path in glob.glob(self.store('*.json*')):
+                        os.remove(path)
+                    self.set_piece({'after_switch_supervisors': True, 'ask_from_tokens': 10 ** 9, 'ask_from_pct': 1000,
+                                    'burst_tokens': 10 ** 9})
+                    self.use(100, None if plan == 'claude_max' else 10, reset, plan)
+                    self.start(supervisors=3, workers=2)
+                    self.remote('r1')
+                    self.assertEqual([], self.claim('scheduled-task:task'))
+                    self.assertEqual([], self.mine('task'))
+                    self.assertNotEqual('send', self.next_remote('task')['status'])
+                    self.assertEqual(3, len(self.whys()))
+                    for why in self.whys():
+                        self.assertIn('no tiene uso', why)
+                        self.assertIn('semanal', why)
+                    self.assertEqual((0, True), (self.mod.revive_admission_cap(NOW)[0], bool(self.mod.revive_admission_cap(NOW)[1])))
+                    self.clock(NOW + 4 * HOUR)
+                    self.assertIsNone(self.mod.rescue_due(), 'a rescue would send nothing')
+                    self.clock(NOW + 5 * HOUR + 1900)
+                    self.use(1, None if plan == 'claude_max' else 1, NOW + 9 * HOUR, plan)
+                    self.assertTrue(self.mod.rescue_due())
+                    self.assertTrue([s for s in self.claim('scheduled-task:rescue') if 'sup' in s])
+
+    def test_the_task_that_claims_by_force_does_not_lift_a_limit_that_holds(self):
+        self.use(100, reset=NOW + 30 * HOUR)
+        self.start(supervisors=3)
+        self.mod.claim('scheduled-task:task', 'bypassPermissions', force=True)
+        self.assertEqual([], self.sendable())
+        self.assertEqual(NOW + 30 * HOUR, self.event()['not_before'])
+        self.mine('task')
+        self.mine('task')
+        self.assertEqual([('schedule_after_reset', 'sw1', NOW + 30 * HOUR), ('schedule_early_check', 'sw1')], self.timers)
+        self.assertEqual(1, len([n for n in self.notes if 'no tiene uso' in n[0]]), 'he is told once')
+
+    def test_the_week_fills_between_the_list_and_the_send(self):
+        self.set_piece({'after_switch_supervisors': True, 'ask_from_tokens': 10 ** 9, 'ask_from_pct': 1000, 'burst_tokens': 10 ** 9})
+        self.use(20, 10)
+        self.start(supervisors=2, workers=1)
+        sent = self.claim()
+        self.assertIn('local_work0', sent)
+        for five in (None, 10):
+            self.use(100, five, NOW + HOUR)
+            for sid in sent:
+                answer = self.gate(sid)
+                self.assertEqual(ledger.WAIT, answer['verdict'], sid)
+                self.assertIn('no usage', answer['reason'])
+        self.assertEqual({}, ledger.pending(), 'nothing for him to decide')
+        self.use(20, 10)
+        self.wake(sent)
+
+    def test_below_the_end_the_weekly_window_stops_nothing(self):
+        self.use(99, reset=NOW + HOUR)
+        self.start(supervisors=2)
+        self.assertEqual(2, len(self.claim()))
+
+    def test_paid_extra_usage_is_not_a_spent_account_and_still_asks(self):
+        self.use(100, 100, NOW + HOUR, extra_usage={'is_enabled': True, 'utilization': 1})
+        self.start(supervisors=2)
+        self.claim()
+        self.assertIsNone(self.event()['admission'].get('spent'))
+        self.use(100, 100, NOW + HOUR, extra_usage={'is_enabled': True, 'spend_limit_reached': True})
+        self.mine()
+        self.assertEqual('seven_day', self.event()['admission']['spent']['what'])
+
+    def test_a_model_window_alone_does_not_spend_the_account(self):
+        self.use(20, seven_day_opus={'utilization': 100, 'resets_at': None})
+        self.start(supervisors=2)
+        self.assertEqual(2, len(self.claim()))
+
+    def test_a_remote_notice_alone_waits_and_comes_back(self):
+        self.use(100)
+        self.start()
+        self.remote('r1')
+        self.claim('task')
+        self.assertEqual('none', self.next_remote('task')['status'])
+        self.assertEqual('limit', self.event()['sessions'][0]['why'])
+        self.assertIsNone(self.mod.rescue_due())
+        self.clock(NOW + 2000)
+        self.use(1)
+        self.assertTrue(self.mod.rescue_due())
+        with mock.patch.object(self.mod, 'refresh_remote', lambda e, *a: self.mod.admit_remote(e)):
+            self.claim('scheduled-task:rescue')
+        self.assertEqual('send', self.next_remote('rescue')['status'])
 
 
 class DamagedTests(World):

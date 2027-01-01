@@ -58,6 +58,24 @@ An answer that cannot be read, or one without any known window, SHALL stay conse
 - **WHEN** the switch is claimed
 - **THEN** no session waits for quota, except the supervisors of the pass, which go two per wave
 
+### Requirement: An account that answers nobody wakes nobody
+
+While the destination account has its 5-hour or its weekly window at 100 % and no extra usage pays for more, no wake of any
+kind SHALL be sent, on any plan: neither the resumes nor the Remote Control notices. That is read again at the claim, by every
+command of the claimant and at the send. What waits SHALL be named with that reason and with the time of the reset when it is
+known, the owner SHALL be told once, and the wakes SHALL go on by themselves once the account answers again. Below 100 % the
+weekly window stops nothing: the stop below it is of the 5-hour window alone.
+
+#### Scenario: A large plan with its week spent
+
+- **GIVEN** a large plan without a 5-hour window and the weekly one at 100 %
+- **WHEN** the resume task claims the switch
+- **THEN** nothing is sent, each supervisor is named with the weekly limit, and after the reset they are woken
+
+#### Scenario: The week fills between the list and the send
+
+- **THEN** the send is refused, nothing is asked of the owner, and the same row goes when the account answers again
+
 ### Requirement: The switch does not end while a session waits
 While a listed session waits for quota, memory or the owner's approval, the switch SHALL NOT expire, in any of its readers
 (account-switch, the sender gate, the pause and the fallback hold), and a claimant SHALL NOT close it. After the last wait there

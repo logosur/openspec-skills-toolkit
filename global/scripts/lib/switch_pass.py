@@ -16,6 +16,7 @@ usage still asks, and so does every session that is not a supervisor.
 A lock that cannot be read gives None: it then waits for his approval as always. The event is read from its good copy when it is
 damaged. Whoever can write these files as this user can also write his approvals, so a forged event is out of scope.
 """
+import datetime
 import glob
 import json
 import os
@@ -23,6 +24,7 @@ import os
 import switch_event
 
 REASON = 'after an account switch'   # of the verdict in the log
+SPENT = 'the account has no usage left until its window resets'
 DECISION = 'switch'      # what a spent pass is called in approvals.json
 MAX_PASSES = 3           # wakes that reached one supervisor in one switch; after them he is asked, and told by name
 BACK_S = 6 * 3600        # a cut later than this after its wake (a 5-hour window and a margin) is not the switch's
@@ -67,6 +69,34 @@ def bills_extra(windows, extra, cfg):
         for w in (windows or {}).values())
 
 
+def _number(value):
+    return value if isinstance(value, (int, float)) and not isinstance(value, bool) else None
+
+
+def spent(windows, extra, now):
+    """(when it resets or None, 'five_hour' | 'seven_day') when the account answers nobody: one of those two windows is at 100 %
+    and not known to have reset, and no extra usage pays for more. None otherwise. 100 and no less: the stop below it is of the
+    5-hour window alone (`full`)."""
+    extra = extra if isinstance(extra, dict) else {}
+    limit, used = _number(extra.get('limit')), _number(extra.get('spent'))
+    reached = extra.get('spend_limit_reached') or limit is not None and used is not None and used >= limit
+    if (extra.get('is_enabled') or extra.get('enabled')) and not reached:
+        return None
+    found = []
+    for what in ('five_hour', 'seven_day'):
+        window = (windows or {}).get(what)
+        if not isinstance(window, dict) or (_number(window.get('utilization')) or 0) < 100:
+            continue
+        try:
+            resets = datetime.datetime.fromisoformat(window['resets_at'].replace('Z', '+00:00')).timestamp()
+        except (KeyError, ValueError, AttributeError):
+            resets = None
+        if resets is None or resets > now:
+            found.append((resets or 0, what))
+    until, what = max(found) if found else (None, None)
+    return what and (until or None, what)
+
+
 def full(windows, event):
     """True when no wave may go now: the 5-hour window reached the stop of the admission, or its use cannot be read. A large plan
     without that window (the admission says so) has room while the rest of its use can be read."""
@@ -76,7 +106,7 @@ def full(windows, event):
     used = ((windows or {}).get('five_hour') or {}).get('utilization')
     stop = admission.get('stop_at')
     stop = stop if isinstance(stop, (int, float)) and not isinstance(stop, bool) else STOP_PCT
-    return not isinstance(used, (int, float)) or isinstance(used, bool) or used >= stop
+    return _number(used) is None or used >= stop
 
 
 def rounds(ids, event_id, approvals):
