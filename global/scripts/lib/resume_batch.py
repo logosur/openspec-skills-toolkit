@@ -34,6 +34,7 @@ import resume_calibration as calibration
 import resume_cost as cost
 import resume_desk as desk
 import resume_ledger as ledger
+import resume_machine as machine
 
 KEY_PREFIX = 'resume-approval:'
 GROUP_SIZE = 4                    # «Elegir cuáles»: a dialog asks at most four sessions at a time
@@ -469,6 +470,8 @@ def sync(now=None, cfg=None):
         return {'enabled': False, 'batches': []}
     now = cost.now_of(now)
     complete_entries()
+    if machine.decides(cfg):        # nothing waits for him: what was asked before is closed below
+        ledger.forget_pending(ledger.pending())
     pending = {t: e for t, e in ledger.pending().items() if isinstance(e, dict)}
     asleep = cost.supervisor_module('asleep')
     with cost.records_scope():      # put to sleep or archived after it had asked: there is nothing left to decide

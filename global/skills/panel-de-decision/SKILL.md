@@ -62,8 +62,8 @@ panel sustituye esa pregunta por una decisión razonada, anotada y reversible.
    trabajo futuro (otra arquitectura o stack, abandonar o redefinir una spec entera). Solo sale «sí» por unanimidad
    de todos los miembros, con el coste escrito. Si sale sí, se pregunta al desarrollador en cuanto se pueda, se aparca lo afectado y todo
    lo demás sigue. Si sale no, se aplica la opción del panel y se sigue. Antes de la tanda final solo se le
-   preguntan, además, la tanda parcial y las reanudaciones caras: lo define la regla de trabajo desatendido
-   (`desatencion-sin-preguntas.md`), donde esté instalada.
+   pregunta, además, la tanda parcial: lo define la regla de trabajo desatendido (`desatencion-sin-preguntas.md`), donde
+   esté instalada.
 5. **Se anota y se sigue.** En el registro de decisiones del proyecto se escribe una entrada fechada con la pregunta y
    la decisión, los votos (3-0, 2-1), el motivo principal y la objeción del que discrepó, la fuente («panel de N
    agentes»), cómo se deshace, y `radical: sí/no (votos)` con su coste. Donde esté instalada la cola de preguntas, también con

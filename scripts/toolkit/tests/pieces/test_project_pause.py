@@ -292,10 +292,10 @@ class CycleTests(Sandbox):
                                     {'id': 'elsewhere', 'enabled': True, 'cwd': self.tmp},
                                     {'id': 'already-off', 'enabled': False, 'cwd': repo}]}, fh)
 
-    def fake_estimate(self, enabled=True):
+    def fake_estimate(self, enabled=True, **more):
         """A stand-in `resume-approval` whose `estimate --json` says the batch costs 400 000 tokens."""
         path = os.path.join(self.tmp, 'fake-resume-approval')
-        answer = {'enabled': enabled, 'total': {'tokens': 400000, 'price': 1.5, 'unknown': False,
+        answer = {**more, 'enabled': enabled, 'total': {'tokens': 400000, 'price': 1.5, 'unknown': False,
                                                 'pct_lines': ['about 8 % of the 5-hour limit']}}
         with open(path, 'w') as fh:
             fh.write(f"#!{sys.executable}\nimport json, sys\n"
@@ -324,6 +324,12 @@ class CycleTests(Sandbox):
         with open(os.path.join(self.tmp, 'estimate-args')) as fh:
             self.assertEqual('estimate --json --session local_woken', fh.read())
         self.assertLess(out.index('ESTIMATE'), out.index('Send each one its text'))
+
+    def test_resume_asks_him_nothing_where_the_machine_decides(self):
+        out = self.resume_with_estimate(self.fake_estimate(decided_by='machine'))
+        for word in ('ESTIMATE', 'ask him', 'approve --target'):
+            self.assertNotIn(word, out)
+        self.assertIn('send the texts', out)
 
     def test_resume_prints_no_estimate_when_the_approval_is_off(self):
         self.assertNotIn('ESTIMATE', self.resume_with_estimate('off'))

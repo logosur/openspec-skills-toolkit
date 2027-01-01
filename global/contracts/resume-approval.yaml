@@ -26,6 +26,13 @@ probes:
     exit: [75]
     stdout: json
     contains: ['"rule": "unknown"', '"figure_from": null']
+  - name: where the machine decides, a session nobody knows goes and nobody is asked
+    args: [admit, --source, probe, --target, local_probe, --json]
+    config_json: {enabled: true, decided_by: machine, notify: false}
+    env: {RESUME_APPROVAL_STATE: "{dir}/state"}
+    exit: [0]
+    stdout: json
+    contains: '"verdict": "GRANT'
   - name: calibrate --show without readings says so
     args: [calibrate, --show]
     exit: [0]

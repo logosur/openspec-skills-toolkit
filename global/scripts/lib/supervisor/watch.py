@@ -13,6 +13,7 @@ from . import (
     lint, lock as lock_mod, machine_queue, mission_watch, projects, providers, order_rows, questions_wake,
     rc, recycle, reports, resume_admit, revival, root_effects, subprojects, transcripts, settings, unshown, util, verdicts, wake_budget, wakes,
 )
+import standing_orders   # scripts/lib: settings puts it on the path
 
 
 def registry_big_line(project, owner_id, limit):
@@ -334,7 +335,7 @@ GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', '
                 'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'WAITLOOP', 'TASKREVIEW', 'REVIEWLATE', 'TASKOVERDUE', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'QUEUESTALL', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
                 'ANSWERED', 'FALLBACK', 'FALLBACK_RUN', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'RECYCLE', 'RECYCLE-EXPIRED',
                 'RECYCLE-ROLE', 'REPORTDUE', 'DEADWAIT', 'HOLD-UNSHOWN', 'MISSION', 'NOMISSION', 'CLOCK', 'ORDER',
-                'UNACCOUNTED', 'ROOT', 'MAIN')
+                'UNACCOUNTED', 'ROOT', 'MAIN', 'ORDERUNMET')
 REPORTS_ADOPT_EVERY_S = 600   # the watcher tries to adopt a reports session at most this often
 UNSHOWN_QUIET_S = 300    # with nothing unshown: a new delivery is still found before it settles
 UNSHOWN_POLL_S = 60           # deliverables nobody has shown the developer: scanned at most this often per watcher
@@ -710,7 +711,8 @@ def wait_events(args):
             polled['askdue'] = time.monotonic()
             try:
                 if not providers.pause_of(project.get('checkout')):
-                    out = askdue.each(lambda: order_rows.repeated_events(project), lambda: askdue.sign_events(project)) + out \
+                    out = askdue.each(lambda: order_rows.repeated_events(project), lambda: askdue.sign_events(project),
+                                      lambda: standing_orders.events(project, cloud.announce_once)) + out \
                         + askdue.each(lambda: askdue.askdue_events(project))
             except Exception:
                 util.hook_log('wait-errors.log', traceback.format_exc().rstrip())

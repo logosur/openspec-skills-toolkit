@@ -1,0 +1,21 @@
+piece: standing-orders
+dest: scripts/standing-orders
+kind: cli
+config: standing-orders
+probes:
+  - name: with no order listed there is nothing to check
+    args: [check]
+    exit: [0]
+    contains: no standing orders listed
+  - name: an order that is not in force is named and fails the check
+    args: [check]
+    config_json: {orders: [{since: "2027-01-01", requires: no reports session, read: {config: supervision, key: reports_sessions}, expect: "off"}]}
+    env: {SUPERVISOR_LOCK_HOME: "{dir}/supervisor"}
+    exit: [1]
+    contains: ORDERUNMET
+  - name: a corrupt config does not crash
+    args: [check, --json]
+    corrupt_config: true
+    env: {SUPERVISOR_LOCK_HOME: "{dir}/supervisor"}
+    exit: [0]
+    stdout: json

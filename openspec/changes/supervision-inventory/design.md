@@ -310,3 +310,8 @@ remaining cost); a large folder of app records whose mtime did not move is not l
 nothing that time can make due, whose conversation is still, is reviewed every five minutes, and so is the search for
 unshown results while it finds none (a delivery still settles for ten minutes before it is announced). Laboratory, same
 method: 23.0 % before this pass, 10.1 % after.
+
+The second pass did not show on the installed watchers: eight of them, 90 s window ten minutes after the install, load above
+20, 20 to 48 % of a core each, mean 32 % (24 to 30 % at the earlier looks). The target of 8 % is not met there, and why
+they differ from the laboratory is not established. A steady laboratory run over two other projects gave 8 % and 16 %, the
+second dominated by the walk of the project's files for unshown results.

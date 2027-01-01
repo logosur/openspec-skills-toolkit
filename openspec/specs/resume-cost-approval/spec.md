@@ -120,6 +120,40 @@ SHALL get `GRANT below threshold`, SHALL write nothing pending, and SHALL be log
 - **GIVEN** `ask_from_tokens` 0
 - **THEN** every stopped target gets `WAIT approval`
 
+### Requirement: Where the machine decides, no resume is asked
+
+With `decided_by: "machine"` the system SHALL NOT create a question, a batch or a notice about a resume, whatever it costs and
+also when its cost is unknown or the decisions cannot be read. An expensive wake SHALL go, and several in a row SHALL be
+staggered. While the account has `hold_from_pct` or more of a usage window spent the wake SHALL wait for its renewal and go by
+itself. What he put to sleep or refused SHALL stay so, and a session nobody needs (archived, a helper that is off, a questions
+session with nothing to show, finished) SHALL NOT be woken. The requirements of this specification that ask for his approval
+apply with `decided_by: "him"`, the default.
+
+#### Scenario: a long session
+- **GIVEN** the machine decides and a stopped session whose first call would write 250,000 tokens
+- **WHEN** a waker asks for it
+- **THEN** it is granted and nothing waits for him
+
+#### Scenario: six resumes in ten minutes on an account with a 5-hour window
+- **THEN** the ones over `burst_tokens` are told when they go, and no question exists
+
+#### Scenario: the account has no use left
+- **THEN** the wake waits until the window renews, with that hour as its reason
+
+#### Scenario: a session asks him by hand
+- **WHEN** a session stores a question about a resume with `ask-queue add`
+- **THEN** the command refuses and says to go on from what is on disk
+
+### Requirement: Standing orders are checked against what is in force
+
+The system SHALL compare each order of the `standing-orders` piece with the value in force at the end of each install and once a
+day, SHALL count as unmet what cannot be read, and SHALL name each unmet one to the installer and to the supervision of
+`signal_to`. An order on a helper session SHALL rule over `auto`.
+
+#### Scenario: a larger machine turns a helper on
+- **GIVEN** an order that says reports sessions are off and a config left on `auto`, on a machine above the low-performance limits
+- **THEN** no supervision uses one, and the check names the value that is not `off`
+
 ### Requirement: Nothing expensive resumes a stopped session without his approval
 
 With `resume-approval.enabled`, every waker SHALL call `resume-approval admit` for each target before delivering, and

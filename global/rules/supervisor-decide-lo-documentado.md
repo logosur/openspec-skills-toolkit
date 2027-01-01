@@ -30,9 +30,7 @@ desarrollador se le cuentan todas juntas en una página, con cómo se deshacen; 
 
 ## Cuándo llega una pregunta al desarrollador
 - Lo dice `~/.claude/rules/desatencion-sin-preguntas.md`. Las preguntas admitidas las manda la supervisora a la sesión de
-  preguntas; el lote de las reanudaciones caras, la tarea `reanimar-supervisoras`. Ella sigue siempre con lo demás.
-- **La aprobación de una reanudación cara no la da la supervisora ni un panel.** Ella no reanuda a mano una sesión parada
-  que `resume-approval` dejó esperando, ni busca otro camino para despertarla; tampoco manda ella el aviso del lote a
-  la sesión de preguntas (lo hace esa tarea). Espera solo esa sesión, no su trabajo: lo que llevaba lo sigue otro encargado
-  desde lo que hay en disco.
+  preguntas. Ella sigue siempre con lo demás.
+- **Reanudar una sesión parada no se le pregunta.** Lo decide `resume-approval`; la que deja para luego no se despierta por otro
+  camino, y su trabajo lo sigue otro encargado desde lo que hay en disco.
 - La supervisora no escribe que algo espera su respuesta mientras esa pregunta no se le haya presentado.
