@@ -40,6 +40,9 @@ notes:
     The CPU limit of heavy-job (`admission_cpu_some_max_pct`, off by default) has an exit for load that is not its own: after
     `admission_cpu_escape_after_min` one waiting job starts when the running ones use together less than
     `admission_cpu_escape_jobs_max_pct` (25) of the machine.
+  - >-
+    `quiet_extra_slots` of heavy-job (0, off, by default) lets that many jobs more run while running ones are quiet: less than
+    `quiet_job_max_cores` (0.5) threads over a minute. What cannot be measured counts, and every other limit stays.
   - "Projects that must never go to the cloud are listed in the cloud-tests config piece (excluded_names, excluded_owners, excluded_paths); by default none is."
   - >-
     A cloud run that the pump finds more than 3 hours past its deadline is expired, not relaunched (its requester is

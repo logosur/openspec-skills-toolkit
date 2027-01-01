@@ -26,9 +26,9 @@ the cloud is still to run (7.3). Tests go in
 | LR18 escapes for who waits | `test_heavy_job_cpu_escape.py` | 5.2 | green |
 | LR19 several runners | `RunnersTest` (new file `test_cloud_tests_runners.py`) | 8.1, 8.2 | pending |
 | LR20 outdated runs | `OutdatedTest` (same file) | 8.3 | pending |
-| LR21 quiet jobs | `test_heavy_job_quiet_slots.py` | 9.1 | pending |
-| LR23 quiet is measured | `test_heavy_job_quiet_slots.py`, `test_heavy_job_cpu_escape.py` | 9.1 | pending |
-| LR22 what it waits for | `test_heavy_job_quiet_slots.py` | 9.2 | pending |
+| LR21 quiet jobs | `test_heavy_job_quiet_slots.py` | 9.1 | green |
+| LR23 quiet is measured | `test_heavy_job_quiet_slots.py`, `test_heavy_job_cpu_escape.py` | 9.1 | green |
+| LR22 what it waits for | `test_heavy_job_quiet_slots.py` | 9.2 | green |
 
 The tests of LR13, LR17 and LR18 that describe the new behaviour fail with the `heavy-job` of before this change: the escape stays
 shut by a light job, and a try with `--no-wait` starts through the escapes.
