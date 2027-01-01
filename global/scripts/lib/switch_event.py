@@ -14,19 +14,43 @@ live here so that they cannot drift apart:
 - `counted_from`: since when a delivery or a turn settles a session. It is the switch, or the later moment at which the usage
   limit cut that session again: what it received before that cut did not leave it working.
 
+- `folder` and `path`: where the record lives, for whoever reads or writes it. No other file works it out.
+- `refusal` and `may_write`: a process that is not the machine's never writes the machine's record. It can still read it.
 - `read`: the event as it was last written well. One that is damaged, lost or has another shape is not "no switch".
 
 Nothing here reads configuration or raises on a damaged event.
 """
 import calendar
 import datetime
+import functools
 import json
 import os
+import pwd
 import re
+import sys
 import time
 
 import safe_state
 
+FOLDER = os.path.join(".claude", "state", "account-switch")
+# Every variable that says where account-switch finds what it decides by, and its usual place in the home. A test takes the
+# names from the code, so that a new one is added here or explained there.
+STORES = (("SUPERVISOR_LOCK_HOME", ".claude/supervisor", "the supervisor locks it reads"),
+          ("ACCOUNT_SWITCH_PROJECTS", ".claude/projects", "the conversations it reads"),
+          ("ACCOUNT_SWITCH_APP_SESSIONS", ".config/Claude/claude-code-sessions", "the app sessions it reads"),
+          ("ACCOUNT_SWITCH_APP_LOG", ".config/Claude/logs/main.log", "the app log it reads"),
+          ("ACCOUNT_SWITCH_APP_CONFIG", ".config/Claude/claude_desktop_config.json", "the app settings it reads"),
+          ("ACCOUNT_SWITCH_APP_STORAGE", ".config/Claude/Local Storage/leveldb", "the app sidebar it reads"),
+          ("ACCOUNT_SWITCH_CLI_CREDENTIALS", ".claude/.credentials.json", "the login it asks with"),
+          ("ACCOUNT_SWITCH_TASK_FILE", ".claude/scheduled-tasks/account-switch-resume/SKILL.md", "the resume task it looks for"),
+          ("ACCOUNT_SWITCH_REVIVE_TASK_FILE", ".claude/scheduled-tasks/reanimar-supervisoras/SKILL.md", "the revive task it looks for"),
+          ("ACCOUNT_SWITCH_SUPERVISOR_LIB", ".claude/scripts/lib", "the supervision code it loads"),
+          ("ACCOUNT_SWITCH_FALLBACK_SCRIPT", ".claude/scripts/fallback-mode", "the reserve mode it asks"),
+          ("ACCOUNT_SWITCH_HEAVY_JOB", ".claude/scripts/heavy-job", "the memory budget it asks"),
+          ("ASK_QUEUE_BIN", ".claude/scripts/ask-queue", "the questions it reads"),
+          ("PROJECT_PAUSE_BIN", ".claude/scripts/project-pause", "the pauses it reads"),
+          ("RESUME_APPROVAL_STATE", ".claude/state/resume-approval", "the approvals it reads"),
+          ("CLAUDE_TOOLKIT_CONFIG_DIR", ".claude/toolkit/config", "the settings it reads"))
 MAX_OPEN_S = 7 * 86400       # since the account answers
 MAX_TOTAL_S = 14 * 86400     # since the switch, whatever the account does: the longest window of a plan and that week again
 WAITS = ("cupo", "memoria", "aprobación", "reciente")   # `resume_why` of a row that may still have to be woken; "denegada" is settled
@@ -47,9 +71,100 @@ def valid(event):
     return isinstance(event, dict) and _number(event.get("at")) > 0 and isinstance(event.get("sessions", []), list)
 
 
+def folder():
+    """Where the state of the account switch lives: the folder this process names, or the one of its home."""
+    return os.environ.get("ACCOUNT_SWITCH_STATE") or os.path.expanduser(os.path.join("~", FOLDER))
+
+
 def path():
-    return os.path.join(os.path.expanduser(os.environ.get("ACCOUNT_SWITCH_STATE") or "~/.claude/state/account-switch"),
-                        "event.json")
+    return os.path.join(folder(), "event.json")
+
+
+class NotOurs(PermissionError):
+    """This process may not write the state of the machine's account switch."""
+
+
+def _same(one, other):
+    return os.path.realpath(os.path.expanduser(one)) == os.path.realpath(other)
+
+
+def _account_home():
+    """The home of the user in the system, whatever $HOME says."""
+    try:
+        return pwd.getpwuid(os.getuid()).pw_dir
+    except (KeyError, OSError):
+        return os.path.expanduser("~")
+
+
+def _runs_tests(words):
+    """True for the command line of a Python that runs tests: `-m unittest`, `-m pytest`, `pytest`, `test_x.py`."""
+    names = [os.path.basename(word) for word in words[:12]]
+    if not names or not names[0].startswith(("python", "pytest", "py.test")):
+        return False
+    return any(name in ("unittest", "pytest", "py.test") or re.fullmatch(r"test_\w+\.py", name) for name in names)
+
+
+def under_tests():
+    """True in a test run: a test framework is loaded here, or one of the processes this one descends from runs it. A process
+    detached from its test run is not seen, unless pytest left its variable."""
+    return "unittest" in sys.modules or "pytest" in sys.modules or bool(os.environ.get("PYTEST_CURRENT_TEST")) or _child_of_tests()
+
+
+@functools.lru_cache(maxsize=1)
+def _child_of_tests():
+    pid = os.getpid()
+    for _ in range(40):
+        try:
+            with open(f"/proc/{pid}/cmdline", "rb") as fh:
+                words = fh.read().decode("utf-8", "replace").split("\0")
+            with open(f"/proc/{pid}/stat", encoding="utf-8", errors="replace") as fh:
+                pid = int(fh.read().rpartition(")")[2].split()[1])
+        except (OSError, ValueError, IndexError):
+            return False
+        if _runs_tests(words):
+            return True
+        if pid <= 1:
+            return False
+    return False
+
+
+def refusal(where=None):
+    """Why this process may not write in `where`, or "" when it may. Only the folder of a home is guarded: a process that names
+    its own folder writes there. A rehearsal or a test reads supervisors, conversations or sessions that are not the
+    machine's, and what it concludes from them decides who is woken."""
+    where = where or folder()
+    home, account = os.path.expanduser("~"), _account_home()
+    # The account's first: another home whose `.claude` is a link to the real one is the machine's folder by another name.
+    base = next((h for h in (account, home) if _same(where, os.path.join(h, FOLDER))), None)
+    if base is None:
+        return ""
+    for name, usual, what in STORES:
+        named = os.environ.get(name)
+        if named and not _same(named, os.path.join(base, usual)):
+            return f"{what} are those of {name}"
+    if _same(base, account):
+        if not _same(home, account):
+            return "its home is not the one of this user"
+        if under_tests():
+            return "it runs inside a test"
+    return ""
+
+
+_SAID = set()
+
+
+def may_write(where=None):
+    """Raise NotOurs, and say it once on the error output, when this process may not write in `where`."""
+    where = where or folder()
+    why = refusal(where)
+    if not why:
+        return
+    told = (f"account-switch: nothing was written in {where}, the state of this machine's account switch: {why}. "
+            "Name a folder of your own in ACCOUNT_SWITCH_STATE.")
+    if told not in _SAID:
+        _SAID.add(told)
+        print(told, file=sys.stderr)
+    raise NotOurs(told)
 
 
 def read(where=None, on_damage=None):

@@ -88,8 +88,9 @@ except ImportError:  # no library: a project then declares nothing about itself
         return False
 try:
     import switch_event as _switch_event
-except ImportError:  # no library: the switch keeps its plain lifetime and only its first cut counts
-    _switch_event = None
+    SWITCH_EVENT = _switch_event.path()
+except Exception:  # none, a damaged one or one that cannot say it: no switch is known, and none opens the gate
+    _switch_event, SWITCH_EVENT = None, ""
 CONFIG = _load_config("supervision", {
     "account_switch_marker": "[cambio de cuenta]",
     "project_resume_marker": "[reanudar proyecto]",
@@ -138,8 +139,6 @@ PRIOR_APPROVAL_MIN = _load_minutes("supervision", "prior_approval_min")
 DIALOG_PRESENCE_MIN = _load_minutes("supervision", "dialog_presence_min")
 FREE_PROJECTS = CONFIG["free_message_projects"]
 CONSUMED_KEEP = 86400  # seconds a spent dialog id is remembered (at least; see consumed_keep)
-SWITCH_EVENT = os.path.join(
-    os.environ.get("ACCOUNT_SWITCH_STATE") or os.path.expanduser("~/.claude/state/account-switch"), "event.json")
 SWITCH_MARKER = CONFIG["account_switch_marker"]
 SWITCH_TTL = CONFIG["account_switch_ttl_s"]
 SWITCH_PROJECTS = os.environ.get("ACCOUNT_SWITCH_PROJECTS") or os.path.expanduser("~/.claude/projects")
@@ -1783,7 +1782,11 @@ def _decide() -> int:
         return 0
 
     # Before the same-project shortcut: a stale resume to a sibling of the same project is just as wrong.
-    switch = account_switch_resume(to, payload.get("tool_input") or {}, sid) if enabled("account_switch") else None
+    try:
+        switch = account_switch_resume(to, payload.get("tool_input") or {}, sid) if enabled("account_switch") else None
+    except Exception as exc:      # the library does not do what this gate asks of it: a switch nobody can judge lets nothing by
+        log(sid, "switch-not-judged", to, type(exc).__name__)
+        switch = "stale", "no se puede comprobar el registro del cambio"
     note_switch(switch)
     other = None
     if switch and switch[0] == "allow":

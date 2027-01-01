@@ -232,8 +232,11 @@ ARM_DELAY = 15   # seconds after a switch before writing the old account's file:
 # after a switch the missing ones are offered with Connect buttons.
 BUILTIN_CONNECTORS = ("https://api.anthropic.com/", "https://sandbox.claudemcpcontent.com/")
 WATCHDOG = 4 * 60   # after this, an event nobody took is reported to the developer
+sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
+import switch_event  # noqa: E402  what its hooks share with it: where the event lives, when it is over, what settles a row
+
 PROJECTS = os.environ.get("ACCOUNT_SWITCH_PROJECTS") or os.path.join(HOME, ".claude", "projects")
-STATE_DIR = os.environ.get("ACCOUNT_SWITCH_STATE") or os.path.join(HOME, ".claude", "state", "account-switch")
+STATE_DIR = os.path.dirname(switch_event.path())
 STATE = os.path.join(STATE_DIR, "state.json")
 EVENT = os.path.join(STATE_DIR, "event.json")
 LOCK = os.path.join(STATE_DIR, ".lock")
@@ -280,10 +283,8 @@ RESCUE_MAX_WAIT = 100          # `brief --rescue` waits at most this for the res
 RESCUE_DEADLINE = 35 * 60      # only after this (two runs of the revive task, with the app's jitter) is he told
 TORN_DOWN = re.compile(r"^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)\S* .*?\bSession (local_[0-9A-Za-z_-]+) torn down with "
                        r"(\d+) live task")
-sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "lib"))
 import notice_client  # noqa: E402  the desktop notices
 import safe_state  # noqa: E402  a damaged record of the switch is not "no switch"
-import switch_event  # noqa: E402  the rules its hooks share with it: when the event is over, since when a row is settled
 import switch_pass
 import unread_use  # noqa: E402  when an account answers nobody, as the approval reads it at the send
 
@@ -298,19 +299,25 @@ def hhmm(ts):
     return time.strftime("%H:%M", time.localtime(ts))
 
 
+def ours(path, tell):
+    """`tell` for a process that may write beside `path`; None for one that may not: the first who sees a damage marks it, and
+    the notice to him goes with the mark."""
+    return None if switch_event.refusal(os.path.dirname(path)) else tell
+
+
 def load(path, default):
     if path == EVENT:      # a damaged one is not "no switch": its last good copy is read
-        event = switch_event.read(path, on_damage=lambda kept: notify(
+        event = switch_event.read(path, on_damage=ours(path, lambda kept: notify(
             "Claude: el registro del cambio de cuenta estaba dañado",
             "Se sigue con la última copia buena." if kept else "No hay copia buena: revisa qué sesiones siguen paradas.",
             "account:damaged", state="event", until=now() + EVENT_TTL,
-            needs="" if kept else "hand:the record of the switch and its copy are damaged, so nobody knows which sessions wait"))
+            needs="" if kept else "hand:the record of the switch and its copy are damaged, so nobody knows which sessions wait")))
         return default if event is None else event
     if path == STATE:      # without it nobody could tell that the account changed
-        return safe_state.read(path, default, kind=valid_state, on_damage=lambda kept: notify(
+        return safe_state.read(path, default, kind=valid_state, on_damage=ours(path, lambda kept: notify(
             "Claude: el registro de la cuenta en uso estaba dañado",
             "Se sigue con la última copia buena." if kept else "No hay copia buena: la cuenta anterior se toma del último cambio.",
-            "account:damaged", state="account"))
+            "account:damaged", state="account")))
     try:
         with open(path) as fh:
             return json.load(fh)
@@ -361,6 +368,7 @@ def event_damage():
 
 
 def save(path, data):
+    switch_event.may_write(os.path.dirname(path))
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
     with open(tmp, "w") as fh:
@@ -372,6 +380,7 @@ def save(path, data):
 
 class locked:
     def __enter__(self):
+        switch_event.may_write(STATE_DIR)
         os.makedirs(STATE_DIR, exist_ok=True)
         self.fh = open(LOCK, "w")
         fcntl.flock(self.fh, fcntl.LOCK_EX)
@@ -394,6 +403,7 @@ def telling(wait):
     """One look at a time tells him what a switch left undone, from reading the event to keeping what he was told: of two at
     once, one repeats or takes away what the other said. Without `wait`, False at once when another look is on, unless it has
     been on for so long (TELLING_MAX) that it must be frozen: it cannot keep everybody quiet."""
+    switch_event.may_write(STATE_DIR)
     os.makedirs(STATE_DIR, exist_ok=True)
     with open(os.path.join(STATE_DIR, ".telling"), "a") as fh:
         try:
@@ -725,6 +735,18 @@ def app_closed(event):
     return min(gone, event["at"]), closed
 
 
+def remember_closed(event, gone, closed):
+    """(gone, closed) of `app_closed` with what earlier looks at the log found, kept in event["log_read"]: the log rotates while the
+    switch lives, and the record of a session may arrive when its line is gone. A new value, never a change inside the one there."""
+    kept = event.get("log_read")      # True in a switch of an older version: it was read, and whom it named is not known
+    if isinstance(kept, dict) and isinstance(kept.get("closed"), dict):
+        gone = min(gone, kept.get("gone") or gone)
+        closed = {sid: sorted({*closed.get(sid, ()), *kept["closed"].get(sid, ())}) for sid in {*closed, *kept["closed"]}}
+    if closed:
+        event["log_read"] = {"gone": gone, "closed": closed}
+    return gone, closed
+
+
 def cut_by_switch(rec, tail, gone, closed, when):
     """Whether the switch stopped this session inside its turn, which its last entries (`tail`) show unfinished: True when its turn
     was going on at that moment (`gone`), by its last entry or because the app closed its process then (`closed`); False when
@@ -951,13 +973,11 @@ def stopped_sessions(folder, own_session=None, only=None, event=None):
     """The rows of the sessions the switch (`event`) stopped, from the app's records in `folder` (`only`: of these sessions). What was
     written after it does not count, but for the last lines of the process it stopped (`DYING`): the switch cut what was open then.
     A row that nothing proves to have been running at the switch is marked `unproven` (`cut_by_switch`): "stopped" when the app's log
-    shows what it closed then and this is not there, "unread" when the log shows nothing of that, so nobody knows. Once it was read
-    the switch remembers it (`log_read`): the log rotates while the switch lives."""
+    shows what it closed then and this is not there, "unread" when the log shows nothing of that, so nobody knows. What the log said
+    once stays said (`remember_closed`)."""
     out = []
     when = event["at"] if event else now()
-    gone, closed = app_closed(event) if event else (when, {})
-    if closed:
-        event["log_read"] = True
+    gone, closed = remember_closed(event, *app_closed(event)) if event else (when, {})
     roles = lock_roles()
     mailboxes = mailbox_ids()
     scopes = lock_scopes()
@@ -1708,6 +1728,7 @@ def _save_shared_cache(path, cache):
     """Atomic and never fatal: a cache that cannot be written only means the next caller asks the endpoint."""
     tmp = f"{path}.{os.getpid()}.tmp"
     try:
+        switch_event.may_write(STATE_DIR)
         os.makedirs(STATE_DIR, exist_ok=True)
         with open(tmp, "w") as fh:
             json.dump(cache, fh)
@@ -3059,6 +3080,7 @@ def notice_forms(row):
 
 
 MAYBE_WORKING = 120
+LATE_AGAIN = 60 * 60        # a session found late is news again only this long after the last notice about them
 FOUND_LATE = 60 * 60        # a work session found later than this after the switch is sent nothing (`found_late`)
 DOUBT_MAX = 15 * 60         # since the first pass that was in doubt
 UNANSWERED = "no recuperada: recibió dos avisos y no ha contestado; ábrela tú"
@@ -4193,7 +4215,10 @@ def remote_print(args, status, rows=(), counts=None, why="", next_at=None):
 
 
 def cmd_status(args):
-    state, event = load(STATE, {}), refreshed_event()
+    rehearsal = switch_event.refusal(STATE_DIR)      # a process that may not write here still reads, asks nobody and says so
+    state, event = load(STATE, {}), load(EVENT, None) if rehearsal else refreshed_event()
+    if rehearsal:
+        print(f"Ensayo, no el estado de esta máquina: se lee su registro y no se anota ni se comprueba nada ({rehearsal}).")
     print(f"App: cuenta {state.get('account')} · organización {state.get('org')}")
     if damage_words():
         print(damage_words())
@@ -4218,7 +4243,7 @@ def cmd_status(args):
                   + ("" if revive_armed(event) else "; pero esa tarea no está activa en esta cuenta: "
                      "habrá que avisarle a él"))
     if (event.get("not_before") or 0) > now():
-        outcome = recheck_limit(event["id"], force=True)
+        outcome = "unknown" if rehearsal else recheck_limit(event["id"], force=True)
         event = load(EVENT, None) or event
         if outcome == "lifted":
             print("Cuenta nueva: el límite anotado ya no rige; el uso real de la cuenta tiene margen (comprobado ahora)")
@@ -4655,6 +4680,9 @@ def audit_found_late(event):
     if not late:
         told = "found_late" in (event.get("audit_said") or {}) or any(k.startswith("found_late:") for k in audit_told(event))
         return [_check("found_late", title, "ok", ["ninguna"], rows=[])] if told else []
+    folder = os.path.join(APP_SESSIONS, *event["to"])
+    last = {s["sessionId"]: (load(os.path.join(folder, s["sessionId"] + ".json"), None) or {}).get("lastActivityAt") or 0 for s in late}
+    late.sort(key=lambda s: -last[s["sessionId"]])      # a notice names the most recent ones (`LATE_NAMES`)
     rows = [{"id": s["sessionId"], "name": f"{s.get('title') or '?'} ({s['sessionId']})", "stop": 0,
              "why": (f"{UNREAD}, y su proyecto no tiene supervisora" if s.get("unproven") else
                      "quedó a medias en el cambio, se encontró tarde y su proyecto no tiene supervisora") + "; ábrela tú si aún hace falta"}
@@ -4709,6 +4737,10 @@ def supervisors_notice():
     """For the watchdog, at every tick: the lines of the supervisors a switch left stopped too long. He is told once, by
     name, through the same record as `audit --notify`, so the two never repeat each other. The Remote Control still missing
     when its time is over goes the same way, for a switch nobody audited. With an audit on, the next tick looks."""
+    try:
+        switch_event.may_write(STATE_DIR)
+    except switch_event.NotOurs:      # it said why: supervisors that are not the machine's say nothing about its switch
+        return []
     catch_up()
     with telling(wait=False) as alone:
         return tell_stopped() if alone else []
@@ -4916,13 +4948,15 @@ def audit_notify(event, checks):
     gets no notice about its Remote Control, which comes back with its turn. A sidebar difference waits for sidebar_due(): before
     that, a supervisor may still apply the plan, and a timer audits again.
     One notice has everything that still holds, also what an audit of other checks found (`audit_said`), because each one takes
-    the place of the one before. What is over leaves it without being news, and with the last one the notice goes away."""
+    the place of the one before. What is over leaves it without being news, and with the last one the notice goes away.
+    Sessions found late may arrive one by one: they are news at most once in LATE_AGAIN. Until then they only join the notice
+    that is there, and the ones still not told are news afterwards."""
     stopped = {r["sessionId"] for r in supervisors_stopped(event)}
     with locked():      # the last resort may have spoken, or a claim ended it, since the caller read its copy
         late = load(EVENT, None)
     if not late or late.get("id") != event.get("id"):
         return
-    event = dict(event, **{k: late.get(k) for k in ("audit_notified", "audit_said", "audit_state", "last_resort")})
+    event = dict(event, **{k: late.get(k) for k in ("audit_notified", "audit_said", "audit_state", "last_resort", "late_told_at")})
     told, due = audit_told(event), []
     before = event.get("audit_said") or {}
     said = dict(before)
@@ -4945,9 +4979,13 @@ def audit_notify(event, checks):
             still = {f"{c['check']}:{r['id']}" for r in rows} | {f"{c['check']}:{i}" for i in stopped if c["check"] == "supervisors"}
             gone += [k for k in told if k.startswith(c["check"] + ":") and k not in still]
             new = [r for r in rows if f"{c['check']}:{r['id']}" in alone or r["stop"] > told.get(f"{c['check']}:{r['id']}", -1)]
-            fresh.update({f"{c['check']}:{r['id']}": r["stop"] for r in new})
             rows = [r for r in rows if r in new or f"{c['check']}:{r['id']}" not in covered]
-            said[c["check"]], news[c["check"]] = ([f"{c['wrong']}: {line}" for line in named_together(those)] for those in (rows, new))
+            if c["check"] == "found_late" and now() - (event.get("late_told_at") or 0) < LATE_AGAIN:
+                new = []
+            fresh.update({f"{c['check']}:{r['id']}": r["stop"] for r in new})
+            most = LATE_NAMES if c["check"] == "found_late" else None
+            said[c["check"]], news[c["check"]] = ([f"{c['wrong']}: {line}" for line in named_together(those, most)]
+                                                  for those in (rows, new))
             if not new:
                 continue
         else:
@@ -4985,7 +5023,8 @@ def audit_notify(event, checks):
     elif before and not said:
         notices_over(DIFFERENCES)
     mark_told(event, dict(fresh, **{c["check"]: now() for c in due if c.get("rows") is None}), gone,
-              **({"audit_said": said, "audit_state": state} if due or said != before else {}))
+              **({"audit_said": said, "audit_state": state} if due or said != before else {}),
+              **({"late_told_at": now()} if any(c["check"] == "found_late" for c in due) else {}))
 
 
 def differences_text(said):
@@ -5004,12 +5043,17 @@ def differences_text(said):
     return "\n".join(named + lines[:NOTICE_LINES] + more + hints + ["Detalle: ~/.claude/scripts/account-switch audit"])
 
 
-def named_together(rows):
-    """One line for each reason, with every session it holds: nobody is left out of a notice because they are many."""
-    by = {}
-    for r in rows:
+LATE_NAMES = 5      # of the sessions found late, how many a notice names: there may be many after a day of work
+
+
+def named_together(rows, most=None):
+    """One line for each reason, with every session it holds: nobody is left out of a notice because they are many. With `most`,
+    the first ones, and how many more there are and where."""
+    by, left = {}, max(0, len(rows) - most) if most else 0
+    for r in rows[:len(rows) - left]:
         by.setdefault(r["why"], []).append(r["name"])
-    return [", ".join(names) + (f" · {why}" if why else "") for why, names in by.items()]
+    return [", ".join(names) + (f" · {why}" if why else "") for why, names in by.items()] + (
+        [f"y {left} más: la lista entera, con `~/.claude/scripts/account-switch audit`"] if left else [])
 
 
 def audit_told(event):
@@ -5257,4 +5301,7 @@ def main():
 
 
 if __name__ == "__main__":
-    sys.exit(main())
+    try:
+        sys.exit(main())
+    except switch_event.NotOurs:      # it said why
+        sys.exit(1)
