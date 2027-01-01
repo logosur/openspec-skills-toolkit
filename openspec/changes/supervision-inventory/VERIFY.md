@@ -81,15 +81,15 @@ Beyond the scenarios:
 | V-66 | a project divided in parts / a hung session of one part / the supervisor of that part is told | wiring | no test of its own |
 | V-67 | two passes at once, the timer and a watcher / both end / one file, whole | pass | passed: `test_two_passes_at_once_and_only_one_writes` |
 | V-68 | compaction of the context, a slow start, a healthy long run, a session that waits for a person / a pass / no alarm, or the reason of its wait | sources, rules | partial, passed: `test_compaction_does_not_open_a_turn`, `test_a_dialog_has_an_hour` |
-| V-69 | a pass over a real machine, state in a temporary folder / within `pass_budget_s`, every alarm explained | live, read only | REAL |
+| V-69 | a pass over a real machine, state in a temporary folder / within `pass_budget_s`, every alarm explained | live, read only | passed for one remembered pass, shadow, temporary state, 59 rows: 3.4 s wall and 2.4 s of user processor time, under `pass_budget_s`. Two alarms, both as specified: a question to the owner open for more than its hour, and the `unread` (from the second pass) of a supervision whose session has no conversation and that nobody declared asleep |
 | V-70 | 48 hours in shadow / the conditions of D9, judged by another | live | open: live, after installation, judged by another |
 | V-71 | a hung session, helper, command and supervisor planted, one project `on` / nobody helps / told at the times of D6; then seven days of normal work with a restart | live, by somebody else | open: live, after installation, judged by another |
-| V-72 | `skill-lint`, `validate-toolkit`, `privacy-check`, `behavior_check` | commands | LINT |
+| V-72 | `skill-lint`, `validate-toolkit`, `privacy-check`, `behavior_check` | commands | passed on 2027-01-01: `skill-lint` ok (3 deadlines without detector, as before), `validate-toolkit` 0/0, `privacy-check` 0 findings over the range, `behavior_check` GREEN (13 contracts, 210 behaviours) |
 | V-73 | full suite in the cloud | the supervisor | open: cloud |
 
 ## Not proven
 
 Run on 2027-01-01, focused files only, on this machine under load; the full suite is the cloud run (V-73).
 
-No test executes: V-02, V-42, V-43, V-51, V-54, V-55, V-66, V-69 to V-73, what is behind the border (V-03 to V-10, V-17,
+No test executes: V-02, V-42, V-43, V-51, V-54, V-55, V-66, V-70, V-71, V-73, what is behind the border (V-03 to V-10, V-17,
 V-19, V-29, V-46 to V-48) and what is not built (V-39, V-40, V-59).

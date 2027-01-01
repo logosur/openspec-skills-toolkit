@@ -19,8 +19,8 @@
 - [x] 3.4 `output.py` and `supervisor-lock inventory`
 - [ ] 3.5 The calls from `watchdog.py`, `watch.py` (with both lists of signals) and `hook.py`
 - [x] 3.6 Configuration, signal and deadline tables of the skill, behaviour contracts
-- [ ] 4.1 `skill-lint`, `validate-toolkit`, `privacy-check`, `behavior_check`, focused tests
-- [ ] 4.2 One pass over a real machine, read only, with a temporary state folder: time, rows, every alarm explained
+- [x] 4.1 `skill-lint`, `validate-toolkit`, `privacy-check`, `behavior_check`, focused tests
+- [x] 4.2 One pass over a real machine, read only, with a temporary state folder: time, rows, every alarm explained
 - [ ] 4.3 Full suite in the cloud. Owner: the supervisor
 - [ ] 4.4 [prod-verify] 48 hours in shadow, then `on` in one project (design D9). Owner: the supervisor; judged by somebody who is
   not the author
