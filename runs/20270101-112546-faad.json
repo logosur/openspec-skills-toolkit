@@ -1,0 +1,20 @@
+{
+ "run": "20270101-112546-faad",
+ "suite": "places-load",
+ "sha": "7d89a2b11f5ac23b4305be3202430cd503369776",
+ "tree": "6583f22924077494d484ee9fa091a739d5825c96",
+ "exit": 0,
+ "duration_s": 880,
+ "cores": 4,
+ "machine": {
+  "model": "Intel(R) Xeon(R) Processor @ 2.10GHz",
+  "busy_pct": 96,
+  "taken_pct": 0
+ },
+ "tests_file": null,
+ "tests_counts": null,
+ "summary": "PASS con 4 hilos, 0 fallos; pesos por nice (1 a 4.7), porque por cgroup no hacen nada (1 a 1.0); 6 plazas contra la mejor de las otras: mix last 0.86, median 0.96; worst last 0.92, median 1.00 (limite 1.05); beside 1.06 y 1.05 (limite 1.25); no hay resultado por test",
+ "failures": [],
+ "log_tail": "places-load: weights 20 and 100 by cgroup on one core share it 1 to 1.0\nplaces-load: weights 20 and 100 by nice on one core share it 1 to 4.7\nplaces-load mix: {\"places\": 3, \"last_s\": 69.56, \"median_s\": 40.4, \"mean_s\": 39.86, \"beside_threads\": 8.03}\nplaces-load mix: {\"places\": 4, \"last_s\": 56.28, \"median_s\": 33.61, \"mean_s\": 33.0, \"beside_threads\": 7.77}\nplaces-load mix: {\"places\": 6, \"last_s\": 46.67, \"median_s\": 31.62, \"mean_s\": 29.68, \"beside_threads\": 7.42}\nplaces-load mix: {\"places\": 6, \"last_s\": 48.58, \"median_s\": 32.47, \"mean_s\": 30.46, \"beside_threads\": 7.55}\nplaces-load mix: {\"places\": 4, \"last_s\": 54.6, \"median_s\": 33.47, \"mean_s\": 32.44, \"beside_threads\": 7.71}\nplaces-load mix: {\"places\": 3, \"last_s\": 64.12, \"median_s\": 36.25, \"mean_s\": 36.41, \"beside_threads\": 7.9}\nplaces-load mix: 3 places: last 66.8 s, median 38.3 s, mean 38.1 s, beside 7.96 of 9.5 threads of 12\nplaces-load mix: 4 places: last 55.4 s, median 33.5 s, mean 32.7 s, beside 7.74 of 9.5 threads of 12\nplaces-load mix: 6 places: last 47.6 s, median 32.0 s, mean 30.1 s, beside 7.48 of 9.5 threads of 12\nplaces-load mix: most places against the best of the others: last 0.86, median 0.96 (limit 1.05); beside against the fewest 1.06 (limit 1.25, only told): PASS\nplaces-load worst: {\"places\": 3, \"last_s\": 93.61, \"median_s\": 53.72, \"mean_s\": 51.68, \"beside_threads\": 7.56}\nplaces-load worst: {\"places\": 4, \"last_s\": 89.69, \"median_s\": 54.47, \"mean_s\": 51.4, \"beside_threads\": 7.51}\nplaces-load worst: {\"places\": 6, \"last_s\": 82.38, \"median_s\": 53.36, \"mean_s\": 49.15, \"beside_threads\": 7.2}\nplaces-load worst: {\"places\": 6, \"last_s\": 81.35, \"median_s\": 52.93, \"mean_s\": 48.74, \"beside_threads\": 7.14}\nplaces-load worst: {\"places\": 4, \"last_s\": 88.79, \"median_s\": 53.54, \"mean_s\": 50.33, \"beside_threads\": 7.45}\nplaces-load worst: {\"places\": 3, \"last_s\": 91.75, \"median_s\": 52.15, \"mean_s\": 50.29, \"beside_threads\": 7.52}\nplaces-load worst: 3 places: last 92.7 s, median 52.9 s, mean 51.0 s, beside 7.54 of 9.5 threads of 12\nplaces-load worst: 4 places: last 89.2 s, median 54.0 s, mean 50.9 s, beside 7.48 of 9.5 threads of 12\nplaces-load worst: 6 places: last 81.9 s, median 53.1 s, mean 48.9 s, beside 7.17 of 9.5 threads of 12\nplaces-load worst: most places against the best of the others: last 0.92, median 1.00 (limit 1.05); beside against the fewest 1.05 (limit 1.25): PASS\nplaces-load: 4 threads: PASS",
+ "finished_at": "2027-01-01T10:53:11+00:00"
+}
