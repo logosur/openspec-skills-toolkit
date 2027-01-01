@@ -184,6 +184,23 @@ class Cases(Recent):
                 self.whole(20, 30 * MIN, [(10, lambda: self.write(0, [result(NOW + 10)]))])
                 self.assertEqual([sid(0)], self.sends, self.trace)
 
+    def test_2_a_silence_without_end_is_sent_one_at_fifteen_minutes(self):
+        """Its process lives and never answers: the doubt has a limit, and the switch ends."""
+        for supervisor in (True, False):
+            with self.subTest(supervisor=supervisor):
+                self.again()
+                self.sends, self.trace = [], []
+                self.use()
+                self.process(0, NOW + 5)
+                self.make(0, supervisor, [call(NOW - 20), result(NOW - 3)])
+                self.switch()
+                self.whole(20, 60 * MIN, [(10, lambda: self.write(0, [result(NOW + 10)]))])
+                self.assertEqual([sid(0)], self.sends, self.trace)
+                (at,) = [at for at, _, said in self.trace if said is None]
+                self.assertGreaterEqual(at, 15 * MIN)
+                self.assertLess(at, 30 * MIN)
+                self.assertTrue(self.event()['done'])
+
     def ended(self, supervisor, late):
         """The app says that it closed it with a task in the background."""
         self.use()
