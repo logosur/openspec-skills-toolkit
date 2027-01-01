@@ -14,7 +14,7 @@ One implementer, in this order, one commit for each task. Each check is `python3
   Check: `test_effort_tasks test_supervisor_reviews`
 - [x] 6. `mission budget`: the four exits, the questions, the datum, who may decide, lowering by the carrier; the row of R8 at the end
   and the spent in the report (R3, R4, R5, R6, R8). Check: `test_effort_exits test_mission_record`
-- [ ] 7. Text of the skill (design, D6). Check: `supervisor-lock skill-lint`, and
+- [x] 7. Text of the skill (design, D6). Check: `supervisor-lock skill-lint`, and
   `test_supervision_hierarchy_texts`
 - [ ] 8. The six cases end to end, with the real command and hook, in `test_effort_cases.py`, one test for each. Check:
   `test_effort_cases`

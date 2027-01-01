@@ -155,6 +155,8 @@ empiezo la escalera.
 | `RESUMED` | El proyecto salió de una pausa (si hay pieza de pausa) | Ronda entera |
 | `TIMEOUT` | Pasó el `--timeout` sin eventos | Ronda entera y rearmar |
 
+Además, `BUDGET <id|root|watchers> …`: algo se apartó de su presupuesto; `mission budget <id>` y una salida (`tareas-en-segundo-plano.md`).
+
 ### Workflows automáticos: la declara la supervisora y la aprueba el desarrollador
 
 Que un workflow de tu proyecto conserve un disparador automático lo propones tú (sin supervisora, la propia sesión) y lo
@@ -197,15 +199,10 @@ Nada de esto se le pregunta a él. Cada paso va a **Trabajo en vuelo** con su nu
 
 Revisión a los 15 min. Desde los 30, cada respuesta dice qué ha producido y hasta qué hora. Desde los 120 (240 un servicio)
 sigue solo con una hora firmada, y a las 6 h (28) se corta guardando lo hecho. Ante la primera `TASKREVIEW`, `REVIEWLATE` o
-`TASKOVERDUE` se lee `tareas-en-segundo-plano.md`: qué cuenta, límites, respuestas y cómo se cierra.
+`TASKOVERDUE` se lee `tareas-en-segundo-plano.md`.
 
-**Lo que tarda se justifica o se corta**, sea ayudante, sesión, orden, cola, prueba o compilación. Se contesta con datos del
-disco (producto, en qué se va el tiempo, hora de fin) y, si no se justifica, en ese mismo turno se recorta, se releva o se
-para: criterio en ese mismo fichero.
-
-- La supervisora raíz repasa en cada ronda todo su proyecto, también lo suyo, y apunta una línea por sesión o tarea:
-  minutos, producto, justificado o no, qué hizo y hasta qué hora.
-- Un encargo del desarrollador que se aparta o se retrasa se le dice en ese momento, con el motivo y cuándo se retoma.
+Lo que pasa de su presupuesto, sea cometido, ayudante, cola o prueba, se justifica o se corta: la página está al final de
+ese fichero. Un encargo del desarrollador que se aparta se le dice en ese momento, con el motivo y cuándo se retoma.
 
 ### Plazos por defecto
 
