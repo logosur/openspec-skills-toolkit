@@ -189,7 +189,8 @@ def deny_undeclared():
               'descarta, no se hace lo preguntado, se apunta en ask-queue y el trabajo sigue.')
     return _deny(reason, 'Lanza en segundo plano lo que no dependa de la respuesta y repite la pregunta con una línea aparte en su '
                          'texto: «Mientras tanto: <qué sigue en marcha>» o «Mientras tanto: nada, porque <motivo>». Un diálogo para '
-                         'la sesión entera hasta que él conteste.')
+                         'la sesión entera hasta que él conteste; si no contesta, se apunta en `ask-queue` y se sigue '
+                         '(`desatencion-sin-preguntas.md`).')
 
 
 def deny_unlaunched():

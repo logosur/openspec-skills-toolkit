@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 
 from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces.test_resume_approval_batch import ASK_QUEUE, BatchHarness, NOW, batches, cost, ledger
@@ -15,6 +16,7 @@ try:
 except ImportError:
     desk = None
 HOOK = os.path.join(REPO_ROOT, 'global', 'hooks', 'ask-queue-prompt')
+RESUME_BIN = os.path.join(REPO_ROOT, 'global', 'scripts', 'resume-approval')
 LOCK_BIN = os.path.join(REPO_ROOT, 'global', 'scripts', 'supervisor-lock')
 
 
@@ -97,7 +99,8 @@ class DeskTests(BatchHarness):
         for part in ('proj-a', 'proj-b', '2 sesiones', 'En total'):
             self.assertIn(part, view['text'])
         self.assertEqual({self.a, self.b}, {s['session'] for s in view['sessions']})
-        self.transcript('one', [{'type': 'user', 'timestamp': self.stamp(NOW - 30), 'message': {'content': 'sí'}}],
+        self.transcript('one', [{'type': 'user', 'timestamp': self.stamp(NOW - 30), 'origin': {'kind': 'human'},
+                                 'message': {'content': 'sí'}}],
                         cwd=self.project('proj-c'))
         done = batches.answer('desk', approve=[self.a], deny=[self.b], now=NOW)
         self.assertEqual(([self.a], [self.b], []), (done['approved'], done['denied'], done['left']))
@@ -116,6 +119,40 @@ class DeskTests(BatchHarness):
         with self.assertRaises(batches.AnswerError):
             batches.answer('desk', approve=[self.a], now=NOW)
         self.assertIn(self.a, ledger.pending())
+
+    def typed(self, at, **marks):
+        return [{'type': 'user', 'timestamp': self.stamp(at), 'message': {'content': 'sí, esa'}, **marks}]
+
+    def dialog(self, at):
+        asked = {'type': 'tool_use', 'id': 'toolu_1', 'name': 'AskUserQuestion', 'input': {'questions': []}}
+        return [{'type': 'assistant', 'timestamp': self.stamp(at - 5), 'message': {'content': [asked]}},
+                {'type': 'user', 'timestamp': self.stamp(at), 'toolUseResult': {'answers': {'¿La reanudo?': 'Sí'}},
+                 'message': {'content': [{'type': 'tool_result', 'tool_use_id': 'toolu_1', 'content': 'Sí'}]}}]
+
+    def program(self, *args):
+        env = dict(os.environ, SUPERVISOR_LOCK_BIN=LOCK_BIN, CLAUDE_CODE_SESSION_ID='one')
+        return subprocess.run([sys.executable, RESUME_BIN, *args], env=env, cwd=self.project('proj-c'), capture_output=True,
+                              text=True, timeout=60)
+
+    def test_the_real_program_approves_on_his_answer_and_on_what_he_typed(self):
+        """What an approval grants rests on a record that is his for certain: one without `origin` may be a program's."""
+        now = time.time()
+        for name, command, at, no in (
+                ('answer', ('answer', 'desk', '--approve', self.a, '--now', str(NOW)), NOW, 2),
+                ('approve', ('approve', '--target', self.a, '--order', 'sí, esa'), now, 3)):
+            for how, records, code in (('no origin', self.typed(at - 30), no),
+                                       ('a dialog', self.dialog(at - 30), 0),
+                                       ('typed', self.typed(at - 30, origin={'kind': 'human'}), 0)):
+                with self.subTest(command=name, how=how):
+                    self.tearDown()
+                    self.doCleanups()
+                    self.setUp()
+                    self.awake('one')
+                    desk.take('one', NOW)
+                    self.transcript('one', records, cwd=self.project('proj-c'))
+                    done = self.program(*command)
+                    self.assertEqual(done.returncode, code, done.stdout + done.stderr)
+                    self.assertEqual(self.a in ledger.pending(), code != 0)
 
     def test_a_session_that_does_not_ask_approves_nothing_and_none_approves_itself(self):
         (bid,) = [b for b, v in batches.open_batches().items() if v['project'] == 'proj-a']
