@@ -102,6 +102,7 @@ class OnceTest(OnceBase):
         self.assertEqual(again, self.item)
         self.assertEqual(self.stored()['order'], 'print the leaflet today')
         self.assertTrue(self.is_due() or self.item in self.prompted('cli-new'), self.run_cli('list', '--project', self.project).stdout)
+        self.assertIn(self.item, self.prompted('cli-new'))
 
     def test_nothing_but_a_later_message_of_his_there_brings_it_back(self):        # holds
         """Without one, an agent would show him the question again as often as it writes an order."""
@@ -124,6 +125,17 @@ class OnceTest(OnceBase):
                 self.add_again(order)
                 self.assertFalse(self.is_due())
 
+    @unittest.expectedFailure
+    def test_a_session_cannot_name_another_one_where_he_typed(self):
+        """`add --session` of a session where he wrote of something else (a gap: a real message of his, and not there)."""
+        self.lives()
+        self.edit(came_back=True)
+        self.talk(self.typed('hello', DAY * 2), session='cli-new')
+        self.talk(self.typed('the menu, in blue', 5), session='cli-third')
+        self.env['CLAUDE_CODE_SESSION_ID'] = 'cli-new'
+        self.put('--reason', 'datum', '--tried', 'looked in the site and the notes', '--looked', self.rule, '--session', 'cli-third')
+        self.assertFalse(self.is_due())
+
     def add_again(self, order):
         return self.put('--reason', 'datum', '--tried', 'looked in the site and the notes', '--looked', self.rule, '--order', order)
 
@@ -139,8 +151,8 @@ class OnceTest(OnceBase):
 
 
 class UnreadPresenceTest(OnceBase):
-    """He is here, his conversation is not read in time, and the session repeats the question as it was told to (a gap: the
-    denial says «as it is», and the denied dialog took its mark of `asked` away)."""
+    """He is here, his conversation is not read in time, and the session repeats the question as it was told to: the
+    denied dialog took its mark of `asked` away, and the denial says to mark it again."""
     def opens(self, records):
         path = self.talk(*records, session='cli-new')
         if not records[1:]:
@@ -163,7 +175,10 @@ class UnreadPresenceTest(OnceBase):
 
     def test_the_repeated_dialog_is_marked_as_shown(self):
         self.assertEqual(self.run_cli('asked', self.item, '--to', 'cli-new').returncode, 0)
-        self.assertIn('Repite la pregunta una vez', self.opens([self.typed('publish it today', 1)]))
+        said = self.opens([self.typed('publish it today', 1)])
+        self.assertIn('Repite la pregunta una vez', said)
+        self.assertIn('ask-queue asked', said)
+        self.assertEqual(self.run_cli('asked', self.item, '--to', 'cli-new').returncode, 0)      # the denial says so
         self.assertEqual(self.opens([self.typed('publish it today', 1), self.typed('go on', 1)]), '')
         self.assertFalse(self.is_due(), 'his dialog is on the screen, and it is due for another session')
 

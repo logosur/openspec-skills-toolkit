@@ -41,7 +41,7 @@ class Case(CenterCase):
 
 class Ends(Case):
     def test_expires_between_the_check_and_the_showing(self):
-        self.post('a', ttl=32, check=self.tool(0))
+        self.post('a', until=self.now + 32, check=self.tool(0))
         self.now += 30
         self.center.tick()
         work, done = self.host.queue.pop()
@@ -52,7 +52,7 @@ class Ends(Case):
         self.assertEqual((self.desktop.sent, self.center.next_at), ([], None))
 
     def test_expires_while_its_explanation_is_prepared(self):
-        self.post('a', ttl=40)
+        self.post('a', until=self.now + 40)
         self.go(30)
         self.click()
         self.now += 20

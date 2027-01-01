@@ -280,7 +280,10 @@ again, with its reason, its order and the session it was asked in kept. Every re
 session has to remember it. That lost showing SHALL NOT count for the window of the partial batch. When the state of the
 session cannot be read, the item SHALL stay `asked`. An answer that still comes from the former session SHALL be accepted.
 An item that stays without an answer for a whole clock (24 h) in a session that is alive SHALL be `open` again too, once:
-after the second time it waits for the final batch, or for him to write in the session that queued it. No dialog
+after the second time it waits for the final batch, or for him to write in the session that queued it. When a
+session adds it again after that, it SHALL be `open` again only if he typed in that session after the last showing, once for each
+message of his and whatever the words of the order are; that session SHALL be told of it too. Without such a message `add` SHALL
+leave it as it is and say so. No dialog
 SHALL open without its item in the queue: that is why an open dialog is not copied to it.
 
 He SHALL NOT be asked again what he answered and nobody recorded. Before an item counts as due, and before a dialog with it is

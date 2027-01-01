@@ -182,6 +182,50 @@ class WalkAwayTest(RecoveredBase):
                     self.gone({NEW: True})      # the session was closed with the dialog open
                     self.assertIn(self.item, self.due())
 
+    def test_one_he_put_off_or_that_was_noted_keeps_its_return(self):
+        for why in ('put off', 'noted'):
+            with self.subTest(why):
+                self.edit(status='asked', asked_to=NEW, asked_ts=self.stamp(60 * 3), asked_lost_ts=None, asked_not_opened=None,
+                          came_back=None, put_off_ts=self.stamp(60 * 2) if why == 'put off' else None)
+                if why == 'noted':
+                    os.unlink(self.conversation)        # a note is kept only when nobody can read what he said
+                    self.run_cli('answer', self.item, '--text', 'The blue one')
+                else:
+                    self.edit(status='open')
+                self.assertIn(self.item, self.due())
+                self.assertEqual(self.run_cli('asked', self.item, '--to', NEW).returncode, 0)
+                self.edit(asked_not_opened=None, asked_ts=self.stamp(60 * 25))
+                self.assertIn(self.item, self.due())
+
+    def test_another_session_brings_it_back_only_with_a_message_of_his(self):
+        """Once for each message that he typed there after the last showing, and never for the words of an order."""
+        def again(order):
+            done = self.put('--reason', 'datum', '--tried', 'looked in the site and the notes', '--looked', self.rule, '--order', order)
+            self.assertEqual(done.stdout.strip(), self.item, done.stderr)
+            return done.stderr
+
+        def left(minutes):
+            self.edit(status='asked', asked_to=OLD, asked_ts=self.stamp(minutes), asked_not_opened=None, asked_lost_ts=None, came_back=True)
+        self.gone({OLD: False})
+        self.env['CLAUDE_CODE_SESSION_ID'] = 'cli-other'
+        left(60 * 25)
+        said = [self.typed('hello', 60 * 30)]
+        self.talk(*said, session='cli-other')
+        for order in ('print it today', 'print it now'):
+            self.assertIn('waits for the final batch', again(order))
+            self.assertNotIn(self.item, self.due())
+        said.append(dict(self.typed('print the leaflet today', 60), uuid='m1'))
+        self.talk(*said, session='cli-other')
+        self.assertNotIn('final batch', again('print it'))
+        self.assertIn(self.item, self.due())
+        self.assertIn('cli-other', self.stored()['also'])
+        left(60 * 2)
+        self.assertIn('waits for the final batch', again('print the leaflet'))      # that message was already used
+        said.append(dict(self.typed('and the poster', 30), uuid='m2'))
+        self.talk(*said, session='cli-other')
+        again('the poster')
+        self.assertIn(self.item, self.due())
+
     def test_it_comes_back_by_its_clock_once(self):
         """The second time he leaves it, it waits for the final batch, or for him to write where it was queued."""
         def shown(opened=True):

@@ -146,13 +146,64 @@ class Supervision(Store, memory_tests.MemoryGateTest):
         self.watchdog()
         self.assertNotIn(self.stopped, self.matters())
 
+    def asking(self, minutes):
+        """The supervisor has waited this long for an answer of the developer."""
+        old = time.time() - minutes * 60
+        stamp = time.strftime('%Y-%m-%dT%H:%M:%S.000Z', time.gmtime(old))
+        transcript = self.live_transcript()
+        with open(transcript, 'w') as fh:
+            fh.write(json.dumps({'type': 'assistant', 'timestamp': stamp, 'message': {'role': 'assistant', 'content': [
+                {'type': 'tool_use', 'id': 't1', 'name': 'AskUserQuestion', 'input': {}}]}}) + '\n')
+        os.utime(transcript, (old, old))
+        self.lock(heartbeat=time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(old)))
+
+    def test_one_that_waits_for_his_answer_asks_for_him_at_once(self):
+        self.asking(50)
+        self.watchdog()
+        item = self.matters()[self.stopped]
+        self.assertEqual((item['state'], item['severity'], item['needs'].split(':')[0]), ('human', 'high', 'hand'))
+
+    def test_a_stop_told_before_there_was_a_list_enters_it(self):
+        self.asking(300)
+        self.lock(alerted_at=time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(time.time() - 9000)), alert_kind='STALE', alert_reason='human')
+        self.watchdog()
+        self.assertEqual(self.matters()[self.stopped]['severity'], 'high')
+        self.assertTrue(self.lock()['alert_needs'])
+
     def test_held_by_memory_it_informs_and_becomes_a_decision_when_nothing_holds_it(self):
         self.lock(heartbeat='2020-01-01T00:00:00+00:00')
         self.set_verdict('WAIT', some=2)
         self.plan()
         self.watchdog()
-        self.assertEqual(self.matters()[self.stopped]['needs'], '', 'it wakes by itself: there is nothing to decide')
+        item = self.matters()[self.stopped]
+        self.assertEqual((item['needs'], item['severity']), ('', 'low'), 'it wakes by itself: there is nothing to decide')
         os.unlink(os.path.join(self.home, '.claude', 'supervisor', memory_gate.HOLD_FILE))
+        self.watchdog()
+        self.assertTrue(self.matters()[self.stopped]['needs'].startswith('hand:'))
+
+    def test_one_without_questions_session_is_only_in_the_list(self):
+        self.live_transcript()
+        self.lock(mailbox='', started='2020-01-01T00:00:00+00:00', heartbeat=time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime()))
+        self.watchdog()
+        item = self.matters()[f'supervision:no-questions:{self.key}']
+        self.assertEqual((item['needs'], item['severity']), ('', 'low'), 'its supervisor opens it')
+        self.assertTrue(self.still('no-questions'))
+
+    def test_still_stopped_after_a_pause_it_is_told_again(self):
+        script = os.path.join(self.tmp, 'project-pause')
+        with open(script, 'w') as fh:
+            fh.write(f'import os\ndef paused_marker(path):\n    return {{"at": "x"}} if os.path.exists({script + ".on"!r}) else None\n')
+        self.env['PROJECT_PAUSE_BIN'] = script
+        self.lock(heartbeat='2020-01-01T00:00:00+00:00')
+        self.watchdog()
+        self.assertIn(self.stopped, self.matters())
+        open(script + '.on', 'w').close()
+        self.run_cli('watchdog')
+        self.assertIn('alerted_at', self.lock(), 'only the one that notifies touches it')
+        self.watchdog()
+        self.assertNotIn(self.stopped, self.matters())
+        self.assertNotIn('alerted_at', self.lock())
+        os.unlink(script + '.on')
         self.watchdog()
         self.assertTrue(self.matters()[self.stopped]['needs'].startswith('hand:'))
 
@@ -173,13 +224,19 @@ class Supervision(Store, memory_tests.MemoryGateTest):
                             json.dumps({**owner, 'key': self.key})], env=env, capture_output=True, text=True)
         self.assertEqual(r.returncode, 0, r.stderr)
         item = self.matters()[self.stopped]
-        self.assertEqual((item['needs'], item['state']), ('', 'no-watcher'))
+        self.assertEqual((item['needs'], item['state'], item['severity']), ('', 'no-watcher', 'low'))
         self.assertEqual(self.lock()['alert_kind'], 'STALE')
         # the app goes on writing the end of that turn, and the next pass of the watchdog finds the lock with a recent beat
         transcript = self.live_transcript()
         self.assertTrue(self.still(), 'nothing has moved since')
         self.watchdog()
         self.assertIn(self.stopped, self.matters())
+        old = time.time() - 5000                    # an hour later nothing has woken it
+        os.utime(transcript, (old, old))
+        self.lock(heartbeat=time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(old)))
+        self.watchdog()
+        item = self.matters()[self.stopped]
+        self.assertEqual((item['needs'].split(':')[0], item['severity'], item['shown_at']), ('hand', 'high', None))
         os.utime(transcript, (time.time() + 300,) * 2)
         self.assertFalse(self.still(), 'it works again')
         self.watchdog()
@@ -208,9 +265,9 @@ class Resumes(Store, batch_tests.BatchHarness):
         self.sync()
         rows = self.resumes()
         batches = batch_tests.batches.open_batches()
-        self.assertEqual(set(rows), {f'resume:{b}' for b in batches})
+        self.assertEqual(set(rows), {'resume:proj-a', 'resume:proj-b'})
         mine = next(b for b, row in batches.items() if target in row['targets'])
-        item = rows[f'resume:{mine}']
+        item = rows['resume:proj-a']
         self.assertEqual(item['needs'], f'resume:{mine}')
         self.assertIn(target, item['detail'])
         self.assertEqual(item['options'][0]['argv'][1:], ['approve', '--target', target, '--order={order}'], 'his yes takes his words')
@@ -219,7 +276,7 @@ class Resumes(Store, batch_tests.BatchHarness):
         self.assertEqual(item['check'][1:], ['still', mine])
         with mock.patch.object(batch_tests.batches, '_may_approve', side_effect=lambda batch_id, batch, *a: batch):
             batch_tests.batches.answer(mine, deny=[target], now=batch_tests.NOW)
-        self.assertNotIn(f'resume:{mine}', self.resumes())
+        self.assertNotIn('resume:proj-a', self.resumes())
         self.assertEqual(len(self.resumes()), 1, 'the other project still waits')
 
     def test_what_he_already_answered_leaves_the_notice_and_a_new_session_brings_it_back(self):
@@ -227,7 +284,7 @@ class Resumes(Store, batch_tests.BatchHarness):
         first, second = self.waiting('proj-a', 'cli-a1'), self.waiting('proj-a', 'cli-a2')
         self.sync()
         (key, item), = self.resumes().items()
-        bid = key.split(':', 1)[1]
+        bid = item['needs'].split(':', 1)[1]
         notice_store.Store(os.environ['NOTICES_HOME']).mark([key], shown_at=1.0, seen_at=1.0)
         self.assertEqual(item['options'][1]['argv'][4:], sorted([first, second]))
         with mock.patch.object(batches, '_may_approve', side_effect=lambda batch_id, batch, *a: batch):
@@ -250,7 +307,7 @@ class Resumes(Store, batch_tests.BatchHarness):
         target = self.waiting('proj-a', 'cli-a1')
         self.sync()
         (key, item), = self.resumes().items()
-        bid = key.split(':', 1)[1]
+        bid = item['needs'].split(':', 1)[1]
         batches.ledger.forget_pending([target])     # the dialog saw it running, and nothing synchronised
         self.assertFalse(batches.still(bid))
         notice_store.Store(os.environ['NOTICES_HOME']).end({key: item['rev']})      # so the center ended the matter
@@ -260,6 +317,85 @@ class Resumes(Store, batch_tests.BatchHarness):
         self.assertEqual(list(self.resumes()), [key])
         self.sync()
         self.assertEqual(self.resumes()[key]['count'], 1, 'once')
+
+    def closed(self, key):
+        notice_store.Store(os.environ['NOTICES_HOME']).mark([key], shown_at=1.0, seen_at=1.0)
+
+    def test_what_he_closed_stays_closed_while_the_same_sessions_come_and_go(self):
+        batches = batch_tests.batches
+        target = self.waiting('proj-a', 'cli-a1')
+        self.sync()
+        self.closed('resume:proj-a')
+        batches.ledger.forget_pending([target])
+        self.sync()
+        self.assertEqual(self.resumes(), {}, 'nothing waits')
+        self.waiting('proj-a', 'cli-a1')
+        self.sync()
+        self.assertTrue(self.resumes()['resume:proj-a']['seen_at'], 'another batch with the same session')
+        batches.ledger.forget_pending([target])
+        self.sync()
+        self.waiting('proj-a', 'cli-a2')
+        self.sync()
+        self.assertIsNone(self.resumes()['resume:proj-a']['seen_at'], 'another session is news')
+
+    def test_one_that_stops_again_after_his_answer_is_another_question(self):
+        batches = batch_tests.batches
+        target = self.waiting('proj-a', 'cli-a1')
+        self.sync()
+        self.closed('resume:proj-a')
+        batches.ledger.record_decision(target, 'approve', at=batch_tests.NOW + 1, cfg=batch_tests.cost.load())
+        batches.ledger.forget_pending([target])
+        self.sync()
+        batches.ledger._write_json('approvals.json', [
+            {**a, 'spent_at': batch_tests.NOW + 2} for a in batches.ledger._read_json('approvals.json', [])])
+        self.waiting('proj-a', 'cli-a1')
+        self.sync()
+        self.assertIsNone(self.resumes()['resume:proj-a']['seen_at'])
+
+    def test_it_says_which_sessions_by_their_title(self):
+        target = self.waiting('proj-a', 'cli-a1')
+        batches = batch_tests.batches
+        pending = batches.ledger.pending()
+        batches.ledger._write_json('pending.json', {**pending, target: {**pending[target], 'title': 'Payments of the shop'}})
+        self.sync()
+        self.assertIn('Payments of the shop', self.resumes()['resume:proj-a']['detail'])
+
+    def test_the_session_that_writes_the_reports_is_not_worth_his_screen_when_it_is_asked_elsewhere(self):
+        batches = batch_tests.batches
+        target = self.waiting('proj-a', 'cli-a1')
+        pending = batches.ledger.pending()
+        title = batch_tests.cost.supervisor_module('settings').reports_title('proj-a')
+        batches.ledger._write_json('pending.json', {**pending, target: {**pending[target], 'title': title}})
+        self.sync()
+        self.assertEqual(self.resumes()['resume:proj-a']['severity'], 'normal', 'nobody else asks him')
+        self.questions_session('local_q', 'proj-a')
+        self.sync()
+        self.assertEqual(self.resumes()['resume:proj-a']['severity'], 'low')
+        self.waiting('proj-a', 'cli-a2')
+        self.sync()
+        self.assertEqual(self.resumes()['resume:proj-a']['severity'], 'normal', 'there is work that waits')
+
+    def test_a_paused_project_does_not_ask_for_his_screen(self):
+        self.waiting('proj-a', 'cli-a1')
+        providers = batch_tests.cost.supervisor_module('providers')
+        with mock.patch.object(providers, 'pause_of', return_value={'at': 'x'}):
+            self.sync()
+            self.assertEqual(self.resumes()['resume:proj-a']['severity'], 'low')
+        self.sync()
+        self.assertEqual(self.resumes()['resume:proj-a']['severity'], 'normal', 'resumed')
+
+    def test_a_batch_told_by_an_older_version_gets_its_matter_once(self):
+        batches = batch_tests.batches
+        self.waiting('proj-a', 'cli-a1')
+        self.sync()
+        stored = batches._batches()
+        for batch in stored.values():
+            batch.pop('notice_as'), batch.pop('notice_state')
+        batches.ledger._write_json('batches.json', stored)
+        notice_store.Store(os.environ['NOTICES_HOME']).resolve('resume:*')
+        for _ in range(2):
+            self.sync()
+        self.assertEqual([i['count'] for i in self.resumes().values()], [1])
 
     def test_those_without_a_project_are_all_named_with_their_option(self):
         batches, cfg = batch_tests.batches, batch_tests.cost.load()
@@ -566,6 +702,22 @@ class SwitchNotice(hard.World):
         with self.mod.telling(wait=True):
             self.assertIsNone(self.tick(0.6))
             self.assertIn('local_sup0', self.tick(0.8)['text'])
+
+    def test_an_audit_that_froze_tells_and_withdraws_nothing_when_it_goes_on(self):
+        self.start(supervisors=1)
+        frozen = self.mod.TELLING_MAX + 60
+        for looks, told in (([60], {}), ([frozen, frozen], {'account:differences'}), ([frozen, 60], {})):
+            at, left = [hard.NOW + 3600], list(looks)
+            self.clock(at[0])
+            self.mod.notify('Differences', 'Told by the watchdog meanwhile', self.mod.DIFFERENCES, until_resolved=True, needs='hand:x')
+
+            def run_audit(event):
+                at[0] += left.pop(0)
+                self.clock(at[0])
+                return [], None
+            with mock.patch.object(self.mod, 'run_audit', run_audit), contextlib.redirect_stdout(io.StringIO()):
+                self.assertEqual(self.mod.cmd_audit(argparse.Namespace(json=True, notify=True, event=None)), 0)
+            self.assertEqual((set(self.open()), left), (set(told), []), 'a second look is fresh; there is no third')
 
     def test_an_audit_of_the_switch_before_says_nothing(self):
         self.start(supervisors=1)

@@ -144,7 +144,7 @@ class DesktopTest(unittest.TestCase):
         with open(os.path.join(self.tmp, 'notices.json'), 'w') as fh:
             json.dump({'group_wait_s': 0.3, 'group_wait_high_s': 0.1, 'return_wait_s': 0.1, 'group_interval_s': 1}, fh)
         self.env = {'PATH': f'{self.tmp}:/usr/bin:/bin', 'HOME': self.tmp, 'NOTICES_HOME': os.path.join(self.tmp, 'state'),
-                    'CLAUDE_TOOLKIT_CONFIG_DIR': self.tmp, 'DBUS_SESSION_BUS_ADDRESS': self.address, 'NOTICES_NOTIFY_SEND': '/nonexistent',
+                    'CLAUDE_TOOLKIT_CONFIG_DIR': self.tmp, 'NOTICES_BUS': self.address, 'NOTICES_NOTIFY_SEND': '/nonexistent',
                     'GIO_USE_VFS': 'local'}      # or a private bus starts a second gvfs on the folder of the real one
 
     @staticmethod

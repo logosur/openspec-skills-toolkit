@@ -249,8 +249,9 @@ def write_log(queue, session, decision):
 
 
 def item_origin(item):
-    """The ids (CLI and app) of the session that queued `item` (empty when nobody recorded it)."""
-    return {v for v in (item.get('session'), item.get('host_session')) if isinstance(v, str) and v}
+    """The ids (CLI and app) of the session that queued `item`, and of those where he wrote and that brought it back (empty when
+    nobody recorded it)."""
+    return {v for v in (item.get('session'), item.get('host_session'), *(item.get('also') or [])) if isinstance(v, str) and v}
 
 
 def identify(session, lock_module):
