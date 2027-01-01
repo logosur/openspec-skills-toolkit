@@ -591,10 +591,15 @@ class BriefTest(GateBase):
         self.assertIn(f'{MARK} feature', reason)
         self.assertTrue(self.opens(prompt='x', session='cli-a'))
         self.assertTrue(self.opens('hand_off_to_session', title='x', remaining_plan='the rest'))
+        with open(self.lock_file) as fh:
+            mission = importlib.import_module(f'{library().__name__}.missions').open_(
+                json.load(fh)['key'], goal='g', source={'kind': 'order', 'ref': 'r'}, kind='support', owner='root', finish=['integration'])
+        line = f'\nMission: {mission["id"]}'           # what the root opens also carries a mission (H4)
+        self.assertIn('no dice cuál', self.opens(prompt=f'{MARK} apoyo: small'))
         for text in (f'x\n{MARK} apoyo: small', f'{MARK} feature nueva: a table', f'{MARK} feature old: a table'):
-            self.assertEqual(self.opens(prompt=text), '', text)
+            self.assertEqual(self.opens(prompt=text + line), '', text)
             self.assertEqual(self.opens('hand_off_to_session', title='x', remaining_plan=text), '', text)
-        self.assertEqual(self.opens(prompt='x', background=f'{MARK} apoyo: small'), '')
+        self.assertEqual(self.opens(prompt='x', background=f'{MARK} apoyo: small{line}'), '')
 
     def test_what_needs_no_marker(self):
         self.assertEqual(self.opens(title='x'), '')
