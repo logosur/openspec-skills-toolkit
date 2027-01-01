@@ -351,6 +351,25 @@ def reopened(item, named=False):
 CAME_BACK = 'came_back'
 
 
+def asked_again(item, session=None):
+    """(an item that a session adds again, why it does not come back or ''). One that used up its return is open again when he
+    typed in that session after it was last shown: once for each message of his, whatever the session says that he ordered."""
+    if item.get('status') != 'asked' or not item.get(CAME_BACK):
+        return item, ''
+    here, shown = [one for one in origin_from_env(session) if one], parse_ts(item.get('asked_ts'))
+    try:
+        typed = supervisor_part('late_answers').read(item, shown.timestamp(), queue_dir(), here)['typed'] if shown else []
+    except Exception:       # pylint: disable=broad-except      # what cannot be read proves nothing
+        typed = []
+    used = item.get('returned_for') or []
+    new = [one['id'] for one in typed if one['id'] not in used and one['at'] > shown.timestamp()
+           and not one['text'].startswith(('/', '<command-'))]
+    if not new:
+        return item, (f'{item["id"]} was already shown twice and stays as it is: it waits for the final batch, or for him to write where '
+                      'it was queued. He typed nothing new in this session since it was last shown')
+    return dict(asked_in_vain(item), returned_for=[*used, *new], also=sorted({*(item.get('also') or []), *here})), ''
+
+
 def clock_passed(item):
     return item.get('status') == 'asked' and age_hours(item.get('asked_ts')) > max(reask_hours(), due_hours('ask_due_after_h'))
 
@@ -1044,6 +1063,9 @@ def store_item(args):
                     print(f'ask-queue: he already answered it in {now["recovered_from"]}: «{now["answer"]}»', file=sys.stderr)
                     return 0
                 changed, lacks, refused = dict(now, **changes), [], []
+                changed, left = asked_again(changed, args.session)
+                if left:
+                    print(f'ask-queue: {left}', file=sys.stderr)
                 if 'question' in changes:
                     changed['former_texts'] = [*(now.get('former_texts') or []), {'question': now.get('question'), 'until': now_iso()}]
                 if asked_by and any(k in changes for k in JUDGED):

@@ -290,7 +290,7 @@ def deny_absent(minutes, last_s=None, fresh=None, cwd=None):
 
 def deny_unread():
     """Deny json when his conversation could not be read in time: nobody knows that he is here (I11)."""
-    return _deny('Repite la pregunta una vez, tal cual. No se ha podido leer a tiempo si el desarrollador está en esta sesión, y sin '
+    return _deny('Repite la pregunta una vez, tal cual, y antes márcala otra vez con `ask-queue asked <id>`. No se ha podido leer a tiempo si el desarrollador está en esta sesión, y sin '
                  f'saberlo no se abre un diálogo. Si vuelve a salir esto: {KEEP[0].lower()}{KEEP[1:]}. Ya está en ella, y se le enseñará '
                  'cuando le toque.')
 
