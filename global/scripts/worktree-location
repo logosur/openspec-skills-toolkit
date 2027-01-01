@@ -86,6 +86,7 @@ REGISTRY = os.path.join(STATE, 'registry.jsonl')
 IN_PROJECT = os.path.join('.claude', 'worktrees')
 PER_MACHINE_FILES = ('.claude/settings.local.json', 'CLAUDE.local.md', '.mcp.json')
 INCLUDE_FILE = '.worktreeinclude'
+CONTEXT = '.claude/context'
 MAX_INCLUDE_FILES = 2000
 DDEV_SCAN_SKIP = {'node_modules', 'vendor', 'var', 'build', 'dist', 'cache', 'tmp'}
 
@@ -278,6 +279,41 @@ def copy_per_machine_files(main, folder):
     return copied
 
 
+def shield_context(main, folder):
+    """Keep `.claude/context/` of the main checkout out of a worktree under <repo>/.claude/worktrees/.
+
+    The desktop app copies every git-ignored file under .claude/ into such a worktree after this script returns, and its
+    writer does not go through a symbolic link. So each ignored piece gets a link to a private folder of the worktree,
+    where the session may still write. What .worktreeinclude lists is copied by copy_per_machine_files instead.
+    """
+    source = os.path.join(main, CONTEXT)
+    if not inside(folder, os.path.join(main, IN_PROJECT)) or os.path.islink(source) or not os.path.isdir(source):
+        return []
+    listed = git(main, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--directory', '--', CONTEXT)
+    wanted = set(per_machine_files(main))
+    private = os.path.join(main, IN_PROJECT, '.context', os.path.basename(folder))
+    links = []
+    for name in listed.stdout.split('\0'):
+        path = name.rstrip('/')
+        dest = os.path.join(folder, path)
+        if not path or path in wanted or os.path.lexists(dest):
+            continue
+        target = os.path.normpath(os.path.join(private, os.path.relpath(path, CONTEXT)))
+        os.makedirs(target if name.endswith('/') else os.path.dirname(target), exist_ok=True)
+        os.makedirs(os.path.dirname(dest), exist_ok=True)
+        os.symlink(target, dest)
+        links.append(path)
+    # an ignore pattern ending in «/» does not match a link
+    shown = [path for path in links if git(folder, 'check-ignore', '-q', '--', path, check=False).returncode != 0]
+    if shown:
+        common = git(main, 'rev-parse', '--path-format=absolute', '--git-common-dir').stdout.strip()
+        os.makedirs(os.path.join(common, 'info'), exist_ok=True)
+        with open(os.path.join(common, 'info', 'exclude'), 'a', encoding='utf-8') as handle:
+            handle.write('\n# worktree-location: links that keep private context out of worktrees\n')
+            handle.write(''.join('/%s\n' % re.sub(r'([*?\[\]\\])', r'\\\1', path) for path in shown))
+    return links
+
+
 def add(repo, branch, base='HEAD'):
     """Create the worktree for BRANCH (None: detached at BASE). Returns (folder, notes)."""
     repo = os.path.abspath(repo)
@@ -321,6 +357,8 @@ def add(repo, branch, base='HEAD'):
             base_sha = git(repo, 'rev-parse', '--verify', base + '^{commit}').stdout.strip()
             git(repo, 'worktree', 'add', '--no-track', '-b', branch, folder, base_sha)
 
+        if shield_context(main, folder):
+            notes.append('%s of the main checkout is not copied here' % CONTEXT)
         copied = copy_per_machine_files(main, folder)
         if copied:
             notes.append('copied per-machine files: ' + ', '.join(copied))
