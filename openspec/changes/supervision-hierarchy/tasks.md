@@ -36,7 +36,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 ## 3. The root does not execute — today
 - [ ] 3.1 `shell_writes`: says «could not read» instead of dropping the command; its present tests unchanged (H37)
 - [ ] 3.2 `root_gate.py`: the classes of D7, the built-in list, the count and its report; errors pass and are logged (H2, H24, H37, H38)
-- [ ] 3.3 `carriers.py`: the line `Mission:`, the record by the identifier of the call, the chain of parents, metadata that cannot be read (H11, H39)
+- [x] 3.3 `carriers.py`: the line `Mission:`, the record by the identifier of the call, the chain of parents, metadata that cannot be read (H11, H39)
 - [ ] 3.4 The call from `supervised-skills-gate` and `work_gate`: root, subagent with a mission and without; who may run each command; the mission in the role line of a brief (H2, H4, H11, H39, SR1, SR13, SR24)
 - [ ] 3.5 `integrate` from the worktree of an open mission (H9, `subproject-work`)
 - [ ] 3.6 Time of the hook with everything connected: under 10 ms more for each call at the 95th percentile, over 1 000 recorded events
