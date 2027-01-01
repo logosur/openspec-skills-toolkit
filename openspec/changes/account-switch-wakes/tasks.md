@@ -71,7 +71,7 @@ Left for later, none of them leaves a supervisor asleep or spends without his ye
 - [x] The requirements of AA to AI in the spec and in the registry of behaviours (`AS-UNREAD-USE` to `AS-ASLEEP-NO-RELOAD`).
 - [x] `test_remote_next_asks_heavy_job_and_a_wait_defers_by_memory_and_sends_nothing` read the cold-wake budget of the machine
   it runs on: `next_remote` now runs with the fake HOME, so it reads the configuration of the test.
-- [ ] A wake can be sent twice before the app shows its first one (`test_25` of the controls): same text and same pass, one pass
-  used, refused once it landed. Write the reason in the design.
+- [x] A wake can be sent twice before the app shows its first one (`test_25` of the controls): same text and same pass, one pass
+  used, refused once it landed. The reason is in `design.md`.
 - [ ] The reset hour with a year in a limit message is not read by `session-nudge`: that session waits for the next check.
 - [ ] A test that proves the sandbox keeps `notify-send` and the session bus away from a child with a clean environment.
