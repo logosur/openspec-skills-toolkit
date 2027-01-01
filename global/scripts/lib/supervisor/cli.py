@@ -3,13 +3,33 @@ import argparse
 import sys
 
 from . import (
-    actions, backlog, baton, brief, census, closable, closing, cloud, fairness, helper_switch, hook as hook_mod, integration,
+    actions, backlog, baton, brief, census, closable, closing, cloud, coordination, fairness, helper_switch, hook as hook_mod, integration,
     lint, lock as lock_mod, projects, rc, recycle, reports, reviews, revival, settings, subprojects, titles, unshown, usage_role,
     wake_next, watch, waits, watchdog, work_role_cmd, workmode,
 )
 
 
 # ---------------------------------------------------------------- cli
+
+def add_session_commands(add):
+    from . import handoff
+    p = add('coordinate', coordination.cmd_coordinate, scoped=True)
+    mode = p.add_mutually_exclusive_group(required=True)
+    mode.add_argument('--send', metavar='TEXT', help='leave one short note for this scope’s current supervisor')
+    mode.add_argument('--reply', metavar='ID', help='answer a note delivered by beat')
+    mode.add_argument('--read', metavar='ID', help='read delivery status and any answer')
+    p.add_argument('--session', help='expected supervisor local ID, required to reply')
+    p.add_argument('--text', help='plain text reply')
+    p = add('handoff', handoff.cmd_accept, session=True, directory=False)
+    p.add_argument('--accept', required=True, help='one-use ticket for a fresh Desktop Sonnet session')
+    p = add('project', projects.cmd_project, json_out=True, scoped=True)
+    p.add_argument('--session', help='resolve the subproject this session belongs to (D3) when none is named')
+    p = add('brief', brief.cmd_brief, scoped=True)
+    p.add_argument('--session', help='resolve the supervision scope of this session')
+    p.add_argument('--notes', help='explicit project notes directory, for the latest Estado.md heading only')
+    p.add_argument('--since', help='previous summary token, to skip unchanged input')
+    add('registry-dir', projects.cmd_registry_dir, scoped=True)
+
 
 def build_parser():
     parser = argparse.ArgumentParser(prog='supervisor-lock', description='One session supervisor per project.')
@@ -28,13 +48,7 @@ def build_parser():
         p.set_defaults(func=func)
         return p
 
-    p = add('project', projects.cmd_project, json_out=True, scoped=True)
-    p.add_argument('--session', help='resolve the subproject this session belongs to (D3) when none is named')
-    p = add('brief', brief.cmd_brief, scoped=True)
-    p.add_argument('--session', help='resolve the supervision scope of this session')
-    p.add_argument('--notes', help='explicit project notes directory, for the latest Estado.md heading only')
-    p.add_argument('--since', help='previous summary token, to skip unchanged input')
-    add('registry-dir', projects.cmd_registry_dir, scoped=True)
+    add_session_commands(add)
     for name, func in (('acquire', lock_mod.cmd_acquire), ('reclaim', lock_mod.cmd_reclaim)):
         p = add(name, func, session=True, scoped=True)
         p.add_argument('--title', help='defaults to the supervisor title of the project (config `supervisor_session_title`)')
@@ -42,6 +56,7 @@ def build_parser():
         if name == 'reclaim':
             p.add_argument('--from', dest='from_id', required=True)
     p = add('beat', lock_mod.cmd_beat, session=True, scoped=True)
+    p.set_defaults(beat_notice=coordination.offer)
     p.add_argument('--state', choices=['running', 'paused'],
                    help='paused only with --third-party, or for the usage limit while the account has no usage; a paused '
                         'beat without --third-party while the account has usage is refused (exit 9) and the state stays')

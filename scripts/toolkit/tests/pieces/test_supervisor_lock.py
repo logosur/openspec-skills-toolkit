@@ -26,7 +26,7 @@ from scripts.toolkit.paths import REPO_ROOT
 
 ENTRY = str(REPO_ROOT / 'global/scripts/supervisor-lock')
 SKILL = REPO_ROOT / 'global/skills/supervisa-sesiones/SKILL.md'
-SUBCOMMANDS = ('project', 'brief', 'registry-dir', 'acquire', 'reclaim', 'beat', 'release', 'assign', 'open', 'closable', 'unshown', 'waits', 'queue-exit',
+SUBCOMMANDS = ('coordinate', 'handoff', 'project', 'brief', 'registry-dir', 'acquire', 'reclaim', 'beat', 'release', 'assign', 'open', 'closable', 'unshown', 'waits', 'queue-exit',
                'slot-decision', 'hold', 'cloud',
                'cloud-archive', 'cloud-send', 'status', 'backlog', 'integrate', 'skill-lint', 'wait-closer', 'closer',
                'reports-session', 'role', 'steps', 'review', 'mode', 'list', 'usage-role', 'sessions', 'wait', 'watchdog', 'titles', 'workflows', 'rc', 'recycle', 'baton', 'revive', 'report',
@@ -1278,6 +1278,74 @@ class MachineRoleStandbyTest(TitlesBase):
             self.assertEqual(r.returncode, 0, (raw, r.stderr))
             self.run_cli('release', '--session', 'local_a', '--dir', self.repo_dir)
 
+
+
+class LockHostTest(TitlesBase):
+    """The lock's `host` follows its owner: after a supervision moves to another machine, the owner's resume and
+    heartbeats name the machine it works on now (app-relaunch skips the locks that name another one)."""
+
+    def setUp(self):
+        super().setUp()
+        self.env.update(MACHINE_ROLE_HOST='this-host')
+        self.take_lock()
+        folder = os.path.join(self.home, '.claude', 'supervisor', 'locks')
+        self.lock_file = os.path.join(folder, os.listdir(folder)[0])
+        self.write_host('old-host')
+
+    def role(self, value):
+        with open(os.path.join(self.config, 'machine-role.json'), 'w') as fh:
+            json.dump({'hosts': {'this-host': value}, 'default': 'active'}, fh)
+
+    def owner(self):
+        with open(self.lock_file) as fh:
+            return json.load(fh)
+
+    def write_host(self, host):
+        owner = dict(self.owner(), host=host)
+        with open(self.lock_file, 'w') as fh:
+            json.dump(owner, fh)
+
+    def acquire(self, session):
+        return self.run_cli('acquire', '--dir', self.repo_dir, '--session', session)
+
+    def beat(self, session):
+        return self.run_cli('beat', '--dir', self.repo_dir, '--session', session, env={'SUPERVISOR_CLOUD_TESTS': ''})
+
+    def watcher_beat(self, session):
+        key = self.owner()['key']
+        self.python(LOADER + f"load('sl')._module('lock').beat_owner({{'key': {key!r}}}, {session!r})")
+
+    def test_resuming_by_the_owner_writes_the_current_host(self):
+        r = self.acquire('local_sup')
+        self.assertIn('RESUMED', r.stdout, r.stderr)
+        self.assertEqual(self.owner()['host'], socket.gethostname())
+
+    def test_a_beat_by_the_owner_writes_the_current_host(self):
+        r = self.beat('local_sup')
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.owner()['host'], socket.gethostname())
+
+    def test_the_watchers_heartbeat_of_the_owner_writes_the_current_host(self):
+        self.watcher_beat('local_sup')
+        self.assertEqual(self.owner()['host'], socket.gethostname())
+
+    def test_an_active_role_writes_it_too(self):
+        self.role('active')
+        self.assertEqual(self.beat('local_sup').returncode, 0)
+        self.assertEqual(self.owner()['host'], socket.gethostname())
+
+    def test_another_session_is_refused_and_the_host_stays(self):
+        self.assertEqual(self.acquire('local_other').returncode, 3)
+        self.assertEqual(self.beat('local_other').returncode, 5)
+        self.watcher_beat('local_other')
+        self.assertEqual(self.owner()['host'], 'old-host')
+
+    def test_a_standby_machine_writes_no_host(self):
+        self.role('standby')
+        self.assertEqual(self.acquire('local_sup').returncode, 11)
+        self.assertEqual(self.beat('local_sup').returncode, 0)     # the heartbeat itself still counts
+        self.watcher_beat('local_sup')
+        self.assertEqual(self.owner()['host'], 'old-host')
 
 
 class AppDeathWordsTest(TitlesBase):

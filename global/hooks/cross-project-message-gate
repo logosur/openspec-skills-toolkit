@@ -1327,6 +1327,16 @@ def resume_deny(sid: str, to: str, label: str, reason: str, figures: str, where:
     return True
 
 
+def deny_old_thread(sid, to, label):
+    log(sid, "deny-old-thread", to, label)
+    json.dump({"hookSpecificOutput": {
+        "hookEventName": "PreToolUse", "permissionDecision": "deny",
+        "permissionDecisionReason": "Hilo largo o ya relevado. No reintentes ni despiertes el original. "
+                                    "Comprueba la nueva sesión o deja el relevo pendiente para el turno del usuario."
+    }}, sys.stdout)
+    return True
+
+
 def resume_where(ids, project) -> tuple:
     """(where, batch text) of a refused wake: the project's questions session, and the open batch it belongs to."""
     where, batch_text = "", ""
@@ -1343,6 +1353,35 @@ def resume_where(ids, project) -> tuple:
     except Exception:
         pass
     return where, batch_text
+
+
+def resume_exception(payload, sid, to, text, ids, label):
+    """Return a decision, or None to ask the normal approval gate."""
+    exempt = developer_drives(payload, sid)
+    notice = wrapped_text(text).startswith(RESUME_WAKE_PREFIX)
+    if exempt or notice:
+        try:
+            from supervisor import handoff
+            if handoff.protected(ids):
+                if notice:
+                    return deny_old_thread(sid, to, label)
+                exempt = False
+        except Exception as exc:
+            log(sid, "resume-handoff-error", to, type(exc).__name__)
+            return None
+    if exempt:
+        log(sid, "allow-resume-developer", to, "turno que lleva el desarrollador")
+        return False
+    if notice:
+        try:
+            import resume_batch
+            batch = resume_batch.questions_session_of_open_batch(ids)
+        except Exception:
+            batch = None
+        if batch:
+            log(sid, "allow-resume-questions", to, f"aviso del lote {batch} a su sesión de preguntas")
+            return False
+    return None
 
 
 def resume_approval_deny(payload: dict, to: str, sid: str, peek: bool = False) -> bool:
@@ -1367,6 +1406,9 @@ def resume_approval_deny(payload: dict, to: str, sid: str, peek: bool = False) -
         return False
     ids, label = found
     try:
+        from supervisor import handoff
+        if handoff.redirected(handoff.read(), ids):
+            return deny_old_thread(sid, to, label)
         is_stopped, _ = stopped.stopped(ids[0])
     except Exception as exc:
         log(sid, "resume-approval-error", to, type(exc).__name__)
@@ -1375,18 +1417,13 @@ def resume_approval_deny(payload: dict, to: str, sid: str, peek: bool = False) -
         return False
     inp = payload.get("tool_input") if isinstance(payload.get("tool_input"), dict) else {}
     text = str(inp.get("message") or inp.get("content") or "")
-    if developer_drives(payload, sid):
-        log(sid, "allow-resume-developer", to, "turno que lleva el desarrollador")
-        return False
-    if wrapped_text(text).startswith(RESUME_WAKE_PREFIX):
-        try:
-            import resume_batch
-            batch = resume_batch.questions_session_of_open_batch(ids)
-        except Exception:
-            batch = None
-        if batch:
-            log(sid, "allow-resume-questions", to, f"aviso del lote {batch} a su sesión de preguntas")
-            return False
+    decision = resume_exception(payload, sid, to, text, ids, label)
+    if decision is not None:
+        return decision
+    return ask_resume_ledger(resume_admit, sid, to, text, ids, label, peek)
+
+
+def ask_resume_ledger(resume_admit, sid, to, text, ids, label, peek):
     try:
         # the config session's reload notice is a wake like any other: a stopped supervisor waits for the batch
         source = "skill-reload" if RELOAD_MARKER in text else "gate"
@@ -1408,8 +1445,11 @@ def resume_approval_deny(payload: dict, to: str, sid: str, peek: bool = False) -
             return False
         log(sid, "allow-resume-granted", to, verdict)
         return False
-    tokens = (row or {}).get("tokens")
-    pct = (row or {}).get("pct")
+    return explain_resume_denial(sid, to, label, ids, row or {}, verdict)
+
+
+def explain_resume_denial(sid, to, label, ids, row, verdict):
+    tokens, pct = row.get("tokens"), row.get("pct")
     figures = ""
     if isinstance(tokens, (int, float)):
         figures = f" (unos {int(tokens):,} tokens".replace(",", ".")

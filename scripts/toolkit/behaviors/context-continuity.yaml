@@ -1,0 +1,52 @@
+contract: context-continuity
+summary: Permanent acceptance checks for context continuity.
+paths:
+- global/scripts/lib/supervisor/brief.py
+- global/scripts/lib/supervisor/handoff.py
+- global/scripts/lib/supervisor/handoff_context.py
+- global/scripts/lib/supervisor/coordination.py
+- global/scripts/lib/supervisor/lock.py
+- global/scripts/lib/supervisor/cli.py
+- global/scripts/lib/supervisor/recycle.py
+- global/scripts/lib/supervisor/ctxread.py
+- global/scripts/lib/supervisor/human_turns.py
+- global/scripts/lib/resume_*.py
+- global/config/resume-approval.json
+- global/hooks/ask-queue-prompt
+- global/hooks/cross-project-message-gate
+- global/scripts/resume-approval
+- global/scripts/supervisor-lock
+behaviors:
+- id: CC-BUDGET
+  statement: Return a short current summary and reuse unchanged context.
+  since: '2026-12-31'
+  source: docs/acceptance-controls.md#CC-BUDGET
+  tests:
+  - scripts/toolkit/tests/pieces/test_summary_budget.py::SummaryBudget::test_history_growth_does_not_increase_the_packet_or_repeat_reads
+  - scripts/toolkit/tests/pieces/test_supervisor_brief.py::BriefTest::test_scoped_cache_and_invalidation
+  - scripts/toolkit/tests/pieces/test_supervisor_brief.py::BriefTest::test_private_notes_require_the_right_checkout_and_share_the_cached_version
+- id: CC-TRANSFER
+  statement: At the configured threshold request a clean session with a verified model and owner.
+  since: '2026-12-31'
+  source: docs/acceptance-controls.md#CC-TRANSFER
+  tests:
+  - scripts/toolkit/tests/pieces/test_sonnet_handoff.py::FreshTests::test_human_hook_counts_cache_skips_children_and_does_not_store_prompt
+  - scripts/toolkit/tests/pieces/test_sonnet_handoff.py::FreshTests::test_recipient_model_parent_age_directory_expiry_and_replay
+  - scripts/toolkit/tests/pieces/test_sonnet_handoff.py::FreshTests::test_pause_fallback_and_concurrent_owner_change
+  - scripts/toolkit/tests/pieces/test_sonnet_handoff.py::FreshTests::test_in_flight_work_is_checked_again_before_transferring_ownership
+  - scripts/toolkit/tests/pieces/test_sonnet_handoff.py::FreshTests::test_user_prompt_to_new_session_through_real_entry_points
+- id: CC-NOTES
+  statement: Resume from bounded, project-specific evidence.
+  since: '2026-12-31'
+  source: docs/acceptance-controls.md#CC-NOTES
+  tests:
+  - scripts/toolkit/tests/pieces/test_sonnet_handoff.py::FreshTests::test_obsidian_and_history_are_scoped_and_exclude_tool_output
+  - scripts/toolkit/tests/pieces/test_sonnet_handoff.py::FreshTests::test_batch_never_grants_original_and_preserves_a_bounded_packet
+  - scripts/toolkit/tests/pieces/test_sonnet_handoff.py::FreshTests::test_previous_approval_does_not_spend_on_a_long_context
+- id: CC-OWNER
+  statement: IDE notices stay within the intended project and owner.
+  since: '2026-12-31'
+  source: docs/acceptance-controls.md#CC-OWNER
+  tests:
+  - scripts/toolkit/tests/pieces/test_supervisor_coordination.py::CoordinationTests::test_one_delivery_and_one_answer
+  - scripts/toolkit/tests/pieces/test_supervisor_coordination.py::CoordinationTests::test_stale_paused_wrong_scope_and_size
