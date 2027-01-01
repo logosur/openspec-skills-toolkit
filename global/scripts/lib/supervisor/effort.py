@@ -7,7 +7,8 @@ import statistics
 import time
 import traceback
 
-from . import carriers, mission_clock, mission_progress, missions, settings, stalls, transcripts, util
+from . import carriers, census, mission_clock, mission_progress, missions, settings, stalls, transcripts, util, waits
+from .bounded import goals
 
 CLASSES = ('answer', 'small', 'normal', 'large')
 DAMAGE = ('low', 'high')
@@ -23,6 +24,9 @@ LOOK_S = 300                    # how often the watcher of the root measures
 ENOUGH_MIN = 15                 # the work a mission may go on with once its finish is proved
 STANDING_S = 600                # a watcher this old is a standing one
 HOLDS = 'holds'                 # the last fact of a line that holds the end of the turn of the root
+UP_KEEP_S = 1800                # what a session no longer renews is not told to the root
+TEST_FILE = re.compile(r'(?:^|[./])test_\w+(?:\.py)?$|(?:_test\.(?:py|go)|\.(?:test|spec)\.[cm]?[jt]sx?|Test\.php)$')
+PARALLEL = re.compile(r'(?:^|\s)(?:-n\s*(?:\d|auto)|-j\s*\d|-P\s*\d|--parallel|--workers|xargs|parallel)\b')
 LINE = re.compile(r'^\W*Budget:\s*(\d+)\s*min(?:\W+(\d+(?:\.\d+)?)\s*Mtok)?(?:\W+check\s+(touched|full))?', re.I | re.M)
 
 
@@ -245,7 +249,7 @@ def findings(key, owner, records, skip, now, measure=True):
         state.update(found=found, looked=now)
         save(key, state)
     known = {'root', 'watchers'} | {rec['id'] for rec in records if rec.get('state') == missions.OPEN}
-    return [('BUDGET', subject, tuple(facts), text) for subject, facts, text in state.get('found') or ()
+    return [('BUDGET', subject, tuple(facts), text) for subject, facts, text in [*(state.get('found') or ()), *_up(key, now)]
             if subject.split()[0] in known]
 
 
@@ -349,3 +353,121 @@ def _of_watchers(_owner, _records, _state, now):
     return [['watchers', [time.strftime('%Y-%m-%d', time.localtime(now))],
              f'BUDGET watchers {len(old)} standing watchers use {cores:.1f} cores of the {limit:.2f} budgeted: its exit '
              'is a mission of support' + (f' in {where}' if isinstance(where, str) and where else '')]]
+
+
+# ------------------------------------------------------------------------------------- the helpers and checks of a carrier
+
+def _session_file(key, session):
+    return os.path.join(util.home(), 'effort', key, re.sub(r'[^\w-]', '_', str(session)) + '.json')
+
+
+def _up(key, now):
+    """The lines of the helpers and checks at twice their budget, which their carriers left for the root."""
+    folder, out = os.path.join(util.home(), 'effort', key), []
+    for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else ():
+        data = util.read_json(os.path.join(folder, name), {})
+        if isinstance(data, dict) and now - (util.num(data.get('at')) or 0) < UP_KEEP_S:
+            out += data.get('up') or []
+    return out
+
+
+def _brief_of(path):
+    """The first thing a helper was told: its launch."""
+    try:
+        with open(path, 'rb') as fh:
+            head = fh.read(1 << 16)
+    except OSError:
+        return ''
+    for line in head.splitlines():
+        try:
+            rec = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(rec, dict) and rec.get('type') == 'user':
+            content = (rec.get('message') or {}).get('content')
+            return content if isinstance(content, str) else ' '.join(
+                str(one.get('text') or '') for one in transcripts.content_items(rec))
+    return ''
+
+
+def usual_of(command, cwd, now):
+    """The seconds this command, job or cloud suite takes when it goes well, or None when it is not known."""
+    wait = waits.parse_wait(command)
+    for run in (wait or {}).get('runs') or ():
+        base = waits.cloud_state_dir()
+        for name in sorted(os.listdir(base)) if os.path.isdir(base) else ():
+            runs = util.read_json(os.path.join(base, name), {}).get('runs') or {}
+            if run not in runs:
+                continue
+            times = [util.num((one.get('result') or {}).get('duration_s')) for one in runs.values()
+                     if one.get('suite') == runs[run].get('suite') and (one.get('result') or {}).get('exit') == 0]
+            return statistics.median(filter(None, times)) if any(times) else None
+    ledger = util.read_json(os.path.join(util.home(), 'reviews', f'goals-{goals.key_of(cwd)}.json'), {})
+    found = (ledger.get('goals') or {}).get(goals.goal_of({'type': 'command', 'cwd': cwd, 'command': command}))
+    if found and found.get('durations'):
+        return goals.usual(found)
+    label = re.search(r'--label[ =](?:\'([^\']*)\'|"([^"]*)"|(\S+))', command)
+    if label:
+        try:
+            return mission_clock._usual(now).get(next(filter(None, label.groups())))
+        except Exception:               # pylint: disable=broad-except  # no queue installed: nothing is known
+            return None
+    return None
+
+
+def serial_files(command):
+    """The test files a command runs in one process, or 0 when it runs them in parallel."""
+    return 0 if PARALLEL.search(command) else len({word for word in command.split() if TEST_FILE.search(word)})
+
+
+def of_tasks(session, cwd, tasks, now, renew):
+    """What the carrier of a mission is told about its live helpers and checks, each thing once. Those at twice their
+    budget are left for the root too."""
+    key = goals.key_of(cwd)
+    rec = next(filter(None, (missions.for_session(key, one) for one in census.session_aliases(session))), None)
+    if not rec or rec.get('state') != missions.OPEN:
+        return ''
+    path, mid = _session_file(key, session), rec['id']
+    state = util.read_json(path, {})
+    told, seens = state.get('told') or {}, state.get('paths') or {}
+    level = (rec.get('budget') or {}).get('check') or 'touched'
+    lines, up = [], []
+    for task in tasks or ():
+        tid, age, tokens, said = task['id'], now - task['start'], 0, {}
+        if task['type'] == 'agent':
+            transcript = task.get('path') or task['thread']['path']
+            budget = from_brief(_brief_of(transcript))
+            seen = seens.setdefault(transcript, {})
+            read(transcript, seen)
+            limit, tokens = budget['minutes'] * 60, sum(count for _minute, count in seen.get('minutes') or ())
+            spent_ = f'{int(age // 60)} of {budget["minutes"]} min, {tokens / MTOK:.1f} of {budget["tokens"] / MTOK:g} Mtok'
+            over = age >= limit or tokens >= budget['tokens']
+            twice = age >= 2 * limit or tokens >= 2 * budget['tokens']
+        else:
+            command = task['commands'][0][1] if task.get('commands') else task.get('command') or ''
+            limit = settings.effort('check_min', level) * 60
+            usual = usual_of(command, cwd, now)
+            if usual and usual > limit:
+                said['level'] = (f'it usually takes {int(usual // 60)} min and the check of this mission is `{level}` '
+                                 f'({int(limit // 60)} min): run only what that level asks')
+            files = serial_files(command)
+            if files > settings.effort('serial_files'):
+                said['serial'] = f'{files} test files in one process: split them in parallel'
+            allowed = max(limit, 1.5 * usual) if usual and usual <= limit else limit
+            spent_ = f'{int(age // 60)} of {int(limit // 60)} min of a check'
+            over = age > allowed
+            twice = over and age >= 2 * limit
+        if over:
+            said['over'] = f'{spent_}: decide with `mission budget {mid} --task {tid}`'
+        if twice:
+            up.append([f'{mid} task {tid}', [tid, HOLDS], f'BUDGET {mid} task {tid} «{util.clip(task["title"], 60)}»: '
+                       f'{spent_}, twice its budget with no decision of its carrier'])
+        for what, text in said.items():
+            if not renew or what not in told.get(tid, []):
+                lines.append(f'BUDGET {mid} task {tid} {text}')
+                told.setdefault(tid, []).append(what)
+    live = {task['id'] for task in tasks or ()}
+    if renew:
+        util.write_json_atomic(path, {'at': now, 'up': up, 'paths': seens,
+                                      'told': {tid: whats for tid, whats in told.items() if tid in live}})
+    return '\n'.join(lines)

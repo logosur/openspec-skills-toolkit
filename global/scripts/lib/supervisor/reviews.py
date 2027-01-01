@@ -411,9 +411,20 @@ def due_now(session, cwd, renew, now=None, machine=None):
     machine = machine or stalls.Machine()
     mine, long, _ = bounded('due_now', ([], '', False), session, cwd, renew, now, machine)
     if speaks():
-        return mine, long
+        return mine, '\n\n'.join(filter(None, [long, budgets(session, cwd, mine, now, renew)]))
     tasks, text = review_due(session, cwd, renew, now, machine)
-    return tasks if tasks or not mine else mine, '\n\n'.join(filter(None, [text, long]))
+    said = budgets(session, cwd, tasks, now, renew)
+    return tasks if tasks or not mine else mine, '\n\n'.join(filter(None, [text, long, said]))
+
+
+def budgets(session, cwd, tasks, now, renew):
+    """What `effort` says about these tasks. A failure of it is written down and takes nothing from the review."""
+    from . import effort
+    try:
+        return effort.of_tasks(session, cwd, tasks, now, renew)
+    except (Exception, SystemExit):
+        util.hook_log('hook-errors.log', 'effort of tasks\n' + traceback.format_exc().rstrip())
+        return ''
 
 
 def review_due(session, cwd, renew, now, machine):
