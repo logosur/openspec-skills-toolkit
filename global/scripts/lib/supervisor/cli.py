@@ -50,6 +50,7 @@ def build_parser():
         return p
 
     add_session_commands(add)
+    add_inventory_command(add)
     for name, func in (('acquire', lock_mod.cmd_acquire), ('reclaim', lock_mod.cmd_reclaim)):
         p = add(name, func, session=True, scoped=True)
         p.add_argument('--title', help='defaults to the supervisor title of the project (config `supervisor_session_title`)')
@@ -304,6 +305,14 @@ def build_parser():
     add('hook', hook_mod.cmd_hook, directory=False)
     add('self-test', run_self_test)
     return parser
+
+
+def add_inventory_command(add):
+    from .inventory import output
+    p = add('inventory', output.cmd_inventory, json_out=True)
+    p.add_argument('--project', metavar='DIR', help='all the sessions of one project')
+    p.add_argument('--all', action='store_true', help='every project (the default without --project or --dir)')
+    p.add_argument('--hung', action='store_true', help='only the supervisors that stopped advancing')
 
 
 def main():
