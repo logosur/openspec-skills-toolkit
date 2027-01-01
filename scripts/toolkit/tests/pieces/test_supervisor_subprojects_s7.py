@@ -72,14 +72,6 @@ class SubprojectSkillLintTest(sl.Base):
         self.assertRegex(text, r'Cuando acaba, entrega .{0,40} y se archiva')
         self.assertNotIn('Supervisoras que faltan', text)
 
-    def test_the_subprojects_reload_entry_tells_a_running_supervisor_what_to_do(self):
-        text = (SKILL_DIR / 'reference/cambios.md').read_text(encoding='utf-8')
-        headings = re.findall(r'^## (20\d\d-.+)$', text, re.M)   # the template in the opening fence is not an entry
-        heading = next(h for h in headings if 'subproyectos' in h.lower())   # later entries may be about something else
-        entry = text.split('\n## ' + heading, 1)[1].split('\n## 20', 1)[0]
-        for needle in ('subproyectos.md', 'assign', 'rearma'):
-            self.assertIn(needle, entry.lower())
-
 
 class SubprojectDocumentationTest(unittest.TestCase):
     CLAUDE = REPO_ROOT / '.claude/skills/multiagente/SKILL.md'

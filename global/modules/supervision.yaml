@@ -25,7 +25,7 @@ notes:
   - >-
     One repository can have more than one supervisor only when the machine's private override declares `subprojects`
     for it (supervision config piece, shipped empty): up to N+1 locks for N declarations, never two for the same
-    scope. Without declarations nothing changes. The detail is skills/supervisa-sesiones/reference/subproyectos.md.
+    scope. Without declarations nothing changes. The detail is skills/supervisa-sesiones/reference/arranque.md, «Ámbitos».
   - >-
     Status reports (reports piece key in the supervision config, on by default for a running supervision): three reports a
     day (02:00, 10:00 and 18:00 by default) written by `supervisor-lock` without any model, shown by a per-supervision
@@ -150,19 +150,15 @@ files:
   - {src: global/rules/mensajes-entre-sesiones-solo-mismo-proyecto.md, dest: rules/mensajes-entre-sesiones-solo-mismo-proyecto.md}
   - {src: global/rules/dialogos-de-preguntas-legibles.md, dest: rules/dialogos-de-preguntas-legibles.md}
   - {src: global/skills/supervisa-sesiones/SKILL.md, dest: skills/supervisa-sesiones/SKILL.md}
-  - {src: global/skills/supervisa-sesiones/reference/anti-patrones.md, dest: skills/supervisa-sesiones/reference/anti-patrones.md}
   - {src: global/skills/supervisa-sesiones/reference/arranque.md, dest: skills/supervisa-sesiones/reference/arranque.md}
   - {src: global/skills/supervisa-sesiones/reference/cambios.md, dest: skills/supervisa-sesiones/reference/cambios.md}
-  - {src: global/skills/supervisa-sesiones/reference/f1-f4.md, dest: skills/supervisa-sesiones/reference/f1-f4.md}
   - {src: global/skills/supervisa-sesiones/reference/f4b-cierre-de-sesiones.md, dest: skills/supervisa-sesiones/reference/f4b-cierre-de-sesiones.md}
   - {src: global/skills/supervisa-sesiones/reference/modo-reserva.md, dest: skills/supervisa-sesiones/reference/modo-reserva.md}
   - {src: global/skills/supervisa-sesiones/reference/f5-decisiones.md, dest: skills/supervisa-sesiones/reference/f5-decisiones.md}
-  - {src: global/skills/supervisa-sesiones/reference/f6-f9.md, dest: skills/supervisa-sesiones/reference/f6-f9.md}
+  - {src: global/skills/supervisa-sesiones/reference/cometido.md, dest: skills/supervisa-sesiones/reference/cometido.md}
   - {src: global/skills/supervisa-sesiones/reference/informes.md, dest: skills/supervisa-sesiones/reference/informes.md}
-  - {src: global/skills/supervisa-sesiones/reference/modo-publicar-primero.md, dest: skills/supervisa-sesiones/reference/modo-publicar-primero.md}
   - {src: global/skills/supervisa-sesiones/reference/piezas-opcionales.md, dest: skills/supervisa-sesiones/reference/piezas-opcionales.md}
-  - {src: global/skills/supervisa-sesiones/reference/sesion-supervisada.md, dest: skills/supervisa-sesiones/reference/sesion-supervisada.md}
-  - {src: global/skills/supervisa-sesiones/reference/subproyectos.md, dest: skills/supervisa-sesiones/reference/subproyectos.md}
+  - {src: global/skills/supervisa-sesiones/reference/raiz.md, dest: skills/supervisa-sesiones/reference/raiz.md}
   - {src: global/skills/supervisa-sesiones/reference/subsupervision-consumo.md, dest: skills/supervisa-sesiones/reference/subsupervision-consumo.md}
   - {src: global/skills/supervisa-sesiones/reference/registro-y-cierre.md, dest: skills/supervisa-sesiones/reference/registro-y-cierre.md}
   - {src: global/skills/supervisa-sesiones/reference/vigilancia.md, dest: skills/supervisa-sesiones/reference/vigilancia.md}

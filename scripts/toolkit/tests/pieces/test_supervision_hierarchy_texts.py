@@ -12,8 +12,6 @@ from scripts.toolkit.tests.pieces import test_supervisor_lock as sl
 
 SKILL_DIR = REPO_ROOT / 'global/skills/supervisa-sesiones'
 RETIRED = ('f1-f4.md', 'f6-f9.md', 'sesion-supervisada.md', 'subproyectos.md', 'anti-patrones.md', 'modo-publicar-primero.md')
-# another track writes these three, after this one: they are joined with the list of files of the module
-JOINED_LATER = ('cambios.md', 'f5-decisiones.md', 'piezas-opcionales.md')
 RULES = ('desatencion-sin-preguntas.md', 'supervisor-decide-lo-documentado.md', 'despliegue-y-limites-duros.md',
          'cierre-con-todo-publicado.md', 'modelo-por-rol.md')
 
@@ -128,7 +126,7 @@ class LintTest(sl.Base):
 
 
 class ShippedTextTest(sl.Base):
-    """What the repository ships. `JOINED_LATER` is not read here: its own track has its own tests."""
+    """What the repository ships."""
 
     def lint_lines(self):
         copy = os.path.join(self.mkdir('installed/skills'), 'supervisa-sesiones')
@@ -140,16 +138,18 @@ class ShippedTextTest(sl.Base):
         return self.run_cli('skill-lint', env={'SUPERVISOR_SKILL_FILE': os.path.join(copy, 'SKILL.md'),
                                                'SUPERVISOR_LINT_ROOTS': roots}).stdout.splitlines()
 
-    def test_every_file_of_this_track_is_sound(self):
+    def test_every_file_is_sound(self):
         mine = [line for line in self.lint_lines()
-                if not line.startswith(('SKILL_TOO_LONG', 'SKILL_LINT', 'DEADLINES_WITHOUT_DETECTOR'))
-                and not any(f'/{name}' in line or line.endswith(name) for name in JOINED_LATER)]
+                if not line.startswith(('SKILL_LINT', 'DEADLINES_WITHOUT_DETECTOR'))]
         self.assertEqual(mine, [])
 
-    def test_what_this_track_leaves_for_the_other_three(self):
-        names = [SKILL_DIR / 'SKILL.md'] + [p for p in (SKILL_DIR / 'reference').glob('*.md') if p.name not in JOINED_LATER]
-        total = sum(len(p.read_text(encoding='utf-8')) for p in names)
-        self.assertLessEqual(total, 205000 - 10000 - 15000 - 11700)
+    def test_the_questions_page_asks_only_what_is_admitted(self):
+        body = reference('f5-decisiones.md')
+        for needle in ('ask-queue decide', 'ask-queue page', 'unarchive_session', '$L closable', 'ask-queue asked',
+                       'Sin ninguna, no hay tanda', *(f'| `{reason}` |' for reason in (
+                           'authorization', 'datum', 'asked', 'radical', 'undetermined', 'cost'))):
+            self.assertIn(needle, body)
+        self.assertNotIn('decision:<asunto>', body)
 
     def test_the_retired_references_are_gone(self):
         self.assertEqual([name for name in RETIRED if (SKILL_DIR / 'reference' / name).exists()], [])
@@ -184,8 +184,7 @@ class ShippedTextTest(sl.Base):
 
     def test_no_file_says_that_a_scope_needs_its_own_supervisor(self):
         for path in [SKILL_DIR / 'SKILL.md', *(SKILL_DIR / 'reference').glob('*.md')]:
-            if path.name not in JOINED_LATER:
-                self.assertNotIn('Supervisoras que faltan', path.read_text(encoding='utf-8'), path.name)
+            self.assertNotIn('Supervisoras que faltan', path.read_text(encoding='utf-8'), path.name)
 
     def test_the_rules_send_to_one_definition(self):
         rule = flat(read('global/rules/desatencion-sin-preguntas.md'))

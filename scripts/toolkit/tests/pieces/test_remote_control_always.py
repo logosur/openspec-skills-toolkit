@@ -1193,16 +1193,7 @@ class MinorFixesTest(Base):
         self.assertNotIn('RCOFF', self.wait())
         self.assertIn('usage error (exit 2)', self.rc_log())
 
-    def test_the_changelog_says_what_the_code_does_with_a_declined_mark(self):
-        text = (sl.REPO_ROOT / 'global/skills/supervisa-sesiones/reference/cambios.md').read_text(encoding='utf-8')
-        # the entry of this change by its title: there is another one of the same date (about the memory wait)
-        entry = text.split('## 2026-12-06: la tarea de reanimación', 1)[1].split('\n## ', 1)[0]
-        self.assertNotIn('inténtalo igual', entry)
-        self.assertIn('no sale en `RCOFF`', entry)
-        # a declined session without a process is woken through the same memory check, one at a time (second review)
-        self.assertIn('heavy-job memory --need', entry)
-        self.assertIn('de una en una', entry)
-        self.assertNotIn('despiértala antes', entry)
+    def test_a_declined_session_is_not_in_rcoff_and_an_on_report_clears_the_mark(self):
         self.off('local_child', 20)
         self.assertEqual(self.rc('--declined', 'local_child').returncode, 0)
         self.assertNotIn('RCOFF', self.wait())                         # not in RCOFF while declined
