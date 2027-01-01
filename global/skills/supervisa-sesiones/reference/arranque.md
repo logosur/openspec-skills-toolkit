@@ -1,7 +1,7 @@
-# supervisa-sesiones: arranque
+# Arranque de la raíz: cerrojo, alcance, registro y encaje
 
-> Referencia del núcleo (`../SKILL.md`). Se lee al entrar en F0a, F0b y F0c, y al reanudar en un proceso nuevo; el núcleo
-> manda si algo choca.
+> La lee la raíz, una vez, al empezar y al reanudar en un proceso nuevo. Lo de cada ronda está en `raiz.md`.
+> `L=~/.claude/scripts/supervisor-lock`.
 
 ## Quién manda en qué
 
@@ -10,15 +10,15 @@
 | Ramas, integración, pruebas, puertas y comando de despliegue | Las reglas del proyecto |
 | Commit, push, merge, publicar, desplegar y archivar | Una autorización escrita: `~/.claude/rules/despliegue-y-limites-duros.md` |
 | Autoría, worktrees, procesos, mensajes entre sesiones | Las reglas globales instaladas |
-| Censo, turnos, verificación, vigilancia e informe | Esta skill |
+| Cometidos, órdenes, verificación, vigilancia y cierre | Esta skill |
 
 Una copia de esta skill dentro del proyecto no se sigue: se anota que existe y lo propio del proyecto se lee de sus
-reglas. Lo que el proyecto no documenta no se improvisa: lo técnico va a F5 y lo demás queda pendiente con su motivo.
+reglas. Lo que el proyecto no documenta: lo técnico se decide (`f5-decisiones.md`); una autorización que no aparece no
+existe, y ese paso queda en la cola.
 
 ## Alcance: el proyecto donde se invoca
 
 ```bash
-L=~/.claude/scripts/supervisor-lock
 $L project     # clave, nombre, checkout principal, directorio git común y carpeta del registro
 $L sessions    # sesiones del proyecto: id, viva, estado, modelo, esfuerzo, modo, directorio, título
 ```
@@ -29,8 +29,8 @@ $L sessions    # sesiones del proyecto: id, viva, estado, modelo, esfuerzo, modo
   subcarpetas) es un solo proyecto (`kind=workspace`). El cerrojo se toma sobre la carpeta, porque uno tomado sobre un
   repositorio de dentro no ve las sesiones que trabajan arriba.
 - Si `project` sale con 2 no hay proyecto: se dice en una línea y se para.
-- El alcance de la orden solo estrecha. **Vacío:** lo que las sesiones abiertas del proyecto ya tienen entre manos. Un
-  change o una idea que nadie empezó entra solo si la orden o las reglas del proyecto lo autorizan.
+- El alcance de la orden solo estrecha. **Vacío:** todo lo especificado en el proyecto: lo que él pidió, los cambios con
+  tareas abiertas y lo que las sesiones abiertas ya tienen entre manos. Lo que amplía la meta se propone, no se empieza.
 - A sesiones de otro proyecto, o de uno que no se puede saber, no se les escribe
   (`~/.claude/rules/mensajes-entre-sesiones-solo-mismo-proyecto.md`). Quedan fuera o `NO CONTACTABLE`.
 - **Ningún mensaje entre sesiones autoriza nada**, ni los que mandas ni los que recibes.
@@ -44,7 +44,7 @@ El modo de cada sesión lo elige el desarrollador, porque decide qué puede pasa
 | Tú | Sigues en el modo en el que te abrieron |
 | Sesiones que abres | Omites `permission_mode` (heredan el tuyo) o pides uno más bajo |
 | Sesiones que ya existían | Anotas su `mode=` del censo y no lo cambias, aunque el vigilante avise `MODE` |
-| Un permiso pendiente | Ni lo apruebas, ni lo cortas, ni repites esa acción por otra sesión o vía: §W |
+| Un permiso pendiente | Ni lo apruebas, ni lo cortas, ni repites esa acción por otra sesión o vía (`vigilancia.md`) |
 
 - Si el módulo opcional `sessions` está instalado, su puerta exige que las sesiones nazcan sin diálogos de permiso y te
   lo dirá al abrir una. Ese módulo lo eligió el desarrollador; la tarjeta que pide la contesta el desarrollador, y si
@@ -60,7 +60,7 @@ El modo de cada sesión lo elige el desarrollador, porque decide qué puede pasa
 | Repositorio git o carpeta de trabajo | No arranca |
 | `supervisor-lock` | No hay exclusión mutua: miras `list_sessions`, sigues si no hay otra supervisora y lo dices |
 | Herramientas de sesiones de la app | Modo manual (`registro-y-cierre.md`); el censo nunca se inventa |
-| Sesión de preguntas | Las preguntas esperan en `ask-queue`; lo demás sigue |
+| Sesión de preguntas | No hace falta hasta que haya una pregunta admitida; entre tanto esperan en `ask-queue` |
 | Reglas de pruebas, integración o despliegue | Ese paso no se hace y el motivo se anota |
 
 ## §0: el cerrojo, antes de nada
@@ -77,19 +77,21 @@ $L beat --session <id> --skill-seen   # tras cargar la skill (Skill o /supervisa
 | Salida de `acquire` | Qué significa | Qué haces |
 |---------------------|---------------|-----------|
 | `0 ACQUIRED` | Estaba libre | Sigues |
-| `0 RESUMED` | Ya era tuyo | Reanudas su registro y vuelves a comprobar cada autorización en su fuente |
-| `3 HELD` | Otra supervisora con latido reciente | No supervisas: dices quién, desde cuándo y en qué fase, con `BLOCKED (supervisora duplicada)` |
+| `0 RESUMED` | Ya era tuyo | Reanudas su registro, compruebas otra vez cada autorización en su fuente y haces `$L mission audit` si aún no lo hiciste con esta versión |
+| `3 HELD` | Otra supervisora con latido reciente | No supervisas: dices quién, desde cuándo y en qué fase, con `BLOCKED (supervisora duplicada)`, y te pones con el cometido que dé `$L role`, si tienes uno |
 | `4 STALE` | Sin latido: 30 min en `running`, 2 h en `paused` | Si su sesión existe, no reclamas salvo orden del desarrollador. Si no tiene proceso ni ficha (las dos señales), `$L reclaim --session <yo> --from <id>` y lo anotas |
 | `11 STANDBY` | Esta máquina está en reserva (`machine-role status`): la otra es la que trabaja | No supervisas: lo dices en una línea y paras con `BLOCKED (máquina en reserva)`. Cambiar de máquina es cosa del desarrollador: `machine-role set active` aquí y `set standby` en la otra |
 | `2` | No hay proyecto | Lo dices y paras |
 
-- **Relevo:** por defecto sigue la que está. Solo si el desarrollador lo pide: le pides que se retire, esperas su
-  confirmación o que caduque su latido, reclamas y reanudas su registro.
+- **Relevo:** por defecto sigue la que está. Solo si el desarrollador lo pide: le pides que entregue
+  (`registro-y-cierre.md`, «Entrega»), esperas su confirmación o que caduque su latido, reclamas y reanudas su registro.
+  Después es tuya cerrarla: lees su entrega, recoges los mensajes de él que quedaron sin atender y la archivas. Hasta
+  entonces sale como `NOMISSION replaced`.
 - El cerrojo se toma solo con el script, que escribe dueño y cerrojo en la misma operación.
 - **Latido:** `$L beat --session <id> --phase <F> --round <n>`; `--state paused --third-party "<qué y de quién>"` solo
   si todo lo que queda espera a otro. El límite de uso no es motivo de pausa: con uso en la cuenta, `beat` la rechaza (9).
 
-## F0b: argumentos y registro
+## Argumentos y registro
 
 ```text
 /supervisa-sesiones [alcance] [--no-deploy] [--max-rondas N]
@@ -99,43 +101,78 @@ $L beat --session <id> --skill-seen   # tras cargar la skill (Skill o /supervisa
 | Campo | Regla |
 |-------|-------|
 | `alcance` | Texto libre que estrecha dentro del proyecto |
-| `--no-deploy` | No se entra en F8 aunque una regla lo autorice |
+| `--no-deploy` | No se despliega aunque una regla lo autorice. Se dice en cada encargo |
 | `--max-rondas N` | De 1 a 10, 3 por defecto: rondas seguidas sin progreso antes de `NO PROGRESS`. Los ticks no son rondas |
 
-El registro se reescribe tras cada transición y se reanuda si su veredicto es `RUNNING`. Lleva, en este orden:
+El registro guarda el estado actual y se reescribe en su sitio, porque se relee tras cada compactación; no pasa de unos
+20 KB. Los cometidos, con su dueño, final y plazo, los guarda `$L mission`: no los copies. La historia de las rondas va a
+`HISTORIAL-<stamp>.md`, que no se lee entero.
 
-- **Meta:** una o dos líneas de la meta escrita del proyecto, con su fuente. Ordena el trabajo del alcance, no lo amplía.
-- **Objetivos:** lo que pide la orden, lo que cada sesión tiene entre manos y cada orden nueva, cada uno con su criterio
-  de hecho y su estado (`pendiente`, `en curso`, `hecho (verificado: <comando>)`, `espera autorización`,
-  `espera a un tercero`, `bloqueado`).
-- **Autorizaciones:** cada una con su cita comprobable (fichero y commit, o la sesión donde lo escribió el
-  desarrollador). Una línea del registro sin esa fuente no autoriza.
+```markdown
+## Resumen operativo
+<seis líneas, `registro-y-cierre.md`>
 
-En esta fase compruebas tu modelo y tu modo (sin cambiarlos), armas el vigilante y abres en el turno de invocación la
-sesión de preguntas y las que el alcance ya necesita; la de cierre, solo si `$L closer` dice `ON`
-(`f4b-cierre-de-sesiones.md`, «La sesión de cierre»). Con `reports.enabled` activa hay además informes de estado a horas
-fijas (`informes.md`): su sesión se abre en el primer fin de turno tras un mensaje del desarrollador, y solo si
-`$L reports-session` dice `ON`; si no, los enseñas tú.
+# Supervisión: <proyecto>, <YYYY-MM-DD HH:MM>
+| Clave | Valor |
+|-------|-------|
+| proyecto · alcance · flags | <nombre, checkout y clave> · <texto> · no_deploy=<b> max_rondas=<N> |
+| iniciado · actualizado · ronda | <ISO8601> · <ISO8601> · <n> |
+| cerrojo | adquirido, reanudado, reclamado (de <id>), de guardia o liberado |
+| veredicto | RUNNING, o uno de los de «Fin de ciclo» de `raiz.md` |
+
+## Meta
+<la meta escrita del proyecto y su fuente: ordena el trabajo, no lo amplía>
+
+## Objetivos
+| Objetivo | Criterio de hecho | Estado | Fuente |
+<lo que él pidió, en palabras llanas: de aquí sale el informe de estado>
+
+## Autorizaciones
+| Operación | Alcance (proyecto, rama, entorno) | Dónde se comprueba (fichero y commit, o la sesión donde él lo escribió) |
+
+## Encaje
+| Asunto | Valor | Fuente |
+
+## Trabajo en vuelo (§W)
+| Unidad | Tipo | Dueño | Inicio | Plazo | Última señal | Estado |
+
+## Cola de decisiones
+| Origen | Decisión abierta | Fuentes miradas | Decidió | Decisión y fuente | Cómo se deshace |
+
+## Cierres
+| Sesión | Verificación (comando y resultado) | Permiso de archivado | Estado |
+
+## Log de rondas
+| Ronda | Cometidos abiertos | Resueltos | Línea libre |
+```
+
+Una autorización del registro sin su fuente no autoriza. En guardia se añade la sección que nombra el núcleo. El log guarda
+solo las cinco últimas rondas. Se reanuda el registro cuyo veredicto es `RUNNING`; nunca se abre otro dejándolo a medias.
+
+**En el turno de invocación**, que es de él y por eso permite abrir sesiones: compruebas tu modelo y tu modo (sin
+cambiarlos), haces la primera ronda entera (`raiz.md`), abres el cometido y la sesión de cada trabajo que nadie lleva, y armas
+el vigilante. La sesión de preguntas se abre cuando hay una pregunta admitida que mostrar, y se registra con
+`$L beat --session <id> --mailbox <su id>`. La de cierre, solo si `$L closer` dice `ON` (`f4b-cierre-de-sesiones.md`); la de
+informes, solo si `$L reports-session` dice `ON` (`informes.md`). Sin ellas, lo haces tú.
 
 **Nombres de sesión.** Toda sesión de la supervisión lleva un nombre claro, y la copia de Control remoto de una sesión
 local lleva el mismo (el vigilante del sistema la renombra). Los títulos salen de la configuración `supervision`:
 
 | Sesión | Título (clave de `supervision`) |
 |--------|---------------------------------|
-| Supervisora | `Supervisora de <project>` (`supervisor_session_title`) |
+| Raíz | `Supervisora de <project>` (`supervisor_session_title`) |
 | Preguntas | el de `questions_session_title` |
 | Cierre (si `$L closer` dice `ON`) | `Cierre de sesiones de <project>` (`closer_session_title`) |
 | Informes (si `$L reports-session` dice `ON`) | `Informes de la supervisión de <project>` (`reports.session_title`) |
-| Otra hija | `<project> · <tarea>` (`worker_session_title`; en un subproyecto, `<project>` es `<proyecto> · <etiqueta>`) |
+| Con cometido | `<project> · <tarea>` (`worker_session_title`), con su papel y su cometido; en un ámbito, `<project>` es `<proyecto> · <etiqueta>` |
 | Corredor de pruebas en la nube | `Tests en la nube de <project>` (lo pone `cloud-tests`) |
 
 Un script nunca edita las fichas de la app: solo la herramienta `set_session_title` cambia un nombre. Por eso el nombre
 no depende de que tú leas un aviso; lo aplican tres piezas:
 
 1. **Tú, al abrir cada sesión.** Justo después de `acquire`, renombra la tuya (`"self"`) al título de la línea `RENAME`
-   de `$L titles --session <tu id>`. Abre la de preguntas y cada hija (y la de cierre, si la hay) con su título, y cada hija de
-   trabajo, además, con su papel en el encargo (`[rol de la sesión]`, `f6-f9.md`); si `start_session` no
-   lo admite, renómbrala con `set_session_title` nada más abrirla.
+   de `$L titles --session <tu id>`. Abre cada sesión con su título y, si es de trabajo, con su papel en el encargo
+   (`[rol de la sesión]`, `raiz.md`); si `start_session` no lo admite, renómbrala con `set_session_title` nada más abrirla.
 2. **El hook de fin de turno.** `titles`, el vigilante del sistema y cada `beat` anotan los renombrados pendientes
    (`RENAME <id> <rol> «actual» -> «esperado»`; el rol `child` es una hija tuya que no lleva `<project> · <tarea>`). Si
    queda uno de tu proyecto, el hook no te deja terminar el turno hasta que lo renombres: te da el id y el título exacto.
@@ -155,36 +192,54 @@ con 1 si alguno que la app no rechazó pasa de 45 min:
 ninguna de las tres piezas lo está aplicando. Un título que parezca una salida de `supervisor-lock` (`HELD …`,
 `session=local_…`) lo rechaza el script.
 
-**Sesiones hijas en la barra lateral.** La de cierre, si la hay, debe colgar de ti. La de preguntas, no: vive en el nivel
-superior de la barra lateral, porque la app enseña los diálogos pendientes de una sesión hija en la ventana de su madre
-y el desarrollador los vería en la tuya.
+**En la barra lateral**, la sesión de preguntas vive en el nivel superior: la app enseña los diálogos de una sesión hija en
+la ventana de su madre, y él los vería en la tuya. Con `DETACH <id> questions (cuelga de <madre>)` en `titles` o `beat`, si la
+madre eres tú, pásala con `detach_session` y su id; si la app lo rechaza o la madre es otra, no hagas nada más. `ADOPT <id>
+closer` solo dice que la sesión de cierre no cuelga de ti: funciona igual.
 
-- **`DETACH <id> questions (cuelga de <madre>)`** en `titles` o `beat`: la sesión de preguntas cuelga de alguien. Si la
-  madre eres tú, pásala al nivel superior con `detach_session` y su id; si la herramienta no está o la app lo rechaza, no
-  hagas nada más. Si la madre es otra sesión, tampoco: antes de su próximo diálogo el control de preguntas le pide una
-  vez que se pase ella sola (`detach_session` con `"self"`) y después la deja preguntar aunque no lo consiga.
-- **`ADOPT <id> closer (abierta por <id o ->)`**: la de cierre no es hija tuya (la abrió otra, por ejemplo una
-  supervisora anterior, o se sacó al nivel superior) y ninguna herramienta cambia el padre de una sesión existente. En
-  el siguiente turno que el desarrollador inicie en tu sesión:
-  1. Abre con `start_session` una sesión de cierre nueva, hija tuya, con el título configurado.
-  2. Regístrala con `$L beat --session <tu id> --closer <nueva>`; la nueva arma su vigilante.
-  3. Solo entonces archiva la antigua.
+## Ámbitos: cuando el proyecto declara subproyectos
 
-  Fuera de un turno del desarrollador no haces nada: es solo estética, y el rol sigue funcionando por el cerrojo.
+Un ámbito es una partición de carpetas, ramas y cambios que dice quién escribe dónde. **No necesita supervisora**: tú ves y
+respondes de todos, tengan o no un cerrojo propio. Los declara solo el override privado (pieza `supervision`, clave
+`subprojects`); sin declaraciones, nada de este apartado aplica.
 
-## F0c: encaje en el proyecto, solo lectura
+```json
+{"subprojects": {"demo-repo": {
+  "app-web":   {"paths": ["app", "web"], "branch_prefixes": ["app-web/"], "changes": ["app-web-*"], "label": "App y web"}
+}}}
+```
+
+La clave es el nombre del repositorio o su ruta absoluta. Los ids van en kebab-case, `main` está reservado y `paths` son
+carpetas del repositorio sin `..` ni cruces. Una declaración inválida se ignora **entera**, con un aviso: queda solo `main`.
+
+- **El ámbito de una sesión** sale, en este orden, de: una asignación explícita (`$L assign`), su carpeta dentro de un
+  `paths`, el prefijo de su rama, y si no, `main`. `$L project --json` lo muestra.
+- **Al abrir una** en un ámbito, pide que la rama lleve su prefijo. Si saldría en otro, `$L assign --session <id>
+  --subproject <ámbito>`: nadie lo reescribe después. Sale con `2` si el proyecto no declara ninguno.
+- **Una supervisora de un ámbito** solo cuando el trabajo es largo, avanza en paralelo y sus carpetas no se cruzan. Primero
+  su cometido, que nombra el ámbito y tiene su final; con él, esa sesión hace
+  `$L acquire --session <id> --subproject <ámbito> --registry "$($L registry-dir --subproject <ámbito>)/SUPERVISOR-<stamp>.md"`.
+  Sin un cometido abierto que lo nombre se deniega, y con un id desconocido sale con `2`. Cuando acaba, entrega
+  (`$L release --handover`) y se archiva; el ámbito sigue siendo tuyo sin hacer nada.
+- **Lo compartido es del repositorio entero:** la rama de integración y el despliegue, uno cada vez
+  (`$L integrate --session <id> -- <orden>` guarda el turno y no autoriza nada), el modo de trabajo, la pausa y el semáforo
+  de trabajos pesados.
+- Antes de quitar una declaración, la supervisora de ese ámbito entrega. Una sesión de la nube sin rama con prefijo es de
+  `main`.
+
+## Encaje en el proyecto, solo lectura
 
 | Qué | Dónde se lee | Para |
 |-----|--------------|------|
 | Reglas | `CLAUDE.md`, `CLAUDE.local.md`, `AGENTS.md`, `.claude/rules/*.md` | Todo |
-| Cómo se cierra y publica | Su sección de cierre de sesión | F4b, F7 |
-| Qué está autorizado | Solo reglas versionadas (`git show HEAD:<fichero>`) y órdenes del desarrollador en esta sesión | F4b, F7, F8 |
-| Decisiones anteriores | El registro de decisiones del proyecto y registros de supervisión anteriores | F5 |
-| Flujo git | Lo que cite su `CLAUDE.md` | F7 |
-| Pruebas y duración | Los comandos que documente | F4, F7, §W |
-| Despliegue | Su runbook; un comando documentado no es una autorización | F8 |
-| Exclusiones | La pieza de configuración `supervision`, si enumera proyectos excluidos, y las reglas del proyecto | F7, F8 |
-| Entorno compartido | Compose, puertos, emuladores, trabajos pesados | F3 |
+| Cómo se cierra y publica | Su sección de cierre de sesión | Encargos y cierre |
+| Qué está autorizado | Solo reglas versionadas (`git show HEAD:<fichero>`) y órdenes del desarrollador en esta sesión; `politica-de-la-maquina.md` si existe | Encargos y cierre |
+| Decisiones anteriores | El registro de decisiones del proyecto y registros de supervisión anteriores | Decidir |
+| Flujo git | Lo que cite su `CLAUDE.md` | Encargos |
+| Pruebas y duración | Los comandos que documente | Encargos y plazos |
+| Despliegue | Su runbook; un comando documentado no es una autorización | Encargos |
+| Exclusiones | La pieza de configuración `supervision`, si enumera proyectos excluidos, y las reglas del proyecto | Encargos |
+| Entorno compartido | Compose, puertos, emuladores, trabajos pesados | Turnos |
 
 Si el proyecto tiene `.github/workflows/` y la pieza `supervision` tiene `actions_manual_only` activa, ejecuta `$L workflows`: cada
 línea `AUTO` es un workflow que se lanza solo, y se corrige como dice la fila `ACTIONS` de `vigilancia.md`.

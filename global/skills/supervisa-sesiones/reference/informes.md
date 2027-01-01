@@ -1,7 +1,7 @@
-# supervisa-sesiones: informes de estado y su sesión
+# Informes de estado y su sesión
 
-> Referencia del núcleo (`../SKILL.md`). Se lee al arrancar, al ver una señal `REPORT…` o `SIN SESIÓN DE INFORMES`, y
-> antes de migrar un informe propio de un proyecto.
+> La lee la sesión de informes, y la raíz al ver una señal `REPORT…` o `SIN SESIÓN DE INFORMES`. «Tú» es la raíz.
+> `L=~/.claude/scripts/supervisor-lock`.
 
 El informe de estado sale siempre; la **sesión de informes** que lo enseña es opcional (ver «¿Se usa aquí?»). Es una sesión
 de nivel superior, de la fila Messenger de la regla de modelo por rol, que no hace nada más que mostrarle al desarrollador
@@ -16,8 +16,7 @@ integración y despliegue, estado de la supervisión) y, si el proyecto la decla
 - **`$L reports-session`** contesta `REPORTS ON` o `REPORTS OFF`, quién lo decide y por qué. Manda, por este orden: la orden
   del desarrollador para esta supervisión, `reports_sessions` de la configuración `supervision` (`on` u `off`) y, con
   `auto`, que es lo normal, el equipo: desactivada con 16 GiB de RAM o menos, o con 8 hilos de CPU o menos
-  (`weak_machine_ram_gib`, `weak_machine_threads`), igual que la de cierre. Motivo: es otro proceso vivo que casi siempre
-  espera.
+  (`weak_machine_ram_gib`, `weak_machine_threads`), igual que la de cierre.
 - **Con `OFF`, el informe lo enseñas tú** (el paso 2 de «La escalera»): se genera a sus horas y, desde
   `reports.deliver_grace_min` minutos después, el hook te lo pide al final del siguiente turno que tengas. No abres una
   sesión de informes, no la pides ni la echas de menos: `start_session` con ese título y `beat --reports <id>` (salida 10) se
@@ -56,7 +55,7 @@ entiende (sin tabla de objetivos, o un objetivo con dos o más códigos o que se
    informe entre dos líneas `---`. Su único turno es repetirlo tal cual. El hook de fin de turno compara su mensaje
    con el guardado: si coincide, el hueco queda `published` por `reports`; si no, le devuelve el turno una vez, y tras
    `reports.max_attempts` intentos fallidos el hueco pasa a `giveup`.
-2. **La supervisora.** Si aquí no se usa sesión de informes, no la hay, está archivada, la app se negó, se rindió o contestó otro texto, en tu siguiente
+2. **La raíz.** Si aquí no se usa sesión de informes, no la hay, está archivada, la app se negó, se rindió o contestó otro texto, en tu siguiente
    fin de turno (el que ya ibas a tener por otra razón) el hook te pide, como mucho dos veces por hueco, que ejecutes
    `$L report --show <hueco> --session <tu id>` y pongas ese texto entero como mensaje final. Eso lo deja `published`
    por `supervisor`. **Sin sesión de informes nadie te despierta para esto**: el informe se compone igual y queda
@@ -86,11 +85,10 @@ Solo donde `$L reports-session` dice `ON`.
   con el prefijo «<proyecto> · » que pone el renombrado de sesiones hijas), el vigía, `beat`, el vigilante o tu turno
   la adoptan solos (`REPORTS-ADOPTED`, `reports.auto_adopt`); con varias, la de actividad más reciente, y las demás salen
   en `REPORTS-OTHERS` sin tocarlas.
-- **Carga `supervisa-sesiones` una vez**, como toda sesión del proyecto (`sesion-supervisada.md`). Si el hook se lo pide en
+- **Carga `supervisa-sesiones` una vez** y de ella lee solo esta página. Si el hook se lo pide en
   el turno de un informe, la carga y su mensaje final sigue siendo el informe exacto.
-- **Es de la casa:** la sesión de informes **actual** nunca se cierra ni se archiva mientras esté registrada, no cuenta
-  como trabajo del proyecto y no genera `TURN`, `STATUS`, `IDLE`, `HUNG`, `HANDOFF`, `CLOSABLE` ni `NOWAKE`. Las
-  antiguas (`reports_previous`) se archivan al rotar, sin preguntar (ver «Cuando la sesión de informes se llena»).
+- **Cuánto vive:** mientras esté registrada y encendida. No cuenta como trabajo del proyecto ni genera `TURN`, `STATUS`,
+  `IDLE`, `HUNG`, `HANDOFF`, `CLOSABLE` ni `NOWAKE`. Cuando se apaga o se releva, la raíz la archiva.
 - **Fuera de un turno del desarrollador** el hook no puede abrir una sesión (la app solo lo permite entonces): un turno
   automático (aviso de tarea, vigilante, otra sesión) no bloquea por la falta de la sesión de informes. Lo que sí
   funciona sin él es la escalera: el informe se genera y se guarda, el hook de la supervisora lo entrega en su propia
@@ -116,8 +114,7 @@ llena. Mientras dura su primer turno no está llena; si ese primer turno no se p
   con el mismo título, regístrala con `$L beat --session <tu id> --reports <id nuevo>` (la antigua pasa a
   `reports_previous`, `titles` la renombra con « (anterior)» y el censo la sigue tratando como ayuda), y sácala de tu
   ventana con `detach_session`.
-- **Las antiguas se archivan siempre, sin preguntar** (regla del desarrollador, vigente desde 2026-12-13: «cuando se abre una nueva,
-  las antiguas deben archivarse»). Justo después de registrar la nueva, archiva con `archive_session` todas las de
+- **Las antiguas se archivan siempre, sin preguntar.** Justo después de registrar la nueva, archiva con `archive_session` todas las de
   `reports_previous` que sigan sin archivar. Si la app contesta que la sesión «still has live work» (suele ser su
   cliente de Remote Control), apágale antes el Remote Control con `set_remote_control` en `false` y repite la llamada una
   vez. Una sesión de informes antigua no necesita Remote Control: `rc`, `RCOFF` y el aviso de fin de turno de Remote
