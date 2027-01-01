@@ -42,6 +42,14 @@ class NotShellTest(unittest.TestCase):
         both = "subprocess.run(['phpstan', 'analyse'])\nsubprocess.run(['phpunit'])\n"
         self.assertEqual('tests', self.kind('import subprocess\n' + both), 'the suite beside it gives the kind')
 
+    def test_the_suites_are_judged_as_before(self):
+        """Only the analyses are told apart: nothing that was heavy for the word of a suite is light now."""
+        self.assertEqual('tests', self.kind("for line in open('log'):\n    if 'pytest' in line:\n        print(line)\n"))
+
+    @unittest.expectedFailure  # a false stop costs a retry; letting a real suite through costs more (places-from-memory, GAPS)
+    def test_a_python_script_that_searches_for_the_name_of_a_suite_is_not_one(self):
+        self.assertIsNone(self.kind("for line in open('log'):\n    if 'pytest' in line:\n        print(line)\n"))
+
     def test_what_it_sends_to_heavy_job_is_covered(self):
         self.assertIsNone(self.kind("import subprocess\nsubprocess.run(['heavy-job', 'run', '--kind', 'lint', '--', 'phpstan', 'analyse'])\n"))
 
