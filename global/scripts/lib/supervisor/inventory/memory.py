@@ -15,6 +15,7 @@ FORMAT = 1
 OWN_DEADLINE = ('quiet', 'no-product', 'approval', 'no-watcher')   # the others are told from the second pass
 GAP_MIN, REPEAT_MIN, OWNER_REPEAT_MIN, LOST_MIN = 25, 120, 240, 240
 WOULD_KEPT = 200
+TOGETHER_MIN, TOGETHER_WINDOW_MIN = 3, 5
 LOCK_WAIT_S = 5
 STUCK_S = 300       # a pass ends within its budget: one that has kept the lock this long hangs, and is passed over
 
@@ -92,7 +93,7 @@ def locked():
 
 
 def empty():
-    return {'format': FORMAT, 'makers': {}, 'rows': {}, 'would': [], 'complete_at': None}
+    return {'format': FORMAT, 'makers': {}, 'rows': {}, 'together': {}, 'would': [], 'complete_at': None}
 
 
 def read():
@@ -132,6 +133,8 @@ def _tell(row, now, config):
     if not alarm or alarm['reason'] not in OWN_DEADLINE and row['seen_at'] >= now:
         return []
     since = alarm['since'] if alarm['reason'] in OWN_DEADLINE else row['seen_at']
+    if row.get('group'):
+        since = row['group']['since']             # one alarm for all of them, as old as the first
     thing = _Held(row['kind'], {mark: True for mark in row['held']})
     return rules.party(thing, since, now, config)
 
@@ -150,6 +153,48 @@ def _alarm(row, reason, since, now):
     old = row['alarm']
     row['alarm'] = {'reason': reason, 'since': min(old['since'], since) if old else since}
     row['seen_at'] = row['seen_at'] or now
+
+
+def _cluster(alarmed, window):
+    """The most rows whose deadlines passed within `window` seconds, and when the first did."""
+    ordered = sorted(alarmed, key=lambda ident: alarmed[ident]['alarm']['since'])
+    best, first = [], None
+    for ident in ordered:
+        since = alarmed[ident]['alarm']['since']
+        found = [i for i in ordered if 0 <= alarmed[i]['alarm']['since'] - since <= window]
+        if len(found) > len(best):
+            best, first = found, since
+    return best, first
+
+
+def _together(before, rows, config):
+    """{kind: {since, of, members}} (`together`): at least `together_min` rows of a kind, and more than half of those
+    not at rest, that stopped within `together_window_min`. It stays, with its first age, while one of them is in
+    alarm; `of` is how many it had."""
+    size = config.get('together_min', TOGETHER_MIN)
+    window = config.get('together_window_min', TOGETHER_WINDOW_MIN) * 60
+    groups = {}
+    for row in rows.values():
+        row.pop('group', None)
+    for kind in rules.KINDS:
+        alarmed = {i: r for i, r in rows.items() if r['kind'] == kind and r['alarm'] and not r['held']}
+        old = before.get(kind)
+        if old:
+            since = old['since']
+            members = [i for i, r in alarmed.items()
+                       if i in old['members'] or 0 <= r['alarm']['since'] - since <= window]
+            count = old['of'] + len(set(members) - set(old['members']))
+        else:
+            working = sum(r['kind'] == kind and (bool(r['alarm']) or r['state'] != 'rest') for r in rows.values())
+            members, since = _cluster(alarmed, window)
+            if len(members) < size or 2 * len(members) <= working:
+                members = []
+            count = len(members)
+        if members:
+            groups[kind] = {'since': since, 'of': count, 'members': sorted(members)}
+            for ident in members:
+                rows[ident]['group'] = {'since': since, 'of': count}
+    return groups
 
 
 def merge(data, seen, now, config):
@@ -193,6 +238,7 @@ def merge(data, seen, now, config):
         row = lost or dict(_fresh('memory:lost', 'memory'), label=seen['lost'])
         _alarm(row, 'memory-lost', now, now)
         rows['memory:lost'] = row
+    data['together'] = _together(data.get('together') or {}, rows, config or {})
     for row in rows.values():
         row['tell'] = _tell(row, now, config)
     data['rows'] = rows
@@ -204,13 +250,18 @@ def told_at(row, party):
 
 
 def mark_told(row, party, now):
-    row['told'] = [t for t in row['told'] if t['party'] != party] + [{'party': party, 'at': now}]
+    row['told'] = [t for t in row['told'] if t['party'] != party] + [
+        {'party': party, 'at': now, 'reason': (row['alarm'] or {}).get('reason')}]
 
 
 def due(row, party, now, config):
-    """Whether `party` has to hear of this row now: never told, or its time to repeat has passed."""
+    """Whether `party` has to hear of this row now: never told, its time to repeat has passed or, for its supervisor,
+    its reason changed."""
     if party not in row['tell']:
         return False
+    if party == 'supervisor' and any(t['party'] == party and t.get('reason') not in (None, row['alarm']['reason'])
+                                     for t in row['told']):
+        return True
     last = told_at(row, party)
     key, default = ('owner_repeat_min', OWNER_REPEAT_MIN) if party == 'owner' else ('repeat_min', REPEAT_MIN)
     return last is None or now - last >= (config or {}).get(key, default) * 60

@@ -905,7 +905,7 @@ def wait_events(args):
         if args.owner and time.monotonic() - last_beat >= args.beat_every:
             lock_mod.beat_owner(project, args.owner)
             last_beat = time.monotonic()
-        line = skill_line() or watcher_rearm_line() or accounting.line(args.owner)
+        line = skill_line() or watcher_rearm_line()
         if line:
             emit(line)
             return 0
@@ -994,6 +994,9 @@ def wait_events(args):
         fresh = mission_news()
         events.extend(finding.text for finding in fresh)
         events.extend(root_news())
+        line = accounting.line(args.owner, events=events)   # after the others: what they name is not said twice
+        if line:
+            events.append(line)
         if guard:
             events = [e for e in events if e.split(' ', 1)[0] in GUARD_EVENTS]
         if events:

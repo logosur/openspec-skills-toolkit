@@ -206,8 +206,8 @@ time; no supervisor would have had more than one signal an hour; and no legitima
 
 Built: `steps.py` (a module added to D3: D4's step and product, for every reader), `sources/__init__.py`,
 `sources/sessions.py`, `rules.py`, `run.py` without memory, `output.py` and the command. Not built: the helpers and processes
-sources, the calls from `watchdog.py`, `watch.py` and `hook.py`, and `together`. The command works whatever `mode` says,
-because it only reads.
+sources. The calls from the timer, `watch.py` and `hook.py` and `together` came after (D14, D15). The command works whatever
+`mode` says, because it only reads.
 
 **Border.** Helpers and background processes are no rows of their own: the limits of background work (the change that bounds
 it) cover them, and a second detector would tell of the same thing twice. Here they are only a wait of their session, or its
@@ -252,12 +252,12 @@ Decided while building, where the text above did not say:
 
 `run.one_pass(maker='timer'|'watcher')`, also `supervisor-lock inventory --pass <maker>`, is one pass; `None` and nothing
 written when `mode` is `off` or another pass keeps the lock for 5 s. `run.notice(<supervisor app session>)` gives the
-`UNACCOUNTED` line due now, or `None`, and counts it as told. Both are for the calls of `watchdog.py`, `watch.py` and
-`hook.py`, which are not made yet, so nothing runs a pass by itself and the signal is not in the table of the skill.
+`UNACCOUNTED` line due now, or `None`, and counts it as told. The timer makes its pass through `recovery/run.py`, and
+`watch.py` and `hook.py` ask through `accounting.py`.
 
 Decided while building:
 
-1. The file is D7's, without the grouped ones of `together`. Beside it `inventory.seen` tells a memory that is gone from one
+1. The file is D7's. Beside it `inventory.seen` tells a memory that is gone from one
    that never was. `memory:lost` stays 240 min.
 2. Limits: `pass_budget_s` 20, `source_budget_s` 8 to list, `thing_budget_s` 2 for each thing (an alarm signal, so only in the
    main thread; elsewhere the child process of the caller is the limit). What there was no time for keeps its row, and the
@@ -271,3 +271,15 @@ Decided while building:
 7. The brief look of `--hung` is also the look of a pass: waits only for what is in alarm without them.
 8. Not built of D6: the repeats of the supervisor by new row are by row (a new one is due at once and takes the others of
    that supervisor with it); `presence_min` and `backstop_min` change nothing yet, since no source reports them.
+
+### D15. The line of a watcher, and `together`
+
+1. Said once: `told` keeps the reason, so a change of reason is said again to the supervisor, not to the owner.
+2. Not said twice: a session named by another signal of the watcher (a list of first words in `accounting.py`), in the same
+   poll or in the wake journal within `repeat_min`, counts as told. A condition that already held when the watcher was armed
+   and was never printed silences nothing.
+3. A questions session is the mailbox of a lock or has its title. Only its open dialog excuses it.
+4. `asleep` takes every session out of the rows, not only those that hold a supervision.
+5. `together` lives in the memory (`together`, by kind), so the listing and `--hung`, which look afresh, show each row. "Those
+   alive" are the rows of the kind not at rest, or in alarm. The supervisor reads only its own ids, with the count of all.
+6. There is no way to answer an alarm (D12): it stops when the thing advances or ends.
