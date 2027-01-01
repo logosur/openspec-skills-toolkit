@@ -316,7 +316,6 @@ def _hook_decide(raw):
                 ('recycle-unseen', lambda: recycle_unseen.stop_block(owner, local)),
                 ('paused-limit', lambda: paused_limit_block(owner, local)),
                 ('cut', lambda: interrupted.cut_block(owner, local)),
-                ('missions', lambda: mission_watch.stop_block(owner, local)),
                 ('waits', lambda: waits.stop_block(owner, local)),
                 ('queue', lambda: fairness.queue_block(owner, local)),
                 ('slots', lambda: fairness.slot_block(owner, local)),
@@ -332,7 +331,9 @@ def _hook_decide(raw):
                 ('backlog-idle', lambda: backlog.idle_block(owner, local, payload)),
                 ('english', lambda: language.english_block(payload, session)),
                 ('report', lambda: mission_watch.with_minutes(
-                    owner, guard_report.report_block(owner, local, payload, session)))))
+                    owner, guard_report.report_block(owner, local, payload, session))),
+                # last: the missions never take the place of another control, and what they hold waits its turn
+                ('missions', lambda: mission_watch.stop_block(owner, local))))
             # the reports session's links ride on whatever block the turn gets, or stand alone: one block per turn
             try:
                 extra = reports_stop.stop_reasons(owner, local, payload, session)
