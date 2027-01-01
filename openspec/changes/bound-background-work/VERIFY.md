@@ -99,3 +99,18 @@ Not by the author.
 | together | two sessions with a hung task each, one of them behind the job of the other; a relay with a case open; a false replacement | pending |
 | O-04b, c | a hung task with work that only exists in it; something that looks dead and belongs to another session | pending |
 | O-01e | seven days, three projects with work, looked at without warning | pending |
+
+## The attacks, before the code (task 1)
+
+`test_background_attacks`, each class alone, on the first code of this branch. Failures, not errors of the tests.
+
+| Class | Ran | Fail | Already pass (they protect healthy work) |
+|---|---|---|---|
+| `ClockTest` | 1 | R1.12 | — |
+| `FailingLookTest` | 2 | R13.3, R13.4 | — |
+| `HealthyTest` | 11 | R2.13, R2.15, R2.17, R4.15, R4.16, R5.7, R8.5 | R1.11, R4.10, R4.11, R4.14 |
+| `HiddenWorkTest` | 9 | R0.11, R0.3, R0.4, R0.5, R0.6, R0.7, R2.16 | R0.10, R0.8 |
+| `LostEndTest` | 7 | R0.12, R0.2, R0.9, R1.9, R7.10, R7.13, R7.8 | — |
+| `NotProgressTest` | 11 | R1.10, R1.13, R1.7, R1.8, R4.12, R4.13, R4.8, R4.9, R5.4, R5.6, R6.9 | — |
+| `QueueTest` | 2 | R8.6, R9.1 | — |
+| `RunnerTest` | 1 | R2.3 | — |

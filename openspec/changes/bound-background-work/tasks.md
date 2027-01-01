@@ -12,7 +12,7 @@ Every test asks for the exact minute, never for a range.
 
 ## First delivery, again
 
-- [ ] 1. The attacks and the probes enter the repository as tests that fail today, before any code: `test_background_attacks.py`, in the style of the
+- [x] 1. The attacks and the probes enter the repository as tests that fail today, before any code: `test_background_attacks.py`, in the style of the
       replays, with synthetic data only. Their red output on the present tip goes into `VERIFY.md`, test by test
       - `HiddenWorkTest`: `test_r0_3_a_watcher_with_company`, `test_r0_4_a_helper_of_a_workflow`, `test_r0_5_it_hangs_below_a_helper_that_writes`,
         `test_r0_6_moved_to_the_background`, `test_r0_7_a_loop_left_behind`, `test_r0_8_a_window_for_the_owner`, `test_r0_11_what_a_job_covers`, `test_r2_16_waiting_for_nothing`
