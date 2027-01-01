@@ -83,8 +83,9 @@ Each item: its own commit, its own test, spec and README updated when the behavi
 - [x] 11.5 `pressure_defer_max_min` has a ceiling of 120 minutes (minor 2). Check: `AR` `Pressure`.
 - [x] 11.6 A table that lists processes and lets none be read is unknown (minor 4). Check: `AR` `UnknownTable`.
 - [x] 11.7 An unknown table for 15 minutes is told once per episode (minor 5). Check: `AR` `UnknownTable`.
-- [ ] 11.8 DEFERRED, minor 3 (a clock that jumps back repeatedly, a state deleted every few minutes): needs a monotonic
-      clock beside every mark; see design D14. Neither case has been seen.
+- [x] ~~11.8 DEFERRED, minor 3 (a clock that jumps back repeatedly, a state deleted every few minutes): needs a monotonic
+      clock beside every mark; see design D14. Neither case has been seen.~~
+      *(Not done, by decision of 2027-01-01: a minor case that nobody has reported in real use.)*
 
 ## 12. Follow-up after the independent review of the follow-up (2026-12-06)
 

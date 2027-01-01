@@ -104,14 +104,16 @@ One item, one commit, its test; the test fails without the change (checked by un
       they run one at a time and the lines they append show the order they were let in (with weight 1, w1 and w2 start
       together and their `echo`s raced; hypothesis from reading the test, the flake itself was not reproduced; the
       assertion is unchanged). Check: `python3 -m unittest scripts.toolkit.tests.pieces.test_heavy_job.QueueTest`.
-- [ ] 9.7 DEFERRED, minor 5 (a `hold`'s start cap covers only the probe scope): the real `systemd-run` is exec'd, so
+- [x] ~~9.7 DEFERRED, minor 5 (a `hold`'s start cap covers only the probe scope): the real `systemd-run` is exec'd, so
       nothing is left to time it out. A cap needs a watcher process that outlives the exec and kills the held process
       when the shim's byte never arrives, with its own tests against a `systemd-run` that answers the probe and hangs the
       second call. That is a new process in a delicate path for a window of milliseconds between probe and exec; it
-      deserves its own change.
-- [ ] 9.8 DEFERRED, minor 6 (the guard killed before its launcher brings back the old behaviour): protecting the guard
+      deserves its own change.~~
+      *(Not done, by decision of 2027-01-01: a window of milliseconds that nobody has reported in real use, not worth a new process in that path.)*
+- [x] ~~9.8 DEFERRED, minor 6 (the guard killed before its launcher brings back the old behaviour): protecting the guard
       needs a guard of the guard, which only moves the same question one step. `heavy-job status` and `scan` already list
-      what a dead runner leaves as orphans with its `kill <PID>`. Left as a documented limit.
+      what a dead runner leaves as orphans with its `kill <PID>`. Left as a documented limit.~~
+      *(Not done, by decision of 2027-01-01: a documented limit that nobody has reported in real use.)*
 
 ## 10. Follow-up after the independent review of the follow-up (2026-12-06)
 

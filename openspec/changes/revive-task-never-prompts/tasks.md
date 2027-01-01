@@ -122,11 +122,12 @@ One item, one commit, its test; the test fails without the change (checked by un
       split over two lines next to an underscore (design D2). Check: `scripts/test_validate_toolkit.py`
       `ScheduledTaskApproval` (seven new tests, one per variant; `test_the_real_scheduled_tasks_pass` and
       `validate-toolkit.py` stay clean).
-- [ ] 9.2 DEFERRED: look-alike letters of another alphabet, a name split over two lines with no separator at the
+- [x] ~~9.2 DEFERRED: look-alike letters of another alphabet, a name split over two lines with no separator at the
       break (`setRemote` / `Control`), words separated only by blanks (including no-break spaces), and a name cut by
       markdown code spans. Reason: the first needs a table of confusables; the second and the third would also flag
       ordinary prose that wraps or says «set remote control»; the fourth needs a markdown parser. None has been seen,
-      and the gate states its limit (design D2). The variants of the fourth review that are small are closed in 10.3.
+      and the gate states its limit (design D2). The variants of the fourth review that are small are closed in 10.3.~~
+      *(Not done, by decision of 2027-01-01: nobody has reported any of these in real use, and the gate states its limit.)*
 
 - [x] 9.3 The two fixes of the first review round that no test watched now have one: the report that finds a session on
       and with a process ends its episode at once (`record()` drops `signaled_at`), and a pass admits wakes only for the
