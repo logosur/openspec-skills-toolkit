@@ -191,8 +191,9 @@ right, or whether he wants something else. Without an admitted question there SH
 A question or buttons at the end of a turn SHALL pass the test of I2, and the same item SHALL be shown that way once. An
 offered session SHALL be denied unless he asked for it, and a plan to approve SHALL be denied unless he put that session
 in plan mode. He reads the summary of the closing card too: a question in it SHALL count as one. The end of a turn with a
-question in prose SHALL be held once in every session, also when he is present; in one without a supervisor it SHALL end
-when the question is that of an admitted open item, or his last words there ask to be asked.
+question in prose SHALL be held once in every session, also when he is present, unless his own last words there, inside the
+presence window, ask to be asked. In a session without a supervisor it SHALL end too when the question is that of an admitted
+open item.
 
 #### Scenario: Buttons at the end of a turn
 - **WHEN** a session without a supervisor ends with buttons to choose what follows
@@ -201,6 +202,11 @@ when the question is that of an admitted open item, or his last words there ask 
 #### Scenario: A question in prose, without a supervisor
 - **WHEN** a turn of a session without a supervisor ends with «shall I go on with the second part?»
 - **THEN** it is held once, and the text says to take a reading and go on; the next end of the turn passes
+
+#### Scenario: A question in prose, with a supervisor
+- **GIVEN** a supervised session where the last thing that he wrote, five minutes ago, is «ask me before you go on»
+- **WHEN** its turn ends with «shall I go on with the second part?»
+- **THEN** the turn ends; it is held when he has written something else since, or when another agent wrote those words
 
 #### Scenario: The same request in the next turn
 - **GIVEN** a turn that ended asking him to sign in to a service, with its `authorization` item
