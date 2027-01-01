@@ -304,6 +304,11 @@ def sync(now=None, cfg=None):
     now = cost.now_of(now)
     complete_entries()
     pending = {t: e for t, e in ledger.pending().items() if isinstance(e, dict)}
+    asleep = cost.supervisor_module('asleep')
+    quiet = [t for t, e in pending.items() if asleep.holds(t, e.get('cwd'))]     # ordered after it had asked
+    if quiet:
+        ledger.forget_pending(quiet)
+        pending = {t: e for t, e in pending.items() if t not in quiet}
     unresolved = []
     by_project = {}
     for target, entry in sorted(pending.items()):

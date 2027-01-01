@@ -141,6 +141,17 @@ class WakeNextTest(WakeNextBase):
         self.assertTrue(self.wake_next().startswith('SEND local_a | '))
         self.assertTrue(self.wake_next().startswith('NONE'))
 
+    def test_one_left_asleep_by_his_order_is_not_handed_out(self):
+        self.cold('local_quiet')
+        self.cold('local_a')
+        self.held('local_quiet', 'local_a')
+        folder = os.path.join(self.repo_dir, '.claude', 'toolkit-override')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, 'supervision.json'), 'w') as fh:
+            json.dump({'asleep': ['local_quiet']}, fh)
+        self.assertTrue(self.wake_next().startswith('SEND local_a | '))
+        self.assertTrue(self.wake_next().startswith('NONE'))
+
     def test_budget_off_hands_out_every_session_without_asking_anything(self):
         self.cold('local_a')
         self.cold('local_b')

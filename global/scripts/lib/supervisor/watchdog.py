@@ -7,7 +7,7 @@ import traceback
 from datetime import datetime
 
 from . import (
-    census, cloud, lock as lock_mod, memory_gate, providers, reports, revival, settings, subprojects, titles, transcripts,
+    asleep, census, cloud, lock as lock_mod, memory_gate, providers, reports, revival, settings, subprojects, titles, transcripts,
     util,
 )
 
@@ -155,8 +155,8 @@ def cmd_watchdog(args, pushed=frozenset()):
         owner.setdefault('key', key)
         use_cloud = os.environ.get('SUPERVISOR_WATCHDOG_CLOUD', '1') != '0'
         reports.ensure_for(owner, cloud_enabled=use_cloud)   # its own pause and standby checks; silent, never raises, never changes this output
-        if (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))):
-            continue  # a project the developer paused is quiet on purpose: no alert, no incident
+        if (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))) or asleep.lock(owner):
+            continue  # a project the developer paused, or a supervision he left asleep, is quiet on purpose: no alert, no incident
         if use_cloud and owner.get('checkout'):
             cloud.refresh_cloud_snapshot(owner)  # the Stop hook's cloud block reads it
         beat_age = util.age_seconds(owner.get('heartbeat'))

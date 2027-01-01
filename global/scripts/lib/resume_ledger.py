@@ -270,7 +270,7 @@ def admit(source, targets, text=None, now=None, cfg=None, estimator=None, peek=F
 
 
 def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
-    stopped = cost.supervisor_module('stopped')
+    stopped, asleep = cost.supervisor_module('stopped'), cost.supervisor_module('asleep')
     registry = list(stopped.cold_wake.registry_rows())   # read once; a generator would be empty for the second target
     if estimator is None:
         estimator = cost.Estimator(now=now, cfg=cfg)
@@ -299,6 +299,8 @@ def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
             unknown = False
             if handoff.redirected(transfers, info.get('ids') or [target]):
                 verdict, reason = DENIED, 'replaced by fresh session'
+            elif info['stopped'] and asleep.holds(target, info.get('cwd'), info.get('ids') or ()):
+                verdict, reason, rule = DENIED, 'asleep by his order', 'asleep'
             elif info['stopped']:
                 lost = _newest_entry(approvals, None, LOST)
                 unknown = lost is not None and not switch_pass.delivered(info, lost)     # as `_refused`: it may have been a no
@@ -421,7 +423,7 @@ def approved_unspent(now=None, cfg=None, settle=True):
     cfg = cfg if cfg is not None else cost.load()
     if not cfg['enabled']:
         return []
-    stopped = cost.supervisor_module('stopped')
+    stopped, asleep = cost.supervisor_module('stopped'), cost.supervisor_module('asleep')
     registry = list(stopped.cold_wake.registry_rows())
     out = []
     with _lock():
@@ -439,7 +441,8 @@ def approved_unspent(now=None, cfg=None, settle=True):
             if handoff.redirected(transfers, info.get('ids') or [target]) or cost.needs_fresh(
                     (entry.get('estimate') or {}).get('tokens'), cfg):
                 continue
-            if _spent(entry, info, now) or (info.get('paused_at') or 0) > (entry.get('at') or 0):
+            quiet = asleep.holds(target, info.get('cwd'), info.get('ids') or ())
+            if quiet or _spent(entry, info, now) or (info.get('paused_at') or 0) > (entry.get('at') or 0):
                 continue
             gone = not info['stopped'] and not info['busy'] and info['last_activity'] is None
             if gone or _ran_since(info, entry.get('at') or 0):

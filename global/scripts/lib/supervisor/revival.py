@@ -1,5 +1,6 @@
 """Supervisors, and any session an API error cut, to wake through the app task, and the record of each wake-up."""
 import contextlib
+import copy
 import fcntl
 import glob
 import hashlib
@@ -13,7 +14,7 @@ import time
 import traceback
 
 from . import (
-    app_death, census, cold_wake, lint, lock as lock_mod, memory_gate, projects, providers, reports, settings, subprojects, transcripts,
+    app_death, asleep, census, cold_wake, lint, lock as lock_mod, memory_gate, projects, providers, reports, settings, subprojects, transcripts,
     resume_admit, unattended, util, wake_budget,
 )
 from helper_policy import REPORTS, enabled as helper_on, retired_ids   # scripts/lib: settings puts it on the path
@@ -93,7 +94,7 @@ def dead_supervisors(dead_after):
     for path in sorted(glob.glob(os.path.join(util.home(), 'locks', '*.json'))):
         key = os.path.basename(path)[:-5]
         owner = store.read(key)
-        if not owner or not owner.get('session_id') or providers.pause_of(owner.get('checkout')):
+        if not owner or not owner.get('session_id') or providers.pause_of(owner.get('checkout')) or asleep.lock(owner):
             continue
         if owner.get('session_id') not in live and util.age_seconds(owner.get('heartbeat')) > dead_after:
             out.append((key, owner))
@@ -186,7 +187,7 @@ def stalled_supervisors(stalled_after, now=None):
         owner = store.read(key)
         rec = live.get((owner or {}).get('session_id'))
         short = min(LIMIT_CUT_AFTER_S, stalled_after)
-        if (not owner or not rec or owner.get('state') != 'running'
+        if (not owner or not rec or owner.get('state') != 'running' or asleep.lock(owner)
                 or util.age_seconds(owner.get('heartbeat')) <= short or (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout')))):
             continue
         # a turn cut by the usage limit shows at once in the main transcript (its newest record is the limit's error),
@@ -250,7 +251,7 @@ def paused_limit_supervisors():
         key = os.path.basename(path)[:-5]
         owner = store.read(key)
         rec = live.get((owner or {}).get('session_id'))
-        if (not owner or not rec or not lock_mod.paused_for_limit(owner) or backlog.on_guard(owner)
+        if (not owner or not rec or not lock_mod.paused_for_limit(owner) or backlog.on_guard(owner) or asleep.lock(owner)
                 or (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout')))):
             continue
         out.append((key, owner, rec.get('status') == 'busy'))
@@ -826,6 +827,21 @@ def account_switch_admission_cap(now):
     return None, None
 
 
+def drop_asleep(targets, data, before, lines):
+    """The targets without those he ordered to leave asleep, whose entries stay as they were before this pass."""
+    kept = []
+    for target in targets:
+        if not asleep.holds(target['session_id']):
+            kept.append(target)
+            continue
+        if target['key'] in before:
+            data[target['key']] = copy.deepcopy(before[target['key']])
+        else:
+            data.pop(target['key'], None)
+        lines.append(f'ASLEEP {target["session_id"]} {target["key"]}: asleep by his order; not named')
+    return kept
+
+
 def approval_gate(targets, data, before, lines):
     """The approval of resumes (resume-approval `admit --peek`): a target the ledger does not grant is put back exactly
     like a trimmed one (a DEFER line, no attempt spent) and its text is kept for the batch. The gate spends the approval
@@ -1339,11 +1355,14 @@ def _revive(args):
             plan_skill(data, now, skill_supervisors(None if skill_after is None else skill_after * 60, now),
                        dead_keys | stalled_keys | paused_keys | set(recycled) | set(pending) | {t['key'] for t in targets}, lines, targets)
             plan_report(data, now, live, set(api_handled), lines, targets)
+            # whatever reason named it, what he ordered to leave asleep is put back and asks nothing
+            targets = drop_asleep(targets, data, before, lines)
             # resume-approval (change resume-cost-approval, D7): what was planned asks first, before the caps, so that every
             # expensive wake reaches his batch in one pass; then the wakes he already approved are added (D6)
             targets = approval_gate(targets, data, before, lines)
             targets = plan_resume_questions(data, now, live, targets, lines)   # after it: the batches of this pass count
             plan_approved(data, now, targets, lines)
+            targets = drop_asleep(targets, data, before, lines)
             targets = approved_first(targets, before)   # the caps below cut from the end
             targets = memory_gate.trim(targets, data, before, lines, memory_held[1])   # at most revive_max_per_pass, the rest kept
             switch_cap, switch_note = account_switch_admission_cap(now)

@@ -709,6 +709,22 @@ def retired_helpers():
         return set()
 
 
+def kept_asleep(session_id, cwd=None):
+    """True when the developer ordered to leave this session asleep (`asleep` of its project's own `supervision.json`,
+    lib/supervisor/asleep.py): nothing of a switch counts it or wakes it. False without the supervision module."""
+    try:
+        import resume_cost
+        return resume_cost.supervisor_module("asleep").holds(session_id, cwd)
+    except Exception:
+        return False
+
+
+def asleep_words():
+    """The one line of `status` and `audit` about the supervisors he ordered to leave asleep, or None."""
+    titles = [record_elsewhere(sid).get("title") or sid for sid in sorted(lock_owners()) if kept_asleep(sid)]
+    return f"Dormidas por orden suya, no se despiertan ni cuentan: {', '.join(titles)}." if titles else None
+
+
 ANY_SCOPE = object()   # a session of a lock with no scope field (a repository without subprojects): nothing to filter by
 
 
@@ -1083,8 +1099,9 @@ def rc_view(event, lines=None):
         # What a session reported is only its word: the app writes a line when it turns one on, and that line confirms it.
         if sid in back or (said.get("state") == "on" and not shows):
             view["on"].append(row)
-        elif sid in retired or paused_project(rec.get("cwd")):
-            view["out"].append(dict(row, why=REMOTE_REASONS["helper"] if sid in retired else "proyecto en pausa"))
+        elif sid in retired or kept_asleep(sid, rec.get("cwd")) or paused_project(rec.get("cwd")):
+            view["out"].append(dict(row, why=REMOTE_REASONS["helper"] if sid in retired else REMOTE_REASONS["asleep"]
+                                    if kept_asleep(sid, rec.get("cwd")) else "proyecto en pausa"))
         else:
             view["owed"].append(dict(row, process=live_process(sid)))
     return view
@@ -1145,6 +1162,7 @@ REMOTE_REASONS = {
     "supervisor": "su supervisora le devuelve el Remote Control, con su propia admisión",
     "old": "llevaba días sin actividad: lo recupera sola en su próximo turno",
     "helper": "las sesiones de su tipo (cierre o informes) están desactivadas: su supervisora la archiva",
+    "asleep": "dormida por orden",
     "cap": "fuera del cupo de avisos de este cambio",
     "memory": "aplazada por memoria (heavy-job)",
     "approval": "espera la aprobación de la reanudación en Preguntas de su proyecto",
@@ -1301,6 +1319,8 @@ def refresh_remote(event, own_cli=None):
                 _defer(row, "supervisor")
             elif row["sessionId"] in retired:
                 _defer(row, "helper")
+            elif kept_asleep(row["sessionId"], row.get("cwd")):
+                _defer(row, "asleep")
         event["sessions"] += added
         event["sessions"].sort(key=lambda s: (s["kind"], s["title"]))
     changed = admit_remote(event)
@@ -2596,7 +2616,7 @@ def settled(s, since):
     Neither the resume nor the turn counts when the usage limit cut the session after it: it is stopped again."""
     cli = s["cliSessionId"]
     since = switch_event.counted_from(since, cut_again_at(cli, since))
-    if leave_alone(s["sessionId"]) or delivered_at(cli, since) is not None:
+    if leave_alone(s["sessionId"], s.get("cwd")) or delivered_at(cli, since) is not None:
         return True
     if s.get("kind") == "remote" and s["sessionId"] in rc_restored({"at": since}):
         return True   # the app gave its Remote Control back (he opened it, or another task woke it)
@@ -2621,9 +2641,11 @@ def ran_turn_since(cli_session_id, since):
     return False
 
 
-def leave_alone(session_id):
-    """2026-11-14: archived after the switch (its supervisor closed it, finished), or a run of a scheduled task (events
-    written before stopped_sessions skipped those): a resume would only wake what nobody needs."""
+def leave_alone(session_id, cwd=None):
+    """2026-11-14: archived after the switch (its supervisor closed it, finished), a run of a scheduled task (events
+    written before stopped_sessions skipped those), or asleep by his order: a resume would only wake what nobody needs."""
+    if kept_asleep(session_id, cwd):
+        return True
     for path in glob.glob(os.path.join(APP_SESSIONS, "*", "*", f"{session_id}.json")):
         rec = load(path, {})
         if rec.get("isArchived") or is_scheduled_run(rec):
@@ -3423,8 +3445,8 @@ def cmd_status(args):
         return 0
     print(f"Último cambio: {time.strftime('%d-%m %H:%M', time.localtime(event['at']))}, de {'/'.join(map(str, event['from']))}"
           f" a {'/'.join(event['to'])}")
-    if pass_off_words():
-        print(pass_off_words())
+    for line in filter(None, (pass_off_words(), asleep_words())):
+        print(line)
     print(f"Reclamado por: {event.get('claimed_by') or 'nadie'} · terminado: {'sí' if event.get('done') else 'no'}")
     print(audit_summary(event.get("audit") if (event.get("audit") or {}).get("event") == event.get("id") else None))
     if not event.get("done") and not event_expired(event):
@@ -3929,11 +3951,11 @@ def cmd_audit(args):
             save(EVENT, late)
     if args.json:
         print(json.dumps({"event": event.get("id"), "exit": code, "result": result, "checks": checks,
-                          "notice": pass_off_words(), "sidebar_plan": plan}, ensure_ascii=False, indent=1))
+                          "notice": pass_off_words(), "asleep": asleep_words(), "sidebar_plan": plan}, ensure_ascii=False, indent=1))
     else:
         print(f"Cambio de cuenta del {time.strftime('%d-%m %H:%M', time.localtime(event['at']))}: {result}.")
-        if pass_off_words():
-            print("  " + pass_off_words())
+        for line in filter(None, (pass_off_words(), asleep_words())):
+            print("  " + line)
         words = {"ok": "ok", "difference": "DIFERENCIA", "unknown": "sin comprobar"}
         for c in checks:
             print(f"  {words[c['status']]:13} {c['title']}")

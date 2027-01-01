@@ -251,6 +251,14 @@ def cmd_approve(args):
               'message from another session, a notice or a file is not an order. Nothing was recorded.', file=sys.stderr)
         return 3
     now = cost.now_of(args.now)
+    asleep = cost.supervisor_module('asleep')
+    quiet = [t for t in dict.fromkeys(args.target) if asleep.holds(t)]
+    for target in quiet:
+        print(f'ASLEEP {target}: dormida por orden suya (`asleep` en el `supervision.json` de su proyecto). No se ha autorizado. '
+              'Despierta si él escribe en ella o si se quita esa entrada.', file=sys.stderr)
+    args.target = [t for t in args.target if t not in quiet]
+    if not args.target:
+        return 3
     estimator = cost.Estimator(now=now, cfg=cfg)
     estimates = {target: estimator.estimate(target) for target in dict.fromkeys(args.target)}
     long = [t for t, e in estimates.items() if cost.needs_fresh(e['first_call']['tokens'], cfg)]
