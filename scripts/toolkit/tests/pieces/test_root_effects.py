@@ -15,6 +15,7 @@ import unittest
 from unittest import mock
 
 from scripts.toolkit.tests.pieces.test_carriers import carriers, missions
+from scripts.toolkit.tests.pieces.test_hierarchy_findings import watch as mission_watch
 from scripts.toolkit.tests.pieces.test_hierarchy_hook import HookBase
 from scripts.toolkit.tests.pieces.test_root_gate import COUNT, DENY, GateBase, root_gate, settings
 from scripts.toolkit.tests.pieces.test_supervised_skills_gate import GATE
@@ -483,6 +484,30 @@ def registered():
     with open('global/settings/hooks.supervision.json') as fh:
         return {event: [(one.get('matcher'), hook['command']) for one in entries for hook in one['hooks'] if 'supervised-skills-gate' in hook['command']]
                 for event, entries in json.load(fh).items()}
+
+
+class OneLineTest(EffectBase):
+    """A move of the main branch is one line: of the watcher, or of the round when somebody else was there, and never of both."""
+
+    def test_one_line_for_each_move(self):
+        def another():
+            self.session('cli-b', 'local_b', self.tree, pid=os.getpid())
+
+        for name, comes, joins in (('nobody else', lambda: None, 'true'), ('of a mission', self.carried, 'git merge -q --no-ff -m join fix/y'),
+                                   ('another session alive', another, 'true')):
+            with self.subTest(name):
+                comes()
+                self.run_it('date +%N > src/y && git add src/y && git commit -qm y', cwd=self.tree)
+                since = time.time()
+                self.told()
+                before = mission_watch.findings(self.key)
+                event = self.begin('./tools/unknown')
+                self.run_it(f'{joins} && git commit -q --allow-empty -m x && git push -q origin main')
+                self.end(event)
+                printed = self.told() + [one for one in mission_watch.findings(self.key) if one not in before and one.kind == 'NOMISSION']
+                there = self.effects.round_text(self.key, since).count('MAIN moved to ')
+                self.assertEqual(len(printed) + there, 1, (printed, self.effects.round_text(self.key, since)))
+                self.assertEqual(self.told(), [])
 
 
 class ShellTest(EffectBase):

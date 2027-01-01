@@ -247,6 +247,7 @@ One line each, for the refuter; the assertions not named here are as they were.
 | `test_session_recycling_detector`, `add` of `test_supervisor_lock`, self-test | the item is signed | I19 |
 | `test_question_refuted_answers` («No, para»), `test_question_refuted_signing.HisAnswerTest.test_an_older_answer…` («No, do not publish it»), `test_question_recovered…test_a_piece_of_what_he_typed_that_says_the_contrary_is_not_his` | the stored answer is his whole message and not the extract that was recorded; the third keeps «Do not put the red one» | I21: an extract can say the contrary of the message |
 | `test_hierarchy_stop.StopBase.parked_work`, `test_supervisor_waits_gates.GateBase` | the parked mission has the record that `mission park` writes | without it the mission is parked past its time, and the end of the turn is held for that |
+| `test_hierarchy_findings`: two cases of commits without a mission; `test_hierarchy_stop.test_commits_are_held_once…` | taken out; `test_root_effects.LookTest` and `OneLineTest` have them now | H7, H53: one line for each move, of the gate |
 | `test_hierarchy_stop.test_three_ignored_rounds…` | reads the first two arguments of the notice | the notice center takes a third, its key |
 | `test_account_switch_end_to_end`, `test_sonnet_handoff`, `test_asleep_by_order` | his message is proved as his | the approval grants |
 | `test_interruptions` and `test_question_gate`, the set of cases | the item of each case has the options of its dialog | I19 |

@@ -6,12 +6,12 @@ The root is the session that holds the lock of the whole project.
                        `ORDER <id> <what>` for an order of the developer that is not done (H46) and `CLOCK …` (H45)
   news(key, now)       the ones not told yet, or told with other facts
   mark(key, found)     record them as told, once their lines were printed
-  settle(key, found)   the root has had its say about commits and callers: they are not brought again
+  settle(key, found)   the root has had its say about the callers: they are not brought again
   left_out(key)        the one line about what is left out by order
   stop_block(…)        what holds the end of a turn of the root (H16)
   ended(…)             a supervisor of a scope whose own mission is over, which may rest (H17)
 
-`key` is the key of the repository. Nothing here changes a mission beyond what the watcher keeps: the print of its progress
+What reached the main branch without a mission is a line of `root_effects` (H53), and only of it. `key` is the key of the repository. Nothing here changes a mission beyond what the watcher keeps: the print of its progress
 and a pending launch that started.
 """
 import hashlib
@@ -27,9 +27,8 @@ from . import (backlog, carriers, census, closing, human_turns, mission_clock, m
 
 POLL_S = 60
 KEEP_S = 30 * 86400             # how long what was told about a subject that says nothing any more is remembered
-MAX_COMMITS = 200
 ROUNDS_BEFORE_NOTICE = 3
-HELD_ONCE = ('commits', 'callers', 'callers unreadable')     # nothing closes them: they are held once and settled
+HELD_ONCE = ('callers', 'callers unreadable')     # nothing closes them: they are held once and settled
 UNDONE = {'due:order': 'no ordenó avanzar en', 'due:replace': 'no cambió a quien lleva', 'done': 'no cerró',
           'rest': 'no atendió lo que quedó de', 'stalled': 'no movió', 'waiting': 'no quitó la espera de',
           'approval': 'no te preguntó lo que frena', 'queue': 'no despejó la cola de trabajos',
@@ -113,7 +112,7 @@ def findings(key, now=None, clocks=True):
     if bad:
         names = ', '.join(sorted(bad))
         out.append(Finding('NOMISSION', 'records', tuple(sorted(bad)), f'NOMISSION records {names}'))
-    for part in (_sessions, _changes, _callers, _commits, _approvals):
+    for part in (_sessions, _changes, _callers, _approvals):
         try:
             out += part(key, owner, project, records, bad, asleep, now)
         except Exception:       # pylint: disable=broad-except
@@ -531,48 +530,6 @@ def _callers(key, owner, project, records, bad, asleep, now):
     return [Finding('NOMISSION', 'callers', (since,), f'NOMISSION callers {number}')] if number else []
 
 
-def _main_ref(checkout):
-    refs = [ref for ref in work_steps.INTEGRATION if ref.startswith('refs/heads/')]
-    found = (projects.git(['for-each-ref', '--format=%(refname)', *refs], checkout) or '').split()
-    return next((ref for ref in refs if ref in found), 'HEAD')
-
-
-def _commits(key, owner, project, records, bad, asleep, now):
-    """Commits on the main branch since the last settled look that no mission's branch holds."""
-    checkout = project['checkout']
-    main = _main_ref(checkout)
-    tip = projects.git(['rev-parse', '--verify', '-q', main], checkout)
-    if not tip:
-        return []
-    state = _load(key)
-    noted = state.get('commits') or {}
-    base = noted.get('base')
-    if not base or projects.git(['cat-file', '-t', base], checkout) != 'commit':
-        state['commits'] = {'base': tip, 'explained': []}
-        _save(key, state)
-        return []
-    if base == tip:
-        return []
-    held = set()                # of each branch, its tip today and the one the record keeps once it is deleted
-    for rec in records:
-        if rec.get('branch') and main != f'refs/heads/{rec["branch"]}':
-            for name in (f'refs/heads/{rec["branch"]}', (rec.get('progress') or {}).get('tip')):
-                if name:
-                    held.add(projects.git(['rev-parse', '--verify', '-q', f'{name}^{{commit}}'], checkout))
-    log = ['log', '--no-merges', f'--max-count={MAX_COMMITS}', '--format=%H%x09%an', f'{base}..{tip}', '--not',
-           *sorted(filter(None, held))]
-    explained = set(noted.get('explained') or [])
-    unexplained = [line.split('\t', 1) for line in (projects.git(log, checkout) or '').splitlines()
-                   if line.split('\t', 1)[0] not in explained]
-    shas = tuple(sha for sha, _author in unexplained)
-    if not shas:
-        state['commits'] = {'base': tip, 'explained': []}
-        _save(key, state)
-        return []
-    authors = ', '.join(dict.fromkeys(author for _sha, author in reversed(unexplained)))
-    return [Finding('NOMISSION', 'commits', shas, f'NOMISSION commits {shas[-1][:8]}..{shas[0][:8]} by {authors}')]
-
-
 # ---------------------------------------------------------------------------------------------------- what has been told
 
 def _path(key):
@@ -632,14 +589,12 @@ def mark(key, found, now=None):
 
 
 def settle(key, found, now=None):
-    """The root has had these in front of it: commits and callers are not brought again (there is nothing to close)."""
+    """The root has had these in front of it: the callers are not brought again (there is nothing to close)."""
     now = time.time() if now is None else now
     with lock_mod.Store():
         state = _load(key)
         for one in found:
-            if one.subject == 'commits' and state.get('commits'):
-                state['commits']['explained'] = sorted(set(state['commits'].get('explained') or []) | set(one.facts))
-            elif one.subject == 'callers':
+            if one.subject == 'callers':
                 state['callers_since'] = now
         _save(key, state)
 

@@ -548,8 +548,13 @@ def news(key, project, now=None, every=0):
         return []
     util.write_json_atomic(path, (seen + [one.get('sign') for one in fresh])[-5000:])        # before they are printed, so never in a loop
     denies = _denies(checkout)
-    lines = [_line(one) for one in fresh if (denies or one.get('what') == LAUNCH) and not one.get('there')]
+    lines = [_line(one) for one in _moves(fresh) if (denies or one.get('what') == LAUNCH) and not one.get('there')]
     return lines[:MAX_LINES] + ([f'ROOT {len(lines) - MAX_LINES} more: supervisor-lock root-gate --report'] if len(lines) > MAX_LINES else [])
+
+
+def _moves(found):
+    """One for each move: the main branch here and the same commit in the remote are one thing that happened."""
+    return list({(one['what'], one.get('to') or one['sign']): one for one in found}.values())
 
 
 def _line(one):
@@ -572,15 +577,15 @@ def _line(one):
 def round_text(key, since, checkout=None):
     """What the line of the round adds, or ''."""
     found = findings(key, since)
-    its, beside = [one for one in found if one.get('what') in ROOTS and not one.get('there')], [one for one in found if one.get('there')]
+    its, beside = _moves(one for one in found if one.get('what') in ROOTS and not one.get('there')), [one for one in found if one.get('there')]
     moved = [one for one in found if one.get('what') in MOVED and not one.get('there')]
     out = f' Por su efecto, {len(its)} acciones hechas por ella: {_what(its[-1])}.' if its else ''
     if moved:
         out += (f' A la rama principal o a las etiquetas han llegado {len(moved)} cambios que ninguna misión explica, el último '
                 f'{moved[-1]["ref"]} «{moved[-1]["command"]}»: di de quién son, o abre la misión que faltaba.')
     if beside:
-        # of a reference here and the same one in the remote, one line; a file, only when nothing was published
-        facts = list({(one['what'], one.get('to') or one['sign']): _line(one) for one in beside if one['what'] != 'file'}.values()) or [_line(beside[-1])]
+        # a file, only when nothing was published
+        facts = [_line(one) for one in _moves(one for one in beside if one['what'] != 'file')] or [_line(beside[-1])]
         out += f' Con otros trabajando a la vez, sin culpar a nadie: {"; ".join(facts[-MAX_LINES:])}.'
     if _state(key).get('failed'):
         out += f' No se ha podido mirar lo que ha llegado a la rama principal ({_state(key)["failed"]}): no lo des por limpio.'

@@ -354,11 +354,11 @@ recorded with its identifier and its end, and only until that end.
 - **THEN** the deadline runs again
 
 ### Requirement: H7 What nobody specified is a finding the root settles
-A session, the lock of a scope, commits on the main branch, or an active change with open tasks, that belong to the project
+A session, the lock of a scope, or an active change with open tasks, that belong to the project
 and to no mission, SHALL be a `NOMISSION` finding. When an order, a specification or the written goal of the project backs
 it, the root SHALL give it a mission; otherwise it SHALL ask that session once and, without a written reason, stop it with
-everything kept and tell the developer. Each round SHALL have one free line: what the root saw that fits no list, or
-«nothing».
+everything kept and tell the developer. What reached the main branch without a mission SHALL be one line of H53 for each move, and no finding of this kind.
+Each round SHALL have one free line: what the root saw that fits no list, or «nothing».
 
 #### Scenario: A session nobody gave a mission
 - **GIVEN** an idle session of the project without a mission
@@ -368,7 +368,7 @@ everything kept and tell the developer. Each round SHALL have one free line: wha
 #### Scenario: Commits that no mission explains
 - **GIVEN** two commits on the main branch since the last round that no mission recorded as its integration
 - **WHEN** the watcher looks
-- **THEN** it gives one `NOMISSION commits <first>..<last>` with who wrote them, and not again once the root settled it
+- **THEN** each one is a `MAIN moved` line (H53), once, and there is no `NOMISSION` for it
 
 #### Scenario: An open change that nobody carries
 - **GIVEN** a small mission at work, and three active changes with open tasks, one of them parked, without a mission

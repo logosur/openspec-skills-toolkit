@@ -89,16 +89,6 @@ class RootTest(StopBase):
         self.assertIn('export the invoices', said)
         self.assertNotIn('\n', said)
 
-    def test_commits_are_held_once_and_then_settled(self):
-        self.mission(slug='old', worktree=False)
-        self.print_to_root()
-        self.write(os.path.join(self.repo, 'src', 'a.py'), '3\n')
-        self.commit('by hand')
-        self.assertTrue(any(' commits ' in line for line in self.print_to_root(2)))
-        self.assertIn('NOMISSION commits', self.hold(2))
-        self.assertEqual(self.nomission(2), [])
-        self.assertEqual(self.hold(ROUND + 3), '')
-
     def test_a_state_that_cannot_be_written_holds_nothing_and_is_logged(self):
         self.due()
         with mock.patch.object(watch.util, 'write_json_atomic', side_effect=OSError(30, 'read-only')), \

@@ -213,31 +213,6 @@ class NobodySpecifiedTest(FindingsBase):
         self.assertIn('NOMISSION records m-broken', lines)
         self.assertEqual([line for line in lines if ' changes ' in line], [])
 
-    def test_commits_that_no_mission_explains(self):
-        self.assertEqual([line for line in self.nomission() if ' commits ' in line], [])
-        self.write(os.path.join(self.tree, 'src', 'b.py'), '2\n')
-        self.commit('of the mission', cwd=self.tree)
-        self.mission(kind='support')
-        self.git('merge', '-q', '--no-ff', '-m', 'merge', 'fix/y')
-        self.write(os.path.join(self.repo, 'src', 'a.py'), '3\n')
-        self.commit('by hand')
-        sha = self.git('rev-parse', '--short=8', 'HEAD').strip()
-        self.assertEqual([line for line in self.nomission() if ' commits ' in line], [f'NOMISSION commits {sha}..{sha} by t'])
-        found = [one for one in watch.findings(self.key, self.now) if one.kind == 'NOMISSION']
-        watch.settle(self.key, found, self.now)
-        self.assertEqual([line for line in self.nomission() if ' commits ' in line], [])
-
-    def test_the_commits_of_a_deleted_branch_are_those_of_its_kept_tip(self):
-        self.nomission()
-        self.write(os.path.join(self.tree, 'src', 'b.py'), '2\n')
-        self.commit('of the mission', cwd=self.tree)
-        rec = self.mission()
-        missions.update(self.key, rec['id'], lambda one: one['progress'].update(tip=self.git('rev-parse', 'fix/y').strip()))
-        self.git('merge', '-q', '--no-ff', '-m', 'merge', 'fix/y')
-        self.git('worktree', 'remove', '--force', self.tree)
-        self.git('branch', '-q', '-D', 'fix/y')
-        self.assertEqual([line for line in self.nomission() if ' commits ' in line], [])
-
     def test_callers_that_could_not_be_read(self):
         gate = types.ModuleType(f'{library().__name__}.root_gate')
         gate.unknown_callers = lambda key, since: 2

@@ -33,7 +33,7 @@ Haber avisado no es haber resuelto: dar una orden cuenta cuando tiene hora, y a 
 | `MISSION <id> done` | Hizo `mission done`: dice que ha terminado | Compruebas en disco. Bien: `$L mission close` y la archivas (`archive_session`). Mal: `$L mission reopen` con lo que falla |
 | `MISSION <id> rest` | Llegó el día de mirar lo que depende de otro | Lo miras tú en su fuente. Resuelto: cierras. Si no: anotas qué contestó, dónde lo has visto y el día siguiente |
 | `NOMISSION session <id>` | Trabaja y nadie se lo encargó | «Lo que nadie pidió» (abajo) |
-| `NOMISSION commits <a>..<b>` | Hay commits en la rama principal sin cometido | Lanzas un auditor que diga qué son. Con respaldo, les escribes cometido; sin él, se lo cuentas a él con cómo se deshace |
+| `MAIN moved …` | Hay commits en la rama principal sin cometido | Lanzas un auditor que diga qué son. Con respaldo, les escribes cometido; sin él, se lo cuentas a él con cómo se deshace |
 | `NOMISSION replaced <id>` | Una supervisora o auxiliar relevada sigue abierta | Lees su entrega, recoges lo que le quede y la archivas |
 | `NOMISSION approval <id>` | Él aprobó reanudarla y no ha tenido turno | Se lo entregas ahora, o pasas su cometido a otro encargado, y dices cuál de las dos |
 | `NOMISSION change <cambio>…` | Cambios especificados sin encargado | Cometido y lanzamiento para cada uno que esté autorizado; el resto, aparcado con su motivo (`$L backlog --park`) |
