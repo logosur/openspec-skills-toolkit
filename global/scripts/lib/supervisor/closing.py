@@ -5,17 +5,12 @@ import sys
 import time
 import traceback
 
-from . import census, closable, cloud, lock as lock_mod, projects, providers, session_roles, settings, subprojects, usage_role, util
+from . import census, closable, cloud, kinds, lock as lock_mod, projects, providers, session_roles, settings, subprojects, usage_role, util
 from helper_policy import CLOSER, CONFIG_KEYS, REPORTS, active_of, enabled, off_note   # scripts/lib: settings puts it on the path
 
 
 def is_mailbox_row(row, owner):
-    box = (owner or {}).get('mailbox')
-    if box and box in (row['id'], row.get('cli')):  # no mailbox and no CLI id must not match: None in (id, None)
-        return True
-    title = util.fold_text(row.get('title') or '')
-    return (any(util.fold_text(m) in title for m in session_roles.ASK_GATE_MAILBOX_TITLES)
-            and session_roles.title_in_lock_scope(row.get('title') or '', owner or {}))
+    return kinds.reads_as(row, owner, kinds.QUESTIONS)
 
 
 # ---------------------------------------------------------------- the closing session
@@ -25,7 +20,6 @@ def is_mailbox_row(row, owner):
 # hold sessions and archive cloud sessions like the owner. It never asks the developer and never decides scope.
 # Where closing sessions are off (helper_policy: a low-performance machine, the config or the developer's order) none is
 # registered, waited for or counted on, F4b is the supervisor's, and a leftover one is a finished session to archive.
-CLOSER_TITLES = settings.CLOSER_TITLES
 CLOSER_POLL_S = 60
 CLOSER_REANNOUNCE_S = 30 * 60
 CLOSER_BLOCK_EVERY_S = 300
@@ -33,12 +27,7 @@ CLOSER_ALIVE_S = 45 * 60    # a closer whose record moved this recently, or with
 
 
 def _reads_as_closer(row, owner):
-    box = (owner or {}).get('closer')
-    if box and box in (row['id'], row.get('cli')):
-        return True
-    title = util.fold_text(row.get('title') or '')
-    return (any(m in title for m in CLOSER_TITLES)
-            and session_roles.title_in_lock_scope(row.get('title') or '', owner or {}))
+    return kinds.reads_as(row, owner, kinds.CLOSING)
 
 
 def is_closer_row(row, owner):
@@ -47,16 +36,12 @@ def is_closer_row(row, owner):
 
 
 def _reads_as_reports(row, owner):
-    if set(util.reports_ids(owner)) & {row['id'], row.get('cli')}:
-        return True
-    from . import titles   # lazily: titles imports modules that import this one
-    return titles.is_reports_title(row.get('title') or '', owner or {})
+    return kinds.reads_as(row, owner, kinds.REPORTS)
 
 
 def _was_reports(row, owner):
     """An earlier reports session (`reports_previous`): a helper until it is archived, which REPORTARCHIVE asks for."""
-    previous = (owner or {}).get('reports_previous')
-    return isinstance(previous, list) and bool({row['id'], row.get('cli')} & {i for i in previous if isinstance(i, str)})
+    return kinds.former(row, owner)
 
 
 def is_reports_row(row, owner):

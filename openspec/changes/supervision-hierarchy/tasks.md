@@ -51,7 +51,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [ ] 5.4 `run-spec`, `multiagente`, and the rows of «Texts that push towards asking» that are commands or skills; parity between `.claude` and `.cursor`
 - [ ] 5.5 The rules of the repository: unattended work, what the supervisor decides, deployment and hard limits, model of each role (I1, `unattended-questions`)
 ## 6. Who is who — today
-- [ ] 6.1 `kinds.py`; `closing`, `session_roles` and `usage_role` call it, with their present tests unchanged; `gone`, by the app id and by the CLI id (H3, I16)
+- [x] 6.1 `kinds.py`; `closing`, `session_roles` and `usage_role` call it, with their present tests unchanged; `gone`, by the app id and by the CLI id (H3, I16)
 - [ ] 6.2 The whole project for the root in the census, `closable` and `backlog`; the same output as today in a project without scopes (H5, `subproject-membership`)
 - [ ] 6.3 What may be archived: closed missions, replaced supervisors and helpers, questions session; an item `asked` holds only a session that is not gone (H14, H18, H19, I16, `subproject-membership`)
 - [ ] 6.4 Title with project, role and mission, never over one that the developer wrote (H3)
