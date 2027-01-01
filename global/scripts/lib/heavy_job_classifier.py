@@ -27,11 +27,25 @@ CPU_POOL = 'cpu'
 LIGHT_POOL = 'light'
 STACK = 'stack'     # a container start (`ddev start`, `docker compose up`, `docker run` without --rm): see `find_stack_start`
 LIGHT_KINDS = {'install', 'typecheck', 'lint', 'light', STACK}
-# Single-process (or very fast) tools only. phpstan and psalm spawn parallel workers on every core by default and
-# were not measured, so they stay in the cpu pool.
+# Single-process (or very fast) tools only. phpstan and psalm start a worker per core: see STATIC.
 TYPECHECK_TOOLS = {'tsc', 'vue-tsc', 'tsgo', 'mypy', 'pyright'}
 LIGHT_TOOLS = TYPECHECK_TOOLS | {'eslint', 'prettier', 'stylelint', 'biome', 'oxlint', 'phpcs', 'phpcbf',
                                  'php-cs-fixer', 'ruff', 'flake8', 'pylint', 'black', 'isort', 'shellcheck'}
+# The PHP analysers use every core, so a run over the project is heavy (`heavy-job run`, like an install), but it neither
+# compiles nor runs tests: it takes the rest group, where the processor rule holds it (`uses_every_core`). Its kind says so.
+STATIC = 'lint'
+STATIC_TOOLS = ('phpstan', 'psalm')
+STATIC_NAME_RE = re.compile(r'^(phpstan|psalm|stan)([:_-](?!clear|help).+)?$')     # a composer script, a make target
+STATIC_NO_RUN = {'--version', '-V', '--help', '-h', '--init', '--clear-cache', '--clear-global-cache', 'list', 'help',
+                 'clear-result-cache', 'dump-parameters', 'diagnose', 'completion', 'worker', 'fixer:worker'}
+STATIC_VALUE_OPTS = {'-c', '--configuration', '--config', '-l', '--level', '-a', '--autoload-file', '--memory-limit',
+                     '--error-format', '--output-format', '--threads', '--report', '-r', '--root', '--set-baseline',
+                     '--use-baseline', '--php-version'}
+DOCKER_RUN_VALUE_OPTS = {'-v', '--volume', '-w', '--workdir', '-e', '--env', '--env-file', '-u', '--user', '--name',
+                         '--network', '--net', '--entrypoint', '-p', '--publish', '--mount', '--platform', '-m', '--memory',
+                         '--memory-swap', '--cpus', '--cpuset-cpus', '-l', '--label', '--add-host', '-h', '--hostname',
+                         '--tmpfs', '--pull', '--ulimit', '--cap-add', '--cap-drop', '--security-opt', '--shm-size',
+                         '--group-add', '--volumes-from', '--log-driver', '--gpus', '--device', '--dns', '--ipc', '--pid'}
 LIGHT_SCRIPT_RE = re.compile(r'^(typecheck|type-check|types|tsc|lint|lint:[a-z0-9:-]+|format|format:check|'
                              r'prettier|eslint|stylelint)$')
 LIGHT_MAKE_RE = re.compile(r'^(lint|lint-[a-z0-9-]+|typecheck|type-check|types|format|fmt)$')
@@ -465,6 +479,8 @@ def _wrapper_step(prog, args):
             return ('hit', ('e2e', 'ddev e2e (suite e2e del proyecto)'))
         if pos and pos[0] == 'exec':
             return ('argv', _skip_opts(args[args.index('exec') + 1:], {'-s', '--service', '-d', '--dir'}))
+        if pos and pos[0] in ('composer',) + STATIC_TOOLS:
+            return _static_inside(args[args.index(pos[0]):])
         if _FIND_STACK and pos and pos[0] in ('start', 'restart'):
             return ('hit', (STACK, f'ddev {pos[0]} (arranca los contenedores del proyecto)'))
         return ('light',)
@@ -485,7 +501,9 @@ def _docker_step(prog, args):
             return ('hit', ('e2e', 'docker run con Playwright (suite e2e)'))
         if _FIND_STACK and '--rm' not in tail:    # a one-shot container (`--rm`) is short-lived: not a stack
             return ('hit', (STACK, f'{prog} run sin --rm (arranca un contenedor que sigue vivo)'))
-        return ('light',)
+        operands = _skip_opts(tail, DOCKER_RUN_VALUE_OPTS)
+        image = _base(operands[0]).split(':')[0] if operands else ''
+        return _static_inside(([image] if image in STATIC_TOOLS else []) + operands[1:])    # its entrypoint, or the command
     if sub == 'up' and _FIND_STACK and (compose or prog == 'docker-compose') and not (set(tail) & {'--dry-run'}):
         return ('hit', (STACK, f'{prog} compose up (arranca los contenedores del proyecto)'
                         if prog != 'docker-compose' else 'docker-compose up (arranca los contenedores del proyecto)'))
@@ -494,6 +512,18 @@ def _docker_step(prog, args):
                                      '--detach-keys'})
         return ('argv', operands[1:])  # operands[0] is the container or service name
     return ('light',)
+
+
+def _static_inside(argv):
+    """What `docker run` or `ddev composer` runs is judged only for a static analysis; whatever else it does stays light."""
+    global _COLLECT
+    if _FIND_APP or _FIND_STACK:
+        return ('light',)
+    saved, _COLLECT = _COLLECT, None
+    try:
+        return ('hit', _static_hit('en un contenedor')) if uses_every_core(argv) else ('light',)
+    finally:
+        _COLLECT = saved
 
 
 def _gradle_tasks(args):
@@ -1157,6 +1187,38 @@ def _check(argv):
 
     if prog in ('make', 'gmake'):
         return _check_make(args)
+    if prog == 'composer':
+        pos = _positionals(args, {'-d', '--working-dir'})
+        if pos[:1] == ['exec'] and len(pos) > 1:
+            return _check_static(_base(pos[1]), args[args.index(pos[1]) + 1:])
+        pos = pos[1:] if pos[:1] in (['run'], ['run-script']) else pos
+        return _static_hit(f'composer {pos[0]}') if pos and STATIC_NAME_RE.match(pos[0]) else None
+    if argv == [prog]:     # the bare word is a `case` pattern of a script; a run names its path or has arguments
+        return None
+    return _check_static(prog[:-len('.phar')] if prog.endswith('.phar') else prog, args)
+
+
+def _static_hit(what):
+    return (STATIC, f'{what} (análisis estático: un proceso por núcleo)')
+
+
+def _check_static(prog, args):
+    """phpstan or psalm over the project. Light: what analyses nothing, one process (`--debug`, `--threads=1`) and a few
+    explicit files, which phpstan does not share out among processes."""
+    if prog not in STATIC_TOOLS or set(args) & STATIC_NO_RUN:
+        return None
+    if ('--debug' in args if prog == 'phpstan' else '--threads=1' in args or '--threads 1' in ' '.join(args)):
+        return None
+    files = [a for a in _positionals(args, STATIC_VALUE_OPTS) if a not in ('analyse', 'analyze')]
+    if files and len(files) <= MAX_LIGHT_TEST_FILES and all(f.endswith('.php') and not glob.has_magic(f) for f in files):
+        return None
+    return _static_hit(prog)
+
+
+def _static_script(argv):
+    """A shell script told by name to run the analysis (`checks.sh lint phpstan`); what else it does is not known."""
+    if argv[0].endswith('.sh') and set(argv[1:]) & set(STATIC_TOOLS):
+        return _static_hit(' '.join([_base(argv[0])] + argv[1:]))
     return None
 
 
@@ -1351,7 +1413,8 @@ def _check_make(args):
             return ('render', f'make {t} (render de vídeo: todos los núcleos durante minutos)')
         if MAKE_HEAVY_RE.match(t):
             return ('gate', f'make {t} (puerta de calidad o suite)')
-    return None
+    static = [t for t in targets if STATIC_NAME_RE.match(t)]
+    return _static_hit(f'make {static[0]}') if static else None     # last: with a suite beside it, the suite decides
 
 
 def classify_argv(argv, _depth=0, _outside=False):
@@ -1395,8 +1458,8 @@ def classify_argv(argv, _depth=0, _outside=False):
 def _judge(argv, batched, via_shell, depth, outside, stages=None):
     """The verdict on a fully unwrapped argv: the heavy rules, then a test runner run in a loop or by a batcher,
     then a script judged by its content, then the project's own declared heavy commands."""
-    hit = _check(argv)
-    if hit:
+    static = hit = _check(argv)
+    if hit and hit[0] != STATIC:
         return hit
     runner = _test_runner(argv)
     if runner and (batched or _LOOP > 0):
@@ -1409,7 +1472,7 @@ def _judge(argv, batched, via_shell, depth, outside, stages=None):
         hit = _script_check(argv[0], via_shell, depth, outside)
         if hit:
             return hit
-    return _declared_heavy(argv, stages)
+    return _declared_heavy(argv, stages) or static or _static_script(argv)
 
 
 def classify_process(argv, cwd=None):
@@ -1589,6 +1652,8 @@ def argv_leaves(argv, depth=0):
             tool = _light_tool(prog, argv[1:])
             if tool:
                 return [('tool', tool)]
+            if _static_script(argv):
+                return [('heavy', STATIC), ('opaque',)]
             return [('trivial',)] if prog in TRIVIAL_PROGS else [('opaque',)]
         if step[0] == 'argv':
             argv = step[1]
@@ -1609,29 +1674,38 @@ def pool_for(argv, declared_kind=None):
       - anything the classifier calls heavy other than an install (tests, e2e, build, gate, emulator, ml) -> cpu,
         whatever --kind says;
       - a command made only of installs, known light tools and trivial commands -> light;
+      - a static analysis that uses every core (`uses_every_core`) the same, unless --kind names a kind that is not light;
       - an opaque command (a script) -> light only when --kind is a light kind, else cpu (the safe default)."""
     leaves = argv_leaves(argv)
     for leaf in leaves:
         if leaf[0] == 'heavy' and leaf[1] not in LIGHT_KINDS:
             return CPU_POOL, f'el comando lleva un trabajo de tipo {leaf[1]}'
     known = [leaf for leaf in leaves if leaf[0] in ('heavy', 'tool')]
-    if known and all(leaf[0] != 'opaque' for leaf in leaves):
-        names = [leaf[1] if leaf[0] == 'tool' else 'instalar dependencias' for leaf in known]
+    own = ('heavy', STATIC) not in leaves or declared_kind is None or declared_kind in LIGHT_KINDS
+    if known and own and all(leaf[0] != 'opaque' for leaf in leaves):
+        names = [leaf[1] if leaf[0] == 'tool' else 'análisis estático' if leaf[1] == STATIC else 'instalar dependencias'
+                 for leaf in known]
         return LIGHT_POOL, f'solo {", ".join(dict.fromkeys(names))}: ni compila apps ni corre tests'
     if declared_kind in LIGHT_KINDS:
         return LIGHT_POOL, f'--kind {declared_kind}'
     return CPU_POOL, 'puede compilar o correr tests (por defecto)'
 
 
+def uses_every_core(argv):
+    """Does this command run a static analysis with a worker per core (phpstan, psalm)? In the rest group it is the only one
+    the processor rule holds back."""
+    return ('heavy', STATIC) in argv_leaves(argv)
+
+
 def light_kind_of(argv):
     """The kind a light-only command gets when no --kind is given: typecheck, lint or install."""
     leaves = argv_leaves(argv)
     tools = [leaf[1] for leaf in leaves if leaf[0] == 'tool']
-    if any(leaf[0] == 'heavy' for leaf in leaves):
+    if any(leaf[0] == 'heavy' and leaf[1] != STATIC for leaf in leaves):
         return 'install'
     if any(t.split()[-1] in TYPECHECK_TOOLS or 'type' in t or t.endswith(' tsc') for t in tools):
         return 'typecheck'
-    return 'lint' if tools else None
+    return 'lint' if tools or ('heavy', STATIC) in leaves else None
 
 
 # Worker processes of test runners: (runner, regex over ONE argv element, names that identify a live runner when

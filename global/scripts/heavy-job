@@ -141,7 +141,9 @@ queue held by one of them keeps short jobs out (reason `reserved`), as for memor
     `admission_cpu_some_max_pct` (0: off). After `admission_cpu_escape_after_min` (20) above it, one waiting job goes in when the
     gated `run` jobs that hold slots use together less than `admission_cpu_escape_jobs_max_pct` (25) of the machine (0: when there
     is none): then the load is not theirs. A job that cannot be measured (no json, less than 10 s seen, a container client
-    in its tree) counts as busy. The ledger says `cpu_escape` and the clock starts again. Short and rest jobs never wait for it.
+    in its tree) counts as busy. The ledger says `cpu_escape` and the clock starts again. Short and rest jobs never wait for it,
+    but for a static analysis with a worker per core (phpstan, psalm) in the rest group: it waits here, for no cpu slot, and the
+    rest jobs behind it go on meanwhile.
   - Both escapes are for who waits: a `--no-wait` try neither renews their clocks nor starts through them.
 The waiters of a queue share one scan of /proc (`scan.json` in the state dir, reused for `scan_share_s`, 15; 0: off); the
 job that is about to start always looks again.
@@ -419,7 +421,7 @@ try:
     import heavy_job_classifier as classifier
     from heavy_job_classifier import (
         CPU_POOL, LIGHT_KINDS, LIGHT_POOL, _count_test_files, classify_argv, classify_command,
-        classify_outside_semaphore, light_kind_of, orphan_test_worker, pool_for,
+        classify_outside_semaphore, light_kind_of, orphan_test_worker, pool_for, uses_every_core,
     )
     import heavy_job_history as history
     import heavy_job_policy as policy
@@ -2967,6 +2969,12 @@ def io_gated_job(pool, kind, argv):
     return not found and light is None and kind == 'install'
 
 
+def cpu_gated_job(pool, argv):
+    """Does the processor rule hold this job back? The build-and-tests group always; in the rest group only a static analysis
+    that uses every core. The short lane never."""
+    return pool == CPU_POOL or (pool == LIGHT_POOL and uses_every_core(argv))
+
+
 def io_block(settings, reading):
     """Why a gated job must wait for the system I/O pressure, or None (no limit, no reading and no `full` value never
     block). The limit is exclusive: `full` avg60 above it blocks."""
@@ -3002,13 +3010,13 @@ _UNREAD = object()      # `resource_block` argument not given: read it now (None
 
 
 def resource_block(spec, weight, holders, others, mem, now, cwd, io_gated, settings=None, pressure=_UNREAD,
-                   io=_UNREAD, disks=_UNREAD, io_escape=False, cpu=_UNREAD, need=None, reserve_pct=0):
+                   io=_UNREAD, disks=_UNREAD, io_escape=False, cpu=_UNREAD, need=None, reserve_pct=0, cpu_gated=None):
     """Why a job of `weight` that found enough free slots must still wait, or None to admit it: the one function that
     `wait_for_turn`, the pass-by callback of `admission_context` and `collect_status` evaluate, so `status` and admission
     never disagree. In order: `admission_block` (memory and settle, only while another heavy job runs; no settle when `pause_covered` by `mem`,
     a `read_meminfo()`, with the declared `need` of the job and the `reserve_pct` of that rule), the memory pressure
     (every group but the rest group), the I/O pressure (jobs `io_gated` only; skipped with `io_escape`, the escape of
-    `io_escape_open`), the free disk of the job's directory and $HOME (every group) and the CPU (compile-and-test only). The readings are read now unless the
+    `io_escape_open`), the free disk of the job's directory and $HOME (every group) and the CPU (`cpu_gated`; not said: compile-and-test only). The readings are read now unless the
     caller gives them (`pressure` a `pressure_reading()`, `io` an `io_reading()` or None, `disks` a `disk_reading()`)."""
     settings = settings or io_settings()
     covered = pause_covered(weight, need, holders, mem, spec['threshold'], reserve_pct, spec['settle'], now)
@@ -3019,7 +3027,7 @@ def resource_block(spec, weight, holders, others, mem, now, cwd, io_gated, setti
         block = io_block(settings, io_reading() if io is _UNREAD else io)
     if block is None and (settings['admission_disk_min_free_gib'] > 0 or settings['admission_disk_min_free_pct'] > 0):
         block = disk_block(settings, disk_reading(disk_paths(cwd)) if disks is _UNREAD else disks)
-    if block is None and spec['name'] == CPU_POOL and settings['admission_cpu_some_max_pct'] > 0:
+    if block is None and (spec['name'] == CPU_POOL if cpu_gated is None else cpu_gated) and settings['admission_cpu_some_max_pct'] > 0:
         block = cpu_block(settings, cpu_reading() if cpu is _UNREAD else cpu)     # last: its escape skips nothing else
     return block
 
@@ -4671,7 +4679,7 @@ def head_wait(state, slots_block, holders, others, readings, now, fair):
         block = short_lane_block(spec['dir'], spec['n'], ticket_of(info, item['ts'], weight, SHORT_POOL), fair, now)
     block = block or slots_block(weight) or resource_block(
         spec, weight, holders, others, now=now, cwd=info.get('cwd') or os.getcwd(),
-        io_gated=info.get('io_gated', spec['name'] != LIGHT_POOL), need=info.get('need'),
+        io_gated=info.get('io_gated', spec['name'] != LIGHT_POOL), cpu_gated=info.get('cpu_gated'), need=info.get('need'),
         reserve_pct=memory_settings()['memory_reserve_pct'] if info.get('need') is not None else 0, **readings)
     partly = info.get('partly')             # only its own poll knows it (LR24)
     if block and block['reason'] == 'slots' and partly:
@@ -5991,6 +5999,7 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
     who = _WAITING.get('who') or {}
     cwd = who.get('cwd') or os.getcwd()
     io_gated = bool(who.get('io_gated', spec['name'] != LIGHT_POOL))
+    cpu_gated = bool(who.get('cpu_gated', spec['name'] == CPU_POOL))
     while True:
         fresh = pool_spec(spec['name'])
         if fresh['n'] != n and fresh['n'] > 0:
@@ -6025,6 +6034,9 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
         elif spec['name'] == SHORT_POOL and ahead and me is not None and \
                 all(short_capped(directory, n, t) for t in policy_tickets(ahead, SHORT_POOL)):
             overtaking = True     # every short waiter ahead is held back only by its repository's cap (design D2)
+        elif spec['name'] == LIGHT_POOL and ahead and not cpu_gated and all(t['info'].get('cpu_gated') for t in ahead) and \
+                cpu_block(ios, cpu_reading()):
+            overtaking = True     # only static analyses, which the processor rule holds back: what it does not hold goes on
         elif ahead and passes and fair.pass_after_s > 0 and policy.waited(me, now) >= fair.pass_after_s:
             # bounded pass-by: probe when every ticket ahead is passable (it cannot start, or it fills the pool)
             overtaking = policy.may_probe(me, policy_tickets(ahead, spec['name']), now, fair,
@@ -6062,7 +6074,8 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                 io_now = io_reading()
                 readings = {'pressure': pressure_reading() if spec['name'] != LIGHT_POOL else None,
                             'io': io_now, 'disks': disk_reading(disk_paths(cwd)), 'need': need_pct,
-                            'reserve_pct': mem_settings()['memory_reserve_pct'] if need_pct is not None else 0}
+                            'reserve_pct': mem_settings()['memory_reserve_pct'] if need_pct is not None else 0,
+                            'cpu_gated': cpu_gated}
                 block = resource_block(spec, weight, holders, others, mem, time.time(), cwd, io_gated, ios,
                                        **readings)
                 if spec['name'] == CPU_POOL and (block is None or block['reason'] in
@@ -6139,7 +6152,7 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                         print('heavy-job: la CPU lleva más de '
                               f'{ios["admission_cpu_escape_after_min"]:g} min saturada y los trabajos pesados en marcha casi no '
                               'la usan: arranco este por la salida de emergencia (cpu_escape).', file=sys.stderr)
-                    if spec['name'] == CPU_POOL and ios['admission_cpu_some_max_pct'] > 0:
+                    if cpu_gated and ios['admission_cpu_some_max_pct'] > 0:
                         pressure_wait_mark(False, CPU_WAIT_FILE)      # the next one waits its own time
                     if ios['admission_disk_min_free_gib'] > 0 or ios['admission_disk_min_free_pct'] > 0:
                         pressure_wait_mark(False, DISK_WAIT_FILE)
@@ -6172,7 +6185,7 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
             io_now = io_reading() if io_now is _UNREAD else io_now
             if io_block(ios, io_now) is not None:
                 pressure_wait_mark(True, IO_WAIT_FILE)
-        if spec['name'] == CPU_POOL and ios['admission_cpu_some_max_pct'] > 0 and not no_wait and cpu_block(ios, cpu_reading()):
+        if cpu_gated and ios['admission_cpu_some_max_pct'] > 0 and not no_wait and cpu_block(ios, cpu_reading()):
             pressure_wait_mark(True, CPU_WAIT_FILE)     # like the I/O clock: whatever rule this poll reports
         waits_mark(block['reason'])
         reserved_now = me is not None and policy.reserved(me, time.time(), fair)
@@ -6269,7 +6282,8 @@ def waiter_info(args, kind, mode, spec=None):
     cwd = os.getcwd()
     info = {'mode': mode, 'kind': kind, 'label': args.label or '', 'cwd': cwd, 'project': project_of(cwd),
             'argv': list(args.cmd), 'priority_aware': 1,
-            'io_gated': io_gated_job((spec or pool_spec(CPU_POOL))['name'], kind, args.cmd)}
+            'io_gated': io_gated_job((spec or pool_spec(CPU_POOL))['name'], kind, args.cmd),
+            'cpu_gated': cpu_gated_job((spec or pool_spec(CPU_POOL))['name'], args.cmd)}
     if getattr(args, 'detached_id', None):
         info['detached'] = args.detached_id
     need = need_memory_arg(args)
@@ -7457,7 +7471,7 @@ def cmd_classify(args):
         die('heavy-job classify: falta el comando (tras --) o --stdin', 2)
     command = sys.stdin.read() if args.stdin else ' '.join(args.cmd)
     result = classify_command(command)
-    pool, why = pool_for(['bash', '-c', command]) if light_slot_count() > 0 else (CPU_POOL, '')
+    pool, why = pool_for(['bash', '-c', command], result[0] if result else None) if light_slot_count() > 0 else (CPU_POOL, '')
     if args.json:
         print(json.dumps({'heavy': bool(result), 'kind': result[0] if result else None,
                           'reason': result[1] if result else None, 'pool': pool, 'pool_reason': why}))

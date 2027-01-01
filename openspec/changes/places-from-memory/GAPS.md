@@ -67,7 +67,7 @@ Left for another change, one line each:
 
 - A settings file that cannot be read falls back to `auto` without a word, also when it said fewer places.
 - `status` may give the same number to a job in a place that is closed now and to one of the other group.
-- Static analysis that uses every core is called light by `classify`, and goes to the lane that the pressure rule does not hold back: with it running, pressure was 82 % against 62 %.
+- Static analysis that uses every core was called light by `classify`, and the pressure rule did not hold it back: settled in `heavy-job-shared-scan`, R1.4 (task 6). A target or a script that runs it under another name (`make lint`) is still taken for light: recipes are not read.
 - A third of the jobs that wait for these places run for less than a minute: the short lane is for them, and nobody tells who launches them.
 
 Added by whoever integrates: the number of places is judged by when the work ends, not by how long it waits (PM1, D2, 5.1, 5.2, 5.4).

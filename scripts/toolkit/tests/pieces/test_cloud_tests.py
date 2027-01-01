@@ -405,6 +405,23 @@ class TestOptionalPieces(Base):
             m.run_preflight(proj, {'preflight': ['exit 7']}, 'ci', {}, tree, False)
         self.assertEqual(out.getvalue().strip(), 'PREFLIGHT_SKIPPED ci (heavy-job is not installed)')
 
+    def test_a_preflight_that_found_no_room_has_not_failed(self):
+        repo = self.repo()
+        tree = self.git('rev-parse', 'HEAD^{tree}', cwd=repo)
+        full = os.path.join(self.tmp, 'full-heavy-job')
+        with open(full, 'w') as handle:     # no room for the first command; the second one runs and fails
+            handle.write('#!/bin/sh\necho "$*" >> "$0.args"\ncase "$*" in *first) exit 75 ;; esac\nexit 7\n')
+        os.chmod(full, 0o755)
+        m = self.module(HEAVY_JOB_BIN=full)
+        with mock.patch('sys.stdout', new_callable=__import__('io').StringIO) as out, self.assertRaises(SystemExit) as end:
+            m.run_preflight(m.Project(repo), {'preflight': ['first', 'second']}, 'ci', {}, tree, False)
+        self.assertEqual(end.exception.code, 6)
+        lines = out.getvalue().splitlines()
+        self.assertRegex(lines[0], r'^PREFLIGHT_SKIPPED ci \(no room here in \d+ min\) command=first$')
+        self.assertTrue(lines[1].startswith('PREFLIGHT_FAILED ci exit=7 command=second'), lines)
+        with open(full + '.args') as handle:
+            self.assertIn(f'--max-wait {m.PREFLIGHT_MAX_WAIT_S} --', handle.readline())
+
     def test_heavy_job_absent_stops_nothing(self):
         repo = self.repo()
         tree = self.git('rev-parse', 'HEAD^{tree}', cwd=repo)

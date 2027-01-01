@@ -237,6 +237,7 @@ LAUNCH_BACKOFF_S = 600  # after a failed launch, no new launch is tried for this
 QUEUE_MAX_S = 3 * 3600  # a run still queued after this long expires (the runner never became free)
 DEFAULT_STALE_DEADLINE_H = 3  # config `stale_deadline_h`: a sent run found this long past its deadline expires instead of going out again
 PREFLIGHT_TIMEOUT_S = 20 * 60
+PREFLIGHT_MAX_WAIT_S = 10 * 60      # for its place: a check that found no room has not failed
 PUMP_MAX_S = 8 * 3600
 RETRYABLE_EXITS = (96, 97, 98)  # 96: built but the files did not arrive; 97, 98: the cloud could not run it or its result was unreadable. Never reused
 HEAVY_JOB_BIN = os.environ.get('HEAVY_JOB_BIN', os.path.expanduser('~/.claude/scripts/heavy-job'))
@@ -2615,8 +2616,8 @@ def run_preflight(proj, recipe, name, suite, tree, skip):
         print(f'PREFLIGHT_SKIPPED {name} (heavy-job is not installed)')
         return
     for cmd in cmds:
-        argv = [HEAVY_JOB_BIN, 'run', '--kind', 'typecheck', '--label', f'cloud-tests preflight {name}', '--',
-                'bash', '-c', cmd]
+        argv = [HEAVY_JOB_BIN, 'run', '--kind', 'typecheck', '--label', f'cloud-tests preflight {name}',
+                '--max-wait', str(PREFLIGHT_MAX_WAIT_S), '--', 'bash', '-c', cmd]
         proc = subprocess.Popen(argv, cwd=proj.top, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                                 start_new_session=True)
         try:
@@ -2629,6 +2630,9 @@ def run_preflight(proj, recipe, name, suite, tree, skip):
                 pass
             out = (proc.communicate()[0] or '') + f'\n(preflight timed out after {PREFLIGHT_TIMEOUT_S // 60} min)'
             code = 124
+        if code == 75:      # heavy-job's word for «no room»
+            print(f'PREFLIGHT_SKIPPED {name} (no room here in {PREFLIGHT_MAX_WAIT_S // 60} min) command={cmd}')
+            continue
         if code != 0:
             print(f'PREFLIGHT_FAILED {name} exit={code} command={cmd}')
             print('\n'.join((out or '').rstrip().splitlines()[-40:]))

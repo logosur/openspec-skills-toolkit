@@ -211,6 +211,99 @@ CLASSIFY_CASES = [
     ('FOO=1', None),
 ]
 
+# phpstan and psalm start a worker per core, however they are launched
+STATIC_CASES = [
+    ('vendor/bin/phpstan analyse --no-progress --memory-limit=1G', 'lint'),
+    ('vendor/bin/phpstan', 'lint'),
+    ('php -d memory_limit=2G vendor/bin/phpstan analyse -c phpstan.neon src/A.php src', 'lint'),
+    ('php tools/phpstan.phar analyse src', 'lint'),
+    ('timeout 300 vendor/bin/phpstan analyse $FILES > /tmp/out.log 2>&1', 'lint'),
+    ('vendor/bin/psalm', 'lint'),
+    ('vendor/bin/psalm --threads=8', 'lint'),
+    ('composer phpstan -- --no-progress', 'lint'),
+    ('composer -d api run phpstan', 'lint'),
+    ('composer stan:api', 'lint'),
+    ('composer exec phpstan analyse', 'lint'),
+    ('make lint cs phpstan', 'lint'),
+    ('tools/worktree-slot.sh make phpstan', 'lint'),
+    ('tools/static-checks.sh lint cs phpstan', 'lint'),
+    ('ddev exec "cd api && composer phpstan"', 'lint'),
+    ('ddev composer phpstan', 'lint'),
+    ('ddev phpstan analyse src', 'lint'),
+    ('docker compose exec -T -e XDEBUG_MODE=off api sh -c "composer phpstan 2>&1 | tail"', 'lint'),
+    ('docker compose run --rm -T --no-deps api composer phpstan', 'lint'),
+    ('docker run --rm -v $PWD:/app -w /app api:latest sh -c "vendor/bin/phpstan analyse src"', 'lint'),
+    ('docker run --rm -v $PWD:/app ghcr.io/phpstan/phpstan analyse src', 'lint'),
+    ('make ci phpstan', 'gate'),     # with a suite beside it, the suite decides
+    ('composer phpstan && vendor/bin/phpunit', 'lint'),
+    # one process, a few files or nothing analysed
+    ('vendor/bin/phpstan analyse --debug src', None),
+    ('vendor/bin/phpstan analyse --no-progress src/A.php tests/ATest.php', None),
+    ('vendor/bin/phpstan --version', None),
+    ('vendor/bin/phpstan clear-result-cache', None),
+    ('vendor/bin/psalm --threads=1', None),
+    ('vendor/bin/psalm --threads 1', None),
+    ('composer phpstan:clear-cache', None),
+    ('composer require --dev phpstan/phpstan', None),
+    ('composer show phpstan/phpstan', None),
+    ('make -n phpstan', None),
+    # a mention is not a run
+    ('grep -rn phpstan composer.json', None),
+    ('pgrep -af phpstan', None),
+    ('rm -rf var/cache/phpstan', None),
+    ('docker run --rm -v cache:/tmp/phpstan alpine ls', None),
+    ('heavy-job run --kind lint -- vendor/bin/phpstan analyse', 'lint'),     # `classify` looks inside; the gate does not
+    # the checks of one process keep their lane
+    ('npx tsc -b', None),
+    ('npx eslint src', None),
+    ('ruff check .', None),
+    ('vendor/bin/phpcs src', None),
+    ('vendor/bin/php-cs-fixer fix --dry-run', None),
+    ('tools/static-checks.sh lint cs', None),
+    ('make cs', None),
+    ('ddev composer install', None),
+    ('docker compose run --rm api npx tsc -b', None),
+]
+
+
+class StaticAnalysisTest(unittest.TestCase):
+    def test_cases(self):
+        for command, kind in STATIC_CASES:
+            with self.subTest(command=command):
+                hit = HJ.classify_command(command)
+                self.assertEqual(hit[0] if hit else None, kind)
+
+    def test_a_case_pattern_of_a_script_is_not_a_run(self):
+        root = tempfile.mkdtemp(prefix='heavy-job-static-')
+        self.addCleanup(shutil.rmtree, root, True)
+        with open(os.path.join(root, 'checks.sh'), 'w') as handle:
+            handle.write('#!/bin/bash\nfor step in "$@"; do\n  case $step in\n    lint) npx eslint src ;;\n'
+                         '    phpstan) true ;;\n  esac\ndone\n')
+        self.assertIsNone(HJ.classify_command('bash checks.sh lint', cwd=root))
+
+    def test_its_lane_and_whether_the_processor_rule_holds_it(self):
+        for argv, kind, pool, held in (
+                (['vendor/bin/phpstan', 'analyse'], 'lint', 'light', True),
+                (['vendor/bin/phpstan', 'analyse'], None, 'light', True),
+                (['bash', '-c', 'cd api && composer phpstan'], 'typecheck', 'light', True),
+                (['tools/static-checks.sh', 'lint', 'phpstan'], 'lint', 'light', True),
+                (['tools/static-checks.sh', 'lint', 'phpstan'], None, 'cpu', True),     # what else it does is not known
+                (['vendor/bin/phpstan', 'analyse'], 'gate', 'cpu', True),
+                (['bash', '-c', 'composer phpstan && vendor/bin/phpunit'], 'lint', 'cpu', True),
+                (['tools/static-checks.sh', 'lint', 'cs'], 'lint', 'light', False),
+                (['npx', 'tsc', '-b'], 'typecheck', 'light', False),
+                (['npx', 'eslint', 'src'], 'lint', 'light', False),
+                (['npm', 'ci'], 'install', 'light', False)):
+            with self.subTest(argv=argv, kind=kind):
+                self.assertEqual((HJ.pool_for(argv, kind)[0], HJ.uses_every_core(argv)), (pool, held))
+        self.assertEqual(HJ.light_kind_of(['vendor/bin/phpstan', 'analyse']), 'lint')
+
+    def test_its_own_workers_are_not_more_jobs(self):
+        for argv, heavy in ((['php', 'vendor/bin/phpstan', 'analyse', 'src'], True),
+                            (['php', 'vendor/bin/phpstan', 'worker', '--port', '40001', 'src'], False)):
+            with self.subTest(argv=argv):
+                self.assertEqual(HJ.classifier.classify_process(argv) is not None, heavy)
+
 
 class SmallTestTargetTest(unittest.TestCase):
     """Directories with at most MAX_LIGHT_TEST_FILES test files are a light run; anything bigger or uninspectable is a suite."""
