@@ -2941,6 +2941,10 @@ sys.exit(0 if done else 75)
         from scripts.toolkit.tests.pieces._fake_approval import FakeApproval
         self.fake_approval = FakeApproval(self.tasks)
         self.fake_approval.verdicts(verdicts or {})
+        config = os.path.join(self.home, '.claude', 'toolkit', 'config')   # waiting for his yes is only under `him`
+        os.makedirs(config, exist_ok=True)
+        with open(os.path.join(config, 'resume-approval.json'), 'w') as fh:
+            json.dump({'decided_by': 'him'}, fh)
         return self.fake_approval.path
 
     def run_with_approval(self, *args, sid='me'):

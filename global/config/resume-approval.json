@@ -1,6 +1,6 @@
 {
   "enabled": false,
-  "decided_by": "him",
+  "decided_by": "machine",
   "hold_from_pct": 90,
   "stale_after_min": 60,
   "approval_valid_min": 60,

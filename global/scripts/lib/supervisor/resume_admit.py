@@ -257,8 +257,10 @@ def reason_text(entry):
         return 'he refused this wake' if reason in ('denied', '') else f'not woken: {reason}'
     if reason == ERROR_REASON:
         return 'the approval could not be read, so it waits'
-    if 'sale sola' in reason:      # `resume_machine.BY_ITSELF`: for use or for its turn, never for him
-        return f'it waits, nobody is asked ({reason})'
+    import resume_cost
+    import resume_machine
+    if 'sale sola' in reason or resume_machine.decides(resume_cost.load()):   # for use or its turn, never for him
+        return f'it waits, nobody is asked ({reason})' if reason else 'it waits, nobody is asked'
     return f'it waits for his approval ({reason})' if reason else 'it waits for his approval'
 
 

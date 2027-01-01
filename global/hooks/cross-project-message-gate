@@ -230,6 +230,26 @@ def ran_turn_at(cli_session_id: str, since: float):
 PROJECT_RESUME_MARKER = CONFIG["project_resume_marker"]
 
 
+def _pause_module():
+    import importlib.machinery, importlib.util
+    path = os.path.expanduser(os.environ.get("PROJECT_PAUSE_BIN", "~/.claude/scripts/project-pause"))
+    loader = importlib.machinery.SourceFileLoader("project_pause_for_gate", path)
+    spec = importlib.util.spec_from_loader(loader.name, loader)
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def keep_held_resume(sid: str, to: str) -> None:
+    """A resume he ordered that now waits (use, turn, memory) does not run out while it waits. Never breaks the send."""
+    if not _RUN.get("project_resume"):
+        return
+    try:
+        _pause_module().resume_held(to)
+    except Exception as exc:
+        log(sid, "project-resume-not-kept", to, type(exc).__name__)
+
+
 def project_resume(to: str, inp: dict):
     """Verdict on a «[reanudar proyecto]» message: None (no marker), ("allow", project) or ("deny", reason).
 
@@ -239,13 +259,7 @@ def project_resume(to: str, inp: dict):
     if PROJECT_RESUME_MARKER not in text:
         return None
     try:
-        import importlib.machinery, importlib.util
-        path = os.path.expanduser(os.environ.get("PROJECT_PAUSE_BIN", "~/.claude/scripts/project-pause"))
-        loader = importlib.machinery.SourceFileLoader("project_pause_for_gate", path)
-        spec = importlib.util.spec_from_loader(loader.name, loader)
-        module = importlib.util.module_from_spec(spec)
-        loader.exec_module(module)
-        ok, why = module.resume_allowed(to)
+        ok, why = _pause_module().resume_allowed(to)
     except Exception as err:
         return "deny", f"no se pudo comprobar la reanudación ({type(err).__name__})"
     return ("allow", why) if ok else ("deny", why)
@@ -1501,6 +1515,58 @@ def resume_exception(payload, sid, to, text, ids, label):
     return None
 
 
+NAMED = "named"   # he named the sleeping session in a recent message of this one: the send goes, past the ledger too
+
+
+def asleep_check(payload: dict, to: str, sid: str):
+    """What he ordered to leave asleep (`asleep` of its project's supervision.json) is asked about on every send, whatever the
+    approval piece says and whoever drives the sender: True when the send was denied (the answer is written), NAMED when a
+    recent message of his in this session names what is asleep, else False."""
+    try:
+        from supervisor import asleep, stopped
+        found = cold_recipient(to, payload.get("tool_name") or "", payload.get("session_id") or "", warm_too=True)
+        if found is None:
+            return False
+        ids, label = found
+        info = stopped.stopped_info(ids[0])
+        cwd = info.get("cwd")
+        ids = list(dict.fromkeys([*ids, *(info.get("ids") or [])]))
+        if not asleep.holds(ids[0], cwd, ids):
+            return False
+    except ImportError:
+        return False
+    if not info.get("stopped"):
+        return False     # he is working there: only its stopped state sleeps
+    if named_by_him(payload, sid, ids, label, cwd):
+        log(sid, "allow-resume-developer", to, "duerme y su mensaje la nombra")
+        return NAMED
+    return explain_held(sid, to, label, "asleep", resume_answer({"rule": "asleep"}, "DENIED"))
+
+
+def named_by_him(payload: dict, sid: str, ids, label, cwd) -> bool:
+    """A recent message proven to be his, in this session, names the sleeping session: its title or id; its scope when only a
+    part of a project sleeps; its folder when all of it does. Not known is not named."""
+    try:
+        from supervisor import ask_gate, human_turns, lock as lock_mod, subprojects
+        path = ask_gate.session_transcript(payload, sid)
+        seen = path and human_turns.last_proven_human_input(
+            path, time.time() - ask_gate.ask_gate_presence_minutes() * 60, True)
+        if not seen or not seen[1]:
+            return False
+        names = [label, *ids]
+        for owner in lock_mod.all_lock_files():
+            if set(ids) & set(subprojects._lock_session_ids(owner)):
+                names.append(owner.get("subproject") or os.path.basename((owner.get("checkout") or "").rstrip("/")))
+        if cwd:
+            from supervisor import settings
+            root = project_root(cwd)
+            if "*" in settings.project_get("supervision", "asleep", root, []):
+                names.append(os.path.basename(root.rstrip("/")))
+        return any(_token_in(str(name), seen[1]) for name in names if name)
+    except Exception:
+        return False
+
+
 def resume_approval_deny(payload: dict, to: str, sid: str, peek: bool = False) -> bool:
     """True when it denied (it wrote the answer). Deny a message that would wake a stopped local session at a cost its owner has not approved
     (resume-cost-approval). It runs only with the piece on, so every other send is untouched. Passes without asking the
@@ -1679,7 +1745,7 @@ def dialog_presence_text() -> str:
 
 
 # What the run knows before it can fail: the recipient and, once identified, why it is outside the project.
-_RUN = {"sid": "unknown", "to": "", "outside": None, "payload": None, "switch": None}
+_RUN = {"sid": "unknown", "to": "", "outside": None, "payload": None, "switch": None, "project_resume": False}
 
 
 def main() -> int:
@@ -1738,16 +1804,26 @@ def _main() -> int:
                     return False
                 resume_notify_error(type(exc).__name__)
                 return deny_unread(_RUN["sid"], _RUN["to"], _RUN["to"])
+        slept = False
+        try:
+            slept = asleep_check(_RUN["payload"], _RUN["to"], _RUN["sid"])
+        except Exception as exc:  # the approval below asks the same of the ledger
+            log(_RUN["sid"], "resume-approval-error", _RUN["to"], type(exc).__name__)
+        if slept is True:
+            return code
         # the order of the checks: the approval only looks, then the cold-wake budget, and the approval is used up last,
         # so that a send another rule refuses never costs him an approval
-        if approval(True):
+        if slept != NAMED and approval(True):
+            keep_held_resume(_RUN["sid"], _RUN["to"])
             return code
         try:
             if cold_wake_deny(_RUN["payload"], _RUN["to"], _RUN["sid"]):
+                keep_held_resume(_RUN["sid"], _RUN["to"])
                 return code
         except Exception as exc:  # the extra rule never breaks a send: it fails open, and says so in the log
             log(_RUN["sid"], "cold-wake-error", _RUN["to"], type(exc).__name__)
         if _RUN["spend"] and approval(False):
+            keep_held_resume(_RUN["sid"], _RUN["to"])
             return code
         note_send()
     return code
@@ -1767,13 +1843,14 @@ def _decide() -> int:
     if not to:
         return 0
     sid = payload.get("session_id") or "unknown"
-    _RUN.update(sid=sid, to=to, outside=None, payload=payload, switch=None)
+    _RUN.update(sid=sid, to=to, outside=None, payload=payload, switch=None, project_resume=False)
     transcript = payload.get("transcript_path") or ""
     mine = project_root(payload.get("cwd") or os.getcwd())
 
     resume = project_resume(to, payload.get("tool_input") or {}) if enabled("project_resume") else None
     if resume and resume[0] == "allow":
         log(sid, "allow-project-resume", to, "reanudación del proyecto " + resume[1])
+        _RUN["project_resume"] = True
         return 0
     if resume:
         log(sid, "deny-project-resume", to, resume[1])

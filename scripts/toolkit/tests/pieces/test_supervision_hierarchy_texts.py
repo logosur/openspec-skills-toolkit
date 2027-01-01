@@ -189,8 +189,9 @@ class ShippedTextTest(sl.Base):
     def test_the_rules_send_to_one_definition(self):
         rule = flat(read('global/rules/desatencion-sin-preguntas.md'))
         for needle in ('hace falta su atención', 'de forma segura', '`authorization`', '`datum`', '`asked`', '`radical`',
-                       '`undetermined`', '`cost`', 'ask-queue decide'):
+                       '`undetermined`', 'ask-queue decide', 'Reanudar una sesión parada no se le pregunta'):
             self.assertIn(needle, rule)
+        self.assertNotIn('`cost`', rule)          # a resume is never asked, so it is no admitted reason
         for name in RULES[1:4]:
             self.assertIn('desatencion-sin-preguntas.md', read('global/rules', name), name)
 

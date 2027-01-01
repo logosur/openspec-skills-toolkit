@@ -97,7 +97,7 @@ ask-queue add --project "$PWD" --reason <motivo> --tried "<qué se probó, se le
 
 | Qué | Cuándo |
 |---|---|
-| `radical` y `cost` | Enseguida |
+| `radical`; `cost`, solo con `him` | Enseguida |
 | Lo que bloquea algo que él ordenó, o lleva `ask_due_after_h` horas (24) bloqueando trabajo real | En la tanda parcial: una cada `ask_partial_batch_window_h` horas (12); una nueva con `--order` no espera |
 | El resto de lo admitido | En la tanda final. Hasta entonces sale en la página, con lo que se hace entretanto |
 | Lo que no tiene motivo | Nunca |
@@ -187,6 +187,6 @@ Lo que él mandó dormir o rechazó, y lo que nadie necesita, no se despierta.
 - **El trabajo no la espera**: lo relevas desde el disco (`raiz.md`). Nadie le pregunta por ella ni dice que espera su respuesta.
 - **No la despiertas por otro camino**: ni `start_session`, ni un `revive` forzado. Lo decidido, en `resume-approval log`.
 - **Miras con `$L revive --look`**, que no cambia nada. `$L revive` a secas gasta un intento: es de la tarea que envía.
-- Solo con `decided_by: "him"` (el valor del toolkit) las caras van en un lote a la sesión de preguntas: `resume-approval
+- Solo con `decided_by: "him"`, escrito así, las caras van en un lote a la sesión de preguntas: `resume-approval
   show <lote> --dialog`, y su respuesta con `resume-approval answer`. Nunca se aprueba una que él no eligió. Una que siga sin
   turno te llega como `NOMISSION approval`.

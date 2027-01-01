@@ -88,12 +88,12 @@ def deny_reason(code, wrong, card=False, lock=None):
         boss = (f' Lo que no puedas decidir va a decisiones_abiertas de tu informe a la supervisora '
                 f'«{lock.get("title") or lock.get("session_id") or "de este proyecto"}», con lo que aplicas mientras tanto.')
     end = ' Para terminar el turno, haz el paso siguiente o deja solo el resumen, sin `ask` ni `actions`.' if card else ''
-    add = '`~/.claude/scripts/ask-queue add --reason authorization|datum|asked|radical|undetermined|cost --tried … --default-kind …`'
+    add = '`~/.claude/scripts/ask-queue add --reason authorization|datum|asked|radical|undetermined --tried … --default-kind …`'
     return _deny(f'Pregunta sin un motivo admitido: {wrong}. {REASON_TEST}Por eso, {_decide()}.{boss} Solo si es una autorización '
-                 'que una regla o un control le reserva, un dato que solo tiene él, algo que pidió elegir, un rumbo radical, '
-                 'algo que un panel no pudo determinar o una reanudación cara, regístrala con `~/.claude/scripts/ask-queue add '
+                 'que una regla o un control le reserva, un dato que solo tiene él, algo que pidió elegir, un rumbo radical '
+                 'o algo que un panel no pudo determinar, regístrala con `~/.claude/scripts/ask-queue add '
                  '--project "$PWD" --question … --default … --default-kind not-done|gap|as-is-without-publishing --why … --blocks … --reason '
-                 'authorization|datum|asked|radical|undetermined|cost --tried …` y su prueba (si falta algo, dice qué campo), '
+                 'authorization|datum|asked|radical|undetermined --tried …` y su prueba (si falta algo, dice qué campo), '
                  f'y repite la pregunta {where}: se abre en el acto. Repetirla igual no la abre.{end}',
                  f'D{_decide()[1:]}.{boss}{end} Pregunta sin un motivo admitido: {wrong}. Solo si le toca a él, '
                  f'regístrala con {add} y repítela {where}.')
@@ -160,8 +160,8 @@ def deny_question(owner, local):
             f'va a la sesión de preguntas una decisión que el panel votó radical por unanimidad (ask-queue add '
             f'--radical --cost), y la tanda parcial: las preguntas de la cola que bloquean trabajo y nunca se le '
             f'presentaron (`ask-queue list --due`: las que bloquean una orden suya, con --order, y las que llevan '
-            f'tiempo bloqueando trabajo real), todas juntas, como un radical, cuando te llegue ASKDUE; el lote de '
-            f'reanudaciones caras le llega solo. Ninguna de las tres para el resto del trabajo. Mientras no se '
+            f'tiempo bloqueando trabajo real), todas juntas, como un radical, cuando te llegue ASKDUE. Reanudar una '
+            f'sesión parada no se le pregunta. Ninguna de las dos para el resto del trabajo. Mientras no se '
             f'le presenten, ningún informe dice que algo espera su respuesta. La tanda final se manda una sola vez (F9), cuando todo está integrado (y, donde las '
             f'reglas lo autorizan, desplegado en pre-producción) y cada sesión hija está archivada o, sin autorización para archivarla, aparcada con su '
             f'decisión en ask-queue: la sesión de preguntas la presenta entera como diálogos de preguntas, sin informe '
@@ -288,7 +288,7 @@ def deny_absent(minutes, last_s=None, fresh=None, cwd=None):
         f'sesión de preguntas, cuando no queda ninguna spec por implementar, todo está integrado (y, donde las reglas '
         f'lo autorizan, desplegado en pre-producción) y cada sesión hija está archivada o aparcada con su decisión en ask-queue. '
         f'Antes del final solo se adelantan un rumbo radical votado por unanimidad, la tanda parcial de las preguntas '
-        f'que bloquean trabajo (`ask-queue list --due`) y las reanudaciones caras. '
+        f'que bloquean trabajo (`ask-queue list --due`). '
         f'En wrap_up, sin una pregunta admitida, quita `ask` y `actions` y deja solo el recap.')
     return _deny(reason, f'{KEEP}; al terminar el turno puedes dejársela una vez en la caja final, con «[<id>]» en el texto de `ask`. '
                          f'{head}, y un diálogo para la sesión hasta que conteste.')

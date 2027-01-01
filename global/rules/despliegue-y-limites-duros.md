@@ -66,7 +66,7 @@ la vez puede gastar buena parte del límite de uso de la cuenta.
 - **Con `decided_by: "machine"` nunca se pregunta:** la cara sale, varias seguidas salen de pocas en pocas y, sin uso en la
   cuenta, esperan a que lo haya. No se despierta lo que él mandó dormir o rechazó, ni lo que nadie necesita. Su trabajo
   sigue mientras desde lo que hay en disco.
-- Con `decided_by: "him"` (el valor del toolkit), la cara espera su aprobación en un solo lote por proyecto, en la sesión de
+- Solo con `decided_by: "him"`, escrito así, la cara espera su aprobación en un solo lote por proyecto, en la sesión de
   preguntas; la aprobación sirve una vez y caduca (`approval_valid_min`).
 - Una sesión que el desarrollador lleva en persona no pasa por esto: su mensaje en ella es la orden.
 - Si el control no se puede leer, el envío no se hace y se repite después.

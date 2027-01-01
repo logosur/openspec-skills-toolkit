@@ -31,7 +31,8 @@ Each item records its origin: `session` (the CLI session id, from --session or C
                                                   session, like a radical one, and outside the final batch, the
                                                   partial batch and its window: it is never blocking-due and never
                                                   counts as «a batch was asked»
-                [--reason authorization|datum|asked|radical|undetermined|cost] [--tried T] and the proof of that reason
+                [--reason authorization|datum|asked|radical|undetermined] [--tried T] and the proof of that reason
+                                                  (`cost` only under `decided_by: "him"` of resume-approval, which writes it)
                                                   admits the item: without it the item is stored but no dialog may
                                                   show it and it is never due. Exit 2 names what is missing (the item
                                                   stays stored: add the same question again with that field) or why it
@@ -996,7 +997,7 @@ def open_item_for(batch, targets):
 
 def resumes_by_machine():
     piece = _load_piece('resume-approval', {}) if _load_piece else None
-    return isinstance(piece, dict) and piece.get('enabled') is True and piece.get('decided_by') == 'machine'
+    return isinstance(piece, dict) and piece.get('enabled') is True and piece.get('decided_by') != 'him'
 
 
 def cmd_add(args):

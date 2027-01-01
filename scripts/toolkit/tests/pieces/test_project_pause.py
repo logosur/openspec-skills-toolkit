@@ -317,7 +317,7 @@ class CycleTests(Sandbox):
         return done.stdout
 
     def test_resume_shows_the_estimate_and_how_to_record_his_yes(self):
-        out = self.resume_with_estimate(self.fake_estimate())
+        out = self.resume_with_estimate(self.fake_estimate(decided_by='him'))
         self.assertIn('ESTIMATE waking 1 session(s): about 400,000 tokens', out)
         self.assertIn('ESTIMATE about 8 % of the 5-hour limit', out)
         self.assertIn('resume-approval approve --target', out)

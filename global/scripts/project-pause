@@ -542,9 +542,9 @@ def resume_estimate_lines(ids):
         return []
     if not isinstance(data, dict) or data.get('enabled') is not True or not isinstance(data.get('total'), dict):
         return []
-    if data.get('decided_by') == 'machine':
-        return ['He has ordered it and nobody asks him what it costs: send the texts. One that the message gate holds goes at the '
-                'hour it names; go on with the next']
+    if data.get('decided_by') != 'him':
+        return ['He has ordered it and nobody asks him what it costs: send the texts. One that the message gate holds is not '
+                'lost: it goes at the hour it names, or the revive task sends it; go on with the next']
     total = data['total']
     if total.get('unknown') or not isinstance(total.get('tokens'), (int, float)):
         lines = [f'ESTIMATE waking {len(ids)} session(s): the cost of some of them is unknown']
@@ -584,7 +584,7 @@ def cmd_resume(args):
     titles = {s['id']: s.get('title') for s in data.get('sessions', [])}
     wake = to_wake(data)
     event = {'key': data['key'], 'name': data['name'], 'resumed_at': now_iso(), 'order': order,
-             'by': args.by or os.environ.get('CLAUDE_CODE_HOST_SESSION_ID') or '',
+             'by': args.by or os.environ.get('CLAUDE_CODE_HOST_SESSION_ID') or '', 'owed': True,
              'wake': [{'session': sid, 'title': titles.get(sid), 'text': resume_text(data, sid, order),
                        'delivered_at': None}
                       for sid in wake]}
@@ -626,30 +626,67 @@ def resume_allowed(target):
     now = time.time()
     for event in resume_events():
         stamp = parse_iso(event.get('resumed_at'))
-        if stamp is None or now - stamp > RESUME_WINDOW_S:
+        if stamp is None or paused_since(event['key'], stamp):
             continue
         for item in event.get('wake', []):
-            if item.get('session') == target:
+            # one that was held (use, turn, memory) keeps for as long as it takes: he ordered it
+            if item.get('session') == target and (item.get('held_at') or now - stamp <= RESUME_WINDOW_S):
                 if item.get('delivered_at'):
                     return False, f'ya recibió el aviso de reanudación de {event["name"]}'
                 return True, event['name']
     return False, 'no hay ninguna reanudación de proyecto pendiente para esa sesión'
 
 
-def cmd_delivered(args):
+def paused_since(key, stamp):
+    """True when he paused the project again after the resume of `stamp`."""
+    data = read_json(marker_path(key))
+    return bool(data) and (parse_iso(data.get('paused_at')) or 0) > stamp
+
+
+def resume_held(target):
+    """Mark the resume message of `target` as held: it does not run out until it is delivered."""
+    for event in resume_events():
+        for item in event.get('wake', []):
+            if item.get('session') == target and not item.get('delivered_at') and not item.get('held_at'):
+                item['held_at'] = now_iso()
+                write_json(event.pop('_path'), event)
+                return True
+    return False
+
+
+def resume_owed(now=None):
+    """[{session, text, name, resumed_at}] of the resumes he ordered that no sender got through: held, or never sent in the
+    time the sender has. `revive` sends them once the resume ledger lets them go."""
+    now, out = now or time.time(), []
+    for event in resume_events():
+        stamp = parse_iso(event.get('resumed_at'))
+        if not event.get('owed') or stamp is None or paused_since(event['key'], stamp):
+            continue
+        out += [{'session': item['session'], 'text': item.get('text') or '', 'name': event['name'], 'resumed_at': stamp}
+                for item in event.get('wake', []) if not item.get('delivered_at')
+                and (item.get('held_at') or now - stamp > RESUME_WINDOW_S)]
+    return out
+
+
+def mark_delivered(session):
+    """Record that `session` got its resume message; the project of the resume, or None when none lists it."""
     for event in resume_events():
         changed = False
         for item in event.get('wake', []):
-            if item.get('session') == args.session and not item.get('delivered_at'):
+            if item.get('session') == session and not item.get('delivered_at'):
                 item['delivered_at'] = now_iso()
                 changed = True
         if changed:
             path = event.pop('_path')
             write_json(path, event)
-            print(f'DELIVERED {args.session} ({event["name"]})')
-            return 0
-    print(f'UNKNOWN {args.session}')
-    return 1
+            return event['name']
+    return None
+
+
+def cmd_delivered(args):
+    name = mark_delivered(args.session)
+    print(f'DELIVERED {args.session} ({name})' if name else f'UNKNOWN {args.session}')
+    return 0 if name else 1
 
 
 def cmd_status(args):

@@ -14,7 +14,7 @@ from .paths import REPO_ROOT, resolve_override, resolve_target
 LOCK = 'override.lock.json'
 SCOPES = ('CLAUDE.md', 'rules', 'rules-detail', 'skills', 'commands', 'agents', 'scripts', 'hooks',
           'scheduled-tasks', 'docs', 'toolkit/config')
-ALWAYS_EXCLUDED = ('*.bak*', '*/__pycache__/*', '*.pyc', '*/node_modules/*', 'skills/synced/*', 'skills/.trash/*')
+ALWAYS_EXCLUDED = ('*.bak*', '*.last-good', '*/__pycache__/*', '*.pyc', '*/node_modules/*', 'skills/synced/*', 'skills/.trash/*')
 
 
 def scope_files(root: Path, ov: overlay.Override) -> dict[str, Path]:

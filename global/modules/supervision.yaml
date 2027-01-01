@@ -119,10 +119,11 @@ notes:
     `resume-approval` command estimates what a wake would cost (from the usage-watch records and prices, percent of
     each limit window from a calibration of plan readings the watchdog tick stores), and every waker asks
     `resume-approval admit` before it delivers: a cheap wake goes out logged with its figure and `decided_by` says who
-    decides an expensive one: `him`, it waits for his yes in its project's questions session; `machine`, nobody is
-    asked: it goes, staggered, and waits while the account has no use left. Off, every target is
-    granted and nothing is written: today's behaviour. Without the usage-watch and account-switch pieces there are no
-    records, no prices and no windows, so an estimate reads unknown and asks (fail safe, nothing guessed).
+    decides an expensive one: exactly `him`, it waits for his yes in its project's questions session; `machine`, the
+    default, or anything else, nobody is asked: it goes, staggered, and waits while the account has no use left. Off,
+    every target is granted and nothing is written; a config file damaged after it was read is not off (its last good
+    copy is used). Without the usage-watch and account-switch pieces there are no
+    records, no prices and no windows, so an estimate reads unknown and counts as expensive (nothing guessed).
 # Named by these pieces and not installed by this module or its dependencies: installed by another module
 # (account-switch, routines, heavy-job, usage-watch) or absent from the toolkit. Every caller works without them.
 project_provided:
