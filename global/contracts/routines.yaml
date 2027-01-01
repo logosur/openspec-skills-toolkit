@@ -20,6 +20,14 @@ probes:
     exit: [0]
     stdout: any
     contains: "0 imported"
+  - name: a notice takes no command to run
+    args: [notify, Title, Text, --check, '["x"]']
+    exit: [2]
+    stdout: empty
+  - name: a routine that does not exist is not failing
+    args: [failing, no-such-routine]
+    exit: [1]
+    stdout: empty
   - name: a corrupt config does not crash
     args: [import]
     corrupt_config: true

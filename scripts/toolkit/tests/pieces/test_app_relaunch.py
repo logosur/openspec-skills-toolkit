@@ -140,7 +140,8 @@ printf "DISPLAY=:9\\nXDG_SESSION_TYPE=x11\\nMANAGER_ONLY=yes\\n"
                'SUPERVISOR_LOCK_HOME': self.locks, 'PROJECT_PAUSE_BIN': PAUSE, 'PROJECT_PAUSE_HOME': self.pauses,
                'CLAUDE_TOOLKIT_CONFIG_DIR': self.config_dir, 'XDG_DATA_DIRS': os.path.join(self.tmp, 'share'),
                'XDG_DATA_HOME': os.path.join(self.tmp, 'home', 'share'), 'CLAUDECODE': '1',
-               'CLAUDE_CODE_ENTRYPOINT': 'cli', 'LANG': 'C.UTF-8'}
+               'CLAUDE_CODE_ENTRYPOINT': 'cli', 'LANG': 'C.UTF-8',
+               'NOTICE_BIN': os.path.join(self.bin, 'notice')}     # only NoticeCenter has one; without it, notify-send
         env.update(extra or {})
         return env
 
@@ -331,7 +332,7 @@ class Detector(Relaunch):
         self.assertIn('NO-SUPERVISION', out)
         self.assertIn('FOREIGN', out)
         self.assertEqual(len(self.notices()), 1, self.recorded())
-        self.assertIn('-a app-relaunch -u critical La app de Claude está cerrada y no se reabre sola', self.notices()[0])
+        self.assertIn('-a app-relaunch -u critical -- La app de Claude está cerrada y no se reabre sola', self.notices()[0])
         self.clock += 60
         code, out = self.check()
         self.assertIn('NO-SUPERVISION', out)
@@ -1096,6 +1097,67 @@ class Brake(Relaunch):
         code, out = self.check()
         self.assertTrue(out.startswith('BRAKE'), out)
         self.assertEqual(len([c for c in self.recorded() if c.startswith('notify-send')]), 2)
+
+
+class NoticeCenter(Relaunch):
+    """What reaches the notice center, and that it is taken back when it stops being true."""
+
+    def setUp(self):
+        super().setUp()
+        self.fake('notice', f'printf "%s\\n" "notice $*" >> {self.calls}\n')
+        self.braked = {'missing_since': T0 - 600, 'session_since': T0 - 600, 'last_launch': T0 - 1000,
+                       'launches': [T0 - 3000, T0 - 2000, T0 - 1000]}
+
+    def notices(self):
+        return [c for c in self.recorded() if c.startswith('notice ')]
+
+    def assert_resolved(self, *keys):
+        self.assertEqual(self.notices()[-1], f'notice resolve -- {" ".join(keys)}')
+
+    def test_an_app_that_does_not_stay_open_needs_the_developer_until_it_is_back(self):
+        self.write_state(self.braked)
+        self.check()
+        self.assertEqual(len(self.notices()), 1)
+        self.assertIn('--severity high --needs=hand:it was reopened 3 times', self.notices()[0])
+        self.assertIn('--until-resolved -- app:brake La app de Claude no se queda abierta', self.notices()[0])
+        self.app_alive()
+        self.clock += 60
+        self.check()
+        self.assert_resolved('app:brake', 'app:foreign')
+        self.clock += 60
+        self.check()
+        self.assertEqual(len(self.notices()), 2, 'nothing to take back on the next ticks')
+
+    def test_reopening_it_again_takes_the_notice_back(self):
+        self.write_state(self.braked)
+        self.check()
+        self.clock = T0 + 601
+        self.assertTrue(self.check()[1].startswith('RELAUNCHED'))
+        self.assert_resolved('app:brake', 'app:foreign')
+
+    def test_an_unreadable_table_is_news_until_it_can_be_read(self):
+        gone = {'APP_RELAUNCH_PROC_ROOT': os.path.join(self.tmp, 'no-proc')}
+        self.write_state({'proc_unknown_since': T0 - 3600, 'launches': []})
+        self.check(extra=gone)
+        self.assertIn('notice post --severity normal --app=app-relaunch --until-resolved -- app:unknown', self.notices()[0])
+        self.check('--dry-run')
+        self.assertEqual(len(self.notices()), 1, 'a rehearsal takes nothing back')
+        self.check()
+        self.assert_resolved('app:unknown')
+
+    @unittest.skipIf(os.getuid() == 0, 'a read-only directory does not stop root')
+    def test_a_state_that_cannot_be_written_is_taken_back_once_it_can(self):
+        runtime = os.path.join(self.tmp, 'runtime')
+        os.makedirs(runtime)
+        self.write_state({'missing_since': T0 - 600, 'session_since': T0 - 600, 'launches': []})
+        os.chmod(self.state, 0o555)
+        self.addCleanup(os.chmod, self.state, 0o755)
+        self.check(extra={'XDG_RUNTIME_DIR': runtime})
+        self.assertIn('--until-resolved -- app:state', self.notices()[0])
+        os.chmod(self.state, 0o755)
+        self.clock += 60
+        self.check(extra={'XDG_RUNTIME_DIR': runtime})
+        self.assertEqual(self.notices()[1:], ['notice resolve -- app:state'])
 
 
 class Clock(Relaunch):

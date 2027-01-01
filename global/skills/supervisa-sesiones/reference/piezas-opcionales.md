@@ -29,7 +29,8 @@ el informe y se sigue sin ella, sin imitarla a mano.
 | Cambio automático de cuenta (`account-switch`, módulo `accounts`) | Reanuda sesiones cortadas por un límite en otra cuenta | `CUT` y el mensaje de reanudación de la supervisora |
 | Pausa de proyectos (`project-pause`, con `supervision`) | Duerme un proyecto entero (`RESUMED` al volver) | No hay pausas |
 | Aviso entre sesiones (`session-nudge`, con `supervision`) | Empuja sesiones ociosas con un mensaje. Un corte de red de una sesión de la app no lo empuja él: lo reintenta la tarea de reanimación (`DELEGATED revive`); el de una sesión sin registro de la app, que la tarea no ve, sí, como mucho 3 veces seguidas. Un error que reintentar no arregla (saldo, credenciales, certificado) solo queda anotado como `APIFAIL` | Lo hace la escalera de §W |
-| Rutinas de la máquina (`routines`, módulo `routines`) | Avisos de escritorio (`routines notify`) y tareas programadas que no dependen de la cuenta | Los avisos no salen; se dice en el informe |
+| Rutinas de la máquina (`routines`, módulo `routines`) | Tareas programadas que no dependen de la cuenta | No hay rutinas; se dice en el informe |
+| Gestor de avisos (`notice`, módulo `notices`) | Un solo aviso de escritorio con lo que espera una decisión; retira lo que ya no vale y al pulsarlo abre la explicación | Cada pieza saca un aviso normal, que nadie retira |
 | Herramienta de segunda opinión | Un consejo antes de una decisión compleja | El panel |
 
 Con el corredor de pruebas en la nube, al dar un encargo (F2, F6) que vaya a correr tests:

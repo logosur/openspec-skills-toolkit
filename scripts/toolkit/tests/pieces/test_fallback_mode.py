@@ -5,7 +5,7 @@ Run from the repository root:  python3 -m unittest scripts.toolkit.tests.pieces.
 
 Every test works in a temporary HOME. The state directory (FALLBACK_MODE_HOME), the config directory
 (CLAUDE_TOOLKIT_CONFIG_DIR) and the account-switch module (FALLBACK_MODE_ACCOUNT_SWITCH, a stub) all live inside it,
-and `systemctl`, `routines` and `notify-send` are stubs found through PATH. The real home, the real provider and the
+and `systemctl`, `notice` and `notify-send` are stubs. The real home, the real provider and the
 real usage endpoint are never touched. All values are synthetic.
 """
 import copy
@@ -50,6 +50,7 @@ from fallback_mode import chain as CH  # noqa: E402
 from fallback_mode import config as C  # noqa: E402
 from fallback_mode import decide as D  # noqa: E402
 from fallback_mode import notify as N  # noqa: E402
+import notice_client  # noqa: E402
 from fallback_mode import opencode as OC  # noqa: E402
 from fallback_mode import paths  # noqa: E402
 from fallback_mode import plan as PLAN  # noqa: E402
@@ -158,6 +159,31 @@ class Base(unittest.TestCase):
                     or key in ('FALLBACK_MODE_RUN_ID', 'CLAUDE_PROJECT_OVERRIDE_STATE')]:
             del os.environ[key]
         self.assertNotEqual(os.path.realpath(self.home), REAL_HOME)
+        # The notice center of every test: one line `post|<title>` or `resolve|<keys>` each, never the real one.
+        self.notice_log = os.path.join(self.tmp, 'notice.log')
+        self.notice_bin = self.notice_stub()
+        patch = mock.patch.object(notice_client, 'NOTICE', self.notice_bin)
+        patch.start()
+        self.addCleanup(patch.stop)
+
+    def notice_stub(self, text=False, code=0):
+        return self.stub('notice', 'verb=$1; options=""; while [ "$1" != -- ]; do options="$options $1"; shift; done; shift\n'
+                                   f'if [ "$verb" = post ]; then printf "post|%s{"|%s" if text else ""}\n" "$2"'
+                                   f'{" \"$3\"" if text else ""} >> "{self.notice_log}"\n'
+                                   f'printf "%s\n" "$1$options" >> "{self.notice_log}.options"\n'
+                                   f'else printf "%s|%s\n" "$verb" "$*" >> "{self.notice_log}"; fi; exit {code}')
+
+    def notice_events(self):
+        try:
+            return slurp(self.notice_log).splitlines()
+        except OSError:
+            return []
+
+    def notices(self):
+        return [line for line in self.notice_events() if line.startswith('post|')]
+
+    def notice_options(self):
+        return slurp(self.notice_log + '.options').splitlines()
 
     def set_config(self, data):
         with open(os.path.join(self.config_dir, 'fallback-mode.json'), 'w') as fh:
@@ -212,13 +238,12 @@ class Base(unittest.TestCase):
 
     def env(self, **extra):
         """The environment of a script run: the temporary HOME, config and state, and a PATH holding only the stubs,
-        so a missing stub can never reach the real systemctl, routines or notify-send."""
+        so a missing stub can never reach the real systemctl or notify-send."""
         env = {k: v for k, v in os.environ.items()
-               if k not in ('FALLBACK_MODE_NOW', 'FALLBACK_MODE_ROUTINES', 'CLAUDE_PROJECT_DIR',
-                            'CLAUDE_PROJECT_OVERRIDE_STATE')
+               if k not in ('FALLBACK_MODE_NOW', 'CLAUDE_PROJECT_DIR', 'CLAUDE_PROJECT_OVERRIDE_STATE')
                and not k.startswith('CLAUDE_FALLBACK')}
         env.update(HOME=self.home, CLAUDE_TOOLKIT_CONFIG_DIR=self.config_dir, FALLBACK_MODE_HOME=self.state_dir,
-                   PATH=self.bin)
+                   PATH=self.bin, NOTICE_BIN=self.notice_bin)
         env.update(extra)
         return env
 
@@ -792,9 +817,6 @@ class StateTests(Base):
 
 
 class NoticeTests(Base):
-    def routines_stub(self, code=0):
-        return self.stub('routines', f'printf "%s|%s|%s\\n" "$1" "$2" "$3" >> "{self.tmp}/routines.log"; exit {code}')
-
     def notify_send_stub(self):
         return self.stub('notify-send', f'printf "%s\\n" "$*" >> "{self.tmp}/notify-send.log"')
 
@@ -805,35 +827,52 @@ class NoticeTests(Base):
             return []
 
     def only_stubs_on_path(self):
-        patch = mock.patch.dict(os.environ, {'PATH': self.bin, 'FALLBACK_MODE_ROUTINES': ''})
+        patch = mock.patch.dict(os.environ, {'PATH': self.bin})
         patch.start()
         self.addCleanup(patch.stop)
 
-    def test_notice_goes_through_routines_when_it_exists(self):
-        self.routines_stub()
+    def test_notice_goes_to_the_notice_center_when_it_exists(self):
         self.notify_send_stub()
         self.only_stubs_on_path()
         reason = {'kind': 'window', 'window': 'five_hour', 'utilization': 86, 'resets_at': 'T'}
-        self.assertEqual(N.announce('enter', NOW, 1, reason), 'routines')
-        self.assertEqual(len(self.logged('routines.log')), 1)
-        self.assertTrue(self.logged('routines.log')[0].startswith('notify|Automatic work moved'))
+        self.assertTrue(N.announce('enter', NOW, 1, reason))
+        self.assertEqual(self.notices(), ['post|Automatic work moved to the fallback model'])
         self.assertEqual(self.logged('notify-send.log'), [])
 
     def test_notice_falls_back_to_notify_send(self):
+        os.unlink(self.notice_bin)
         self.notify_send_stub()
         self.only_stubs_on_path()
-        self.assertEqual(N.announce('exit', NOW, 1, {'kind': 'recovered'}), 'notify-send')
+        self.assertTrue(N.announce('exit', NOW, 1, {'kind': 'recovered'}))
         self.assertIn('Back on the plan', self.logged('notify-send.log')[0])
 
-    def test_notice_a_failing_routines_falls_back_to_notify_send(self):
-        self.routines_stub(code=1)
+    def test_notice_a_failing_notice_center_falls_back_to_notify_send(self):
+        self.notice_stub(code=1)
         self.notify_send_stub()
         self.only_stubs_on_path()
-        self.assertEqual(N.announce('exit', NOW, 1, {'kind': 'recovered'}), 'notify-send')
+        self.assertTrue(N.announce('exit', NOW, 1, {'kind': 'recovered'}))
+        self.assertIn('Back on the plan', self.logged('notify-send.log')[0])
+
+    def test_notice_a_mode_is_one_matter_and_going_back_ends_the_wait_for_the_reserve(self):
+        N.announce('enter', NOW, 1, {'kind': 'forced'})
+        N.announce('exit', NOW, 1, {'kind': 'recovered'})
+        self.assertEqual(self.notice_events()[1], 'resolve|fallback:credit fallback:down')
+        self.assertEqual([line.split()[0] for line in self.notice_options()], ['fallback:mode'] * 2)
+        self.assertNotIn('--needs', ' '.join(self.notice_options()))
+
+    def test_notice_only_what_a_person_alone_can_solve_is_a_decision(self):
+        kinds = ('provider-down', 'unavailable', 'credit-out', 'credit-back', 'credential-rejected')
+        for kind in kinds:
+            N.announce(kind, NOW, 1)
+        told = dict(zip(kinds, self.notice_options()))
+        self.assertEqual([kind for kind in kinds if '--needs=hand:' in told[kind]], ['credit-out', 'credential-rejected'])
+        self.assertEqual([kind for kind in kinds if '--until-resolved' not in told[kind]], ['credit-back'])
+        self.assertEqual(told['credit-out'].split()[0], told['credit-back'].split()[0], 'the good news replaces the bad')
 
     def test_notice_no_notifier_still_logs_the_flip(self):
+        os.unlink(self.notice_bin)
         self.only_stubs_on_path()
-        self.assertIsNone(N.announce('enter', NOW, 2, {'kind': 'refusal', 'window': 'five_hour', 'resets_at': 1}))
+        self.assertFalse(N.announce('enter', NOW, 2, {'kind': 'refusal', 'window': 'five_hour', 'resets_at': 1}))
         self.assertIn('enter episode=2', slurp(S.flips_log()))
 
     def test_notice_enter_text_says_what_moved_what_stays_and_asks_nothing(self):
@@ -855,7 +894,7 @@ class NoticeTests(Base):
         self.assertIn('Paid extra usage is off.', off)
 
     def test_notice_texts_name_no_provider_or_model(self):
-        for kind in ('enter', 'exit', 'provider-down', 'provider-up'):
+        for kind in N.NOTICES:
             self.assertNotRegex(' '.join(N.texts(kind, {'kind': 'recovered'})).lower(), r'kimi|ollama|moonshot')
 
 
@@ -993,7 +1032,7 @@ class ProviderTests(Base):
         self.assertIn('could not be started', with_service[1])
         self.assertNotIn('start', without[1])
         self.assertNotIn('start', N.texts('credit-out')[1])
-        for kind in ('provider-down', 'provider-up', 'credit-out', 'credit-back', 'unavailable'):
+        for kind in ('provider-down', 'credit-out', 'credit-back', 'unavailable'):
             title, text = N.texts(kind, service=True)
             self.assertTrue(title and text, kind)
             self.assertNotIn('kimi', (title + text).lower())   # no provider name in a notice
@@ -1013,8 +1052,6 @@ class CliBase(AccountBase):
 
     def setUp(self):
         super().setUp()
-        self.routines_log = os.path.join(self.tmp, 'routines.log')
-        self.stub('routines', f'printf "%s|%s\\n" "$1" "$2" >> "{self.routines_log}"')
         self.stub('systemctl', f'echo "$*" >> "{self.tmp}/systemctl.log"; '
                                '[ "$2" = is-active ] && echo active; exit 0')
         self.server = None
@@ -1038,12 +1075,6 @@ class CliBase(AccountBase):
         provider = dict(C.load()['provider'], model='m:cloud', base_url=url.split('/api/version')[0], health_url=url,
                         service='stub.service', start_wait_s=1)
         self.set_config(dict({'enabled': True, 'provider': provider}, **extra))
-
-    def notices(self):
-        try:
-            return slurp(self.routines_log).splitlines()
-        except OSError:
-            return []
 
     def state(self):
         return json.loads(slurp(S.state_file()))
@@ -1108,7 +1139,7 @@ class CliTests(CliBase):
         self.assertTrue(os.path.exists(S.flag_file()))
         self.assertIn('enter episode=1', slurp(S.flips_log()))
         self.assertEqual(len(self.notices()), 1)
-        self.assertTrue(self.notices()[0].startswith('notify|Automatic work moved'))
+        self.assertTrue(self.notices()[0].startswith('post|Automatic work moved'))
         self.assertIn('fallback since', out.stdout)
         self.assertNotIn('synthetic-token', json.dumps(state))
 
@@ -1194,7 +1225,7 @@ class CliTests(CliBase):
         self.run_cli('tick', now=NOW + 120)
         state = self.state()
         self.assertEqual((state['mode'], state['provider_ok']), ('fallback', False))
-        down = [n for n in self.notices() if n.startswith('notify|Reserve provider is not answering')]
+        down = [n for n in self.notices() if n.startswith('post|Reserve provider is not answering')]
         self.assertEqual(len(down), 1)
         self.assertIn('provider-down', slurp(S.flips_log()))
         self.assertIn('NOT answering', self.run_cli('status').stdout)
@@ -1274,9 +1305,9 @@ class CliTests(CliBase):
     def test_cli_flip_notice_says_whether_paid_extra_usage_is_on(self):
         self.enable()
         self.account(usage=usage_answer(five=91, extra=self.EXTRA_ON))
-        self.stub('routines', f'printf "%s|%s|%s\\n" "$1" "$2" "$3" >> "{self.routines_log}"')   # title and text
+        self.notice_stub(text=True)
         self.run_cli('tick')
-        notice = [n for n in self.notices() if n.startswith('notify|Automatic work moved')][0].lower()
+        notice = [n for n in self.notices() if n.startswith('post|Automatic work moved')][0].lower()
         self.assertIn('paid extra usage is on: every turn of a session on the plan is billed', notice)
         self.assertIn('used 40 % of the extra budget', notice)
 
@@ -6441,6 +6472,7 @@ fi
         self.assertIn('provider ok', status)
         self.assertNotIn('REJECTED', self.run_cli('doctor').stdout)
         self.assertIn('credential-accepted', slurp(S.flips_log()))
+        self.assertEqual(self.notice_events()[-1], 'resolve|fallback:credential')
 
     def test_run_exec_the_word_login_in_a_clean_run_is_not_a_credential_failure(self):
         self.execute_inline()
@@ -9992,7 +10024,7 @@ class RunLatchTests(RunBase):
         self.assertEqual(self.row(second)['status'], 'pending')
         self.assertEqual((self.latch()['reason'], self.latch()['until']), ('credit_refused', NOW + 60 * 60))
         self.assertEqual(self.state()['mode'], 'fallback')   # the gate stays on
-        self.assertEqual([n for n in self.notices() if 'out of credit' in n], ['notify|Reserve provider out of credit'])
+        self.assertEqual([n for n in self.notices() if 'out of credit' in n], ['post|Reserve provider out of credit'])
         self.assertIn('out of credit: the work waits', self.run_cli('status').stdout)
         self.assertTrue(json.loads(self.run_cli('status', '--json').stdout)['provider_waiting'])
         calls = len(self.systemd_calls())
@@ -10017,7 +10049,7 @@ class RunLatchTests(RunBase):
         self.assertEqual(self.row(first)['status'], 'pending')
         self.assertEqual(self.row(second)['attempts'], 0)
         self.assertEqual(self.latch()['until'], NOW + 61 * 60 + 60 * 60)   # refused again: the latch starts again
-        self.assertEqual([n for n in self.notices() if 'out of credit' in n], ['notify|Reserve provider out of credit'])
+        self.assertEqual([n for n in self.notices() if 'out of credit' in n], ['post|Reserve provider out of credit'])
 
     def cancel(self, run_id):
         out = self.run_cli('run', 'cancel', run_id)
@@ -10156,7 +10188,7 @@ class RunLatchTests(RunBase):
         self.assertEqual(self.row(first)['status'], 'done')
         self.assertIsNone(self.latch())
         self.assertEqual(self.state()['run_fail_streak'], 0)
-        self.assertEqual([n for n in self.notices() if 'answers again' in n], ['notify|Reserve provider answers again'])
+        self.assertEqual(self.notice_events()[-2:], ['post|Reserve provider answers again', 'resolve|fallback:down'])
         self.tick(NOW + 62 * 60)   # the dispatcher runs again: the next pending run starts
         self.assertEqual(self.row(second)['status'], 'done')
         self.assertEqual(len([n for n in self.notices() if 'answers again' in n]), 1)
@@ -10223,7 +10255,7 @@ class RunLatchTests(RunBase):
         self.tick(NOW + 3 * 60)
         self.assertEqual(self.state()['run_fail_streak'], 3)
         self.assertEqual(self.latch()['reason'], 'failed_runs')
-        self.assertEqual([n for n in self.notices() if 'not answering' in n], ['notify|Reserve provider is not answering'])
+        self.assertEqual([n for n in self.notices() if 'not answering' in n], ['post|Reserve provider is not answering'])
         fourth = self.add(cwd=self.make_worktree(self.repo, 'tree-9', 'feature/9'))
         calls = len(self.systemd_calls())
         self.tick(NOW + 30 * 60)
@@ -11710,7 +11742,7 @@ class ProviderChainRunTests(ProviderChainRunBase):
         self.assertEqual((row['status'], row['reason'], row['attempts'], row['refused_by']),
                          ('pending', 'credit_refused', 1, ['alpha', 'beta']))
         self.assertEqual(sorted(self.state()['provider_latches']), ['alpha', 'beta'])
-        self.assertEqual([n for n in self.notices() if 'out of credit' in n], ['notify|Reserve provider out of credit'])
+        self.assertEqual([n for n in self.notices() if 'out of credit' in n], ['post|Reserve provider out of credit'])
         status = self.status()
         self.assertTrue(status['provider_waiting'])
         self.assertIn('every reserve provider is out', self.run_cli('status').stdout)

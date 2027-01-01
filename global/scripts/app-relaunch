@@ -89,6 +89,7 @@ import time
 ENTRY = os.path.realpath(__file__)
 sys.path.insert(0, os.path.join(os.path.dirname(ENTRY), 'lib'))
 
+import notice_client  # noqa: E402
 import toolkit_config as T  # noqa: E402
 
 PIECE = 'app-relaunch'
@@ -580,25 +581,26 @@ def launch_argv(desktop_id: str, entry: str, t: float) -> tuple[list[str], str]:
             '--description=Claude desktop app relaunched by app-relaunch', '--', *inner], ''
 
 
-def notify(cfg: dict, count: int, until: float) -> bool:
-    sender = shutil.which('notify-send')
-    if not sender:
-        return False
+def tell(cfg: dict, kind: str, *, needs: str = '', lasts: bool = True, **values) -> bool:
+    """A desktop notice of this piece; True when it was delivered. `needs`: what was tried, when the app is closed and will
+    not come back without a person. `lasts`: it holds until `over` says it no longer does; otherwise it is news."""
+    prefix = 'notify' if kind == 'brake' else f'notify_{kind}'
+    text = cfg[f'{prefix}_text']
     try:
-        text = cfg['notify_text'].format(count=count, until=time.strftime('%H:%M', time.localtime(until)),
-                                         window_min=WINDOW_S // 60)
+        text = text.format(**values)
     except (KeyError, IndexError, ValueError):
-        text = cfg['notify_text']
-    r = _run([sender, '-a', 'app-relaunch', '-u', 'critical', cfg['notify_title'], text])
-    return bool(r and r.returncode == 0)
+        pass
+    return notice_client.post(f'app:{kind}', cfg[f'{prefix}_title'], text, app=PIECE, until_resolved=lasts,
+                              needs=f'hand:{needs}' if needs else '', severity='high' if needs else 'normal')
 
 
-def notify_foreign(cfg: dict) -> bool:
-    sender = shutil.which('notify-send')
-    if not sender:
-        return False
-    r = _run([sender, '-a', 'app-relaunch', '-u', 'critical', cfg['notify_foreign_title'], cfg['notify_foreign_text']])
-    return bool(r and r.returncode == 0)
+def over(*kinds: str) -> None:
+    """What these notices said is no longer true: they leave the screen."""
+    notice_client.resolve(*(f'app:{kind}' for kind in kinds))
+
+
+def clock_time(epoch: float) -> str:
+    return time.strftime('%H:%M', time.localtime(epoch))
 
 
 def tell_foreign(st: State, cfg: dict, t: float, write: bool) -> None:
@@ -611,7 +613,7 @@ def tell_foreign(st: State, cfg: dict, t: float, write: bool) -> None:
         return
     st.data['foreign_notified_at'] = t
     st.save()                         # remembered BEFORE the notification: a second tick never notifies again
-    sent = notify_foreign(cfg)
+    sent = tell(cfg, 'foreign', needs='the supervisor locks name another machine, so nothing here reopens the app')
     log('FOREIGN', f'every supervisor lock names another host, so nothing is relaunched; notified={"yes" if sent else "no"}', t)
 
 
@@ -630,18 +632,6 @@ def prune_deaths(d: dict, t: float) -> None:
 def oomd_count(d: dict, t: float, window_s: float) -> int:
     return sum(1 for x in d.get('deaths') or [] if x.get('cause') == 'oomd' and isinstance(x.get('at'), (int, float))
                and 0 <= t - x['at'] < window_s)
-
-
-def notify_oomd(cfg: dict, at: float, count_24h: int) -> bool:
-    sender = shutil.which('notify-send')
-    if not sender:
-        return False
-    try:
-        text = cfg['notify_oomd_text'].format(at=time.strftime('%H:%M', time.localtime(at)), count_24h=count_24h)
-    except (KeyError, IndexError, ValueError):
-        text = cfg['notify_oomd_text']
-    r = _run([sender, '-a', 'app-relaunch', '-u', 'normal', cfg['notify_oomd_title'], text])
-    return bool(r and r.returncode == 0)
 
 
 def record_death(st: State, cfg: dict, t: float, write: bool) -> None:
@@ -674,7 +664,7 @@ def record_death(st: State, cfg: dict, t: float, write: bool) -> None:
     st.save()                         # remembered BEFORE the notification: a second tick never notifies again
     if kill:
         detail = ''.join(f' {k}={death[k]}' for k in ('pressure_pct', 'size_pct') if k in death)
-        sent = notify_oomd(cfg, kill['at'], oomd_count(d, t, KEEP_S))
+        sent = tell(cfg, 'oomd', lasts=False, at=clock_time(kill['at']), count_24h=oomd_count(d, t, KEEP_S))
         log('KILLED', f'oomd {kill["unit"]} at {stamp(kill["at"])}{detail}; notified={"yes" if sent else "no"}', t)
     else:
         log('GONE', f'unknown (no systemd-oomd line for the app\'s cgroups since {stamp(seen)}; the cause is not guessed)', t)
@@ -730,8 +720,11 @@ def returned(st: State, pids: list[int], t: float, write: bool, units=None) -> N
                         f'(last seen alive {stamp(d.get("last_seen_alive"))})', t, write)
     d['missing_since'] = None
     d['defer_since'] = None
+    told = [d.get('brake_notified_at'), d.get('foreign_notified_at')]
     d['brake_notified_at'] = None         # the next episode's brake tells the developer again
     d.pop('foreign_notified_at', None)    # and so does its «every lock names another host»
+    if write and any(told):
+        over('brake', 'foreign')
     seen = d.get('last_seen_alive')
     if not isinstance(seen, (int, float)) or t - seen >= ALIVE_REFRESH_S or was_missing:
         d['last_seen_alive'] = t          # not on every tick: a quiet tick must not rewrite the state file
@@ -779,15 +772,8 @@ def unknown_table(st: State, root: str, t: float, write: bool) -> int:
     since = st.data['proc_unknown_since']
     if write and t - since >= UNKNOWN_NOTICE_S and not st.data.get('unknown_notified_at'):
         st.data['unknown_notified_at'] = t           # once per episode, like the trail line
-        cfg = config()
-        sender = shutil.which('notify-send')
-        if sender:
-            try:
-                text = cfg['notify_unknown_text'].format(since=time.strftime('%H:%M', time.localtime(since)))
-            except (KeyError, IndexError, ValueError):
-                text = cfg['notify_unknown_text']
-            _run([sender, '-a', 'app-relaunch', '-u', 'critical', cfg['notify_unknown_title'], text])
-        log('UNKNOWN', f'still unreadable since {stamp(since)}; the developer was told', t, write)
+        sent = tell(config(), 'unknown', since=clock_time(since))
+        log('UNKNOWN', f'still unreadable since {stamp(since)}; notified={"yes" if sent else "no"}', t, write)
     st.save()
     return 0
 
@@ -819,13 +805,7 @@ def state_trouble(exc: Exception, t: float) -> None:
             json.dump({'since': t, 'why': str(exc)}, fh)
     except OSError:
         return
-    sender = shutil.which('notify-send')
-    if sender:
-        try:
-            text = cfg['notify_state_text'].format(why=str(exc)[:200], since=time.strftime('%H:%M', time.localtime(t)))
-        except (KeyError, IndexError, ValueError):
-            text = cfg['notify_state_text']
-        _run([sender, '-a', 'app-relaunch', '-u', 'critical', cfg['notify_state_title'], text])
+    tell(cfg, 'state', why=str(exc)[:200], since=clock_time(t))
 
 
 def clear_trouble() -> None:
@@ -834,7 +814,8 @@ def clear_trouble() -> None:
         try:
             os.remove(path)
         except OSError:
-            pass
+            return
+        over('state')
 
 
 def cmd_check(args) -> int:
@@ -873,7 +854,8 @@ def run_check(args) -> int:
         if pids is None:
             return unknown_table(st, root, t, write)
         d.pop('proc_unknown_since', None)
-        d.pop('unknown_notified_at', None)
+        if d.pop('unknown_notified_at', None) and write:
+            over('unknown')
         if pids:
             was_missing = bool(d.get('missing_since'))
             first_sight = d.get('last_seen_alive') is None
@@ -934,7 +916,8 @@ def run_check(args) -> int:
             until = (recent[0] if recent else t) + WINDOW_S      # max_per_hour 0: never, retried every hour
             if not d.get('brake_notified_at'):
                 if write:
-                    sent = notify(cfg, len(recent), until)
+                    sent = tell(cfg, 'brake', count=len(recent), until=clock_time(until), window_min=WINDOW_S // 60,
+                                needs=f'it was reopened {len(recent)} times in the last hour and closed again')
                     d['brake_notified_at'] = t
                     log('BRAKE', f'{len(recent)} relaunches in the last hour; notified={"yes" if sent else "no"}; '
                                  f'next possible at {stamp(until)}', t, write)
@@ -994,9 +977,13 @@ def run_check(args) -> int:
         d['launches'].append(t)
         d['last_launch'] = t
         d['total_launches'] = int(d.get('total_launches') or 0) + 1
+        told = [d.get('brake_notified_at'), d.get('foreign_notified_at')]
         d['brake_notified_at'] = None
+        d.pop('foreign_notified_at', None)
         d['defer_since'] = None
         st.save()
+        if any(told):
+            over('brake', 'foreign')      # it is being reopened after all
         try:
             code = subprocess.run(argv, env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                   stderr=subprocess.DEVNULL, timeout=LAUNCH_TIMEOUT_S).returncode

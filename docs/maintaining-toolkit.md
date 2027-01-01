@@ -40,6 +40,17 @@ Para que las supervisoras se reanuden sin preguntar después de un cambio de cue
 
 El relevo en sesión nueva tiene prioridad sobre esta excepción y sobre el reciclado que vacía el hilo. Se conserva el historial del original.
 
+### Avisos de escritorio
+
+Ninguna pieza llama a `notify-send`: usa `notice_client` (`post` y `resolve`, en `global/scripts/lib`), y lo comprueba `SingleDoor` en `test_notice_senders`. Al añadir un aviso decide cuatro cosas:
+
+- **Clave:** nombra la situación, no el mensaje. Repetirla actualiza el mismo aviso.
+- **Final:** quien avisa de que algo va mal llama a `resolve` donde se arregla. Si puede arreglarse sin que nadie lo vea, añade `check`, un comando que sale con 0 mientras siga pasando y con 1 cuando ya no.
+- **Necesidad:** solo lleva `needs` lo que ya no puede resolver nadie más, y dice qué se ha intentado. Todo lo demás informa y caduca.
+- **Comandos:** el script y el subcomando de `check`, `action` y `options` tienen que figurar en `commands` de `global/config/notices.json`; si no, el aviso se guarda sin ellos.
+
+`notice replay <registro>` cuenta cuántos avisos habría dado un registro antiguo.
+
 ## Export
 
 - `/exporta-spec` | `/exporta-spec <slug> [proyecto…]` | `/exporta-spec all [proyecto…]`.

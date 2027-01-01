@@ -561,6 +561,72 @@ class AppRelaunchTurnedOffAgain(ServicesBase):
         self.assertNotIn('retire', out)
 
 
+class NoticeCenterStaysRunning(ServicesBase):
+    """`claude-notices` has no timer: it is enabled itself, and what it has loaded is replaced only by a restart."""
+    modules = 'core,notices'
+    UNIT = 'claude-notices.service'
+
+    def enable(self) -> list[str]:
+        before = len(self.calls())
+        code, out = self.svc('--enable', override=True)
+        self.assertEqual(code, 0, out)
+        return [c for c in self.calls()[before:] if self.UNIT in c]
+
+    def setUp(self):
+        super().setUp()
+        self.install(override=True)
+
+    def test_the_unit_says_ready_has_a_watchdog_and_does_not_insist_where_it_cannot_run(self):
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        unit = (self.units / self.UNIT).read_text()
+        for line in ('Type=notify', 'WatchdogSec=120', 'Restart=on-failure', 'RestartPreventExitStatus=78', 'StartLimitBurst=5',
+                     'ExecStart=/usr/bin/python3 %h/.claude/scripts/notice serve', 'WantedBy=default.target'):
+            self.assertIn(line + '\n', unit)
+        self.assertEqual(self.calls(), [])
+
+    def test_it_is_started_once_and_again_only_when_what_it_runs_changed(self):
+        self.assertEqual(self.enable(), [f'systemctl --user enable {self.UNIT}', f'systemctl --user restart {self.UNIT}'])
+        self.assertEqual(self.enable(), [f'systemctl --user enable --now {self.UNIT}'])
+        self.write('config/notices.json', json.dumps({'group_wait_s': 31}), self.override)
+        self.install(override=True)
+        self.assertEqual(self.enable(), [f'systemctl --user enable {self.UNIT}', f'systemctl --user restart {self.UNIT}'])
+        self.assertEqual(self.enable(), [f'systemctl --user enable --now {self.UNIT}'])
+
+    def test_files_written_in_between_do_not_hide_the_change(self):
+        self.enable()
+        self.write('config/notices.json', json.dumps({'group_wait_s': 31}), self.override)
+        self.install(override=True)
+        self.svc(override=True)
+        self.assertIn(f'systemctl --user restart {self.UNIT}', self.enable())
+
+    def test_a_start_that_fails_is_said_and_tried_again_the_next_time(self):
+        self.fake('systemctl', f'echo "systemctl $*" >> {self.log}\ncase "$*" in *restart*) exit 1;; esac\n')
+        code, out = self.svc('--enable', override=True)
+        self.assertEqual(code, 1)
+        self.assertIn(f'FAILED   systemctl --user enable and start {self.UNIT}', out)
+        self.fake('systemctl', f'echo "systemctl $*" >> {self.log}\n')
+        self.assertIn(f'systemctl --user restart {self.UNIT}', self.enable())
+
+    def test_uninstall_stops_and_removes_it(self):
+        self.enable()
+        code, out = self.run_cli('uninstall')
+        self.assertEqual(code, 0, out)
+        self.assertIn(f'systemctl --user disable --now {self.UNIT}', self.calls())
+        self.assertFalse((self.units / self.UNIT).exists())
+
+    def test_without_its_module_it_is_retired_and_then_forgotten(self):
+        self.enable()
+        self.modules = 'core'
+        self.install(override=True)
+        code, out = self.svc(override=True)
+        self.assertEqual(code, 0, out)
+        self.assertIn('skip     claude-notices: its module is no longer installed', out)
+        self.assertIn(f'systemctl --user disable --now {self.UNIT}', self.calls())
+        self.assertFalse((self.units / self.UNIT).exists())
+        self.assertNotIn('claude-notices', self.svc(override=True)[1])
+
+
 class FallbackIsGatedByItsConfig(ServicesBase):
     modules = 'core,accounts,provider-fallback'
 

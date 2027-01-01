@@ -12,9 +12,9 @@ requires:
 optional:
   binaries:
     claude: runs each routine; without it `tick` records the run as failed
-    systemd-run: each due routine and each login alert runs as a transient user unit; without it nothing is started
-    notify-send: desktop notices (`routines notify`) and the login alert button (libnotify)
-    gnome-terminal: the terminal `routines login` opens from the alert; without it, run `routines login` by hand
+    systemd-run: each due routine runs as a transient user unit; without it nothing is started
+    notify-send: desktop notices without the module `notices` (libnotify); they then carry the command of a button as text
+    gnome-terminal: the terminal the login notice opens (`routines login --window`); without it, run `routines login` by hand
 notes:
   - "Opt-in. `install` writes no timer: `./install.sh services --enable` writes and enables the systemd --user timer from global/systemd (every 5 minutes; by hand, a service whose ExecStart is `/usr/bin/python3 %h/.claude/scripts/routines tick` (Type=oneshot, TimeoutStartSec=5min, OnBootSec=2min, OnUnitActiveSec=5min), then `systemctl --user enable --now <name>.timer`)."
   - "Permission profiles live in the routines config piece (profiles, profile_deny, profile_lift, default_profiles). The piece merges by key, so a machine's own `profiles` replaces the shipped examples as a whole; a profile a routine names and the config does not define adds nothing and the run report says so."

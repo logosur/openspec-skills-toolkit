@@ -110,7 +110,7 @@ def sandbox_paths():
         'project pause': os.path.expanduser(os.environ.get('PROJECT_PAUSE_BIN', '~/.claude/scripts/project-pause')),
         'handoff guard': os.path.expanduser(os.environ.get('SUPERVISOR_HANDOFF_GUARD', '~/.claude/scripts/handoff-guard')),
         'machine queue': first_word(os.environ.get('SUPERVISOR_HEAVY_JOB', '~/.claude/scripts/heavy-job')),
-        'notifier': first_word(os.environ.get('SUPERVISOR_NOTIFY', '~/.claude/scripts/routines notify')),
+        'notifier': first_word(os.environ.get('SUPERVISOR_NOTIFY', '~/.claude/scripts/notice')),
         'nudger': first_word(os.environ.get('SUPERVISOR_NUDGE', '~/.claude/scripts/session-nudge')),
     }
     paths.update({f'lint root {i}': p for i, p in enumerate(lint.lint_roots())})
@@ -1259,10 +1259,12 @@ def cmd_self_test(args):
           and f'Supervisión parada: proj|La sesión «T k-dead1» no tiene proceso desde las {hhmm} y la tarea programada de reanimación no la ha podido despertar (¿está abierta la app?). Ábrela y escribe «reanuda».' in sent
           and all(x.startswith('Supervisión parada: proj|La sesión «T k-') and x.endswith('y no encuentro su transcripción. Ábrela: si está parada, escribe «reanuda».') for x in stale_msg))
     after_locks = {n[:-5]: json.load(open(os.path.join(lock_home, 'locks', n))) for n in os.listdir(os.path.join(lock_home, 'locks'))}
-    stripped = {n: {k: v for k, v in d.items() if k not in ('alerted_at', 'alert_kind', 'alert_reason')} for n, d in after_locks.items()}
-    check('watchdog --notify: alerted_at/alert_kind/alert_reason stored, nothing else changed, healthy locks untouched',
+    stripped = {n: {k: v for k, v in d.items() if k not in ('alerted_at', 'alert_kind', 'alert_reason', 'alert_needs')}
+                for n, d in after_locks.items()}
+    check('watchdog --notify: alerted_at/alert_kind/alert_reason/alert_needs stored, nothing else changed, healthy locks untouched',
           after_locks['k-dead1']['alert_kind'] == 'DEAD' and after_locks['k-stale1']['alert_kind'] == 'STALE'
           and after_locks['k-stale1']['alert_reason'] == 'unknown' and 'alert_reason' not in after_locks['k-dead1']
+          and after_locks['k-dead1']['alert_needs'] is True and after_locks['k-stale1']['alert_needs'] is False
           and 'alerted_at' not in after_locks['k-fresh'] and 'alerted_at' not in after_locks['k-young']
           and all(json.dumps(stripped[n], sort_keys=True) == json.dumps(json.loads(t), sort_keys=True) for n, t in snapshot_locks.items()))
     run('watchdog', '--notify')
@@ -1449,18 +1451,22 @@ def cmd_self_test(args):
     check('watchdog --notify: same reason is not notified again', len(open(notify_log).read().splitlines()) == 6)
     cli('local_wl', sessionId='cli-local_wl', pid=dead.pid)  # the quiet session loses its process (app restart)
     r = run('watchdog', '--notify')
-    check('watchdog --notify: a STALE session that loses its process is the same stop, not notified again',
-          re.search(r'^DEAD k-limit ', r.stdout, re.M) is not None and len(open(notify_log).read().splitlines()) == 6)
+    sent = open(notify_log).read().splitlines()
+    check('watchdog --notify: a limit stop that loses its process no longer ends by itself: told once more, as a decision',
+          re.search(r'^DEAD k-limit ', r.stdout, re.M) is not None and len(sent) == 7 and 'T k-limit' in sent[-1]
+          and json.load(open(os.path.join(lock_home, 'locks', 'k-limit.json')))['alert_needs'] is True)
+    run('watchdog', '--notify')
+    check('watchdog --notify: and it is the same stop, not notified again', len(open(notify_log).read().splitlines()) == 7)
     write_jsonl(tpath('cli-local_wa'), [text_rec(4100), api_rec(4000, 'server_error', api_text), text_rec(3900)], age=5000)
     run('watchdog', '--notify')
     sent = open(notify_log).read().splitlines()
     check('watchdog --notify: a change of reason re-alerts and is stored',
-          len(sent) == 7 and 'está quieta desde' in sent[-1] and json.load(open(os.path.join(lock_home, 'locks', 'k-api.json')))['alert_reason'] == 'idle')
+          len(sent) == 8 and 'está quieta desde' in sent[-1] and json.load(open(os.path.join(lock_home, 'locks', 'k-api.json')))['alert_reason'] == 'idle')
     os.utime(tpath('cli-local_wa'))  # the supervisor wakes up and works: busy again
     run('watchdog', '--notify')
     woke = json.load(open(os.path.join(lock_home, 'locks', 'k-api.json')))
     check('watchdog --notify: an owner that is busy again loses its alert fields, no new notification',
-          len(open(notify_log).read().splitlines()) == 7 and not {'alerted_at', 'alert_kind', 'alert_reason'} & set(woke))
+          len(open(notify_log).read().splitlines()) == 8 and not {'alerted_at', 'alert_kind', 'alert_reason', 'alert_needs'} & set(woke))
     clock['ref'] = None
     for name in os.listdir(os.path.join(lock_home, 'locks')):
         os.remove(os.path.join(lock_home, 'locks', name))

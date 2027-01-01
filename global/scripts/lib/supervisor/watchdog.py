@@ -67,8 +67,88 @@ def stale_text(reason, title, hh, detail, pushed=False):
             f'Ábrela: si está parada, escribe «reanuda».')
 
 
-def alert_due(owner, kind, reason, realert_after):
-    """True when this incident needs a notification: once per stop, never a reminder by default.
+HAND_AFTER_S = 3600     # a stop that the automatic wake-ups did not end in this time needs a person
+TURN_TAIL_S = 60        # the app still writes in the transcript for a moment after the hook that ends a turn
+
+
+def stopped_key(key):
+    return f'supervision:stopped:{key}'
+
+
+def no_questions_key(key):
+    return f'supervision:no-questions:{key}'
+
+
+def _check(kind, key):
+    return ['~/.claude/scripts/supervisor-lock', 'watchdog', '--still', f'{kind}:{key}']
+
+
+def quiet_on_purpose(owner):
+    """A project the developer paused, or a supervision he left asleep: no alert, no incident."""
+    return bool(providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))
+                or asleep.lock(owner))
+
+
+def still(what):
+    """Whether what was notified of a lock holds now: the notice center asks before it shows it. A stop is over with any sign
+    of life after the alert (a beat, or a turn that did not end in an API error)."""
+    kind, _, key = what.partition(':')
+    owner = lock_mod.Store().read(key)
+    if not owner or quiet_on_purpose({'key': key, **owner}):
+        return False
+    rec = next((r for r in live_records() if r.get('hostSessionId') == owner.get('session_id')), None)
+    if kind == 'no-questions':
+        return bool(rec) and lock_mod.lacks_mailbox(owner)
+    alerted = util.parse_ts(owner.get('alerted_at'))
+    if not alerted or (util.parse_ts(owner.get('heartbeat')) or 0) > alerted:
+        return False
+    main = transcripts.session_files(rec.get('sessionId'), rec.get('cwd'))[0] if rec else None
+    tail = 0 if 'alert_needs' in owner else TURN_TAIL_S     # a stop that the watchdog found had been quiet for long
+    return not main or util.file_mtime(main) <= alerted + tail or (stale_reason(rec, time.time(), -1) or ('',))[0] in ('api', 'limit')
+
+
+def live_records():
+    return [rec for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json'))
+            if census.pid_alive(rec.get('pid')) and rec.get('hostSessionId')]
+
+
+def mark_alerted(key, owner, **fields):
+    """Write only these alert fields of a lock, if it is still of the same session (None: take it out)."""
+    with lock_mod.Store() as locked:
+        current = locked.read(key)
+        if current is None or current.get('session_id') != owner.get('session_id'):
+            return
+        for name, value in fields.items():
+            if value is None:
+                current.pop(name, None)
+            else:
+                current[name] = value
+        locked.write(key, current)
+
+
+def tell_unwatched(owner, local):
+    """A supervisor ended its turn twice without a watcher. The watchdog takes the notice away when it is alive again, and
+    asks for a person if nothing wakes it."""
+    key = owner.get('key')
+    if providers.notify(f'Supervisión sin vigilante: {owner.get("project")}',
+                        f'La sesión «{owner.get("title") or local}» ha terminado el turno sin vigilante armado y no se la ha '
+                        f'vuelto a bloquear. Ábrela y escribe «reanuda».', stopped_key(key), state='no-watcher',
+                        until_resolved=True, check=_check('stopped', key), project=owner.get('checkout') or ''):
+        mark_alerted(key, owner, alerted_at=util.now_iso(), alert_kind='STALE', alert_reason='idle', alert_needs=None)
+
+
+def what_was_tried(kind, reason, age, pushed, held):
+    """Why only a person can go on with this stop, or '' while something else may still wake it."""
+    if kind == 'DEAD':
+        return '' if held is not None else 'the scheduled revive task could not wake it'
+    if pushed or reason == 'limit' or age < HAND_AFTER_S:
+        return ''
+    return 'the automatic wake-ups did not end the stop'
+
+
+def alert_due(owner, kind, reason, realert_after, tried=''):
+    """True when this incident needs a notification: once per stop, never a reminder by default, and once more if it is no
+    longer something that solves itself (`tried`).
 
     A stop lasts until the owner is healthy or busy again (the alert fields are then cleared). Within it, only a
     new STALE reason (its transcript has a newer event) notifies again; STALE <-> DEAD is the same stop, and time
@@ -79,6 +159,8 @@ def alert_due(owner, kind, reason, realert_after):
     if not owner.get('alerted_at'):
         return True
     if kind == 'STALE' and owner.get('alert_kind') == 'STALE' and owner.get('alert_reason') != reason:
+        return True
+    if tried and owner.get('alert_needs') is False:     # a lock alerted by an older version does not say
         return True
     return realert_after > 0 and util.age_seconds(owner.get('alerted_at')) > realert_after
 
@@ -97,22 +179,17 @@ def warn_no_mailbox(flagged, every):
             text = (f'La supervisión «{title}» lleva en marcha sin sesión de preguntas: al acabar no tendrá dónde '
                     f'presentarte la tanda final. Que abra «{settings.questions_title(project, subprojects.lock_label(owner))}» y la registre '
                     f'con `supervisor-lock beat --mailbox`.')
-            if not providers.notify(f'Supervisión sin sesión de preguntas: {subprojects.lock_project_name(owner, key)}', text):
+            if not providers.notify(f'Supervisión sin sesión de preguntas: {subprojects.lock_project_name(owner, key)}', text,
+                                    no_questions_key(key), until_resolved=True, check=_check('no-questions', key),
+                                    project=owner.get('checkout') or ''):
                 continue
             new_mark = util.now_iso()
         elif mark:
             new_mark = None  # it has its mailbox now (or stopped running): the next gap alerts at once
+            providers.notice_over(no_questions_key(key))
         else:
             continue
-        with lock_mod.Store() as locked:
-            current = locked.read(key)
-            if current is None or current.get('session_id') != owner.get('session_id'):
-                continue
-            if new_mark:
-                current['nomailbox_alerted_at'] = new_mark
-            else:
-                current.pop('nomailbox_alerted_at', None)
-            locked.write(key, current)
+        mark_alerted(key, owner, nomailbox_alerted_at=new_mark)
 
 
 def warn_unseen_reports(unseen):
@@ -121,13 +198,15 @@ def warn_unseen_reports(unseen):
     not a delivery: the slots stay unpublished (`notified_at` in each). Never raises."""
     try:
         if not unseen:
+            if reports.noticed_turn():
+                providers.notice_over('supervision:reports')
             return
         turn = max(slot for _, slot, _ in unseen)
         if reports.noticed_turn() == turn:
             return
         items = [(owner, slot, why) for owner, slot, why in unseen if slot == turn]
         title, text = reports.turn_notice(turn, items)
-        if providers.notify(title, text):
+        if providers.notify(title, text, 'supervision:reports', state=str(turn), until_resolved=True):
             now = reports.clock()
             reports.record_noticed(turn, now)
             for owner, slot, _ in items:
@@ -140,10 +219,7 @@ def cmd_watchdog(args, pushed=frozenset()):
     """Report supervisor locks whose owner is gone (DEAD) or silent (STALE, with the reason); --notify tells the developer once.
 
     `pushed`: CLI session ids the nudge of this very run woke; a STALE alert for one of them says nothing needs doing."""
-    live = {}
-    for rec in census.read_json_files(os.path.join(census.cli_dir(), '*.json')):
-        if census.pid_alive(rec.get('pid')) and rec.get('hostSessionId'):
-            live[rec['hostSessionId']] = rec
+    live = {rec['hostSessionId']: rec for rec in live_records()}
     incidents, no_mailbox, unseen = [], [], []
     store = lock_mod.Store()  # reads need no lock: writes are atomic replaces
     now = time.time()
@@ -155,8 +231,8 @@ def cmd_watchdog(args, pushed=frozenset()):
         owner.setdefault('key', key)
         use_cloud = os.environ.get('SUPERVISOR_WATCHDOG_CLOUD', '1') != '0'
         reports.ensure_for(owner, cloud_enabled=use_cloud)   # its own pause and standby checks; silent, never raises, never changes this output
-        if (providers.pause_of(owner.get('checkout')) or providers.fallback_of(project=owner.get('checkout'))) or asleep.lock(owner):
-            continue  # a project the developer paused, or a supervision he left asleep, is quiet on purpose: no alert, no incident
+        if quiet_on_purpose(owner):
+            continue
         if use_cloud and owner.get('checkout'):
             cloud.refresh_cloud_snapshot(owner)  # the Stop hook's cloud block reads it
         beat_age = util.age_seconds(owner.get('heartbeat'))
@@ -203,8 +279,9 @@ def cmd_watchdog(args, pushed=frozenset()):
         if kind == 'DEAD' and util.age_seconds(owner.get('heartbeat')) < revival.DEAD_ALERT_GRACE_S \
                 and not revival.revive_exhausted(key, owner):
             continue  # the scheduled revive task wakes it; the developer hears of it only if that fails
-        if alert_due(owner, kind, reason, args.realert_after):
-            held = memory_gate.held_state() if kind == 'DEAD' and not revival.revive_exhausted(key, owner) else None
+        held = memory_gate.held_state() if kind == 'DEAD' and not revival.revive_exhausted(key, owner) else None
+        tried = what_was_tried(kind, reason, now - ts if ts else util.age_seconds(owner.get('heartbeat')), was_pushed, held) if kind else ''
+        if alert_due(owner, kind, reason, args.realert_after, tried):
             if held is not None and held['verdict'] == 'UNKNOWN':   # the memory cannot be read: not "nothing to do"
                 since = datetime.fromtimestamp(held['unknown_since']).strftime('%H:%M') if held['unknown_since'] else stamp
                 text = (f'La sesión «{title}» no tiene proceso desde las {stamp}. No se pudo leer la memoria del equipo '
@@ -226,22 +303,17 @@ def cmd_watchdog(args, pushed=frozenset()):
                 text = (f'La sesión «{title}» no tiene proceso desde las {stamp} y la tarea programada de reanimación no la '
                         f'ha podido despertar (¿está abierta la app?). Ábrela y escribe «reanuda».' if kind == 'DEAD'
                         else stale_text(reason, title, stamp, detail, pushed=was_pushed))
-            delivered = providers.notify(f'Supervisión parada: {project}', text)
-        if not delivered and not (kind is None and ('alerted_at' in owner or 'alert_kind' in owner)):
-            continue
-        with lock_mod.Store() as locked:  # re-read under flock: only the alert fields are ever touched
-            current = locked.read(key)
-            if current is None or current.get('session_id') != owner.get('session_id'):
-                continue
-            current.pop('alert_reason', None)
-            if delivered:
-                current.update(alerted_at=util.now_iso(), alert_kind=kind)
-                if reason:
-                    current['alert_reason'] = reason
-            else:
-                current.pop('alerted_at', None)
-                current.pop('alert_kind', None)
-            locked.write(key, current)
+            delivered = providers.notify(f'Supervisión parada: {project}', text, stopped_key(key), state=reason or kind,
+                                         needs=f'hand:{tried}' if tried else '', severity='high' if tried else 'normal',
+                                         until_resolved=True, check=_check('stopped', key), project=owner.get('checkout') or '')
+        if delivered:
+            mark_alerted(key, owner, alerted_at=util.now_iso(), alert_kind=kind, alert_reason=reason or None,
+                         alert_needs=bool(tried))
+        elif kind is None and owner.get('alert_reason') == 'idle' and still(f'stopped:{key}'):
+            pass    # its last beat is recent, but it ended the turn without a watcher and nothing has moved since
+        elif kind is None and ('alerted_at' in owner or 'alert_kind' in owner):
+            providers.notice_over(stopped_key(key))
+            mark_alerted(key, owner, alerted_at=None, alert_kind=None, alert_reason=None, alert_needs=None)
     return 0
 
 
@@ -306,6 +378,8 @@ def switch_lines():
 
 
 def cmd_watchdog_with_nudge(args):
+    if getattr(args, 'still', None):
+        return 0 if still(args.still) else 1
     if providers.machine_standby():
         # a standby machine only reports: no wake-up, no desktop notice, no rename of the remote copies
         args.nudge = args.notify = False

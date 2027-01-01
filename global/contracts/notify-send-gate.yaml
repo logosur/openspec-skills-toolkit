@@ -1,0 +1,9 @@
+piece: notify-send-gate
+dest: scripts/notify-send-gate
+kind: cli
+config: notices
+probes:
+  - name: an ordinary notice goes to the notice center
+    args: [-a, Probe, Title, Text]
+    exit: [0]
+    stdout: empty

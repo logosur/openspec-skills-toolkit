@@ -16,7 +16,7 @@ optional:
   binaries:
     systemctl: "`claude-sessions-sync install` runs it as a systemd --user service; without it, run `once` by hand"
     systemd-run: account-switch runs its after-switch checks and its reset timers as transient user units
-    notify-send: desktop notices when sessions from other accounts arrive or an account switch needs something (libnotify)
+    notify-send: without the module `notices`, desktop notices when sessions from other accounts arrive or an account switch needs something (libnotify)
     gnome-terminal: the terminal account-switch opens for the logins after a switch; without it, run `account-switch login`
     claude: account-switch checks and renews the CLI login with it
 notes:
