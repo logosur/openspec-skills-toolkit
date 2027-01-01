@@ -331,7 +331,7 @@ GUARD_EVENTS = ('NEW', 'GONE', 'AWAITING', 'CRASH', 'HUNG', 'MODE', 'WAITING', '
                 'CLOSABLE', 'CUT', 'APIERR', 'SUBAGENT_SILENT', 'WAITLOOP', 'TASKREVIEW', 'REVIEWLATE', 'NOWAKE', 'REF', 'CLOUD', 'QUEUED', 'QUEUESTALL', 'SLOTHELD', 'BACKLOG', 'ASKDUE',
                 'ANSWERED', 'FALLBACK', 'FALLBACK_RUN', 'FALLBACK_END', 'ACTIONS', 'RCOFF', 'RECYCLE', 'RECYCLE-EXPIRED',
                 'RECYCLE-ROLE', 'REPORTDUE', 'DEADWAIT', 'HOLD-UNSHOWN', 'MISSION', 'NOMISSION', 'CLOCK', 'ORDER',
-                'UNACCOUNTED', 'ROOT')
+                'UNACCOUNTED', 'ROOT', 'MAIN')
 REPORTS_ADOPT_EVERY_S = 600   # the watcher tries to adopt a reports session at most this often
 UNSHOWN_POLL_S = 60           # deliverables nobody has shown the developer: scanned at most this often per watcher
 UNSHOWN_REANNOUNCE_S = 10 ** 9   # each delivery (folder and last write) is announced once: the Stop hook keeps asking
@@ -796,12 +796,12 @@ def wait_events(args):
             return []
 
     def root_news():
-        """What the root, or somebody unidentified, did itself since the last look (H53), every POLL_S."""
+        """What the root did itself, every POLL_S, and once in each round what reached the main branch without a mission (H53)."""
         if not root or time.monotonic() - polled['effects'] < mission_watch.POLL_S:
             return []
         polled['effects'] = time.monotonic()
         try:
-            return root_effects.news(project['key'], project)
+            return root_effects.news(project['key'], project, every=settings.round_min(project.get('checkout')) * 60)
         except Exception:
             util.hook_log('wait-errors.log', traceback.format_exc().rstrip())
             return []

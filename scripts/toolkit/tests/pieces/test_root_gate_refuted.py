@@ -1,6 +1,7 @@
 """Cases that the gate of the root and its look at the effects do not hold (H2, H39, H53 of supervision-hierarchy).
 
-Written by the refuter and not by the author. Each test says what should happen; the ones that fail are the findings."""
+Written by the refuter and not by the author. The ones whose docstring has «Decision of the coordinator» expected something else
+before it: nobody is blamed for what was running at the time, and what has no mission is a fact without an author."""
 import json
 import os
 import subprocess
@@ -8,9 +9,12 @@ import time
 import unittest
 
 from scripts.toolkit.tests.pieces.test_root_effects import EffectBase
+from scripts.toolkit.tests.pieces.test_work_gate import MARK
 
 HIDDEN = './tools/unknown'
 PUBLISH = 'git commit -q --allow-empty -m x && git push -q origin main'
+INTEGRATE = ('git checkout -q fix/y && date +%N > src/y && git add src/y && git commit -qm "the work of the mission" && git checkout -q main'
+             ' && git merge -q --no-ff -m join fix/y && git push -q origin main')
 TERMINAL = 'mcp__terminal__run_in_terminal'
 
 
@@ -113,6 +117,10 @@ class RouteTest(Base):
 class BlameTest(Base):
     """What the root is accused of and it did not do."""
 
+    def free_branch(self):
+        """The branch of the mission can be checked out in the main checkout, which is where this carrier joins it."""
+        self.run_it('git checkout -q --detach', self.tree)
+
     def other(self, command, cwd=None):
         """Somebody else, by hand: no call of any session."""
         self.run_it(command, cwd)
@@ -126,18 +134,20 @@ class BlameTest(Base):
         self.assertEqual(self.told(), [])
 
     def test_it_only_looks_at_a_run_while_somebody_merges(self):
-        """The server merges by itself what a carrier left ready, or the developer presses the button."""
+        """The server merges by itself what a carrier left ready, or the developer presses the button. Decision of the coordinator: a
+        commit without a mission is said once, and the root is not accused of it (before: nothing was said)."""
         clone = os.path.join(self.tmp, 'clone')
         self.run_it(f'git clone -q {self.origin} {clone}')
+        self.assertEqual(self.told(), [])               # the first look only takes note of where everything is
         for command in ('gh run watch 3 --exit-status', 'gh pr checks 3 --watch'):
             with self.subTest(command=command):
                 event = self.begin(command)
                 time.sleep(1.1)
-                self.run_it(f'cd {clone} && GIT_COMMITTER_EMAIL=noreply{self.effects.SERVER} git commit -q --allow-empty -m m && git push -q origin main')
+                self.run_it(f'cd {clone} && git commit -q --allow-empty -m m && git push -q origin main')
                 time.sleep(3.1)
                 self.end(event)
                 self.does('git fetch -q', hidden='git fetch -q origin')
-                self.assertEqual(self.told(), [])
+                self.assertEqual([line.split(':')[0] for line in self.told()], ['MAIN moved without a mission'])
 
     def test_it_only_reads_while_the_developer_edits(self):
         for command in ('gh run watch 3 --exit-status', 'git fetch', 'openspec list', 'timeout 60 gh pr checks 3 --watch'):
@@ -148,26 +158,30 @@ class BlameTest(Base):
                 self.assertEqual(self.told(), [])
 
     def test_a_carrier_integrates_with_another_program(self):
+        """Decision of the coordinator: whose it is, the commits say, and no longer the calls that were running. So the carrier
+        integrates here the work of its branch (before: an empty commit on main, which no mission has)."""
+        self.free_branch()
         self.carried()
         self.subagent('a1')
         for command in ('npm run ship', 'just ship', 'ddev exec ship', 'composer ship', 'python3 -m tools.ship', 'task ship'):
             with self.subTest(command=command):
                 event = self.begin(HIDDEN)
                 mine = self.begin(command, agent_id='a1', cwd=self.tree)
-                self.run_it(PUBLISH)
+                self.run_it(INTEGRATE)
                 self.end(dict(mine, cwd=self.tree))
                 self.assertEqual(self.end(event), '')
                 self.assertEqual(self.told(), [])
 
     def test_a_carrier_left_it_running(self):
-        """Its integration goes on after its call, by its own ampersand."""
+        """Its integration goes on after its call, by its own ampersand. Decision of the coordinator: as in the one before."""
+        self.free_branch()
         self.carried()
         self.subagent('a1')
         mine = self.begin('(supervisor-lock integrate -- make merge > /tmp/x.log 2>&1 &)', agent_id='a1', cwd=self.tree)
         self.end(dict(mine, cwd=self.tree))
         time.sleep(1.2)
         event = self.begin(HIDDEN)
-        self.run_it(PUBLISH)
+        self.run_it(INTEGRATE)
         self.assertEqual(self.end(event), '')
         self.assertEqual(self.told(), [])
 
@@ -233,7 +247,8 @@ class CountTest(Base):
         self.assertEqual(self.agent('do it\nMission: m-nobody', 'toolu_9'), '')
 
     def test_no_tool_is_denied(self):
-        for tool, given in (('mcp__ccd_session__start_session', {'prompt': 'do it', 'title': 'x'}), ('Workflow', {'script': 'x'}),
+        """A session opened without its role is denied already before this change, so the brief has the line of the role."""
+        for tool, given in (('mcp__ccd_session__start_session', {'prompt': MARK + ' apoyo: a typo\ndo it', 'title': 'x'}), ('Workflow', {'script': 'x'}),
                             ('mcp__scheduled-tasks__create_scheduled_task', {'taskId': 'x', 'prompt': 'do it'}),
                             ('mcp__ccd_pr__set_auto_merge', {'enabled': True}), ('Write', {'file_path': self.src, 'content': 'x'})):
             for caller in ({}, {'agent_id': 'lost'}):

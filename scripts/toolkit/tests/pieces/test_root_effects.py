@@ -1,7 +1,6 @@
 """The routes that the gate of the root did not stop, and what is found afterwards by its effect (H2, H39, H53 of
 supervision-hierarchy). The calls of the second part really run, in the synthetic project, between the two events of the hook."""
 import compileall
-import datetime
 import importlib
 import json
 import os
@@ -21,7 +20,7 @@ from scripts.toolkit.tests.pieces.test_supervised_skills_gate import GATE
 
 AUTO_MERGE, NEW_TASK, RUN_TASK = ('mcp__ccd_pr__set_auto_merge', 'mcp__scheduled-tasks__create_scheduled_task',
                                   'mcp__scheduled-tasks__run_scheduled_task')
-CLICK, CLOUD = 'mcp__browse__execute', 'mcp__ccd_session__move_to_cloud'
+CLOUD = 'mcp__ccd_session__move_to_cloud'
 
 
 class BeforeTest(GateBase):
@@ -31,16 +30,14 @@ class BeforeTest(GateBase):
         out = root_gate.gate(self.event(tool_name=tool, tool_input=given, **(caller or {})))
         return out and json.loads(out)['hookSpecificOutput']['permissionDecisionReason']
 
-    def test_somebody_unknown_does_not_publish(self):
-        for command in ('git push origin main', 'git merge x', 'gh pr merge 7', 'gh workflow run x.yml', 'gh release create v2',
-                        'make deploy', './install.sh install', 'git reset --hard HEAD~1', 'supervisor-lock integrate -- make merge'):
-            said = self.gate(command, agent_id='lost')
-            self.assertIn('Mission: <id>', said, command)
-            self.assertIn('no se sabe quién', said, command)
-        for command in ('echo x > src/a.py', 'git commit -am x', 'git push origin fix/y', 'pytest', 'git pull --ff-only'):
+    def test_somebody_unknown_is_not_the_root(self):
+        """Decision of the coordinator: a call with an agent in it is not the root's. It passes and is counted (before: publishing was refused)."""
+        for command in ('git push origin main', 'git merge x', 'gh pr merge 7', 'gh workflow run x.yml', 'gh release create v2', 'make deploy',
+                        './install.sh install', 'git reset --hard HEAD~1', 'supervisor-lock integrate -- make merge', 'echo x > src/a.py',
+                        'git commit -am x', "claude -p 'do it'"):
             self.assertEqual(self.gate(command, agent_id='lost'), '', command)
         self.assertEqual(self.gate(path=os.path.join(self.repo, 'src/a.py'), agent_id='lost'), '')
-        self.assertEqual({one[0] for one in self.log()}, {DENY, COUNT})
+        self.assertEqual({tuple(one[:2]) for one in self.log()}, {(COUNT, 'unknown')})
 
     def test_a_merge_through_the_api(self):
         api = 'https://api.github.test/repos/o/r'
@@ -55,7 +52,7 @@ class BeforeTest(GateBase):
     def test_the_automatic_merge_of_the_app(self):
         self.assertIn('pull request', self.given(AUTO_MERGE, enabled=True, url='u'))
         self.assertEqual(self.given(AUTO_MERGE, enabled=False, url='u'), '')
-        self.assertIn('no se sabe quién', self.given(AUTO_MERGE, {'agent_id': 'lost'}, enabled=True, url='u'))
+        self.assertEqual(self.given(AUTO_MERGE, {'agent_id': 'lost'}, enabled=True, url='u'), '')
 
     def test_another_agent_from_the_shell(self):
         brief = os.path.join(self.tmp, 'brief.md')
@@ -192,17 +189,41 @@ class EffectTest(EffectBase):
         self.assertEqual({one['what'] for one in self.found()}, {'file'})
         self.assertTrue(all(line.startswith('ROOT executed file ') for line in self.told()))
 
-    def test_in_a_worktree_it_does_not_name(self):
-        self.does('true')
-        self.does(f'echo 5 > {self.tree}/src/a.py')
-        self.assertTrue([line for line in self.told() if 'src/a.py' in line], self.found())
+    def test_in_the_worktree_where_it_is(self):
+        """Decision of the coordinator: of the worktrees only the one the call is in is looked at, unless it belongs to a mission (before: all)."""
+        write = 'date +%N > src/a.py'
+        self.assertEqual(self.does(f'cd {self.tree} && {write}'), '')
+        self.assertIn('src/a.py', self.does(f'cd {self.tree} && {write}', cwd=self.tree))
+        self.carried()
+        self.assertEqual(self.does(f'cd {self.tree} && {write}', cwd=self.tree), '')
 
     def test_what_is_no_finding(self):
         for does in ('true', 'echo x > build-log && rm build-log', 'mkdir -p build && echo x > build/a', 'echo 1 > ../note'):
             self.assertEqual(self.does(does), '', does)
         self.git('commit', '-q', '--allow-empty', '-m', 'between two calls')
         self.assertEqual(self.does('true'), '')
-        self.assertEqual((self.found(), self.told()), ([], []))
+        self.assertEqual(self.found(), [])
+        line, = self.told()
+        self.assertRegex(line, r'^MAIN moved without a mission: [0-9a-f]{12} between two calls$')
+
+    def test_a_change_of_branch_is_no_changed_file(self):
+        self.write(os.path.join(self.tree, 'src/a.py'), '9\n')
+        self.git('commit', '-qam', 'other', cwd=self.tree)
+        self.git('checkout', '-q', '--detach', cwd=self.tree)
+        self.assertEqual(self.does('git checkout -q fix/y'), '')
+        self.assertEqual(self.does('git checkout -q main'), '')
+        self.assertIn('src/a.py', self.does('git checkout -q fix/y && echo 10 > src/a.py'))
+
+    def test_a_big_repository_waits_for_the_round(self):
+        self.effects.MAX_FILES, kept = 1, self.effects.MAX_FILES
+        self.addCleanup(setattr, self.effects, 'MAX_FILES', kept)
+        event = self.begin('./tools/unknown')
+        self.run_it('echo 2 > src/a.py')
+        self.write(os.path.join(self.repo, 'b'), '1')
+        self.git('add', 'b')
+        self.assertEqual(self.effects.after(dict(event, hook_event_name='PostToolUse')), '')
+        self.assertEqual(self.found(), [])
+        self.assertIn('repositorio es grande', self.effects.round_text(self.key, 0, self.repo))
 
     def test_a_folder_of_the_root_is_its_own(self):
         self.write(os.path.join(self.repo, 'docs/note.md'), '1')
@@ -215,35 +236,39 @@ class EffectTest(EffectBase):
             self.assertEqual(len(self.found()), count)
 
     def test_it_failed_or_never_ended(self):
+        """Decision of the coordinator: a call answers for what is there when it returns, never for what another one left (before: for both)."""
         self.assertIn('src/a.py', self.does('echo 2 > src/a.py', name='PostToolUseFailure'))
         self.begin('./tools/unknown')
         self.run_it('echo 3 > src/a.py')
-        self.assertIn('src/a.py', self.does('true', hidden='./tools/other'))
+        self.assertEqual(self.does('true', hidden='./tools/other'), '')
 
     def test_what_it_left_in_the_background(self):
+        """Decision of the coordinator: it is a fact of the round, without an author (before: the command left running was named)."""
         event = self.begin('./tools/slow', given={'run_in_background': True})
         self.assertEqual(self.end(event, backgroundTaskId='b1'), '')
-        self.run_it('git commit -q --allow-empty -m x && git push -q origin main')
-        self.assertTrue([line for line in self.told() if './tools/slow' in line])
+        self.run_it('git commit -q --allow-empty -m late && git push -q origin main')
+        line, = self.told()
+        self.assertRegex(line, r'^MAIN moved without a mission: \w+ late$')
+        self.assertEqual(self.told(), [])
 
-    def test_its_watcher_is_no_suspect(self):
-        event = self.begin('~/.claude/scripts/supervisor-lock watch --timeout 60', given={'run_in_background': True})
-        self.end(event, backgroundTaskId='b1')
-        self.run_it('git commit -q --allow-empty -m x && git push -q origin main && echo 2 > src/a.py')
-        self.assertEqual((self.told(), self.found()), ([], []))
+    def test_what_only_reads_is_no_suspect(self):
+        """Decision of the coordinator: what happened meanwhile is a fact of the round, without an author (before: nothing was said)."""
+        self.assertEqual(self.told(), [])
+        for command in ('~/.claude/scripts/supervisor-lock watch --timeout 60', 'timeout 60 gh pr checks 3 --watch', 'git fetch -q', 'sleep 5; git log -1'):
+            with self.subTest(command):
+                self.assertEqual(self.does('git commit -q --allow-empty -m x && git push -q origin main && echo 2 > src/a.py', hidden=command), '')
+                self.assertEqual([line.split(':')[0] for line in self.told()], ['MAIN moved without a mission'])
+        self.assertEqual({one['what'] for one in self.found()}, {'moved'})
 
     def test_a_carrier_that_works_at_the_same_time(self):
-        """Its integration during a call of the root is not the root's; it is kept apart and said in the round."""
+        """Decision of the coordinator: the commits of its mission say that it is not the root's (before: the time did, and it was kept as shared)."""
         rec = self.carried()
         self.subagent('a1')
+        self.run_it('date > src/y && git add src/y && git commit -qm y', cwd=self.tree)
         event = self.begin('./tools/long')
-        mine = self.begin('supervisor-lock integrate -- make merge', agent_id='a1', cwd=self.tree)
-        self.run_it('git commit -q --allow-empty -m x && git push -q origin main')
-        self.assertEqual(self.end(dict(mine, cwd=self.tree)), '')
+        self.run_it('git merge -q --no-ff -m join fix/y && git push -q origin main')
         self.assertEqual(self.end(event), '')
-        self.assertEqual(self.told(), [])
-        self.assertEqual({one['shared'] for one in self.found()}, {True})
-        self.assertIn('2', root_gate.round_line(self.key, settings, time.time() - 60, cwd=self.repo))
+        self.assertEqual((self.told(), self.found()), ([], []))
         self.assertEqual(self.get(rec)['state'], 'open')
 
     def test_a_carrier_is_not_watched(self):
@@ -256,10 +281,9 @@ class EffectTest(EffectBase):
         self.assertEqual((self.found(), self.told()), ([], []))
 
     def test_somebody_unknown(self):
-        said = self.does('echo 2 > src/a.py', agent_id='lost')
-        self.assertIn('src/a.py', said)
-        self.assertEqual(self.found()[0]['who'], 'unknown')
-        self.assertTrue(self.told())
+        """Decision of the coordinator: it is not the root, so its call is not looked at (before: it was, as unknown)."""
+        self.assertEqual(self.does('echo 2 > src/a.py', agent_id='lost'), '')
+        self.assertEqual(self.found(), [])
 
     def test_what_a_subagent_does_is_not_of_the_launch(self):
         self.carried(by='toolu_e1')
@@ -268,36 +292,20 @@ class EffectTest(EffectBase):
         self.assertEqual(self.end(event), '')
         self.assertEqual(self.found(), [])
 
-    def test_a_click_that_merged(self):
-        """The merge happens in the other side; the next fetch brings a commit that GitHub made during that call."""
-        other = os.path.join(self.tmp, 'clone')
-        self.run_it(f'git clone -q {self.origin} {other}')
-        event = self.begin(None, tool=CLICK, given={'code': 'x'})
-        self.run_it(f'cd {other} && GIT_COMMITTER_EMAIL=noreply{self.effects.SERVER} git commit -q --allow-empty -m m && git push -q origin main')
-        self.assertEqual(self.end(event), '')
-        time.sleep(3.1)
-        self.does('git fetch -q', hidden='git fetch -q origin')
-        self.assertTrue([line for line in self.told() if CLICK in line], self.found())
-
-    def test_somebody_was_born_without_a_mission(self):
-        runs = os.path.join(self.env['FALLBACK_MODE_HOME'], 'runs')
-        event = self.begin('./tools/unknown')
-        for name, text in (('r1', 'do it'), ('r2', 'do it\nMission: none\n')):
-            self.write(os.path.join(runs, name, 'run.json'), {'id': name, 'cwd': self.tree, 'created_at': time.time()})
-            self.write(os.path.join(runs, name, 'brief.md'), text)
-        folder = os.path.join(self.env['SUPERVISOR_PROJECTS_DIR'], self.repo.replace('/', '-').replace('_', '-').replace('.', '-'))
-        stamp = datetime.datetime.now(datetime.timezone.utc).isoformat()
-        for name, entry, text in (('born', 'sdk-cli', 'do it'), ('app', 'claude-desktop', 'do it'), ('said', 'sdk-cli', 'x\nMission: none')):
-            self.write(os.path.join(folder, name + '.jsonl'), json.dumps({
-                'type': 'user', 'timestamp': stamp, 'entrypoint': entry, 'message': {'role': 'user', 'content': text}}) + '\n')
-        said = self.end(event)
-        self.assertIn('r1', said)
-        self.assertEqual({(one['what'], one['ref']) for one in self.found()}, {('born', 'run r1'), ('born', 'session born')})
-
-    def test_a_tool_that_starts_a_session_without_saying_it(self):
-        for tool in (CLOUD, RUN_TASK):
-            self.assertIn('misión', self.end(self.begin(None, tool=tool, given={'taskId': 'x', 'summary': 'x'})))
-        self.assertEqual([one['what'] for one in self.found()], ['born', 'born'])
+    def test_a_launch_that_is_counted(self):
+        """Decision of the coordinator: in `count` a launch without a mission goes ahead, and the watcher says it once (before: it was refused). What was
+        born by a route that nobody sees is no longer looked for."""
+        self.mode('count')
+        for tool, given in (('Agent', {'prompt': 'do it', 'description': 'an errand'}), ('Workflow', {'script': 'x'}), (CLOUD, {'summary': 'x'}),
+                            (RUN_TASK, {'taskId': 'x'}), ('Bash', {'command': "claude -p 'do it'"})):
+            with self.subTest(tool):
+                self.begin(None, tool=tool, given=given)
+                line, = self.told()
+                self.assertRegex(line, r'^ROOT launched without a mission \S+ at \d\d:\d\d: \S')
+                self.assertEqual(self.told(), [])
+        self.begin(None, tool='Agent', given={'prompt': 'look\nMission: none', 'description': 'x'})
+        self.begin(None, tool='Agent', given={'prompt': 'do it', 'description': 'x'}, agent_id='lost')
+        self.assertEqual(self.told(), [])
 
     def test_in_count_it_is_only_written_down(self):
         self.mode('count')
@@ -316,21 +324,143 @@ class EffectTest(EffectBase):
     def test_it_breaks(self):
         event = self.begin('./tools/unknown')
         folder = os.path.join(self.sup, 'root-gate')
-        for name in os.listdir(folder):
-            if 'calls' in name:
-                self.write(os.path.join(folder, name), '{broken\n')
+        for name in ('open/' + event['tool_use_id'], self.key + '.effects.jsonl', self.key + '.seen.json', self.key + '.told.json'):
+            self.write(os.path.join(folder, name), '{broken\n')
         self.assertEqual(self.end(event), '')
+        self.assertEqual(self.told(), [])
         self.assertEqual(self.end({'tool_use_id': '../../x', 'tool_name': 'Bash', 'session_id': 'cli-sup', 'tool_input': None}), '')
 
-    def test_it_is_registered_for_every_tool_that_can_do_something(self):
-        with open('global/settings/hooks.supervision.json') as fh:
-            hooks = json.load(fh)
-        for event in ('PreToolUse', 'PostToolUse', 'PostToolUseFailure'):
-            ours = [one['matcher'] for one in hooks[event] for hook in one['hooks'] if 'supervised-skills-gate' in hook['command']]
-            for name in ('Bash', 'Write', 'Workflow', AUTO_MERGE, NEW_TASK, RUN_TASK, CLICK, CLOUD, 'mcp__claude-in-chrome__computer', 'AnyOther'):
-                self.assertEqual(len([one for one in ours if re.search(one, name)]), 1, (event, name))
-            for name in ('Read', 'Grep', 'Glob', 'ToolSearch', 'WebFetch'):
-                self.assertFalse([one for one in ours if re.search(one, name)], (event, name))
+    def test_what_it_is_registered_for(self):
+        """Decision of the coordinator: only the tools that the gate judges, and after the call the ones that write (before: every tool)."""
+        hooks = registered()
+        both = ('Bash', 'Write', 'Edit', 'Monitor', 'mcp__terminal__run_in_terminal')
+        for event, names in (('PreToolUse', both + ('Agent', 'Workflow', AUTO_MERGE, NEW_TASK, RUN_TASK, CLOUD)), ('PostToolUse', both),
+                             ('PostToolUseFailure', both)):
+            ours = [matcher for matcher, _ in hooks[event]]
+            for name in both + ('Agent', 'Workflow', AUTO_MERGE, NEW_TASK, RUN_TASK, CLOUD, 'Read', 'Grep', 'WebFetch', 'mcp__browse__execute',
+                                'mcp__ccd_session_mgmt__list_sessions', 'AnyOther'):
+                self.assertEqual(len([one for one in ours if re.search(one, name)]), int(name in names), (event, name))
+
+
+class LookTest(EffectBase):
+    """Once in each round: what reached the main branch and no mission explains. It accuses nobody."""
+
+    def setUp(self):
+        super().setUp()
+        self.assertEqual(self.told(), [])                   # the first look only takes note of where everything is
+        self.other = os.path.join(self.tmp, 'clone')
+        self.run_it(f'git clone -q {self.origin} {self.other}')
+
+    def work(self, name='y'):
+        """A commit of the mission that the worktree holds."""
+        self.write(os.path.join(self.tree, 'src', name), name * 3)
+        self.git('add', '-A', cwd=self.tree)
+        self.git('commit', '-qm', f'work {name}', cwd=self.tree)
+
+    def test_by_routes_that_nobody_sees(self):
+        for name, does in {'from another machine': f'cd {self.other} && git commit -q --allow-empty -m x && git push -q origin main',
+                           'to its address': f'git pull -q origin main && git commit -q --allow-empty -m x && git push -q {self.origin} main',
+                           'another branch put back': 'git pull -q origin main && git commit -q --allow-empty -m x && git push -q origin main && git reset -q --hard HEAD~1',
+                           'only here': 'git pull -q origin main && git commit -q --allow-empty -m x'}.items():
+            with self.subTest(name):
+                self.run_it(does)
+                refs = self.git('for-each-ref')
+                line, = self.told()
+                self.assertRegex(line, r'^MAIN moved without a mission: [0-9a-f]{12} x$')
+                self.assertEqual(self.told(), [])
+                self.assertEqual(self.git('for-each-ref'), refs)
+
+    def test_what_a_mission_explains(self):
+        self.carried()
+        joins = {'merge': 'git merge -q --no-ff -m join fix/y', 'squash': 'git merge -q --squash fix/y && git commit -qm "all in one"',
+                 'cherry-pick': 'git commit -q --allow-empty -m mine && git cherry-pick fix/y'}
+        for name, join in joins.items():
+            with self.subTest(name):
+                self.work(name)
+                self.run_it(f'{join} && git push -q origin main')
+                self.assertEqual([line for line in self.told() if not line.endswith(' mine')], [])
+                self.git('reset', '-q', '--hard', 'main', cwd=self.tree)
+
+    def test_a_rebase_by_the_server(self):
+        self.carried()
+        self.work()
+        self.run_it(f'cd {self.other} && git fetch -q {self.repo} fix/y && git commit -q --allow-empty -m base && '
+                    'GIT_COMMITTER_NAME=server git cherry-pick FETCH_HEAD && git push -q origin main')
+        self.assertEqual([line.rsplit(' ', 1)[1] for line in self.told()], ['base'])
+
+    def test_a_tag(self):
+        self.run_it(f'git tag v1 && cd {self.other} && git commit -q --allow-empty -m aside && git tag -a v2 -m v2 && git push -q origin v2')
+        lines = self.told()
+        self.assertEqual([line.split(':')[0] for line in lines], ['MAIN tag v2 without a mission', 'MAIN tag v1 without a mission'])
+        self.assertEqual(self.told(), [])
+        self.carried()
+        self.work()
+        self.run_it('git merge -q --no-ff -m join fix/y && git tag v3 && git push -q origin main v3')
+        self.assertEqual(self.told(), [])
+
+    def test_the_remote_does_not_answer(self):
+        self.run_it(f'cd {self.other} && git commit -q --allow-empty -m x && git push -q origin main')
+        os.rename(self.origin, self.origin + '.off')
+        self.assertEqual(self.told(), [])
+        self.assertIn('remoto no ha contestado', root_gate.round_line(self.key, settings, 0, cwd=self.repo))
+        os.rename(self.origin + '.off', self.origin)
+        self.assertEqual(len(self.told()), 1)
+        self.assertNotIn('remoto no ha contestado', root_gate.round_line(self.key, settings, 0, cwd=self.repo))
+
+    def test_many_at_once(self):
+        self.run_it('for n in 1 2 3 4 5 6 7 8; do git commit -q --allow-empty -m "c$n"; done')
+        lines = self.told()
+        self.assertEqual(len(lines), 6)
+        self.assertIn('3 more', lines[-1])
+
+    def test_only_once_in_each_round(self):
+        self.run_it('git commit -q --allow-empty -m x')
+        self.assertEqual(self.effects.news(self.key, {'checkout': self.repo}, every=600), [])
+        self.assertEqual(len(self.effects.news(self.key, {'checkout': self.repo}, now=time.time() + 601, every=600)), 1)
+
+    def test_what_was_there_before(self):
+        os.unlink(os.path.join(self.sup, 'root-gate', self.key + '.seen.json'))
+        self.run_it(f'cd {self.other} && GIT_COMMITTER_DATE="2020-01-01T00:00:00Z" git commit -q --allow-empty -m old && git push -q origin main')
+        self.assertEqual((self.told(), self.told()), ([], []))
+
+
+def registered():
+    """{event: [(matcher, command)]} of this hook."""
+    with open('global/settings/hooks.supervision.json') as fh:
+        return {event: [(one.get('matcher'), hook['command']) for one in entries for hook in one['hooks'] if 'supervised-skills-gate' in hook['command']]
+                for event, entries in json.load(fh).items()}
+
+
+class ShellTest(EffectBase):
+    """The command that is registered after a call: Python only starts for a call of the root that left its mark."""
+
+    def setUp(self):
+        super().setUp()
+        self.ran = os.path.join(self.tmp, 'ran')
+        home = os.path.join(self.tmp, 'shell-home')
+        self.write(os.path.join(home, '.claude/hooks/supervised-skills-gate'),
+                   f'import sys\nopen({self.ran!r}, "a").write(sys.stdin.read())\nprint("told")\n')
+        self.env.update(HOME=home, SUPERVISOR_LOCK_HOME=self.sup)
+
+    def shell(self, text):
+        command = registered()['PostToolUse'][0][1]
+        self.assertEqual(command, registered()['PostToolUseFailure'][0][1])
+        done = subprocess.run(['sh', '-c', command], input=text, capture_output=True, text=True, env=self.env, timeout=20)
+        self.assertEqual((done.returncode, done.stderr), (0, ''))
+        return done.stdout
+
+    def test_who_starts_python(self):
+        event = self.begin('./tools/unknown')
+        text = json.dumps(dict(event, tool_response={'stdout': 'a\\nb \\t "q" $(x) %s' + 'z' * 200_000}), ensure_ascii=False)
+        for other in (json.dumps(dict(event, tool_use_id='toolu_other')), '', 'not json', '*', json.dumps({'tool_use_id': '*'})):
+            self.assertEqual(self.shell(other), '', other[:60])
+        self.assertFalse(os.path.exists(self.ran))
+        self.assertEqual(self.shell(text), 'told\n')
+        with open(self.ran) as fh:
+            self.assertEqual(json.loads(fh.read()), json.loads(text))
+
+    def test_without_its_folder(self):
+        self.assertEqual(self.shell('{"tool_use_id": "toolu_1"}'), '')
 
 
 @unittest.skipUnless(os.environ.get('ROOT_EFFECTS_COST'), 'a measure: ROOT_EFFECTS_COST=<calls>')
@@ -346,16 +476,19 @@ class CostTest(EffectBase):
         compileall.compile_dir(library, quiet=2)
         self.env['SUPERVISED_SKILLS_LIB'] = os.path.join(library, 'supervisor')
         self.env.pop('PYTHONDONTWRITEBYTECODE', None)
-        cost = {}
+        shell = registered()['PostToolUse'][0][1].replace('~/.claude/hooks/supervised-skills-gate', GATE)
+        self.env['SUPERVISOR_LOCK_HOME'], cost = self.sup, {}
         for _ in range(int(os.environ['ROOT_EFFECTS_COST'])):
-            for what in ('before', 'after', 'nothing', 'python'):
+            for what in ('before', 'other', 'after', 'python'):
                 begin, clock = resource.getrusage(resource.RUSAGE_CHILDREN), time.perf_counter()
                 if what == 'before':
                     kept = self.begin('./tools/unknown')
                 elif what == 'python':
                     subprocess.run(['python3', '-c', 'pass'], env=self.env, check=True)
-                else:
-                    self.end(kept if what == 'after' else dict(kept, tool_use_id='toolu_none'))
+                else:           # as it is registered; `other`: a call of anybody else while one of the root is open
+                    event = dict(kept, cwd=self.repo, hook_event_name='PostToolUse', tool_response={})
+                    event = event if what == 'after' else dict(event, tool_use_id='toolu_none')
+                    subprocess.run(['sh', '-c', shell], input=json.dumps(event), env=self.env, check=True, capture_output=True, text=True)
                 done = resource.getrusage(resource.RUSAGE_CHILDREN)
                 cost.setdefault(what, []).append(((done.ru_utime + done.ru_stime - begin.ru_utime - begin.ru_stime) * 1000,
                                                   (time.perf_counter() - clock) * 1000))

@@ -403,6 +403,7 @@ class LogTest(GateBase):
         self.assertTrue(os.path.exists(root_gate.log_path(self.key) + '.1'))
 
     def test_calls_of_somebody_unknown(self):
+        """Decision of the coordinator: they all pass and are counted (before: a merge was refused)."""
         since = time.time() - 1
         self.assertEqual(root_gate.unknown_callers(self.key, since), 0)
         self.assertEqual(self.gate('git commit -m x', agent_id='lost'), '')
@@ -411,7 +412,7 @@ class LogTest(GateBase):
         self.assertEqual(root_gate.unknown_callers(self.key, since), 2)
         self.assertEqual(root_gate.unknown_callers(self.key, time.time() + 1), 0)
         self.assertEqual(root_gate.entries(self.key)[0]['sign'], 'commit')
-        self.assertIn('no se sabe quién', self.gate('git merge x', agent_id='lost'))
+        self.assertEqual(self.gate('git merge x', agent_id='lost'), '')
         self.assertEqual(root_gate.unknown_callers(self.key, since), 3)
 
     def test_a_log_that_cannot_be_read_is_no_zero(self):
@@ -452,10 +453,11 @@ class WhoTest(GateBase):
         self.subagent('free', 'toolu_free')
         self.other = self.worktree('fix/z')
 
-    def test_a_subagent_without_a_mission_is_the_root(self):
-        said = self.gate('git merge x', agent_id='free')
-        self.assertIn('no lleva ninguna misión', said)
-        self.assertIn('mission open', said)
+    def test_a_subagent_without_a_mission_is_not_the_root(self):
+        """Decision of the coordinator: it passes and is counted (before: it was stopped like the root)."""
+        for command in ('git merge x', f'supervisor-lock mission close {self.rec["id"]}'):
+            self.assertEqual(self.gate(command, agent_id='free'), '')
+            self.assertEqual(self.log()[-1], ('count', 'unknown'))
 
     def test_a_carrier_does_its_work(self):
         for command in ('git merge x', 'git push origin main', 'supervisor-lock integrate -- make merge', 'make deploy', 'git push --tags',
@@ -463,10 +465,10 @@ class WhoTest(GateBase):
                         f'echo 1 > {self.home}/x'):
             self.assertEqual(self.gate(command, agent_id='a1', cwd=self.tree), '', command)
         self.assertEqual(self.gate(path=os.path.join(self.tree, 'src/a.py'), agent_id='a1'), '')
-        self.assertEqual(self.gate(path=os.path.join(self.repo, 'README.local.md'), agent_id='free') != '', True)
+        self.assertEqual(self.gate(path=os.path.join(self.repo, 'README.local.md'), agent_id='free'), '')
 
     def test_it_integrates_only_from_its_worktree(self):
-        self.declare()
+        """Decision of the coordinator: in `count` it is only written down (before: refused in both modes)."""
         run = 'supervisor-lock integrate --session local_sup'
         for command, cwd in ((f'{run} -- make merge', self.tree), (f'{run} --dir {self.tree} -- make merge', self.repo),
                              (f'{run} --dir={self.tree}/src -- make merge', self.repo), (f'cd {self.tree} && {run} -- make merge', self.repo),
@@ -478,9 +480,12 @@ class WhoTest(GateBase):
             self.assertIn(self.tree, self.gate(command, agent_id='a1', cwd=cwd), command)
         missions.update(self.key, self.rec['id'], lambda one: one.update(worktree=None))
         self.assertIn('--worktree', self.gate(f'{run} -- make merge', agent_id='a1', cwd=self.tree))
+        self.declare()
+        self.assertEqual(self.gate(f'{run} -- make merge', agent_id='a1', cwd=self.tree), '')
+        self.assertEqual(self.log()[-1], ('would-deny', 'place'))
 
     def test_a_script_that_integrates_is_read_too(self):
-        self.declare()
+        """Decision of the coordinator: as in the one before."""
         join = os.path.join(self.tmp, 'join.sh')
         self.write(join, '#!/bin/bash\n[ "$1" = go ] && supervisor-lock integrate -- make merge\n')
         outer = os.path.join(self.tmp, 'outer.sh')
@@ -508,6 +513,7 @@ class WhoTest(GateBase):
         self.assertEqual(self.gate('git merge x', session='cli-a', cwd=self.tree), '')
 
     def test_who_runs_each_command_of_mission(self):
+        """Decision of the coordinator: a subagent without a mission is not stopped here either (before: it could only read)."""
         mine, child, other = self.rec['id'], self.mission(owner=self.rec['id'])['id'], self.mission()['id']
         opens = 'supervisor-lock mission open --goal g --source order:x --finish integration'
         ok = {'a1': [opens, f'{opens} --owner {mine}', f'supervisor-lock mission done {mine}', f'supervisor-lock mission step {child} order',
@@ -517,16 +523,13 @@ class WhoTest(GateBase):
                      f'supervisor-lock mission reject {child} --his-words x', 'supervisor-lock mission orders'],
               None: [opens, f'supervisor-lock mission close {other}', f'supervisor-lock mission step {mine} replace',
                      f'supervisor-lock mission reopen {mine} --why x', 'supervisor-lock mission audit', f'supervisor-lock mission wait {mine} --clear'],
-              'free': ['supervisor-lock mission list', f'supervisor-lock mission show {mine}']}
+              'free': ['supervisor-lock mission list', f'supervisor-lock mission show {mine}', f'supervisor-lock mission step {mine} replace']}
         no = {'a1': [f'{opens} --owner root', f'{opens} --owner={other}', f'supervisor-lock mission close {mine}',
                      f'supervisor-lock mission done {other}', f'supervisor-lock mission step --action x {other} order',
                      f'supervisor-lock mission reopen {mine} --why x', 'supervisor-lock mission audit', f'supervisor-lock mission wait {other} --clear',
                      f'python3 x/supervisor-lock mission close "$ID"', f'bash -c "supervisor-lock mission close {mine}"',
                      f'supervisor-lock mission present {other} --what x', f'supervisor-lock mission reject {other} --his-words x'],
-              None: [f'supervisor-lock mission done {mine}'],
-              'free': [opens, f'supervisor-lock mission close {mine}', f'supervisor-lock mission done {mine}',
-                       f'supervisor-lock mission step {mine} replace', f'supervisor-lock mission wait {mine} --clear',
-                       f'supervisor-lock mission present {mine} --what x']}
+              None: [f'supervisor-lock mission done {mine}']}
         self.declare()                                      # whatever the mode is
         for table, denied in ((ok, False), (no, True)):
             for agent, commands in table.items():
@@ -538,13 +541,15 @@ class WhoTest(GateBase):
         self.assertEqual(self.gate('supervisor-lock mission list', session='cli-a'), '')
 
     def test_a_carrier_does_not_take_the_place_of_the_root(self):
-        self.declare()
+        """Decision of the coordinator: in `count` it is only written down (before: refused in both modes)."""
         for command in ('supervisor-lock acquire', 'supervisor-lock reclaim --session x', 'supervisor-lock wait --guard',
                         'supervisor-lock beat --phase guardia', 'supervisor-lock acquire --subproject main'):
             self.assertIn('mission done', self.gate(command, agent_id='a1'), command)
         for command in ('supervisor-lock acquire --subproject api', 'supervisor-lock beat --phase F4', 'supervisor-lock sessions'):
             self.assertEqual(self.gate(command, agent_id='a1'), '', command)
         self.assertEqual(self.gate('supervisor-lock beat --phase guardia'), '')
+        self.declare()
+        self.assertEqual(self.gate('supervisor-lock acquire', agent_id='a1'), '')
 
     def test_the_owner_of_a_scope_is_not_the_root(self):
         self.lock(session_id='local_a', subproject='api', key=f'{self.key}--api')

@@ -89,8 +89,9 @@ notes:
     that never count as product.
   - >-
     With `root_executes: deny` the session that supervises executes nothing itself, and `supervised-skills-gate` runs also after
-    each call (PostToolUse, PostToolUseFailure) to find, by what changed, what no list of commands foresees: the main branch, a
-    tracked file, or somebody born without a mission. The folder where the supervisor keeps its notes goes in
+    a call of it that can write (PostToolUse, PostToolUseFailure) to find, by what changed, what no list of commands foresees; for
+    any other session the command registered there ends in the shell. Once in each round every commit that reached the main branch is
+    matched with the missions, which asks the remote (`git ls-remote`, and a fetch that moves no reference). The folder where the supervisor keeps its notes goes in
     `root_write_dirs`, a grant that the owner approves.
   - >-
     A closing session (verifies, closes and archives the finished sessions) and a reports session (shows the periodic

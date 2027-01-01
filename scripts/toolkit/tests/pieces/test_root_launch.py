@@ -130,9 +130,10 @@ class LaunchTest(GateBase):
         self.refused(self.other, prompt=f'Order: {SAID}')
 
     def test_who(self):
+        """Decision of the coordinator: a subagent without a mission is not the root and passes (before: refused)."""
         self.assertEqual(self.opens(self.other, session='cli-a'), '')
         self.subagent('a1')
-        self.refused(self.other, agent_id='a1')
+        self.assertEqual(self.opens(self.other, agent_id='a1'), '')
         self.carried(by='toolu_2')
         self.subagent('a2', 'toolu_2')
         self.refused(self.other, agent_id='a2')

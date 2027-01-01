@@ -183,7 +183,7 @@ class WorkSessionTest(SkillsBase):
                 for event, entries in hooks.items()}
         self.assertEqual({event for event, found in ours.items() if found}, 
                          {'PreToolUse', 'PostToolUse', 'PostToolUseFailure', 'UserPromptSubmit'})
-        matcher, others = ours['PreToolUse']        # `others`: the rest of the tools that can do something, for root_effects (H53)
+        matcher, others = ours['PreToolUse']        # `others`: the tools that merge or launch without a command (H2)
         for name in WORK + ('Skill',):
             self.assertRegex(name, matcher)
         for name in QUIET:

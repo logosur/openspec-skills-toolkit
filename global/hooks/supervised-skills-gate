@@ -8,8 +8,9 @@ the evidence it keeps are in lib/supervisor/child_skills.py; the Stop and Sessio
 supervisor-stop-gate. Never both for the same event.
 
 PreToolUse: notes a `Skill` call, and denies a work tool while a required skill is missing.
-PostToolUse and PostToolUseFailure: what a call of the supervising session, or of somebody who cannot be identified, changed
-in the project while it ran (lib/supervisor/root_effects.py).
+PostToolUse and PostToolUseFailure: what a call of the supervising session left changed in the project (root_effects.py). What is
+registered there is a line of shell that starts this program only when that call left its mark in root-gate/open, so for everybody
+else it costs a shell.
 UserPromptSubmit: notes a typed `/skill`, and adds what is missing to the prompt.
 
 The second control, lib/supervisor/root_gate.py (config keys `hierarchy` and `root_executes`), holds the session that
