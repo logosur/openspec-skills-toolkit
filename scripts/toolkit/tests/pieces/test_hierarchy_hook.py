@@ -1,8 +1,10 @@
 """The hook as a process, with the real event on its standard input: the root, its subagents and the sessions it opens (H2, H4,
 H9, H11, H24, H38, H39, H42 and H44 of supervision-hierarchy, SR1, SR13 and SR24 of supervised-session-roles)."""
+import compileall
 import json
 import os
 import resource
+import shutil
 import statistics
 import sys
 import time
@@ -228,6 +230,18 @@ class BrokenTest(HookBase):
 
 
 class CostTest(HookBase):
+    def libraries(self):
+        """Two compiled copies of scripts/lib, as on an installed machine: without the gate of the root, and with it."""
+        found = {}
+        for name in ('before', 'after'):
+            lib = os.path.join(self.tmp, f'lib-{name}')
+            shutil.copytree(os.path.join(os.path.dirname(GATE), '../scripts/lib'), lib, ignore=shutil.ignore_patterns('__pycache__'))
+            if name == 'before':
+                self.write(os.path.join(lib, 'supervisor/root_gate.py'), "def gate(payload):\n    return ''\n")
+            compileall.compile_dir(lib, quiet=2)
+            found[name] = os.path.join(lib, 'supervisor')
+        return found
+
     def test_the_time_of_a_call(self):
         """Not a limit of the test machine: the figure goes to VERIFY.md (ROOT_GATE_COST=200)."""
         runs = int(os.environ.get('ROOT_GATE_COST') or 2)
@@ -236,18 +250,19 @@ class CostTest(HookBase):
         commands = ('git log --oneline | head -3', 'echo 1; ls src', 'bash bin/all.sh', f'cd {self.tree} && git status --short && git diff',
                     "python3 - <<'E'\n" + 'print("x")\n' * 80 + 'E', 'make -n all; supervisor-lock sessions | tail -5',
                     'for f in src/*.py; do grep -n "git push origin main" "$f"; done', 'pytest tests/test_a.py 2>&1 | tail -20')
+        libs = self.libraries()
         for session in ('cli-sup', 'cli-a'):
-            times = {'off': [], 'count': []}
+            times = {name: [] for name in libs}
             for n in range(runs):
                 for name, found in times.items():       # one after the other, so the load of the machine is the same for both
-                    self.supervision(hierarchy='off' if name == 'off' else 'on')
+                    self.env['SUPERVISED_SKILLS_LIB'] = libs[name]
                     begin = resource.getrusage(resource.RUSAGE_CHILDREN)
                     self.tool(session=session, tool_input={'command': commands[n % len(commands)]})
                     end = resource.getrusage(resource.RUSAGE_CHILDREN)
-                    found.append((end.ru_utime + end.ru_stime - begin.ru_utime - begin.ru_stime) * 1000)
+                    found.append((end.ru_utime - begin.ru_utime) * 1000)
             if runs > 3:
                 more = [b - a for a, b in zip(*times.values())]
-                print(f'\n{session}, {runs} calls, ms of processor: ' + '; '.join(
+                print(f'\n{session}, {runs} calls, ms of user processor: ' + '; '.join(
                     f'{name} median {statistics.median(one):.0f}, p95 {statistics.quantiles(one, n=20)[18]:.0f}'
                     for name, one in (*times.items(), ('difference', more))), file=sys.stderr)
 
