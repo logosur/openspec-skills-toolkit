@@ -19,8 +19,9 @@ reported and ignored.
 
 N is $HEAVY_JOB_SLOTS, else the first line of ~/.config/heavy-job/slots, else `default_slots` of the
 `heavy-job` config piece: a number, or "auto" (the default), which takes it from the machine: one slot per
-4 CPU threads and per 8 GiB of installed RAM after the first 8 GiB, never below one. A waiting job reads it again
-on every poll, so a raised number reaches the jobs that were already in the queue.
+8 GiB of installed RAM after the first 8 GiB, at most one per 2 CPU threads (per 4 when the RAM cannot be read) and never below
+one. Memory decides because it cannot be shared: too many jobs for the threads go slower, too many for the memory are killed.
+A waiting job reads it again on every poll, so a raised number reaches the jobs that were already in the queue.
 
 Quiet jobs: with `quiet_extra_slots` (0: off) the compile-and-test pool has that many slot files more than N, and N is what
 the running jobs that are not quiet may weigh together with the one that enters; every other rule stays. A job is quiet when
@@ -204,7 +205,8 @@ weight-2 job (`--kind ml`) starves: each time one slot frees, a later weight-1 j
 Fairness (change heavy-job-queue-fairness; the decisions live in lib/heavy_job_policy.py, the settings in the config
 piece `heavy-job`):
   - Bounded pass-by (cpu pool only): a waiter that has waited `pass_after_min` (10) probes the slots when every
-    ticket ahead of it cannot start now (its weight does not fit, its admission or its declared need fails) or would
+    ticket ahead of it cannot start now (its weight does not fit, its admission or its declared need fails; to wait only
+    for the pause after another start is not that) or would
     fill the whole pool. A ticket that has waited `reserve_after_min` (45), or carries the developer's priority, is
     reserved: nobody passes it, and a full-pool head waits no longer than that plus the longest run. A full-pool head
     lets a long-waiting backlog that can start go first until its own turn is reserved. The light pool and the short
@@ -258,7 +260,9 @@ fault, so it starts anyway, with a warning, instead of starving:
     of ~/.config/heavy-job/min-available-gib, else 2.5 GiB; 0 disables the rule;
   - settle: the previous holder must have taken its slots at least $HEAVY_JOB_SETTLE seconds ago (default 45),
     because memory does not reflect a job that has just started (two jobs launched within 2 s would both see
-    the same free memory). The start is the mtime of the lock file, stamped when the slots are taken.
+    the same free memory). The start is the mtime of the lock file, stamped when the slots are taken. It is skipped when the memory is
+    there for all: what the jobs still in that pause may take (8 GiB for each slot they asked for, or their --need-memory) is set
+    apart, and what is left covers the same for the waiting job and its own rules (`pause_covered`).
 The waiting message and the exit-75 message say which rule holds the job back.
 
 The classifier decides which command lines are heavy. It is pure and lives in lib/heavy_job_classifier.py,
@@ -292,7 +296,8 @@ Usage:
       For long-lived daemons (the Android emulator): take a slot and exec CMD in place, so the slot is held
       exactly as long as that process (and the children that inherit the fd) lives.
   heavy-job status [--json]        slots (a multi-slot job once), unwrapped heavy jobs, MemAvailable, swap, load,
-                                   admission thresholds and whether a weight-1 job would start now (and why not)
+                                   admission thresholds, whether a weight-1 job would start now (and why not) and who
+                                   keeps the threads busy (jobs, sessions by project, containers, the rest)
   heavy-job scan [--json]          heavy processes NOT under the semaphore
   heavy-job report [--hours H | --since ISO] [--mode all|attached|detached] [--json] [--baseline-wait-min M]
                    [--trace] [--simulate]
@@ -417,6 +422,7 @@ try:
     )
     import heavy_job_history as history
     import heavy_job_policy as policy
+    import heavy_job_threads
     import heavy_job_wakes as wake_budget
 except ImportError as _import_error:
     if __name__ != '__main__':
@@ -606,7 +612,8 @@ def state_dir():
 
 
 AUTO_SLOTS = 'auto'
-THREADS_PER_SLOT = 4          # a suite, its workers and its containers keep about four threads busy
+THREADS_PER_SLOT = 2          # the most jobs at once: what one does not use of its threads, another one does
+THREADS_PER_SLOT_BLIND = 4    # without knowing the memory, which is what decides
 SLOT_RAM_GIB = 8
 DESKTOP_RAM_GIB = 8           # left for the desktop, the editors and the sessions
 
@@ -614,10 +621,10 @@ DESKTOP_RAM_GIB = 8           # left for the desktop, the editors and the sessio
 def auto_slot_count():
     """How many heavy jobs this machine takes at once, from what it has installed. Never from what is free now: the
     admission rules look at that, and a number that moved with the load would lose sight of the slots already held."""
-    by_cpu = (os.cpu_count() or 1) // THREADS_PER_SLOT
-    total = read_meminfo().get('MemTotal')
-    by_ram = by_cpu if total is None else int((total / 1048576 - DESKTOP_RAM_GIB) // SLOT_RAM_GIB)
-    return max(1, min(by_cpu, by_ram))
+    threads, total = os.cpu_count() or 1, read_meminfo().get('MemTotal')
+    if total is None:
+        return max(1, threads // THREADS_PER_SLOT_BLIND)
+    return max(1, min(threads // THREADS_PER_SLOT, int((total / 1048576 - DESKTOP_RAM_GIB) // SLOT_RAM_GIB)))
 
 
 def configured_slots():
@@ -1619,14 +1626,20 @@ def job_env(job_id, owner_pid, spec, kind):
             'HEAVY_JOB_STATE': os.path.realpath(spec['dir']), 'HEAVY_JOB_KIND': kind or ''}
 
 
-def lock_job_id(directory, i):
-    """The job id stamped in a slot's lock file by `claim_slots` (third word), or None."""
+def lock_stamp(directory, i):
+    """The words that `claim_slots` left in a slot's lock file: pid, time, job id, places asked for and declared need, with `-` for
+    what there is not. An older version left the first three, or two."""
     try:
         with open(lock_path(directory, i)) as handle:
-            words = handle.read(200).split()
+            return handle.read(200).split()
     except OSError:
-        return None
-    return words[2] if len(words) > 2 else None
+        return []
+
+
+def lock_job_id(directory, i):
+    """The job id stamped in a slot's lock file, or None."""
+    words = lock_stamp(directory, i)
+    return words[2] if len(words) > 2 and words[2] != '-' else None
 
 
 def _environ_of(pid):
@@ -2128,11 +2141,13 @@ def settle_seconds():
 
 
 def slot_holders(directory, held):
-    """The jobs holding `held` slots, each once, as {'pid', 'started_ts'}. The start is the mtime of the lock file
+    """The jobs holding `held` slots, each once, as {'pid', 'started_ts', 'places', 'need'}. The start is the mtime of the lock file
     (stamped by `claim_slots` when the slots were taken); the pid comes from the json when it is the same
-    holder's, else it is unknown."""
+    holder's, else it is unknown. The places it asked for, which may be more than it got, and the memory it declared are in the stamp, so they
+    are known before there is a json; for a stamp of an older version, the places are the slots it holds."""
     holders = []
     covered = set()
+    stamps = {i: lock_stamp(directory, i) for i in held}
     for i in held:
         if i in covered:
             continue
@@ -2141,13 +2156,20 @@ def slot_holders(directory, held):
             taken = os.stat(lock_path(directory, i)).st_mtime
         except OSError:
             taken = None
-        pid = None
+        pid, mine = None, {i}
         if info:
-            covered.update(info.get('slots') or [i])
+            mine.update(info.get('slots') or [])
             if taken is None or info.get('started_ts', 0) >= taken - 0.5:
                 pid = info.get('pid')
                 taken = taken or info.get('started_ts')
-        holders.append({'pid': pid, 'started_ts': taken})
+        places, need = len(mine), None
+        try:
+            places, need = int(stamps[i][3]), None if stamps[i][4] == '-' else float(stamps[i][4])
+            mine.update(j for j in held if stamps[j] == stamps[i])
+        except (IndexError, ValueError):
+            pass
+        covered |= mine
+        holders.append({'pid': pid, 'started_ts': taken, 'places': places, 'need': need})
     return holders
 
 
@@ -2181,6 +2203,23 @@ def admission_block(weight, holders, others, mem_available_kib, threshold_gib, s
                     'text': f'memoria disponible {gib(mem_available_kib)}, hacen falta {gib(needed_kib)} '
                             f'({threshold_gib:g} GiB x peso {weight}) mientras otro trabajo pesado está en marcha'}
     return None
+
+
+def pause_covered(weight, need_pct, holders, mem, threshold_gib, reserve_pct, settle_s, now):
+    """Is there memory for a job of `weight` without waiting for the one of the jobs that have just started (`holders`, as `slot_holders`
+    gives them) to show up in MemAvailable? What each of them may take is set apart first: 8 GiB for each place it asked for, or what it
+    declared if it is more. What is left has to cover the same for the one that waits, and the rules it would meet after the pause: the
+    minimum and its own need with the reserve. Never without the memory rule or a reading (`mem`, a `read_meminfo()`)."""
+    available, total = mem.get('MemAvailable'), mem.get('MemTotal')
+    starting = [h for h in holders if h['started_ts'] is not None and now - h['started_ts'] < settle_s]
+    needs = [h['need'] for h in starting] + [need_pct]
+    if threshold_gib <= 0 or available is None or not total and any(need is not None for need in needs):
+        return False
+
+    def may_take(places, gib_each, pct):
+        return max(places * gib_each * 1048576, (pct or 0) / 100 * (total or 0))
+    left = available - sum(may_take(h['places'], SLOT_RAM_GIB, h['need']) for h in starting)
+    return left >= may_take(weight, max(SLOT_RAM_GIB, threshold_gib), None if need_pct is None else need_pct + reserve_pct)
 
 
 # --------------------------------------------------------------------------------------------------------
@@ -2962,15 +3001,17 @@ _UNREAD = object()      # `resource_block` argument not given: read it now (None
 
 
 def resource_block(spec, weight, holders, others, mem, now, cwd, io_gated, settings=None, pressure=_UNREAD,
-                   io=_UNREAD, disks=_UNREAD, io_escape=False, cpu=_UNREAD):
+                   io=_UNREAD, disks=_UNREAD, io_escape=False, cpu=_UNREAD, need=None, reserve_pct=0):
     """Why a job of `weight` that found enough free slots must still wait, or None to admit it: the one function that
     `wait_for_turn`, the pass-by callback of `admission_context` and `collect_status` evaluate, so `status` and admission
-    never disagree. In order: `admission_block` (memory and settle, only while another heavy job runs), the memory pressure
+    never disagree. In order: `admission_block` (memory and settle, only while another heavy job runs; no settle when `pause_covered` by `mem`,
+    a `read_meminfo()`, with the declared `need` of the job and the `reserve_pct` of that rule), the memory pressure
     (every group but the rest group), the I/O pressure (jobs `io_gated` only; skipped with `io_escape`, the escape of
     `io_escape_open`), the free disk of the job's directory and $HOME (every group) and the CPU (compile-and-test only). The readings are read now unless the
     caller gives them (`pressure` a `pressure_reading()`, `io` an `io_reading()` or None, `disks` a `disk_reading()`)."""
     settings = settings or io_settings()
-    block = admission_block(weight, holders, others, mem, spec['threshold'], spec['settle'], now)
+    covered = pause_covered(weight, need, holders, mem, spec['threshold'], reserve_pct, spec['settle'], now)
+    block = admission_block(weight, holders, others, mem.get('MemAvailable'), spec['threshold'], 0 if covered else spec['settle'], now)
     if block is None and spec['name'] != LIGHT_POOL:
         block = pressure_block(pressure_reading() if pressure is _UNREAD else pressure)
     if block is None and io_gated and not io_escape and settings['admission_io_full_max_pct'] > 0:
@@ -4629,7 +4670,8 @@ def head_wait(state, slots_block, holders, others, readings, now, fair):
         block = short_lane_block(spec['dir'], spec['n'], ticket_of(info, item['ts'], weight, SHORT_POOL), fair, now)
     block = block or slots_block(weight) or resource_block(
         spec, weight, holders, others, now=now, cwd=info.get('cwd') or os.getcwd(),
-        io_gated=info.get('io_gated', spec['name'] != LIGHT_POOL), **readings)
+        io_gated=info.get('io_gated', spec['name'] != LIGHT_POOL), need=info.get('need'),
+        reserve_pct=memory_settings()['memory_reserve_pct'] if info.get('need') is not None else 0, **readings)
     partly = info.get('partly')             # only its own poll knows it (LR24)
     if block and block['reason'] == 'slots' and partly:
         more = f'con los que hay tampoco entra: {partly}' if isinstance(partly, str) else \
@@ -4694,14 +4736,14 @@ def collect_status():
             if places_of(spec) > spec['n']:
                 text += f' (sitios ocupados: {len(held)} de {places_of(spec)})'
             return {'reason': 'slots', 'text': text}
-        head = head_wait(state, slots_block, holders, others, {'mem': mem.get('MemAvailable'), 'settings': ios,
+        head = head_wait(state, slots_block, holders, others, {'mem': mem, 'settings': ios,
                                                                'pressure': pressure, 'io': io}, now, fair)
         if queue:
             block = {'reason': 'queue', 'text': f'{queue_text(len(queue))}: un trabajo nuevo se pone a la cola'}
         elif free_effective < 1:
             block = {'reason': 'slots', 'text': 'no queda ningún hueco libre'}
         else:
-            block = resource_block(spec, 1, holders, others, mem.get('MemAvailable'), now, cwd, gated, ios,
+            block = resource_block(spec, 1, holders, others, mem, now, cwd, gated, ios,
                                    pressure=pressure, io=io, disks=disks)
         pressure_now = pressure_block(pressure) if spec['name'] == CPU_POOL else None   # also behind a queue
         io_now = io_block(ios, io) if gated or spec['name'] == LIGHT_POOL else None      # also behind a queue
@@ -5041,9 +5083,11 @@ def print_status(status):
     print(f'Memoria disponible: {gib(status["mem_available_kib"])}; swap usado: {gib(status["swap_used_kib"])} '
           f'de {gib(status["swap_total_kib"])}')
     print('Carga (1/5/15 min): ' + ' '.join(f'{v:.2f}' for v in status['load']))
+    print(threads_used_text(status['threads']))
     memory_rule = (f'{status["min_avail_gib"]:g} GiB disponibles por peso' if status['min_avail_gib'] > 0
                    else 'desactivado')
-    print(f'Admisión: umbral de memoria {memory_rule}; pausa de arranque {status["settle_s"]:g} s.')
+    print(f'Admisión: umbral de memoria {memory_rule}; pausa de arranque {status["settle_s"]:g} s'
+          + (', o ninguna si sobra memoria para todos.' if status['min_avail_gib'] > 0 else '.'))
     print(f'  {pressure_text(status.get("pressure"))}')
     print(f'  {io_text(status.get("io"))}')
     print(f'  {cpu_text(status.get("cpu"))}')
@@ -5711,17 +5755,18 @@ def short_lane_block(directory, n, me, fair, now):
     return None
 
 
-def admission_context(spec, directory, n, held, unwrapped, need_settings, quiet=()):
+def admission_context(spec, directory, n, held, unwrapped, need_settings, quiet=(), pausing=False):
     """`can_start(ticket)` for the queue policy (lib/heavy_job_policy.py): could that waiter start right now? Its weight
     against the slots free now (`held`: the slots others hold, where a `quiet` job does not count; unwrapped jobs count),
     `resource_block` with its weight (the memory admission, the memory pressure of the cpu pool, the I/O pressure and the
     free disk of the waiter's own working directory: a waiter on another filesystem can pass one held by a full disk) and
-    its declared need. Read once per poll; each weight, need and directory answered once. The I/O rule counts for every waiter of the cpu and short pools; the
+    its declared need. With `pausing`, one that waits only for the pause after another start counts as one that could: the pause ends by
+    itself, and one that passed it would begin it again. Read once per poll; each weight, need and directory answered once. The I/O rule counts for every waiter of the cpu and short pools; the
     rest group never passes anybody (design D3), so its install-only gate is not asked here."""
     mine = [u for u in unwrapped if unwrapped_pool(u) == spec['name']]
     free = free_weight(n, spec, held, busy_slots(directory, held, quiet), slots_taken(mine))
     holders, others = admission_inputs(spec['name'], admission_pools(spec, directory, held), unwrapped, mine)
-    mem = read_meminfo().get('MemAvailable')
+    mem = read_meminfo()
     pressure = pressure_reading() if spec['name'] != LIGHT_POOL else None
     settings = io_settings()
     io = io_reading() if settings['admission_io_full_max_pct'] > 0 else None
@@ -5732,8 +5777,9 @@ def admission_context(spec, directory, n, held, unwrapped, need_settings, quiet=
     def can_start(t):
         key = (t.weight, t.need, t.cwd)
         if key not in answers:
-            ok = t.weight <= free and resource_block(spec, t.weight, holders, others, mem, now, t.cwd or os.getcwd(),
-                                                     io_gated, settings, pressure=pressure, io=io) is None
+            block = resource_block(spec, t.weight, holders, others, mem, now, t.cwd or os.getcwd(), io_gated, settings, pressure=pressure, io=io,
+                                   need=t.need, reserve_pct=need_settings()['memory_reserve_pct'] if t.need is not None else 0)
+            ok = t.weight <= free and (block is None or pausing and block['reason'] == 'settle')
             if ok and t.need is not None:
                 ok = need_block(t.need, need_settings()) is None
             answers[key] = ok
@@ -5752,7 +5798,7 @@ def lazy_admission(spec, directory, n, need_settings, scan=None):
             shown = mark_covered((scan or scan_unwrapped)()) if scan_enabled() else []
             quiet = quiet_alone(quiet_jobs(spec, directory), directory, shown)
             held = held_slots(directory, places_of(spec))
-            context.append(admission_context(spec, directory, n, held, counted_unwrapped(shown), need_settings, quiet))
+            context.append(admission_context(spec, directory, n, held, counted_unwrapped(shown), need_settings, quiet, pausing=True))
         return context[0](t)
     return can_start
 
@@ -6009,10 +6055,11 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                 room_seen = True
                 holders, others = admission_inputs(spec['name'], admission_pools(spec, directory, held), unwrapped,
                                                    mine)
-                mem = read_meminfo().get('MemAvailable')
+                mem = read_meminfo()
                 io_now = io_reading()
                 readings = {'pressure': pressure_reading() if spec['name'] != LIGHT_POOL else None,
-                            'io': io_now, 'disks': disk_reading(disk_paths(cwd))}
+                            'io': io_now, 'disks': disk_reading(disk_paths(cwd)), 'need': need_pct,
+                            'reserve_pct': mem_settings()['memory_reserve_pct'] if need_pct is not None else 0}
                 block = resource_block(spec, weight, holders, others, mem, time.time(), cwd, io_gated, ios,
                                        **readings)
                 if spec['name'] == CPU_POOL and (block is None or block['reason'] in
@@ -6064,9 +6111,9 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                     scan_age = 0.0
                     continue
                 if block is None:
-                    if not others and threshold > 0 and mem is not None \
-                            and mem < threshold * weight * 1048576:
-                        print(f'heavy-job: aviso: memoria disponible {gib(mem)}, por debajo de los '
+                    if not others and threshold > 0 and mem.get('MemAvailable') is not None \
+                            and mem['MemAvailable'] < threshold * weight * 1048576:
+                        print(f'heavy-job: aviso: memoria disponible {gib(mem["MemAvailable"])}, por debajo de los '
                               f'{gib(threshold * weight * 1048576)} recomendados; arranco igualmente porque no '
                               'hay otro trabajo pesado en marcha.', file=sys.stderr)
                     if announced:
@@ -6076,7 +6123,7 @@ def wait_for_turn(directory, asked, max_wait, no_wait, ticket, spec=None, job_id
                     if len(slots) < weight:
                         print(f'heavy-job: entro con {len(slots)} de los {weight} huecos que pedí: llevaba {span_text(partly_s)} '
                               'el primero de la cola, con el turno reservado, y los demás no quedaban libres.', file=sys.stderr)
-                    claim_slots(fds, slots, directory, job_id)
+                    claim_slots(fds, slots, directory, job_id, asked, need_pct)
                     if ticket is None and _WAITING.get('who'):    # --no-wait: it was never queued, it starts now
                         ledger_queued(_WAITING['who'], spec['name'], weight, time.time_ns())
                     if escaped:
@@ -6316,12 +6363,14 @@ def ask_priority_for_self(args):
     request_priority(os.getpid(), order)
 
 
-def claim_slots(fds, slots, directory, job_id=None):
+def claim_slots(fds, slots, directory, job_id=None, asked=1, need=None):
     """Stamp the lock files (their mtime) the moment the slots are taken: the settle rule of the other waiters
-    reads it, so it holds even before the job's json exists, and the json keeps meaning "the job is running"."""
+    reads it, so it holds even before the job's json exists, and the json keeps meaning "the job is running". What that rule
+    sets apart for the job goes with it: the places it asked for and the memory it declared (`lock_stamp`)."""
+    stamp = f'{os.getpid()} {time.time():.3f} {job_id or "-"} {asked} {"-" if need is None else f"{need:g}"}\n'.encode()
     for handle in fds:
         os.ftruncate(handle, 0)
-        os.pwrite(handle, f'{os.getpid()} {time.time():.3f}{" " + job_id if job_id else ""}\n'.encode(), 0)
+        os.pwrite(handle, stamp, 0)
     for i in slots:  # the json of a dead holder
         try:
             os.unlink(info_path(directory, i))
@@ -7322,8 +7371,64 @@ def cmd_hold(args):
         die(f'heavy-job: no se puede ejecutar {args.cmd[0]!r}', 126)
 
 
+THREADS_LOOK_S = 0.5
+
+
+def threads_used():
+    """The figures of `status` for the threads (lib/heavy_job_threads.py), from two looks half a second apart, or None."""
+    top = os.environ.get('HEAVY_JOB_CGROUP_TOP') or '/sys/fs/cgroup'
+    before = heavy_job_threads.take(top, time.monotonic())
+    time.sleep(THREADS_LOOK_S)
+    found = heavy_job_threads.compare(before, heavy_job_threads.take(top, time.monotonic()), os.cpu_count() or 1)
+    if found is not None:
+        found['by_project'] = threads_by_project(found.pop('by_session'))
+    return found
+
+
+def threads_by_project(by_session):
+    """[{'project', 'threads'}] from the busiest: the sessions of one repository, whatever worktree they work in, are one. `project` is None
+    for those whose directory cannot be read."""
+    names, cache, used = set(session_settings()['session_process_names']), {}, {}
+    for cgroup, threads in by_session:
+        repo = repo_key(session_directory(cgroup, names), cache)
+        used[repo] = used.get(repo, 0.0) + threads
+    return [{'project': repo and os.path.basename(os.path.dirname(repo) if os.path.basename(repo) == '.git' else repo), 'threads': threads}
+            for repo, threads in sorted(used.items(), key=lambda entry: -entry[1])]
+
+
+def session_directory(cgroup, names):
+    """The working directory of the process of a session, the one in its cgroup with one of `names`, or None."""
+    try:
+        with open(os.path.join(cgroup, 'cgroup.procs')) as handle:
+            pids = handle.read().split()
+    except OSError:
+        return None
+    for pid in pids:
+        argv0 = (_read_bytes(f'/proc/{pid}/cmdline') or b'').split(b'\0', 1)[0].decode('utf-8', 'replace')
+        if os.path.basename(argv0) in names:
+            try:
+                return os.readlink(f'/proc/{pid}/cwd')
+            except OSError:                 # it has just ended
+                pass
+    return None
+
+
+def threads_used_text(found):
+    """One line for `status`; a figure that is not known is not named."""
+    if found is None:
+        return 'Hilos ocupados: no se puede leer'
+    parts = [] if found['jobs'] is None else [f'trabajos {found["jobs"]:.1f}']
+    if found['sessions'] is not None:
+        each = ', '.join(f'{entry["project"] or "sin identificar"} {entry["threads"]:.1f}' for entry in found['by_project'] if entry['threads'] >= 0.05)
+        parts.append(f'sesiones {found["sessions"]:.1f}' + (f' ({each})' if each else ''))
+    if found['containers'] is not None:
+        parts.append(f'contenedores {found["containers"]:.1f}, también los que usan los trabajos')
+    parts.append(f'resto {found["rest"]:.1f}' + (', con las sesiones, que aquí no se distinguen' if found['sessions'] is None else ''))
+    return f'Hilos ocupados: {found["busy"]:.1f} de {found["total"]}: ' + '; '.join(parts)
+
+
 def cmd_status(args):
-    status = collect_status()
+    status = dict(collect_status(), threads=threads_used())
     if args.json:
         print(json.dumps(status, indent=2))
     else:

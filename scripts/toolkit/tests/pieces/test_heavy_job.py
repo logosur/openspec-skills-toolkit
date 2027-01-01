@@ -521,18 +521,18 @@ class SlotCountTest(unittest.TestCase):
 
     def test_auto_sizes_the_pool_from_the_threads_and_the_installed_memory(self):
         self.piece(default_slots='auto')
-        for threads, gib, slots in ((8, 15.3, 1), (8, 31, 2), (12, 62, 3), (32, 62, 6), (64, 250, 16), (2, 62, 1),
+        for threads, gib, slots in ((8, 15.3, 1), (8, 31, 2), (12, 62, 6), (32, 62, 6), (64, 250, 30), (2, 62, 1),
                                     (None, 62, 1), (32, 4, 1)):
             with self.subTest(threads=threads, gib=gib), self.machine(threads, gib):
                 self.assertEqual(HJ.slot_count(), slots)
 
     def test_a_missing_or_wrong_value_is_auto(self):
         with self.machine(12, 62):
-            self.assertEqual(HJ.slot_count(), 3)                       # no config piece at all
+            self.assertEqual(HJ.slot_count(), 6)                       # no config piece at all
             for value in (0, -1, True, None, 2.5, 'many', []):
                 with self.subTest(value=value), mock.patch('sys.stderr'):
                     self.piece(default_slots=value)
-                    self.assertEqual(HJ.slot_count(), 3)
+                    self.assertEqual(HJ.slot_count(), 6)
 
     def test_the_shipped_piece_is_auto(self):
         shipped = json.loads((REPO_ROOT / 'global/config/heavy-job.json').read_text())

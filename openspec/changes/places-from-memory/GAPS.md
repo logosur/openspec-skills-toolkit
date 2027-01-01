@@ -51,13 +51,16 @@ wording of G1. A job of an older version has no `need` in its json: it is counte
 | G13 | D3 and the scenario «entered with fewer places» |
 | G14 | PM2 speaks of the jobs still in «that pause», the one that waits; which ones its admission looks at does not change |
 | G15 | D3: a first waiter in the pause is not passed, as today. Scenario and task 2.3 |
-| G16 | D3: a held slot with the stamp of a dead process and no json counts as just started |
+| G16 | D3, accepted while coding: a process that outlived its job leaves the same mark as that instant, so the rule would hold the queue for as long as it lives; and who takes a slot keeps its turn until it has stamped it |
 | G17 | Scenario «A job launched from another job, and a container inside another» |
 | G18 | Tasks 1.1 and 2.2 name them; D1 confirms 30 places on 64 threads and 250 GiB; task 4.1 for the contracts |
 | G19 | Task 5.4 and the risk: the jobs that end other than 0 |
 | G20 | Task 3.2 gives the keys; D4, one line for each repository; task 5.5, a known load |
 | G21 | D5: nothing is stored any more |
 | G22 | Task 4.1 and the last risk |
+| G23 | Independent review: the stamp had the places that fit, not those asked for; fixed, with a test for the short lane |
+| G24 | Independent review: six ways to break PM2 left the tests green; each one turns one red now |
+| G25 | Independent review, accepted: a full-pool first job may give way to one that then finds itself in the pause. It ends with the pause, and before this change both waited it out too |
 
 Added by whoever integrates: the number of places is judged by when the work ends, not by how long it waits (PM1, D2, 5.1, 5.2, 5.4).
 

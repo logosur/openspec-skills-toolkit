@@ -487,3 +487,37 @@ behaviors:
   since: 2027-01-01 route-by-capacity
   tests:
   - scripts/toolkit/tests/pieces/test_heavy_job_scope.py::GuardStartTest::test_the_lock_is_free_as_soon_as_the_command_ends_however_late_the_guard_runs
+- id: HJ-PLACES-FROM-MEMORY
+  statement: Without a fixed number, the compile-and-test pool has one slot for every 8 GiB of installed memory once 8 GiB are set
+    apart, at most one for every two threads and at least one; without a reading of the memory, one for every four threads.
+  since: 2027-01-01 places-from-memory
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::CountTest::test_the_memory_decides_and_half_the_threads_is_the_most
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::CountTest::test_without_the_memory_there_is_one_for_every_four_threads
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::CountTest::test_a_full_processor_holds_who_waits_with_places_free
+- id: HJ-NO-PAUSE-WITH-MEMORY
+  statement: A job does not wait for the pause after another start when the available memory covers what it and the jobs still in that
+    pause may take, 8 GiB for each place asked for or what they declared; otherwise the pause stays, and nobody passes the first one.
+  since: 2027-01-01 places-from-memory
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::CoveredTest::test_enough_for_both
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::CoveredTest::test_what_they_declare_counts_if_it_is_more_and_so_does_the_reserve
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::PauseTest::test_with_the_memory_there_it_starts_at_once
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::PauseTest::test_with_little_memory_or_no_rule_or_no_reading_the_pause_stays
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::PauseTest::test_what_a_job_declared_is_known_from_the_moment_it_takes_its_place
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::PauseTest::test_a_job_counts_the_places_it_asked_for_and_once
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::PauseTest::test_a_lighter_job_does_not_pass_the_first_one_while_it_pauses
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::PauseTest::test_a_job_that_does_not_fit_counts_what_it_asked_for_also_for_the_short_lane
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::PauseTest::test_the_rest_group_has_the_same_rule
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::PauseTest::test_what_a_waiter_declares_and_the_reserve_count_for_its_turn_and_for_status
+- id: HJ-STATUS-WHO-USES-THE-THREADS
+  statement: "`status` says how many threads are busy and how many belong to the jobs, to the sessions of each project, to the containers
+    and to the rest, in its text and in `threads` of its JSON; a figure that cannot be read is not named, and null there."
+  since: 2027-01-01 places-from-memory
+  tests:
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::ThreadsTest::test_each_one_has_its_own
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::ThreadsTest::test_one_inside_another_counts_once_and_two_side_by_side_both
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::ThreadsTest::test_one_that_starts_one_that_ends_and_one_that_starts_again
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::StatusThreadsTest::test_the_text
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::StatusThreadsTest::test_two_sessions_of_one_repository_are_one_line
+  - scripts/toolkit/tests/pieces/test_heavy_job_places.py::StatusThreadsTest::test_only_the_command_looks

@@ -55,7 +55,7 @@ as it is. The rules that hold a job for the memory, the disk or the processor at
 ### Requirement: PM2 — No pause after a start when the memory is there
 A job SHALL NOT wait for the pause after another start when, once 8 GiB for each place asked for by the jobs still in that pause, or what they declared if more,
 are taken from the available memory, what is left covers 8 GiB for each of its own places and passes its own memory rules. Otherwise, or with the memory rule
-off, the pause SHALL stay as it was.
+off, the pause SHALL stay as it was. As before, the start of a job of the rest group does not count for one that compiles or tests.
 
 #### Scenario: Enough for both
 - **GIVEN** 35 GiB available, a memory minimum of 2.5 GiB, and a job of one place that started 5 seconds ago

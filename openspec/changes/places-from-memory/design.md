@@ -55,14 +55,17 @@ FACT: read in the code or measured. INFERENCE: follows from facts.
   the pause stays. No setting: a machine without that much memory keeps its pause by itself.
   - What a job may take is in the stamp of its slot from the moment it takes it: the places it asked for (not those it got) and its need. A stamp of an older version
     counts one place for each slot.
-  - A slot that is held, with no json, and whose stamp names a process that is gone was taken this very moment: it counts as just started.
+  - Between taking a slot and stamping it there is an instant in which others read the stamp of the one before. Nobody of the same queue looks then: who takes a slot keeps its
+    turn until it has stamped it. A held slot with the stamp of a dead process is not taken for that instant, because a process that outlived its job leaves the same mark,
+    and would hold the queue in the pause for as long as it lives.
   - A first waiter that is in the pause is not passed, as today: a lighter one that started would begin its pause again.
 - **D4 — Who uses the threads (PM3)** comes from the cgroups, with no process launched: jobs (`heavy-job-*`), sessions (`claude-session-*.scope`), and the
   containers of Docker in its two layouts, `system.slice/docker-<id>.scope` and `docker/<id>`. Another engine is in the rest. The tree is `/sys/fs/cgroup`, or
   `$HEAVY_JOB_CGROUP_TOP` in the tests. A cgroup inside another that already counts is not counted again.
   - Busy is the time of the root cgroup, which leaves out idle and waiting for a disk; without it, the same from `/proc/stat`.
   - A cgroup that appears between the two looks counts all it has used; one that goes away, and one whose counter goes back, are in the rest. No figure is below 0.
-  - Sessions are added by project: the repository of the directory of their `claude` process, so two sessions or two worktrees of one are one line.
+  - Sessions are added by project: the repository of the directory of their `claude` process, so two sessions or two worktrees of one are one line. That name is the only thing
+    asked to another program (`git`).
   - A session without a scope of its own is in the rest, and the text of the rest says so. A job without one is in the figure of its session. What the containers
     of a job use is in the line of the containers, and the line says so.
 - **D5 — Two looks, half a second apart,** in the same `status`. Nothing is stored, so there is no old look to distrust. Only the command looks: a waiter that builds
