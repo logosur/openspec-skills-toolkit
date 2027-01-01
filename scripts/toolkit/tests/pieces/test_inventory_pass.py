@@ -11,6 +11,7 @@ import unittest
 
 from scripts.toolkit.paths import REPO_ROOT
 from scripts.toolkit.tests.pieces import test_inventory_sources as base
+from scripts.toolkit.tests.pieces.test_supervisor_waits_signal import spawn, stop
 
 BORDER = 'rows of processes are outside this change: the limits of background work cover them'
 LATER = 'second delivery (tasks.md 5): container engine, and the work owed by what ended'
@@ -90,6 +91,35 @@ class PassBase(base.SessionWorld):
     @staticmethod
     def reason(row):
         return row['alarm'] and row['alarm']['reason']
+
+
+class WaitsForHimTest(PassBase):
+    """A session that is not doing anything because he ordered it, or because it waits for his answer, is never said."""
+
+    def open_session(self, local, cli, title):
+        proc = spawn(['sleep', '600'])
+        self.addCleanup(stop, proc)
+        self.add_session(proc.pid, session=cli, host=local, cwd=self.repo_dir)
+        self.app_record(local, cli, title=title)
+        self.write(os.path.join(self.folder(), f'{cli}.jsonl'),
+                   self.records([(90, None, 'AskUserQuestion', {'questions': []})]))
+
+    def test_the_questions_session_at_its_dialog_waits_for_him(self):
+        self.open_session('local_q', 'cli-q', 'Preguntas de la supervisión de demo')
+        self.open_session('local_b', 'cli-b', 'another piece')
+        data, = self.passes(0)
+        self.assertEqual({k: self.reason(data['rows'][f'session:{k}']) for k in ('local_q', 'local_b')},
+                         {'local_q': None, 'local_b': 'approval'})
+        line, = self.said(1)
+        self.assertNotIn('local_q', line)
+
+    def test_a_session_asleep_by_his_order_is_no_row(self):
+        self.hang()
+        self.write(os.path.join(self.repo_dir, '.claude', 'toolkit-override', 'supervision.json'),
+                   json.dumps({'asleep': ['cli-a']}))
+        data, = self.passes(0)
+        self.assertNotIn('session:local_a', data['rows'])
+        self.assertIn('session:local_sup', data['rows'])
 
 
 class UnknownTest(PassBase):
