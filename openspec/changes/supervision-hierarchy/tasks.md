@@ -72,7 +72,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [x] 7.4 `handoff.py`: one sentence for each of the five conditions, with the value it found and the one it expected (F19)
 - [x] 7.5 Approved resumes owed until the session has a turn; an approval not spent by a wake that failed; targets asleep or paused refused (H27, I13)
 - [x] 7.6 `ask-queue-prompt`, `askdue` and the text of `session-nudge` about a question without an answer: only admitted items; the questions session brought back before a batch (H19, `developer-question-batches`)
-- [ ] 7.7 `f5-decisiones.md`, `cambios.md` with its entry, `piezas-opcionales.md`; the list of references in `supervision.yaml` (H22, H23, I7)
+- [x] 7.7 `f5-decisiones.md`, `cambios.md` with its entry, `piezas-opcionales.md`; the list of references in `supervision.yaml` (H22, H23, I7)
 - [ ] 7.8 The suite in the cloud over everything together, and the rows of «Cases that fail today» in `VERIFY.md`
 
 ## 8. On the machine, by whoever installs

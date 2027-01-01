@@ -13,7 +13,7 @@ Read `.cursor/rules/00-openspec-stack-agnostic.mdc` and the target project's ove
 
 ## 1. Resolve `<slug>`
 
-On the **first line**, parse the slug as the **first token after** `ejecuta-tests-reporte` (optional leading `/`), separated by **whitespace only** — do **not** require a colon. Example: `/ejecuta-tests-reporte task-commands`. If missing, ask once.
+On the **first line**, parse the slug as the **first token after** `ejecuta-tests-reporte` (optional leading `/`), separated by **whitespace only** — do **not** require a colon. Example: `/ejecuta-tests-reporte task-commands`. If missing, use the change this conversation works on or, with none, the unfinished one worked on most recently (`openspec list --json`); say which and go on. With none at all, stop and say so.
 
 ## 2. Derive scope
 

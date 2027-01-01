@@ -66,8 +66,9 @@ panel sustituye esa pregunta por una decisión razonada, anotada y reversible.
    (`desatencion-sin-preguntas.md`), donde esté instalada.
 5. **Se anota y se sigue.** En el registro de decisiones del proyecto se escribe una entrada fechada con la pregunta y
    la decisión, los votos (3-0, 2-1), el motivo principal y la objeción del que discrepó, la fuente («panel de N
-   agentes»), cómo se deshace, y `radical: sí/no (votos)` con su coste. Después se ejecuta, sin diálogo a mitad del
-   flujo.
+   agentes»), cómo se deshace, y `radical: sí/no (votos)` con su coste. Donde esté instalada la cola de preguntas, también con
+   `ask-queue decide … --by panel`, que es lo que llega a la página del desarrollador. Después se
+   ejecuta, sin diálogo a mitad del flujo.
 
 ## Lo que no se hace
 - No se convoca un panel para lo que ya dicen las fuentes, ni para un «¿sigo?».

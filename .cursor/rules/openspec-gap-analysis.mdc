@@ -62,7 +62,7 @@ Requires `openspec/changes/<change-id>/`. Reads existing artefacts when present.
 
 1. Message contains slug (`my-change`, `PROJ-1234`) or path (`openspec/changes/...`, `*.md`) as change target → **Mode A** (slash or NL, e.g. `analiza gaps my-change`).
 2. Gap-analysis intent without slug/path — objective in same or following lines → **Mode B** (slash or NL, e.g. `revisar gaps en polling del módulo`).
-3. Neither slug nor objective → ask once: *"Indica change-id o escribe el objetivo de la revisión en la línea siguiente"* — stop.
+3. Neither slug nor objective → use the change this conversation works on or, with none, the unfinished one worked on most recently (`openspec list --json`); say which and go on. With none at all, stop and say so.
 4. Do **not** ask if objective is clearly present (NL or next line after `/gaps-spec`).
 
 ## Trigger with multiagent mode

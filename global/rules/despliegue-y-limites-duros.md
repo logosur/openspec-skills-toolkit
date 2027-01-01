@@ -40,7 +40,7 @@ efectos fuera de la máquina o difíciles de deshacer, y por eso cada cosa neces
   hueco» por defecto. Un valor provisional solo vale para una preferencia, si se ve como tal y no sale de la máquina.
 
 Un límite duro no se hace y no para lo demás: se apunta con
-`~/.claude/scripts/ask-queue add --project "$PWD" --reason authorization --question … --default "No hacerlo" --why … --blocks …`
+`~/.claude/scripts/ask-queue add --project "$PWD" --reason authorization --rule … --says … --question … --default "No hacerlo" --why … --blocks …`
 y el resto del trabajo sigue. Ni un panel, ni una supervisora, ni el modo de permisos lo levantan.
 
 ## Cuándo se le pregunta

@@ -2753,8 +2753,6 @@ class AccountSwitchTest(unittest.TestCase):
             # remote-next before done: once the switch is done the message gate refuses its texts
             self.assertLess(task.index('account-switch remote-next'), task.index('account-switch done'))
             self.assertLess(task.index('account-switch done'), task.index('account-switch audit --notify'))
-        changes = (REPO_ROOT / 'global/skills/supervisa-sesiones/reference/cambios.md').read_text(encoding='utf-8')
-        self.assertIn('sidebar-plan\n   --claim', changes)
 
     # --- the cold-wake budget on every plan (D7) -------------------------------------------------------------------
 

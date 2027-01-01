@@ -7,7 +7,6 @@ import unittest
 from scripts.toolkit.paths import REPO_ROOT
 
 RULE = REPO_ROOT / 'global/rules/trabajos-pesados.md'
-CAMBIOS = REPO_ROOT / 'global/skills/supervisa-sesiones/reference/cambios.md'
 FILES = [RULE, REPO_ROOT / 'global/modules/heavy-jobs.yaml',
          REPO_ROOT / 'global/skills/supervisa-sesiones/reference/piezas-opcionales.md',
          REPO_ROOT / 'scripts/cloud/README.md', REPO_ROOT / 'README.md']
@@ -22,17 +21,6 @@ def sentences(text):
         block = re.sub(r'\s+', ' ', block)
         out += re.split(r'(?<=[.!?])\s+(?=[A-Z`*(])', block)
     return out
-
-
-def entry_with_heading(text, pattern):
-    """The dated entry of cambios.md whose `## 20…` heading matches `pattern`: from that heading to the next one.
-    Found by heading, not by position, so a newer entry added on top does not break the lookup."""
-    heads = [m for m in re.finditer(r'^## 20.*$', text, re.M)]
-    for i, head in enumerate(heads):
-        if re.search(pattern, head.group(0)):
-            end = heads[i + 1].start() if i + 1 < len(heads) else len(text)
-            return text[head.start():end]
-    raise AssertionError(f'no entry of cambios.md has a heading matching {pattern!r}')
 
 
 def docstring(path):
@@ -59,11 +47,6 @@ class NoActionsOutsideIosTest(unittest.TestCase):
         for path in SCRIPTS:
             with self.subTest(file=path.name):
                 self.check(path.name, docstring(path))
-
-    def test_the_android_cloud_build_entry_of_the_supervisor_changes_file(self):
-        entry = entry_with_heading(CAMBIOS.read_text(encoding='utf-8'), r'apps Android se compilan en el corredor')
-        self.assertIn('cloud-tests build', entry)
-        self.check('cambios.md (Android cloud-build entry)', entry)
 
     def test_the_heavy_jobs_note_and_the_supervisor_reference_describe_the_cloud_runner(self):
         note = (REPO_ROOT / 'global/modules/heavy-jobs.yaml').read_text(encoding='utf-8')

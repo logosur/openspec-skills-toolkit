@@ -1,211 +1,119 @@
-# supervisa-sesiones: decisiones, sesión de preguntas y tanda final
+# Decidir, la cola de preguntas y su sesión
 
-> Referencia del núcleo (`../SKILL.md`). Se lee al entrar en F5, al abrir la sesión de preguntas, con `ASKDUE` y al preparar la tanda;
-> el núcleo manda si algo choca. Reglas: `~/.claude/rules/supervisor-decide-lo-documentado.md` y
-> `~/.claude/rules/despliegue-y-limites-duros.md`.
+> La leen la supervisora raíz, cuando hay una duda o una pregunta, y la sesión de preguntas, que solo necesita «La sesión de
+> preguntas». Cuándo se le interrumpe a él lo dice `~/.claude/rules/desatencion-sin-preguntas.md`, y nadie más.
 
-## F5: qué se decide y quién
+## Qué se hace con una duda
 
-Llegan las `decisiones_abiertas`, los hallazgos sin dueño, las preguntas paradas en otras sesiones y lo que la escalera
-no resolvió. Cada una es de una de estas clases:
+| La duda | Qué se hace |
+|---|---|
+| Lo escrito la resuelve | Se aplica |
+| Lo escrito no basta y una opción te parece mejor | Se aplica esa |
+| Lo escrito no basta y no sabes cuál es mejor | El panel, y se aplica lo que vote |
+| No está autorizado, o es un límite duro | No se hace. A la cola con `authorization` y «No hacerlo» por defecto. Lo demás sigue |
+| Solo él tiene el dato | Hueco visible y a la cola con `datum`. Lo demás sigue |
 
-| Clase | Quién decide |
-|-------|--------------|
-| Dentro del encargo y zanjada por las fuentes | Tú, como supervisora |
-| Dentro del encargo, con fuentes que callan o se contradicen | El panel |
-| Amplía el alcance o necesita una autorización | El desarrollador: a `ask-queue`, sin aplicarla |
-| Límite duro | El desarrollador, siempre: a `ask-queue` con «No hacerlo» |
+Lo escrito se mira en este orden: su orden, con su alcance; las reglas, la spec y los runbooks del proyecto; el registro de
+decisiones; las reglas globales. A igualdad gana la opción que cumple el objetivo con menos trabajo tirado, y si empatan, la más
+fácil de deshacer. Una opción sin autorización no es candidata. El miedo a equivocarse no es un criterio.
 
-### El criterio, en este orden
+**El panel** (`~/.claude/skills/panel-de-decision/SKILL.md`) son hasta tres agentes de solo lectura que votan. Antes de
+convocarlo escribes qué fuentes miraste y por qué no bastan; si no puedes escribirlo, no hay duda y decides tú. Un panel no
+autoriza nada, no amplía el alcance y no levanta límites duros.
 
-1. La orden del desarrollador, con su alcance y sus notas.
-2. Lo que dice el proyecto: reglas, spec o change, README y runbooks.
-3. Lo que el desarrollador ya decidió, en el registro de decisiones del proyecto.
-4. Las reglas globales instaladas.
-5. A igualdad, la opción que cumple el objetivo con menos trabajo tirado **dentro de lo autorizado**. Si empatan, la más
-   reversible. Una opción que cruza un límite no es candidata, por buena que sea. El miedo a equivocarse no es un criterio.
-
-### El panel
-
-Skill `~/.claude/skills/panel-de-decision/SKILL.md`: hasta tres miembros de solo lectura que votan. Se convoca cuando las
-fuentes no bastan y las opciones llevan a resultados distintos que importan, o equivocarse costaría rehacer. Antes anotas
-qué fuentes miraste y por qué no bastan: si no puedes escribirlo, no hay duda y decides tú.
-
-El panel devuelve una opción dentro de lo autorizado. No concede permisos, no amplía el alcance y no decide límites
-duros. Si existe una herramienta de segunda opinión, puede aconsejar antes; no decide ni autoriza.
-
-### Antes del final: rumbo radical, tanda parcial y reanudaciones caras
-
-Cuándo se le interrumpe lo define `~/.claude/rules/desatencion-sin-preguntas.md`. Todo va a la tanda final, salvo tres
-cosas, que llegan antes a la sesión de preguntas: una tanda de diálogos de una vez, lo afectado aparcado y todo lo demás
-sigue. Ninguna para una sesión. Aquí, la mecánica de cada una.
-
-**1. Rumbo radical.**
-
-- Es radical si elegir mal obligaría a tirar una parte grande del trabajo futuro: otra arquitectura, abandonar o
-  redefinir una spec, una dirección de producto contraria a lo escrito.
-- Lo votan los tres miembros, aparte del voto de la opción, con el coste escrito. Dos de tres no bastan.
-- Si lo es: `~/.claude/scripts/ask-queue add --project "$PWD" --radical --cost "<coste>" --question … --default "Esperar" --why … --blocks …`
-  y una pregunta a la sesión de preguntas. Lo afectado se aparca; lo demás sigue.
-- Si no lo es: se aplica la opción del panel si está autorizada y es reversible, y va a la tanda para confirmarla.
-
-**2. Tanda parcial: preguntas que bloquean trabajo.** Un proyecto que siempre tiene trabajo nunca llega a la tanda
-final, y una pregunta que bloquea algo se quedaría ahí para siempre.
-
-- **Cuáles.** Las que `ask-queue` da por vencidas (`ask-queue list --due --project "$PWD"`): abiertas, nunca
-  presentadas, no radicales, y que o bien bloquean algo que el desarrollador ordenó (`--order "<sus palabras>"`, al
-  momento) o bien bloquean trabajo real (su `--blocks` no empieza por «nada») desde hace más de `ask_due_after_h` horas
-  (24 por defecto).
-- **Cuándo.** Una vez por proyecto cada `ask_partial_batch_window_h` horas (12 por defecto), contadas desde la última
-  pregunta que se le presentó; una nueva con `--order` no espera. Te avisa `ASKDUE <n> <ids>` en el vigilante (también
-  de guardia) y en cada `beat`. En ese tick, no en otro.
-- **Cómo.** Como un radical: `ask-queue asked <ids> --to <id de la sesión de preguntas>` y un solo mensaje a la sesión
-  de preguntas con todas, encadenadas de cuatro en cuatro (`~/.claude/rules/dialogos-de-preguntas-legibles.md`). Cada
-  una dice qué bloquea y qué se hace mientras. Lo que bloquea se aparca (si es un change,
-  `$L backlog --session <id> --park <change> --as limite-duro --why "…"`); lo demás sigue.
-- **Lo que no se dice.** Nada «espera su respuesta» en un parte o un informe si esa pregunta no se le ha presentado. Se
-  manda la tanda parcial y se dice en una línea en qué sesión verá el diálogo; si la ventana está cerrada, cuándo se abre.
-- **Sin sesión de preguntas** (turno ajeno, modo manual): esperan en la cola y lo anotas en el registro, con la hora;
-  se mandan en el primer turno en que la puedas abrir.
-
-### Reanudaciones caras: el lote de un proyecto
-
-Con la pieza `resume-approval` encendida, despertar una sesión parada que costaría muchos tokens espera el visto bueno
-del desarrollador (`~/.claude/rules/despliegue-y-limites-duros.md`). Lo que te toca:
-
-- **No reanudas a mano** una sesión parada que esté esperando, ni la rodeas con otro camino: ni un mensaje tuyo, ni
-  `start_session`, ni un `revive` forzado. El aviso de reanudación que `$L revive --text` te da ya pasó por la
-  aprobación; si dice que espera, esperas. Las baratas salen solas y quedan en `resume-approval log`.
-- **El lote** es una pregunta de la cola por proyecto (`ask-queue list --resume --project "$PWD"`), con la clave
-  `resume-approval:<proyecto>`. Se presenta enseguida, sin la ventana de la tanda parcial y sin esperar a la final, y no
-  la mandas tú con `ask-queue asked`: a la sesión de preguntas la avisa la tarea `reanimar-supervisoras` (motivo
-  `resume-question` de `$L revive`, cada 15 min) aunque tú no tengas proceso, con un texto que empieza por
-  `[reanudación]`. Tú no lo envías.
-- **La sesión de preguntas**, al recibir ese aviso, ejecuta `resume-approval show <lote> --dialog`, abre el diálogo con
-  ese texto y esas opciones sin cambiarlas (las cifras llevan tokens y porcentaje del límite), y justo después de la
-  respuesta humana ejecuta `resume-approval answer <lote> --approve <ids> --deny <ids>`. Nunca contesta ella ni aprueba
-  una sesión que él no eligió. Para las marcadas «Nueva», sigue el relevo de `answer` en ese turno del usuario.
-  Abre una sesión limpia con el Sonnet más reciente y exige que acepte el relevo antes de trabajar. Si Desktop no
-  permite abrirla, queda pendiente. Conserva el original sin cambiar su modelo, despertarlo ni copiar su historial.
-- **Si la sesión de preguntas tiene un hilo largo** (con `fresh_context_tokens` encendida), ningún aviso la reabre: tu
-  vigilante y tu latido lo dicen con una línea `ASKDUE <lote>`. Ejecutas `$L handoff --questions --session <tu id local_…>`
-  y haces lo que imprime: abre una nueva, que acepta el relevo del buzón y presenta el lote en el acto.
-- **Para mirar qué se despertaría** se usa `$L revive --look`, que no cambia nada. `$L revive` sin esa opción planifica y
-  gasta un intento: es solo de la tarea que va a enviar.
-- **Tras su respuesta** las aprobadas salen por el camino de quien las pidió (la reclamación del cambio de cuenta, la
-  reanimación, el empuje); tú no las entregas. Una aprobación sirve una vez y caduca. Las rechazadas no se vuelven a
-  pedir hasta que cambie algo.
-- **En el parte y el informe**: cuántas esperan, de qué proyecto y que el lote está en su sesión de preguntas. No se dice
-  que esperan su respuesta si el diálogo no se le ha presentado.
-
-### Límites duros y autorizaciones que faltan
-
-- Se apuntan con `ask-queue add … --default "No hacerlo"`, diciendo en `--blocks` qué trabajo bloquean de verdad
-  («nada» si no bloquean nada). Si bloquean algo que el desarrollador ordenó, con `--order "<sus palabras>"`: entran en
-  la tanda parcial. No paran lo demás.
-- Se busca un camino que no los necesite, sin rodear el control que los impone.
-- Un dato que solo sabe el desarrollador no se inventa. Si es legal, fiscal, de identidad o de contacto, hueco visible y
-  «Dejar el hueco» por defecto; un valor provisional, solo para una preferencia (`despliegue-y-limites-duros.md`).
-- Una aprobación reservada (una imagen, una voz) puede llevar un candidato provisional sin publicar.
-
-### Casos habituales
-
-| Situación | Cómo se resuelve |
-|-----------|------------------|
+| Caso | Cómo se resuelve |
+|---|---|
 | «¿Sigo?», una elección técnica, un rojo del propio cambio | Sigue, dentro de su encargo |
-| «¿Commiteo, integro o subo?» | Lo que digan sus reglas u órdenes, con la cita. Sin ellas, no: a la cola |
-| «¿Despliego?» | No lo hace la sesión. F8 decide si hay autorización escrita |
-| Hallazgo sin dueño | Si hace falta para un objetivo, tarea de F6; si no, al informe |
-| Alcance ambiguo | La lectura más estrecha que cumple la orden; si entregan cosas distintas, el panel |
-| Dos sesiones quieren la misma rama | Primero la más avanzada o la que desbloquea a otras |
-| Rojo que ya fallaba en la base | Lo que diga el proyecto; se comprueba que no empeora |
-| Migración o cambio con riesgo | Se prepara y se prueba en local; aplicarlo fuera necesita autorización |
-| Revisar o cotejar algo comprobable | Un subagente lo comprueba; no se le pide al desarrollador |
-| Fuera de alcance | Se propone en la cola, sin empezarlo |
+| «¿Hago commit, integro, subo, despliego?» | Quien lleva el cometido lo hace si hay una autorización que pueda citar. Si no la hay, a la cola |
+| Alcance ambiguo | La lectura más probable de su orden, dicha en una línea |
+| Hallazgo sin dueño | Si hace falta para un objetivo, su cometido; si no, al informe |
+| Rojo que ya fallaba en la base | Lo que diga el proyecto; se comprueba que el cambio no lo empeora |
+| Migración o cambio con riesgo | Se prepara y se prueba en local; fuera, con autorización |
+| Revisar algo que se puede comprobar | Lo comprueba un subagente, no él |
 
-No se decide el paso siguiente mientras la sesión que lo produce sigue trabajando: se espera al fin de su turno y se
-comprueba en disco.
+No se decide el paso siguiente mientras la sesión que lo produce sigue trabajando: se espera al fin de su turno y se mira el
+disco.
+
+### Anotar lo decidido
+
+```bash
+ask-queue decide --project "$PWD" --decision "<qué se aplicó>" --reason "<por qué, con su fuente>" \
+  --undo "<cómo se deshace>" --undo-cost none|low|high --by "<quién, si no fuiste tú>"
+```
+
+(`ask-queue` es `~/.claude/scripts/ask-queue`.) También va al registro de decisiones del proyecto, si lo tiene. Lo puramente
+operativo no se anota.
+
+**Lo decidido se cuenta, no se pregunta.** `ask-queue page --project "$PWD"` escribe la página con lo que él no ha visto: lo
+decidido, cómo se deshace y las preguntas que aún no tocan, con lo que se hace entretanto. Se le pone delante una vez por
+ciclo, y entonces `--shown`. Nadie le pide que lo confirme. Una frase suya, en cualquier sesión, cambia una decisión: es una
+orden, y la nueva se anota con `--replaces <id>`.
 
 ### Contestar a otra sesión
 
-La respuesta dice quién decide: «Decisión de la supervisora (no del desarrollador): … Fuente: …». Si fue el panel, con
-sus votos. Nunca se redacta como si hablara el desarrollador, no se pulsa una opción de un diálogo dirigido al
-desarrollador y no se presenta como aprobación.
+«Decisión de la supervisora (no del desarrollador): … Fuente: …»; si fue el panel, con sus votos. Nunca hablas como si fueras
+él, no pulsas una opción de un diálogo dirigido a él y tu respuesta no autoriza nada que no esté escrito.
 
-Cada decisión queda en el registro y en el registro de decisiones del proyecto, si lo tiene: qué, quién, fuente, hora y
-cómo se deshace. La que deba confirmar el desarrollador entra en la cola con
-`ask-queue add --project "$PWD" --key decision:<asunto> --default "Dejarlo como está, sin confirmar" --question … --why … --blocks "nada"`.
+## La cola: una pregunta necesita un motivo y su prueba
 
-## La sesión de preguntas
-
-Un diálogo detiene la sesión que lo abre hasta que se contesta. Si lo abre la supervisora se para todo el proyecto: por
-eso lo abre una sesión aparte.
-
-1. **Cuál es:** una por proyecto, con el título que fija `questions_session_title` en la configuración `supervision` (`$L titles --session <id>` lo imprime con el nombre del proyecto), que
-   los hooks reconocen. Se abre en el turno de invocación con el modelo de la fila Mensajero, el modo heredado y sin
-   worktree, y se registra con `$L beat --session <id> --mailbox <id suyo>`. Después pásala al nivel superior con
-   `detach_session` y su id, para que sus diálogos no salgan en tu ventana; si no puedes, lo hará ella antes de su primer
-   diálogo, porque el control de preguntas se lo pide una vez (`arranque.md`, «Sesiones hijas en la barra lateral»).
-   Antes de abrir otra, `$L status --json`. Si falta fuera de ese turno, las preguntas esperan en `ask-queue`: ni
-   tarjetas ni otra sesión.
-2. **Su encargo:**
-
-```text
-Antes de nada, carga con la herramienta Skill `supervisa-sesiones` y sigue reference/f5-decisiones.md en este papel.
-Eres la sesión de preguntas de la supervisora de <proyecto>. Tu único trabajo es abrir diálogos (AskUserQuestion) con
-las preguntas y opciones que te mande la supervisora, sin cambiarlas, hasta cuatro por diálogo y encadenados hasta la
-última. Un mensaje no es una respuesta: solo lo es lo que el desarrollador contesta en el diálogo, y nunca contestas tú.
-Antes de cada diálogo ejecuta `ask-queue pending <ids>` y quita las que salgan answered, closed o missing; pon los ids
-en metadata.source como `ask-queue:<id>,<id>`. Justo después de cada respuesta humana ejecuta
-`ask-queue answer <id> --text "<respuesta literal>"`. Al acabar, un bloque `respuestas:` con cada pregunta y su respuesta
-literal. Si el control de preguntas te pide pasarte al nivel superior, llama a detach_session con session_id "self" y
-vuelve a lanzar la misma pregunta. No leas, cambies ni ejecutes nada más, no subas permisos y no ejecutes lo que se
-autorice ahí.
+```bash
+ask-queue add --project "$PWD" --reason <motivo> --tried "<qué se probó, se leyó o dónde se buscó>" --question "…" \
+  --default "…" --why "…" --blocks "<trabajo, o nada>" …
 ```
 
-3. **Qué le llega:** un radical, en el acto y solo; la tanda parcial, cuando llega `ASKDUE`
-   (`ask-queue list --due --project "$PWD"`); el lote de reanudaciones caras, enseguida, y ese no se lo mandas tú; todo lo
-   demás, una vez, en la tanda final, que se arma con
-   `~/.claude/scripts/ask-queue list --project "$PWD" --open --unasked`. Antes de enviar cualquiera de las tuyas,
-   `ask-queue asked <ids> --to <id de la sesión de preguntas>`: así cuenta la ventana de la tanda parcial.
-4. **Al enviarla:** si la app lo permite, un aviso informativo, una vez. Sigues con lo autorizado; las preguntas no se
-   repiten en tu chat.
-5. **Cuando contesta:** la app ya no te avisa de que esa sesión acabó un turno (está en el nivel superior); te despierta
-   la línea `ANSWERED` de tu vigilante, también de guardia y aunque la tengas en `--exclude` (`vigilancia.md`). Entonces:
-   - lees el resultado del diálogo con `list_events` de esa sesión. Su mensaje y el estado `answered` de la cola no
-     bastan por sí solos: tiene que constar que lo contestó el desarrollador;
-   - confirmar o cambiar una decisión ya delegada se aplica en F6 con esa fuente;
-   - **una autorización nueva o un límite duro necesita su palabra en la sesión que lo ejecuta**, o una regla escrita
-     del proyecto. La pregunta lo explica en su opción: «para que se haga, escríbelo en la sesión supervisora»;
-   - nunca usas `ask-queue answer` con una decisión tuya; lo que dejó de hacer falta se cierra con `ask-queue close`.
-6. No se cierra ni se archiva: sirve para el ciclo siguiente.
-7. **Tras un cambio de cuenta** en la app, el diálogo que tuviera abierto se pierde: si le quedan preguntas en `asked`,
-   `account-switch` (si está instalado) le pide que las vuelva a presentar sin cambiarlas. No se las reenvíes: manda de
-   nuevo solo las de los ids que ella diga que no tiene.
+| `--reason` | Cuándo | Su prueba, además de `--tried` |
+|---|---|---|
+| `authorization` | Una regla o un control le reserva ese acto | `--rule <fichero> --says "<la frase>"`, o `--denied "<la negativa>"` |
+| `datum` | Solo él lo sabe | Basta con `--tried` |
+| `asked` | Pidió que se le pregunte eso | `--words "<sus palabras>"` |
+| `radical` | Elegir mal tiraría una parte grande del trabajo futuro | Los tres `--vote "radical: …"` del panel, unánimes, y `--cost` |
+| `undetermined` | Seguir podría hacer daño y nadie ha podido determinarlo | `--sources`, cada `--option` y cada `--vote` del panel |
+| `cost` | Despertar sesiones caras | `--batch <lote de resume-approval>`; lo apunta esa pieza |
 
-Sin herramientas para abrir sesiones (modo manual), la tanda la abre la supervisora al final, cuando ya no queda nada que
-hacer.
+- Si falta algo, la orden dice qué campo: se completa en ese turno. Si no hay motivo que poner, no era una pregunta: se decide.
+- `--blocks` nombra solo la pieza que no puede dar su paso siguiente, o «nada». Si él ordenó esa pieza, añade
+  `--order "<sus palabras>"`.
+- **Lo que `list` marca para decidir otra vez** no tiene motivo probado: no se le enseña. Lo decides ahora, o lo añades con su
+  motivo, y cierras la entrada vieja con `ask-queue close`.
+- **Un límite duro** no para nada: se busca otro camino que no lo necesite, sin rodear el control, y se aparca solo esa pieza.
+- **Un dato legal, fiscal, de identidad o de contacto** no se inventa: «Dejar el hueco» por defecto. Un valor provisional solo
+  vale para una preferencia.
+- **Una aprobación reservada** (una imagen, una voz) sigue con el candidato provisional que elija el panel, sin publicarlo.
+- Con un cambio aparcado: `$L backlog --session <id> --park <cambio> --as limite-duro --why "…"`.
 
-## La tanda final
+## Cuándo se le muestra
 
-Manda `~/.claude/rules/dialogos-de-preguntas-legibles.md`. No lleva nada que una sesión pudiera hacer o comprobar con lo
-autorizado. En este orden:
+| Qué | Cuándo |
+|---|---|
+| `radical` y `cost` | Enseguida |
+| Lo que bloquea algo que él ordenó, o lleva `ask_due_after_h` horas (24) bloqueando trabajo real | En la tanda parcial: una cada `ask_partial_batch_window_h` horas (12); una nueva con `--order` no espera |
+| El resto de lo admitido | En la tanda final. Hasta entonces sale en la página, con lo que se hace entretanto |
+| Lo que no tiene motivo | Nunca |
 
-1. **Dónde quedó:** qué está hecho y verificado, qué se integró o desplegó y con qué autorización, qué espera a un
-   tercero. «Está bien así» o «Hay que cambiar algo».
-2. **Rumbos radicales** sin contestar, con su coste.
-3. **Autorizaciones y límites duros**, uno por pregunta: «No hacerlo» por defecto, qué bloquea y cómo se autoriza.
-4. **Sesiones terminadas** que esperan permiso de archivado.
-5. **Decisiones de la supervisora y del panel:** qué pasaba, quién decidió qué, la fuente, cómo se deshace. «Confirmar»
-   o alternativas concretas. Lo puramente operativo no se pregunta.
-6. **«¿Quieres modificar algo más?»**
+**La tanda parcial** te la pide `ASKDUE <n> <ids>`, en el vigilante y en cada latido. En ese tick:
 
-Cada pregunta se entiende sin haber seguido la sesión, en párrafos cortos y con un asunto. Ejemplo:
+1. Trae la sesión de preguntas (abajo). Si la prueba de una tiene más de un día, compruébala otra vez: `ask-queue recheck <id>
+   --tried "<qué miraste>"`.
+2. Mándale todas en un mensaje, con qué bloquea cada una y qué se hace mientras: `ask-queue asked <ids> --to <su id>` y el
+   envío, en ese orden. Un radical va igual, pero solo y en el acto.
+3. Aparca la pieza que bloquea cada una y sigue con lo demás.
+
+Nada «espera su respuesta» si no se le ha mostrado. Mientras tanto se dice qué se está haciendo.
+
+**La tanda final** es lo mismo, al acabar el ciclo (`raiz.md`, «Fin de ciclo y guardia»), con lo que quede admitido y sin
+contestar: `ask-queue list --project "$PWD" --open --unasked`. Solo lleva preguntas admitidas: los resultados y lo decidido
+van en la página. **Sin ninguna, no hay tanda.** Después sigues: el silencio no contesta nada y se aplica lo que dijera por
+defecto.
+
+### Cómo se escribe cada pregunta
+
+Manda `~/.claude/rules/dialogos-de-preguntas-legibles.md`. Un asunto por pregunta, en párrafos cortos, para quien no ha seguido
+la sesión: primero por qué solo puede contestarla él, después qué cambia con cada opción.
 
 ```text
-La nueva búsqueda está terminada y probada en local, y todavía no está publicada.
+La nueva búsqueda está terminada y probada en local. No está publicada.
 
-Las reglas de este proyecto no permiten que una sesión despliegue, así que no lo he hecho.
+Las reglas de este proyecto reservan a una orden tuya cada despliegue, y no hay ninguna para este.
 
 ¿Qué hacemos con el despliegue?
 
@@ -213,4 +121,67 @@ Las reglas de este proyecto no permiten que una sesión despliegue, así que no 
   · Desplegarlo: para que se haga, escríbelo en la sesión supervisora.
 ```
 
-El silencio no contesta nada. Tras mandarla, veredicto de F9 y guardia o ciclo siguiente dentro de lo autorizado.
+## La sesión de preguntas
+
+Un diálogo detiene la sesión que lo abre hasta que él contesta. Por eso lo abre una sesión aparte, una por proyecto, que
+**existe solo mientras hay algo que preguntar**.
+
+1. **Abrirla.** La primera vez que toca mostrar algo: modelo de la fila Mensajero, modo heredado, sin worktree, con el título
+   que imprime `$L titles --session <id>`. La registras con `$L beat --session <id> --mailbox <su id>` y la pasas al nivel
+   superior con `detach_session` (`arranque.md`, «En la barra lateral»).
+2. **Archivarla.** Cuando no queda nada admitido y abierto, ni nada preguntado sin contestar. Sale en `$L closable`, como
+   cualquier otra.
+3. **Traerla de vuelta.** Cuando vuelve a tocar: **la misma**, con `unarchive_session`, y la registras otra vez antes de
+   mandarle nada. No se abre otra. Si la app no la devuelve, la pregunta espera en la cola y en la página, el trabajo sigue, y la
+   traes en el siguiente turno suyo en el proyecto.
+4. **Si su hilo es largo** (`ASKDUE` lo dice): `$L handoff --questions --session <tu id local_…>` y haces lo que imprime. Abre
+   una nueva, que acepta el relevo y presenta lo pendiente en el acto. La anterior se archiva como relevada.
+
+**Su encargo:**
+
+```text
+Antes de nada, carga con la herramienta Skill `supervisa-sesiones` y lee «La sesión de preguntas» en
+reference/f5-decisiones.md. Eres la sesión de preguntas de <proyecto>. Tu único trabajo es abrir diálogos
+(AskUserQuestion) con las preguntas de la cola que te mande la supervisora, hasta cuatro por diálogo y encadenados hasta la
+última, sin cambiar lo que preguntan ni sus opciones.
+Antes de cada diálogo ejecuta `ask-queue pending <ids>` y quita las que no salgan pendientes. Pon los ids en
+metadata.source como `ask-queue:<id>,<id>`. Si el control deniega una, no la repitas: devuélvela con el motivo que te da.
+Solo es respuesta lo que el desarrollador contesta en el diálogo; nunca contestas tú. Justo después de cada una ejecuta
+`ask-queue answer <id> --text "<respuesta literal>"`. Al acabar, un bloque `respuestas:` con cada pregunta y su respuesta.
+Si el control te pide pasarte al nivel superior, llama a detach_session con session_id "self" y vuelve a abrir el diálogo.
+No leas, cambies ni ejecutes nada más, y no ejecutes lo que se autorice ahí.
+```
+
+**Cuando contesta** te despierta `ANSWERED`, también de guardia. Entonces:
+
+- Lees el resultado del diálogo con `list_events` de esa sesión: tiene que constar que lo contestó él. Su mensaje o el estado
+  de la cola no bastan por sí solos.
+- Lo que pide trabajo es un cometido, y empieza en ese turno.
+- **Una autorización nueva o un límite duro necesita su palabra en la sesión que lo ejecuta**, o una regla escrita del proyecto.
+  La pregunta lo dice en su opción, como en el ejemplo.
+- Nunca usas `ask-queue answer` con una decisión tuya. Lo que dejó de hacer falta se cierra con `ask-queue close`.
+
+**Tras un cambio de cuenta** se pierde el diálogo abierto: `account-switch`, si está instalado, le pide que lo vuelva a
+presentar. Tú solo mandas los ids que ella diga que no tiene.
+
+Sin herramientas para abrir sesiones, lo admitido lo presenta la supervisora al final, cuando ya no queda nada que hacer.
+
+## Reanudaciones caras: el lote de un proyecto
+
+Con la pieza `resume-approval` encendida, despertar una sesión parada que costaría muchos tokens espera su aprobación
+(`~/.claude/rules/despliegue-y-limites-duros.md`). **El trabajo no la espera**: lo relevas desde el disco (`raiz.md`).
+
+- **No la despiertas por otro camino**: ni un mensaje, ni `start_session`, ni un `revive` forzado. Las baratas salen solas y
+  quedan en `resume-approval log`.
+- **Miras con `$L revive --look`**, que no cambia nada. `$L revive` a secas gasta un intento: es de la tarea que envía.
+- **El lote** es una sola pregunta por proyecto (`ask-queue list --resume --project "$PWD"`). Lo entrega la tarea
+  `reanimar-supervisoras`, no tú, con un aviso que empieza por `[reanudación]`. Lo tuyo es que la sesión de preguntas esté
+  traída y registrada.
+- **Ella**, al recibirlo, ejecuta `resume-approval show <lote> --dialog`, abre el diálogo con ese texto y esas opciones sin
+  cambiarlas, y tras la respuesta ejecuta `resume-approval answer <lote> --approve <ids> --deny <ids>`. Nunca aprueba una que él
+  no eligió. Para las marcadas «Nueva», sigue en ese mismo turno lo que imprime `answer`: abre una sesión limpia, que acepta el
+  relevo antes de trabajar. Si la app no lo permite, queda pendiente. La original no se despierta ni cambia de modelo.
+- **Tras su respuesta**, las aprobadas salen por quien las pidió. Una que siga sin turno te llega como `NOMISSION approval`. La
+  aprobación sirve una vez y caduca; lo rechazado no se vuelve a pedir hasta que cambie algo.
+- **En el informe** dices cuántas esperan y en qué sesión está el lote, y solo dices que esperan su respuesta si el diálogo se
+  le ha mostrado.
