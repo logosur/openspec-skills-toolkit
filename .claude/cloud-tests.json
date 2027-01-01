@@ -24,6 +24,11 @@
       "timeout_min": 60,
       "equivalent_to": "nothing local: a load test that fills every core on purpose and refuses to run outside a cloud session"
     },
+    "places-load": {
+      "command": "python3 scripts/cloud/places-load.py",
+      "timeout_min": 45,
+      "equivalent_to": "nothing local: the same jobs with 3, 4 and 6 at once beside work of normal priority, to see with which the work ends first (task 5.1 of places-from-memory); it fills every core on purpose, makes cgroups and refuses to run outside a cloud session; not a gate"
+    },
     "opencode-stall-probe": {
       "command": "bash scripts/cloud/setup.sh && bash scripts/cloud/opencode-stall-probe.sh",
       "timeout_min": 30,

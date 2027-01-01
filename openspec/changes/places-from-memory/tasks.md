@@ -24,7 +24,8 @@ Each task ends with its test, seen red first. Tests in `scripts/toolkit/tests/pi
   (the existing ones stay true as written)
 
 ## 5. Prove
-- [ ] 5.1 Load test in the cloud (`scripts/cloud/places-load.py`), of under fifteen minutes, with the real program and the shipped config. Written before it runs:
+- [ ] 5.1 Load test in the cloud (`scripts/cloud/places-load.py`), of about fifteen minutes. The places are a plain first-come queue, which is what the shipped config leaves
+  when there is memory: with the real program its other rules, and the cost of twenty that wait, would hide the number of places. Written before it runs:
   - 12 threads are the scale: on a machine with others, what each job and each piece of work beside uses is scaled by threads / 12, and the places are literally 3, 4 and 6.
   - Two batches of 24 jobs asked for at once. The mix, as measured (F3): 8 of 0.25 threads, 1 of 1.25, 5 of 3.5, and 10 that use a container for 1.3. The worst: each calm for a third of
     its time and then with 4 threads, half of them in containers. Each job has a fixed amount of work, so it lasts longer when the threads do not reach.
