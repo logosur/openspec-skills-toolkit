@@ -614,7 +614,7 @@ def cmd_release(args):
         if owner.get('session_id') != args.session:
             return not_owner(project['key'])
         try:
-            rows = census.collect_sessions(project, False, {})
+            rows = census.of_own_scope(project, census.collect_sessions(project, False, {}))
         except Exception as exc:  # fail open: an unreadable census must not trap the lock
             print(f'supervisor-lock: warning: could not read the session census ({exc!r}); releasing without the checks',
                   file=sys.stderr)

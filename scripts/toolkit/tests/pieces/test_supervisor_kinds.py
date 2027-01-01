@@ -238,7 +238,6 @@ class AgreementWithTheControlTest(Machine):
             fh.write('{')
         self.agree(s, 'plain', 'sup')
 
-    @unittest.expectedFailure  # `carriers.owns` takes the lock of a scope for the root's; H1 gives that to `main` only
     def test_the_owner_of_the_lock_of_a_scope(self):
         s = self.project()
         s['scope'] = self.session('local_scope')

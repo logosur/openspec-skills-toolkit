@@ -71,7 +71,7 @@ def root_lock(ids, key, locks):
     """The `main` lock of the repository `key` among `locks` that one of these ids holds, or None. H1 gives the root to
     no other: the owner of the lock of a scope supervises a mission."""
     from . import lock as lock_mod
-    return next((lock for lock in locks if lock.get('session_id') in ids and not lock.get('subproject')
+    return next((lock for lock in locks if lock.get('session_id') in ids and lock.get('subproject') in (None, '', 'main')
                  and lock_mod.base_key_of(lock) == key), None)
 
 

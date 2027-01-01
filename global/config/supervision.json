@@ -48,6 +48,7 @@
   "session_roles": true,
   "hierarchy": "on",
   "root_executes": "count",
+  "role_models": {},
   "root_write_dirs": [],
   "deploy_commands": [],
   "progress_min": {"feature": 60, "support": 30},
