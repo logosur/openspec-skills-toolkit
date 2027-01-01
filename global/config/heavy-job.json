@@ -1,5 +1,5 @@
 {
-  "default_slots": 4,
+  "default_slots": "auto",
   "series_max_files": 10,
   "series_window_min": 60,
   "reap_grace_s": 10,
