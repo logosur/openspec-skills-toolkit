@@ -1,8 +1,9 @@
-"""The rules of the supervision inventory, one by one: who answers, when something is late, who is told, and which module
-may know which. They are functions of their arguments: no clock, no file and no process."""
+"""The rules of the supervision inventory for the rows of sessions: when something is late, why, who answers and who is
+told, and which module may know which. They are functions of their arguments: no clock, no file and no process.
+
+The names `V-nn` are the rows of the verification plan. The rows of helpers, commands and processes come with their
+sources; `pass` rows (memory, `together`, coming back) with the pass."""
 import ast
-import itertools
-import os
 import sys
 import unittest
 
@@ -10,202 +11,199 @@ from scripts.toolkit.paths import REPO_ROOT
 
 LIB = REPO_ROOT / 'global/scripts/lib'
 PACKAGE = LIB / 'supervisor/inventory'
-MIN = 60
-T = 1_000_000
-LIMITS = {'session': {'quiet': 14}, 'command': {'quiet': 14, 'total': 120}, 'test': {'quiet': 30, 'total': 120},
-          'container': {'quiet': 60, 'follows': 'owner'}, 'watcher': {'why_none': 'its end is what matters'}}
+sys.path[:0] = [str(LIB)]
+from supervisor.inventory import rules  # noqa: E402
+from supervisor.inventory.sources import Thing  # noqa: E402
+
+M = 60
+NOW = 1_800_000_000
 
 
-def rule(name):
-    if str(LIB) not in sys.path:
-        sys.path.insert(0, str(LIB))
-    return __import__(f'supervisor.inventory.{name}', fromlist=[name])
+def ago(minutes):
+    return NOW - minutes * M
 
 
-def row(**over):
-    return dict({'id': 'command:1-1', 'kind': 'command', 'state': 'running', 'started': T, 'first_seen': T, 'result_at': None,
-                 'activity_at': None, 'due': None, 'wrong': '', 'answers': 'local_a', 'launched_by': 'local_a',
-                 'owner_progress': None, 'keeps': [], 'waits_for': None}, **over)
+def thing(kind='supervisor', state='turn', step=1, started=30, product=None, **over):
+    marks = over.pop('marks', {})
+    return Thing(**dict({'id': 'session:local_sup', 'kind': kind, 'state': state, 'project': '/p',
+                         'started': ago(started), 'step_at': ago(step) if step is not None else None,
+                         'product_at': ago(product) if product is not None else None, 'marks': marks}, **over))
 
 
-class DeadlineTest(unittest.TestCase):
-    def judged(self, now, others=(), **over):
-        return rule('state').judge(row(**over), LIMITS, T + now * MIN, list(others))
-
-    def test_quiet(self):
-        self.assertIsNone(self.judged(13)['alarm'])
-        late = self.judged(20)
-        self.assertEqual((late['alarm']['reason'], late['alarm']['since']), ('overdue', T + 14 * MIN))
-
-    def test_activity_holds_it_only_until_the_total(self):
-        self.assertIsNone(self.judged(119, activity_at=T + 118 * MIN)['alarm'])
-        late = self.judged(125, activity_at=T + 124 * MIN)
-        self.assertEqual(late['alarm'], {'reason': 'overdue', 'since': T + 120 * MIN})
-
-    def test_a_result_renews_both(self):
-        self.assertIsNone(self.judged(300, result_at=T + 290 * MIN)['alarm'])
-
-    def test_a_test_has_its_own_limit(self):
-        self.assertIsNone(self.judged(29, kind='test')['alarm'])
-        self.assertEqual(self.judged(31, kind='test')['alarm']['since'], T + 30 * MIN)
-
-    def test_the_deadline_of_the_record(self):
-        self.assertEqual(self.judged(6, due=T + 5 * MIN)['alarm'], {'reason': 'overdue', 'since': T + 5 * MIN})
-
-    def test_a_kind_without_limits_is_an_alarm(self):
-        self.assertEqual(self.judged(0, kind='teapot')['alarm'], {'reason': 'unknown-kind', 'since': T})
-
-    def test_a_limit_none_needs_its_reason(self):
-        fine = self.judged(9999, kind='watcher')
-        self.assertEqual((fine['alarm'], fine['deadline'], fine['why_no_deadline']), (None, None, 'its end is what matters'))
-        bare = rule('state').judge(row(kind='watcher'), {'watcher': {}}, T, [])
-        self.assertEqual(bare['alarm']['reason'], 'unknown-kind')
-
-    def test_nothing_can_be_dated(self):
-        self.assertEqual(self.judged(0, started=None, first_seen=T, kind='command', undated=True)['alarm']['reason'], 'no-proof')
-
-    def test_what_is_wrong_counts_from_the_first_sight(self):
-        for wrong in ('dead', 'unknown-state'):
-            self.assertEqual(self.judged(3, wrong=wrong, first_seen=T + MIN)['alarm'], {'reason': wrong, 'since': T + MIN})
-
-    def test_nobody_answers(self):
-        self.assertEqual(self.judged(1, answers=None)['alarm'], {'reason': 'no-owner', 'since': T})
-
-    def test_it_follows_its_owner(self):
-        self.assertIsNone(self.judged(100, kind='container', owner_progress=T + 50 * MIN)['alarm'])
-        self.assertEqual(self.judged(111, kind='container', owner_progress=T + 50 * MIN)['alarm']['since'], T + 110 * MIN)
-
-    def test_waiting_for_something_listed(self):
-        wants = {'session': 'local_a', 'kinds': ['command']}
-        good = row(id='command:9-9', alarm=None, deadline=T + 50 * MIN)
-        bad = dict(good, alarm={'reason': 'overdue', 'since': T + 14 * MIN})
-        waiting = {'id': 'session:local_a', 'kind': 'session', 'waits_for': wants}
-        self.assertIsNone(self.judged(40, [good], **waiting)['alarm'])
-        self.assertEqual(self.judged(40, [good], **waiting)['deadline'], T + 50 * MIN)
-        caused = self.judged(40, [bad], **waiting)
-        self.assertEqual((caused['alarm'], caused['caused_by']), (None, 'command:9-9'))
-        self.assertEqual(self.judged(40, [], **waiting)['alarm']['reason'], 'overdue')
-
-    def test_an_extension(self):
-        kept = [{'at': T + 10 * MIN, 'until': T + 60 * MIN, 'reason': 'x'}]
-        self.assertIsNone(self.judged(59, keeps=kept)['alarm'])
-        self.assertEqual(self.judged(61, keeps=kept)['alarm'], {'reason': 'overdue', 'since': T + 60 * MIN})
-
-    def test_one_the_owner_declared(self):
-        self.assertIsNone(self.judged(9999, answers=None, standing='a service of mine')['alarm'])
+def judged(one, others=(), config=None):
+    verdicts, problems = rules.judge([one, *others], NOW, config or {})
+    return verdicts[one.id]
 
 
-class LadderTest(unittest.TestCase):
-    STEPS = {'session': 0, 'supervisor': 10, 'wake': 20, 'owner': 45}
+def resting(watcher=None, alive=True, paused=False, ended=20, **over):
+    return thing(state='rest', step=ended + 1, marks={'alive': alive, 'watcher': watcher, 'paused': paused,
+                                                      'ended_at': ago(ended)}, **over)
 
-    def told(self, age, session='able', supervisor='able', reason='overdue', deferred=False, passes=2, repeats=1):
-        return rule('ladder').parties(
-            {'reason': reason, 'since': T}, T + age * MIN, session=session, supervisor=supervisor,
-            steps=self.STEPS, backstop=20 if deferred else 0, passes=passes, repeats=repeats)
 
-    def test_every_combination(self):
-        """The party with the last word at each age is the first one able to hear whose step has come."""
-        for session, supervisor, age in itertools.product(('able', 'alarm', 'none'), ('able', 'alarm', 'none'),
-                                                          (0, 9, 10, 19, 20, 44, 45, 500)):
-            with self.subTest(session=session, supervisor=supervisor, age=age):
-                expected = set()
-                if session == 'able':
-                    expected.add('session')
-                if supervisor == 'able' and (age >= 10 or session != 'able'):
-                    expected.add('supervisor')
-                if supervisor != 'none' and (age >= 20 or (supervisor == 'alarm' and session != 'able')
-                                             or (supervisor == 'alarm' and age >= 10)):
-                    expected.add('wake')
-                if age >= 45:
-                    expected.add('owner')
-                self.assertEqual(set(self.told(age, session, supervisor)), expected)
+class TurnTest(unittest.TestCase):
+    def test_a_hung_session(self):                                          # V-27
+        late = judged(thing('session', step=20))
+        self.assertEqual((late.reason, late.since), ('quiet', ago(6)))
+        self.assertIsNone(judged(thing('session', step=13)).reason)
+        self.assertEqual(judged(thing('session', step=13)).deadline, ago(13) + 14 * M)
 
-    def test_the_backstop_moves_every_step(self):
-        self.assertEqual(self.told(19, session='none', deferred=True), [])
-        self.assertEqual(self.told(20, session='none', deferred=True), ['supervisor'])
-        self.assertNotIn('owner', self.told(64, deferred=True))
-        self.assertIn('owner', self.told(65, deferred=True))
+    def test_a_turn_that_just_began_has_no_step_yet(self):
+        self.assertIsNone(judged(thing(step=None, started=5)).reason)
+        self.assertEqual(judged(thing(step=None, started=20)).reason, 'quiet')
+        self.assertIsNone(judged(thing(step=50, started=5)).reason)
 
-    def test_what_is_dead_does_not_wait_for_the_backstop(self):
-        self.assertEqual(self.told(0, session='none', reason='dead', deferred=True), ['supervisor'])
+    def test_repeating_is_said(self):                                       # V-20
+        late = judged(thing('session', step=20, marks={'repeats': 9}))
+        self.assertEqual((late.reason, late.repeats), ('quiet', True))
 
-    def test_what_has_no_deadline_waits_one_pass(self):
-        for reason in ('no-owner', 'unknown-kind', 'unknown-state', 'no-proof', 'dead', 'unreadable'):
-            self.assertEqual(self.told(5, session='none', reason=reason, passes=1), [], reason)
-            self.assertEqual(self.told(5, session='none', reason=reason, passes=2), ['supervisor'], reason)
+    def test_new_orders_without_a_product(self):                            # V-21
+        late = judged(thing('session', step=1, started=70, product=65))
+        self.assertEqual((late.reason, late.since), ('no-product', ago(5)))
+        self.assertIsNone(judged(thing('session', step=1, started=200, product=59)).reason)     # V-23
 
-    def test_the_third_time_goes_to_the_supervisor(self):
-        self.assertNotIn('supervisor', self.told(0, repeats=2))
-        self.assertIn('supervisor', self.told(0, repeats=3, deferred=True))
+    def test_a_supervisor_has_twice_as_long_and_the_start_is_a_product(self):
+        self.assertIsNone(judged(thing(started=119)).reason)
+        late = judged(thing(started=130))
+        self.assertEqual((late.reason, late.since), ('no-product', ago(10)))
+        self.assertIsNone(judged(thing(started=130, product=10)).reason)
+
+    def test_without_a_start_or_a_date_nothing_is_in_time(self):            # V-64
+        one = thing(step=None)
+        one.started = None
+        self.assertEqual(judged(one).reason, 'undated')
+        self.assertEqual(judged(thing(step=-5)).reason, 'future-date')
+
+
+class WaitTest(unittest.TestCase):
+    def waiting(self, **wait):
+        return thing('session', step=40, started=60, product=5, waits=[wait])
+
+    def test_something_that_runs_excuses_within_its_limit(self):            # V-34, V-36
+        self.assertIsNone(judged(self.waiting(kind='running', since=ago(39))).reason)
+        self.assertIsNone(judged(self.waiting(kind='queue', since=ago(39))).reason)
+        self.assertEqual(judged(self.waiting(kind='running', since=ago(121))).reason, 'quiet')
+
+    def test_a_helper_excuses_while_it_advances(self):
+        self.assertIsNone(judged(self.waiting(kind='helper', since=ago(39), step_at=ago(3))).reason)
+        self.assertEqual(judged(self.waiting(kind='helper', since=ago(39), step_at=ago(20))).reason, 'quiet')
+
+    def test_a_wait_stops_the_total_limit_too(self):
+        one = thing('session', step=40, started=200, waits=[{'kind': 'running', 'since': ago(40)}])
+        self.assertIsNone(judged(one).reason)
+
+    def test_a_reason_out_of_the_list_excuses_nothing(self):                # V-38
+        self.assertEqual(judged(self.waiting(kind='question', since=ago(1))).reason, 'quiet')
+
+    def test_waiting_for_another_row(self):                                 # V-35
+        waiter = thing('session', step=20, waits=[{'kind': 'row', 'row': 'session:other'}])
+        fine = thing('session', step=1, id='session:other')
+        hung = thing('session', step=30, id='session:other')
+        self.assertIsNone(judged(waiter, [fine]).reason)
+        verdicts, _ = rules.judge([waiter, hung], NOW, {})
+        self.assertEqual([v.reason for v in verdicts.values()], [None, 'quiet'])
+        self.assertEqual(judged(waiter).reason, 'quiet')                    # it waits for what is gone
+
+    def test_waiting_for_each_other(self):
+        a = thing('session', step=20, id='session:a', waits=[{'kind': 'row', 'row': 'session:b'}])
+        b = thing('session', step=20, id='session:b', waits=[{'kind': 'row', 'row': 'session:a'}])
+        verdicts, _ = rules.judge([a, b], NOW, {})
+        self.assertEqual([v.reason for v in verdicts.values()], ['wait-cycle', 'wait-cycle'])
+
+
+class StateTest(unittest.TestCase):
+    def test_an_approval_nobody_sees(self):                                 # V-30
+        late = judged(thing(state='approval', step=20, marks={'pending_since': ago(19)}))
+        self.assertEqual((late.reason, late.since), ('approval', ago(5)))
+        self.assertIsNone(judged(thing(state='approval', step=20, marks={'pending_since': ago(5)})).reason)
+
+    def test_a_dialog_has_an_hour(self):
+        self.assertIsNone(judged(thing(state='dialog', step=59, marks={'pending_since': ago(59)})).reason)
+        self.assertEqual(judged(thing(state='dialog', step=61, marks={'pending_since': ago(61)})).reason, 'approval')
+
+    def test_cut_in_the_middle(self):                                       # V-31
+        late = judged(thing('session', state='dead', step=1))
+        self.assertEqual((late.reason, late.since), ('dead', ago(1)))
+
+    def test_a_supervision_whose_session_is_gone(self):
+        late = judged(thing(state='vacant', step=None, marks={'heartbeat': ago(90)}))
+        self.assertEqual((late.reason, late.since), ('vacant', ago(90)))
+
+    def test_a_supervisor_at_rest_needs_its_watcher(self):                  # V-32, V-33
+        late = judged(resting(watcher=None, ended=20))
+        self.assertEqual((late.reason, late.since), ('no-watcher', ago(6)))
+        self.assertIsNone(judged(resting(watcher=77, ended=180)).reason)
+        self.assertIsNone(judged(resting(watcher=None, ended=13)).reason)
+        self.assertIsNone(judged(resting(watcher=None, paused=True)).reason)
+        self.assertEqual(judged(resting(watcher=77, alive=False)).reason, 'no-watcher')
+        self.assertIsNone(judged(resting(kind='session', ended=900)).reason)
+
+    def test_the_usage_limit(self):                                         # V-37
+        def cut(until, **over):
+            return thing('session', state='limit', step=20, marks={'ended_at': ago(20)},
+                         waits=[{'kind': 'limit', 'until': until}], **over)
+        self.assertIsNone(judged(cut(NOW + 60 * M)).reason)
+        self.assertIsNone(judged(cut(ago(14))).reason)
+        self.assertEqual(judged(cut(ago(16))).reason, 'quiet')
+        self.assertEqual(judged(cut(None)).reason, 'quiet')
+        sup = thing(state='limit', step=20, marks={'ended_at': ago(20), 'alive': True})
+        self.assertEqual(judged(sup).reason, 'no-watcher')
+
+    def test_what_is_unknown_is_an_alarm(self):                             # V-14
+        self.assertEqual(judged(thing('teapot')).reason, 'unknown-kind')
+        self.assertEqual(judged(thing(state='dreaming')).reason, 'unknown-state')
+        self.assertEqual(judged(thing(error='transcript not found')).reason, 'unread')
+
+    def test_a_limit_raised_until_nothing_is_late(self):                    # V-15
+        config = {'limits': {'session.turn': {'quiet': 100000, 'total': 'x'}}}
+        verdicts, problems = rules.judge([thing('session', step=59, started=90, product=1)], NOW, config)
+        self.assertIsNone(verdicts['session:local_sup'].reason)
+        self.assertEqual(sorted(problems), [('limit-over-max', 'session.turn.quiet'),
+                                            ('unknown-limit', 'session.turn.total')])
+        verdicts, _ = rules.judge([thing('session', step=61, started=90, product=1)], NOW, config)
+        self.assertEqual(verdicts['session:local_sup'].reason, 'quiet')
 
 
 class OwnerTest(unittest.TestCase):
-    PEOPLE = {'local_a': {'live': True, 'folder': '/p/one', 'project': 'P'},
-              'local_gone': {'live': False, 'folder': '/p/two', 'project': 'P'},
-              'local_sup': {'live': True, 'folder': '/p', 'project': 'P', 'supervisor': True}}
+    def test_the_supervisor_of_its_project_answers_for_a_session(self):
+        sup = thing()
+        child = thing('session', id='session:child')
+        elsewhere = thing('session', id='session:else', project='/q')
+        self.assertEqual(rules.owner(child, [sup, child]), 'session:local_sup')
+        self.assertEqual(rules.owner(elsewhere, [sup, elsewhere]), 'machine')
+        self.assertEqual(rules.owner(sup, [sup]), 'machine')
 
-    def owner(self, **claims):
-        folder = claims.pop('folder', '')
-        return rule('owners').owner_of({'kind': 'process', 'folder': folder, 'project': 'P', 'claims': claims}, self.PEOPLE,
-                                       {'P': 'local_sup'})
+    def test_who_is_told(self):                                             # V-65, rows of sessions
+        sup = thing(step=20)
+        child = thing('session', step=20, id='session:child')
+        for age, want in ((0, []), (29, []), (30, ['owner'])):
+            self.assertEqual(rules.party(sup, NOW - age * M, NOW, {}), want, age)
+        for age, want in ((0, ['supervisor']), (30, ['supervisor', 'owner'])):
+            self.assertEqual(rules.party(child, NOW - age * M, NOW, {}), want, age)
 
-    def test_the_one_that_launched_it(self):
-        self.assertEqual(self.owner(session='local_a'), {'answers': 'local_a', 'launched_by': 'local_a', 'owned': True})
-
-    def test_the_one_that_works_in_its_folder(self):
-        self.assertEqual(self.owner(folder='/p/one/sub')['answers'], 'local_a')
-        self.assertFalse(self.owner(folder='/p/onerous')['owned'])
-
-    def test_the_supervisor_answers_and_does_not_own(self):
-        for claims in ({'session': 'local_gone'}, {'session': 'never-seen'}, {'folder': '/p/two'}):
-            got = self.owner(**claims)
-            self.assertEqual((got['answers'], got['owned']), ('local_sup', False), claims)
-        self.assertEqual(self.owner(session='local_gone')['launched_by'], 'local_gone')
+    def test_nobody_is_told_of_what_is_held_back(self):                     # V-60
+        for mark in ('paused', 'standby', 'owner_present'):
+            self.assertEqual(rules.party(thing('session', marks={mark: True}), ago(99), NOW, {}), [], mark)
 
 
-class ShapeTest(unittest.TestCase):
-    """The direction of the imports: a broken piece breaks alone."""
-    PURE = ('model', 'owners', 'state', 'ladder')
-    CLOCKS = {'time', 'os', 'subprocess', 'socket', 'datetime', 'pathlib', 'glob', 'random'}
-
-    def names(self, path):
-        found = set()
-        for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
+class PartsTest(unittest.TestCase):
+    def imports(self, path):
+        names = set()
+        for node in ast.walk(ast.parse(path.read_text())):
             if isinstance(node, ast.Import):
-                found |= {a.name for a in node.names}
+                names.update(a.name for a in node.names)
             elif isinstance(node, ast.ImportFrom):
                 base = '.' * node.level + (node.module or '')
-                found |= {f'{base}:{a.name}' for a in node.names}
-        return found
+                names.update(f'{base}.{a.name}' if base.strip('.') == '' else base for a in node.names)
+                names.update(a.name for a in node.names)
+        return {part for name in names for part in name.split('.') if part}
 
-    def test_the_rules_know_no_source_and_no_machine(self):
-        for name in self.PURE:
-            names = self.names(PACKAGE / f'{name}.py')
-            self.assertFalse({n.split(':')[0].split('.')[0] for n in names} & self.CLOCKS, name)
-            self.assertFalse([n for n in names if n.startswith('.') and n != '.:model'], f'{name}: {names}')
-
-    def test_a_source_knows_neither_another_nor_the_rules(self):
-        sources = sorted(p for p in (PACKAGE / 'sources').glob('*.py') if p.name != '__init__.py')
-        self.assertGreaterEqual(len(sources), 8)
-        others = {p.stem for p in sources}
-        inside = {p.stem for p in PACKAGE.glob('*.py')} - {'model'}
+    def test_nobody_mixes_them(self):                                       # V-63
+        pure = self.imports(PACKAGE / 'rules.py')
+        self.assertEqual(pure - {'dataclass', 'dataclasses', 'field'}, set())
+        sources = [p for p in (PACKAGE / 'sources').glob('*.py') if p.name != '__init__.py']
         for path in sources:
-            for name in self.names(path):
-                base, _, what = name.partition(':')
-                if base == '.':
-                    self.assertNotIn(what, others, f'{path.name} imports the source {what}')
-                if base == '..':
-                    self.assertNotIn(what, inside, f'{path.name} imports the rule {what}')
-
-    def test_every_source_is_in_the_list(self):
-        listed = {os.path.basename(m.__file__) for m in rule('registry').SOURCES}
-        self.assertEqual(listed, {p.name for p in (PACKAGE / 'sources').glob('*.py')} - {'__init__.py'})
-
-    def test_nothing_can_end_a_process(self):
-        for path in PACKAGE.rglob('*.py'):
-            for node in ast.walk(ast.parse(path.read_text(encoding='utf-8'))):
-                if isinstance(node, ast.Attribute):
-                    self.assertNotIn(node.attr, ('kill', 'killpg', 'terminate', 'send_signal'), path.name)
+            others = {p.stem for p in sources if p != path}
+            self.assertEqual(self.imports(path) & (others | {'rules', 'output', 'run', 'memory'}), set(), path.name)
 
 
 if __name__ == '__main__':
