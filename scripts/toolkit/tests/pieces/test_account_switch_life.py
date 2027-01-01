@@ -6,7 +6,7 @@ import argparse
 import json
 import os
 
-from scripts.toolkit.tests.pieces.test_account_switch_hard_cases import BIG, HOUR, NOW, World, ledger
+from scripts.toolkit.tests.pieces.test_account_switch_hard_cases import BIG, HOUR, NOW, World, iso, ledger
 
 MIN = 60
 
@@ -107,6 +107,52 @@ class ClosedTests(World):
         self.set_piece({'after_switch_supervisors': True})
         self.mod.kept_asleep = lambda sid, cwd=None: True
         self.assertFalse(self.mod.reopen_closed())
+
+
+class SpentWeekTests(World):
+    """The life of a switch does not run while the new account answers nobody."""
+
+    def spent_until(self, hours):
+        """The week of the new account is spent, and the task asks for the switch when it is not any more."""
+        self.pct = 10
+        reset = NOW + hours * HOUR
+        normal = self.windows
+        self.windows = lambda: dict(normal(), seven_day={
+            'utilization': 100 if self.now < reset else 1, 'resets_at': iso(reset if self.now < reset else reset + 168 * HOUR)})
+        self.start(supervisors=3)
+        self.claim()
+        self.assertEqual(reset, self.event()['not_before'])
+        return reset
+
+    def late_claim(self, forced):
+        reset = self.spent_until(150)
+        for n in range(2):
+            self.clock(reset + 5 * HOUR + n * 11 * MIN)
+            self.mod.claim(f'late{n}', 'bypassPermissions', force=forced)
+            self.wake(self.sendable())
+        self.assertEqual([], self.mod.supervisors_stopped(self.event()))
+        self.assertEqual({}, ledger.pending())
+
+    def test_the_task_hours_after_a_long_week_wakes_everybody_without_asking(self):
+        self.late_claim(True)
+
+    def test_and_so_does_any_other_session(self):
+        self.late_claim(False)
+
+    def test_nothing_goes_on_for_ever(self):
+        reset = self.spent_until(150)
+        self.clock(reset + 1)
+        self.mod.claim('task', 'bypassPermissions', force=True)
+        for days, over in ((6, False), (7.1, True)):      # a row still waits, a week after the account answers
+            self.assertEqual(over, self.mod.switch_event.expired(self.event(), reset + days * 24 * HOUR, 6 * HOUR))
+        late = dict(self.event(), back_at=NOW + 13 * 24 * HOUR)
+        for days, over in ((13.5, False), (14, True)):
+            self.assertEqual(over, self.mod.switch_event.expired(late, NOW + days * 24 * HOUR, 6 * HOUR))
+
+    def test_a_limit_lifted_before_its_hour_counts_from_then(self):
+        event = {'at': NOW, 'not_before': NOW + 90 * HOUR}
+        self.mod.switch_event.lift(event, NOW + 10 * HOUR)
+        self.assertEqual((None, NOW + 10 * HOUR), (event['not_before'], self.mod.switch_event.start(event)))
 
 
 class StopTests(World):

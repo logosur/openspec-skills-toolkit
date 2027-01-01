@@ -31,7 +31,7 @@ SPENT = 'the account has no usage left until its window resets'
 DECISION = 'switch'      # what a spent pass is called in approvals.json
 MAX_PASSES = 3           # wakes that reached one supervisor in one switch; after them he is asked, and told by name
 BACK_S = 6 * 3600        # a cut later than this after its wake (a 5-hour window and a margin) is not the switch's
-END_S = 48 * 3600        # no pass later than this after the switch could begin: about nine resets of the 5-hour window
+END_S = 48 * 3600        # no pass later than this after the account answers: about nine resets of the 5-hour window
 STOP_PCT = 60            # the admission's stop, for an event that does not carry it
 
 
@@ -126,7 +126,7 @@ def rounds(ids, event_id, approvals):
 def still_down(info, event, used, now):
     """True while the supervisor is stopped by what the switch stopped. It is back once it answered and the limit did not cut it
     again within BACK_S of its wake: a later cut is an ordinary one. END_S ends the pass whatever happened."""
-    at, start = event['at'], max(event['at'], switch_event._number(event.get('not_before')))
+    at, start = event['at'], switch_event.start(event)
     if now - start >= END_S:
         return False
     woken = max([at] + [a.get('at') or 0 for a in used])

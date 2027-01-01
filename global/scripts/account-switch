@@ -2120,7 +2120,8 @@ def unread_look(event, quota):
     if look["mode"] == "cut" and look["told"]:
         event["not_before"], event["limit_what"], event["limit_cut_at"] = look["until"], cut[2], cut[0]
     elif look["mode"] == "answers" and told > now():
-        event["not_before"], event["limit_lifted_at"] = None, now()
+        switch_event.lift(event, now())
+        event["limit_lifted_at"] = now()
     return look
 
 
@@ -2160,7 +2161,8 @@ def note_spent(event, quota):
         event.pop("limit_cut_at", None)
     elif quota.known and quota.plan and not quota.spent and (quota.five_hour_pct is not None or quota.no_five_hour) \
             and (event.get("not_before") or 0) > now():
-        event["not_before"], event["limit_lifted_at"] = None, now()
+        switch_event.lift(event, now())
+        event["limit_lifted_at"] = now()
 
 
 def spent_words(event):
@@ -2353,7 +2355,8 @@ def recheck_limit(event_id, force=False):
             return "none"
         late["limit_checked_at"] = now()
         if result == "lifted":
-            late["not_before"], late["limit_lifted_at"] = None, now()
+            switch_event.lift(late, now())
+            late["limit_lifted_at"] = now()
         elif result == "limited":
             late["not_before"], late["limit_what"] = limit["until"], limit["what"]
             late.pop("limit_cut_at", None)
@@ -3050,7 +3053,7 @@ def claim(sid, mode=None, force=False, rescue=False):
         if not rescue and any(s.get("cliSessionId") == sid for s in event["sessions"]):
             return None
         if force:
-            event["not_before"] = None   # the account is answering: the limit that was recorded is over
+            switch_event.lift(event, now())   # the account is answering: the limit that was recorded is over
         else:
             if now() < (event.get("not_before") or 0):
                 return None   # a session started now would die on the limit; after-reset tells him when
