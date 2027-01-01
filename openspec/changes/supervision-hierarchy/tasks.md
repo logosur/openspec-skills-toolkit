@@ -50,8 +50,8 @@ means that it waits for that branch to be merged. A file belongs to one track on
 - [x] 3.7 `root_launch.py`: a session of the root in another project is denied, unless the brief quotes his order of that same session (H51)
 ## 4. Watching — today
 - [x] 4.1 **First of all.** In every phase the watcher of the root ends only with the events of guard, findings together, the same facts once (H25)
-- [ ] 4.2 `mission_watch.py`: findings, one finding with the open changes without a mission, also while others work, callers that could not be read, the two steps with `carriers.state`, what is left out, with a fixed clock (H7, H8, H16, H20, H39, H42, H44)
-- [ ] 4.3 The end of a turn: the root held once for each set printed, his line after three ignored rounds with what the root failed to do, whoever ended can rest, the free line of the round; a broken store holds nothing (H7, H16, H17, H24)
+- [x] 4.2 `mission_watch.py`: findings, one finding with the open changes without a mission, also while others work, callers that could not be read, the two steps with `carriers.state`, what is left out, with a fixed clock (H7, H8, H16, H20, H39, H42, H44)
+- [x] 4.3 The end of a turn: the root held once for each set printed, his line after three ignored rounds with what the root failed to do, whoever ended can rest, the free line of the round; a broken store holds nothing (H7, H16, H17, H24)
 - [x] 4.4 `mission_clock.py`: the clock of each open mission, what the round says of stalls, waits, queues, approvals and the pace of the usage window, and the minutes in the report (H45)
 ## 5. Text — today
 - [x] 5.1 `SKILL.md`, `raiz.md` and `cometido.md` (H23, I1)
@@ -62,7 +62,7 @@ means that it waits for that branch to be merged. A file belongs to one track on
 ## 6. Who is who — today
 - [x] 6.1 `kinds.py`; `closing`, `session_roles` and `usage_role` call it, with their present tests unchanged; `gone`, by the app id and by the CLI id (H3, I16)
 - [x] 6.2 The whole project for the root in the census, `closable` and `backlog`; the same output as today in a project without scopes (H5, `subproject-membership`)
-- [ ] 6.3 What may be archived: closed missions, replaced supervisors and helpers, questions session; an item `asked` holds only a session that is not gone (H14, H18, H19, I16, `subproject-membership`)
+- [x] 6.3 What may be archived: closed missions, replaced supervisors and helpers, questions session; an item `asked` holds only a session that is not gone (H14, H18, H19, I16, `subproject-membership`)
 - [x] 6.4 Title with project, role and mission, never over one that the developer wrote (H3)
 
 ## 7. Joining — after the branch of the account switch
