@@ -2,15 +2,19 @@
 the `resume-approval` piece, off by default).
 
 With the key on, the owner of a supervisor lock that the live switch lists is resumed without the cost approval, in its own
-conversation, once per supervisor and switch. Everything else about the approval stays: his refusal wins, a wake that would
-bill extra usage still asks, and so does every session that is not a supervisor.
+conversation, until it is back: a wake that never reached it uses nothing, and one the limit cuts again gets another pass, up to
+MAX_PASSES and with the ends below. Everything else about the approval stays: his refusal wins, a wake that would bill extra
+usage still asks, and so does every session that is not a supervisor.
 
 `verdict` answers for one target the ledger would make wait:
 - None: the pass does not apply, the ledger's own verdict stands;
-- 'grant': the caller named this switch and, when it spends, the session holds a place of a wave;
+- 'grant': the caller named this switch and, when it spends, the session holds a place of a wave and the 5-hour window still
+  has room;
+- 'spent': it used its passes and the limit cut it every time: he is asked, and told by name;
 - 'wave': it will get the pass from the switch, in its wave. Whoever asked waits, and no question is opened for it.
 
-A damaged or missing event, lock or record of the pass gives None: it then waits for his approval as always.
+A lock that cannot be read gives None: it then waits for his approval as always. The event is read from its good copy when it is
+damaged. Whoever can write these files as this user can also write his approvals, so a forged event is out of scope.
 """
 import glob
 import json
@@ -18,7 +22,12 @@ import os
 
 import switch_event
 
+REASON = 'after an account switch'   # of the verdict in the log
 DECISION = 'switch'      # what a spent pass is called in approvals.json
+MAX_PASSES = 3           # wakes that reached one supervisor in one switch; after them he is asked, and told by name
+BACK_S = 6 * 3600        # a cut later than this after its wake (a 5-hour window and a margin) is not the switch's
+END_S = 48 * 3600        # no pass later than this after the switch could begin: about nine resets of the 5-hour window
+STOP_PCT = 60            # the admission's stop, for an event that does not carry it
 
 
 def _load(path):
@@ -32,8 +41,7 @@ def _load(path):
 
 def live_event(now):
     """The account switch that is still open, or {}."""
-    base = os.environ.get('ACCOUNT_SWITCH_STATE') or os.path.expanduser('~/.claude/state/account-switch')
-    event = _load(os.path.join(base, 'event.json'))
+    event = switch_event.read() or {}
     ttl = 21600
     try:
         from toolkit_config import load_checked
@@ -59,25 +67,74 @@ def bills_extra(windows, extra, cfg):
         for w in (windows or {}).values())
 
 
-def verdict(target, ids, switch, peek, approvals, windows, extra, cfg, now):
-    """(None | 'grant' | 'wave', the switch's id)."""
+def full(windows, event):
+    """True when no wave may go now: the 5-hour window reached the stop of the admission, or its use cannot be read."""
+    used = ((windows or {}).get('five_hour') or {}).get('utilization')
+    stop = (event.get('admission') or {}).get('stop_at')
+    stop = stop if isinstance(stop, (int, float)) and not isinstance(stop, bool) else STOP_PCT
+    return not isinstance(used, (int, float)) or isinstance(used, bool) or used >= stop
+
+
+def rounds(ids, event_id, approvals):
+    """The passes of this supervisor in this switch, oldest first."""
+    found = [a for a in approvals if isinstance(a, dict) and a.get('decision') == DECISION and a.get('event') == event_id
+             and a.get('target') in ids]
+    return sorted(found, key=lambda a: a.get('at') or 0)
+
+
+def still_down(info, event, used, now):
+    """True while the supervisor is stopped by what the switch stopped. It is back once it answered and the limit did not cut it
+    again within BACK_S of its wake: a later cut is an ordinary one. END_S ends the pass whatever happened."""
+    at, start = event['at'], max(event['at'], switch_event._number(event.get('not_before')))
+    if now - start >= END_S:
+        return False
+    woken = max([at] + [a.get('at') or 0 for a in used])
+    cut, turn = info.get('limit_cut'), info.get('last_turn')
+    if cut is not None and cut > woken:
+        return turn is None or turn < woken or cut - max(woken, start) < BACK_S
+    return turn is None or turn < woken
+
+
+def verdict(target, info, switch, peek, approvals, windows, extra, cfg, now):
+    """(None | 'grant' | 'wave' | 'spent', the switch's id). 'spent': it used all its passes and asks him, by name."""
     if not cfg.get('after_switch_supervisors'):
         return None, None
-    ids = {i for i in (*ids, target) if i}
+    ids = {i for i in (*(info.get('ids') or []), target) if i}
     event = live_event(now)
     listed = any(isinstance(s, dict) and s.get('kind') != 'remote' and ids & {s.get('sessionId'), s.get('cliSessionId')}
                  for s in event.get('sessions') or [])
     if not listed or not supervises(ids) or bills_extra(windows, extra, cfg):
         return None, None
-    if any(a.get('decision') == DECISION and a.get('event') == event['id'] and a.get('target') in ids
-           for a in approvals if isinstance(a, dict)):
+    used = rounds(ids, event['id'], approvals)
+    if not still_down(info, event, used, now):
         return None, None
+    if len(used) >= MAX_PASSES and delivered(info, used[-1]):
+        return 'spent', event['id']
     admission = event.get('admission') if isinstance(event.get('admission'), dict) else {}
     placed = ids & set(admission.get('admitted') or [])
-    return ('grant' if switch == event['id'] and (peek or placed) else 'wave'), event['id']
+    goes = switch == event['id'] and (peek or placed and not full(windows, event))
+    return ('grant' if goes else 'wave'), event['id']
 
 
-def spent(target, event, now, tokens):
-    """The record that uses the pass up."""
-    return {'target': target, 'decision': DECISION, 'event': event, 'at': now, 'spent_at': now, 'expires': now,
-            'estimate': {'tokens': tokens}}
+def delivered(info, entry):
+    """Whether the wake that used this pass reached the session: it answered, or the limit cut it, after it."""
+    return any(at is not None and at > (entry.get('at') or 0) for at in (info.get('limit_cut'), info.get('last_turn')))
+
+
+def first_told(target, info, event, approvals, now):
+    """True the first time his passes are found used up; the last one keeps the mark."""
+    last = rounds({i for i in (*(info.get('ids') or []), target) if i}, event, approvals)[-1]
+    if last.get('told'):
+        return False
+    last['told'] = now
+    return True
+
+
+def spend(target, info, event, approvals, now, tokens):
+    """Use one pass: a new record, or the last one again when its wake never reached the session."""
+    used = rounds({i for i in (*(info.get('ids') or []), target) if i}, event, approvals)
+    if used and not delivered(info, used[-1]):
+        used[-1].update(at=now, spent_at=now, expires=now, sends=(used[-1].get('sends') or 1) + 1)
+    else:
+        approvals.append({'target': target, 'decision': DECISION, 'event': event, 'at': now, 'spent_at': now, 'expires': now,
+                          'estimate': {'tokens': tokens}})

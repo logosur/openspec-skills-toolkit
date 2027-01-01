@@ -36,6 +36,7 @@ GRANTED = (GRANT, BELOW)
 KEEP_DAYS = 30          # approvals older than this are pruned on write
 
 DECISIONS = ('approve', 'deny', 'sonnet')
+LOST = 'lost'           # a mark in approvals.json: what he had decided before it is not known
 
 
 def _path(name):
@@ -51,8 +52,8 @@ def _lock():
 
 
 def _read_json(name, default):
-    """A store file. A damaged one is kept aside, its last good copy is read and he is told once: it is never taken for an
-    empty one. His decisions have no copy, because an older one could give the same yes twice; without them, all ask again."""
+    """A store file. A damaged or lost one is kept aside, its last good copy is read and he is told once: it is never taken for an
+    empty one."""
     return safe_state.read(_path(name), default, kind=type(default), on_damage=lambda kept: _say_damaged(name, kept))
 
 
@@ -64,14 +65,37 @@ def _say_damaged(name, kept):
                         + f' El dañado queda en {_path(name)}{safe_state.DAMAGED}')
 
 
+def _say_spent(title):
+    import resume_batch
+    resume_batch.notify('Claude: una supervisora no consigue seguir tras el cambio de cuenta',
+                        f'«{title}»: el límite de uso la ha cortado {switch_pass.MAX_PASSES} veces. No se reanuda más sin tu '
+                        'visto bueno, que se te pide con las demás reanudaciones.')
+
+
 def _write_json(name, data):
     os.makedirs(cost.state_dir(), exist_ok=True)
     tmp = _path(name) + f'.{os.getpid()}.tmp'
     with open(tmp, 'w', encoding='utf-8') as fh:
         json.dump(data, fh, ensure_ascii=False, indent=1, sort_keys=True)
+    safe_state.copy(_path(name), data)     # first: the copy is never older than the file, so it cannot give a yes twice
     os.replace(tmp, _path(name))
-    if name != 'approvals.json':
-        safe_state.copy(_path(name), data)
+
+
+def _read_approvals():
+    """His decisions and the passes used. When they are gone with no copy, one `lost` mark takes their place: no stop that began
+    before it is woken until he is asked again, because he may have refused it. The caller holds the lock."""
+    path = _path('approvals.json')
+    bare = not os.path.exists(path + safe_state.COPY)
+    unreadable = bare and safe_state.damaged(path, list)
+    missing = bare and not os.path.exists(path) \
+        and any(r.get('reason') in ('approval', 'denied', switch_pass.REASON) for r in _read_decisions())
+    found = [a for a in _read_json('approvals.json', []) if isinstance(a, dict)]
+    if unreadable or missing:
+        found = [{'decision': LOST, 'target': None, 'at': cost.now_of(None)}]
+        if missing:
+            _say_damaged('approvals.json', False)
+        _write_json('approvals.json', found)
+    return found
 
 
 def _read_decisions():
@@ -113,9 +137,7 @@ def record_decision(target, decision, batch=None, estimate=None, at=None, cfg=No
     cfg = cfg if cfg is not None else cost.load()
     now = cost.now_of(at)
     with _lock():
-        approvals = _read_json('approvals.json', [])
-        if not isinstance(approvals, list):
-            approvals = []
+        approvals = _read_approvals()
         approvals.append({'target': target, 'batch': batch, 'decision': decision, 'at': now,
                          'expires': now + float(cfg['approval_valid_min']) * 60, 'spent_at': None,
                          'estimate': estimate, 'text': text, 'order': order})
@@ -228,8 +250,7 @@ def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
     with _lock():
         pending = _read_json('pending.json', {})
         pending = pending if isinstance(pending, dict) else {}
-        approvals = _read_json('approvals.json', [])
-        approvals = approvals if isinstance(approvals, list) else []
+        approvals = _read_approvals()
         decision_rows = _read_decisions()
         handoff = cost.supervisor_module('handoff')
         transfers = handoff.read()
@@ -245,10 +266,13 @@ def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
             price = est['first_call']['price']
             pct = calibration.max_percent(price, account=account, windows=windows, now=now, cfg=cfg)
             verdict, reason, rule, burst, app_closed = GRANT, 'not-stopped', None, None, None
+            unknown = False
             if handoff.redirected(transfers, info.get('ids') or [target]):
                 verdict, reason = DENIED, 'replaced by fresh session'
             elif info['stopped']:
                 denial = _newest_entry(approvals, target, 'deny')
+                lost = _newest_entry(approvals, None, LOST)
+                unknown = lost is not None and lost['at'] > (info.get('event') or 0)
                 if denial is not None and (denial.get('at') or 0) > (info.get('event') or 0):
                     verdict, reason = DENIED, 'denied'
                 elif cost.needs_fresh(est['first_call']['tokens'], cfg):
@@ -281,7 +305,8 @@ def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
                             approval['spent_at'] = now
                     else:
                         burst = _burst_sum(account, now, cfg, decision_rows, skip=target, this_call=this_call)
-                        rule, why = expensive(est, cfg, pct, burst)
+                        rule, why = ('lost', 'sus decisiones anteriores no se pueden leer') if unknown \
+                            else expensive(est, cfg, pct, burst)
                         if rule not in (None, 'unknown'):
                             app_closed = _app_closure(target, info, now, cfg, decision_rows)
                         if app_closed is not None:
@@ -291,13 +316,16 @@ def _admit(source, targets, text, now, cfg, estimator, peek, switch=None):
                         else:
                             verdict, reason = BELOW, 'below threshold'
             passed = event_id = None
-            if verdict == WAIT:
-                passed, event_id = switch_pass.verdict(target, info.get('ids') or [], switch, peek, approvals, windows,
-                                                       extra, cfg, now)
+            if verdict == WAIT and not unknown:
+                passed, event_id = switch_pass.verdict(target, info, switch, peek, approvals, windows, extra, cfg, now)
             if passed == 'grant':
-                verdict, reason, rule = GRANT, 'after an account switch', None
+                verdict, reason, rule = GRANT, switch_pass.REASON, None
                 if not peek:
-                    approvals.append(switch_pass.spent(target, event_id, now, est['first_call']['tokens']))
+                    switch_pass.spend(target, info, event_id, approvals, now, est['first_call']['tokens'])
+            elif passed == 'spent':      # never silently: it goes to his question like any other, and he is told its name
+                if switch_pass.first_told(target, info, event_id, approvals, now):
+                    _say_spent(info.get('title') or target)
+                passed = None
             elif passed == 'wave':
                 reason, rule = 'the account switch wakes it in its wave', 'switch'
             row = {'at': now, 'target': target, 'verdict': verdict, 'reason': reason, 'source': source,
@@ -362,9 +390,7 @@ def approved_unspent(now=None, cfg=None):
     registry = list(stopped.cold_wake.registry_rows())
     out = []
     with _lock():
-        approvals = _read_json('approvals.json', [])
-        if not isinstance(approvals, list):
-            return []
+        approvals = _read_approvals()
         newest = {}
         for entry in approvals:
             if entry.get('decision') in ('approve', 'sonnet') and entry.get('spent_at') is None \

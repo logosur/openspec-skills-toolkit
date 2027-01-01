@@ -7,7 +7,7 @@ import os
 import subprocess
 import sys
 
-from scripts.toolkit.tests.pieces.test_resume_approval import HOUR, NOW, SCRIPT, Harness, ledger
+from scripts.toolkit.tests.pieces.test_resume_approval import HOUR, NOW, SCRIPT, Harness, iso, ledger
 
 BIG = 300000
 
@@ -44,13 +44,15 @@ class GrantTests(Harness):
         self.assertEqual(('sw1', BIG, 'after an account switch'), (logged['switch'], logged['tokens'], logged['reason']))
         self.assertEqual({}, ledger.pending())
 
-    def test_it_is_spent_once_per_supervisor_and_switch(self):
+    def test_it_is_over_once_the_supervisor_works(self):
         self.assertEqual(ledger.GRANT, self.ask(peek=True)['verdict'])
         self.assertEqual(ledger.GRANT, self.ask()['verdict'])
-        self.assertEqual(ledger.WAIT, self.ask()['verdict'])
+        self.transcript('sup', [{'type': 'assistant', 'timestamp': iso(NOW + 1), 'message': {
+            'model': 'claude-opus-5-5', 'usage': {}}}], mtime=NOW + 1)
+        self.assertEqual(ledger.WAIT, self.ask(at=NOW + 2 * HOUR)['verdict'])
         self.assertIn(self.sup, ledger.pending())
-        self.event(id='sw2')
-        self.assertEqual(ledger.GRANT, self.ask(switch='sw2')['verdict'])
+        self.event(id='sw2', at=NOW + 2 * HOUR)
+        self.assertEqual(ledger.GRANT, self.ask(switch='sw2', at=NOW + 2 * HOUR + 60)['verdict'])
 
     def test_every_other_long_session_keeps_asking(self):
         self.assertEqual(ledger.WAIT, self.ask(self.work)['verdict'])

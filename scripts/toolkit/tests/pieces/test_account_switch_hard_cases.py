@@ -1,0 +1,357 @@
+"""What an independent review broke in the wakes of an account switch (change account-switch-wakes): the real admission and the
+real approval, with sessions cut again, claimants that die before sending, damaged records and an ordinary cut days later.
+
+Run:  python3 -m unittest scripts.toolkit.tests.pieces.test_account_switch_hard_cases -v   (from the repository root)
+"""
+import argparse
+import contextlib
+import glob
+import importlib.machinery
+import importlib.util
+import io
+import json
+import os
+from unittest import mock
+
+from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces.test_resume_approval import SCRIPT as APPROVAL, iso
+from scripts.toolkit.tests.pieces.test_resume_approval_batch import BatchHarness, HOUR, NOW, ledger
+
+SWITCH = str(REPO_ROOT / 'global' / 'scripts' / 'account-switch')
+BIG = 300000
+DAMAGES = ('{"half', '', 'null', '[]', '"x"', None)     # None: the file is gone
+
+
+class World(BatchHarness):
+    """Only the plan, the usage, the clock and the notices are stand-ins."""
+
+    def setUp(self):
+        super().setUp()
+        self.now, self.pct, self.notes, self.rows = NOW, 0, [], []
+        env = mock.patch.dict(os.environ, {
+            'ACCOUNT_SWITCH_APP_SESSIONS': self.dirs['app'], 'ACCOUNT_SWITCH_PROJECTS': self.dirs['projects'],
+            'SUPERVISOR_RESUME_APPROVAL': APPROVAL, 'ACCOUNT_SWITCH_HEAVY_JOB': '/nonexistent'})
+        env.start()
+        self.addCleanup(env.stop)
+        self.set_piece({'after_switch_supervisors': True})
+        loader = importlib.machinery.SourceFileLoader('account_switch_hard', SWITCH)
+        self.mod = importlib.util.module_from_spec(importlib.util.spec_from_loader('account_switch_hard', loader))
+        loader.exec_module(self.mod)
+        for where, name, value in (
+                (self.mod, 'now', lambda: self.now),
+                (self.mod, 'cli_profile', lambda *a, **k: ({'organization_type': 'claude_pro'}, 'x')),
+                (self.mod, 'usage', lambda *a, **k: self.windows() or None),
+                (self.mod, 'wake_budget', lambda ids, source='': None),
+                (self.mod, 'notify', lambda *a, **k: self.notes.append(a)),
+                (self.mod, 'schedule_late_audit', lambda *a: None),
+                (ledger.calibration, 'current_account', lambda: ('acct', self.windows(), None))):
+            patch = mock.patch.object(where, name, side_effect=value)
+            patch.start()
+            self.addCleanup(patch.stop)
+        os.makedirs(os.path.join(self.dirs['locks'], 'locks'), exist_ok=True)
+
+    def windows(self):
+        return {} if self.pct is None else {'five_hour': {'utilization': self.pct}}
+
+    def clock(self, at):
+        self.now = at
+        os.environ['RESUME_APPROVAL_NOW'] = str(at)
+        self.mod._TAILS.clear()
+
+    def say(self, cli, at, limit=False):
+        """One answer in the session's transcript, or the limit's refusal."""
+        rec = {'type': 'assistant', 'timestamp': iso(at), 'message': {'model': 'claude-opus-5-5', 'usage': {}, 'content': [
+            {'type': 'text', 'text': "You've hit your session limit" if limit else 'ok'}]}}
+        if limit:
+            rec.update(isApiErrorMessage=True, error='rate_limit')
+        path = os.path.join(self.dirs['projects'], self.project('p-' + cli).replace('/', '-').strip('-'), cli + '.jsonl')
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, 'a') as fh:
+            fh.write(json.dumps(rec, separators=(',', ':')) + '\n')
+        os.utime(path, (at, at))
+        self.mod._TAILS.clear()
+
+    def session(self, cli, supervisor=True):
+        cwd = self.project('p-' + cli)
+        self.seed_stopped(cli, BIG, model='claude-opus-5-5', cwd=cwd)
+        self.say(cli, NOW - 600, limit=True)
+        folder = os.path.join(self.dirs['app'], 'b', 'o2')
+        os.makedirs(folder, exist_ok=True)
+        with open(os.path.join(folder, f'local_{cli}.json'), 'w') as fh:
+            json.dump({'sessionId': 'local_' + cli, 'cliSessionId': cli, 'title': 'Title ' + cli, 'cwd': cwd,
+                       'isArchived': False, 'lastActivityAt': (NOW - 600) * 1000}, fh)
+        if supervisor:
+            with open(os.path.join(self.dirs['locks'], 'locks', f'p-{cli}.json'), 'w') as fh:
+                json.dump({'key': 'p-' + cli, 'project': 'p-' + cli, 'session_id': 'local_' + cli,
+                           'heartbeat': iso(NOW - 17 * HOUR)}, fh)
+        self.rows.append({'sessionId': 'local_' + cli, 'cliSessionId': cli, 'title': 'Title ' + cli, 'kind': 'hard', 'cwd': cwd})
+
+    def start(self, supervisors=0, workers=0):
+        for i in range(supervisors):
+            self.session(f'sup{i}')
+        for i in range(workers):
+            self.session(f'work{i}', supervisor=False)
+        self.mod.save(self.mod.EVENT, {
+            'id': 'sw1', 'at': NOW - 60, 'from': ['a', 'o1'], 'to': ['b', 'o2'], 'claimed_by': None, 'claimed_at': None,
+            'done': False, 'sessions': self.rows, 'admission': {}})
+
+    def event(self):
+        with open(self.mod.EVENT) as fh:
+            return json.load(fh)
+
+    def claim(self, sid='caller'):
+        self.mod.claim(sid, 'bypassPermissions')
+        return self.sendable()
+
+    def mine(self, sid='caller'):
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.mod.cmd_mine(argparse.Namespace(session=sid, force=False, wait=0))
+        return self.sendable()
+
+    def sendable(self):
+        event = self.event()
+        return [r['sessionId'] for r in event['sessions'] if not r.get('resume_deferred')
+                and not self.mod.settled(r, event['at'])]
+
+    def gate(self, sid, switch='sw1'):
+        """What the message gate asks when the notice is about to be sent."""
+        return ledger.admit('gate', [sid], text='t', now=self.now, switch=switch)['results'][0]
+
+    def wake(self, sids):
+        """Send to each and let it work."""
+        for sid in sids:
+            self.assertEqual(ledger.GRANT, self.gate(sid)['verdict'], sid)
+            self.say(sid.removeprefix('local_'), self.now + 1)
+
+    def store(self, name):
+        return os.path.join(self.dirs['piece'], name)
+
+    def break_file(self, path, how):
+        if how is None:
+            os.remove(path)
+        else:
+            with open(path, 'w') as fh:
+                fh.write(how)
+
+
+class PassTests(World):
+    def test_a_supervisor_cut_again_goes_in_a_later_wave_without_asking(self):
+        self.start(supervisors=3)
+        self.wake(self.claim())
+        for cli in ('sup0', 'sup1'):
+            self.say(cli, NOW + 1400, limit=True)
+        for hours in (5.5, 6, 7):
+            self.clock(NOW + hours * HOUR)
+            wave = self.claim(f'claimer-{hours}')
+            self.assertLessEqual(len(wave), 2)
+            self.wake(wave)
+        self.assertEqual([], self.mod.supervisors_stopped(self.event()))
+        self.assertEqual({}, ledger.pending(), 'he was asked nothing')
+
+    def test_ten_supervisors_cut_by_a_full_window_all_come_back_in_waves_of_two(self):
+        """The real thing: every session a wave woke was cut again minutes later because the 5-hour window filled."""
+        self.start(supervisors=10)
+        woken, hours = [], 0
+        for n in range(12):
+            hours += 0.25
+            self.clock(NOW + hours * HOUR)
+            wave = self.claim(f'claimer-{n}')
+            self.assertLessEqual(len(wave), 2)
+            self.wake(wave)
+            woken += wave
+            if n == 1:                      # four are working when it fills: all cut, and five hours without a wave
+                for sid in woken:
+                    self.say(sid.removeprefix('local_'), self.now + 60, limit=True)
+                self.pct, hours = 100, hours + 4
+                self.clock(NOW + hours * HOUR)
+                self.assertEqual([], self.claim('full'))
+                self.pct, hours = 10, hours + 1
+        self.assertEqual(14, len(woken), woken)
+        self.assertEqual([], self.mod.supervisors_stopped(self.event()))
+        self.assertEqual({}, ledger.pending())
+
+    def test_the_passes_of_one_switch_run_out_and_he_is_told_by_name(self):
+        log = self.notifier()
+        self.start(supervisors=1)
+        for n in range(3):
+            self.clock(NOW + n * 5 * HOUR)
+            self.wake(self.claim(f'claimer-{n}') or self.mine(f'claimer-{n}'))
+            self.say('sup0', self.now + 600, limit=True)
+            self.pct = 100      # the task looks again while the window is full
+            self.clock(self.now + 1800)
+            self.assertEqual([], self.claim(f'between-{n}'))
+            self.pct = 0
+        self.clock(NOW + 15 * HOUR)
+        self.assertEqual([], self.claim('last'))
+        self.assertEqual(ledger.WAIT, self.gate('local_sup0')['verdict'])
+        self.gate('local_sup0')
+        self.assertIn('local_sup0', ledger.pending(), 'now he is asked')
+        self.assertEqual(1, len([n for n in self.notified(log) if 'sup0' in n and '3 veces' in n]), self.notified(log))
+
+    def test_a_send_that_failed_uses_nothing(self):
+        self.start(supervisors=1)
+        self.claim()
+        for n in range(5):
+            self.clock(NOW + 90 * n)
+            self.assertEqual(ledger.GRANT, self.gate('local_sup0')['verdict'], n)
+        self.say('sup0', self.now + 1)
+        self.clock(self.now + 2 * HOUR)
+        self.assertEqual(ledger.WAIT, self.gate('local_sup0')['verdict'], 'it worked: it is back')
+
+    def test_an_ordinary_cut_days_later_is_not_the_switch(self):
+        self.start(supervisors=1, workers=1)
+        self.claim()
+        self.say('sup0', NOW + 30)
+        self.clock(NOW + 72 * HOUR)
+        self.say('sup0', self.now - 6 * HOUR)
+        self.say('sup0', self.now - 5 * HOUR, limit=True)
+        self.claim('later')
+        self.assertEqual(ledger.WAIT, self.gate('local_sup0')['verdict'])
+        self.assertIn('local_sup0', ledger.pending())
+
+    def test_a_cut_the_same_day_after_working_for_hours_is_not_the_switch(self):
+        self.start(supervisors=1, workers=1)
+        self.wake(['local_sup0'] if 'local_sup0' in self.claim() else [])
+        self.say('sup0', NOW + 9 * HOUR)
+        self.say('sup0', NOW + 10 * HOUR, limit=True)
+        self.clock(NOW + 15 * HOUR)
+        self.claim('later')
+        self.assertEqual(ledger.WAIT, self.gate('local_sup0')['verdict'])
+
+    def test_one_that_never_woke_keeps_the_pass_through_several_resets_and_not_for_ever(self):
+        self.start(supervisors=1, workers=1)
+        self.pct = 90
+        self.claim()
+        self.pct = 10
+        for hours, verdict in ((30, ledger.GRANT), (49, ledger.WAIT)):
+            self.clock(NOW + hours * HOUR)
+            self.claim(f'claimer-{hours}')
+            self.assertEqual(verdict, self.gate('local_sup0')['verdict'], hours)
+
+
+class WaveTests(World):
+    def test_claimants_that_die_do_not_pile_up_waves(self):
+        self.start(supervisors=8)
+        seen = []
+        for n in range(4):
+            self.clock(NOW + n * 1000)
+            wave = self.claim(f'claimer-{n}')
+            self.assertEqual(2, len(wave), (n, wave))
+            seen += wave
+        self.assertEqual(8, len(set(seen)), 'each new wave is for the ones that have not had a place')
+
+    def test_the_stop_applies_at_the_moment_of_sending(self):
+        self.start(supervisors=4)
+        wave = self.claim()
+        self.pct = 85
+        self.assertEqual({ledger.WAIT}, {self.gate(sid)['verdict'] for sid in wave})
+        self.assertEqual({}, ledger.pending(), 'it waits for its wave, not for him')
+        self.assertEqual([], self.mine())
+        self.pct = 10
+        self.clock(NOW + 700)
+        self.assertEqual(2, len(self.mine()))
+
+    def test_a_use_that_cannot_be_read_opens_no_wave_and_says_so(self):
+        self.start(supervisors=2)
+        self.pct = None
+        self.assertEqual([], self.claim())
+        self.assertIn('no se puede leer el uso', self.mod.supervisors_stopped(self.event())[0]['why'])
+        self.pct = 59
+        wave = self.mine()
+        self.assertEqual(2, len(wave))
+        self.pct = None
+        self.assertEqual(ledger.WAIT, self.gate(wave[0])['verdict'])
+
+    def test_two_that_never_get_their_notice_do_not_hold_the_places_of_the_others(self):
+        self.start(supervisors=2, workers=3)
+        self.set_piece({'after_switch_supervisors': True, 'ask_from_tokens': 10 ** 9, 'ask_from_pct': 1000, 'burst_tokens': 10 ** 9})
+        self.claim()
+        for n in range(1, 12):
+            self.clock(NOW + n * 700)
+            for sid in self.claim(f'claimer-{n}') or self.mine(f'claimer-{n}'):
+                if 'work' in sid:
+                    self.say(sid.removeprefix('local_'), self.now + 1)
+        self.assertEqual({'local_sup0', 'local_sup1'}, {r['sessionId'] for r in self.event()['sessions']
+                                                        if not self.mod.settled(r, NOW - 60)})
+
+
+class DamagedTests(World):
+    def test_lost_decisions_never_erase_his_no(self):
+        for copy in (True, False):
+            for how in ('{"half', '', None):
+                with self.subTest(copy=copy, how=how):
+                    self.rows = []
+                    self.start(supervisors=1)
+                    self.claim()
+                    ledger.record_decision('local_sup0', 'deny', at=self.now)
+                    self.assertEqual(ledger.DENIED, self.gate('local_sup0')['verdict'])
+                    if not copy:
+                        os.remove(self.store('approvals.json.last-good'))
+                    self.break_file(self.store('approvals.json'), how)
+                    self.clock(self.now + 660)
+                    self.mine()
+                    self.assertEqual(ledger.DENIED if copy else ledger.WAIT, self.gate('local_sup0')['verdict'])
+                    for path in glob.glob(self.store('*')):
+                        if os.path.isfile(path):
+                            os.remove(path)
+                    self.set_piece({'after_switch_supervisors': True})
+
+    def test_lost_decisions_never_give_a_pass_back_and_he_is_told(self):
+        log = self.notifier()
+        self.start(supervisors=1)
+        self.wake(self.claim())
+        self.say('sup0', NOW + 60, limit=True)
+        os.remove(self.store('approvals.json.last-good'))
+        self.break_file(self.store('approvals.json'), '{"half')
+        self.clock(NOW + 700)
+        self.assertEqual([ledger.WAIT] * 2, [self.gate('local_sup0')['verdict'] for _ in range(2)])
+        self.assertIn('local_sup0', ledger.pending(), 'he can still say yes')
+        self.assertEqual(1, len([n for n in self.notified(log) if 'approvals.json' in n]))
+        ledger.record_decision('local_sup0', 'approve', at=self.now)
+        self.assertEqual(ledger.GRANT, self.gate('local_sup0')['verdict'])
+
+    def test_a_first_use_is_not_a_loss(self):
+        self.start(workers=1)
+        self.set_piece({'ask_from_tokens': 10 ** 9, 'ask_from_pct': 1000, 'burst_tokens': 10 ** 9})
+        self.assertEqual(ledger.BELOW, self.gate('local_work0', None)['verdict'])
+
+    def test_a_damaged_switch_never_makes_a_cold_wake_cheap(self):
+        """The cost of a cold start was not counted without the record of the switch."""
+        self.start(workers=1)
+        self.assertEqual(ledger.WAIT, self.gate('local_work0', None)['verdict'])
+        for copy in (True, False):
+            for how in DAMAGES if copy else DAMAGES[:-1]:
+                with self.subTest(copy=copy, how=how):
+                    self.mod.save(self.mod.EVENT, json.loads(self.good()))
+                    if not copy:
+                        os.remove(self.mod.EVENT + '.last-good')
+                    self.break_file(self.mod.EVENT, how)
+                    self.assertEqual(ledger.WAIT, self.gate('local_work0', None)['verdict'])
+
+    def good(self):
+        return json.dumps({'id': 'sw1', 'at': NOW - 60, 'from': ['a', 'o1'], 'to': ['b', 'o2'], 'claimed_by': None,
+                           'claimed_at': None, 'done': False, 'sessions': self.rows, 'admission': {}})
+
+    def test_a_record_of_another_shape_is_damage_not_no_switch(self):
+        self.start(supervisors=1)
+        for copy in (True, False):
+            for how in DAMAGES if copy else DAMAGES[:-1]:
+                with self.subTest(copy=copy, how=how):
+                    for path in glob.glob(self.mod.EVENT + '*'):
+                        os.remove(path)
+                    self.mod.save(self.mod.EVENT, json.loads(self.good()))
+                    if not copy:
+                        os.remove(self.mod.EVENT + '.last-good')
+                    self.break_file(self.mod.EVENT, how)
+                    self.notes.clear()
+                    with contextlib.redirect_stdout(io.StringIO()) as out:
+                        self.mod.cmd_status(argparse.Namespace())
+                    self.assertIn('dañado', out.getvalue())
+                    self.assertNotIn('Ningún cambio registrado', out.getvalue())
+                    self.assertEqual(copy, bool(self.mod.rescue_due()))
+                    self.assertEqual(1, len(self.notes), 'he is told, once')
+
+
+if __name__ == '__main__':
+    import unittest
+    unittest.main()

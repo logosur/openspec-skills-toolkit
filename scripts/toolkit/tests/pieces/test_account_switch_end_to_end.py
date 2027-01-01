@@ -142,10 +142,10 @@ class SwitchEndToEnd(BatchHarness):
     def test_damaged_decisions_never_let_a_resume_through(self):
         self.tick()
         ledger.record_decision('local_sup0', 'approve', at=self.now)
-        ledger.record_decision('local_sup0', 'approve', at=self.now)      # so that there is a good copy with his yes
+        ask = lambda: ledger.admit('account-switch', ['local_sup0'], now=self.now)['results'][0]['verdict']  # noqa: E731
+        self.assertEqual(ledger.GRANT, ask())
         self.damage(self.store('approvals.json'))
-        answer = ledger.admit('account-switch', ['local_sup0'], now=self.now)['results'][0]
-        self.assertEqual(ledger.WAIT, answer['verdict'], 'an old copy could give the same yes twice')
+        self.assertEqual(ledger.WAIT, ask(), 'the copy knows that his yes was used')
         self.assertTrue(os.path.exists(self.store('approvals.json.damaged')))
 
     def test_a_damaged_switch_is_read_from_its_last_good_copy(self):
