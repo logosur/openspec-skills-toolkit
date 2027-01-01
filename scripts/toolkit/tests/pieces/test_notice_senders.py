@@ -499,7 +499,7 @@ class SwitchNotice(hard.World):
 
     def test_the_watchdog_tells_nothing_between_the_verdict_of_an_audit_and_its_notice(self):
         self.start(supervisors=1)
-        self.clock(hard.NOW + 0.3 * 3600)
+        self.clock(hard.NOW + 0.45 * 3600)
         over, look, seen = self.mod.notices_over, self.mod.audit_supervisors, []
 
         def slow_over(*keys):
@@ -533,6 +533,39 @@ class SwitchNotice(hard.World):
         self.assertEqual(codes, [1])
         for part in ('local_sup0', 'local_sup1', 'falta uno'):
             self.assertIn(part, self.open()[self.KEY]['text'])
+
+    def while_the_watchdog_looks(self, hours, happens):
+        """A tick with `happens()` after its look at the supervisors, before it says anything."""
+        look = self.mod.audit_supervisors
+
+        def slow_look(event):
+            found = look(event)
+            happens()
+            return found
+        with mock.patch.object(self.mod, 'audit_supervisors', slow_look):
+            return self.tick(hours)
+
+    def test_a_claim_while_the_watchdog_looks_still_ends_the_last_resort(self):
+        self.start(supervisors=2)
+        self.last_resort()
+        self.say('sup1', self.now + 30)
+        self.while_the_watchdog_looks(0.7, lambda: self.claim('c1'))
+        self.assertNotIn('account:incomplete', self.open())
+        self.assertEqual(self.told_at(0.8, 1.1, 1.3, 2, 7), [1.3], 'as if the claim had come a moment before')
+
+    def test_what_the_last_resort_says_while_the_watchdog_looks_is_not_repeated(self):
+        self.start(supervisors=1)
+        self.clock(hard.NOW + 0.6 * 3600)
+        self.assertIsNone(self.while_the_watchdog_looks(0.6, lambda: self.mod.last_resort(self.event())))
+        self.assertIn('account:incomplete', self.open())
+        self.assertEqual(self.told_at(0.8, 3, 5.9), [])
+
+    def test_a_frozen_look_does_not_keep_the_watchdog_quiet_for_good(self):
+        self.start(supervisors=1)
+        self.clock(hard.NOW + 0.5 * 3600)
+        with self.mod.telling(wait=True):
+            self.assertIsNone(self.tick(0.6))
+            self.assertIn('local_sup0', self.tick(0.8)['text'])
 
     def test_an_audit_of_the_switch_before_says_nothing(self):
         self.start(supervisors=1)

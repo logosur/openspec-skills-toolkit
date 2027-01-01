@@ -386,17 +386,22 @@ class locked:
         self.fh.close()
 
 
+TELLING_MAX = 900
+
+
 @contextlib.contextmanager
 def telling(wait):
     """One look at a time tells him what a switch left undone, from reading the event to keeping what he was told: of two at
-    once, one repeats or takes away what the other said. Without `wait`, False at once when another look is on."""
+    once, one repeats or takes away what the other said. Without `wait`, False at once when another look is on, unless it has
+    been on for so long (TELLING_MAX) that it must be frozen: it cannot keep everybody quiet."""
     os.makedirs(STATE_DIR, exist_ok=True)
     with open(os.path.join(STATE_DIR, ".telling"), "a") as fh:
         try:
             fcntl.flock(fh, fcntl.LOCK_EX if wait else fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            yield False
+            yield now() - os.fstat(fh.fileno()).st_mtime > TELLING_MAX
         else:
+            os.utime(fh.fileno(), (now(), now()))
             yield True
 
 
@@ -4556,10 +4561,15 @@ def audit_notify(event, checks):
     that, a supervisor may still apply the plan, and a timer audits again.
     One notice has everything that still holds, also what an audit of other checks found (`audit_said`), because each one takes
     the place of the one before. What is over leaves it without being news, and with the last one the notice goes away."""
+    stopped = {r["sessionId"] for r in supervisors_stopped(event)}
+    with locked():      # the last resort may have spoken, or a claim ended it, since the caller read its copy
+        late = load(EVENT, None)
+    if not late or late.get("id") != event.get("id"):
+        return
+    event = dict(event, **{k: late.get(k) for k in ("audit_notified", "audit_said", "audit_state", "last_resort")})
     told, due = audit_told(event), []
     before = event.get("audit_said") or {}
     said = dict(before)
-    stopped = {r["sessionId"] for r in supervisors_stopped(event)}
     grouped, (covered, alone) = notice_client.grouped(), told_by_last_resort(event)
     fresh, gone, news = {}, [], {}
     if not event.get("remote_audit") and any(c["check"] == "remote_control" and c["status"] == "unknown" for c in checks):
@@ -4618,10 +4628,8 @@ def audit_notify(event, checks):
         notice_client.post(DIFFERENCES, title, differences_text(said), app="Claude", **fields)
     elif before and not said:
         notices_over(DIFFERENCES)
-    left = sorted((covered | alone) - set(fresh) - set(gone))
     mark_told(event, dict(fresh, **{c["check"]: now() for c in due if c.get("rows") is None}), gone,
-              **({"audit_said": said, "audit_state": state} if due or said != before else {}),
-              **({"last_resort": dict(event["last_resort"], keys=left)} if len(left) < len(covered | alone) else {}))
+              **({"audit_said": said, "audit_state": state} if due or said != before else {}))
 
 
 def differences_text(said):
@@ -4661,6 +4669,8 @@ def mark_told(event, told, gone=(), **fields):
         if late and late.get("id") == event.get("id"):
             kept = {k: v for k, v in audit_told(late).items() if k not in gone}
             late.setdefault("audit_notified", {})[str(event["id"])] = dict(kept, **told)
+            if late.get("last_resort"):      # told by name from now on, or over
+                late["last_resort"]["keys"] = [k for k in late["last_resort"].get("keys") or [] if k not in told and k not in gone]
             late.update(fields)
             save(EVENT, late)
 

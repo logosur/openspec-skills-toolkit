@@ -291,7 +291,9 @@ of the watchdog never visits those, so it could not resolve them. `alert_due` al
 `hand`, since today it alerts once per stop.
 
 What a switch left stopped is told by the watchdog and by the audit. Only one of them looks at a time, from reading the event to
-keeping what he was told (`telling`): the audit waits, and the watchdog leaves it for its next tick.
+keeping what he was told (`telling`): the audit waits, and the watchdog leaves it for its next tick, unless the
+other look has been on for 15 minutes. The record of the last resort, which a claim also writes, is read and changed under the
+lock of the event.
 
 Whoever records "notified" does it from the exit code: `routines notify` returns the one of the client instead of always 0.
 

@@ -88,6 +88,8 @@ Independent reviewer, read-only, who did not write the change; the author confir
 | G-69 | low | What an audit told of while the watchdog looked left the notice until the next audit | `audit_notify` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
 | G-70 | high | An audit that ended while the watchdog told of a stop could take its notice away for good, or tell of it twice | `telling` | HYDRATED | D12, one look at a time; `test_notice_senders.SwitchNotice` |
 | G-71 | low | The reason of one that "has just written" was still said hours later | `supervisors_stopped` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
+| G-72 | medium | A claim, or the last resort, while the watchdog looked was written over with its older copy: a stop told hours late, or twice | `audit_notify`, `mark_told` | HYDRATED | D12; `test_notice_senders.SwitchNotice` |
+| G-73 | low | A frozen audit kept the watchdog quiet | `telling` | HYDRATED | D12, 15 minutes; `test_notice_senders.SwitchNotice` |
 
 ## Confirmation
 
@@ -99,15 +101,15 @@ A second reviewer, who had not written it, tried to break the finished code and 
 correction and a test; those tests stay in the suite. In a second reading, the same reviewer closed ten of the twelve and found
 G-45, G-46 and G-48 to G-51 and G-53; G-47 came from the self-test of the supervision, and G-52 from reading the code of G-46.
 A third reading, only of those corrections, found G-54 to G-58. A fourth one, of the union with the wakes of an account switch,
-found G-59 to G-62, and the reading of those corrections G-63 to G-65. The cloud suite found G-66, and two more readings G-67 to
-G-71.
+found G-59 to G-62, and the reading of those corrections G-63 to G-65. The cloud suite found G-66, and three more readings G-67
+to G-73.
 
 ## Pending count
 
 | Count | N |
 |---|---|
 | Pending (FACT / PENDING) | 0 |
-| HYDRATED | 71 |
+| HYDRATED | 73 |
 | Non-blocking | 0 |
 
 Gaps pending (mejora + apply): 0
