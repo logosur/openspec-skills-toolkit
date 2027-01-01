@@ -36,7 +36,8 @@ class NoticeOptionTests(BatchHarness):
         with open(record, 'w') as handle:
             json.dump({'sessionId': 'local_note', 'cliSessionId': 'note', 'model': 'claude-sonnet-5-6', 'cwd': folder}, handle)
         stamp = datetime.fromtimestamp(time.time(), timezone.utc).strftime('%Y-%m-%dT%H:%M:%SZ')
-        self.transcript('note', [{'type': 'user', 'timestamp': stamp, 'message': {'content': label}}], cwd=folder)
+        typed = {'type': 'user', 'timestamp': stamp, 'origin': {'kind': 'human'}, 'message': {'content': label}}   # as the app marks it
+        self.transcript('note', [typed], cwd=folder)
         out = subprocess.run([sys.executable, SCRIPT, *(a.replace('{order}', label) for a in argv[1:])], cwd=folder,
                              capture_output=True, text=True,
                              env=dict(os.environ, CLAUDE_CODE_SESSION_ID='note', SUPERVISOR_LOCK_BIN=LOCK_BIN))
