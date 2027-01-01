@@ -164,7 +164,7 @@ def backlog_items(checkout, project=None):
 
     With a scoped `project` (a repository that declares subprojects) the trees nested in the declared paths are read
     too, each item keeps its source folder (`dir`, relative to the checkout) and only the changes this scope owns are
-    returned (`subprojects.change_owner`)."""
+    returned (`subprojects.change_owner`); the root's view, `main`, returns those of every scope (H5)."""
     out = []
     scoped = project is not None and 'subproject' in project
     try:
@@ -176,7 +176,8 @@ def backlog_items(checkout, project=None):
                 if not lines:
                     continue
                 folder = os.path.join(rel, 'openspec', 'changes', name)
-                if scoped and subprojects.change_owner(declared, folder, name) != project['subproject']:
+                if (scoped and not subprojects.whole_project(project)
+                        and subprojects.change_owner(declared, folder, name) != project['subproject']):
                     continue
                 digest = hashlib.sha1('\n'.join(lines).encode()).hexdigest()[:12]
                 item = {'id': prefix + name, 'open': len(lines), 'first': lines[0][:120], 'digest': digest}
@@ -194,7 +195,9 @@ def backlog_items(checkout, project=None):
 def owner_scope(owner):
     """The scoped project view of a lock record when its repository declares subprojects, else None (the unscoped,
     legacy reading). Never raises."""
-    if not settings.CONFIG.get('subprojects') or not isinstance(owner, dict) or not owner.get('checkout'):
+    if not isinstance(owner, dict) or not owner.get('checkout'):
+        return None
+    if not settings.CONFIG.get('subprojects') and not subprojects.own_declaration(owner):
         return None
     try:
         view = projects.project_of_lock(owner)
@@ -257,13 +260,25 @@ def backlog_path(key):
     return os.path.join(util.home(), 'backlog', f'{key}.json')
 
 
+def read_parks(key):
+    parks = util.read_json(backlog_path(key), {})
+    return parks if isinstance(parks, dict) else {}
+
+
+def parks_for(key, project):
+    """The parks that hold in this view (`subprojects.scope_keys`)."""
+    found = {}
+    for one in subprojects.scope_keys(dict(project, key=key)) if project is not None else [key]:
+        found.update(read_parks(one))
+    return found
+
+
 def backlog_state(key, checkout, now=None, project=None):
     """(work, parked): changes with open tasks that nobody parked, and the parked ones with their record. A park is
     void once it expires or once the open tasks of the change are no longer the ones it was written for. `key` is the
     scoped lock key and `project` its scoped view: both choose the partition (default: the whole repository)."""
     now = time.time() if now is None else now
-    parks = util.read_json(backlog_path(key), {})
-    parks = parks if isinstance(parks, dict) else {}
+    parks = parks_for(key, project)
     work, parked = [], []
     for item in backlog_items(checkout, project):
         park = parks.get(item['id'])
@@ -294,15 +309,19 @@ def cmd_backlog(args):
             owner = store.read(key)
             if owner is None or owner.get('session_id') != args.session:
                 return lock_mod.not_owner(key)
-            parks = util.read_json(backlog_path(key), {})
-            parks = parks if isinstance(parks, dict) else {}
+            parks = read_parks(key)
             if args.unpark:
                 parks.pop(args.unpark, None)
+                if subprojects.whole_project(project):   # the root takes back what a scope parked too
+                    for other in subprojects.scope_keys(project)[:-1]:
+                        theirs = read_parks(other)
+                        if theirs.pop(args.unpark, None) is not None:
+                            util.write_json_atomic(backlog_path(other), theirs)
             else:
                 item = next((i for i in backlog_items(project['checkout'], project) if i['id'] == args.park), None)
                 if item is None:
                     own = (f' de {project["subproject"] or "main"} (el de otro subproyecto no se aparca desde aquí)'
-                           if 'subproject' in project else '')
+                           if project.get('subproject') else '')
                     print(f'NOT FOUND {args.park}: no es un change con tareas abiertas{own}', file=sys.stderr)
                     return 2
                 why = ' '.join((args.why or '').split())
@@ -462,10 +481,13 @@ def idle_block(owner, local, payload, now=None):
             return ''
         project = projects.project_of_lock(owner)
         mine = {local, owner.get('session_id')}
-        other = closing.other_supervision(project)
+        helpers = closing.scope_owners(project)
+        # for the root every session of the project counts as somebody working, but not the helpers of any scope
+        other = (set(), set(), []) if subprojects.whole_project(project) else closing.other_supervision(project)
         for row in census.collect_sessions(project, False, {}):
             if (row['id'] in mine or row.get('cli') in mine or closing.is_helper_row(row, owner)
                     or closing.retired_role(row, owner)
+                    or any(closing.is_helper_row(row, one) for one in helpers)
                     or closing.is_other_supervision_row(row, other)):
                 continue
             if row.get('live') and row.get('status') == 'busy':

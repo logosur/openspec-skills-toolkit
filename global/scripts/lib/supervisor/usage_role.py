@@ -52,8 +52,8 @@ def with_age(rec):
 
 def is_usage_row(row, rec=None):
     """True when a census row is the usage role holder (by app id or CLI id)."""
-    held = ids(rec)
-    return bool(held) and (row.get('id') in held or row.get('cli') in held)
+    from . import kinds
+    return bool(ids(rec) & kinds.ids_of(row))
 
 
 def _write(rec):

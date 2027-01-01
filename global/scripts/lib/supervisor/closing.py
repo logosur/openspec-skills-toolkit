@@ -5,17 +5,12 @@ import sys
 import time
 import traceback
 
-from . import census, closable, cloud, lock as lock_mod, projects, providers, session_roles, settings, subprojects, usage_role, util
+from . import census, closable, cloud, kinds, lock as lock_mod, projects, providers, session_roles, settings, subprojects, usage_role, util
 from helper_policy import CLOSER, CONFIG_KEYS, REPORTS, active_of, enabled, off_note   # scripts/lib: settings puts it on the path
 
 
 def is_mailbox_row(row, owner):
-    box = (owner or {}).get('mailbox')
-    if box and box in (row['id'], row.get('cli')):  # no mailbox and no CLI id must not match: None in (id, None)
-        return True
-    title = util.fold_text(row.get('title') or '')
-    return (any(util.fold_text(m) in title for m in session_roles.ASK_GATE_MAILBOX_TITLES)
-            and session_roles.title_in_lock_scope(row.get('title') or '', owner or {}))
+    return kinds.reads_as(row, owner, kinds.QUESTIONS)
 
 
 # ---------------------------------------------------------------- the closing session
@@ -25,7 +20,6 @@ def is_mailbox_row(row, owner):
 # hold sessions and archive cloud sessions like the owner. It never asks the developer and never decides scope.
 # Where closing sessions are off (helper_policy: a low-performance machine, the config or the developer's order) none is
 # registered, waited for or counted on, F4b is the supervisor's, and a leftover one is a finished session to archive.
-CLOSER_TITLES = settings.CLOSER_TITLES
 CLOSER_POLL_S = 60
 CLOSER_REANNOUNCE_S = 30 * 60
 CLOSER_BLOCK_EVERY_S = 300
@@ -33,12 +27,7 @@ CLOSER_ALIVE_S = 45 * 60    # a closer whose record moved this recently, or with
 
 
 def _reads_as_closer(row, owner):
-    box = (owner or {}).get('closer')
-    if box and box in (row['id'], row.get('cli')):
-        return True
-    title = util.fold_text(row.get('title') or '')
-    return (any(m in title for m in CLOSER_TITLES)
-            and session_roles.title_in_lock_scope(row.get('title') or '', owner or {}))
+    return kinds.reads_as(row, owner, kinds.CLOSING)
 
 
 def is_closer_row(row, owner):
@@ -47,16 +36,12 @@ def is_closer_row(row, owner):
 
 
 def _reads_as_reports(row, owner):
-    if set(util.reports_ids(owner)) & {row['id'], row.get('cli')}:
-        return True
-    from . import titles   # lazily: titles imports modules that import this one
-    return titles.is_reports_title(row.get('title') or '', owner or {})
+    return kinds.reads_as(row, owner, kinds.REPORTS)
 
 
 def _was_reports(row, owner):
     """An earlier reports session (`reports_previous`): a helper until it is archived, which REPORTARCHIVE asks for."""
-    previous = (owner or {}).get('reports_previous')
-    return isinstance(previous, list) and bool({row['id'], row.get('cli')} & {i for i in previous if isinstance(i, str)})
+    return kinds.former(row, owner)
 
 
 def is_reports_row(row, owner):
@@ -90,27 +75,39 @@ def is_helper_row(row, owner):
 
 
 def other_supervision(project):
-    """What marks a session as supervision of another scope, for a repository with declared scopes: (ids, titles).
+    """What marks a session as supervision of another scope, for a repository with declared scopes: (ids, titles,
+    owners).
 
     `ids`: sessions that own or ever owned a lock of another scope, with their helpers (a supervisor opened at the
     repository root reads as main by directory, but its lock says whose it is). `titles`: the folded supervisor titles
     of every OTHER scope of the repository (main and each declared label, never the caller's own): a session titled so
     that no lock registers cannot have its scope resolved, and the scope it is titled for is the one that may close it.
     A superseded supervisor of the caller's own scope stays a close candidate, or `release` would count it as open for
-    ever. Both empty without declared scopes."""
+    ever. `owners` are those of `scope_owners`. All empty without declared scopes."""
     if 'subproject' not in project:
-        return set(), set()
+        return set(), set(), []
     own = project['subproject']
     scopes = {None: None, **{key: spec['label'] for key, spec in subprojects.declarations(project).items()}}
     titles = {util.fold_text(' '.join(settings.supervisor_title(project['name'], label).split()))
               for key, label in scopes.items() if key != own}
-    return subprojects.sibling_session_ids(project), titles
+    return subprojects.sibling_session_ids(project), titles, scope_owners(project)
+
+
+def scope_owners(project):
+    """For the root of a repository with declared scopes, one owner record for each scope, its lock when it has one, so
+    that the helpers of every scope are recognised. [] for the view of a scope and without declared scopes."""
+    if not subprojects.whole_project(project):
+        return []
+    locks = {lock.get('subproject'): lock for lock in lock_mod.all_lock_files()
+             if lock_mod.base_key_of(lock) == project['key']}
+    return [locks.get(key) or {'project': project['name'], 'subproject': key, 'checkout': project['checkout']}
+            for key in subprojects.declarations(project)]
 
 
 def is_other_supervision_row(row, found):
     """True for a census row that `other_supervision` (its result `found`) marks as supervision, never project work."""
-    ids, titles = found
-    if row['id'] in ids or row.get('cli') in ids:
+    ids, titles, owners = found
+    if row['id'] in ids or row.get('cli') in ids or any(is_helper_row(row, owner) for owner in owners):
         return True
     return util.fold_text(' '.join((row.get('title') or '').split())) in titles
 

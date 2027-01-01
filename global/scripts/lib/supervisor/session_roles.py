@@ -208,7 +208,8 @@ def registered_mailbox_lock(session, locks):
     if not any('subproject' in lock for lock in locks.values()):
         return None
     aliases = census.session_aliases(session)
-    return next((lock for lock in locks.values() if lock.get('mailbox') in aliases), None)
+    from . import kinds   # lazily: kinds asks this module about titles
+    return next((lock for lock in locks.values() if kinds.recorded(lock, kinds.QUESTIONS) & set(aliases)), None)
 
 
 # One hook run asks for the same session's role from several checks (Stop: the question check and the language check).
