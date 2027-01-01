@@ -21,7 +21,7 @@
 | P3 gap-closure | independent review ×1, 17 findings | done | tasks 7.2, 7.2b | 07:25 |
 | P4 confirm | independent reviews of sections 8 and 9 | done | tasks 7.2c, 7.2d | 08:35 |
 | P5 feature tests | test classes of the pieces touched | done | `VERIFY.md` | 08:35 |
-| P6 regression | full suite in the cloud | running | asked for on the published commit | 08:40 |
+| P6 regression | full suite in the cloud | done | 8451 tests, 0 failures, 0 errors, 50 skipped; the affected ones again after merging `main` | 09:06 |
 | P7 publish | `git commit` + `git push` of the branch | done | the branch of the change | 08:40 |
 | P8 deploy | installation by whoever integrates | skipped | supervised session | |
 
