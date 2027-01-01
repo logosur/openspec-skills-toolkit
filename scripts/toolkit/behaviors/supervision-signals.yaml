@@ -122,9 +122,24 @@ behaviors:
   - scripts/toolkit/tests/pieces/test_background_replays.py::QuietTest::test_r14_2_the_owner_drives
   - scripts/toolkit/tests/pieces/test_background_replays.py::QuietTest::test_r14_3_the_pause_or_the_episode_ends
 - id: SV-LIMIT-RECORD
-  statement: Until limits-check passes for this version of the rule, work below task_max_min is told to nobody by its limit, which is only
-    recorded, and the controls that existed work as before; what ended without a result, waits for nothing or is past the most is told.
+  statement: Until limits-check passes for this version of the rule, work below task_max_min is called hung to nobody by its
+    limit, which is only recorded, and the controls that existed work as before; what ended without a result, waits for
+    nothing or is past the most is told from the first day.
   since: 358831ba 2027-01-01
   tests:
   - scripts/toolkit/tests/pieces/test_supervisor_fairness.py::TrueExitTest::test_both_ask_each_at_its_minute
   - scripts/toolkit/tests/pieces/test_supervisor_reviews.py::SessionReviewTest::test_an_attended_review_never_reaches_the_supervisor_and_is_due_again
+  - scripts/toolkit/tests/pieces/test_background_share.py::RecordTest::test_r16_1_a_hung_command_below_the_most
+  - scripts/toolkit/tests/pieces/test_background_share.py::CertainTest::test_r16_8_ends_without_a_result
+  - scripts/toolkit/tests/pieces/test_background_share.py::CertainTest::test_r16_9_a_wait_for_nothing
+  - scripts/toolkit/tests/pieces/test_background_share.py::CertainTest::test_r16_10_hours_of_approvals
+  - scripts/toolkit/tests/pieces/test_background_share.py::CheckTest::test_r16_7_it_passes
+- id: SV-WORK-ACCOUNT
+  statement: From the first day, work that reaches its limit accounts for itself (what it produced, where its time goes and the
+    hour it ends); a missing account, an hour that passed or two reviews running with nothing measured reach the supervisor.
+  since: 3c507a55 2027-01-01
+  tests:
+  - scripts/toolkit/tests/pieces/test_background_share.py::AccountTest::test_r16_15_product_and_hour
+  - scripts/toolkit/tests/pieces/test_background_share.py::AccountTest::test_r16_16_its_hour_passed
+  - scripts/toolkit/tests/pieces/test_background_share.py::AccountTest::test_r16_17_twice_with_nothing
+  - scripts/toolkit/tests/pieces/test_background_share.py::AccountTest::test_r16_18_no_account

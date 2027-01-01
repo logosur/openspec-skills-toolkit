@@ -276,7 +276,8 @@ What the old text gave and is not kept, because the order asks for the opposite:
 3. **The exemption of a test** ends at its limit.
 
 The three are true in both modes of D15. While the change only records, the limit that is told is the most (`task_max_min`, `service_max_min`), and a
-contract of its own says so (`SV-LIMIT-RECORD`): it takes nothing away, so it needs nobody's yes.
+contract of its own says so (`SV-LIMIT-RECORD`), and another one protects the account of long work (`SV-WORK-ACCOUNT`, R16d): they take nothing away, so
+they need nobody's yes.
 
 ## D15. How often healthy work is told
 

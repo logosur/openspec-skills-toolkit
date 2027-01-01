@@ -4,7 +4,9 @@ cloud ledger and the two parties that look at it (the session and its supervisor
 It knows nothing about how the code decides. A test says what happens at each minute and how each party answers; the
 result is the timeline of who was told what. Each world runs in its own forked process, so a scenario is plain Python
 and the library is loaded fresh with the paths of that world."""
+import atexit
 import contextlib
+import copy
 import fcntl
 import functools
 import glob
@@ -21,6 +23,7 @@ import time
 import traceback
 
 from scripts.toolkit.paths import REPO_ROOT
+from scripts.toolkit.tests.pieces.test_supervisor_stalls import StallBase
 from scripts.toolkit.tests.pieces.test_supervisor_waits import LIB, RUN_ID, bash_argv
 
 HOOK = str(REPO_ROOT / 'global/hooks/task-review')
@@ -32,6 +35,44 @@ WORKERS = {'test': SUITE, 'build': COMPILER, 'screenshots': ['node', 'capture.js
            'install': ['node', 'installer.js'], 'plain': ['python3', 'crawl.py']}
 # without a digit: numbers do not make a line new
 WORDS = [a + b + c for a in 'bcdfglmnprst' for b in 'aeiou' for c in 'lnrst']
+
+
+class WorldCase(StallBase):
+    """A StallBase whose machine is prepared once for several tests. Preparing it starts the entry point three times,
+    which cost more than most scenarios; each test gets it back as it was prepared, at the same paths."""
+
+    LASTS_S = 300                       # its session is a real process that lives 600 s
+    prepared = None                     # (the case that prepared it, its copy, its attributes, when)
+
+    def setUp(self):
+        if not WorldCase.prepared or time.monotonic() - WorldCase.prepared[3] > self.LASTS_S:
+            WorldCase.prepare()
+        owner, kept, attributes, _at = WorldCase.prepared
+        shutil.rmtree(owner.tmp, ignore_errors=True)
+        shutil.copytree(kept, owner.tmp, symlinks=True)
+        self.__dict__.update(copy.deepcopy(attributes))
+        self.child_proc = owner.child_proc
+
+    @staticmethod
+    def prepare():
+        WorldCase.forget()
+        owner = StallBase()
+        new = set(owner.__dict__)
+        owner.setUp()
+        kept = tempfile.mkdtemp(prefix='prepared-')
+        shutil.copytree(owner.tmp, kept, symlinks=True, dirs_exist_ok=True)
+        attributes = {k: v for k, v in owner.__dict__.items() if k not in new and k != 'child_proc'}
+        WorldCase.prepared = (owner, kept, attributes, time.monotonic())
+
+    @staticmethod
+    def forget():
+        if WorldCase.prepared:
+            WorldCase.prepared[0].doCleanups()
+            shutil.rmtree(WorldCase.prepared[1], ignore_errors=True)
+            WorldCase.prepared = None
+
+
+atexit.register(WorldCase.forget)
 
 
 def simulate(case, scenario, *args, speaks=True):

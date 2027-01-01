@@ -4,9 +4,8 @@
 import itertools
 import re
 
-from scripts.toolkit.tests.pieces.background_world import WORDS, simulate_all
+from scripts.toolkit.tests.pieces.background_world import WORDS, WorldCase, simulate_all
 from scripts.toolkit.tests.pieces.test_background_replays import answer
-from scripts.toolkit.tests.pieces.test_supervisor_stalls import StallBase
 
 KINDS = ('command', 'helper', 'test', 'queued')
 STATES = ('silent', 'advancing')
@@ -82,7 +81,7 @@ def combination(w, kind, state, reply, owner):
     return w.told('session'), w.told('supervisor', 'TASKOVERDUE')
 
 
-class MatrixTest(StallBase):
+class MatrixTest(WorldCase):
     def test_every_combination(self):
         wanted = [c for c in itertools.product(KINDS, STATES, ANSWERS, OWNERS) if c[:2] not in IMPOSSIBLE]
         wrong = [f'{" ".join(args)}: told {got}, the rules say {expected(*args)}'

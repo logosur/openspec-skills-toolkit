@@ -4,8 +4,7 @@ minute each party hears about the work, and what an answer gets."""
 import json
 import os
 
-from scripts.toolkit.tests.pieces.background_world import WORDS, simulate
-from scripts.toolkit.tests.pieces.test_supervisor_stalls import StallBase
+from scripts.toolkit.tests.pieces.background_world import WORDS, WorldCase, simulate
 from scripts.toolkit.tests.pieces.test_supervisor_waits import RUN_ID
 
 MEANWHILE = 'la sesión adelanta otras tareas mientras espera su turno'
@@ -65,7 +64,7 @@ def writes(w, helper, minute, folder='docs'):
     w.call(helper, 'Write', {'file_path': f'/x/{folder}/{minute}.md', 'content': f'{WORDS[minute % len(WORDS)]} {minute}'})
 
 
-class ReplayBase(StallBase):
+class ReplayBase(WorldCase):
     def replay(self, scenario, *args):
         return simulate(self, scenario, *args)
 
