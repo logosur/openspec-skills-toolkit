@@ -32,7 +32,7 @@ unless the event carries something attached.
   session scheduled; result of the probe (R11, R12)
 - [ ] 1.6 Failing tests of the way in: typed texts with each piece of the hold broken; release; one list of phrases and one figure, compared with those of
   `project-pause` and of the gate (R11, R13)
-- [ ] 2.1 `recovery/rules.py`
+- [x] 2.1 `recovery/rules.py`
 - [ ] 2.2 `recovery/facts.py`; the readers of `fallback-gate` loaded from its file, without editing it; `recycle.py` lists open git operations by checkout
 - [ ] 2.2b `resume-approval admit --as-stopped` (R9)
 - [ ] 2.2c `stopped.py`: after a stop, only the last answer of the model counts (R10)
